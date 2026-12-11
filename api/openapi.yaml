@@ -33,8 +33,9 @@ info:
     C++ packages through Conan 2 remotes at `/conan/<repository>/` (docs/formats/conan.md), pods through
     CocoaPods CDN sources at `/cocoapods/<repository>/` (docs/formats/cocoapods.md), Dart and Flutter
     packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md), Swift packages
-    through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), and R packages through
-    CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md).
+    through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), R packages through
+    CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), and Hugging Face models and datasets
+    through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md).
 servers:
   - url: http://localhost:8080
 security:

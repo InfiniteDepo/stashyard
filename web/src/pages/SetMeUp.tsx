@@ -451,6 +451,25 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "huggingface": {
+      const out: Snippet[] = [
+        {
+          title: "Point huggingface_hub (the hf CLI, transformers, datasets) at the repository",
+          code: `export HF_ENDPOINT=${url}${rp.anonymousRead ? "" : '\nexport HF_TOKEN="$API_KEY"'}`,
+        },
+        {
+          title: "Download a model or a dataset",
+          code: "hf download my-org/my-model\nhf download my-org/my-dataset --repo-type dataset",
+        },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a folder (large files go through Git LFS, so turn Xet uploads off)",
+          code: "HF_HUB_DISABLE_XET=1 hf upload my-org/my-model ./my-model .",
+        });
+      }
+      return out;
+    }
     case "cran": {
       // R takes credentials from the repository URL.
       const repos = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");

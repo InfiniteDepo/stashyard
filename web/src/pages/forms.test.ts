@@ -215,6 +215,27 @@ describe("helpers", () => {
     expect(remote).not.toContain("conan upload");
   });
 
+  it("configures huggingface", () => {
+    const virt: Repository = { name: "hfs", format: "huggingface", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("export HF_ENDPOINT=https://registry.example.org/huggingface/hfs");
+    expect(all).toContain('export HF_TOKEN="$API_KEY"');
+    expect(all).toContain("HF_HUB_DISABLE_XET=1 hf upload my-org/my-model ./my-model .");
+    const cache: Repository = {
+      name: "hf-remote",
+      format: "huggingface",
+      kind: "remote",
+      anonymousRead: true,
+    };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("HF_TOKEN");
+    expect(remote).not.toContain("hf upload");
+  });
+
   it("configures cran", () => {
     const virt: Repository = { name: "crans", format: "cran", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

@@ -17,6 +17,7 @@ const proxied = [
   "/generic",
   "/go",
   "/helm",
+  "/huggingface",
   "/maven",
   "/npm",
   "/nuget",
