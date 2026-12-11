@@ -13,7 +13,7 @@ The registry API is at `/v2/` on the server's root. Image names start with the r
 | --- | --- |
 | local | Push and pull. Tags can be moved unless `local.allowOverwrite` is `false` (then a tag, once pushed, always names the same manifest). |
 | remote | Pull through a cache of an upstream registry. Manifests by digest and layers are fetched once; tags are re-checked after `remote.metadataTTL` (default 10 minutes) with a `HEAD`, and served from cache if the upstream is down. |
-| virtual | Pull searches the members in order; tag lists are the union. Push goes to the default deploy target. |
+| virtual | Pull searches the members in order; tag lists are the union. Push goes to the default deploy target; layers and manifests the client found in another member (so did not upload) are linked into the target from there. |
 
 ## Create repositories
 
@@ -54,9 +54,12 @@ helm push mychart-0.1.0.tgz oci://registry.example.org/containers/charts
 helm pull oci://registry.example.org/containers/charts/mychart --version 0.1.0
 ```
 
-Anonymous pulls work on repositories with `anonymousRead`; `GET /v2/` still asks anonymous clients to log in, as
-registries do, and clients that get no credentials carry on anonymously. The portal's **Set me up** tab shows these
-commands for each repository.
+Anonymous pulls work on repositories with `anonymousRead`, without `docker login`. As registries do, `GET /v2/`
+answers anonymous clients with a Bearer challenge naming the registry's token service, `GET /v2/token`. The service
+gives anonymous clients a token that pulls what anonymous users may, and clients that send credentials a token
+that acts as them. A token is the credentials sealed with the server's secrets key (`STASHYARD_SECRETS_KEY`), valid
+for an hour on every node; nothing is stored. Without a secrets key the registry asks for HTTP basic auth instead,
+and only logged-in clients can pull. The portal's **Set me up** tab shows these commands for each repository.
 
 Without TLS, Docker accepts only `localhost`; for any other plain-HTTP address add it to `insecure-registries` in
 the Docker daemon's `daemon.json`. Run production registries behind HTTPS.
@@ -78,14 +81,20 @@ uploading them again. Chunked uploads keep each chunk in the shared store and th
 next chunk can land on any node.
 
 The portal's browser and search show images and their `_tags`; manifests and layers stay out of the listings.
-Permission targets see these paths: `team/**` grants an image folder and everything below it. Deleting a manifest
-by digest also deletes its tags; deleting a tag deletes only the tag.
+Permission targets see these paths, and each request is checked on the path it names: `team/**` grants an image
+folder and everything below it, and `team/app/_tags/dev-*` lets a user push and pull only the `dev-*` tags (pulls
+by digest check `_manifests/<digest>`, layers `_blobs/<digest>`). Deleting a manifest by digest also deletes its
+tags; deleting a tag deletes only the tag.
+
+Manifests must be one of the OCI image manifest and index or Docker v2 manifest and manifest list types; Docker's
+older schema 1 manifests are refused.
 
 ## Vulnerability scans
 
 Every single-platform image is scanned with [Trivy](https://trivy.dev) before its manifest is first served
 (multi-architecture indexes are not scanned themselves; each platform is, when a client pulls it). OCI artifacts
-that are not images, such as Helm charts and signatures, are not scanned. The result is
+that are not images, such as Helm charts and signatures, are not scanned; every other config type is. Foreign
+layers (Windows base layers that registries do not hold) are left out of the scan. The result is
 checked against the repository's [vulnerability policy](../vulnerabilities.md#container-images) like any package:
 a blocked image fails `docker pull` with the findings and the link to request an exception, such as
 

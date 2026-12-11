@@ -56,7 +56,7 @@ func (h *handler) upstreamFor(rp *repo.Repository, image string) (*upstream, err
 		}
 	}
 	auth := &tokenAuth{cache: h.tokens, client: h.svc.Fetcher.HTTPClient(), key: rp.Name + "\x00" + upImage,
-		username: cfg.Username, password: password}
+		username: cfg.Username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std()}
 	return &upstream{base: u.String(), image: upImage, conn: remote.Upstream{
 		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}},
 	}}, nil
@@ -235,10 +235,12 @@ func (h *handler) remoteTags(ctx context.Context, rp *repo.Repository, image str
 		if link == "" {
 			break
 		}
-		if strings.HasPrefix(link, "/") {
-			link = up.base + link
+		base, _ := url.Parse(up.base)
+		u, err := base.Parse(link)
+		if err != nil || u.Scheme != base.Scheme || u.Host != base.Host {
+			break // only follow pages on the upstream itself, where the credentials are meant to go
 		}
-		next = link
+		next = u.String()
 	}
 	return names, nil
 }
@@ -296,6 +298,9 @@ type tokenAuth struct {
 	client             *http.Client
 	key                string
 	username, password string
+	// plainHTTP allows an http token service with credentials, for an upstream reached over http anyway.
+	plainHTTP bool
+	timeout   time.Duration
 }
 
 func (a *tokenAuth) Authorize(req *http.Request) {
@@ -315,6 +320,15 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	if err != nil || (realm.Scheme != "https" && realm.Scheme != "http") {
 		return false, fmt.Errorf("invalid token realm %q", params["realm"])
 	}
+	if a.username != "" && realm.Scheme == "http" && !a.plainHTTP {
+		return false, fmt.Errorf("%w: refusing to send credentials to the http token realm %s", remote.ErrAuth, realm.Host)
+	}
+	timeout := a.timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	q := realm.Query()
 	if s := params["service"]; s != "" {
 		q.Set("service", s)

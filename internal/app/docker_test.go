@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -73,8 +74,9 @@ func TestDockerRegistry(t *testing.T) {
 	createRepo(t, a, `{"name":"containers","format":"docker","kind":"local","anonymousRead":true}`)
 	createRepo(t, a, `{"name":"frozen","format":"docker","kind":"local"}`)
 
-	// The version check asks anonymous clients to log in, and welcomes authenticated ones.
-	if r := do(t, "GET", a+"/v2/", nil, nil); r.code != 401 || !strings.Contains(r.hdr.Get("WWW-Authenticate"), "Basic") {
+	// The version check sends anonymous clients to the token service, and welcomes authenticated ones.
+	if r := do(t, "GET", a+"/v2/", nil, nil); r.code != 401 ||
+		r.hdr.Get("WWW-Authenticate") != `Bearer realm="`+a+`/v2/token",service="stashyard"` {
 		t.Fatalf("anonymous ping = %d %v", r.code, r.hdr)
 	}
 	if r := do(t, "GET", a+"/v2/", nil, admin); r.code != 200 || r.hdr.Get("Docker-Distribution-API-Version") != "registry/2.0" {
@@ -135,6 +137,27 @@ func TestDockerRegistry(t *testing.T) {
 		}
 	}
 	mustDo(t, 200, "HEAD", b+"/v2/containers/team/app/manifests/v1", "", nil)
+
+	// The token service: an anonymous token pulls what anonymous users may, on any node; a token for credentials
+	// acts as them; bad credentials and tampered or foreign tokens are refused.
+	var tok struct {
+		Token     string `json:"token"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+	mustDo(t, 200, "GET", a+"/v2/token?service=stashyard&scope=repository:containers/team/app:pull", "", nil).json(t, &tok)
+	if !strings.HasPrefix(tok.Token, "sydk.") || tok.ExpiresIn != 3600 {
+		t.Fatalf("token = %+v", tok)
+	}
+	anon := map[string]string{"Authorization": "Bearer " + tok.Token}
+	mustDo(t, 200, "GET", b+"/v2/containers/team/app/manifests/v1", "", anon)
+	if r := do(t, "PUT", b+"/v2/containers/team/app/manifests/anon", bytes.NewReader(man), with(anon, "Content-Type", ociManifest)); r.code != 401 ||
+		!strings.HasPrefix(r.hdr.Get("WWW-Authenticate"), "Bearer ") {
+		t.Errorf("anonymous push = %d %v", r.code, r.hdr)
+	}
+	mustDo(t, 401, "GET", a+"/v2/token", "", map[string]string{"Authorization": "Basic " + basic("admin", "wrong")})
+	mustDo(t, 200, "GET", a+"/v2/token", "", admin).json(t, &tok)
+	mustDo(t, 200, "GET", b+"/v2/", "", map[string]string{"Authorization": "Bearer " + tok.Token})
+	mustDo(t, 401, "GET", b+"/v2/containers/team/app/manifests/v1", "", map[string]string{"Authorization": "Bearer sydk.v1:AAAA:BBBB"})
 	if r := mustDo(t, 200, "GET", b+"/v2/containers/team/app/blobs/"+l2, "", nil); !bytes.Equal(r.body, layer2) {
 		t.Error("chunked layer content differs")
 	}
@@ -367,6 +390,7 @@ func TestDockerCleanup(t *testing.T) {
 		"app/_manifests/sha256:" + sum(sig),
 		"app/_tags/v1",
 	}
+	slices.Sort(want) // candidates come in path order; digests vary with the manifests' layer order
 	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("candidates:\n got %v\nwant %v", paths, want)
 	}
@@ -406,6 +430,7 @@ func fakeTrivy(t *testing.T) (path, count string) {
 	path, count = filepath.Join(dir, "trivy"), filepath.Join(dir, "count")
 	script := `#!/bin/sh
 dir=""
+for a in "$@"; do [ "$a" = "--download-db-only" ] && exit 0; done
 while [ $# -gt 0 ]; do [ "$1" = "--input" ] && dir="$2"; shift; done
 [ -f "$dir/index.json" ] && [ -f "$dir/oci-layout" ] || { echo "no OCI layout at $dir" >&2; exit 2; }
 echo run >> ` + count + `
@@ -505,4 +530,56 @@ func TestDockerImageScan(t *testing.T) {
 		t.Errorf("scan failure = %d %s", r.code, r.body)
 	}
 	mustDo(t, 200, "GET", a+"/v2/scanned/app/manifests/ok", "", nil) // already scanned
+}
+
+func TestDockerPathPermissions(t *testing.T) {
+	u := cluster(t, 1)[0].url
+	createRepo(t, u, `{"name":"perm","format":"docker","kind":"local"}`)
+	config := []byte(`{"os":"linux"}`)
+	cfg := pushBlob(t, u, "perm/app", config, admin)
+	layer := []byte("layer")
+	l := pushBlob(t, u, "perm/app", layer, admin)
+	man := imageManifest(cfg, len(config), map[string]int{l: len(layer)}, nil)
+
+	// dev may only move dev-* tags: permissions apply to the tag or digest a request names.
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"dev","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dev-tags","repositories":["perm"],
+		"paths":["app/_tags/dev-*"],"grants":[{"user":"dev","actions":["read","deploy"]}]}`, admin)
+	dev := bearerOf(newKey(t, u, "dev"))
+	ct := with(dev, "Content-Type", ociManifest)
+	if r := do(t, "PUT", u+"/v2/perm/app/manifests/dev-1", bytes.NewReader(man), ct); r.code != 201 {
+		t.Fatalf("push dev-1 = %d %s", r.code, r.body)
+	}
+	if r := do(t, "PUT", u+"/v2/perm/app/manifests/prod", bytes.NewReader(man), ct); r.code != 403 {
+		t.Errorf("push prod = %d %s", r.code, r.body)
+	}
+	mustDo(t, 200, "GET", u+"/v2/perm/app/manifests/dev-1", "", dev)
+	mustDo(t, 403, "GET", u+"/v2/perm/app/manifests/"+"sha256:"+sum(man), "", dev)
+	mustDo(t, 403, "GET", u+"/v2/perm/app/blobs/"+l, "", dev)
+	if r := do(t, "POST", u+"/v2/perm/app/blobs/uploads/?digest="+l, bytes.NewReader(layer), dev); r.code != 403 {
+		t.Errorf("blob push = %d %s", r.code, r.body)
+	}
+}
+
+func TestDockerPushThroughVirtual(t *testing.T) {
+	u := cluster(t, 1)[0].url
+	createRepo(t, u, `{"name":"base","format":"docker","kind":"local"}`)
+	createRepo(t, u, `{"name":"apps","format":"docker","kind":"local"}`)
+	createRepo(t, u, `{"name":"all","format":"docker","kind":"virtual","virtual":{"members":["apps","base"],"defaultDeploy":"apps"}}`)
+	config := []byte(`{"os":"linux"}`)
+	cfg := pushBlob(t, u, "all/app", config, admin) // lands in apps
+	shared := []byte("base layer")
+	l := pushBlob(t, u, "base/app", shared, admin)
+	// The client sees the base layer through the virtual repository, so does not upload it.
+	mustDo(t, 200, "HEAD", u+"/v2/all/app/blobs/"+l, "", admin)
+	man := imageManifest(cfg, len(config), map[string]int{l: len(shared)}, nil)
+	if r := do(t, "PUT", u+"/v2/all/app/manifests/v1", bytes.NewReader(man), with(admin, "Content-Type", ociManifest)); r.code != 201 {
+		t.Fatalf("push through virtual = %d %s", r.code, r.body)
+	}
+	if r := mustDo(t, 200, "GET", u+"/v2/apps/app/blobs/"+l, "", admin); !bytes.Equal(r.body, shared) {
+		t.Error("the layer was not linked into the deploy target")
+	}
+	mustDo(t, 200, "GET", u+"/v2/apps/app/manifests/v1", "", admin)
+	missing := imageManifest(cfg, len(config), map[string]int{"sha256:" + sum([]byte("nowhere")): 7}, nil)
+	mustDo(t, 400, "PUT", u+"/v2/all/app/manifests/v2", string(missing), with(admin, "Content-Type", ociManifest))
 }

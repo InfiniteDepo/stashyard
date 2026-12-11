@@ -5,15 +5,19 @@
 package format
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
@@ -30,6 +34,37 @@ type Services struct {
 	// Gate is the vulnerability gate; ServeArtifact consults it. Nil disables it (tests).
 	Gate *vuln.Gate
 	Log  *slog.Logger
+	// PublicURL is the server's external base URL, for links formats put in metadata (npm tarball URLs). Empty
+	// means the request's own scheme and host.
+	PublicURL string
+	// TrustProxyHeaders takes the scheme from X-Forwarded-Proto when PublicURL is empty.
+	TrustProxyHeaders bool
+	// Pool backs Lock.
+	Pool *pgxpool.Pool
+}
+
+// Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
+// dist-tags). Without a pool (tests), fn runs unlocked.
+func (s *Services) Lock(ctx context.Context, fn func() error, parts ...string) error {
+	if s.Pool == nil {
+		return fn()
+	}
+	return db.WithLock(ctx, s.Pool, db.LockKey(parts...), func(*pgxpool.Conn) error { return fn() })
+}
+
+// BaseURL returns the URL clients reach the server at, without a trailing slash.
+func (s *Services) BaseURL(r *http.Request) string {
+	if s.PublicURL != "" {
+		return strings.TrimSuffix(s.PublicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if p := r.Header.Get("X-Forwarded-Proto"); s.TrustProxyHeaders && (p == "http" || p == "https") {
+		scheme = p
+	}
+	return scheme + "://" + r.Host
 }
 
 // Format is a package format.

@@ -18,13 +18,13 @@ import (
 )
 
 func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, t *target) {
-	if err := h.authorize(r, t.rp, t.image+"/"+dirBlobs, auth.Read); err != nil {
-		writeError(w, h.svc, err)
+	if err := h.authorize(r, t.rp, t.path(dirBlobs, t.ref), auth.Read); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	a, err := h.findBlob(r, t.rp, t.image, t.ref, 0)
 	if err != nil {
-		writeError(w, h.svc, unknown(err, "BLOB_UNKNOWN", "blob "+t.ref))
+		h.fail(w, r, unknown(err, "BLOB_UNKNOWN", "blob "+t.ref))
 		return
 	}
 	w.Header().Set("Docker-Content-Digest", a.Digest)
@@ -37,7 +37,7 @@ func (h *handler) findBlob(r *http.Request, rp *repo.Repository, image, digest s
 	case repo.Remote:
 		return h.remoteBlob(r.Context(), rp, image, digest)
 	case repo.Virtual:
-		return h.inMembers(r, rp, image+"/"+dirBlobs, depth, func(m *repo.Repository) (*artifact.Artifact, error) {
+		return h.inMembers(r, rp, image+"/"+dirBlobs+"/"+digest, depth, func(m *repo.Repository) (*artifact.Artifact, error) {
 			return h.findBlob(r, m, image, digest, depth+1)
 		})
 	}
@@ -45,16 +45,16 @@ func (h *handler) findBlob(r *http.Request, rp *repo.Repository, image, digest s
 }
 
 func (h *handler) deleteBlob(w http.ResponseWriter, r *http.Request, t *target) {
-	if err := h.authorize(r, t.rp, t.image+"/"+dirBlobs, auth.Delete); err != nil {
-		writeError(w, h.svc, err)
+	if err := h.authorize(r, t.rp, t.path(dirBlobs, t.ref), auth.Delete); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	if t.rp.Kind != repo.Local {
-		writeError(w, h.svc, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", "delete from the local repository instead"})
+		h.fail(w, r, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", "delete from the local repository instead"})
 		return
 	}
 	if err := h.svc.Artifacts.Delete(r.Context(), t.rp.ID, t.path(dirBlobs, t.ref)); err != nil {
-		writeError(w, h.svc, unknown(err, "BLOB_UNKNOWN", "blob "+t.ref))
+		h.fail(w, r, unknown(err, "BLOB_UNKNOWN", "blob "+t.ref))
 		return
 	}
 	h.svc.Audit.Audit(r, "artifact.delete", t.rp.Name+"/"+t.path(dirBlobs, t.ref), true, nil)
@@ -79,12 +79,16 @@ func (h *handler) blobCreated(w http.ResponseWriter, t *target, digest string) {
 // body), or the start of a chunked upload.
 func (h *handler) startUpload(w http.ResponseWriter, r *http.Request, t *target) {
 	ctx := r.Context()
-	rp, err := h.deployTarget(r, t.rp, t.image+"/"+dirBlobs)
+	q := r.URL.Query()
+	path := t.image + "/" + dirBlobs
+	if d := q.Get("digest"); validDigest(d) {
+		path = t.path(dirBlobs, d)
+	}
+	rp, err := h.deployTarget(r, t.rp, path)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
-	q := r.URL.Query()
 	if mount := q.Get("mount"); mount != "" && validDigest(mount) {
 		if h.mount(r, rp, t, mount, q.Get("from")) {
 			h.blobCreated(w, t, mount)
@@ -94,16 +98,16 @@ func (h *handler) startUpload(w http.ResponseWriter, r *http.Request, t *target)
 	}
 	if d := q.Get("digest"); d != "" {
 		if !validDigest(d) {
-			writeError(w, h.svc, errCode{http.StatusBadRequest, "DIGEST_INVALID", "digest must be sha256:<hex>"})
+			h.fail(w, r, errCode{http.StatusBadRequest, "DIGEST_INVALID", "digest must be sha256:<hex>"})
 			return
 		}
 		u, err := h.svc.Blobs.Ingest(ctx, r.Body, blob.Expect{Digest: d, Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize})
 		if err != nil {
-			writeError(w, h.svc, err)
+			h.fail(w, r, err)
 			return
 		}
 		if err := h.storeBlob(ctx, r, rp, t, u); err != nil {
-			writeError(w, h.svc, err)
+			h.fail(w, r, err)
 			return
 		}
 		h.blobCreated(w, t, d)
@@ -111,7 +115,7 @@ func (h *handler) startUpload(w http.ResponseWriter, r *http.Request, t *target)
 	}
 	sess, err := h.svc.Blobs.StartSession(ctx, rp.ID, t.image)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	h.uploadAccepted(w, t, sess, http.StatusAccepted)
@@ -130,7 +134,7 @@ func (h *handler) mount(r *http.Request, rp *repo.Repository, t *target, digest,
 		return false
 	}
 	path := srcImage + "/" + dirBlobs + "/" + digest
-	if h.authorize(r, src, path, auth.Read) != nil {
+	if h.authorize(r, src, path, auth.Read) != nil || h.authorize(r, rp, t.path(dirBlobs, digest), auth.Deploy) != nil {
 		return false
 	}
 	if _, err := h.svc.Artifacts.Get(ctx, src.ID, path); err != nil {
@@ -190,20 +194,24 @@ func chunkOffset(r *http.Request) (int64, error) {
 func (h *handler) patchUpload(w http.ResponseWriter, r *http.Request, t *target) {
 	rp, sess, err := h.session(r, t)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	offset, err := chunkOffset(r)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
-	sess, err = h.svc.Blobs.AppendChunk(r.Context(), rp.ID, sess.ID, offset, r.Body, rp.Local.MaxUploadSize)
+	id := sess.ID
+	sess, err = h.svc.Blobs.AppendChunk(r.Context(), rp.ID, id, offset, r.Body, rp.Local.MaxUploadSize)
 	if err != nil {
+		if errors.Is(err, blob.ErrBadOffset) && sess == nil { // another chunk won the race: report where it ended
+			sess, _ = h.svc.Blobs.Session(r.Context(), rp.ID, id)
+		}
 		if errors.Is(err, blob.ErrBadOffset) && sess != nil {
 			w.Header().Set("Range", fmt.Sprintf("0-%d", max(sess.Size-1, 0)))
 		}
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	h.uploadAccepted(w, t, sess, http.StatusAccepted)
@@ -214,12 +222,16 @@ func (h *handler) finishUpload(w http.ResponseWriter, r *http.Request, t *target
 	ctx := r.Context()
 	rp, sess, err := h.session(r, t)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	d := r.URL.Query().Get("digest")
 	if !validDigest(d) {
-		writeError(w, h.svc, errCode{http.StatusBadRequest, "DIGEST_INVALID", "finish the upload with ?digest=sha256:<hex>"})
+		h.fail(w, r, errCode{http.StatusBadRequest, "DIGEST_INVALID", "finish the upload with ?digest=sha256:<hex>"})
+		return
+	}
+	if err := h.authorize(r, rp, t.path(dirBlobs, d), auth.Deploy); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	var u *blob.Upload
@@ -230,22 +242,22 @@ func (h *handler) finishUpload(w http.ResponseWriter, r *http.Request, t *target
 		if r.ContentLength != 0 {
 			offset, oerr := chunkOffset(r)
 			if oerr != nil {
-				writeError(w, h.svc, oerr)
+				h.fail(w, r, oerr)
 				return
 			}
 			if sess, err = h.svc.Blobs.AppendChunk(ctx, rp.ID, sess.ID, offset, r.Body, rp.Local.MaxUploadSize); err != nil {
-				writeError(w, h.svc, err)
+				h.fail(w, r, err)
 				return
 			}
 		}
 		u, err = h.svc.Blobs.FinishSession(ctx, sess, blob.Expect{Digest: d, Size: -1})
 	}
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if err := h.storeBlob(ctx, r, rp, t, u); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if err := h.svc.Blobs.DeleteSession(ctx, rp.ID, sess.ID); err != nil && !errors.Is(err, blob.ErrSessionNotFound) {
@@ -257,7 +269,7 @@ func (h *handler) finishUpload(w http.ResponseWriter, r *http.Request, t *target
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request, t *target) {
 	_, sess, err := h.session(r, t)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	h.uploadAccepted(w, t, sess, http.StatusNoContent)
@@ -266,11 +278,11 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request, t *target
 func (h *handler) cancelUpload(w http.ResponseWriter, r *http.Request, t *target) {
 	rp, sess, err := h.session(r, t)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if err := h.svc.Blobs.DeleteSession(r.Context(), rp.ID, sess.ID); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

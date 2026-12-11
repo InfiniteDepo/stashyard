@@ -173,10 +173,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			}
 			return name, a.Auth.ClientIP(r)
 		},
-		Changed: func() { a.enqueue(vuln.ReevaluateJobKind) },
-		Scanner: imageScanner(cfg.Vulnerabilities.Trivy, log),
-		ScanTTL: cfg.Vulnerabilities.Trivy.RescanAfter,
-		Logger:  log,
+		Changed:     func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner:     imageScanner(cfg.Vulnerabilities.Trivy, log),
+		ScanTTL:     cfg.Vulnerabilities.Trivy.RescanAfter,
+		ScanTimeout: cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
+		Logger:      log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
@@ -229,7 +230,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	portal.Register(a.Server.Mux())
 	format.Mount(a.Server.Mux(), &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
-		Gate: a.Vuln, Log: log,
+		Gate: a.Vuln, Log: log, PublicURL: cfg.Server.PublicURL, TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
+		Pool: a.Pool,
 	})
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
@@ -333,7 +335,7 @@ func OpenStorage(ctx context.Context, c config.Storage) (storage.Driver, error) 
 func (a *App) runGC(ctx context.Context, _ jobs.Job) error {
 	gc := a.Config.GC
 	st, err := a.Blobs.GC(ctx, blob.GCOptions{Grace: gc.Grace, UploadGrace: gc.UploadGrace}, a.Log)
-	a.Log.Info("garbage collection finished", "blobs", st.Blobs, "orphans", st.Orphans, "uploads", st.Uploads,
+	a.Log.Info("garbage collection finished", "blobs", st.Blobs, "orphans", st.Orphans, "uploads", st.Uploads, "sessions", st.Sessions,
 		"bytesFreed", st.BytesFreed, "errors", st.Errors)
 	if d, ok := a.Storage.(*fs.Driver); ok {
 		cutoff := time.Now().Add(-gc.UploadGrace)

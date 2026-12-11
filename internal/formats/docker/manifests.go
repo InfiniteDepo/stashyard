@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
@@ -92,6 +95,11 @@ func parseManifest(body []byte, contentType string) (*manifest, manifestMeta, er
 		return nil, manifestMeta{}, errCode{http.StatusBadRequest, "MANIFEST_INVALID",
 			fmt.Sprintf("Content-Type %s does not match the manifest's mediaType %s", mt, m.MediaType)}
 	}
+	switch mt {
+	case mediaOCIManifest, mediaOCIIndex, mediaDockerManifest, mediaDockerList:
+	default:
+		return nil, manifestMeta{}, errCode{http.StatusBadRequest, "MANIFEST_INVALID", "unsupported manifest media type " + mt}
+	}
 	meta := manifestMeta{MediaType: mt, ArtifactType: m.ArtifactType, Annotations: m.Annotations}
 	if m.Subject != nil {
 		if !validDigest(m.Subject.Digest) {
@@ -121,19 +129,46 @@ func parseManifest(body []byte, contentType string) (*manifest, manifestMeta, er
 	return &m, meta, nil
 }
 
+// withoutForeignLayers returns the manifest without its foreign layers (layers with URLs, such as Windows base
+// layers), which the registry does not hold and the scanner cannot read.
+func withoutForeignLayers(raw []byte, man *manifest) ([]byte, error) {
+	if !slices.ContainsFunc(man.Layers, func(l descriptor) bool { return len(l.URLs) > 0 }) {
+		return raw, nil
+	}
+	var doc map[string]json.RawMessage
+	var layers []json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(doc["layers"], &layers); err != nil {
+		return nil, err
+	}
+	kept := layers[:0]
+	for i, l := range layers {
+		if len(man.Layers[i].URLs) == 0 {
+			kept = append(kept, l)
+		}
+	}
+	var err error
+	if doc["layers"], err = json.Marshal(kept); err != nil {
+		return nil, err
+	}
+	return json.Marshal(doc)
+}
+
 func digestOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (h *handler) getManifest(w http.ResponseWriter, r *http.Request, t *target) {
-	if err := h.authorize(r, t.rp, t.image+"/"+dirManifests, auth.Read); err != nil {
-		writeError(w, h.svc, err)
+	if err := h.authorize(r, t.rp, t.manifestPath(), auth.Read); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	a, err := h.findManifest(r, t.rp, t.image, t.ref, 0)
 	if err != nil {
-		writeError(w, h.svc, unknown(err, "MANIFEST_UNKNOWN", "manifest "+t.ref))
+		h.fail(w, r, unknown(err, "MANIFEST_UNKNOWN", "manifest "+t.ref))
 		return
 	}
 	if !h.gate(w, r, t, a) {
@@ -170,7 +205,13 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 		if man.Config != nil {
 			cfgType = man.Config.MediaType
 		}
-		return &vuln.Image{Digest: a.Digest, MediaType: a.ContentType, ConfigMediaType: cfgType, Manifest: raw, Blobs: m.Blobs,
+		digest := a.Digest
+		if raw, err = withoutForeignLayers(raw, man); err != nil {
+			return nil, err
+		} else if d := digestOf(raw); d != a.Digest {
+			digest = d // the scanner sees a manifest without the layers stored elsewhere
+		}
+		return &vuln.Image{Digest: digest, MediaType: a.ContentType, ConfigMediaType: cfgType, Manifest: raw, Blobs: m.Blobs,
 			Open: func(ctx context.Context, digest string) (io.ReadCloser, error) {
 				b, err := h.findBlob(r.WithContext(ctx), t.rp, t.image, digest, 0)
 				if err != nil {
@@ -184,7 +225,7 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 	}
 	if err != nil {
 		h.svc.Log.Error("vulnerability check failed; refusing the pull", "repository", t.rp.Name, "path", a.Path, "err", err)
-		writeError(w, h.svc, errCode{http.StatusServiceUnavailable, "UNAVAILABLE", "vulnerability check unavailable; try again"})
+		h.fail(w, r, errCode{http.StatusServiceUnavailable, "UNAVAILABLE", "vulnerability check unavailable; try again"})
 		return false
 	}
 	if d != nil {
@@ -196,7 +237,7 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 	}
 	if msg, blocked := g.Verdict(r, t.rp, a.Path, a.Digest, d); blocked {
 		w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
-		writeError(w, h.svc, detailed{errCode{http.StatusForbidden, "DENIED", msg}, d})
+		h.fail(w, r, detailed{errCode{http.StatusForbidden, "DENIED", msg}, d})
 		return false
 	}
 	return true
@@ -217,7 +258,7 @@ func (h *handler) findManifest(r *http.Request, rp *repo.Repository, image, ref 
 	case repo.Remote:
 		return h.remoteManifest(r.Context(), rp, image, ref)
 	case repo.Virtual:
-		return h.inMembers(r, rp, image+"/"+dirManifests, depth, func(m *repo.Repository) (*artifact.Artifact, error) {
+		return h.inMembers(r, rp, refPath(image, ref), depth, func(m *repo.Repository) (*artifact.Artifact, error) {
 			return h.findManifest(r, m, image, ref, depth+1)
 		})
 	}
@@ -239,7 +280,7 @@ func (h *handler) inMembers(r *http.Request, rp *repo.Repository, path string, d
 		if err == nil {
 			return a, nil
 		}
-		if !isNotFound(err) && firstErr == nil {
+		if !isNotFound(err) && !errors.Is(err, remote.ErrAuth) && firstErr == nil { // a member we cannot reach is skipped
 			firstErr = err
 		}
 	}
@@ -276,25 +317,25 @@ func (h *handler) deployTarget(r *http.Request, rp *repo.Repository, path string
 
 func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target) {
 	ctx := r.Context()
-	rp, err := h.deployTarget(r, t.rp, t.image+"/"+dirManifests)
+	rp, err := h.deployTarget(r, t.rp, t.manifestPath())
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxManifestSize+1))
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if len(body) > maxManifestSize {
-		writeError(w, h.svc, errCode{http.StatusRequestEntityTooLarge, "SIZE_INVALID", "manifests are limited to 4 MiB"})
+		h.fail(w, r, errCode{http.StatusRequestEntityTooLarge, "SIZE_INVALID", "manifests are limited to 4 MiB"})
 		return
 	}
 	digest := digestOf(body)
 	tag := ""
 	if validDigest(t.ref) {
 		if t.ref != digest {
-			writeError(w, h.svc, errCode{http.StatusBadRequest, "DIGEST_INVALID", "the manifest's digest is " + digest})
+			h.fail(w, r, errCode{http.StatusBadRequest, "DIGEST_INVALID", "the manifest's digest is " + digest})
 			return
 		}
 	} else {
@@ -302,7 +343,7 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 	}
 	_, meta, err := parseManifest(body, r.Header.Get("Content-Type"))
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	// Everything the manifest references must already be in this image, so pulls never miss a part. Touching the
@@ -315,8 +356,11 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 		refs = append(refs, t.image+"/"+dirManifests+"/"+d)
 	}
 	missing, err := h.svc.Artifacts.Touch(ctx, rp.ID, refs)
+	if err == nil && len(missing) > 0 && t.rp.Kind == repo.Virtual {
+		missing, err = h.adopt(r, t.rp, rp, missing)
+	}
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if len(missing) > 0 {
@@ -324,36 +368,46 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 		if strings.Contains(missing[0], "/"+dirManifests+"/") {
 			what = "manifest " + path.Base(missing[0]) + " referenced by the index"
 		}
-		writeError(w, h.svc, errCode{http.StatusBadRequest, "MANIFEST_BLOB_UNKNOWN", what + " is not in this image; push it first"})
+		h.fail(w, r, errCode{http.StatusBadRequest, "MANIFEST_BLOB_UNKNOWN", what + " is not in this image; push it first"})
 		return
 	}
-	if tag != "" && !rp.Local.AllowOverwrite {
+	immutable := func() error {
 		if old, err := h.svc.Artifacts.Get(ctx, rp.ID, t.path(dirTags, tag)); err == nil && old.Digest != digest {
-			writeError(w, h.svc, errCode{http.StatusConflict, "DENIED",
-				fmt.Sprintf("tag %s already points at %s and repository %s does not allow overwrites", tag, old.Digest, rp.Name)})
+			return errCode{http.StatusConflict, "DENIED",
+				fmt.Sprintf("tag %s already points at %s and repository %s does not allow overwrites", tag, old.Digest, rp.Name)}
+		}
+		return nil
+	}
+	if tag != "" && !rp.Local.AllowOverwrite {
+		if err := immutable(); err != nil {
+			h.fail(w, r, err)
 			return
 		}
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(body), blob.Expect{Digest: digest, Size: int64(len(body))})
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	actor := h.svc.Auth.Actor(r)
 	if _, err := h.svc.Artifacts.Put(ctx, rp.ID, t.path(dirManifests, digest), u, artifact.PutOptions{
 		ContentType: meta.MediaType, Overwrite: true, Metadata: metaJSON, UploadedBy: actor,
 	}); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if tag != "" {
-		if err := h.tagManifest(ctx, rp.ID, t.image, tag, digest, meta.MediaType, actor); err != nil {
-			writeError(w, h.svc, err)
+		err := h.tagManifest(ctx, rp.ID, t.image, tag, digest, meta.MediaType, actor, rp.Local.AllowOverwrite)
+		if errors.Is(err, artifact.ErrExists) {
+			err = immutable() // a concurrent push set the tag first: fine if to the same manifest
+		}
+		if err != nil {
+			h.fail(w, r, err)
 			return
 		}
 	}
@@ -368,14 +422,76 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 	w.WriteHeader(http.StatusCreated)
 }
 
+// adopt links into the deploy target the parts of a push through a virtual repository that the client found in
+// another member (a blob it was told exists, so did not upload), with whatever those parts reference in turn.
+// It returns the paths still missing.
+func (h *handler) adopt(r *http.Request, virt, target *repo.Repository, missing []string) ([]string, error) {
+	ctx := r.Context()
+	var members []*repo.Repository
+	for _, name := range virt.Virtual.Members {
+		m, err := h.svc.Repos.Get(ctx, name)
+		if err == nil && m.Format == Name && m.Kind == repo.Local && m.ID != target.ID {
+			members = append(members, m)
+		}
+	}
+	var still []string
+	queue := slices.Clone(missing)
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(seen) < 10000 {
+		p := queue[0]
+		queue = queue[1:]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		var found *artifact.Artifact
+		for _, m := range members {
+			if h.authorize(r, m, p, auth.Read) != nil {
+				continue
+			}
+			if a, err := h.svc.Artifacts.Get(ctx, m.ID, p); err == nil {
+				found = a
+				break
+			}
+		}
+		if found == nil {
+			still = append(still, p)
+			continue
+		}
+		if _, err := h.svc.Artifacts.Link(ctx, target.ID, p, found.Digest, artifact.PutOptions{
+			ContentType: found.ContentType, Overwrite: true, Metadata: found.Metadata, UploadedBy: h.svc.Auth.Actor(r),
+		}); err != nil {
+			return nil, err
+		}
+		image, dir, _, _ := splitStored(p)
+		var m manifestMeta
+		if dir != dirManifests || json.Unmarshal(found.Metadata, &m) != nil {
+			continue
+		}
+		var refs []string
+		for _, d := range m.Blobs {
+			refs = append(refs, image+"/"+dirBlobs+"/"+d)
+		}
+		for _, d := range m.Manifests {
+			refs = append(refs, image+"/"+dirManifests+"/"+d)
+		}
+		more, err := h.svc.Artifacts.Touch(ctx, target.ID, refs)
+		if err != nil {
+			return nil, err
+		}
+		queue = append(queue, more...)
+	}
+	return still, nil
+}
+
 // tagManifest points tag at a stored manifest.
-func (h *handler) tagManifest(ctx context.Context, repoID int64, image, tag, digest, mediaType, actor string) error {
+func (h *handler) tagManifest(ctx context.Context, repoID int64, image, tag, digest, mediaType, actor string, overwrite bool) error {
 	tm, err := json.Marshal(tagMeta{Digest: digest, MediaType: mediaType})
 	if err != nil {
 		return err
 	}
 	_, err = h.svc.Artifacts.Link(ctx, repoID, image+"/"+dirTags+"/"+tag, digest, artifact.PutOptions{
-		ContentType: mediaType, Overwrite: true, Metadata: tm, UploadedBy: actor,
+		ContentType: mediaType, Overwrite: overwrite, Metadata: tm, UploadedBy: actor,
 	})
 	return err
 }
@@ -383,35 +499,35 @@ func (h *handler) tagManifest(ctx context.Context, repoID int64, image, tag, dig
 // deleteManifest deletes a tag, or a manifest and every tag pointing at it.
 func (h *handler) deleteManifest(w http.ResponseWriter, r *http.Request, t *target) {
 	ctx := r.Context()
-	if err := h.authorize(r, t.rp, t.image+"/"+dirManifests, auth.Delete); err != nil {
-		writeError(w, h.svc, err)
+	if err := h.authorize(r, t.rp, t.manifestPath(), auth.Delete); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	if t.rp.Kind != repo.Local {
-		writeError(w, h.svc, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", "delete from the local repository instead"})
+		h.fail(w, r, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", "delete from the local repository instead"})
 		return
 	}
 	if !validDigest(t.ref) {
 		if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, t.path(dirTags, t.ref)); err != nil {
-			writeError(w, h.svc, unknown(err, "MANIFEST_UNKNOWN", "tag "+t.ref))
+			h.fail(w, r, unknown(err, "MANIFEST_UNKNOWN", "tag "+t.ref))
 			return
 		}
 	} else {
 		tags, err := h.allUnder(ctx, t.rp.ID, t.image+"/"+dirTags+"/")
 		if err != nil {
-			writeError(w, h.svc, err)
+			h.fail(w, r, err)
 			return
 		}
 		for _, a := range tags {
 			if a.Digest == t.ref {
 				if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, a.Path); err != nil && !isNotFound(err) {
-					writeError(w, h.svc, err)
+					h.fail(w, r, err)
 					return
 				}
 			}
 		}
 		if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, t.path(dirManifests, t.ref)); err != nil {
-			writeError(w, h.svc, unknown(err, "MANIFEST_UNKNOWN", "manifest "+t.ref))
+			h.fail(w, r, unknown(err, "MANIFEST_UNKNOWN", "manifest "+t.ref))
 			return
 		}
 	}
@@ -475,12 +591,12 @@ func (h *handler) tagNames(r *http.Request, rp *repo.Repository, image string, d
 
 func (h *handler) listTags(w http.ResponseWriter, r *http.Request, t *target) {
 	if err := h.authorize(r, t.rp, t.image+"/"+dirTags, auth.Read); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	set := map[string]bool{}
 	if err := h.tagNames(r, t.rp, t.image, 0, set); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	names := make([]string, 0, len(set))
@@ -494,7 +610,7 @@ func (h *handler) listTags(w http.ResponseWriter, r *http.Request, t *target) {
 	if s := r.URL.Query().Get("n"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 {
-			writeError(w, h.svc, errCode{http.StatusBadRequest, "PAGINATION_NUMBER_INVALID", "n must be a non-negative number"})
+			h.fail(w, r, errCode{http.StatusBadRequest, "PAGINATION_NUMBER_INVALID", "n must be a non-negative number"})
 			return
 		}
 		if n < len(names) {
@@ -513,8 +629,8 @@ func (h *handler) listTags(w http.ResponseWriter, r *http.Request, t *target) {
 
 // referrers lists the manifests whose subject is the given digest, as an OCI image index.
 func (h *handler) referrers(w http.ResponseWriter, r *http.Request, t *target) {
-	if err := h.authorize(r, t.rp, t.image+"/"+dirManifests, auth.Read); err != nil {
-		writeError(w, h.svc, err)
+	if err := h.authorize(r, t.rp, t.manifestPath(), auth.Read); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	filter := r.URL.Query().Get("artifactType")
@@ -528,7 +644,7 @@ func (h *handler) referrers(w http.ResponseWriter, r *http.Request, t *target) {
 			}
 			for _, name := range rp.Virtual.Members {
 				m, err := h.svc.Repos.Get(r.Context(), name)
-				if err != nil || m.Format != Name || h.authorize(r, m, t.image+"/"+dirManifests, auth.Read) != nil {
+				if err != nil || m.Format != Name || h.authorize(r, m, t.manifestPath(), auth.Read) != nil {
 					continue
 				}
 				if err := collect(m, depth+1); err != nil {
@@ -556,7 +672,7 @@ func (h *handler) referrers(w http.ResponseWriter, r *http.Request, t *target) {
 		return nil
 	}
 	if err := collect(t.rp, 0); err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	if filter != "" {

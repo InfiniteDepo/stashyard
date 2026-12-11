@@ -26,6 +26,8 @@ var (
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
 	ErrHeld        = errors.New("artifact is under legal hold")
+
+	errUnchanged = errors.New("artifact unchanged")
 )
 
 // Artifact is one stored file.
@@ -175,13 +177,19 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: %s", ErrHeld, path) // the conflicting row is held, so it was not updated
+		if errors.Is(err, pgx.ErrNoRows) { // the conflicting row is held, so it was not updated
+			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2",
+				repoID, path))
+			if err == nil && held.Digest == digest {
+				a = held
+				return errUnchanged // the same content again: nothing to change, so roll back the new reference
+			}
+			return fmt.Errorf("%w: %s", ErrHeld, path)
 		}
 		a = got
 		return err
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
 	}
 	return a, nil

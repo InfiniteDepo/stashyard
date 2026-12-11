@@ -56,7 +56,7 @@ auth:
 apply:
   file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
-  key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials
+  key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials and registry tokens
 gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
   grace: 24h                      # STASHYARD_GC_GRACE: minimum age of an unreferenced blob before deletion
@@ -96,8 +96,8 @@ With S3, add a lifecycle rule to the bucket that aborts incomplete multipart upl
 (`AbortIncompleteMultipartUpload`): parts of an upload interrupted by a node crash are not cleaned up otherwise.
 
 Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upstream credentials cannot be decrypted
-without it. Single sign-on also needs it (login state is signed with a key derived from it), and every node must use
-the same key.
+without it. Single sign-on also needs it (login state is signed with a key derived from it), as do anonymous Docker
+pulls (registry tokens are sealed with it), and every node must use the same key.
 
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 

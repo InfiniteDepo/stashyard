@@ -114,6 +114,13 @@ func TestRunTrashRestoreAndHolds(t *testing.T) {
 	if _, err := e.artifacts.Put(e.ctx, libs.ID, "old/held.tgz", u, artifact.PutOptions{Overwrite: true}); !errors.Is(err, artifact.ErrHeld) {
 		t.Errorf("overwrite held: %v", err)
 	}
+	held, err := e.artifacts.Get(e.ctx, libs.ID, "old/held.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := e.artifacts.Link(e.ctx, libs.ID, "old/held.tgz", held.Digest, artifact.PutOptions{Overwrite: true}); err != nil || !a.UpdatedAt.Equal(held.UpdatedAt) {
+		t.Errorf("relink held with the same content: %v", err) // a no-op, so identical re-pushes succeed
+	}
 	if err := e.repos.Delete(e.ctx, "libs"); !errors.Is(err, repo.ErrHeld) {
 		t.Errorf("delete repository with holds: %v", err)
 	}

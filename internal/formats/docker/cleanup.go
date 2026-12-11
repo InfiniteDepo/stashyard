@@ -34,7 +34,7 @@ func init() { cleanup.RegisterPlanner(Name, planCleanup) }
 // splitStored splits a stored path into image, folder (_tags, _manifests or _blobs) and name. ok is false for
 // paths of another shape.
 func splitStored(p string) (image, dir, name string, ok bool) {
-	i := strings.LastIndex(p, "/_")
+	i := strings.Index(p, "/_") // image name components never start with "_", but tags may
 	if i <= 0 {
 		return "", "", "", false
 	}
@@ -263,6 +263,7 @@ func planCleanup(p *repo.CleanupPolicy, items []cleanup.Item, external map[int64
 		}
 	}
 
+	linkDependencies(out, metas)
 	slices.SortFunc(out, func(a, b cleanup.Candidate) int { return strings.Compare(a.Path, b.Path) })
 	plan := &cleanup.Plan{Delete: out, Scanned: len(items), KeptForever: rootPlan.KeptForever,
 		Protected: rootPlan.Protected, Rules: rootPlan.Rules}
@@ -284,6 +285,51 @@ func planCleanup(p *repo.CleanupPolicy, items []cleanup.Item, external map[int64
 		plan.Bytes += c.Size
 	}
 	return plan
+}
+
+// linkDependencies records, on each deleted manifest and blob, the deleted tags and manifests that reference it,
+// so a run deletes tags first, then manifests from the top down, then blobs, and keeps whatever a skipped delete
+// still references.
+func linkDependencies(out []cleanup.Candidate, metas map[imageKey]manifestMeta) {
+	ids := map[string]int64{}
+	for _, c := range out {
+		ids[c.Path] = c.ID
+	}
+	refs := map[int64][]int64{}
+	ref := func(from int64, image, dir, digest string) {
+		if id, ok := ids[image+"/"+dir+"/"+digest]; ok && id != from {
+			refs[id] = append(refs[id], from)
+		}
+	}
+	for _, c := range out {
+		image, dir, name, ok := splitStored(c.Path)
+		if !ok {
+			continue
+		}
+		switch dir {
+		case dirTags:
+			d := c.Digest
+			var tm tagMeta
+			if len(c.Meta) > 0 && json.Unmarshal(c.Meta, &tm) == nil && tm.Digest != "" {
+				d = tm.Digest
+			}
+			ref(c.ID, image, dirManifests, d)
+		case dirManifests:
+			m := metas[imageKey{image, name}]
+			for _, d := range m.Blobs {
+				ref(c.ID, image, dirBlobs, d)
+			}
+			for _, d := range m.Manifests {
+				ref(c.ID, image, dirManifests, d)
+			}
+			if m.Subject != "" {
+				ref(c.ID, image, dirManifests, m.Subject)
+			}
+		}
+	}
+	for i := range out {
+		out[i].DependsOn = refs[out[i].ID]
+	}
 }
 
 // ruleFor returns the rule that decides for path, and its label.

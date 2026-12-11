@@ -112,6 +112,10 @@ What a run deletes follows from the tags it deletes:
   references at all (an abandoned push) go after a day, when a cleanup rule covers the image;
 - a `keep` tag protects everything it reaches, and so does a legal hold on a tag, manifest or layer.
 
+A run deletes from the top down: tags first, then manifests (indexes before their platform manifests, referrers
+before their subject), then layers. If a delete is skipped because the artifact changed since planning, everything
+it references stays too, so nothing kept ever points at a missing manifest or layer.
+
 The preview lists the tags, manifests and layers a run deletes; each tag's reason says how many manifests and blobs
 go with it, and the space reported counts only the layers unique to the deleted tags (content another image or
 repository still uses frees nothing). Restore an image from the trash with its folder (`-prefix team/app/`), so its

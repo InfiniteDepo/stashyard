@@ -94,26 +94,45 @@ type target struct {
 // path joins the image, a reserved folder and a name into an artifact path.
 func (t *target) path(dir, name string) string { return t.image + "/" + dir + "/" + name }
 
+// manifestPath is the stored path a manifest reference names, which permissions are checked on: the tag, or the
+// manifest itself for a digest.
+func (t *target) manifestPath() string { return refPath(t.image, t.ref) }
+
+func refPath(image, ref string) string {
+	if validDigest(ref) {
+		return image + "/" + dirManifests + "/" + ref
+	}
+	return image + "/" + dirTags + "/" + ref
+}
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Docker-Distribution-API-Version", "registry/2.0")
 	rest, ok := strings.CutPrefix(r.URL.Path, "/v2")
 	if !ok {
-		writeError(w, h.svc, errCode{http.StatusNotFound, "NOT_FOUND", "use the registry API at /v2/"})
+		h.fail(w, r, errCode{http.StatusNotFound, "NOT_FOUND", "use the registry API at /v2/"})
 		return
 	}
 	rest = strings.TrimPrefix(rest, "/")
-	if rest == "" {
+	if !h.useToken(r) {
+		h.fail(w, r, fmt.Errorf("%w: invalid or expired registry token", auth.ErrUnauthenticated))
+		return
+	}
+	switch {
+	case rest == "":
 		h.ping(w, r)
+		return
+	case rest == tokenPath && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		h.issueToken(w, r)
 		return
 	}
 	name, kind, ref, ok := splitPath(rest)
 	if !ok {
-		writeError(w, h.svc, errCode{http.StatusNotFound, "NOT_FOUND", "unknown registry endpoint"})
+		h.fail(w, r, errCode{http.StatusNotFound, "NOT_FOUND", "unknown registry endpoint"})
 		return
 	}
 	t, err := h.parse(r, name, kind, ref)
 	if err != nil {
-		writeError(w, h.svc, err)
+		h.fail(w, r, err)
 		return
 	}
 	switch {
@@ -142,14 +161,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case kind == "referrers" && r.Method == http.MethodGet:
 		h.referrers(w, r, t)
 	default:
-		writeError(w, h.svc, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", r.Method + " is not supported here"})
+		h.fail(w, r, errCode{http.StatusMethodNotAllowed, "UNSUPPORTED", r.Method + " is not supported here"})
 	}
 }
 
 // ping answers the version check. Clients send it first; a 401 with a challenge tells them to log in.
 func (h *handler) ping(w http.ResponseWriter, r *http.Request) {
 	if h.svc.Auth.Actor(r) == "anonymous" {
-		writeError(w, h.svc, fmt.Errorf("%w: log in with a username and password or API key", auth.ErrUnauthenticated))
+		h.fail(w, r, fmt.Errorf("%w: log in with a username and password or API key", auth.ErrUnauthenticated))
 		return
 	}
 	httpx.JSON(w, http.StatusOK, struct{}{})
@@ -253,7 +272,7 @@ type ociError struct {
 }
 
 // writeError writes err as an OCI error body. Codes come from errCode, or from the core errors mapped here.
-func writeError(w http.ResponseWriter, svc *format.Services, err error) {
+func writeError(w http.ResponseWriter, svc *format.Services, err error, challenge string) {
 	var ec errCode
 	var detail any
 	var d detailed
@@ -293,7 +312,7 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error) {
 		}
 	}
 	if ec.status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", `Basic realm="stashyard"`)
+		w.Header().Set("WWW-Authenticate", challenge)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(ec.status)

@@ -321,28 +321,77 @@ func (s *Service) execute(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repo
 		return err
 	}
 	trash, retention := rp.Cleanup.TrashFor(rp.Kind)
-	for start := 0; start < len(plan.Delete); start += batchSize {
-		batch := plan.Delete[start:min(start+batchSize, len(plan.Delete))]
-		n, bytes, err := s.deleteBatch(ctx, conn, rp, rec, batch, trash, retention)
-		if err != nil {
-			return err
+	// Delete in rounds: a candidate goes once everything that references it is gone, and is skipped if any of
+	// those was skipped.
+	planned := make(map[int64]bool, len(plan.Delete))
+	for _, c := range plan.Delete {
+		planned[c.ID] = true
+	}
+	gone, skipped := map[int64]bool{}, map[int64]bool{}
+	pending := plan.Delete
+	for len(pending) > 0 {
+		var ready, later []Candidate
+		for _, c := range pending {
+			switch waiting, blocked := deps(c, planned, gone, skipped); {
+			case blocked:
+				skipped[c.ID] = true
+				rec.Skipped++
+			case waiting:
+				later = append(later, c)
+			default:
+				ready = append(ready, c)
+			}
 		}
-		if trash {
-			rec.Trashed += n
-		} else {
-			rec.Deleted += n
+		if len(ready) == 0 { // a reference cycle: leave the rest
+			rec.Skipped += len(later)
+			return nil
 		}
-		rec.Bytes += bytes
-		rec.Skipped += len(batch) - n
+		for start := 0; start < len(ready); start += batchSize {
+			batch := ready[start:min(start+batchSize, len(ready))]
+			deleted, bytes, err := s.deleteBatch(ctx, conn, rp, rec, batch, trash, retention)
+			if err != nil {
+				return err
+			}
+			for _, id := range deleted {
+				gone[id] = true
+			}
+			for _, c := range batch {
+				if !gone[c.ID] {
+					skipped[c.ID] = true
+				}
+			}
+			if trash {
+				rec.Trashed += len(deleted)
+			} else {
+				rec.Deleted += len(deleted)
+			}
+			rec.Bytes += bytes
+			rec.Skipped += len(batch) - len(deleted)
+		}
+		pending = later
 	}
 	return nil
 }
 
+// deps reports whether a candidate still waits for a planned candidate that references it, and whether one of
+// those was skipped.
+func deps(c Candidate, planned, gone, skipped map[int64]bool) (waiting, blocked bool) {
+	for _, id := range c.DependsOn {
+		switch {
+		case skipped[id]:
+			return false, true
+		case planned[id] && !gone[id]:
+			waiting = true
+		}
+	}
+	return waiting, false
+}
+
 // deleteBatch deletes the planned artifacts that are unchanged since planning (not overwritten, not put under
-// hold), moving them to the trash if it is on, with an audit entry for each naming its rule. It returns the count
+// hold), moving them to the trash if it is on, with an audit entry for each naming its rule. It returns the IDs
 // and size deleted.
 func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repository, rec *RunRecord,
-	batch []Candidate, trash bool, retention time.Duration) (int, int64, error) {
+	batch []Candidate, trash bool, retention time.Duration) ([]int64, int64, error) {
 	ids := make([]int64, len(batch))
 	updated := make([]time.Time, len(batch))
 	digests := make([]string, len(batch))
@@ -350,7 +399,7 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 	for i, c := range batch {
 		ids[i], updated[i], digests[i], rules[i] = c.ID, c.Updated, c.Digest, c.Rule
 	}
-	var n int
+	var deleted []int64
 	var bytes int64
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `WITH c AS (
@@ -374,10 +423,10 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 					jsonb_build_object('rule', rule, 'run', $9::bigint, 'trash', $6::boolean, 'size', size)
 				FROM d
 			)
-			SELECT count(*), coalesce(sum(size), 0) FROM d`,
-			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&n, &bytes)
+			SELECT coalesce(array_agg(id), '{}'), coalesce(sum(size), 0) FROM d`,
+			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&deleted, &bytes)
 	})
-	return n, bytes, err
+	return deleted, bytes, err
 }
 
 // Runs returns the repository's most recent runs, newest first.

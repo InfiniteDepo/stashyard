@@ -125,6 +125,32 @@ func TestPlanCleanup(t *testing.T) {
 		t.Errorf("bytes %d, want %d", plan.Bytes, bytes)
 	}
 
+	// Each delete waits for the deletes that reference it: tags, then manifests top-down, then blobs.
+	pathOf := map[int64]string{}
+	for _, c := range plan.Delete {
+		pathOf[c.ID] = c.Path
+	}
+	deps := map[string][]string{}
+	for _, c := range plan.Delete {
+		for _, id := range c.DependsOn {
+			deps[c.Path] = append(deps[c.Path], pathOf[id])
+		}
+		slices.Sort(deps[c.Path])
+	}
+	for path, want := range map[string][]string{
+		"multi/_tags/old":             nil,
+		"multi/_manifests/" + d("1d"): {"multi/_tags/old"},
+		"multi/_manifests/" + d("ma"): {"multi/_manifests/" + d("1d")},
+		"multi/_blobs/" + d("ba"):     {"multi/_manifests/" + d("ma")},
+		"app/_manifests/" + d("01"):   {"app/_manifests/" + d("51"), "app/_tags/v1"},
+		"app/_blobs/" + d("a2"):       {"app/_manifests/" + d("01")},
+		"app/_blobs/" + d("0f"):       nil,
+	} {
+		if !slices.Equal(deps[path], want) {
+			t.Errorf("%s depends on %v, want %v", path, deps[path], want)
+		}
+	}
+
 	// Deleting the subject's last tag by name keeps a referrer that is itself tagged, and with it the subject.
 	items = append(items, cleanup.Item{ID: 1000, Path: "app/_tags/sig", Digest: d("51"), Size: 1, Updated: recent,
 		Meta: json.RawMessage(`{"digest":"` + d("51") + `"}`)})
@@ -144,6 +170,7 @@ func TestPlanCleanup(t *testing.T) {
 func TestSplitStored(t *testing.T) {
 	for _, tc := range []struct{ in, image, dir, name string }{
 		{"a/b/_tags/v1", "a/b", dirTags, "v1"},
+		{"a/b/_tags/_prod", "a/b", dirTags, "_prod"},
 		{"a/_manifests/sha256:x", "a", dirManifests, "sha256:x"},
 		{"a/_blobs/sha256:x", "a", dirBlobs, "sha256:x"},
 		{"a/_other/x", "", "", ""},

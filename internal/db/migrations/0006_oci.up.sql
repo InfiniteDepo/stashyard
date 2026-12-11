@@ -23,5 +23,7 @@ CREATE TABLE image_scans (
     digest     text PRIMARY KEY,
     scanner    text NOT NULL,
     findings   jsonb NOT NULL DEFAULT '[]',
-    scanned_at timestamptz NOT NULL DEFAULT now()
+    scanned_at timestamptz NOT NULL DEFAULT now(),
+    -- The last failed background rescan, which delays the next one.
+    attempted_at timestamptz
 );

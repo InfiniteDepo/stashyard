@@ -35,7 +35,9 @@ type Options struct {
 	Scanner ImageScanner
 	// ScanTTL is how long an image scan stands before a pull rescans in the background (default 24h).
 	ScanTTL time.Duration
-	Logger  *slog.Logger
+	// ScanTimeout bounds one image scan, including waiting for another node's (default 15m).
+	ScanTimeout time.Duration
+	Logger      *slog.Logger
 }
 
 // Gate checks downloads against advisories and policies.
@@ -62,8 +64,12 @@ func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
 		if opts.ScanTTL <= 0 {
 			opts.ScanTTL = DefaultScanTTL
 		}
-		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, log: opts.Logger.Info,
-			now: func() time.Time { return g.now() }, pending: map[string]bool{}}
+		if opts.ScanTimeout <= 0 {
+			opts.ScanTimeout = 15 * time.Minute
+		}
+		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, timeout: opts.ScanTimeout,
+			log: opts.Logger.Info, now: func() time.Time { return g.now() }, pending: map[string]bool{},
+			flights: map[string]*scanFlight{}}
 	}
 	if bus != nil {
 		bus.Subscribe(Topic, func(string) { g.reset() })

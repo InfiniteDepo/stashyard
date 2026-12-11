@@ -52,6 +52,9 @@ type Candidate struct {
 	Item
 	Rule   string `json:"rule"`
 	Reason string `json:"reason"`
+	// DependsOn lists the IDs of candidates that reference this one. A run deletes it only after all of them, and
+	// skips it if any of them is skipped, so nothing kept ever points at a deleted artifact.
+	DependsOn []int64 `json:"-"`
 }
 
 // RuleSummary counts what one rule deletes.

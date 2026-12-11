@@ -192,3 +192,24 @@ func TestScheduleNext(t *testing.T) {
 		t.Errorf("spec = %s %s", s.Spec(), (*repo.CleanupSchedule)(nil).Spec())
 	}
 }
+
+func TestDeps(t *testing.T) {
+	planned := map[int64]bool{1: true, 2: true, 3: true}
+	for _, tc := range []struct {
+		name            string
+		on              []int64
+		gone, skipped   map[int64]bool
+		waiting, blocks bool
+	}{
+		{"no references", nil, nil, nil, false, false},
+		{"referrer pending", []int64{1}, nil, nil, true, false},
+		{"referrer gone", []int64{1}, map[int64]bool{1: true}, nil, false, false},
+		{"referrer skipped", []int64{1, 2}, map[int64]bool{1: true}, map[int64]bool{2: true}, false, true},
+		{"referrer not planned", []int64{9}, nil, nil, false, false},
+	} {
+		waiting, blocked := deps(Candidate{DependsOn: tc.on}, planned, tc.gone, tc.skipped)
+		if waiting != tc.waiting || blocked != tc.blocks {
+			t.Errorf("%s: waiting %v blocked %v", tc.name, waiting, blocked)
+		}
+	}
+}
