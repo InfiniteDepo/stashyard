@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package metrics defines Stashyard's Prometheus metrics (docs/observability.md). The counters and histograms are
+// process-wide and updated where the work happens; the gauges that read cluster state (database pool, job queue,
+// storage usage) are collected per node at scrape time by a Collector.
+package metrics
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+const namespace = "stashyard"
+
+// Latency buckets in seconds: from a cached metadata hit (milliseconds) to a multi-GB layer upload (minutes).
+var durationBuckets = []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300}
+
+var (
+	// HTTPRequests counts finished HTTP requests.
+	HTTPRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "http_requests_total",
+		Help: "HTTP requests by handler, format, repository, repository kind, method and status code.",
+	}, []string{"handler", "format", "repository", "kind", "method", "code"})
+	// HTTPDuration observes request latency, from the request line to the last byte of the response.
+	HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "http_request_duration_seconds",
+		Help:    "HTTP request latency by handler, format and repository kind.",
+		Buckets: durationBuckets,
+	}, []string{"handler", "format", "kind"})
+	// HTTPResponseBytes counts response body bytes.
+	HTTPResponseBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "http_response_bytes_total",
+		Help: "HTTP response body bytes by handler, format and repository kind.",
+	}, []string{"handler", "format", "kind"})
+	// HTTPInFlight is the number of requests being served.
+	HTTPInFlight = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "http_requests_in_flight",
+		Help: "HTTP requests being served.",
+	})
+
+	// CacheRequests counts successful requests to remote and virtual repositories, by whether this node had to
+	// contact an upstream to answer (miss) or not (hit).
+	CacheRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "cache_requests_total",
+		Help: "Successful requests to remote and virtual repositories by result (hit: served without contacting an upstream).",
+	}, []string{"format", "repository", "result"})
+
+	// UpstreamRequests counts single HTTP requests to upstreams, by result (the status code, or "error").
+	UpstreamRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_requests_total",
+		Help: "HTTP requests to upstreams by upstream host, method and result (status code, or error).",
+	}, []string{"host", "method", "result"})
+	// UpstreamDuration observes the time to an upstream's response headers.
+	UpstreamDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "upstream_request_duration_seconds",
+		Help:    "Time to an upstream's response headers by upstream host.",
+		Buckets: durationBuckets,
+	}, []string{"host"})
+	// UpstreamRetries counts retried upstream downloads and resumed bodies.
+	UpstreamRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_retries_total",
+		Help: "Upstream requests retried after a transient failure, and bodies resumed with a Range request, by upstream host.",
+	}, []string{"host"})
+	// UpstreamFetches counts upstream fetches (all attempts of one download or document) by outcome.
+	UpstreamFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_fetches_total",
+		Help: "Upstream fetches (with their retries) by upstream host and result: ok, not_found, auth, canceled or error.",
+	}, []string{"host", "result"})
+	// UpstreamBytes counts bytes received from upstreams.
+	UpstreamBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_received_bytes_total",
+		Help: "Response body bytes received from upstreams by upstream host.",
+	}, []string{"host"})
+	// UpstreamShared counts callers that did not fetch themselves because another one was already fetching
+	// the same file: on this node (node) or on another node (cluster).
+	UpstreamShared = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_singleflight_shared_total",
+		Help: "Fetches answered by another caller's fetch of the same file, on this node (scope=node) or another (scope=cluster).",
+	}, []string{"scope"})
+
+	// StorageOps counts object store operations.
+	StorageOps = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "storage_operations_total",
+		Help: "Object store operations by operation and result (ok, not_found, error).",
+	}, []string{"operation", "result"})
+	// StorageDuration observes object store operation latency (for get, until the object is open).
+	StorageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "storage_operation_duration_seconds",
+		Help:    "Object store operation latency by operation (get: until the object is open; put: the whole upload).",
+		Buckets: durationBuckets,
+	}, []string{"operation"})
+	// StorageWrittenBytes counts bytes written to the object store.
+	StorageWrittenBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "storage_written_bytes_total",
+		Help: "Bytes written to the object store.",
+	})
+
+	// JobRuns counts background job runs on this node.
+	JobRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "job_runs_total",
+		Help: "Background job runs on this node by kind and result (succeeded, retry, failed, released, lease_lost).",
+	}, []string{"kind", "result"})
+	// JobDuration observes background job run time.
+	JobDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "job_duration_seconds",
+		Help:    "Background job run time by kind.",
+		Buckets: durationBuckets,
+	}, []string{"kind"})
+
+	// VulnDecisions counts vulnerability gate decisions on downloads.
+	VulnDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "vuln_gate_decisions_total",
+		Help: "Vulnerability gate decisions on downloads by repository and outcome (allowed, reported, blocked, error).",
+	}, []string{"repository", "outcome"})
+	// VulnScanDuration observes container image scans.
+	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
+		Help:    "Container image scan time by scanner and result (ok, error).",
+		Buckets: []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
+	}, []string{"scanner", "result"})
+)
+
+// all is every process-wide metric.
+var all = []prometheus.Collector{
+	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
+	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
+	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnScanDuration,
+}

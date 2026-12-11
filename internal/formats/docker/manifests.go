@@ -280,6 +280,7 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 	}
 	if err != nil {
 		h.svc.Log.Error("vulnerability check failed; refusing the pull", "repository", t.rp.Name, "path", a.Path, "err", err)
+		vuln.CheckFailed(t.rp)
 		h.fail(w, r, errCode{http.StatusServiceUnavailable, "UNAVAILABLE", "vulnerability check unavailable; try again"})
 		return false
 	}

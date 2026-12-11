@@ -30,6 +30,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
 	"github.com/infinitedepo/stashyard/internal/remote"
@@ -42,6 +43,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
 	"github.com/infinitedepo/stashyard/internal/system"
+	"github.com/infinitedepo/stashyard/internal/tracing"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
@@ -96,12 +98,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 
 	a := &App{Config: cfg, Log: log, Pool: pool, Storage: driver}
-	a.Blobs = blob.NewStore(pool, driver)
+	a.Blobs = blob.NewStore(pool, metrics.Storage(driver))
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout, Logger: log,
+		Trace: cfg.Tracing,
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)
@@ -218,8 +221,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		Checkers:          []server.Checker{db.Checker{Pool: pool}, storageChecker{driver}},
-		Middleware:        a.Auth.Middleware,
+		Middleware:        a.middleware,
 	})
+	if cfg.Metrics.Enabled {
+		reg := metrics.NewRegistry(metrics.NewCollector(pool, log))
+		a.Server.Mux().Handle("GET /metrics", metrics.Handler(reg, cfg.Metrics.Token, log))
+	}
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
@@ -244,6 +251,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	ok = true
 	return a, nil
+}
+
+// middleware wraps every request: a trace span (when tracing is on), metrics, then the caller's identity.
+func (a *App) middleware(h http.Handler) http.Handler {
+	h = metrics.Middleware(a.Auth.Middleware(h))
+	if a.Config.Tracing {
+		h = tracing.Handler(h)
+	}
+	return h
 }
 
 const pruneJobKind = "jobs.prune"

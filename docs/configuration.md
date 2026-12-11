@@ -19,6 +19,9 @@ server:
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
+metrics:                          # Prometheus metrics (docs/observability.md)
+  enabled: true                   # STASHYARD_METRICS_ENABLED: serve /metrics
+  token: ""                       # STASHYARD_METRICS_TOKEN: if set, scrapes must send it as a bearer token
 database:
   url: postgres://stashyard:secret@db.example.org:5432/stashyard   # STASHYARD_DATABASE_URL (required)
   maxConns: 32                    # STASHYARD_DATABASE_MAX_CONNS
@@ -108,6 +111,10 @@ an internal Nexus, Harbor or Artifactory may redirect downloads to internal obje
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
 
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
+
+OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
+when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
+[observability](observability.md).
 
 ## Users, API keys and permissions
 

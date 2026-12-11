@@ -23,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/logging"
+	"github.com/infinitedepo/stashyard/internal/tracing"
 )
 
 const usage = `Usage: stashyard <command> [flags]
@@ -129,6 +130,24 @@ func serve(ctx context.Context, args []string, stderr io.Writer, lookup config.L
 	ln, err := lc.Listen(ctx, "tcp", cfg.Server.Listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	if tracing.Enabled(tracing.LookupEnv(lookup)) {
+		shutdown, err := tracing.Setup(ctx, cfg.Node.ID, log)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("tracing: %w", err)
+		}
+		defer func() {
+			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := shutdown(c); err != nil {
+				log.Warn("flush traces", "err", err)
+			}
+		}()
+		cfg.Tracing = true
 	}
 	a, err := app.New(ctx, cfg, log)
 	if err != nil {

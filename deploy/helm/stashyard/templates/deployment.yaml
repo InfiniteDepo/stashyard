@@ -38,6 +38,11 @@ spec:
     metadata:
       annotations:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- if and .Values.metrics.enabled .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -94,6 +99,8 @@ spec:
               value: {{ printf "%ds" (int .Values.shutdownTimeoutSeconds) | quote }}
             - name: STASHYARD_TRUST_PROXY_HEADERS
               value: {{ .Values.trustProxyHeaders | quote }}
+            - name: STASHYARD_METRICS_ENABLED
+              value: {{ .Values.metrics.enabled | quote }}
             {{- with .Values.publicURL }}
             - name: STASHYARD_PUBLIC_URL
               value: {{ . | quote }}

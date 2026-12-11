@@ -177,6 +177,22 @@ probes:
 # traffic to stop arriving (Kubernetes 1.30 or newer), and their grace period is 25 seconds longer than this.
 shutdownTimeoutSeconds: 30
 
+# Prometheus metrics at /metrics on the http port (docs/observability.md).
+metrics:
+  # STASHYARD_METRICS_ENABLED. To require a bearer token, set STASHYARD_METRICS_TOKEN with extraEnv (from a
+  # Secret) and give the ServiceMonitor the same Secret in bearerTokenSecret.
+  enabled: true
+  # Annotates pods with prometheus.io/scrape, /port and /path, for Prometheus setups that discover pods that way.
+  podAnnotations: true
+  # A prometheus-operator ServiceMonitor (needs its CRDs).
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    # e.g. {name: stashyard-metrics, key: token}
+    bearerTokenSecret: {}
+
 podAnnotations: {}
 podLabels: {}
 podSecurityContext:

@@ -81,6 +81,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Install on Proxmox VE](docs/install/proxmox.md)
 - [Configuration](docs/configuration.md)
 - [Configuration as code](docs/config-as-code.md)
+- [Observability (metrics, Grafana dashboard, tracing, health)](docs/observability.md)
 - [Generic files](docs/formats/generic.md)
 - [Docker and OCI images](docs/formats/docker.md)
 - [npm packages](docs/formats/npm.md)

@@ -15,6 +15,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/cache"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -214,11 +215,9 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	d, err := g.Check(r.Context(), rp, a)
 	if err != nil {
 		g.opts.Logger.Error("vulnerability check failed; refusing the download", "repository", rp.Name, "path", a.Path, "err", err)
+		CheckFailed(rp)
 		httpx.JSON(w, http.StatusServiceUnavailable, httpx.ErrorBody{Error: "vulnerability check unavailable; try again"})
 		return false
-	}
-	if d == nil || !d.Failed {
-		return true
 	}
 	msg, blocked := g.Verdict(r, rp, a.Path, a.Digest, d)
 	if !blocked {
@@ -230,19 +229,25 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	return false
 }
 
+// CheckFailed counts a download refused because its vulnerability check could not be made.
+func CheckFailed(rp *repo.Repository) { metrics.VulnDecisions.WithLabelValues(rp.Name, "error").Inc() }
+
 // Verdict records a failed decision in the event log and reports whether the download is refused, with the
 // message to show the client: the findings, a link to the details and how to request an exception. Formats with
 // their own error bodies (the registry API) use it in place of Guard.
 func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string, d *Decision) (string, bool) {
 	if d == nil || !d.Failed {
+		metrics.VulnDecisions.WithLabelValues(rp.Name, "allowed").Inc()
 		return "", false
 	}
 	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
 		g.record(r, d)
 	}
 	if !d.Blocked {
+		metrics.VulnDecisions.WithLabelValues(rp.Name, "reported").Inc()
 		return "", false
 	}
+	metrics.VulnDecisions.WithLabelValues(rp.Name, "blocked").Inc()
 	details, request := "", ""
 	if g.opts.PublicURL != "" {
 		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
