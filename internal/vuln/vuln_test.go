@@ -30,6 +30,11 @@ func TestParsePURL(t *testing.T) {
 		"pkg:apk/alpine/openssl@3.1.4-r0?distro=3.18.4":              {Ecosystem: "Alpine:v3.18", Name: "openssl", Version: "3.1.4-r0"},
 		"pkg:rpm/almalinux/openssl@3.0.7-1.el9?distro=almalinux-9.3": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "3.0.7-1.el9"},
 		"pkg:rpm/rocky/openssl@3.0.7-1.el9?distro=rocky-9":           {Ecosystem: "Rocky Linux:9", Name: "openssl", Version: "3.0.7-1.el9"},
+		// The epoch qualifier becomes part of the version, as OSV writes RPM versions.
+		"pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "1:3.0.7-27.el9"},
+		"pkg:rpm/almalinux/bash@5.1.8-9.el9?distro=almalinux-9&epoch=0":     {Ecosystem: "AlmaLinux:9", Name: "bash", Version: "5.1.8-9.el9"},
+		// Package URLs lower-case golang namespaces; names are compared in lower case.
+		"pkg:golang/github.com/BurntSushi/toml@v1.3.2": {Ecosystem: "Go", Name: "github.com/burntsushi/toml", Version: "v1.3.2"},
 	}
 	for in, want := range ok {
 		got, err := ParsePURL(in)
@@ -67,6 +72,8 @@ func TestComparers(t *testing.T) {
 		"Alpine:v3.18":  {{"3.1.4-r0", "3.1.4-r1"}, {"1.2_rc1", "1.2"}},
 		"AlmaLinux:9":   {{"1.0-1.el9", "1.0-2.el9"}, {"1.0-1", "1:0.1-1"}},
 		"Rocky Linux:9": {{"3.0.7-1.el9", "3.0.7-16.el9"}},
+		// Composer patch releases sort after the release they patch.
+		"Packagist": {{"2.4.3", "2.4.3-p1"}, {"2.4.3-p1", "2.4.3-p2"}, {"2.4.3-p2", "2.4.4"}, {"2.4.3-patch1", "2.4.4"}},
 	}
 	for eco, pairs := range less {
 		cmp := comparerFor(eco)
@@ -131,6 +138,31 @@ func TestAffectedMatch(t *testing.T) {
 	}
 	if ok, _ := g.Match("v1.4.2"); ok {
 		t.Error("Go fixed version affected")
+	}
+	// A fix we cannot parse makes the range unknowable: it is skipped rather than left open forever.
+	u := Affected{Ecosystem: "npm", Ranges: []Range{{Type: "SEMVER", Events: ev("i", "0", "f", "not-a-version")}}}
+	if ok, _ := u.Match("9.9.9"); ok {
+		t.Error("range with an unparseable fix matched")
+	}
+	// Composer: 2.4.3 is affected when the fix is 2.4.3-p2; an OSV record's name matches whatever case it uses.
+	m := Affected{Ecosystem: "Packagist", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "2.4.3-p2")}}}
+	for v, want := range map[string]bool{"2.4.3": true, "2.4.3-p1": true, "2.4.3-p2": false, "2.4.4": false} {
+		if ok, _ := m.Match(v); ok != want {
+			t.Errorf("Packagist Match(%s) = %v, want %v", v, ok, want)
+		}
+	}
+	if NormalizeName("Go", "github.com/BurntSushi/toml") != "github.com/burntsushi/toml" {
+		t.Error("Go names are not compared in lower case")
+	}
+	// RPM with an epoch: a patched epoch-1 build is not affected by a fix written with its epoch.
+	r := Affected{Ecosystem: "AlmaLinux:9", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "1:3.0.7-24.el9")}}}
+	pkg, _ := ParsePURL("pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1")
+	if ok, _ := r.Match(pkg.Version); ok {
+		t.Error("patched epoch-1 RPM matched")
+	}
+	pkg, _ = ParsePURL("pkg:rpm/almalinux/openssl@3.0.7-20.el9?distro=almalinux-9&epoch=1")
+	if ok, _ := r.Match(pkg.Version); !ok {
+		t.Error("vulnerable epoch-1 RPM not matched")
 	}
 }
 
@@ -353,5 +385,22 @@ func TestExceptionValidateAndConstraints(t *testing.T) {
 				t.Errorf("%q matches %s = %v", expr, v, !want)
 			}
 		}
+	}
+}
+
+func TestExceptionAcceptsBundledFindings(t *testing.T) {
+	low := Exception{Advisories: []string{"CVE-2024-0002"}}
+	one := &Finding{ID: "CVE-2024-0002", Aliases: []string{"GHSA-aaaa-bbbb-cccc"}}
+	if !low.acceptsFinding(one) || !(&Exception{Advisories: []string{"GHSA-aaaa-bbbb-cccc"}}).acceptsFinding(one) {
+		t.Error("one issue: naming any of its ids should accept it")
+	}
+	// A finding bundling two CVEs is accepted only when both are named.
+	bundle := &Finding{ID: "CVE-2024-0001", Aliases: []string{"CVE-2024-0002", "DSA-5000-1"}}
+	if low.acceptsFinding(bundle) || (&Exception{Advisories: []string{"DSA-5000-1"}}).acceptsFinding(bundle) {
+		t.Error("an exception for one CVE waived another merged with it")
+	}
+	if !(&Exception{Advisories: []string{"CVE-2024-0001", "CVE-2024-0002"}}).acceptsFinding(bundle) ||
+		!(&Exception{Advisories: []string{"*"}}).acceptsFinding(bundle) {
+		t.Error("naming every CVE (or *) should accept the bundle")
 	}
 }

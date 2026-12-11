@@ -13,6 +13,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -157,18 +158,9 @@ const (
 // WriteSBOM writes a software bill of materials of rp's artifacts with package coordinates: CycloneDX 1.6 JSON
 // (with known vulnerabilities) or SPDX 2.3 JSON.
 func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, format string) error {
-	var rows []ReportRow
-	after := ""
-	for {
-		page, err := g.Report(ctx, rp, after, 1000, false)
-		if err != nil {
-			return err
-		}
-		rows = append(rows, page...)
-		if len(page) < 1000 {
-			break
-		}
-		after = page[len(page)-1].Path
+	rows, err := g.ReportAll(ctx, rp, false)
+	if err != nil {
+		return err
 	}
 	now := g.now().UTC().Format(time.RFC3339)
 	enc := json.NewEncoder(w)
@@ -180,6 +172,33 @@ func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, 
 		return enc.Encode(spdxDoc(rp, rows, now))
 	}
 	return invalid("format must be cyclonedx or spdx")
+}
+
+// MaxReportRows caps whole-repository reports (CSV and SBOMs), which are built in memory.
+const MaxReportRows = 100_000
+
+// ErrTooManyRows means a whole-repository report would exceed MaxReportRows.
+var ErrTooManyRows = fmt.Errorf("%w: too many results for one report (more than %d artifacts); use the paged JSON report",
+	httpx.ErrBadRequest, MaxReportRows)
+
+// ReportAll returns every report row of the repository, or ErrTooManyRows past MaxReportRows.
+func (g *Gate) ReportAll(ctx context.Context, rp *repo.Repository, failedOnly bool) ([]ReportRow, error) {
+	var rows []ReportRow
+	after := ""
+	for {
+		page, err := g.Report(ctx, rp, after, 1000, failedOnly)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+		if len(rows) > MaxReportRows {
+			return nil, ErrTooManyRows
+		}
+		if len(page) < 1000 {
+			return rows, nil
+		}
+		after = page[len(page)-1].Path
+	}
 }
 
 func cycloneDX(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
@@ -334,4 +353,10 @@ func (s *Store) EventSummary(ctx context.Context, repository, interval string, s
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// PruneEvents deletes events older than age.
+func (s *Store) PruneEvents(ctx context.Context, age time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM vuln_events WHERE at < now() - make_interval(secs => $1)`, age.Seconds())
+	return tag.RowsAffected(), err
 }

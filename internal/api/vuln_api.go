@@ -289,16 +289,20 @@ func (a *api) deleteException(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// eventsAccess allows admins every event, and others the events of a repository they can read.
-func (a *api) eventsAccess(r *http.Request, repository string) error {
+// eventsAccess checks that the caller may see events: admins for all, readers for one repository. private
+// reports whether they may also see who downloaded and from where (admins, and managers of the repository).
+func (a *api) eventsAccess(r *http.Request, repository string) (private bool, err error) {
 	if repository == "" {
-		return a.Auth.Admin(r)
+		return true, a.Auth.Admin(r)
 	}
 	rp, err := a.Repos.Get(r.Context(), repository)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return a.Auth.Authorize(r, rp, "", auth.Read)
+	if err := a.Auth.Authorize(r, rp, "", auth.Read); err != nil {
+		return false, err
+	}
+	return a.Auth.Authorize(r, rp, "", auth.Manage) == nil, nil
 }
 
 func parseSince(s string, def time.Duration) (time.Time, error) {
@@ -319,7 +323,8 @@ type eventList struct {
 
 func (a *api) vulnEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if err := a.eventsAccess(r, q.Get("repository")); err != nil {
+	private, err := a.eventsAccess(r, q.Get("repository"))
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -346,6 +351,11 @@ func (a *api) vulnEvents(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
+	if !private {
+		for i := range evs {
+			evs[i].Actor, evs[i].IP = "", ""
+		}
+	}
 	out := eventList{Events: evs}
 	if len(evs) == f.Limit {
 		out.Next = evs[len(evs)-1].ID
@@ -361,7 +371,7 @@ type eventSummary struct {
 // vulnEventSummary counts blocked and reported downloads per hour or day, for the dashboard.
 func (a *api) vulnEventSummary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if err := a.eventsAccess(r, q.Get("repository")); err != nil {
+	if _, err := a.eventsAccess(r, q.Get("repository")); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -427,23 +437,14 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 	}
 	failedOnly := q.Get("status") == vuln.StatusFailed
 	if format == "csv" {
+		all, err := a.Vuln.ReportAll(r.Context(), rp, failedOnly)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
-		after := q.Get("after")
 		var buf bytes.Buffer
-		var all []vuln.ReportRow
-		for {
-			rows, err := a.Vuln.Report(r.Context(), rp, after, limit, failedOnly)
-			if err != nil {
-				a.fail(w, err)
-				return
-			}
-			all = append(all, rows...)
-			if len(rows) < limit {
-				break
-			}
-			after = rows[len(rows)-1].Path
-		}
 		if err := vuln.WriteReportCSV(&buf, all); err != nil {
 			a.fail(w, err)
 			return

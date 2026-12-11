@@ -1027,8 +1027,8 @@ components:
         severity: {type: string}
         advisories: {type: array, items: {type: string}}
         rules: {type: array, items: {type: string}}
-        actor: {type: string}
-        ip: {type: string}
+        actor: {type: string, description: Only for admins and managers of the repository}
+        ip: {type: string, description: Only for admins and managers of the repository}
     Action:
       type: string
       enum: [read, annotate, deploy, delete, manage, scan-exception]

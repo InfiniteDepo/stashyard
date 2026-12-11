@@ -156,6 +156,13 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 // order; introduced turns the range on, fixed and versions above last_affected turn it off. It also returns the
 // fixed versions of this range that are above version.
 func matchRange(cmp comparer, events []RangeEvent, version string) (bool, []string) {
+	for _, e := range events {
+		if v := e.version(); v != "0" && v != "" {
+			if _, ok := cmp(v, v); !ok {
+				return false, nil // an event we cannot order makes the whole range unknowable; skip it
+			}
+		}
+	}
 	evs := slices.Clone(events)
 	slices.SortStableFunc(evs, func(x, y RangeEvent) int {
 		xv, yv := x.version(), y.version()

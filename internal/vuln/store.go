@@ -191,6 +191,10 @@ func (s *Store) ImportZip(ctx context.Context, feed string, r io.ReaderAt, size 
 		if src.parsed == 0 && len(zr.File) > 0 {
 			return fmt.Errorf("%w: no OSV records in %d files", ErrInvalidFeed, len(zr.File))
 		}
+		if src.parsed > 0 && len(src.ids) == 0 {
+			// Most likely another ecosystem's export: importing it would empty this feed.
+			return fmt.Errorf("%w: none of the %d OSV records affect %s packages", ErrInvalidFeed, src.parsed, feed)
+		}
 		stmts := []string{
 			`INSERT INTO vuln_advisories (id, aliases, summary, severity, score, published, modified, refs)
 				SELECT DISTINCT ON (id) id, aliases, summary, severity, score, published, modified, refs FROM osv_in
@@ -285,7 +289,9 @@ func (o *osvSource) rows(f *zip.File) ([][]any, error) {
 		o.ids = map[string]bool{}
 	}
 	severity, score := recordSeverity(rec.Severity, rec.DatabaseSpecific)
-	aliases := slices.Concat(rec.Aliases, rec.Upstream)
+	// Only true aliases: "upstream" lists related issues (a distro advisory bundling several CVEs), and merging on
+	// it would fold distinct vulnerabilities into one finding.
+	aliases := slices.Clone(rec.Aliases)
 	slices.Sort(aliases)
 	aliases = nonNil(slices.DeleteFunc(slices.Compact(aliases), func(a string) bool { return a == rec.ID }))
 	refs := make([]string, 0, len(rec.References))

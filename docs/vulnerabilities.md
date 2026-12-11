@@ -16,7 +16,9 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   RubyGems, Debian, Alpine, RPM). Advisories describing the same issue (a GHSA and its CVE) are merged into one
   finding, named by the CVE when there is one.
 - **Severity** is the advisory's own rating, otherwise computed from its CVSS v3 or v4 vector, otherwise the
-  distribution's priority; findings with no rating are `unknown`.
+  distribution's priority; findings with no rating are `unknown`. Advisories scored only with CVSS v2 count as
+  `unknown` too. Many Debian and Alpine advisories carry no severity, so the default policy
+  (`[critical, high]`) lets them pass: add `unknown` to `severities` to block them.
 
 Blocking is checked live at download time, so a version that becomes vulnerable is blocked as soon as the advisory
 is imported. A background job also re-evaluates stored artifacts after each change, for the reports.
@@ -49,6 +51,9 @@ repositories:
 | `licenses` | none |
 | `minAge` | none |
 
+With `fixedOnly` (the default for remote repositories), a vulnerability with no fixed version does not count. That
+includes advisories that list affected versions one by one, without a range that names a fix.
+
 A virtual repository applies its own policy to what it serves, whichever member holds the artifact. When the gate
 cannot reach the advisory database, downloads fail with `503` rather than being let through.
 
@@ -69,7 +74,8 @@ An exception accepts a known risk for a while. It names:
 - a repository, or `*` for all (admins only);
 - a package URL without a version (`pkg:npm/lodash`) with an optional version constraint
   (`<4.17.21`, `>=1.2, <1.3`, `=1.2.3`), or an artifact digest (`sha256:...`);
-- the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`);
+- the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`). When a
+  finding carries several CVE ids, every one of them must be listed: accepting one never waives another;
 - a reason, and an expiry no more than `vulnerabilities.exceptionMaxLifetime` ahead (365 days by default).
 
 Exceptions apply to downloads through the repository they name: for content served through a virtual repository,
@@ -92,7 +98,10 @@ curl -u admin:$TOKEN -T lodash-4.17.20.tgz \
   http://localhost:8080/generic/files/lodash-4.17.20.tgz
 ```
 
-Files without coordinates are not checked.
+Files without coordinates are not checked. The coordinates are trusted as given: anyone who can deploy to the
+repository decides what package a file is, so a wrong or missing package URL hides a vulnerable file from the gate.
+Uploads with package URLs the gate cannot check (an unsupported type, a missing version or distro) are refused
+with `400`.
 
 ## Reports and SBOMs
 
@@ -104,8 +113,11 @@ stashyard admin vuln sbom npm-remote -format cyclonedx              # CycloneDX 
 ```
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
-([OpenAPI](../api/openapi.yaml)). Blocked and reported downloads are recorded as events
-(`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`). A virtual repository's report
+([OpenAPI](../api/openapi.yaml)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
+report beyond that. Blocked and reported downloads (not `HEAD` requests) are recorded as events
+(`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
+of a repository see its events without the user and IP address; admins and the repository's managers see those
+too. Deleting a repository deletes its exceptions. A virtual repository's report
 and SBOM cover the artifacts it stores itself (cached remote content), not its members'.
 
 ## Air-gapped installs

@@ -113,6 +113,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		if n > 0 {
 			log.Info("pruned expired sessions and keys", "count", n)
 		}
+		if err != nil {
+			return err
+		}
+		n, err = a.Vuln.Store().PruneEvents(ctx, vulnEventRetention)
+		if n > 0 {
+			log.Info("pruned vulnerability events", "count", n)
+		}
 		return err
 	})
 
@@ -212,6 +219,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 }
 
 const pruneJobKind = "jobs.prune"
+
+// vulnEventRetention is how long blocked and reported download events are kept.
+const vulnEventRetention = 90 * 24 * time.Hour
 
 // enqueue queues a job of kind unless one is already queued or running, and wakes a worker.
 func (a *App) enqueue(kind string) {

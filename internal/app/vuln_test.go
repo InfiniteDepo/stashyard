@@ -72,6 +72,11 @@ func TestVulnerabilityGate(t *testing.T) {
 	mustDo(t, 201, "PUT", a+"/generic/js/readme.txt", "no package", admin)
 	mustDo(t, 400, "PUT", a+"/generic/js/bad.tgz", "x", map[string]string{"Authorization": "Bearer " + token,
 		"X-Stashyard-Package": "lodash 1.0"})
+	// Coordinates the gate cannot check are refused rather than stored and served unchecked.
+	if r := mustDo(t, 400, "PUT", a+"/generic/js/thing.bin", "x", map[string]string{"Authorization": "Bearer " + token,
+		"X-Stashyard-Package": "pkg:generic/thing@1.0"}); !strings.Contains(string(r.body), "unsupported package type") {
+		t.Errorf("unsupported purl = %s", r.body)
+	}
 
 	// Blocked on both nodes, with a message clients can show; HEAD too.
 	for _, base := range []string{a, b} {
@@ -130,7 +135,7 @@ func TestVulnerabilityGate(t *testing.T) {
 	if exc.Approver != "sec" {
 		t.Errorf("approver = %q", exc.Approver)
 	}
-	mustDo(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz", "", nil) // the other node sees it at once
+	eventually(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz") // the other node sees it after NOTIFY
 	var el struct{ Exceptions []struct{ ID int64 } }
 	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/exceptions", "", devAuth).json(t, &el)
 	if len(el.Exceptions) != 1 {
@@ -139,12 +144,12 @@ func TestVulnerabilityGate(t *testing.T) {
 	mustDo(t, 200, "GET", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", devAuth)
 	mustDo(t, 403, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", devAuth)
 	mustDo(t, 204, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", secAuth)
-	mustDo(t, 403, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz", "", nil)
+	eventually(t, 403, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz")
 
 	// Report-only serves the download and records it.
 	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true,
 		"vulnerabilities":{"mode":"report-only"}}`, admin)
-	mustDo(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz", "", nil)
+	eventually(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz") // config reaches b through NOTIFY
 	mustDo(t, 400, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local",
 		"vulnerabilities":{"mode":"sometimes"}}`, admin)
 
@@ -168,21 +173,26 @@ func TestVulnerabilityGate(t *testing.T) {
 
 	// Events: admins see all, readers see their repository's.
 	var evs struct {
-		Events []struct{ Outcome, Repository, Actor string }
+		Events []struct{ Outcome, Repository, Actor, IP string }
 	}
 	waitFor(t, func() bool {
 		mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events", "", admin).json(t, &evs)
-		return len(evs.Events) >= 7
+		return len(evs.Events) >= 6
 	})
 	outcomes := map[string]int{}
 	for _, e := range evs.Events {
 		outcomes[e.Outcome]++
 	}
-	if outcomes["reported"] != 1 || outcomes["blocked"] < 6 {
+	if outcomes["reported"] != 1 || outcomes["blocked"] < 5 || evs.Events[0].IP == "" {
 		t.Errorf("events = %+v", evs.Events)
 	}
 	mustDo(t, 403, "GET", a+"/api/v1/vulnerabilities/events", "", devAuth)
-	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events?repository=js", "", devAuth)
+	// Readers see their repository's events, but not who downloaded or from where.
+	evs.Events = nil
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events?repository=js", "", devAuth).json(t, &evs)
+	if len(evs.Events) == 0 || evs.Events[0].IP != "" || evs.Events[0].Actor != "" {
+		t.Errorf("reader events = %+v", evs.Events)
+	}
 	var sum struct {
 		Buckets []struct{ Blocked, Reported int }
 	}
@@ -252,9 +262,42 @@ func TestVulnerabilityGate(t *testing.T) {
 	if st.Generation < 2 || len(st.Feeds) != 1 || st.Feeds[0].Advisories != 2 {
 		t.Errorf("status = %+v", st)
 	}
+	// An empty severities list counts none, rather than inheriting the default.
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true,
+		"vulnerabilities":{"severities":[]}}`, admin)
+	eventually(t, 200, "GET", a+"/generic/js/lodash/4.17.21/lodash.tgz")
+
+	// Deleting a repository deletes its exceptions, so they never apply to a new repository of the same name.
+	mustDo(t, 201, "POST", a+"/api/v1/vulnerabilities/exceptions", strings.Replace(excBody, `"js"`, `"strict"`, 1), admin)
+	mustDo(t, 204, "DELETE", a+"/api/v1/repositories/strict", "", admin)
+	var left struct{ Exceptions []struct{ Repository string } }
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/exceptions", "", admin).json(t, &left)
+	for _, e := range left.Exceptions {
+		if e.Repository == "strict" {
+			t.Errorf("exception survived its repository: %+v", left)
+		}
+	}
+
 	mustDo(t, 403, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", string(next), devAuth)
 	mustDo(t, 400, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", "not a zip", admin)
 	mustDo(t, 202, "POST", a+"/api/v1/vulnerabilities/refresh", "", admin)
+}
+
+// eventually retries an anonymous request for up to 5 seconds until it returns code, for changes that reach other
+// nodes asynchronously through LISTEN/NOTIFY.
+func eventually(t *testing.T, code int, method, url string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := do(t, method, url, nil, nil)
+		if r.code == code {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s %s = %d %s, want %d", method, url, r.code, r.body, code)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func waitFor(t *testing.T, cond func() bool) {

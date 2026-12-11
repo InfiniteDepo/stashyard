@@ -71,6 +71,9 @@ func ParsePURL(s string) (Package, error) {
 		return Package{}, fmt.Errorf("package URL %q has no version", s)
 	}
 	out := Package{PURL: p.ToString(), Version: p.Version}
+	if epoch := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && epoch != "" && epoch != "0" && !strings.Contains(p.Version, ":") {
+		out.Version = epoch + ":" + p.Version // OSV writes RPM versions with their epoch, e.g. 1:3.0.7-24.el9
+	}
 	name := p.Name
 	if p.Namespace != "" {
 		switch p.Type {
@@ -155,7 +158,9 @@ func NormalizeName(ecosystem, name string) string {
 	switch baseEcosystem(ecosystem) {
 	case "PyPI":
 		return pypiSep.ReplaceAllString(strings.ToLower(name), "-")
-	case "NuGet", "Packagist", "ConanCenter":
+	case "NuGet", "Packagist", "ConanCenter", "Go":
+		// Go module paths are case-sensitive, but package URLs lower-case the golang namespace
+		// (github.com/BurntSushi/toml becomes github.com/burntsushi/toml), so both sides are compared in lower case.
 		return strings.ToLower(name)
 	}
 	return name
@@ -191,9 +196,23 @@ func comparerFor(ecosystem string) comparer {
 		return wrap(apk.NewVersion, func(a, b apk.Version) int { return a.Compare(b) })
 	case "AlmaLinux", "Rocky Linux", "Red Hat":
 		return func(a, b string) (int, bool) { return rpm.NewVersion(a).Compare(rpm.NewVersion(b)), true }
+	case "Packagist":
+		c := wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
+		return func(a, b string) (int, bool) { return c(composerPatch(a), composerPatch(b)) }
 	default: // NuGet, Packagist, ConanCenter, CRAN and others with dotted numeric versions
 		return wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 	}
+}
+
+var composerPatchRE = regexp.MustCompile(`(?i)[-.]?(?:p|patch)(\d+)$`)
+
+// composerPatch turns Composer's patch suffix into an extra numeric component, so 2.4.3-p2 sorts after 2.4.3 (and
+// before 2.4.4) instead of as a pre-release.
+func composerPatch(v string) string {
+	if loc := composerPatchRE.FindStringSubmatchIndex(v); loc != nil && loc[0] > 0 {
+		return v[:loc[0]] + "." + v[loc[2]:loc[3]]
+	}
+	return v
 }
 
 func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {

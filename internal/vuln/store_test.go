@@ -148,6 +148,35 @@ func TestImportAndQuery(t *testing.T) {
 	if n, err := st.ImportUpload(ctx, "PyPI", bytes.NewReader(zipOf(t)), 1<<20); err != nil || n != 0 {
 		t.Errorf("empty export: %d %v", n, err)
 	}
+	// Another ecosystem's export is refused instead of emptying the feed.
+	maven := zipOf(t, osv("GHSA-mvn0-0000-0000", nil, "Maven", "org.example:lib", "HIGH", map[string]string{"introduced": "0"}))
+	if _, err := st.ImportZip(ctx, "npm", bytes.NewReader(maven), int64(len(maven)), "x"); !errors.Is(err, vuln.ErrInvalidFeed) {
+		t.Errorf("wrong ecosystem export: %v", err)
+	}
+	if fs := findings(t, vuln.NewGate(st, nil, vuln.Options{}), "pkg:npm/minimist@1.2.5"); len(fs) != 1 {
+		t.Errorf("feed changed by a refused export: %+v", fs)
+	}
+}
+
+// A distribution advisory's "upstream" list names related CVEs, not aliases: findings are not merged on it.
+func TestUpstreamIsNotAnAlias(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	dsa := osv("DSA-5000-1", nil, "Debian:12", "openssl", "", map[string]string{"introduced": "0"},
+		map[string]string{"fixed": "3.0.15-1"})
+	dsa["upstream"] = []string{"CVE-2024-0001", "CVE-2024-0002"}
+	critical := osv("CVE-2024-0001", nil, "Debian:12", "openssl", "CRITICAL", map[string]string{"introduced": "0"},
+		map[string]string{"fixed": "3.0.15-1"})
+	low := osv("CVE-2024-0002", nil, "Debian:12", "openssl", "LOW", map[string]string{"introduced": "0"},
+		map[string]string{"fixed": "3.0.15-1"})
+	data := zipOf(t, dsa, critical, low)
+	if _, err := st.ImportZip(ctx, "Debian", bytes.NewReader(data), int64(len(data)), "e"); err != nil {
+		t.Fatal(err)
+	}
+	fs := findings(t, vuln.NewGate(st, nil, vuln.Options{}), "pkg:deb/debian/openssl@3.0.11-1?distro=debian-12")
+	if len(fs) != 3 {
+		t.Fatalf("findings = %+v, want DSA and both CVEs separately", fs)
+	}
 }
 
 func TestRefreshHTTPAndDirectory(t *testing.T) {
@@ -250,4 +279,19 @@ func TestExceptionsStore(t *testing.T) {
 		t.Errorf("get deleted: %v", err)
 	}
 	_ = repo.VulnBlock
+}
+
+func TestPruneEvents(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	st := vuln.NewStore(pool)
+	for _, age := range []string{"100 days", "1 day"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO vuln_events (at, repository, path, purl, outcome, severity, advisories,
+			rules, actor, ip) VALUES (now() - $1::interval, 'js', 'a', '', 'blocked', 'high', '{}', '{}', '', '')`, age); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := st.PruneEvents(ctx, 90*24*time.Hour); err != nil || n != 1 {
+		t.Errorf("pruned %d, %v", n, err)
+	}
 }

@@ -106,8 +106,9 @@ const (
 type VulnPolicy struct {
 	// Mode is block, report-only or off.
 	Mode string `json:"mode,omitempty" yaml:"mode"`
-	// Severities that count: any of critical, high, medium, low, unknown.
-	Severities []string `json:"severities,omitempty" yaml:"severities"`
+	// Severities that count: any of critical, high, medium, low, unknown. Unset (null) inherits; an empty list
+	// counts none.
+	Severities []string `json:"severities" yaml:"severities"`
 	// FixedOnly counts only vulnerabilities that have a fixed version. Unset means true for remote repositories
 	// and false otherwise.
 	FixedOnly *bool `json:"fixedOnly,omitempty" yaml:"fixedOnly"`
@@ -338,7 +339,9 @@ func (r *Repository) Clone() *Repository {
 // Clone returns a deep copy.
 func (p *VulnPolicy) Clone() *VulnPolicy {
 	c := *p
-	c.Severities = append([]string(nil), p.Severities...)
+	if p.Severities != nil {
+		c.Severities = append([]string{}, p.Severities...) // an empty list (count none) must stay non-nil
+	}
 	if p.FixedOnly != nil {
 		v := *p.FixedOnly
 		c.FixedOnly = &v

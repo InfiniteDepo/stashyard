@@ -162,7 +162,9 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	if d == nil || !d.Failed {
 		return true
 	}
-	g.record(r, d)
+	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
+		g.record(r, d)
+	}
 	if !d.Blocked {
 		return true
 	}

@@ -149,8 +149,34 @@ func (e *Exception) matches(rp string, pkg *Package, digest string, now time.Tim
 	return true
 }
 
+// acceptsFinding reports whether the exception accepts the finding. Naming any of a finding's ids is enough when
+// the finding is one issue. A finding that carries several CVE ids (or, without CVEs, several GHSA ids) may
+// bundle distinct issues, so then every one of them must be named: accepting a low-severity CVE never waives a
+// critical one merged with it.
 func (e *Exception) acceptsFinding(f *Finding) bool {
-	return slices.ContainsFunc(e.Advisories, func(id string) bool { return id == "*" || f.HasID(id) })
+	if slices.Contains(e.Advisories, "*") {
+		return true
+	}
+	var primary []string
+	for _, prefix := range []string{"CVE-", "GHSA-"} {
+		for _, id := range append([]string{f.ID}, f.Aliases...) {
+			if strings.HasPrefix(id, prefix) && !slices.Contains(primary, id) {
+				primary = append(primary, id)
+			}
+		}
+		if len(primary) > 0 {
+			break
+		}
+	}
+	if len(primary) > 1 {
+		for _, id := range primary {
+			if !slices.Contains(e.Advisories, id) {
+				return false
+			}
+		}
+		return true
+	}
+	return slices.ContainsFunc(e.Advisories, f.HasID)
 }
 
 func (e *Exception) waives(rule string) bool { return slices.Contains(e.Rules, rule) }

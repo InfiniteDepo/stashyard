@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/package-url/packageurl-go"
-
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
@@ -31,6 +29,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // Name is the format identifier.
@@ -290,11 +289,13 @@ func packageFromHeaders(h http.Header) (*artifact.Package, error) {
 	}
 	pkg := &artifact.Package{}
 	if raw != "" {
-		p, err := packageurl.FromString(raw)
-		if err != nil || p.Version == "" {
-			return nil, fmt.Errorf("%w: %s must be a package URL with a version, e.g. pkg:npm/lodash@4.17.21", httpx.ErrBadRequest, headerPackage)
+		// Only coordinates the gate can check are accepted, so nothing is stored that would be served unchecked.
+		p, err := vuln.ParsePURL(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w (expected a package URL with a version, e.g. pkg:npm/lodash@4.17.21)",
+				httpx.ErrBadRequest, headerPackage, err)
 		}
-		pkg.PURL = p.ToString()
+		pkg.PURL = p.PURL
 	}
 	for l := range strings.SplitSeq(lic, ",") {
 		if l = strings.TrimSpace(l); l != "" {
