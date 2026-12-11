@@ -5,12 +5,14 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -64,6 +66,9 @@ func (a *api) tree(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
+	out.Entries = slices.DeleteFunc(out.Entries, func(e artifact.TreeEntry) bool {
+		return e.Folder && format.HiddenFolder(rp.Format, e.Name)
+	})
 	if len(out.Entries) > maxTreeEntries {
 		out.Entries, out.Truncated = out.Entries[:maxTreeEntries], true
 	}
@@ -216,6 +221,9 @@ func (a *api) search(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, h := range hits {
 		rp := byID[h.RepositoryID]
+		if format.Hidden(rp.Format, h.Path) {
+			continue
+		}
 		if checked[h.RepositoryID] {
 			if ok, err := a.Auth.Allowed(r.Context(), p, rp, h.Path, auth.Read); err != nil || !ok {
 				continue

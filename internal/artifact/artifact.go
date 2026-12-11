@@ -26,6 +26,8 @@ var (
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
 	ErrHeld        = errors.New("artifact is under legal hold")
+
+	errUnchanged = errors.New("artifact unchanged")
 )
 
 // Artifact is one stored file.
@@ -119,6 +121,21 @@ type PutOptions struct {
 // visible on every node. The upload is discarded if the commit fails.
 func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Upload, opts PutOptions) (*Artifact, error) {
 	defer u.Discard(ctx)
+	return s.insert(ctx, repoID, path, u.Digest, opts, func(tx pgx.Tx) (int64, error) {
+		return u.Size, s.blobs.Commit(ctx, tx, u)
+	})
+}
+
+// Link creates the artifact at path for a blob that is already stored (blob.ErrNotFound if it is not), without
+// copying content: a cross-repository mount, or a second name for the same bytes.
+func (s *Store) Link(ctx context.Context, repoID int64, path, digest string, opts PutOptions) (*Artifact, error) {
+	return s.insert(ctx, repoID, path, digest, opts, func(tx pgx.Tx) (int64, error) {
+		return s.blobs.Reference(ctx, tx, digest)
+	})
+}
+
+// insert writes the artifact row in one transaction with ref, which records the blob and returns its size.
+func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, opts PutOptions, ref func(pgx.Tx) (int64, error)) (*Artifact, error) {
 	if err := ValidatePath(path); err != nil {
 		return nil, err
 	}
@@ -142,7 +159,8 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 	}
 	var a *Artifact
 	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
-		if err := s.blobs.Commit(ctx, tx, u); err != nil {
+		size, err := ref(tx)
+		if err != nil {
 			return err
 		}
 		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
@@ -153,19 +171,25 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
 				uploaded_by = excluded.uploaded_by, updated_at = now() WHERE NOT artifacts.legal_hold`
 		}
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata,
+		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, digest, size, opts.ContentType, opts.Metadata,
 			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
 		got, err := scan(row)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: %s", ErrHeld, path) // the conflicting row is held, so it was not updated
+		if errors.Is(err, pgx.ErrNoRows) { // the conflicting row is held, so it was not updated
+			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2",
+				repoID, path))
+			if err == nil && held.Digest == digest {
+				a = held
+				return errUnchanged // the same content again: nothing to change, so roll back the new reference
+			}
+			return fmt.Errorf("%w: %s", ErrHeld, path)
 		}
 		a = got
 		return err
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
 	}
 	return a, nil
@@ -236,6 +260,21 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, path) // released and deleted by someone else in between
 }
 
+// SetMetadata replaces the metadata of the artifact at path, if it still holds digest, without touching its
+// content or timestamps (age-based cleanup still sees the upload time). A held artifact is not changed.
+func (s *Store) SetMetadata(ctx context.Context, repoID int64, path, digest string, meta json.RawMessage) (*Artifact, error) {
+	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET metadata = $4
+		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 AND NOT legal_hold RETURNING `+columns,
+		repoID, path, digest, meta))
+	if errors.Is(err, pgx.ErrNoRows) {
+		if cur, gerr := s.Get(ctx, repoID, path); gerr == nil && cur.Digest == digest {
+			return nil, fmt.Errorf("%w: %s", ErrHeld, path)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
+	return a, err
+}
+
 // SetLegalHold places or releases a legal hold on the artifact at path.
 func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
 	var a *Artifact
@@ -278,6 +317,74 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// ListAt is List restricted to paths exactly depth segments below prefix (which ends with "/"): with depth 2,
+// prefix+"a/b" but not prefix+"a" or prefix+"a/b/c". The filter runs in the database, so a deep subtree under
+// prefix costs no transfer.
+func (s *Store) ListAt(ctx context.Context, repoID int64, prefix string, depth int, after string, limit int) ([]*Artifact, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts
+		WHERE repository_id = $1 AND starts_with(path, $2) AND path > $3
+			AND length(path) - length(replace(path, '/', '')) = $4
+		ORDER BY path LIMIT $5`,
+		repoID, prefix, after, strings.Count(prefix, "/")+depth-1, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Artifact
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Touch marks the artifacts at paths as updated now and returns the paths that do not exist. A format calls it
+// when new content comes to depend on stored artifacts (an image manifest on its layers), so that a cleanup
+// planned before the touch skips them; a cleanup that already ran shows as a missing path.
+func (s *Store) Touch(ctx context.Context, repoID int64, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.Query(ctx, `UPDATE artifacts SET updated_at = now() WHERE repository_id = $1 AND path = ANY($2)
+		RETURNING path`, repoID, paths)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(found))
+	for _, p := range found {
+		have[p] = true
+	}
+	var missing []string
+	for _, p := range paths {
+		if !have[p] {
+			missing = append(missing, p)
+		}
+	}
+	return missing, nil
+}
+
+// BySubject lists the artifacts under prefix whose metadata names subject (metadata.subject), such as the
+// signatures and SBOMs of an image manifest, in path order, at most limit.
+func (s *Store) BySubject(ctx context.Context, repoID int64, prefix, subject string, limit int) ([]*Artifact, error) {
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts
+		WHERE repository_id = $1 AND metadata ? 'subject' AND metadata->>'subject' = $3 AND starts_with(path, $2)
+		ORDER BY path LIMIT $4`, repoID, prefix, subject, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Artifact, error) { return scan(r) })
 }
 
 // RecordDownload bumps the download counters. It runs in the background and never fails the download.

@@ -118,10 +118,17 @@ func TestAffectedMatch(t *testing.T) {
 			t.Errorf("Match(%s) = %v %v, want affected, fixed %v", v, ok, got, fixed)
 		}
 	}
-	for _, v := range []string{"1.2.0", "1.9.9", "2.3.1", "3.0.0", "garbage"} {
+	for _, v := range []string{"1.2.0", "1.9.9", "2.3.1", "3.0.0"} {
 		if ok, _ := a.Match(v); ok {
 			t.Errorf("Match(%s) affected", v)
 		}
+	}
+	// A version that cannot be placed in a range fails closed: affected, with no fix to suggest.
+	if ok, fixed := a.Match("garbage"); !ok || len(fixed) != 0 {
+		t.Errorf("Match(garbage) = %v %v, want affected", ok, fixed)
+	}
+	if ok, _ := (&Affected{Ecosystem: "PyPI", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "1.1")}}}).Match("1_0!x"); !ok {
+		t.Error("unparseable PyPI version unaffected")
 	}
 	// last_affected without a fix; unsorted events; explicit versions.
 	b := Affected{Ecosystem: "PyPI", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("l", "1.5", "i", "1.0")}},
@@ -153,6 +160,9 @@ func TestAffectedMatch(t *testing.T) {
 	}
 	if NormalizeName("Go", "github.com/BurntSushi/toml") != "github.com/burntsushi/toml" {
 		t.Error("Go names are not compared in lower case")
+	}
+	if NormalizeName("SwiftURL", "github.com/ReactiveX/RxSwift") != "github.com/reactivex/rxswift" {
+		t.Error("SwiftURL names are not compared in lower case")
 	}
 	// RPM with an epoch: a patched epoch-1 build is not affected by a fix written with its epoch.
 	r := Affected{Ecosystem: "AlmaLinux:9", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "1:3.0.7-24.el9")}}}
@@ -440,5 +450,77 @@ func TestIsPrerelease(t *testing.T) {
 	}
 	if c, ok := CompareVersions("Maven", "1.10", "1.9"); !ok || c <= 0 {
 		t.Errorf("CompareVersions(Maven, 1.10, 1.9) = %d %v", c, ok)
+	}
+}
+
+// A timestamped snapshot build sorts as its snapshot: before the release, after the previous release, and builds
+// by build number. An advisory fixed in the release affects the release's snapshot builds.
+func TestMavenSnapshotBuildOrder(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0-20260101.120000-3", "1.0", -1},
+		{"1.0-20260101.120000-3", "0.9", 1},
+		{"1.0-20260101.120000-3", "1.0-SNAPSHOT", 1},
+		{"1.0-20260101.120000-3", "1.0-20260101.120000-12", -1},
+		{"1.0-20260102.000000-1", "1.0-20260101.120000-12", 1},
+		{"1.0-20260101.120000-3", "1.0-20260101.120000-3", 0},
+		{"1.10", "1.9", 1},
+	} {
+		if got, ok := CompareVersions("Maven", tc.a, tc.b); !ok || got != tc.want {
+			t.Errorf("CompareVersions(%s, %s) = %d, %v; want %d", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	events := []RangeEvent{{Introduced: "0"}, {Fixed: "1.0"}}
+	if hit, _ := matchRange(comparerFor("Maven"), events, "1.0-20260101.120000-3"); !hit {
+		t.Error("a 1.0 snapshot build is not affected by an advisory fixed in 1.0")
+	}
+	if hit, _ := matchRange(comparerFor("Maven"), events, "1.0"); hit {
+		t.Error("1.0 is affected")
+	}
+}
+
+// TestCondaVersionOrder checks conda's VersionOrder on the examples of conda's own documentation.
+func TestCondaVersionOrder(t *testing.T) {
+	ordered := []string{"0.4", "0.4.0", "0.4.1.rc", "0.4.1.RC", "0.4.1", "0.5a1", "0.5b3", "0.5C1", "0.5", "0.9.6",
+		"0.960923", "1.0", "1.1dev1", "1.1_", "1.1a1", "1.1.0dev1", "1.1.a1", "1.1.0rc1", "1.1.0", "1.1.0post1",
+		"1.1post1", "1996.07.12", "1!0.4.1", "1!3.1.1.6", "2!0.4.1"}
+	for i := 1; i < len(ordered); i++ {
+		a, b := ordered[i-1], ordered[i]
+		c, ok := CompareVersions("conda", a, b)
+		if !ok || (c > 0) {
+			t.Errorf("CompareVersions(conda, %s, %s) = %d, %v; want <= 0", a, b, c, ok)
+		}
+	}
+	for _, eq := range [][2]string{{"0.4", "0.4.0"}, {"0.4.1.rc", "0.4.1.RC"}, {"1.1.0dev1", "1.1.dev1"}, {"1.1.0", "1.1.0.0"}} {
+		if c, ok := CompareVersions("conda", eq[0], eq[1]); !ok || c != 0 {
+			t.Errorf("CompareVersions(conda, %s, %s) = %d, %v; want 0", eq[0], eq[1], c, ok)
+		}
+	}
+	if _, ok := CompareVersions("conda", "1.0 beta", "1.0"); ok {
+		t.Error("a version with a space parses")
+	}
+}
+
+func TestCRANVersionOrder(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0-1", "1.0", 1}, {"0.9-12", "0.9.2", 1}, {"1.10", "1.9", 1}, {"1.0.0", "1.0-0", 0},
+		{"1.0", "1.0.1", -1}, {"2.5-1", "2.5.1", 0}, {"0.3-0", "0.12", -1},
+	} {
+		if got, ok := CompareVersions("CRAN", tc.a, tc.b); !ok || got != tc.want {
+			t.Errorf("CompareVersions(CRAN, %s, %s) = %d, %v; want %d", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	for _, bad := range []string{"1.0a", "1..0", "+1.0", "1.0-"} {
+		if _, ok := CompareVersions("CRAN", bad, "1.0"); ok {
+			t.Errorf("CompareVersions(CRAN, %s) parsed", bad)
+		}
+	}
+	if IsPrerelease("CRAN", "1.0-1") {
+		t.Error("1.0-1 is a CRAN release")
 	}
 }

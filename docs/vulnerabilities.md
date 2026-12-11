@@ -13,7 +13,8 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
   record it automatically; for generic files, send it with the upload (see below).
 - **Matching** follows OSV range semantics with each ecosystem's own version ordering (semver, npm, PEP 440, Maven,
-  RubyGems, Debian, Alpine, RPM). Advisories describing the same issue (a GHSA and its CVE) are merged into one
+  RubyGems, Debian, Alpine, RPM). A version the ecosystem's ordering cannot parse fails closed: it counts as
+  affected by every range of an advisory for its package, with no fix to suggest. Advisories describing the same issue (a GHSA and its CVE) are merged into one
   finding, named by the CVE when there is one.
 - **Severity** is the advisory's own rating, otherwise computed from its CVSS v3 or v4 vector, otherwise the
   distribution's priority; findings with no rating are `unknown`. Advisories scored only with CVSS v2 count as
@@ -59,7 +60,8 @@ cannot reach the advisory database, downloads fail with `503` rather than being 
 
 ### What clients see
 
-A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header and a message
+A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header, the start of
+the reason in `X-Stashyard-Blocked-Reason` (for clients that print headers but not bodies), and a message
 package managers print, naming the package, the advisories, a link to the details and a link to a pre-filled
 [exception request](#requesting-an-exception) (both links need `server.publicURL`):
 
@@ -67,6 +69,31 @@ package managers print, naming the package, the advisories, a link to the detail
 {"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
  "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
 ```
+
+## Container images
+
+Every single-platform container image is scanned with [Trivy](https://trivy.dev) before its manifest is first
+served, and the findings go through the same policy and exceptions (an exception names the image by its manifest
+`digest`). Indexes (multi-architecture images) are not scanned themselves: each platform's manifest is, when a
+client pulls it. A scan is kept by digest, shared by every repository holding the image, and redone in the
+background on a pull after `vulnerabilities.trivy.rescanAfter` (default 24h), so an image becomes blocked when
+Trivy learns of a new vulnerability; until the rescan finishes, the previous scan applies, and a failed rescan is
+retried an hour later. One node scans an image at a time; pulls of it elsewhere wait for that scan. Each node runs
+at most four scans at once. If an image was
+never scanned and the scan fails, the pull fails with `503` (fail closed). `docker pull` prints the gate's message:
+
+```text
+Error response from daemon: error from registry: containers/team/app:1.0 is blocked by the vulnerability policy of
+repository containers: CVE-2019-14697 (critical, fixed in musl 1.1.22-r3); ... Use a fixed version, or request an
+exception: https://registry.example.org/ui/security/requests?...
+```
+
+The container image bundles Trivy and scans out of the box: each node downloads Trivy's vulnerability database at
+start, into `vulnerabilities.trivy.cacheDir`, with the Java index, and refreshes both every 12 hours, never while a
+scan reads them (scans run in parallel and never download). Set `vulnerabilities.trivy.server` to use a
+[Trivy server](https://trivy.dev/latest/docs/references/modes/client-server/) that holds the database for every
+node instead. When running the binary yourself, install Trivy and set `vulnerabilities.trivy.path`; without it,
+images are served unscanned and each node logs a warning at startup.
 
 ## Exceptions
 
@@ -142,3 +169,7 @@ stashyard admin vuln status    # feeds, advisory counts, last refresh and errors
 ```
 
 A mirror of the OSV bucket over HTTPS works too: set `vulnerabilities.osv.url` to its base URL.
+
+For image scans, download Trivy's database on a connected machine (`trivy image --download-db-only --cache-dir
+./trivy-cache`), copy the cache directory to `vulnerabilities.trivy.cacheDir` on every node and set
+`vulnerabilities.trivy.offline: true`, or run a Trivy server inside the network.

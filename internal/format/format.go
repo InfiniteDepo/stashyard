@@ -5,14 +5,21 @@
 package format
 
 import (
+	"context"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
@@ -29,6 +36,51 @@ type Services struct {
 	// Gate is the vulnerability gate; ServeArtifact consults it. Nil disables it (tests).
 	Gate *vuln.Gate
 	Log  *slog.Logger
+	// PublicURL is the server's external base URL, for links formats put in metadata (npm tarball URLs). Empty
+	// means the request's own scheme and host.
+	PublicURL string
+	// TrustProxyHeaders takes the scheme from X-Forwarded-Proto when PublicURL is empty.
+	TrustProxyHeaders bool
+	// Pool backs Lock.
+	Pool *pgxpool.Pool
+}
+
+// Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
+// dist-tags). Waiting holds no database connection (it polls a try-lock), so however many requests queue for one
+// lock, the holder can still get the connections fn needs. Without a pool (tests), fn runs unlocked.
+func (s *Services) Lock(ctx context.Context, fn func() error, parts ...string) error {
+	if s.Pool == nil {
+		return fn()
+	}
+	key := db.LockKey(parts...)
+	wait := 10 * time.Millisecond
+	for {
+		acquired, err := db.TryLock(ctx, s.Pool, key, func(*pgxpool.Conn) error { return fn() })
+		if err != nil || acquired {
+			return err
+		}
+		select {
+		case <-time.After(wait + rand.N(wait)): // #nosec G404 -- jitter, not security
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		wait = min(2*wait, 250*time.Millisecond)
+	}
+}
+
+// BaseURL returns the URL clients reach the server at, without a trailing slash.
+func (s *Services) BaseURL(r *http.Request) string {
+	if s.PublicURL != "" {
+		return strings.TrimSuffix(s.PublicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if p := r.Header.Get("X-Forwarded-Proto"); s.TrustProxyHeaders && (p == "http" || p == "https") {
+		scheme = p
+	}
+	return scheme + "://" + r.Host
 }
 
 // Format is a package format.
@@ -37,6 +89,48 @@ type Format interface {
 	Name() string
 	// Handler serves the format's client protocol. It receives requests with the "/<name>" prefix stripped.
 	Handler(svc *Services) http.Handler
+}
+
+// RootMounter is implemented by formats whose clients insist on fixed paths at the server root, such as the
+// registry API at /v2/. Each pattern is registered on the server's mux with the handler, without stripping a prefix.
+type RootMounter interface {
+	RootPatterns() []string
+}
+
+// Lister is implemented by formats that store internal folders users should not browse, such as the manifests
+// and layers behind container image tags. Portal listings and search leave out folders with these names.
+type Lister interface {
+	HiddenFolders() []string
+}
+
+// Hidden reports whether path, in a repository of the named format, is inside a hidden folder.
+func Hidden(formatName, path string) bool {
+	for _, h := range hiddenFolders(formatName) {
+		if strings.HasPrefix(path, h+"/") || strings.Contains(path, "/"+h+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// HiddenFolder reports whether a folder named name is hidden in repositories of the named format.
+func HiddenFolder(formatName, name string) bool {
+	for _, h := range hiddenFolders(formatName) {
+		if name == h {
+			return true
+		}
+	}
+	return false
+}
+
+func hiddenFolders(formatName string) []string {
+	mu.RLock()
+	f := registry[formatName]
+	mu.RUnlock()
+	if l, ok := f.(Lister); ok {
+		return l.HiddenFolders()
+	}
+	return nil
 }
 
 var (
@@ -74,10 +168,25 @@ func All() []Format {
 	return out
 }
 
-// Mount registers every format's handler on mux under /<name>/.
+// Mount registers every format's handler on mux under /<name>/, and at the root patterns of RootMounters.
 func Mount(mux *http.ServeMux, svc *Services) {
 	for _, f := range All() {
 		prefix := "/" + f.Name()
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, f.Handler(svc)))
+		h := nosniff(f.Handler(svc))
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
+		if rm, ok := f.(RootMounter); ok {
+			for _, p := range rm.RootPatterns() {
+				mux.Handle(p, h)
+			}
+		}
 	}
+}
+
+// nosniff stops browsers from guessing a content type for package content, so a file is never rendered as
+// something other than what it is served as.
+func nosniff(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h.ServeHTTP(w, r)
+	})
 }

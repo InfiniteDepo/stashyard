@@ -22,10 +22,23 @@ func ServeArtifact(w http.ResponseWriter, r *http.Request, svc *Services, rp *re
 	if svc.Gate != nil && !svc.Gate.Guard(w, r, rp, a) {
 		return
 	}
+	StreamArtifact(w, r, svc, a)
+}
+
+// StreamArtifact serves an artifact like ServeArtifact, for formats that have consulted the vulnerability gate
+// themselves.
+func StreamArtifact(w http.ResponseWriter, r *http.Request, svc *Services, a *artifact.Artifact) {
 	etag := `"` + a.Digest + `"`
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Content-Type", a.ContentType)
+	ct, inline := safeContentType(a.ContentType)
+	h.Set("Content-Type", ct)
+	if !inline {
+		h.Set("Content-Disposition", "attachment")
+	}
+	// Uploaded content is served from the portal's origin: a sandbox keeps any of it from running script there.
+	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Last-Modified", a.UpdatedAt.UTC().Format(http.TimeFormat))
 	h.Set("Accept-Ranges", "bytes")
 	h.Set("X-Checksum-Sha256", strings.TrimPrefix(a.Digest, "sha256:"))
@@ -118,4 +131,27 @@ func parseRange(h string, size int64) (start, end int64, ok bool) {
 		e = min(v, size-1)
 	}
 	return s, e, true
+}
+
+// safeTypes are media types served as stored. Anything else (text/html, image/svg+xml, types an uploader made up)
+// is served as an application/octet-stream attachment, so a browser downloads it instead of rendering it.
+var safeTypes = map[string]bool{
+	"application/octet-stream": true, "application/gzip": true, "application/x-gzip": true, "application/zip": true,
+	"application/x-tar": true, "application/zstd": true, "application/x-xz": true, "application/x-bzip2": true,
+	"application/java-archive": true, "application/json": true, "application/xml": true, "text/plain": true,
+	"application/pgp-signature": true, "image/png": true, "image/jpeg": true, "image/gif": true,
+}
+
+// safeContentType returns the Content-Type to serve stored content with, and whether it may be shown inline.
+// Vendor types (OCI manifests, Helm charts) are kept, except XML-based ones, which browsers can render as XHTML.
+func safeContentType(ct string) (string, bool) {
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	switch {
+	case safeTypes[mt]:
+		return ct, true
+	case strings.HasPrefix(mt, "application/vnd.") && !strings.HasSuffix(mt, "+xml") && !strings.ContainsAny(mt, " \t\"<>"):
+		return ct, true
+	}
+	return "application/octet-stream", false
 }

@@ -54,10 +54,23 @@ func init() {
 // ids it protects with a short reason.
 type Protector func(ctx context.Context, q db.Conn, rp *repo.Repository, items []Item) (map[int64]string, error)
 
+// Planner replaces the default plan for repositories of a format whose artifacts are not deleted one by one,
+// such as container images, where rules apply to tags and manifests and layers follow. It receives the protections
+// of registered protectors and must honour legal holds.
+type Planner func(p *repo.CleanupPolicy, items []Item, external map[int64]string, now time.Time) *Plan
+
 var (
 	protectorsMu sync.RWMutex
 	protectors   = map[string][]Protector{}
+	planners     = map[string]Planner{}
 )
+
+// RegisterPlanner sets the planner of a format. Formats call it at init time.
+func RegisterPlanner(format string, p Planner) {
+	protectorsMu.Lock()
+	defer protectorsMu.Unlock()
+	planners[format] = p
+}
 
 // RegisterProtector adds a protector for repositories of a format. Formats call it at init time.
 func RegisterProtector(format string, p Protector) {
@@ -103,7 +116,7 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 // load reads every artifact of the repository, ordered by id.
 func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
 	rows, err := q.Query(ctx, `SELECT id, path, blob_digest, size, updated_at, last_downloaded_at, coalesce(purl, ''),
-		legal_hold FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
+		legal_hold, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +124,7 @@ func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
 	var items []Item
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold); err != nil {
+		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold, &it.Meta); err != nil {
 			return nil, err
 		}
 		items = append(items, it)
@@ -136,6 +149,12 @@ func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *r
 		for id, why := range m {
 			external[id] = why
 		}
+	}
+	protectorsMu.RLock()
+	planner := planners[rp.Format]
+	protectorsMu.RUnlock()
+	if planner != nil {
+		return planner(p, items, external, s.now()), nil
 	}
 	return Compute(p, items, external, s.now()), nil
 }
@@ -302,28 +321,77 @@ func (s *Service) execute(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repo
 		return err
 	}
 	trash, retention := rp.Cleanup.TrashFor(rp.Kind)
-	for start := 0; start < len(plan.Delete); start += batchSize {
-		batch := plan.Delete[start:min(start+batchSize, len(plan.Delete))]
-		n, bytes, err := s.deleteBatch(ctx, conn, rp, rec, batch, trash, retention)
-		if err != nil {
-			return err
+	// Delete in rounds: a candidate goes once everything that references it is gone, and is skipped if any of
+	// those was skipped.
+	planned := make(map[int64]bool, len(plan.Delete))
+	for _, c := range plan.Delete {
+		planned[c.ID] = true
+	}
+	gone, skipped := map[int64]bool{}, map[int64]bool{}
+	pending := plan.Delete
+	for len(pending) > 0 {
+		var ready, later []Candidate
+		for _, c := range pending {
+			switch waiting, blocked := deps(c, planned, gone, skipped); {
+			case blocked:
+				skipped[c.ID] = true
+				rec.Skipped++
+			case waiting:
+				later = append(later, c)
+			default:
+				ready = append(ready, c)
+			}
 		}
-		if trash {
-			rec.Trashed += n
-		} else {
-			rec.Deleted += n
+		if len(ready) == 0 { // a reference cycle: leave the rest
+			rec.Skipped += len(later)
+			return nil
 		}
-		rec.Bytes += bytes
-		rec.Skipped += len(batch) - n
+		for start := 0; start < len(ready); start += batchSize {
+			batch := ready[start:min(start+batchSize, len(ready))]
+			deleted, bytes, err := s.deleteBatch(ctx, conn, rp, rec, batch, trash, retention)
+			if err != nil {
+				return err
+			}
+			for _, id := range deleted {
+				gone[id] = true
+			}
+			for _, c := range batch {
+				if !gone[c.ID] {
+					skipped[c.ID] = true
+				}
+			}
+			if trash {
+				rec.Trashed += len(deleted)
+			} else {
+				rec.Deleted += len(deleted)
+			}
+			rec.Bytes += bytes
+			rec.Skipped += len(batch) - len(deleted)
+		}
+		pending = later
 	}
 	return nil
 }
 
+// deps reports whether a candidate still waits for a planned candidate that references it, and whether one of
+// those was skipped.
+func deps(c Candidate, planned, gone, skipped map[int64]bool) (waiting, blocked bool) {
+	for _, id := range c.DependsOn {
+		switch {
+		case skipped[id]:
+			return false, true
+		case planned[id] && !gone[id]:
+			waiting = true
+		}
+	}
+	return waiting, false
+}
+
 // deleteBatch deletes the planned artifacts that are unchanged since planning (not overwritten, not put under
-// hold), moving them to the trash if it is on, with an audit entry for each naming its rule. It returns the count
+// hold), moving them to the trash if it is on, with an audit entry for each naming its rule. It returns the IDs
 // and size deleted.
 func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repository, rec *RunRecord,
-	batch []Candidate, trash bool, retention time.Duration) (int, int64, error) {
+	batch []Candidate, trash bool, retention time.Duration) ([]int64, int64, error) {
 	ids := make([]int64, len(batch))
 	updated := make([]time.Time, len(batch))
 	digests := make([]string, len(batch))
@@ -331,7 +399,7 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 	for i, c := range batch {
 		ids[i], updated[i], digests[i], rules[i] = c.ID, c.Updated, c.Digest, c.Rule
 	}
-	var n int
+	var deleted []int64
 	var bytes int64
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `WITH c AS (
@@ -355,10 +423,10 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 					jsonb_build_object('rule', rule, 'run', $9::bigint, 'trash', $6::boolean, 'size', size)
 				FROM d
 			)
-			SELECT count(*), coalesce(sum(size), 0) FROM d`,
-			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&n, &bytes)
+			SELECT coalesce(array_agg(id), '{}'), coalesce(sum(size), 0) FROM d`,
+			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&deleted, &bytes)
 	})
-	return n, bytes, err
+	return deleted, bytes, err
 }
 
 // Runs returns the repository's most recent runs, newest first.

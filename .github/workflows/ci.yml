@@ -59,6 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -81,6 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -88,6 +92,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait
         env:
           STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
       - name: go test -tags ha
         run: go test -tags ha -count=1 -v ./test/ha/...
       - name: Compose logs
@@ -96,6 +101,72 @@ jobs:
       - name: Stop the compose stack
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
+
+  registry:
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod, dart pub, swift, R, hf, git lfs, ansible-galaxy, vagrant)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - name: Start the compose stack
+        run: docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
+        env:
+          STASHYARD_OSV_URL: ""
+      - name: Registry tests
+        run: test/registry/run.sh
+      - name: npm client tests
+        run: test/clients/npm.sh
+      - name: Maven and Gradle client tests
+        run: test/clients/maven.sh
+      - name: PyPI client tests (pip, twine, uv)
+        run: test/clients/pypi.sh
+      - name: RubyGems client tests (gem, Bundler)
+        run: test/clients/rubygems.sh
+      - name: Go modules client tests (go)
+        run: test/clients/go.sh
+      - name: NuGet client tests (dotnet)
+        run: test/clients/nuget.sh
+      - name: Cargo client tests (cargo)
+        run: test/clients/cargo.sh
+      - name: Helm client tests (helm)
+        run: test/clients/helm.sh
+      - name: apt client tests (apt-get, dpkg-deb)
+        run: test/clients/apt.sh
+      - name: apk client tests (apk, abuild)
+        run: test/clients/apk.sh
+      - name: RPM client tests (dnf, rpmbuild)
+        run: test/clients/rpm.sh
+      - name: Conda client tests (conda)
+        run: test/clients/conda.sh
+      - name: Composer client tests (composer, composer audit)
+        run: test/clients/composer.sh
+      - name: Terraform client tests (terraform modules and provider mirror)
+        run: test/clients/terraform.sh
+      - name: Conan client tests (conan 2)
+        run: test/clients/conan.sh
+      - name: CocoaPods client tests (pod install)
+        run: test/clients/cocoapods.sh
+      - name: Pub client tests (dart pub)
+        run: test/clients/pub.sh
+      - name: Swift package registry client tests (swift package-registry, SwiftPM)
+        run: test/clients/swift.sh
+      - name: CRAN client tests (R CMD build, install.packages)
+        run: test/clients/cran.sh
+      - name: Hugging Face client tests (hf upload, hf download, huggingface_hub)
+        run: test/clients/huggingface.sh
+      - name: Ansible Galaxy client tests (ansible-galaxy collection publish and install)
+        run: test/clients/ansible.sh
+      - name: Git LFS client tests (git push, git lfs pull, git lfs lock)
+        run: test/clients/gitlfs.sh
+      - name: Vagrant client tests (vagrant cloud publish, vagrant box add)
+        run: test/clients/vagrant.sh
+      - name: Compose logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml down -v
 
   portal:
     name: Portal checks
@@ -131,6 +202,8 @@ jobs:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -143,6 +216,7 @@ jobs:
         run: $COMPOSE up -d --build --wait lb keycloak
         env:
           STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
       - name: Playwright
         run: $COMPOSE run --rm playwright
       - name: Compose logs
@@ -166,6 +240,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - name: docker build
         run: docker build -t stashyard:ci .
       - name: Smoke test

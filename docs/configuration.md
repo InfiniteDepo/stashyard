@@ -56,7 +56,7 @@ auth:
 apply:
   file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
-  key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials
+  key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials and registry tokens
 gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
   grace: 24h                      # STASHYARD_GC_GRACE: minimum age of an unreferenced blob before deletion
@@ -82,14 +82,30 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
                                   # file:///dir for air-gapped installs, or empty to only import through the API
     feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: all supported)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
+  trivy:                          # container image scans (docs/vulnerabilities.md#container-images)
+    path: ""                      # STASHYARD_TRIVY_PATH: the trivy executable; empty turns image scans off
+                                  # (the container image sets /usr/local/bin/trivy)
+    server: ""                    # STASHYARD_TRIVY_SERVER: a Trivy server URL holding the database
+    cacheDir: ""                  # STASHYARD_TRIVY_CACHE_DIR: database and cache without a server
+    offline: false                # STASHYARD_TRIVY_OFFLINE: never download the database (air-gapped)
+    timeout: 10m                  # STASHYARD_TRIVY_TIMEOUT: one scan
+    rescanAfter: 24h              # STASHYARD_TRIVY_RESCAN_AFTER: a pull after this rescans in the background
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
 (`AbortIncompleteMultipartUpload`): parts of an upload interrupted by a node crash are not cleaned up otherwise.
 
 Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upstream credentials cannot be decrypted
-without it. Single sign-on also needs it (login state is signed with a key derived from it), and every node must use
-the same key.
+without it. Single sign-on also needs it (login state is signed with a key derived from it), as do anonymous Docker
+pulls (registry tokens are sealed with it), and every node must use the same key.
+
+Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
+credentials to another host, and never to another host that is not a public address (loopback, private,
+link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
+at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
+(any port), to a host in the remote's `remote.fileHosts`, or when the upstream itself is on an internal address:
+an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
+endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
 
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 

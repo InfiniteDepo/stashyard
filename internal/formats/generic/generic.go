@@ -146,7 +146,7 @@ func (h *handler) resolveRemote(ctx context.Context, rp *repo.Repository, path s
 	if (len(cfg.Include) > 0 && !pathmatch.Any(cfg.Include, path)) || pathmatch.Any(cfg.Exclude, path) {
 		return nil, err
 	}
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std()}
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
 			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
@@ -212,12 +212,10 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exp := blob.Expect{Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize}
-	if sum := r.Header.Get("X-Checksum-Sha256"); sum != "" {
-		exp.Digest = "sha256:" + strings.ToLower(sum)
-		if !blob.ValidDigest(exp.Digest) {
-			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
-			return
-		}
+	sum := strings.ToLower(r.Header.Get("X-Checksum-Sha256"))
+	if sum != "" && !blob.ValidDigest("sha256:"+sum) {
+		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
+		return
 	}
 	if !rp.Local.AllowOverwrite {
 		// Fail fast before reading the body.
@@ -234,6 +232,13 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 	u, err := h.svc.Blobs.Ingest(r.Context(), r.Body, exp)
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	// Compared here rather than passed to Ingest, so the header's value never appears in errors or logs.
+	if sum != "" && u.Digest != "sha256:"+sum {
+		u.Discard(r.Context())
+		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 does not match the content (expected %s)",
+			blob.ErrDigestMismatch, u.Digest))
 		return
 	}
 	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{

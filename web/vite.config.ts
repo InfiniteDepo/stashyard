@@ -4,7 +4,36 @@ import { defineConfig } from "vitest/config";
 
 // The dev server proxies the API and repository paths to a running node (make run, or the compose stack).
 const target = process.env.STASHYARD_URL ?? "http://localhost:8080";
-const proxied = ["/api", "/generic", "/healthz"];
+const proxied = [
+  "/ansible",
+  "/api",
+  "/apk",
+  "/apt",
+  "/cargo",
+  "/composer",
+  "/conan",
+  "/cocoapods",
+  "/conda",
+  "/cran",
+  "/generic",
+  "/gitlfs",
+  "/go",
+  "/helm",
+  "/huggingface",
+  "/maven",
+  "/npm",
+  "/nuget",
+  "/pub",
+  "/pypi",
+  "/rpm",
+  "/rubygems",
+  "/swift",
+  "/terraform",
+  "/v2",
+  "/vagrant",
+  "/healthz",
+  "/.well-known",
+];
 
 export default defineConfig({
   base: "/ui/",

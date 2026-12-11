@@ -134,7 +134,13 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 			}
 		}
 		if _, ok := c(version, version); !ok {
-			continue // an unparseable version can only match the explicit versions list
+			// A version the ecosystem's parser rejects cannot be placed in the range: report it affected (with no
+			// fix to suggest) rather than let an unusual spelling slip past the gate. A range whose own versions
+			// cannot be ordered says nothing either way.
+			if orderable(c, r.Events) {
+				affected = true
+			}
+			continue
 		}
 		in, fx := matchRange(c, r.Events, version)
 		if in {
@@ -150,6 +156,18 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 	}
 	slices.SortFunc(fixed, func(x, y string) int { c, _ := cmp(x, y); return c })
 	return true, slices.Compact(fixed)
+}
+
+// orderable reports whether cmp can parse every version a range's events name.
+func orderable(cmp comparer, events []RangeEvent) bool {
+	for _, e := range events {
+		if v := e.version(); v != "0" && v != "" {
+			if _, ok := cmp(v, v); !ok {
+				return false
+			}
+		}
+	}
+	return len(events) > 0
 }
 
 // matchRange evaluates OSV events for version, following the schema's algorithm: events are applied in version

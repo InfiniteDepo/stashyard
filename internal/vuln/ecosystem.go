@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	gem "github.com/aquasecurity/go-gem-version"
@@ -158,9 +159,10 @@ func NormalizeName(ecosystem, name string) string {
 	switch baseEcosystem(ecosystem) {
 	case "PyPI":
 		return pypiSep.ReplaceAllString(strings.ToLower(name), "-")
-	case "NuGet", "Packagist", "ConanCenter", "Go":
+	case "NuGet", "Packagist", "ConanCenter", "Go", "SwiftURL":
 		// Go module paths are case-sensitive, but package URLs lower-case the golang namespace
 		// (github.com/BurntSushi/toml becomes github.com/burntsushi/toml), so both sides are compared in lower case.
+		// SwiftURL names are repository URLs (github.com/ReactiveX/RxSwift), which Swift package URLs lower-case.
 		return strings.ToLower(name)
 	}
 	return name
@@ -179,7 +181,7 @@ func comparerFor(ecosystem string) comparer {
 	switch baseEcosystem(ecosystem) {
 	case "npm":
 		return wrap(npm.NewVersion, func(a, b npm.Version) int { return a.Compare(b) })
-	case "crates.io", "Pub", "SwiftURL", "Hex":
+	case "crates.io", "Pub", "SwiftURL", "Hex", "Terraform":
 		return wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
 	case "Go":
 		c := wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
@@ -187,7 +189,7 @@ func comparerFor(ecosystem string) comparer {
 	case "PyPI":
 		return wrap(pep440.Parse, func(a, b pep440.Version) int { return a.Compare(b) })
 	case "Maven":
-		return wrap(mvn.NewVersion, func(a, b mvn.Version) int { return a.Compare(b) })
+		return mavenComparer(wrap(mvn.NewVersion, func(a, b mvn.Version) int { return a.Compare(b) }))
 	case "RubyGems":
 		return wrap(gem.NewVersion, func(a, b gem.Version) int { return a.Compare(b) })
 	case "Debian", "Ubuntu":
@@ -196,12 +198,50 @@ func comparerFor(ecosystem string) comparer {
 		return wrap(apk.NewVersion, func(a, b apk.Version) int { return a.Compare(b) })
 	case "AlmaLinux", "Rocky Linux", "Red Hat":
 		return func(a, b string) (int, bool) { return rpm.NewVersion(a).Compare(rpm.NewVersion(b)), true }
+	case "conda":
+		return wrap(parseCondaVersion, func(a, b condaVersion) int { return a.Compare(b) })
 	case "Packagist":
 		c := wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 		return func(a, b string) (int, bool) { return c(composerPatch(a), composerPatch(b)) }
-	default: // NuGet, Packagist, ConanCenter, CRAN and others with dotted numeric versions
+	case "CRAN":
+		return compareCRAN
+	default: // NuGet, ConanCenter and others with dotted numeric versions
 		return wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 	}
+}
+
+// cranSep separates the numbers of an R package version.
+var cranSep = regexp.MustCompile(`[.-]`)
+
+// compareCRAN compares R package versions as R does (package_version): numbers separated by "." or "-", compared
+// one by one as integers, a version that is a prefix of another sorting lower (1.0 < 1.0-1 < 1.0.2). None is a
+// pre-release.
+func compareCRAN(a, b string) (int, bool) {
+	parse := func(v string) ([]int, bool) {
+		var out []int
+		for _, p := range cranSep.Split(v, -1) {
+			n, err := strconv.Atoi(p)
+			if err != nil || p[0] < '0' || p[0] > '9' {
+				return nil, false
+			}
+			out = append(out, n)
+		}
+		return out, true
+	}
+	va, ok := parse(a)
+	if !ok {
+		return 0, false
+	}
+	vb, ok := parse(b)
+	if !ok {
+		return 0, false
+	}
+	for i := 0; i < len(va) && i < len(vb); i++ {
+		if c := cmpInt(va[i], vb[i]); c != 0 {
+			return c, true
+		}
+	}
+	return cmpInt(len(va), len(vb)), true
 }
 
 var composerPatchRE = regexp.MustCompile(`(?i)[-.]?(?:p|patch)(\d+)$`)
@@ -229,6 +269,47 @@ func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {
 	}
 }
 
+// mavenBuildRE matches a timestamped snapshot build as deployed: 1.0-20260101.120000-3.
+var mavenBuildRE = regexp.MustCompile(`^(.+)-(\d{8}\.\d{6})-(\d+)$`)
+
+// mavenComparer orders a timestamped snapshot build as its snapshot (1.0-20260101.120000-3 as 1.0-SNAPSHOT, so
+// before 1.0), and builds of one snapshot by timestamp and build number, after the snapshot's plain name.
+func mavenComparer(c comparer) comparer {
+	split := func(v string) (string, string, int) {
+		m := mavenBuildRE.FindStringSubmatch(v)
+		if m == nil {
+			return v, "", 0
+		}
+		n, err := strconv.Atoi(m[3])
+		if err != nil {
+			return v, "", 0
+		}
+		return m[1] + "-SNAPSHOT", m[2], n
+	}
+	return func(a, b string) (int, bool) {
+		ba, ta, na := split(a)
+		bb, tb, nb := split(b)
+		r, ok := c(ba, bb)
+		if !ok || r != 0 {
+			return r, ok
+		}
+		if r := strings.Compare(ta, tb); r != 0 {
+			return r, true
+		}
+		return cmpInt(na, nb), true
+	}
+}
+
+func cmpInt(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
 // CompareVersions compares versions a and b in an ecosystem's ordering (the Ecosystem ParsePURL reports). ok is
 // false if either version cannot be parsed.
 func CompareVersions(ecosystem, a, b string) (c int, ok bool) { return comparerFor(ecosystem)(a, b) }
@@ -250,9 +331,9 @@ var (
 func IsPrerelease(ecosystem, version string) bool {
 	v, _, _ := strings.Cut(version, "+") // build metadata and PEP 440 local versions do not count
 	switch baseEcosystem(ecosystem) {
-	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet":
+	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet", "Terraform":
 		return preSemver.MatchString(v)
-	case "PyPI":
+	case "PyPI", "conda":
 		return prePEP440.MatchString(v)
 	case "Maven":
 		return preMaven.MatchString(v)

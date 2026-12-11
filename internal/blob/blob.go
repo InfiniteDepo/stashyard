@@ -9,6 +9,7 @@
 package blob
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -64,6 +65,19 @@ type Expect struct {
 	Size int64
 	// MaxSize, if > 0, caps the content length.
 	MaxSize int64
+	// Checksums are other digests the content must match, such as npm's sha512 integrity or Maven's sha1.
+	Checksums []Checksum
+}
+
+// Checksum is a digest the content must match, computed while it streams in.
+type Checksum struct {
+	// Name appears in mismatch errors, e.g. "sha512".
+	Name string
+	New  func() hash.Hash
+	// Sum is the expected digest. Nil computes the digest without checking it, for Out.
+	Sum []byte
+	// Out, if set, receives the computed digest.
+	Out *[]byte
 }
 
 // Upload is ingested content waiting to be committed or discarded.
@@ -82,7 +96,13 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	}
 	tmp := "uploads/" + randomID()
 	h := sha256.New()
-	src := io.TeeReader(r, h)
+	writers := []io.Writer{h}
+	extra := make([]hash.Hash, len(exp.Checksums))
+	for i, c := range exp.Checksums {
+		extra[i] = c.New()
+		writers = append(writers, extra[i])
+	}
+	src := io.TeeReader(r, io.MultiWriter(writers...))
 	if exp.MaxSize > 0 {
 		src = &limitReader{r: src, n: exp.MaxSize}
 	}
@@ -98,11 +118,29 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	case exp.Digest != "" && u.Digest != exp.Digest:
 		err = fmt.Errorf("%w: got %s, want %s", ErrDigestMismatch, u.Digest, exp.Digest)
 	}
+	for i, c := range exp.Checksums {
+		got := extra[i].Sum(nil)
+		if c.Out != nil {
+			*c.Out = got
+		}
+		if err == nil && c.Sum != nil && !bytes.Equal(got, c.Sum) {
+			err = fmt.Errorf("%w: %s does not match", ErrDigestMismatch, c.Name)
+		}
+	}
 	if err != nil {
 		u.Discard(ctx)
 		return nil, err
 	}
 	return u, nil
+}
+
+// Open reads an upload's content before it is committed, for formats that inspect what was uploaded (a gem's
+// specification). It fails after Commit.
+func (u *Upload) Open(ctx context.Context) (io.ReadCloser, error) {
+	if u.tmpKey == "" {
+		return nil, errors.New("blob: the upload is committed or discarded")
+	}
+	return u.store.storage.Get(ctx, u.tmpKey, 0, -1)
 }
 
 // Discard removes the temporary object of an upload that will not be committed. It is safe to call after Commit.
@@ -139,6 +177,18 @@ func (s *Store) Commit(ctx context.Context, tx pgx.Tx, u *Upload) error {
 	}
 	u.tmpKey = ""
 	return nil
+}
+
+// Reference records in tx a new reference to a blob that is already stored, such as an image layer mounted from
+// another repository, and returns its size. Like Commit it refreshes touched_at under the row lock, so a
+// concurrent collection either finishes first (and Reference returns ErrNotFound) or skips the blob.
+func (s *Store) Reference(ctx context.Context, tx pgx.Tx, digest string) (int64, error) {
+	var size int64
+	err := tx.QueryRow(ctx, "UPDATE blobs SET touched_at = now() WHERE digest = $1 RETURNING size", digest).Scan(&size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: %s", ErrNotFound, digest)
+	}
+	return size, err
 }
 
 // Exists reports whether a blob row exists.

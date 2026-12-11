@@ -39,6 +39,7 @@ type GCStats struct {
 	Blobs        int   // unreferenced blob rows and objects deleted
 	Orphans      int   // objects without a blob row deleted
 	Uploads      int   // stale temporary uploads deleted
+	Sessions     int   // expired upload sessions deleted
 	BytesFreed   int64 // size of deleted blobs and orphans
 	Errors       int
 	LastErrorMsg string
@@ -59,6 +60,13 @@ func (s *Store) GC(ctx context.Context, opts GCOptions, log *slog.Logger) (GCSta
 		st.Errors++
 		st.LastErrorMsg = fmt.Sprintf("%s: %v", what, err)
 		log.Warn("gc error", "what", what, "err", err)
+	}
+
+	// 0. Upload sessions idle past SessionTTL; their part blobs go with step 1 once past grace.
+	if tag, err := s.pool.Exec(ctx, "DELETE FROM upload_sessions WHERE updated_at < $1", now.Add(-SessionTTL)); err != nil {
+		fail("upload sessions", err)
+	} else {
+		st.Sessions = int(tag.RowsAffected())
 	}
 
 	// 1. Unreferenced blob rows.

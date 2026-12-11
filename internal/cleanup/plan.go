@@ -7,6 +7,7 @@ package cleanup
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"path"
 	"slices"
@@ -35,6 +36,8 @@ type Item struct {
 	LastDownloaded *time.Time `json:"lastDownloadedAt,omitempty"`
 	PURL           string     `json:"purl,omitempty"`
 	Hold           bool       `json:"-"`
+	// Meta is the artifact's metadata, for format planners.
+	Meta json.RawMessage `json:"-"`
 }
 
 func (it *Item) lastUsed() time.Time {
@@ -49,6 +52,9 @@ type Candidate struct {
 	Item
 	Rule   string `json:"rule"`
 	Reason string `json:"reason"`
+	// DependsOn lists the IDs of candidates that reference this one. A run deletes it only after all of them, and
+	// skips it if any of them is skipped, so nothing kept ever points at a deleted artifact.
+	DependsOn []int64 `json:"-"`
 }
 
 // RuleSummary counts what one rule deletes.
@@ -81,15 +87,74 @@ type pkgVersion struct {
 	prerelease              bool
 }
 
+// fallbackEcosystems are the version schemes of package URL types the vulnerability gate cannot place (pkg:deb,
+// pkg:apk, pkg:rpm without a distro qualifier, pkg:conda, pkg:terraform and pkg:cocoapods, which OSV has no
+// ecosystem for). Their versions are kept per folder and arch (see distroScope): a Terraform module's folder names
+// its system, a provider's its registry. CocoaPods versions order as RubyGems versions do (CocoaPods compares
+// versions with Gem::Version), as Vagrant box versions do. Ansible collection versions are semantic versions
+// (ordered as crates.io's), kept per collection folder.
+var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
+	"cocoapods": "RubyGems", "ansible": "crates.io", "vagrant": "RubyGems"}
+
+// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
+// cannot scope versions.
+var unscopedTypes = map[string]bool{"cocoapods": true}
+
+// folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
+// a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest
+// binary for one R version says nothing of another; a Swift release's package URL names the source repository its
+// uploader gives, so its folder (<scope>/<name>) keeps one package's releases from counting against another's.
+var folderScopedTypes = map[string]bool{"cran": true, "swift": true}
+
+// qualifierScopedTypes are package URL types whose versions are kept per value of a qualifier: a Hugging Face
+// dataset and a model with the same ID are different repositories (repository_type).
+var qualifierScopedTypes = map[string]string{"huggingface": "repository_type"}
+
+// distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
+// distribution or branch and component, a module's system, a provider's registry), architecture and operating
+// system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
+// copy in one because another has newer ones.
+func distroScope(it *Item, p packageurl.PackageURL) string {
+	if q, ok := qualifierScopedTypes[p.Type]; ok {
+		return "\x00" + p.Qualifiers.Map()[q]
+	}
+	if folderScopedTypes[p.Type] {
+		return "\x00" + path.Dir(it.Path)
+	}
+	if p.Type == "vagrant" {
+		// <org>/<name>/<version>/<provider>/<architecture>.box: a box's versions are kept per provider and
+		// architecture, so a newer version for one never deletes the only box for another.
+		return "\x00" + path.Base(path.Dir(it.Path)) + "\x00" + path.Base(it.Path)
+	}
+	if _, ok := fallbackEcosystems[p.Type]; !ok || unscopedTypes[p.Type] {
+		return ""
+	}
+	q := p.Qualifiers.Map()
+	return "\x00" + path.Dir(it.Path) + "\x00" + q["arch"] + "\x00" + q["os"]
+}
+
 func versionOf(it *Item) pkgVersion {
 	if it.PURL != "" {
+		pu, puErr := packageurl.FromString(it.PURL)
+		scope := ""
+		if puErr == nil {
+			scope = distroScope(it, pu)
+		}
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name, version: p.Version, ecosystem: p.Ecosystem,
+			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name + scope, version: p.Version, ecosystem: p.Ecosystem,
 				prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
 		}
-		if p, err := packageurl.FromString(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version,
-				prerelease: vuln.IsPrerelease("", p.Version)}
+		if p := pu; puErr == nil && p.Version != "" {
+			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
+			// their own version scheme.
+			eco := fallbackEcosystems[p.Type]
+			v := p.Version
+			// RPM carries the epoch as a qualifier; it orders before the version (1:1.0 is newer than 2.0).
+			if e := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && e != "" && e != "0" && !strings.Contains(v, ":") {
+				v = e + ":" + v
+			}
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: v, ecosystem: eco,
+				prerelease: vuln.IsPrerelease(eco, v)}
 		}
 	}
 	// Without coordinates, each file in a folder is a version of the folder, ordered by upload time.

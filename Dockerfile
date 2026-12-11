@@ -23,9 +23,15 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
         -X github.com/infinitedepo/stashyard/internal/buildinfo.Date=${DATE}" \
       -o /out/stashyard ./cmd/stashyard
 
+# Trivy (Apache-2.0) scans container images before their manifests are first served (docs/vulnerabilities.md).
+FROM aquasec/trivy:0.69.1 AS trivy
+
 # Minimal, non-root runtime: no shell, no package manager.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/stashyard /usr/local/bin/stashyard
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+ENV STASHYARD_TRIVY_PATH=/usr/local/bin/trivy \
+    STASHYARD_TRIVY_CACHE_DIR=/home/nonroot/.cache/trivy
 USER nonroot:nonroot
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --retries=3 CMD ["/usr/local/bin/stashyard", "health"]

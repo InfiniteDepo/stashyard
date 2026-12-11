@@ -63,6 +63,8 @@ type App struct {
 	Vuln      *vuln.Gate
 	Cleanup   *cleanup.Service
 	Server    *server.Server
+
+	trivy *vuln.Trivy // this node's scanner, whose databases it refreshes
 }
 
 // New connects to the database and storage, runs migrations if enabled, and wires every component.
@@ -162,6 +164,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	scanner := imageScanner(cfg.Vulnerabilities.Trivy, log)
+	a.trivy, _ = scanner.(*vuln.Trivy)
 	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
 		Policy:               cfg.Vulnerabilities.Policy,
 		ExceptionMaxLifetime: time.Duration(cfg.Vulnerabilities.ExceptionMaxLifetime),
@@ -173,8 +177,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			}
 			return name, a.Auth.ClientIP(r)
 		},
-		Changed: func() { a.enqueue(vuln.ReevaluateJobKind) },
-		Logger:  log,
+		Changed:     func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner:     scanner,
+		ScanTTL:     cfg.Vulnerabilities.Trivy.RescanAfter,
+		ScanTimeout: cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
+		Logger:      log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
@@ -227,7 +234,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	portal.Register(a.Server.Mux())
 	format.Mount(a.Server.Mux(), &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
-		Gate: a.Vuln, Log: log,
+		Gate: a.Vuln, Log: log, PublicURL: cfg.Server.PublicURL, TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
+		Pool: a.Pool,
 	})
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
@@ -331,7 +339,7 @@ func OpenStorage(ctx context.Context, c config.Storage) (storage.Driver, error) 
 func (a *App) runGC(ctx context.Context, _ jobs.Job) error {
 	gc := a.Config.GC
 	st, err := a.Blobs.GC(ctx, blob.GCOptions{Grace: gc.Grace, UploadGrace: gc.UploadGrace}, a.Log)
-	a.Log.Info("garbage collection finished", "blobs", st.Blobs, "orphans", st.Orphans, "uploads", st.Uploads,
+	a.Log.Info("garbage collection finished", "blobs", st.Blobs, "orphans", st.Orphans, "uploads", st.Uploads, "sessions", st.Sessions,
 		"bytesFreed", st.BytesFreed, "errors", st.Errors)
 	if d, ok := a.Storage.(*fs.Driver); ok {
 		cutoff := time.Now().Add(-gc.UploadGrace)
@@ -350,6 +358,9 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.Bus.Run(bgCtx) })
 	wg.Go(func() { a.Queue.Run(bgCtx) })
+	if a.trivy != nil {
+		wg.Go(func() { a.refreshTrivy(bgCtx) })
+	}
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
@@ -378,3 +389,28 @@ type storageChecker struct{ d storage.Driver }
 
 func (storageChecker) Name() string                      { return "storage" }
 func (s storageChecker) Check(ctx context.Context) error { return s.d.Ping(ctx) }
+
+// refreshTrivy keeps this node's Trivy databases current: at start, then whenever they are due.
+func (a *App) refreshTrivy(ctx context.Context) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		if err := a.trivy.RefreshDB(ctx); err != nil && ctx.Err() == nil {
+			a.Log.Warn("could not download Trivy's databases; retrying", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// imageScanner returns the configured container image scanner, or nil (with a warning) when there is none.
+func imageScanner(t config.Trivy, log *slog.Logger) vuln.ImageScanner {
+	if t.Path == "" {
+		log.Warn("container images are not content-scanned: set vulnerabilities.trivy.path to enable Trivy scans")
+		return nil
+	}
+	return &vuln.Trivy{Path: t.Path, Server: t.Server, CacheDir: t.CacheDir, Offline: t.Offline, Timeout: t.Timeout}
+}

@@ -243,13 +243,26 @@ func TestGC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Within the grace period nothing goes.
+	// An upload session idle past its lifetime, and a live one.
+	old, err := s.StartSession(ctx, repo, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _ := s.StartSession(ctx, repo, "b")
+	if _, err := pool.Exec(ctx, "UPDATE upload_sessions SET updated_at = now() - interval '13 hours' WHERE id = $1", old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within the grace period nothing goes but the expired session.
 	st, err := s.GC(ctx, blob.GCOptions{Grace: time.Hour}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Blobs != 0 || st.Uploads != 0 || st.Orphans != 0 {
+	if st.Blobs != 0 || st.Uploads != 0 || st.Orphans != 0 || st.Sessions != 1 {
 		t.Errorf("GC within grace deleted something: %+v", st)
+	}
+	if _, err := s.Session(ctx, repo, live.ID); err != nil {
+		t.Errorf("live session: %v", err)
 	}
 
 	st, err = s.GC(ctx, everything, discard)

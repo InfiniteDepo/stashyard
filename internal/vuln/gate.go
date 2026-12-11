@@ -31,7 +31,13 @@ type Options struct {
 	Actor func(r *http.Request) (name, ip string)
 	// Changed is called when artifacts with package coordinates were added, to schedule re-evaluation.
 	Changed func()
-	Logger  *slog.Logger
+	// Scanner scans container images before their manifests are first served; nil disables content scans.
+	Scanner ImageScanner
+	// ScanTTL is how long an image scan stands before a pull rescans in the background (default 24h).
+	ScanTTL time.Duration
+	// ScanTimeout bounds one image scan, including waiting for another node's (default 15m).
+	ScanTimeout time.Duration
+	Logger      *slog.Logger
 }
 
 // Gate checks downloads against advisories and policies.
@@ -40,6 +46,7 @@ type Gate struct {
 	opts  Options
 	cands *cache.Cache[[]candidate]
 	excs  *cache.Cache[[]*Exception]
+	scans *imageScans
 	now   func() time.Time
 }
 
@@ -53,6 +60,17 @@ func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
 	}
 	g := &Gate{store: store, opts: opts, cands: cache.New[[]candidate](10 * time.Minute),
 		excs: cache.New[[]*Exception](time.Minute), now: time.Now}
+	if opts.Scanner != nil {
+		if opts.ScanTTL <= 0 {
+			opts.ScanTTL = DefaultScanTTL
+		}
+		if opts.ScanTimeout <= 0 {
+			opts.ScanTimeout = 15 * time.Minute
+		}
+		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, timeout: opts.ScanTimeout,
+			log: opts.Logger.Info, now: func() time.Time { return g.now() }, pending: map[string]bool{},
+			flights: map[string]*scanFlight{}, slots: make(chan struct{}, maxScansPerNode)}
+	}
 	if bus != nil {
 		bus.Subscribe(Topic, func(string) { g.reset() })
 		bus.OnReset(g.reset)
@@ -95,6 +113,34 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 	return match(cands, pkg.Version), nil
 }
 
+// PackageAdvisories returns every advisory naming a package in an ecosystem, whatever its version, once each with
+// every affected entry that names the package (in Affected; an OSV record may name a package in several), for
+// clients that match versions themselves (composer audit, dart pub).
+func (g *Gate) PackageAdvisories(ctx context.Context, eco, name string) ([]Advisory, error) {
+	key := eco + "\x00" + name
+	cands, ok := g.cands.Get(key)
+	if !ok {
+		var err error
+		if cands, err = g.store.candidates(ctx, eco, name); err != nil {
+			return nil, err
+		}
+		g.cands.Set(key, cands)
+	}
+	out := make([]Advisory, 0, len(cands))
+	index := map[string]int{}
+	for _, c := range cands {
+		if i, seen := index[c.adv.ID]; seen {
+			out[i].Affected = append(out[i].Affected, c.aff)
+			continue
+		}
+		a := c.adv
+		a.Affected = []Affected{c.aff}
+		index[a.ID] = len(out)
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
 	if e, ok := g.excs.Get(""); ok {
 		return e, nil
@@ -110,6 +156,9 @@ func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
 // SubjectOf describes artifact a in repository rp for evaluation.
 func SubjectOf(rp *repo.Repository, a *artifact.Artifact) Subject {
 	s := Subject{Repository: rp.Name, Path: a.Path, Digest: a.Digest, Licenses: a.Licenses, PublishedAt: a.PublishedAt}
+	if IsScannedImage(a.ContentType) {
+		s.MediaType = a.ContentType
+	}
 	if a.PURL != "" {
 		if pkg, err := ParsePURL(a.PURL); err == nil {
 			s.Package = &pkg
@@ -127,6 +176,13 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 			return nil, err
 		}
 	}
+	if s.MediaType != "" {
+		scanned, _, err := g.storedImageFindings(ctx, s.Digest, s.MediaType)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, scanned...)
+	}
 	excs, err := g.exceptions(ctx)
 	if err != nil {
 		return nil, err
@@ -135,9 +191,11 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 }
 
 // Check evaluates a download of artifact a requested through repository rp. It returns nil when the gate does not
-// apply: the policy is off, or the artifact has no package coordinates, license or publish time.
+// apply: the policy is off, or the artifact has no package coordinates, license, publish time or image scan.
+// Image manifests are checked against their stored scan; the registry scans them with CheckImage first.
 func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*Decision, error) {
-	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil) {
+	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil &&
+		(g.scans == nil || !IsScannedImage(a.ContentType))) {
 		return nil, nil
 	}
 	return g.Evaluate(ctx, rp, SubjectOf(rp, a))
@@ -162,21 +220,36 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	if d == nil || !d.Failed {
 		return true
 	}
+	msg, blocked := g.Verdict(r, rp, a.Path, a.Digest, d)
+	if !blocked {
+		return true
+	}
+	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+	w.Header().Set("X-Stashyard-Blocked-Reason", ReasonHeader(msg))
+	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: msg, Decision: d})
+	return false
+}
+
+// Verdict records a failed decision in the event log and reports whether the download is refused, with the
+// message to show the client: the findings, a link to the details and how to request an exception. Formats with
+// their own error bodies (the registry API) use it in place of Guard.
+func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string, d *Decision) (string, bool) {
+	if d == nil || !d.Failed {
+		return "", false
+	}
 	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
 		g.record(r, d)
 	}
 	if !d.Blocked {
-		return true
+		return "", false
 	}
 	details, request := "", ""
 	if g.opts.PublicURL != "" {
 		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
-			url.QueryEscape(a.Path)
-		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(a.Digest).Encode()
+			url.QueryEscape(path)
+		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(digest).Encode()
 	}
-	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
-	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: d.Message(details, request), Decision: d})
-	return false
+	return d.Message(details, request), true
 }
 
 // record logs a failed check in vuln_events, in the background.
@@ -299,4 +372,18 @@ func (g *Gate) Reevaluate(ctx context.Context) (evaluated, newlyVulnerable int, 
 			}
 		}
 	}
+}
+
+// ReasonHeader shortens a refusal message to one printable line for the X-Stashyard-Blocked-Reason header, for
+// clients that show headers but not the response body.
+func ReasonHeader(msg string) string {
+	b := make([]byte, 0, min(len(msg), 300))
+	for i := 0; i < len(msg) && len(b) < 300; i++ {
+		c := msg[i]
+		if c < 0x20 || c > 0x7e {
+			c = ' '
+		}
+		b = append(b, c)
+	}
+	return string(b)
 }

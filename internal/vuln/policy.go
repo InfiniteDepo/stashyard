@@ -92,8 +92,10 @@ type Violation struct {
 
 // Decision is the gate's verdict on one artifact.
 type Decision struct {
-	Repository string      `json:"repository"`
-	Path       string      `json:"path,omitempty"`
+	Repository string `json:"repository"`
+	Path       string `json:"path,omitempty"`
+	// Name is how the client refers to the artifact, such as an image reference, when that is not the path.
+	Name       string      `json:"name,omitempty"`
 	Package    *Package    `json:"package,omitempty"`
 	Mode       string      `json:"mode"`
 	Findings   []Evaluated `json:"findings"`
@@ -106,9 +108,11 @@ type Decision struct {
 
 // Subject is what the policy evaluates.
 type Subject struct {
-	Repository  string
-	Path        string
-	Digest      string
+	Repository string
+	Path       string
+	Digest     string
+	// MediaType is set for container image manifests, whose stored content scan is evaluated.
+	MediaType   string
 	Package     *Package
 	Licenses    []string
 	PublishedAt *time.Time
@@ -180,7 +184,9 @@ func intersectFold(have, list []string) []string {
 func (d *Decision) Message(detailsURL, requestURL string) string {
 	var b strings.Builder
 	what := d.Path
-	if d.Package != nil {
+	if d.Name != "" {
+		what = d.Name
+	} else if d.Package != nil {
 		what = d.Package.Display()
 	}
 	fmt.Fprintf(&b, "%s is blocked by the vulnerability policy of repository %s:", what, d.Repository)

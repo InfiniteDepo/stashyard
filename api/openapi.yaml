@@ -13,6 +13,32 @@ info:
     username and password over basic auth, or with the portal session cookie. Requests that change state with the
     session cookie must also send `X-Stashyard-Request: 1`. Wrong or expired credentials get 401 and are never
     treated as anonymous; anonymous read is allowed only on repositories with `anonymousRead`.
+
+    Package clients use their own protocols, outside this API: generic files under `/generic/`, container
+    images through the OCI distribution API at `/v2/` (docs/formats/docker.md), npm packages through the npm
+    registry API at `/npm/<repository>/` (docs/formats/npm.md), Maven and Gradle artifacts through the Maven
+    repository layout at `/maven/<repository>/` (docs/formats/maven.md), Python packages through the simple and
+    upload APIs at `/pypi/<repository>/` (docs/formats/pypi.md), Ruby gems through the RubyGems API and compact
+    index at `/rubygems/<repository>/` (docs/formats/rubygems.md), Go modules through the GOPROXY protocol at
+    `/go/<repository>/` (docs/formats/go.md), NuGet packages through the NuGet v3 API at
+    `/nuget/<repository>/v3/index.json` (docs/formats/nuget.md), Rust crates through the Cargo sparse
+    registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), Helm charts through classic chart
+    repositories at `/helm/<repository>/` (docs/formats/helm.md), Debian packages through apt
+    repositories at `/apt/<repository>/` (docs/formats/apt.md), Alpine packages through apk repositories at
+    `/apk/<repository>/` (docs/formats/apk.md), RPM packages through dnf and yum repositories at
+    `/rpm/<repository>/` (docs/formats/rpm.md), conda packages through channels at `/conda/<repository>/`
+    (docs/formats/conda.md), PHP packages through Composer repositories at `/composer/<repository>/`
+    (docs/formats/composer.md), Terraform modules (the module registry protocol at `/terraform/v1/modules/`)
+    and providers (a network mirror at `/terraform/<repository>/providers/`) (docs/formats/terraform.md), C and
+    C++ packages through Conan 2 remotes at `/conan/<repository>/` (docs/formats/conan.md), pods through
+    CocoaPods CDN sources at `/cocoapods/<repository>/` (docs/formats/cocoapods.md), Dart and Flutter
+    packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md), Swift packages
+    through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), R packages through
+    CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), Hugging Face models and datasets
+    through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), Git LFS objects and
+    locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), Ansible collections through the Galaxy API at
+    `/ansible/<repository>/` (docs/formats/ansible.md), and Vagrant boxes through the Vagrant Cloud API at
+    `/vagrant/<repository>` (docs/formats/vagrant.md).
 servers:
   - url: http://localhost:8080
 security:
@@ -1228,6 +1254,7 @@ components:
           properties:
             allowOverwrite: {type: boolean}
             maxUploadSize: {type: integer, format: int64}
+            versionPolicy: {type: string, enum: ["", releases, snapshots], description: "Maven only: accept release versions, snapshot versions, or both (empty)."}
         remote:
           type: object
           required: [url]
@@ -1241,6 +1268,13 @@ components:
             timeout: {type: string, example: 30s}
             include: {type: array, items: {type: string}}
             exclude: {type: array, items: {type: string}}
+            fileHosts:
+              type: array
+              items: {type: string}
+              description: >-
+                Hosts besides the upstream's that files may be fetched from, for formats whose index links files
+                elsewhere (PyPI; pypi.org defaults to files.pythonhosted.org). Such files need a digest in the index.
+                Go remotes also proxy the checksum databases named here, besides sum.golang.org.
         virtual:
           type: object
           properties:
@@ -1440,6 +1474,7 @@ components:
       properties:
         repository: {type: string}
         path: {type: string}
+        name: {type: string, description: "How the client refers to the artifact when that is not the path, such as an image reference"}
         package: {$ref: "#/components/schemas/VulnPackage"}
         mode: {type: string}
         findings: {type: array, items: {$ref: "#/components/schemas/VulnEvaluated"}}

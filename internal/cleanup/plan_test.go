@@ -4,6 +4,7 @@ package cleanup
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,4 +192,164 @@ func TestScheduleNext(t *testing.T) {
 	if s.Spec() != "00:30/6h0m0s" || (*repo.CleanupSchedule)(nil).Spec() != "02:00/1d" {
 		t.Errorf("spec = %s %s", s.Spec(), (*repo.CleanupSchedule)(nil).Spec())
 	}
+}
+
+func TestDeps(t *testing.T) {
+	planned := map[int64]bool{1: true, 2: true, 3: true}
+	for _, tc := range []struct {
+		name            string
+		on              []int64
+		gone, skipped   map[int64]bool
+		waiting, blocks bool
+	}{
+		{"no references", nil, nil, nil, false, false},
+		{"referrer pending", []int64{1}, nil, nil, true, false},
+		{"referrer gone", []int64{1}, map[int64]bool{1: true}, nil, false, false},
+		{"referrer skipped", []int64{1, 2}, map[int64]bool{1: true}, map[int64]bool{2: true}, false, true},
+		{"referrer not planned", []int64{9}, nil, nil, false, false},
+	} {
+		waiting, blocked := deps(Candidate{DependsOn: tc.on}, planned, tc.gone, tc.skipped)
+		if waiting != tc.waiting || blocked != tc.blocks {
+			t.Errorf("%s: waiting %v blocked %v", tc.name, waiting, blocked)
+		}
+	}
+}
+
+func TestDebVersionsWithoutDistroOrderByDebianVersion(t *testing.T) {
+	var items []Item
+	// Uploaded newest-version-first, so upload time would keep the wrong ones.
+	for i, v := range []string{"2:0.9-1", "1.10-1", "1.9-1", "1.10~rc1-1"} {
+		items = append(items, item(int64(i+1), "pool/main/h/hello/"+v+".deb", i+1, "pkg:deb/debian/hello@"+v+"?arch=amd64"))
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	// Newest by Debian version: 2:0.9-1 (epoch), 1.10-1, then 1.10~rc1-1, 1.9-1.
+	check(t, "keep 2", Compute(keep2, items, nil, now), "pool/main/h/hello/1.10~rc1-1.deb", "pool/main/h/hello/1.9-1.deb")
+}
+
+// TestDistroVersionsKeptPerFolderAndArch keeps the newest versions in each branch and architecture: newer
+// versions in one never make another's only copy a deletion candidate.
+func TestDistroVersionsKeptPerFolderAndArch(t *testing.T) {
+	items := []Item{
+		item(1, "v3.19/main/x86_64/hello-1.0-r0.apk", 1, "pkg:apk/alpine/hello@1.0-r0?arch=x86_64"),
+		item(2, "v3.20/main/x86_64/hello-1.1-r0.apk", 2, "pkg:apk/alpine/hello@1.1-r0?arch=x86_64"),
+		item(3, "v3.20/main/x86_64/hello-1.2-r0.apk", 3, "pkg:apk/alpine/hello@1.2-r0?arch=x86_64"),
+		item(4, "v3.20/main/aarch64/hello-1.0-r0.apk", 4, "pkg:apk/alpine/hello@1.0-r0?arch=aarch64"),
+		item(5, "pool/main/h/hello/hello_1.0_amd64.deb", 5, "pkg:deb/debian/hello@1.0?arch=amd64"),
+		item(6, "pool/main/h/hello/hello_1.1_amd64.deb", 6, "pkg:deb/debian/hello@1.1?arch=amd64"),
+		item(7, "pool/main/h/hello/hello_1.0_arm64.deb", 7, "pkg:deb/debian/hello@1.0?arch=arm64"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "v3.20/main/x86_64/hello-1.1-r0.apk", "pool/main/h/hello/hello_1.0_amd64.deb")
+}
+
+// TestRpmEpochOrders checks that an RPM's epoch qualifier orders before its version.
+func TestRpmEpochOrders(t *testing.T) {
+	items := []Item{
+		item(1, "el9/tool-2.0-1.x86_64.rpm", 1, "pkg:rpm/tool@2.0-1?arch=x86_64"),
+		item(2, "el9/tool-1.0-1.x86_64.rpm", 2, "pkg:rpm/tool@1.0-1?arch=x86_64&epoch=1"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "el9/tool-2.0-1.x86_64.rpm")
+}
+
+// TestTerraformVersionsOrderPerFolder checks that Terraform modules and providers order by semver within their
+// folder: a module for another system, or a provider from another registry, keeps its own newest version.
+func TestTerraformVersionsOrderPerFolder(t *testing.T) {
+	items := []Item{
+		item(1, "modules/acme/app/aws/1.10.0.tar.gz", 1, "pkg:terraform/acme/app@1.10.0?system=aws"),
+		item(2, "modules/acme/app/aws/1.9.0.tar.gz", 2, "pkg:terraform/acme/app@1.9.0?system=aws"),
+		item(3, "modules/acme/app/azurerm/1.0.0.tar.gz", 3, "pkg:terraform/acme/app@1.0.0?system=azurerm"),
+		item(4, "providers/registry.example.org/acme/app/terraform-provider-app_1.0.0_linux_amd64.zip", 4,
+			"pkg:terraform/acme/app@1.0.0?registry=registry.example.org&os=linux&arch=amd64"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "modules/acme/app/aws/1.9.0.tar.gz")
+}
+
+// TestTerraformProviderBuildsRankPerOS checks that a provider's builds for each operating system are ranked apart:
+// keeping one version keeps the newest build for each, even where another system has newer versions.
+func TestTerraformProviderBuildsRankPerOS(t *testing.T) {
+	const dir = "providers/registry.example.org/acme/widget/"
+	purl := func(v, os string) string {
+		return "pkg:terraform/acme/widget@" + v + "?registry=registry.example.org&os=" + os + "&arch=amd64"
+	}
+	items := []Item{
+		item(1, dir+"terraform-provider-widget_1.1.0_linux_amd64.zip", 3, purl("1.1.0", "linux")),
+		item(2, dir+"terraform-provider-widget_1.0.0_linux_amd64.zip", 2, purl("1.0.0", "linux")),
+		item(3, dir+"terraform-provider-widget_1.0.0_darwin_amd64.zip", 1, purl("1.0.0", "darwin")),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), dir+"terraform-provider-widget_1.0.0_linux_amd64.zip")
+}
+
+// TestCocoaPodsVersionsOrderByVersion checks that pods rank by version, across their per-version folders: keeping
+// one version keeps 1.10.0 even though 1.9.0 was stored later, and each pod is ranked on its own.
+func TestCocoaPodsVersionsOrderByVersion(t *testing.T) {
+	items := []Item{
+		item(1, "Lib/1.10.0/Lib-1.10.0.tar.gz", 1, "pkg:cocoapods/Lib@1.10.0"),
+		item(2, "Lib/1.9.0/Lib-1.9.0.tar.gz", 2, "pkg:cocoapods/Lib@1.9.0"),
+		item(3, "Other/0.1.0/Other-0.1.0.zip", 3, "pkg:cocoapods/Other@0.1.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "Lib/1.9.0/Lib-1.9.0.tar.gz")
+}
+
+// TestVagrantBoxVersionsKeptPerProviderAndArch checks that a box's versions rank by version across their
+// per-version folders, per provider and architecture: keeping one version deletes virtualbox/amd64 1.9.0, but
+// keeps the only libvirt and arm64 boxes, though 1.10.0 is newer.
+func TestVagrantBoxVersionsKeptPerProviderAndArch(t *testing.T) {
+	items := []Item{
+		item(1, "corp/web/1.10.0/virtualbox/amd64.box", 1, "pkg:vagrant/corp/web@1.10.0"),
+		item(2, "corp/web/1.9.0/virtualbox/amd64.box", 2, "pkg:vagrant/corp/web@1.9.0"),
+		item(3, "corp/web/1.9.0/libvirt/amd64.box", 3, "pkg:vagrant/corp/web@1.9.0"),
+		item(4, "corp/web/1.9.0/virtualbox/arm64.box", 4, "pkg:vagrant/corp/web@1.9.0"),
+		item(5, "corp/db/0.1.0/virtualbox/amd64.box", 5, "pkg:vagrant/corp/db@0.1.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "corp/web/1.9.0/virtualbox/amd64.box")
+}
+
+func TestCRANVersionsKeptPerDirectory(t *testing.T) {
+	items := []Item{
+		item(1, "src/contrib/R6_2.6.1.tar.gz", 1, "pkg:cran/R6@2.6.1"),
+		item(2, "src/contrib/R6_2.10.0.tar.gz", 2, "pkg:cran/R6@2.10.0"),
+		item(3, "bin/windows/contrib/4.5/R6_2.6.1.zip", 3, "pkg:cran/R6@2.6.1"),
+		item(4, "bin/windows/contrib/4.6/R6_2.10.0.zip", 4, "pkg:cran/R6@2.10.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "src/contrib/R6_2.6.1.tar.gz")
+}
+
+func TestSwiftVersionsKeptPerPackage(t *testing.T) {
+	// Two packages whose uploaders name the same source repository: each keeps its own newest release.
+	items := []Item{
+		item(1, "mona/linkedlist/1.0.0.zip", 1, "pkg:swift/github.com/mona/linkedlist@1.0.0"),
+		item(2, "mona/linkedlist/1.1.0.zip", 2, "pkg:swift/github.com/mona/linkedlist@1.1.0"),
+		item(3, "other/copy/2.0.0.zip", 3, "pkg:swift/github.com/mona/linkedlist@2.0.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "mona/linkedlist/1.0.0.zip")
+}
+
+func TestHuggingFaceModelsAndDatasetsKeptApart(t *testing.T) {
+	// A model and a dataset with the same ID: a newer dataset commit does not count against the model's head.
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	items := []Item{
+		item(1, "models/acme/x/"+a+"/w.bin", 3, "pkg:huggingface/acme/x@"+a),
+		item(2, "models/acme/x/"+b+"/w.bin", 2, "pkg:huggingface/acme/x@"+b),
+		item(3, "datasets/acme/x/"+c+"/d.csv", 1, "pkg:huggingface/acme/x@"+c+"?repository_type=dataset"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "models/acme/x/"+a+"/w.bin")
+}
+
+func TestAnsibleVersionsOrderBySemver(t *testing.T) {
+	// 1.10.0 is newer than 1.9.0 though stored earlier; each collection is ranked on its own.
+	items := []Item{
+		item(1, "corp/tools/corp-tools-1.10.0.tar.gz", 2, "pkg:ansible/corp/tools@1.10.0"),
+		item(2, "corp/tools/corp-tools-1.9.0.tar.gz", 1, "pkg:ansible/corp/tools@1.9.0"),
+		item(3, "corp/other/corp-other-0.1.0.tar.gz", 3, "pkg:ansible/corp/other@0.1.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "corp/tools/corp-tools-1.9.0.tar.gz")
 }
