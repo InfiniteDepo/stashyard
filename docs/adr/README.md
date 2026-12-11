@@ -1,0 +1,18 @@
+# Architecture decision records
+
+Short records of decisions that shape Stashyard. Scope lives in [`../requirements.md`](../requirements.md);
+ADRs record *how* and *why*.
+
+- Copy [`0000-template.md`](0000-template.md) to the next free number and open a PR.
+- Status is one of `proposed`, `accepted`, `superseded by NNNN`, `deprecated`.
+- Never rewrite an accepted ADR's decision; supersede it with a new one.
+
+| # | Title | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | accepted |
+| [0002](0002-apache-2-license-everything-open.md) | Apache-2.0, every feature open | accepted |
+| [0003](0003-go-backend-single-binary.md) | Go backend, one static binary with embedded portal | accepted |
+| [0004](0004-postgres-source-of-truth-stateless-nodes.md) | PostgreSQL as the single source of truth; stateless nodes | accepted |
+| [0005](0005-content-addressed-blob-storage.md) | Content-addressed blob storage and the upload commit protocol | accepted |
+| [0006](0006-postgres-job-queue-and-locks.md) | Postgres job queue, advisory locks and cluster single-flight | accepted |
+| [0007](0007-format-module-interface.md) | Each package format is a self-contained module | accepted |
