@@ -181,6 +181,23 @@ describe("helpers", () => {
     expect(remote).toContain("gpgcheck=1");
   });
 
+  it("configures conda", () => {
+    const virt: Repository = { name: "condas", format: "conda", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain(
+      "conda config --add channels https://$USER:$API_KEY@registry.example.org/conda/condas",
+    );
+    expect(all).toContain("https://registry.example.org/conda/condas/my-package-1.0-0.conda");
+    const cache: Repository = { name: "conda-forge", format: "conda", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).toContain("-c https://registry.example.org/conda/conda-forge");
+    expect(remote).not.toContain("$API_KEY");
+  });
+
   it("configures apk", () => {
     const virt: Repository = { name: "alpine", format: "apk", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

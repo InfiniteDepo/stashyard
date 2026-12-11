@@ -9,6 +9,7 @@ const proxied = [
   "/apk",
   "/apt",
   "/cargo",
+  "/conda",
   "/generic",
   "/go",
   "/helm",

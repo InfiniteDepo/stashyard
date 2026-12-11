@@ -25,8 +25,9 @@ info:
     registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), Helm charts through classic chart
     repositories at `/helm/<repository>/` (docs/formats/helm.md), Debian packages through apt
     repositories at `/apt/<repository>/` (docs/formats/apt.md), Alpine packages through apk repositories at
-    `/apk/<repository>/` (docs/formats/apk.md), and RPM packages through dnf and yum repositories at
-    `/rpm/<repository>/` (docs/formats/rpm.md).
+    `/apk/<repository>/` (docs/formats/apk.md), RPM packages through dnf and yum repositories at
+    `/rpm/<repository>/` (docs/formats/rpm.md), and conda packages through channels at `/conda/<repository>/`
+    (docs/formats/conda.md).
 servers:
   - url: http://localhost:8080
 security:

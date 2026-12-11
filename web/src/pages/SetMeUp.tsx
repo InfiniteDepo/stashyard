@@ -322,6 +322,24 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "conda": {
+      // conda takes credentials from the channel URL.
+      const channel = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");
+      const out: Snippet[] = [
+        {
+          title: "Use the channel (write your user name and API key in place of $USER and $API_KEY)",
+          code: `conda config --add channels ${channel}\nconda config --remove channels defaults`,
+        },
+        { title: "Install a package", code: `conda install --override-channels -c ${channel} my-package` },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a package (stored in the subdir its info/index.json names)",
+          code: `curl -f -u "$USER:$API_KEY" -T my-package-1.0-0.conda ${url}/my-package-1.0-0.conda`,
+        });
+      }
+      return out;
+    }
     case "apk": {
       const out: Snippet[] = [];
       if (rp.kind !== "remote") {
