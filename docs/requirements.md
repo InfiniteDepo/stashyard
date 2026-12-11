@@ -276,7 +276,7 @@ Required layers:
 1. **Build and static checks:** `go build`, `go vet`, `golangci-lint`, `gofmt`; frontend `tsc`, ESLint, Prettier;
    license header check; `govulncheck`; dependency review; CodeQL.
 2. **Unit tests:** Go `go test -race` with coverage reporting (target ≥ 80% for core packages); frontend Vitest.
-3. **Integration tests:** real Postgres, Azurite and MinIO in containers (Testcontainers or service containers),
+3. **Integration tests:** real Postgres, Azurite and MinIO or Garage in containers (Testcontainers or service containers),
    storage driver conformance suite run against every backend, migrations up/down.
 4. **Behavior tests (BDD):** Gherkin feature files (Godog) describing user-visible behavior, e.g. "a vulnerable npm
    version is blocked", "an upload on node A is downloadable on node B", "a reader cannot deploy".
