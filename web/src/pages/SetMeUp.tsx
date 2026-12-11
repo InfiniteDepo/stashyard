@@ -431,6 +431,26 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "conan": {
+      const out: Snippet[] = [
+        {
+          title:
+            "Add the repository as a Conan remote (and turn ConanCenter off, so every recipe comes through it)",
+          code: `conan remote add stash ${url}\nconan remote disable conancenter`,
+        },
+      ];
+      if (!rp.anonymousRead) {
+        out.push({
+          title: "Log in (with an API key in place of $API_KEY; a password is refused)",
+          code: `conan remote login stash "$USER" -p "$API_KEY"`,
+        });
+      }
+      out.push({ title: "Install a package", code: "conan install --requires=zlib/1.3.1 -r stash" });
+      if (rp.kind !== "remote") {
+        out.push({ title: "Upload a recipe and its binaries", code: 'conan upload "hello/1.0" -r stash -c' });
+      }
+      return out;
+    }
     case "terraform": {
       // Terraform reaches registries and mirrors over https only, by host name: the module address names the host.
       const host = origin.replace(/^https?:\/\//, "");

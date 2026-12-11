@@ -11,6 +11,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
 	"github.com/infinitedepo/stashyard/internal/formats/composer"
+	"github.com/infinitedepo/stashyard/internal/formats/conan"
 	"github.com/infinitedepo/stashyard/internal/formats/conda"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
@@ -46,5 +47,6 @@ func Register() {
 		format.Register(conda.Format{})
 		format.Register(composer.Format{})
 		format.Register(terraform.Format{})
+		format.Register(conan.Format{})
 	})
 }

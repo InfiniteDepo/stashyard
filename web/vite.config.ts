@@ -10,6 +10,7 @@ const proxied = [
   "/apt",
   "/cargo",
   "/composer",
+  "/conan",
   "/conda",
   "/generic",
   "/go",

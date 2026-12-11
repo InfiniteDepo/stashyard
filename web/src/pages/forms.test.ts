@@ -199,6 +199,22 @@ describe("helpers", () => {
     expect(remote).not.toContain("my-package-1.0.0.zip");
   });
 
+  it("configures conan", () => {
+    const virt: Repository = { name: "conans", format: "conan", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("conan remote add stash https://registry.example.org/conan/conans");
+    expect(all).toContain('conan remote login stash "$USER" -p "$API_KEY"');
+    expect(all).toContain('conan upload "hello/1.0" -r stash -c');
+    const cache: Repository = { name: "center", format: "conan", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("remote login");
+    expect(remote).not.toContain("conan upload");
+  });
+
   it("configures terraform", () => {
     const virt: Repository = { name: "tf", format: "terraform", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

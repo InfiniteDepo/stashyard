@@ -107,7 +107,9 @@ curl -f -u "$USER:$API_KEY" -T terraform-provider-widget_1.0.0_linux_amd64.zip \
   https://registry.example.org/terraform/tf/providers/registry.example.org/example-org/widget/terraform-provider-widget_1.0.0_linux_amd64.zip
 ```
 
-Versions are semantic versions. Delete a module version or a provider build with `DELETE` on the same path.
+Versions are semantic versions. Registry names are case-insensitive: namespaces, names, systems, hosts and types
+are stored lowercase (as `remote.include` and `remote.exclude` see them), whatever case an address or upload uses.
+Delete a module version or a provider build with `DELETE` on the same path.
 
 ## Mixing local and remote packages
 
