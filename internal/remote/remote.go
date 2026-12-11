@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package remote downloads from upstream registries for remote repositories: retries with backoff, HTTP range
+// resume after a dropped connection, per-upstream timeouts, stall detection, and cluster-wide single-flight so a
+// file is fetched from the upstream once however many nodes and clients ask for it at the same time (ADR 0006).
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
+
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/db"
+)
+
+// Errors.
+var (
+	ErrNotFound = errors.New("not found upstream")
+	ErrAuth     = errors.New("upstream rejected the credentials")
+	ErrUpstream = errors.New("upstream error")
+)
+
+// Upstream identifies an upstream and how to reach it.
+type Upstream struct {
+	Username string
+	// Password is sent with Username as basic auth, or alone as a bearer token.
+	Password string
+	// Timeout bounds connecting and waiting for response headers. Zero means the fetcher default.
+	Timeout time.Duration
+}
+
+// Options configures a Fetcher.
+type Options struct {
+	// Attempts is the number of tries for a download, including range resumes. Default 4.
+	Attempts int
+	// Timeout is the default connect and response-header timeout. Default 30s.
+	Timeout time.Duration
+	// StallTimeout aborts and resumes a body download that delivers no bytes for this long. Default 30s.
+	StallTimeout time.Duration
+	// MaxDownload bounds one shared download from start to finish. Default 1h.
+	MaxDownload time.Duration
+	// Transport overrides the HTTP transport (tests). The default honours HTTP(S)_PROXY.
+	Transport http.RoundTripper
+	Logger    *slog.Logger
+}
+
+// Fetcher downloads upstream files into the blob store.
+type Fetcher struct {
+	pool   *pgxpool.Pool
+	blobs  *blob.Store
+	client *http.Client
+	opts   Options
+	sf     singleflight.Group
+}
+
+// NewFetcher returns a Fetcher.
+func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
+	if opts.Attempts <= 0 {
+		opts.Attempts = 4
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = 30 * time.Second
+	}
+	if opts.StallTimeout <= 0 {
+		opts.StallTimeout = 30 * time.Second
+	}
+	if opts.MaxDownload <= 0 {
+		opts.MaxDownload = time.Hour
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.Transport == nil {
+		opts.Transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: opts.Timeout, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   opts.Timeout,
+			ExpectContinueTimeout: time.Second,
+		}
+	}
+	return &Fetcher{pool: pool, blobs: blobs, client: &http.Client{Transport: opts.Transport}, opts: opts}
+}
+
+// Once runs fetch at most once at a time per key across the whole cluster, and skips it if done reports the work
+// is already finished. Concurrent callers on this node share one execution; callers on other nodes wait on a
+// PostgreSQL advisory lock and then find the work done. The shared execution is detached from the callers'
+// contexts (bounded by MaxDownload), so one impatient client cannot abort a download others are waiting for.
+func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context) (bool, error), fetch func(context.Context) error) error {
+	ch := f.sf.DoChan(key, func() (any, error) {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
+		defer cancel()
+		err := db.WithLock(sctx, f.pool, db.LockKey("remote-fetch", key), func(*pgxpool.Conn) error {
+			ok, err := done(sctx)
+			if err != nil || ok {
+				return err
+			}
+			return fetch(sctx)
+		})
+		return nil, err
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case r := <-ch:
+		return r.Err
+	}
+}
+
+// Response holds upstream response metadata worth keeping.
+type Response struct {
+	ContentType  string
+	ETag         string
+	LastModified string
+}
+
+// Download fetches url into an ingested blob upload, retrying transient failures and resuming interrupted bodies
+// with Range requests. The caller commits or discards the upload.
+func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blob.Expect) (*blob.Upload, Response, error) {
+	var lastErr error
+	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
+		if attempt > 1 {
+			wait := backoff(attempt-1, lastErr)
+			f.opts.Logger.Info("retrying upstream download", "url", redact(url), "attempt", attempt, "wait", wait.String(), "err", lastErr)
+			select {
+			case <-ctx.Done():
+				return nil, Response{}, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		resp, err := f.get(ctx, up, url, 0, "")
+		if err != nil {
+			lastErr = err
+			if retryable(err) {
+				continue
+			}
+			return nil, Response{}, err
+		}
+		meta := Response{
+			ContentType:  resp.Header.Get("Content-Type"),
+			ETag:         resp.Header.Get("ETag"),
+			LastModified: resp.Header.Get("Last-Modified"),
+		}
+		e := exp
+		if e.Size < 0 && resp.ContentLength >= 0 {
+			e.Size = resp.ContentLength
+		}
+		body := &resumingBody{f: f, ctx: ctx, up: up, url: url, etag: meta.ETag, resp: resp,
+			attemptsLeft: f.opts.Attempts - attempt}
+		u, err := f.blobs.Ingest(ctx, body, e)
+		body.close()
+		if err == nil {
+			return u, meta, nil
+		}
+		lastErr = err
+		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrTooLarge) || ctx.Err() != nil {
+			return nil, Response{}, err
+		}
+		attempt += body.resumes // resumes count against the attempt budget
+	}
+	return nil, Response{}, fmt.Errorf("%w: giving up after %d attempts: %w", ErrUpstream, f.opts.Attempts, lastErr)
+}
+
+type statusError struct {
+	code       int
+	retryAfter time.Duration
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("upstream returned HTTP %d", e.code) }
+
+func retryable(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.code == http.StatusTooManyRequests || se.code >= 500
+	}
+	return !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrAuth) && !errors.Is(err, context.Canceled)
+}
+
+func backoff(retry int, err error) time.Duration {
+	var se *statusError
+	if errors.As(err, &se) && se.retryAfter > 0 {
+		return min(se.retryAfter, 30*time.Second)
+	}
+	return min(time.Duration(1<<min(retry-1, 5))*250*time.Millisecond, 8*time.Second)
+}
+
+// get issues one GET, from offset if > 0, and returns the response once headers arrived. The header phase is
+// bounded by the upstream timeout; the body by the stall timeout (see stallReader).
+func (f *Fetcher) get(ctx context.Context, up Upstream, url string, offset int64, ifRange string) (*http.Response, error) {
+	timeout := up.Timeout
+	if timeout <= 0 {
+		timeout = f.opts.Timeout
+	}
+	reqCtx, cancel := context.WithCancelCause(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "stashyard/"+buildinfo.Version)
+	switch {
+	case up.Username != "":
+		req.SetBasicAuth(up.Username, up.Password)
+	case up.Password != "":
+		req.Header.Set("Authorization", "Bearer "+up.Password)
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+	}
+	timer := time.AfterFunc(timeout, func() { cancel(fmt.Errorf("no response from upstream within %s", timeout)) })
+	resp, err := f.client.Do(req)
+	timer.Stop()
+	if err != nil {
+		cause := context.Cause(reqCtx)
+		cancel(nil)
+		if cause != nil && ctx.Err() == nil {
+			return nil, cause
+		}
+		return nil, err
+	}
+
+	ok := resp.StatusCode == http.StatusOK || (offset > 0 && resp.StatusCode == http.StatusPartialContent)
+	if !ok {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		cancel(nil)
+		switch resp.StatusCode {
+		case http.StatusNotFound, http.StatusGone:
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, redact(url))
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, fmt.Errorf("%w (HTTP %d)", ErrAuth, resp.StatusCode)
+		}
+		se := &statusError{code: resp.StatusCode}
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+			se.retryAfter = time.Duration(s) * time.Second
+		}
+		return nil, se
+	}
+	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout}
+	return resp, nil
+}
+
+// stallReader cancels the request if a single Read waits longer than timeout for data.
+type stallReader struct {
+	rc      io.ReadCloser
+	cancel  context.CancelCauseFunc
+	timeout time.Duration
+}
+
+var errStalled = errors.New("upstream download stalled")
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	t := time.AfterFunc(s.timeout, func() { s.cancel(errStalled) })
+	n, err := s.rc.Read(p)
+	t.Stop()
+	return n, err
+}
+
+func (s *stallReader) Close() error {
+	err := s.rc.Close()
+	s.cancel(nil)
+	return err
+}
+
+// resumingBody reads an upstream response and, if the connection fails mid-body, continues with a Range request
+// from the last byte received, as long as the upstream honours it for the same representation.
+type resumingBody struct {
+	f            *Fetcher
+	ctx          context.Context
+	up           Upstream
+	url, etag    string
+	resp         *http.Response
+	n            int64
+	attemptsLeft int
+	resumes      int
+}
+
+func (b *resumingBody) Read(p []byte) (int, error) {
+	for {
+		n, err := b.resp.Body.Read(p)
+		b.n += int64(n)
+		if err == nil || errors.Is(err, io.EOF) || n > 0 {
+			if err != nil && !errors.Is(err, io.EOF) {
+				// Return the bytes now; the error resurfaces on the next Read.
+				return n, nil
+			}
+			return n, err
+		}
+		if b.ctx.Err() != nil || b.attemptsLeft <= 0 {
+			return 0, err
+		}
+		b.attemptsLeft--
+		b.resumes++
+		b.f.opts.Logger.Info("resuming upstream download", "url", redact(b.url), "offset", b.n, "err", err)
+		_ = b.resp.Body.Close()
+		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.etag)
+		if rerr != nil {
+			return 0, fmt.Errorf("resume after %v: %w", err, rerr)
+		}
+		if resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", b.n)) {
+			_ = resp.Body.Close()
+			return 0, fmt.Errorf("upstream cannot resume at byte %d (status %d): %w", b.n, resp.StatusCode, err)
+		}
+		b.resp = resp
+	}
+}
+
+func (b *resumingBody) close() { _ = b.resp.Body.Close() }
+
+// redact drops any query string, which may carry signed tokens, from URLs before logging.
+func redact(u string) string {
+	if i := strings.IndexByte(u, '?'); i >= 0 {
+		return u[:i] + "?…"
+	}
+	return u
+}

@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remote_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/storage/fs"
+)
+
+func setup(t *testing.T, opts remote.Options) (*remote.Fetcher, *blob.Store) {
+	t.Helper()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	if opts.StallTimeout == 0 {
+		opts.StallTimeout = 2 * time.Second
+	}
+	return remote.NewFetcher(pool, blobs, opts), blobs
+}
+
+func payload(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+func sha(b []byte) string {
+	s := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+func TestDownloadAndAuth(t *testing.T) {
+	data := payload(100000)
+	var gotAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/x-test")
+		w.Header().Set("ETag", `"v1"`)
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{})
+
+	u, meta, err := f.Download(context.Background(), remote.Upstream{Username: "reader", Password: "pw"}, srv.URL+"/f", blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Discard(context.Background())
+	if u.Digest != sha(data) || u.Size != int64(len(data)) {
+		t.Errorf("upload = %s/%d", u.Digest, u.Size)
+	}
+	if meta.ContentType != "application/x-test" || meta.ETag != `"v1"` {
+		t.Errorf("meta = %+v", meta)
+	}
+	if a, _ := gotAuth.Load().(string); !strings.HasPrefix(a, "Basic ") {
+		t.Errorf("auth header = %q", a)
+	}
+
+	u2, _, err := f.Download(context.Background(), remote.Upstream{Password: "token"}, srv.URL+"/f", blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2.Discard(context.Background())
+	if a, _ := gotAuth.Load().(string); a != "Bearer token" {
+		t.Errorf("bearer auth header = %q", a)
+	}
+}
+
+func TestStatusHandling(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch r.URL.Path {
+		case "/missing":
+			http.NotFound(w, r)
+		case "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "/flaky":
+			if n%3 != 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte("finally"))
+		case "/broken":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/teapot":
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{Attempts: 3})
+	ctx := context.Background()
+
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/missing", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrNotFound) {
+		t.Errorf("404: %v", err)
+	}
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/denied", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrAuth) {
+		t.Errorf("403: %v", err)
+	}
+	calls.Store(0)
+	u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/flaky", blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatalf("flaky upstream should succeed on the third try: %v", err)
+	}
+	u.Discard(ctx)
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/broken", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrUpstream) {
+		t.Errorf("persistent 500: %v", err)
+	}
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/teapot", blob.Expect{Size: -1}); err == nil {
+		t.Error("418 should fail")
+	}
+}
+
+// rangeServer serves data, honouring Range, and misbehaves on the first full request as configured.
+func rangeServer(t *testing.T, data []byte, misbehave func(w http.ResponseWriter, half []byte)) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var ranged atomic.Int32
+	var first atomic.Bool
+	first.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Accept-Ranges", "bytes")
+		if rg := r.Header.Get("Range"); rg != "" {
+			ranged.Add(1)
+			off, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, len(data)-1, len(data)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)-off))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[off:])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if first.CompareAndSwap(true, false) {
+			misbehave(w, data[:len(data)/2])
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &ranged
+}
+
+func TestResumeAfterDroppedConnection(t *testing.T) {
+	data := payload(1 << 20)
+	srv, ranged := rangeServer(t, data, func(w http.ResponseWriter, half []byte) {
+		_, _ = w.Write(half)
+		w.(http.Flusher).Flush()
+		// Kill the connection mid-body.
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+	})
+	f, _ := setup(t, remote.Options{})
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/big", blob.Expect{Digest: sha(data), Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if ranged.Load() != 1 {
+		t.Errorf("range requests = %d, want 1 (resume instead of restart)", ranged.Load())
+	}
+}
+
+func TestResumeAfterStall(t *testing.T) {
+	data := payload(200000)
+	release := make(chan struct{})
+	srv, ranged := rangeServer(t, data, func(w http.ResponseWriter, half []byte) {
+		_, _ = w.Write(half)
+		w.(http.Flusher).Flush()
+		<-release // stall until the test ends
+	})
+	// Registered after rangeServer's srv.Close, so it runs first (cleanups are LIFO) and unblocks the handler.
+	t.Cleanup(func() { close(release) })
+	f, _ := setup(t, remote.Options{StallTimeout: 300 * time.Millisecond})
+	start := time.Now()
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/stall", blob.Expect{Digest: sha(data), Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if ranged.Load() != 1 || time.Since(start) > 10*time.Second {
+		t.Errorf("ranged=%d after %s", ranged.Load(), time.Since(start))
+	}
+}
+
+func TestHeaderTimeoutAndDigestMismatch(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			<-release
+		}
+		_, _ = w.Write([]byte("content"))
+	}))
+	defer srv.Close()
+	defer close(release)
+	f, _ := setup(t, remote.Options{Attempts: 1})
+	ctx := context.Background()
+	_, _, err := f.Download(ctx, remote.Upstream{Timeout: 200 * time.Millisecond}, srv.URL+"/slow", blob.Expect{Size: -1})
+	if err == nil || !strings.Contains(err.Error(), "no response from upstream") {
+		t.Errorf("header timeout: %v", err)
+	}
+	_, _, err = f.Download(ctx, remote.Upstream{}, srv.URL+"/x", blob.Expect{Digest: sha([]byte("other")), Size: -1})
+	if !errors.Is(err, blob.ErrDigestMismatch) {
+		t.Errorf("digest mismatch: %v", err)
+	}
+}
+
+// TestOnceAcrossNodes runs two fetchers on one database, as two nodes, with many concurrent callers each.
+// The upstream must be contacted exactly once.
+func TestOnceAcrossNodes(t *testing.T) {
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	nodeA := remote.NewFetcher(pool, blobs, remote.Options{})
+	nodeB := remote.NewFetcher(pool, blobs, remote.Options{})
+
+	data := payload(50000)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(200 * time.Millisecond) // make the race window wide
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	stored := false
+	done := func(context.Context) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return stored, nil
+	}
+	fetchWith := func(f *remote.Fetcher) func(context.Context) error {
+		return func(ctx context.Context) error {
+			u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/pkg", blob.Expect{Size: -1})
+			if err != nil {
+				return err
+			}
+			u.Discard(ctx)
+			mu.Lock()
+			stored = true
+			mu.Unlock()
+			return nil
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := range 20 {
+		f := nodeA
+		if i%2 == 1 {
+			f = nodeB
+		}
+		wg.Go(func() {
+			if err := f.Once(context.Background(), "repo/pkg", done, fetchWith(f)); err != nil {
+				t.Errorf("Once: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := hits.Load(); n != 1 {
+		t.Errorf("upstream contacted %d times by 20 callers on 2 nodes, want 1", n)
+	}
+}
+
+func TestOnceCallerCancelDoesNotAbortSharedFetch(t *testing.T) {
+	f, _ := setup(t, remote.Options{})
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		err := f.Once(ctx, "k", func(context.Context) (bool, error) { return false, nil }, func(c context.Context) error {
+			close(started)
+			select {
+			case <-time.After(300 * time.Millisecond):
+				close(finished)
+				return nil
+			case <-c.Done():
+				return c.Err()
+			}
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled caller got %v", err)
+		}
+	}()
+	<-started
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shared fetch was aborted by one caller's cancellation")
+	}
+}
