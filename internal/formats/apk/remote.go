@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,17 @@ const (
 
 // errStale means an upstream file is not what the index that lists it says.
 var errStale = errors.New("the upstream file does not match its index")
+
+// unverifiedMark is the metadata of a package cached without an index to check it against.
+var unverifiedMark = []byte(`{"unverified":true}`)
+
+// The metadata is parsed, as the database stores it as jsonb and gives it back reformatted.
+func unverified(a *artifact.Artifact) bool {
+	var m struct {
+		Unverified bool `json:"unverified"`
+	}
+	return json.Unmarshal(a.Metadata, &m) == nil && m.Unverified
+}
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
@@ -87,17 +99,24 @@ func (h *handler) readArtifact(ctx context.Context, a *artifact.Artifact, limit 
 }
 
 // cached returns the upstream file at p (below the base, also where it is cached): cached, or fetched once across
-// the cluster when missing or older than ttl, and checked (if check is set) before it is kept. A stale copy is
-// served when the upstream is unreachable.
+// the cluster when missing or older than ttl, and checked (if check is set) before it is kept, so a file that fails
+// the check never replaces the last good copy. A stale copy is served when the upstream is unreachable. When check
+// is set, a copy cached unverified is neither fresh nor a fallback: it is fetched again and checked.
 func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl time.Duration, exp blob.Expect,
-	opts artifact.PutOptions, check func(*blob.Upload) error) (*artifact.Artifact, error) {
+	opts artifact.PutOptions, check func(context.Context, *blob.Upload) error) (*artifact.Artifact, error) {
 	if !allowed(rp.Remote, p) {
 		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, p)
 	}
-	fresh := func(a *artifact.Artifact) bool { return ttl == permanent || time.Since(a.UpdatedAt) < ttl }
+	usable := func(a *artifact.Artifact) bool { return check == nil || !unverified(a) }
+	fresh := func(a *artifact.Artifact) bool {
+		return usable(a) && (ttl == permanent || time.Since(a.UpdatedAt) < ttl)
+	}
 	cachedA, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 		return nil, err
+	}
+	if cachedA != nil && !usable(cachedA) {
+		cachedA = nil
 	}
 	if cachedA != nil && (fresh(cachedA) || rp.Remote.Offline) {
 		return cachedA, nil
@@ -126,7 +145,7 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl
 		}
 		defer u.Discard(ctx)
 		if check != nil {
-			if err := check(u); err != nil {
+			if err := check(ctx, u); err != nil {
 				return fmt.Errorf("%w: %w: %s: %v", remote.ErrUpstream, errStale, p, err) //nolint:errorlint // reported, not matched
 			}
 		}
@@ -171,22 +190,39 @@ func (h *handler) trustedKeys(ctx context.Context, rp *repo.Repository) (map[str
 // remoteIndex returns a remote's upstream index for a directory (<dir>/APKINDEX.tar.gz), cached for the metadata
 // TTL, and, if the remote has trusted keys, checked against them.
 func (h *handler) remoteIndex(ctx context.Context, rp *repo.Repository, dir string) (*artifact.Artifact, *indexContent, error) {
-	a, err := h.cached(ctx, rp, dir+"/APKINDEX.tar.gz", metadataTTL(rp), blob.Expect{Size: -1, MaxSize: maxIndex},
-		artifact.PutOptions{ContentType: "application/gzip"}, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	b, err := h.readArtifact(ctx, a, maxIndex)
-	if err != nil {
-		return nil, nil, err
-	}
-	c, err := readSignedIndex(b, maxIndex)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, dir, err) //nolint:errorlint // upstream data
-	}
 	keys, err := h.trustedKeys(ctx, rp)
 	if err != nil {
 		return nil, nil, err
+	}
+	// A fetched index is checked before it replaces the cached one; the cached one again on use, as the trusted
+	// keys may have changed since.
+	check := func(ctx context.Context, u *blob.Upload) error {
+		rc, err := u.Open(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rc.Close() }()
+		b, err := io.ReadAll(io.LimitReader(rc, maxIndex))
+		if err != nil {
+			return err
+		}
+		c, err := h.parseIndex(u.Digest, b)
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			return c.verify(keys)
+		}
+		return nil
+	}
+	a, err := h.cached(ctx, rp, dir+"/APKINDEX.tar.gz", metadataTTL(rp), blob.Expect{Size: -1, MaxSize: maxIndex},
+		artifact.PutOptions{ContentType: "application/gzip"}, check)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := h.parsedIndex(ctx, a)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, dir, err) //nolint:errorlint // upstream data
 	}
 	if len(keys) > 0 {
 		if err := c.verify(keys); err != nil {
@@ -194,6 +230,55 @@ func (h *handler) remoteIndex(ctx context.Context, rp *repo.Repository, dir stri
 		}
 	}
 	return a, c, nil
+}
+
+// parsedIndex reads and parses a cached upstream index, memoized by its digest.
+func (h *handler) parsedIndex(ctx context.Context, a *artifact.Artifact) (*indexContent, error) {
+	h.mu.Lock()
+	c := h.parsed[a.Digest]
+	h.mu.Unlock()
+	if c != nil {
+		return c.content, nil
+	}
+	b, err := h.readArtifact(ctx, a, maxIndex)
+	if err != nil {
+		return nil, err
+	}
+	return h.parseIndex(a.Digest, b)
+}
+
+// parseIndex parses an upstream index and keeps it by digest (the last keptChecks).
+func (h *handler) parseIndex(digest string, b []byte) (*indexContent, error) {
+	h.mu.Lock()
+	if c := h.parsed[digest]; c != nil {
+		h.mu.Unlock()
+		return c.content, nil
+	}
+	h.mu.Unlock()
+	c, err := readSignedIndex(b, maxIndex)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seq++
+	if len(h.parsed) >= keptChecks {
+		oldest := ""
+		for d, p := range h.parsed {
+			if oldest == "" || p.order < h.parsed[oldest].order {
+				oldest = d
+			}
+		}
+		delete(h.parsed, oldest)
+	}
+	h.parsed[digest] = &parsedIdx{content: c, order: h.seq}
+	return c, nil
+}
+
+// parsedIdx is a parsed upstream index, kept by digest.
+type parsedIdx struct {
+	content *indexContent
+	order   int
 }
 
 // canResign refuses to merge a remote's index into a virtual repository's signed index when nothing vouches for
@@ -278,11 +363,12 @@ func (h *handler) remoteIndexServe(w http.ResponseWriter, r *http.Request, rp *r
 }
 
 // remotePackage returns a package from the upstream. One its directory's upstream index lists is checked against
-// the index (size, and the SHA-1 of its control section, which apk checks too) and kept for good; one the index does
+// the index (size, and the SHA-1 of its control section, which apk checks too) and its control section's datahash
+// (the SHA-256 of the data section), and kept for good; one the index does
 // not list cannot be checked, and is kept for the metadata TTL only, marked unverified.
 func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p string) (*artifact.Artifact, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
-	if err == nil && !bytes.Contains(a.Metadata, []byte(`"unverified":true`)) {
+	if err == nil && !unverified(a) {
 		return a, nil
 	}
 	dir := p[:strings.LastIndex(p, "/")]
@@ -293,11 +379,11 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	opts := artifact.PutOptions{ContentType: "application/vnd.apk"}
 	exp := blob.Expect{Size: -1, MaxSize: maxPackage}
 	ttl := permanent
-	var check func(*blob.Upload) error
+	var check func(context.Context, *blob.Upload) error
 	if e, ok := idx.lookup(p); ok {
 		exp.Size = e.size
 		opts.Package = &artifact.Package{PURL: purlOf(e.name, e.version, e.arch)}
-		check = func(u *blob.Upload) error {
+		check = func(ctx context.Context, u *blob.Upload) error {
 			rc, err := u.Open(ctx)
 			if err != nil {
 				return err
@@ -310,10 +396,14 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 			if info.checksum != e.checksum {
 				return fmt.Errorf("control checksum %s, the index lists %s", info.checksum, e.checksum)
 			}
+			// The control section (which the index vouches for) names the data section's SHA-256.
+			if dh := info.get("datahash"); dh == "" || !strings.EqualFold(dh, info.dataHash) {
+				return errors.New("the data section does not match the datahash in .PKGINFO")
+			}
 			return nil
 		}
 	} else {
-		ttl, opts.Metadata = metadataTTL(rp), []byte(`{"unverified":true}`)
+		ttl, opts.Metadata = metadataTTL(rp), unverifiedMark
 	}
 	a, err = h.cached(ctx, rp, p, ttl, exp, opts, check)
 	if err == nil && opts.Package != nil && h.svc.Gate != nil {

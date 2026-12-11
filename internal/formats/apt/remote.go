@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -405,7 +406,7 @@ func contentType(file string) string {
 // unverified, and checked once a Packages file lists it.
 func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string) (*artifact.Artifact, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
-	if err == nil && !bytes.Contains(a.Metadata, []byte(`"unverified":true`)) {
+	if err == nil && !unverified(a) {
 		return a, nil
 	}
 	opts := artifact.PutOptions{ContentType: contentType(p)}
@@ -580,4 +581,13 @@ func (h *handler) trusted(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 	}
 	h.svc.Audit.Audit(r, "artifact.upload", rp.Name+"/"+trustedPath, true, nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// unverified reports whether a pool file was cached without a Packages file to check it against. The metadata is
+// parsed, as the database stores it as jsonb and gives it back reformatted.
+func unverified(a *artifact.Artifact) bool {
+	var m struct {
+		Unverified bool `json:"unverified"`
+	}
+	return json.Unmarshal(a.Metadata, &m) == nil && m.Unverified
 }

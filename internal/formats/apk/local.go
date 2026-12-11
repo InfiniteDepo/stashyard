@@ -74,6 +74,10 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, fmt.Errorf("%w: %v", httpx.ErrBadRequest, err)) //nolint:errorlint // a 400
 		return
 	}
+	if dh := info.get("datahash"); dh != "" && !strings.EqualFold(dh, info.dataHash) {
+		h.fail(w, fmt.Errorf("%w: the data section does not match the datahash in .PKGINFO", httpx.ErrBadRequest))
+		return
+	}
 	name, version, arch := info.get("pkgname"), info.get("pkgver"), info.get("arch")
 	p := branch + "/" + comp + "/" + arch + "/" + fileName(name, version)
 	for _, dst := range []*repo.Repository{rp, target} {
@@ -152,10 +156,11 @@ func noarchPath(p string) (string, bool) {
 	return strings.Join(segs, "/"), true
 }
 
-// localNames adds the names of the packages local repositories among the members (or nested in virtual members)
-// host, whatever the caller may read: remote packages of those names, or providing them, stay hidden (dependency
-// confusion), also from callers who cannot see the local ones.
-func (h *handler) localNames(ctx context.Context, members []*repo.Repository, names map[string]bool, depth int) error {
+// localNames adds the names the packages of local repositories among the members (or nested in virtual members)
+// have or provide (so:, cmd:, pc: and other provides included), whatever the caller may read: remote packages of
+// those names, or providing them, stay hidden (dependency confusion), also from callers who cannot see the local
+// ones.
+func (h *handler) localNames(ctx context.Context, members []*repo.Repository, hosted map[string]bool, depth int) error {
 	for _, m := range members {
 		switch m.Kind {
 		case repo.Local:
@@ -166,8 +171,19 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, na
 					return err
 				}
 				for _, a := range page {
-					if n, _, ok := splitFile(a.Path[strings.LastIndex(a.Path, "/")+1:]); ok && !strings.HasPrefix(a.Path, dirMeta+"/") {
-						names[n] = true
+					if strings.HasPrefix(a.Path, dirMeta+"/") {
+						continue
+					}
+					if n, _, ok := splitFile(a.Path[strings.LastIndex(a.Path, "/")+1:]); ok {
+						hosted[n] = true
+					}
+					var m meta
+					if json.Unmarshal(a.Metadata, &m) == nil {
+						for _, n := range names(m.Entry) {
+							if n != "" {
+								hosted[n] = true
+							}
+						}
 					}
 				}
 				if len(page) < 1000 {
@@ -177,7 +193,7 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, na
 			}
 		case repo.Virtual:
 			if depth < maxVirtualDepth {
-				if err := h.localNames(ctx, h.allMembers(ctx, m), names, depth+1); err != nil {
+				if err := h.localNames(ctx, h.allMembers(ctx, m), hosted, depth+1); err != nil {
 					return err
 				}
 			}
@@ -194,6 +210,9 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 	case repo.Local:
 		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 		if np, ok := noarchPath(p); errors.Is(err, artifact.ErrNotFound) && ok {
+			if err := h.svc.Auth.Authorize(r, rp, np, auth.Read); err != nil {
+				return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+			}
 			a, err = h.svc.Artifacts.Get(ctx, rp.ID, np)
 		}
 		return a, err
@@ -252,6 +271,12 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 	if err != nil {
 		h.fail(w, err)
 		return
+	}
+	if a.Path != p { // a noarch package requested under an architecture: its own path must be readable too
+		if err := h.svc.Auth.Authorize(r, rp, a.Path, auth.Read); err != nil {
+			h.fail(w, err)
+			return
+		}
 	}
 	a.ContentType = "application/octet-stream"
 	format.ServeArtifact(w, r, h.svc, rp, a)

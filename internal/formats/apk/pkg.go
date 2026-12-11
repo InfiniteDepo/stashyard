@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha1" // #nosec G505 -- apk names packages by the SHA-1 of their control section (Q1 checksums)
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
@@ -21,8 +23,6 @@ const (
 	// maxSegment caps an unpacked signature or control section, and maxPKGINFO a .PKGINFO file.
 	maxSegment = 16 << 20
 	maxPKGINFO = 1 << 20
-	// maxControl caps what is left of a package's signature or control section once its files are read.
-	maxControl = 16 << 20
 	// maxIndexLine caps a line of an APKINDEX.
 	maxIndexLine = 1 << 20
 )
@@ -115,7 +115,7 @@ type capped struct {
 func (c *capped) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	if c.n -= int64(n); c.n < 0 {
-		return n, errors.New("a package section is too large unpacked")
+		return n, errors.New("too large unpacked")
 	}
 	return n, err
 }
@@ -125,6 +125,7 @@ type pkgInfo struct {
 	info     map[string][]string // .PKGINFO keys and values, in order of appearance
 	order    []string
 	checksum string // Q1 + base64(SHA-1 of the control section's gzip member)
+	dataHash string // hex SHA-256 of the data section as stored (what .PKGINFO's datahash names)
 }
 
 func (p *pkgInfo) get(k string) string {
@@ -138,6 +139,7 @@ func (p *pkgInfo) get(k string) string {
 // .PKGINFO) and the data tar. The checksum covers the control member as stored, as apk-tools computes it.
 func readPackage(r io.Reader) (*pkgInfo, error) {
 	cr := &countingReader{r: bufio.NewReaderSize(r, 64<<10)}
+	left := int64(maxSegment) // shared by the signature and control sections
 	for member := 0; member < 2; member++ {
 		sum := sha1.New() // #nosec G401 -- see the import
 		cr.h = sum
@@ -146,7 +148,8 @@ func readPackage(r io.Reader) (*pkgInfo, error) {
 			return nil, errors.New("not an apk package (no gzip member)")
 		}
 		zr.Multistream(false)
-		tr := tar.NewReader(&capped{r: zr, n: maxSegment})
+		c := &capped{r: zr, n: left}
+		tr := tar.NewReader(c)
 		var info *pkgInfo
 		signature := false
 		for {
@@ -170,15 +173,21 @@ func readPackage(r io.Reader) (*pkgInfo, error) {
 			}
 		}
 		// Drain the member to its end, so that the hash covers it whole (trailer included).
-		// A control section holds a few small files: refuse one that unpacks past maxControl.
-		if n, err := io.CopyN(io.Discard, zr, maxControl+1); err != nil && !errors.Is(err, io.EOF) {
+		// Drain the member to its end, within the budget: a control section holds a few small files.
+		if _, err := io.Copy(io.Discard, c); err != nil {
 			return nil, fmt.Errorf("invalid package section: %w", err)
-		} else if n > maxControl {
-			return nil, errors.New("a package's control section is too large")
 		}
+		left = c.n
 		if info != nil {
-			cr.h = nil
 			info.checksum = "Q1" + base64.StdEncoding.EncodeToString(sum.Sum(nil))
+			// The rest is the data section, which .PKGINFO's datahash names.
+			data := sha256.New()
+			cr.h = data
+			if _, err := io.Copy(io.Discard, cr); err != nil {
+				return nil, err
+			}
+			cr.h = nil
+			info.dataHash = hex.EncodeToString(data.Sum(nil))
 			return info, nil
 		}
 		if !signature {

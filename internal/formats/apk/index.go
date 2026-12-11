@@ -193,8 +193,17 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dir string) ([]
 // build writes a directory's APKINDEX (stored packages first, then remote members' entries, the first of each
 // name and version winning, without remote packages named, or providing, a locally hosted name) and signs it.
 func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *plan, hosted map[string]bool, k *rsa.PrivateKey) ([]byte, error) {
-	slices.SortFunc(p.locals, func(a, b localPkg) int {
-		return cmp.Or(cmp.Compare(a.entry.get("P"), b.entry.get("P")), cmp.Compare(a.entry.get("V"), b.entry.get("V")))
+	// The directory's own architecture before noarch, as resolve serves it, so that a name and version in both
+	// is listed with the checksum of the file served.
+	isNoarch := func(l localPkg) int {
+		if strings.Contains(l.path, "/noarch/") {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(p.locals, func(a, b localPkg) int {
+		return cmp.Or(cmp.Compare(a.entry.get("P"), b.entry.get("P")), cmp.Compare(a.entry.get("V"), b.entry.get("V")),
+			cmp.Compare(isNoarch(a), isNoarch(b)), cmp.Compare(a.path, b.path))
 	})
 	var idx bytes.Buffer
 	seen := map[string]bool{}

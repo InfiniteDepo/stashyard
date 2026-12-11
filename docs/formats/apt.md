@@ -105,7 +105,8 @@ _apt/dates/<dist>[-<view>].json                                a generated distr
 `<prefix>` is the source name's first letter, or its first four for `lib` names, as in Debian. A package's
 control file, distributions and MD5 and SHA-1 sums are its metadata. Its package URL is
 `pkg:deb/debian/<package>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has
-no advisories for it; cleanup orders its versions by Debian version rules. A remote's pool files fetched without a
+no advisories for it; cleanup orders its versions by Debian version rules, and rules that keep the newest versions
+keep them in each pool folder and architecture. A remote's pool files fetched without a
 listing Packages file (directly, not through an index the server has cached) cannot be checked: they are cached
 for `remote.metadataTTL` only, and have no version in their package URL (file names drop the epoch). Listings show the pool.
 Cleanup rules never delete a remote's release files (`InRelease`, `Release`, `Release.gpg`), its cached `Packages`

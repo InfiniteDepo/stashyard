@@ -56,6 +56,8 @@ Versions come from the artifact's package coordinates (its [package URL](vulnera
 ecosystem's own rules, so `1.10.0` is newer than `1.9.0`. Package formats record coordinates automatically; generic
 files carry them only when uploaded with `X-Stashyard-Package`. Artifacts without coordinates are grouped by folder
 for `keepLatest`, each file counting as a version and ordered by upload time, and never count as pre-releases.
+Distribution packages (apt, apk, RPM) count as separate packages in each folder and architecture, so keeping
+the newest versions in one distribution or architecture never deletes the only copy in another.
 
 ### Always protected
 

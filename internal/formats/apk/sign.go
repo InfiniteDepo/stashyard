@@ -150,21 +150,34 @@ func tarGz(w io.Writer, end bool, files map[string][]byte, order ...string) erro
 	return zw.Close()
 }
 
-// indexContent is a signed APKINDEX.tar.gz taken apart: its signature (if any) and its APKINDEX.
-type indexContent struct {
-	sigName string // .SIGN.RSA.<key> or .SIGN.RSA256.<key>
-	sig     []byte
-	signed  []byte // the gzip members the signature covers, as stored
-	index   []byte
+// maxIndexMembers is how many gzip members an APKINDEX.tar.gz may have: a signature section and the index (which
+// apk-tools also accepts split in two).
+const maxIndexMembers = 3
+
+// indexSig is one of an index's signatures: .SIGN.RSA.<key> (SHA-1) or .SIGN.RSA256.<key>, and its bytes.
+type indexSig struct {
+	name string
+	sig  []byte
 }
 
-// readSignedIndex takes an APKINDEX.tar.gz apart.
+// indexContent is a signed APKINDEX.tar.gz taken apart: its signatures (if any) and its APKINDEX.
+type indexContent struct {
+	sigs   []indexSig
+	signed []byte // the gzip members the signatures cover, as stored
+	index  []byte
+}
+
+// readSignedIndex takes an APKINDEX.tar.gz apart. A signed index's first gzip member holds only signatures, and its
+// APKINDEX is taken only from the members after it, which the signatures cover; an unsigned index has no
+// signatures anywhere. All members together unpack to at most maxIndex.
 func readSignedIndex(b []byte, maxIndex int64) (*indexContent, error) {
 	out := &indexContent{}
 	cr := &countingReader{r: bufio.NewReader(bytes.NewReader(b))}
 	var hashed bytes.Buffer
+	left := maxIndex // shared by every member
+	unsigned := false
 	for member := 0; ; member++ {
-		if member > 0 && out.sigName != "" && member == 1 {
+		if member == 1 && len(out.sigs) > 0 {
 			cr.h = writerHash{&hashed}
 		}
 		zr, err := gzip.NewReader(cr)
@@ -174,9 +187,13 @@ func readSignedIndex(b []byte, maxIndex int64) (*indexContent, error) {
 		if err != nil {
 			return nil, errors.New("not a gzipped APKINDEX")
 		}
+		if member >= maxIndexMembers {
+			return nil, errors.New("the APKINDEX.tar.gz has too many sections")
+		}
 		zr.Multistream(false)
-		tr := tar.NewReader(&capped{r: zr, n: maxIndex})
-		for {
+		c := &capped{r: zr, n: left}
+		tr := tar.NewReader(c)
+		for first := true; ; first = false {
 			hdr, err := tr.Next()
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				break
@@ -184,23 +201,35 @@ func readSignedIndex(b []byte, maxIndex int64) (*indexContent, error) {
 			if err != nil {
 				return nil, fmt.Errorf("invalid APKINDEX.tar.gz: %w", err)
 			}
+			isSig := strings.HasPrefix(hdr.Name, ".SIGN.")
+			if member == 0 && first {
+				unsigned = !isSig
+			}
 			switch {
-			case strings.HasPrefix(hdr.Name, ".SIGN.") && member == 0 && out.sigName == "":
-				out.sigName = hdr.Name
-				if out.sig, err = io.ReadAll(io.LimitReader(tr, 1<<16)); err != nil {
+			case isSig && (member > 0 || unsigned):
+				return nil, errors.New("the APKINDEX.tar.gz has a signature outside its signature section")
+			case isSig:
+				sig, err := io.ReadAll(io.LimitReader(tr, 1<<16))
+				if err != nil {
 					return nil, err
 				}
+				out.sigs = append(out.sigs, indexSig{name: hdr.Name, sig: sig})
+			case member == 0 && !unsigned:
+				return nil, errors.New("the APKINDEX.tar.gz's signature section holds more than signatures")
 			case hdr.Name == "APKINDEX":
-				if out.index, err = io.ReadAll(io.LimitReader(tr, maxIndex)); err != nil {
+				if out.index != nil {
+					return nil, errors.New("the APKINDEX.tar.gz has more than one APKINDEX")
+				}
+				if out.index, err = io.ReadAll(tr); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if n, err := io.CopyN(io.Discard, zr, maxIndex+1); err != nil && !errors.Is(err, io.EOF) {
+		// Drain the member to its end (the signed bytes include its trailer), within the shared budget.
+		if _, err := io.Copy(io.Discard, c); err != nil {
 			return nil, fmt.Errorf("invalid APKINDEX.tar.gz: %w", err)
-		} else if n > maxIndex {
-			return nil, errors.New("APKINDEX.tar.gz is too large")
 		}
+		left = c.n
 	}
 	if out.index == nil {
 		return nil, errors.New("the APKINDEX.tar.gz has no APKINDEX")
@@ -220,34 +249,44 @@ func (w writerHash) BlockSize() int              { return 1 }
 
 var _ hash.Hash = writerHash{}
 
-// verify checks an index's signature against trusted keys, by the key name the signature carries.
+// verify checks an index's signatures against trusted keys, by the key name each carries: one must verify.
 func (c *indexContent) verify(keys map[string]*rsa.PublicKey) error {
-	var name string
-	var h crypto.Hash
-	switch {
-	case strings.HasPrefix(c.sigName, ".SIGN.RSA256."):
-		name, h = strings.TrimPrefix(c.sigName, ".SIGN.RSA256."), crypto.SHA256
-	case strings.HasPrefix(c.sigName, ".SIGN.RSA."):
-		name, h = strings.TrimPrefix(c.sigName, ".SIGN.RSA."), crypto.SHA1
-	default:
+	if len(c.sigs) == 0 {
 		return errors.New("the index is not signed")
 	}
-	k := keys[name]
-	if k == nil {
-		return fmt.Errorf("the index is signed with %s, which is not a trusted key", name)
+	var last error
+	for _, s := range c.sigs {
+		var name string
+		var h crypto.Hash
+		switch {
+		case strings.HasPrefix(s.name, ".SIGN.RSA256."):
+			name, h = strings.TrimPrefix(s.name, ".SIGN.RSA256."), crypto.SHA256
+		case strings.HasPrefix(s.name, ".SIGN.RSA."):
+			name, h = strings.TrimPrefix(s.name, ".SIGN.RSA."), crypto.SHA1
+		default:
+			last = fmt.Errorf("unknown signature %s", s.name)
+			continue
+		}
+		k := keys[name]
+		if k == nil {
+			last = fmt.Errorf("the index is signed with %s, which is not a trusted key", name)
+			continue
+		}
+		var sum []byte
+		if h == crypto.SHA256 {
+			d := sha256.Sum256(c.signed)
+			sum = d[:]
+		} else {
+			d := sha1.Sum(c.signed) // #nosec G401 -- see the import
+			sum = d[:]
+		}
+		if err := rsa.VerifyPKCS1v15(k, h, sum, s.sig); err != nil {
+			last = fmt.Errorf("the index signature does not verify with %s", name)
+			continue
+		}
+		return nil
 	}
-	var sum []byte
-	if h == crypto.SHA256 {
-		s := sha256.Sum256(c.signed)
-		sum = s[:]
-	} else {
-		s := sha1.Sum(c.signed) // #nosec G401 -- see the import
-		sum = s[:]
-	}
-	if err := rsa.VerifyPKCS1v15(k, h, sum, c.sig); err != nil {
-		return fmt.Errorf("the index signature does not verify with %s", name)
-	}
-	return nil
+	return last
 }
 
 func parsePublicKey(b []byte) (*rsa.PublicKey, error) {

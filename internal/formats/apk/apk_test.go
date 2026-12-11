@@ -10,7 +10,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1" // #nosec G505 -- apk's own checksums
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 )
@@ -20,10 +22,12 @@ import (
 func buildPackage(t *testing.T, pkginfo string, sign bool) ([]byte, []byte) {
 	t.Helper()
 	var control, data bytes.Buffer
-	if err := tarGz(&control, false, map[string][]byte{".PKGINFO": []byte(pkginfo)}, ".PKGINFO"); err != nil {
+	if err := tarGz(&data, true, map[string][]byte{"usr/bin/hello": []byte("#!/bin/sh\necho hi\n")}, "usr/bin/hello"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tarGz(&data, true, map[string][]byte{"usr/bin/hello": []byte("#!/bin/sh\necho hi\n")}, "usr/bin/hello"); err != nil {
+	dh := sha256.Sum256(data.Bytes())
+	pkginfo += "datahash = " + hex.EncodeToString(dh[:]) + "\n"
+	if err := tarGz(&control, false, map[string][]byte{".PKGINFO": []byte(pkginfo)}, ".PKGINFO"); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -50,6 +54,9 @@ func TestReadPackage(t *testing.T) {
 		sum := sha1.Sum(control) // #nosec G401 -- apk's checksum
 		if want := "Q1" + base64.StdEncoding.EncodeToString(sum[:]); info.checksum != want {
 			t.Errorf("signed %v: checksum %s, want %s", sign, info.checksum, want)
+		}
+		if !strings.Contains(info.get("datahash"), info.dataHash) || info.dataHash == "" {
+			t.Errorf("signed %v: data hash %s, .PKGINFO says %s", sign, info.dataHash, info.get("datahash"))
 		}
 		e := indexEntry(info, int64(len(pkg)))
 		var b bytes.Buffer
@@ -107,8 +114,8 @@ func TestSignedIndexRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(c.index, index) || c.sigName != ".SIGN.RSA256.test.rsa.pub" {
-		t.Fatalf("index %q, signature %s", c.index, c.sigName)
+	if !bytes.Equal(c.index, index) || len(c.sigs) != 1 || c.sigs[0].name != ".SIGN.RSA256.test.rsa.pub" {
+		t.Fatalf("index %q, signatures %v", c.index, c.sigs)
 	}
 	if err := c.verify(map[string]*rsa.PublicKey{"test.rsa.pub": &k.PublicKey}); err != nil {
 		t.Errorf("verify: %v", err)
@@ -157,9 +164,66 @@ func TestReadPackageBomb(t *testing.T) {
 	_ = tw.WriteHeader(&tar.Header{Name: ".PKGINFO", Mode: 0o644, Size: int64(len(pkginfo))})
 	_, _ = tw.Write([]byte(pkginfo))
 	_ = tw.Flush()
-	_, _ = zw.Write(make([]byte, 2*maxControl)) // padding after the files
+	_, _ = zw.Write(make([]byte, 2*maxSegment)) // padding after the files
 	_ = zw.Close()
 	if _, err := readPackage(bytes.NewReader(b.Bytes())); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestSignedIndexStructure refuses indexes whose APKINDEX the signature does not cover: an APKINDEX beside the
+// signatures (a real package's signature and control section with a forged index in front would otherwise verify),
+// a second APKINDEX, signatures outside the first section, and too many sections.
+func TestSignedIndexStructure(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]*rsa.PublicKey{"test.rsa.pub": &k.PublicKey}
+	member := func(end bool, kv ...string) []byte {
+		var b bytes.Buffer
+		files, order := map[string][]byte{}, []string{}
+		for i := 0; i < len(kv); i += 2 {
+			files[kv[i]] = []byte(kv[i+1])
+			order = append(order, kv[i])
+		}
+		if err := tarGz(&b, end, files, order...); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	sign := func(body []byte) string {
+		sum := sha256.Sum256(body)
+		sig, _ := rsa.SignPKCS1v15(nil, k, crypto.SHA256, sum[:])
+		return string(sig)
+	}
+	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+	// A legitimately signed package control section: what an attacker can copy from any package.
+	control := member(false, ".PKGINFO", "pkgname = x\n")
+	forged := cat(member(false, ".SIGN.RSA256.test.rsa.pub", sign(control), "APKINDEX", "P:evil\nV:1-r0\n\n"), control)
+	if c, err := readSignedIndex(forged, 1<<20); err == nil {
+		t.Fatalf("an APKINDEX beside the signature was accepted (verify: %v)", c.verify(keys))
+	}
+
+	body := member(false, "APKINDEX", "P:a\nV:1-r0\n\n")
+	second := member(true, "APKINDEX", "P:b\nV:1-r0\n\n")
+	cases := map[string][]byte{
+		"two APKINDEX":           cat(member(false, ".SIGN.RSA256.test.rsa.pub", sign(cat(body, second))), body, second),
+		"signature in body":      cat(member(false, ".SIGN.RSA256.test.rsa.pub", sign(second)), member(false, ".SIGN.RSA.x.rsa.pub", "x"), second),
+		"unsigned then a SIGN":   cat(member(false, "APKINDEX", "P:a\nV:1-r0\n\n"), member(true, ".SIGN.RSA256.test.rsa.pub", "x")),
+		"SIGN after a file":      cat(member(false, "DESCRIPTION", "d", ".SIGN.RSA256.test.rsa.pub", "x"), second),
+		"too many sections":      cat(member(false, ".SIGN.RSA256.test.rsa.pub", "x"), member(false, "a", "a"), member(false, "b", "b"), second),
+		"no APKINDEX after sign": cat(member(false, ".SIGN.RSA256.test.rsa.pub", "x"), member(true, "DESCRIPTION", "d")),
+	}
+	for name, b := range cases {
+		if _, err := readSignedIndex(b, 1<<20); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The budget is shared by all sections.
+	big := strings.Repeat("x", 600<<10)
+	if _, err := readSignedIndex(cat(member(false, ".SIGN.RSA256.test.rsa.pub", "x"), member(false, "a", big), member(true, "APKINDEX", big)), 1<<20); err == nil {
+		t.Error("sections over the shared budget were accepted")
 	}
 }

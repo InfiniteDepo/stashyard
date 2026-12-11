@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // apkMember writes a gzip member holding a tar; only a package's last section ends the archive.
@@ -44,10 +46,12 @@ func apkMember(files [][2]string, end bool) []byte {
 }
 
 // makeAPK builds an unsigned apk package; it returns the package and its Q1 checksum.
-func makeAPK(name, version, arch, extra string) ([]byte, string) {
-	control := apkMember([][2]string{{".PKGINFO", "pkgname = " + name + "\npkgver = " + version + "\narch = " + arch +
-		"\npkgdesc = the " + name + " package\nsize = 10\nlicense = MIT\n"}}, false)
+func makeAPK(name, version, arch, extra string, pkginfo ...string) ([]byte, string) {
 	data := apkMember([][2]string{{"usr/share/" + name + "/README", "hello " + extra}}, true)
+	dh := sha256.Sum256(data)
+	control := apkMember([][2]string{{".PKGINFO", "pkgname = " + name + "\npkgver = " + version + "\narch = " + arch +
+		"\npkgdesc = the " + name + " package\nsize = 10\nlicense = MIT\ndatahash = " + hex.EncodeToString(dh[:]) + "\n" +
+		strings.Join(pkginfo, "")}}, false)
 	sum := sha1.Sum(control) // #nosec G401 -- apk's checksum
 	return append(append([]byte{}, control...), data...), "Q1" + base64.StdEncoding.EncodeToString(sum[:])
 }
@@ -121,7 +125,8 @@ func TestApkRepository(t *testing.T) {
 	index := fmt.Sprintf("C:%s\nP:uppkg\nV:1.0-r0\nA:x86_64\nS:%d\nI:10\nT:up\n\n", upSum, len(upPkg)) +
 		fmt.Sprintf("C:%s\nP:hello\nV:9.0-r0\nA:x86_64\nS:%d\nI:10\nT:upstream hello\n\n", helloSum, len(upHello)) +
 		fmt.Sprintf("C:%s\nP:bad\nV:1.0-r0\nA:x86_64\nS:%d\nI:10\nT:bad\n\n", upSum, len(badPkg)) + // the wrong checksum
-		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:evil\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:evil\np:hello=99\n\n"
+		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:evil\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:evil\np:hello=99\n\n" +
+		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:libfake\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:fake\np:so:libtool.so.1=1\n\n"
 	body := apkMember([][2]string{{"DESCRIPTION", "upstream"}, {"APKINDEX", index}}, true)
 	sum := sha1.Sum(body) // #nosec G401 -- Alpine signs indexes with SHA-1
 	sig, _ := rsa.SignPKCS1v15(nil, upKey, crypto.SHA1, sum[:])
@@ -162,7 +167,7 @@ func TestApkRepository(t *testing.T) {
 	changed, _ := makeAPK("hello", "1.0-r0", "x86_64", "changed")
 	mustDo(t, 409, "PUT", upload, string(changed), admin)
 	mustDo(t, 400, "PUT", upload, "not a package", admin)
-	tool, _ := makeAPK("tool", "2.0-r1", "noarch", "")
+	tool, _ := makeAPK("tool", "2.0-r1", "noarch", "", "provides = so:libtool.so.1=1\n")
 	mustDo(t, 201, "PUT", a+"/apk/apk-local/v3.20/main/tool.apk", string(tool), admin)
 	mustDo(t, 405, "PUT", a+"/apk/apk-remote/v3.20/main/x.apk", string(hello), admin)
 
@@ -244,8 +249,8 @@ func TestApkRepository(t *testing.T) {
 	}
 	vidx := verify("stashyard-alpine.rsa.pub", vb, vpub.(*rsa.PublicKey))
 	if !strings.Contains(vidx, "P:hello\nV:1.0-r0\n") || !strings.Contains(vidx, "P:uppkg\n") ||
-		strings.Contains(vidx, "V:9.0-r0") || strings.Contains(vidx, "P:evil") {
-		t.Errorf("virtual index (the upstream's hello and what provides it must not appear) = %s", vidx)
+		strings.Contains(vidx, "V:9.0-r0") || strings.Contains(vidx, "P:evil") || strings.Contains(vidx, "P:libfake") {
+		t.Errorf("virtual index (the upstream's hello, and what provides hello or so:libtool.so.1, must not appear) = %s", vidx)
 	}
 	if r := mustDo(t, 200, "GET", a+"/apk/alpine/v3.20/main/x86_64/uppkg-1.0-r0.apk", "", nil); !bytes.Equal(r.body, upPkg) {
 		t.Error("virtual package from the remote differs")
@@ -260,5 +265,54 @@ func TestApkRepository(t *testing.T) {
 	idx = verify("stashyard-apk-local.rsa.pub", mustDo(t, 200, "GET", b+"/apk/apk-local/v3.20/main/x86_64/APKINDEX.tar.gz", "", nil).body, pub.(*rsa.PublicKey))
 	if strings.Contains(idx, "P:hello\n") {
 		t.Errorf("index after delete = %s", idx)
+	}
+}
+
+// TestApkRemoteRecheck covers a remote whose upstream changes: a package cached unverified is checked once an index
+// lists it (and refused if it does not match), and an index that fails the trusted keys never replaces the last
+// good one.
+func TestApkRemoteRecheck(t *testing.T) {
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	signed := func(k *rsa.PrivateKey, index string) []byte {
+		body := apkMember([][2]string{{"APKINDEX", index}}, true)
+		sum := sha1.Sum(body) // #nosec G401 -- Alpine signs indexes with SHA-1
+		sig, _ := rsa.SignPKCS1v15(nil, k, crypto.SHA1, sum[:])
+		return append(apkMember([][2]string{{".SIGN.RSA.up.rsa.pub", string(sig)}}, false), body...)
+	}
+	late, _ := makeAPK("late", "1.0-r0", "x86_64", "late")
+	good := signed(key, "")
+	var index atomic.Pointer[[]byte]
+	index.Store(&good)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v3.20/main/x86_64/APKINDEX.tar.gz":
+			_, _ = w.Write(*index.Load())
+		case "/v3.20/main/x86_64/late-1.0-r0.apk":
+			_, _ = w.Write(late)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	a := cluster(t, 1)[0].url
+	createRepo(t, a, `{"name":"apk-up","format":"apk","kind":"remote","anonymousRead":true,"remote":{"url":"`+up.URL+`","metadataTTL":"1s"}}`)
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	mustDo(t, 204, "PUT", a+"/apk/apk-up/trusted/up.rsa.pub", string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), admin)
+
+	pkg := a + "/apk/apk-up/v3.20/main/x86_64/late-1.0-r0.apk"
+	mustDo(t, 200, "GET", pkg, "", nil) // not listed: cached unverified
+	listed := signed(key, fmt.Sprintf("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:late\nV:1.0-r0\nA:x86_64\nS:%d\nI:1\nT:late\n\n", len(late)))
+	index.Store(&listed)
+	time.Sleep(1100 * time.Millisecond)
+	mustDo(t, 502, "GET", pkg, "", nil) // listed now, with another checksum: the unverified copy is not served
+
+	idxURL := a + "/apk/apk-up/v3.20/main/x86_64/APKINDEX.tar.gz"
+	before := mustDo(t, 200, "GET", idxURL, "", nil).body
+	forged := signed(other, "P:evil\nV:1.0-r0\n\n")
+	index.Store(&forged)
+	time.Sleep(1100 * time.Millisecond)
+	if r := mustDo(t, 200, "GET", idxURL, "", nil); !bytes.Equal(r.body, before) {
+		t.Error("an index signed by an untrusted key replaced the last good one")
 	}
 }

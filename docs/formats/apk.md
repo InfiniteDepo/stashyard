@@ -13,7 +13,7 @@ https://registry.example.org/apk/alpine/v3.20/main
 | Kind | Behaviour |
 | --- | --- |
 | local | Upload, delete and download. Its indexes are generated from the stored packages and signed with the repository's own key. A package is immutable unless `local.allowOverwrite` is `true`: uploading a different package with the same name, version and architecture to the same branch and repository is refused with `409`, while the same package again succeeds, so a retried upload works. `local.maxUploadSize` caps a package. |
-| remote | A pass-through cache of an upstream mirror (`https://dl-cdn.alpinelinux.org/alpine`, or any apk repository). Its indexes are passed through unchanged, still signed by the upstream, and cached for `remote.metadataTTL` (default 10 minutes), served from cache if the upstream is down. Packages are fetched once, checked against the checksum and size of the cached index that lists them, and kept. |
+| remote | A pass-through cache of an upstream mirror (`https://dl-cdn.alpinelinux.org/alpine`, or any apk repository). Its indexes are passed through unchanged, still signed by the upstream, and cached for `remote.metadataTTL` (default 10 minutes), served from cache if the upstream is down. Packages are fetched once, checked against the checksum and size of the cached index that lists them and against the data hash their control section names (`datahash`, as apk checks it), and kept. |
 | virtual | Its indexes merge the members' packages and are signed with the virtual repository's own key. A package that a local member hosts is served from local members only; remote members' versions of the same name are left out (see below). Uploads go to the default deploy target. |
 
 ## Create repositories
@@ -45,7 +45,8 @@ own: clients use the upstream's keys (Alpine's are in `/etc/apk/keys` already).
 
 A virtual repository re-signs what its remote members serve, so it vouches for their indexes. Store the
 upstream's public keys as a remote's trusted keys, and its indexes must verify against one of them before they
-are used or served:
+are cached, used or served; an upstream index that does not verify never replaces the last good one, which is
+served meanwhile:
 
 ```sh
 for k in /etc/apk/keys/*.pub; do
@@ -71,7 +72,8 @@ sudo apk update && sudo apk add my-package
 apk takes credentials from the repository URL (write your user name and API key in place of `$USER:$API_KEY`);
 a repository with `anonymousRead` needs none.
 
-Upload a package to a branch and repository; the server reads its `.PKGINFO` and files it by architecture:
+Upload a package to a branch and repository; the server reads its `.PKGINFO` (and checks the data section against
+its `datahash`, when it has one) and files it by architecture:
 
 ```sh
 curl -f -u "$USER:$API_KEY" -T my-package-1.0-r0.apk \
@@ -88,8 +90,8 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/apk/alpine/v3
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged indexes leave out remote members' packages of that name and those that provide it (`p:`), and packages of
-it are not fetched from remotes. This holds whatever the caller may read, so a caller who cannot see the local
+merged indexes leave out remote members' packages of that name, and those that provide it or anything a local
+package provides (`p:`, including `so:`, `cmd:` and `pc:` names), and packages of it are not fetched from remotes. This holds whatever the caller may read, so a caller who cannot see the local
 package does not get an upstream one in its place.
 
 ## Repository layout
@@ -105,7 +107,8 @@ A package's index entry (from its `.PKGINFO`, with its checksum and size) is its
 `pkg:apk/alpine/<name>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has no
 advisories for it; cleanup orders its versions by Alpine version rules. A remote's packages fetched without a
 listing index (directly, not through an index the server has cached) cannot be checked: they are cached for
-`remote.metadataTTL` only. Cleanup rules never delete a remote's cached indexes (packages are checked against
+`remote.metadataTTL` only, and checked once a cached index lists them. Rules that keep the newest versions keep
+them in each branch, repository and architecture. Cleanup rules never delete a remote's cached indexes (packages are checked against
 them), the signing key or the trusted keys.
 
 ## Compatibility notes

@@ -224,3 +224,19 @@ func TestDebVersionsWithoutDistroOrderByDebianVersion(t *testing.T) {
 	// Newest by Debian version: 2:0.9-1 (epoch), 1.10-1, then 1.10~rc1-1, 1.9-1.
 	check(t, "keep 2", Compute(keep2, items, nil, now), "pool/main/h/hello/1.10~rc1-1.deb", "pool/main/h/hello/1.9-1.deb")
 }
+
+// TestDistroVersionsKeptPerFolderAndArch keeps the newest versions in each branch and architecture: newer
+// versions in one never make another's only copy a deletion candidate.
+func TestDistroVersionsKeptPerFolderAndArch(t *testing.T) {
+	items := []Item{
+		item(1, "v3.19/main/x86_64/hello-1.0-r0.apk", 1, "pkg:apk/alpine/hello@1.0-r0?arch=x86_64"),
+		item(2, "v3.20/main/x86_64/hello-1.1-r0.apk", 2, "pkg:apk/alpine/hello@1.1-r0?arch=x86_64"),
+		item(3, "v3.20/main/x86_64/hello-1.2-r0.apk", 3, "pkg:apk/alpine/hello@1.2-r0?arch=x86_64"),
+		item(4, "v3.20/main/aarch64/hello-1.0-r0.apk", 4, "pkg:apk/alpine/hello@1.0-r0?arch=aarch64"),
+		item(5, "pool/main/h/hello/hello_1.0_amd64.deb", 5, "pkg:deb/debian/hello@1.0?arch=amd64"),
+		item(6, "pool/main/h/hello/hello_1.1_amd64.deb", 6, "pkg:deb/debian/hello@1.1?arch=amd64"),
+		item(7, "pool/main/h/hello/hello_1.0_arm64.deb", 7, "pkg:deb/debian/hello@1.0?arch=arm64"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "v3.20/main/x86_64/hello-1.1-r0.apk", "pool/main/h/hello/hello_1.0_amd64.deb")
+}

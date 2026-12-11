@@ -91,17 +91,32 @@ type pkgVersion struct {
 // ecosystem (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier).
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat"}
 
+// distroScope is what else tells versions of a distribution package apart: its folder (the distribution or branch
+// and component) and architecture, so that keeping the newest versions keeps them in each, and never deletes the
+// only copy in one because another has newer ones.
+func distroScope(it *Item, p packageurl.PackageURL) string {
+	if _, ok := fallbackEcosystems[p.Type]; !ok {
+		return ""
+	}
+	return "\x00" + path.Dir(it.Path) + "\x00" + p.Qualifiers.Map()["arch"]
+}
+
 func versionOf(it *Item) pkgVersion {
 	if it.PURL != "" {
+		pu, puErr := packageurl.FromString(it.PURL)
+		scope := ""
+		if puErr == nil {
+			scope = distroScope(it, pu)
+		}
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name, version: p.Version, ecosystem: p.Ecosystem,
+			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name + scope, version: p.Version, ecosystem: p.Ecosystem,
 				prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
 		}
-		if p, err := packageurl.FromString(it.PURL); err == nil && p.Version != "" {
+		if p := pu; puErr == nil && p.Version != "" {
 			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
 			// their own version scheme.
 			eco := fallbackEcosystems[p.Type]
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version, ecosystem: eco,
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: p.Version, ecosystem: eco,
 				prerelease: vuln.IsPrerelease(eco, p.Version)}
 		}
 	}

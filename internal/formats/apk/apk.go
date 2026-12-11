@@ -69,7 +69,7 @@ func (Format) HiddenFolders() []string { return []string{dirMeta} }
 
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
-	return &handler{svc: svc, indexes: map[string]*genIndex{}, checkIdx: map[int64]*checksumIdx{}}
+	return &handler{svc: svc, indexes: map[string]*genIndex{}, checkIdx: map[int64]*checksumIdx{}, parsed: map[string]*parsedIdx{}}
 }
 
 func init() {
@@ -84,6 +84,7 @@ type handler struct {
 	keys     sync.Map               // signing keys, by repository ID
 	indexes  map[string]*genIndex   // generated indexes, by their inputs (and caller, if filtered)
 	checkIdx map[int64]*checksumIdx // remotes' package checksums, by repository ID
+	parsed   map[string]*parsedIdx  // parsed upstream indexes, by digest
 	seq      int
 	building singleflight.Group // index and checksum builds, by their key
 }
