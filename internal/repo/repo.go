@@ -28,6 +28,7 @@ var (
 	ErrExists   = errors.New("repository already exists")
 	ErrInUse    = errors.New("repository is a member of a virtual repository")
 	ErrInvalid  = errors.New("invalid repository")
+	ErrHeld     = errors.New("repository has artifacts under legal hold")
 )
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -47,8 +48,10 @@ type Repository struct {
 	// Vulnerabilities overrides the global vulnerability policy for downloads through this repository; unset
 	// fields inherit the global value.
 	Vulnerabilities *VulnPolicy `json:"vulnerabilities,omitempty"`
-	CreatedAt       time.Time   `json:"createdAt"`
-	UpdatedAt       time.Time   `json:"updatedAt"`
+	// Cleanup is the repository's cleanup and retention policy (local and remote repositories).
+	Cleanup   *CleanupPolicy `json:"cleanup,omitempty"`
+	CreatedAt time.Time      `json:"createdAt"`
+	UpdatedAt time.Time      `json:"updatedAt"`
 }
 
 // LocalConfig configures a hosted repository.
@@ -195,6 +198,14 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 			return err
 		}
 	}
+	if r.Cleanup != nil {
+		if r.Kind == Virtual {
+			return invalid("virtual repositories store nothing to clean up; set cleanup on their members")
+		}
+		if err := r.Cleanup.Validate(); err != nil {
+			return err
+		}
+	}
 	set := 0
 	for _, ok := range []bool{r.Local != nil, r.Remote != nil, r.Virtual != nil} {
 		if ok {
@@ -251,10 +262,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 
 // storedConfig is what goes in the repositories.config column.
 type storedConfig struct {
-	AnonymousRead   bool          `json:"anonymousRead,omitempty"`
-	Vulnerabilities *VulnPolicy   `json:"vulnerabilities,omitempty"`
-	Local           *LocalConfig  `json:"local,omitempty"`
-	Remote          *storedRemote `json:"remote,omitempty"`
+	AnonymousRead   bool           `json:"anonymousRead,omitempty"`
+	Vulnerabilities *VulnPolicy    `json:"vulnerabilities,omitempty"`
+	Cleanup         *CleanupPolicy `json:"cleanup,omitempty"`
+	Local           *LocalConfig   `json:"local,omitempty"`
+	Remote          *storedRemote  `json:"remote,omitempty"`
 	// DefaultDeploy for virtual repositories; members live in virtual_members.
 	DefaultDeploy string `json:"defaultDeploy,omitempty"`
 }
@@ -271,7 +283,8 @@ type storedRemote struct {
 }
 
 func (r *Repository) toStored() storedConfig {
-	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead, Vulnerabilities: r.Vulnerabilities}
+	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead, Vulnerabilities: r.Vulnerabilities,
+		Cleanup: r.Cleanup}
 	if r.Remote != nil {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
@@ -288,6 +301,7 @@ func (r *Repository) toStored() storedConfig {
 func (r *Repository) fromStored(sc storedConfig, members []string) {
 	r.AnonymousRead = sc.AnonymousRead
 	r.Vulnerabilities = sc.Vulnerabilities
+	r.Cleanup = sc.Cleanup
 	switch r.Kind {
 	case Local:
 		r.Local = sc.Local
@@ -332,6 +346,9 @@ func (r *Repository) Clone() *Repository {
 	}
 	if r.Vulnerabilities != nil {
 		c.Vulnerabilities = r.Vulnerabilities.Clone()
+	}
+	if r.Cleanup != nil {
+		c.Cleanup = r.Cleanup.Clone()
 	}
 	return &c
 }

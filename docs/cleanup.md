@@ -1,0 +1,100 @@
+# Cleanup and retention
+
+Every local repository, and every remote repository's cache, can clean itself up on a schedule. You describe what
+to keep and what to remove with ordered path rules; Stashyard previews exactly what a run would delete, keeps
+deleted artifacts in a trash for a while so they can be restored, and records every delete in the audit log with
+the rule that caused it.
+
+## A policy
+
+The policy is the repository's `cleanup` field, set through the API or [config as code](config-as-code.md):
+
+```yaml
+repositories:
+  - name: libs-local
+    format: generic
+    kind: local
+    cleanup:
+      enabled: true                 # run on the schedule (previews and manual runs work either way)
+      schedule: {at: "02:00", every: 1d}   # UTC; runs at 02:00 plus whole multiples of every (default daily 02:00)
+      trash: {enabled: true, retention: 14d}
+      rules:                        # the first rule whose paths match an artifact decides for it
+        - name: releases
+          paths: ["releases/**"]
+          action: keep              # keep forever
+        - name: old snapshots
+          paths: ["snapshots/**", "feature/*/**"]
+          action: cleanup
+          olderThan: 30d
+        - name: nightly builds
+          paths: ["nightly/**"]
+          action: cleanup
+          keepLatest: 5
+      default:                      # for paths no rule matches; unset means keep
+        action: cleanup
+        notDownloadedFor: 180d
+```
+
+Paths are patterns: `*` matches within a path segment, `**` across segments, `?` one character.
+
+### Criteria
+
+A `cleanup` rule deletes the artifacts that meet **every** criterion it sets (at least one is required):
+
+| Criterion | Matches |
+| --- | --- |
+| `olderThan: 30d` | uploaded (or last overwritten) longer ago than this |
+| `notDownloadedFor: 90d` | not downloaded for this long, counted from the upload if never downloaded |
+| `keepLatest: 3` | all but the 3 newest versions of each package among the artifacts the rule matches |
+| `prereleaseOnly: true` | only pre-release and SNAPSHOT versions (`1.0.0-beta.1`, `2.0rc1`, `1.0-SNAPSHOT`, ...) |
+| `maxSize: 10GiB` | the least recently used artifacts, until everything the rule matches fits in this size |
+
+Durations take days (`30d`) or Go syntax (`12h`); sizes take a number of bytes or a unit (`500MB`, `10GiB`).
+
+Versions come from the artifact's package coordinates (its [package URL](vulnerabilities.md)), ordered by the
+ecosystem's own rules, so `1.10.0` is newer than `1.9.0`. Package formats record coordinates automatically; generic
+files carry them only when uploaded with `X-Stashyard-Package`. Artifacts without coordinates are grouped by folder
+for `keepLatest`, each file counting as a version and ordered by upload time, and never count as pre-releases.
+
+### Always protected
+
+Whatever the rules say, a run never deletes:
+
+- artifacts under a `keep` rule (or a `keep` default);
+- artifacts under **legal hold** (`stashyard admin cleanup hold <repo> <path>`), which also cannot be deleted,
+  overwritten, or have their repository deleted until released;
+- the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`;
+- artifacts a format protects, such as image layers still used by a kept tag (with the container image format).
+
+An artifact that changed after the run planned its deletion (overwritten, or put under hold) is skipped.
+
+## Preview, run, restore
+
+```sh
+stashyard admin cleanup preview libs-local            # what the next run deletes, by rule, and the space it frees
+stashyard admin cleanup preview libs-local -f draft.json   # try a policy before saving it
+stashyard admin cleanup run libs-local                # run now (through the job queue)
+stashyard admin cleanup runs libs-local               # history: deleted, trashed, skipped, bytes, errors
+stashyard admin cleanup trash list libs-local
+stashyard admin cleanup trash restore libs-local -ids 41,42    # or -prefix snapshots/ or -all
+stashyard admin cleanup trash purge libs-local        # empty the trash now
+```
+
+The space a preview reports counts only content nothing else uses: a file whose content also exists in another
+repository frees nothing. With the trash on, the space is freed when the retention ends (expired entries are purged
+hourly) and the garbage collector reclaims the content. A restored artifact counts as uploaded at the time of the
+restore, so the age rule that deleted it does not delete it again at the next run. Restoring a path that exists
+again is reported as a conflict and leaves the trash entry in place.
+
+Previews, runs, the trash and legal holds need the `manage` permission on the repository; changing the policy is
+part of the repository definition (admins). Run history is kept for 90 days; every delete stays in the audit log.
+
+## Scheduling and clusters
+
+Any node runs a due policy through the job queue, and only one run per repository happens at a time across the
+cluster. Set `cleanup.enabled: false` (`STASHYARD_CLEANUP_ENABLED=false`) in the [configuration](configuration.md)
+to pause every scheduled run, for example during maintenance; manual runs and trash expiry continue.
+
+Remote repositories use the same rules for their cache, for example evicting files not downloaded for 90 days.
+Their trash is off by default (evicted files are fetched again on demand); turn it on with `trash.enabled`.
+Virtual repositories store nothing of their own; set policies on their members.

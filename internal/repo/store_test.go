@@ -232,3 +232,36 @@ func TestVulnSeveritiesEmptyIsKept(t *testing.T) {
 		t.Errorf("marshal = %s", b)
 	}
 }
+
+func TestPeriodAndByteSize(t *testing.T) {
+	var r repo.CleanupRule
+	if err := json.Unmarshal([]byte(`{"action":"cleanup","olderThan":"30d","notDownloadedFor":"36h","maxSize":"10GiB"}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.OlderThan.Std() != 30*24*time.Hour || r.NotDownloadedFor.Std() != 36*time.Hour || r.MaxSize != 10<<30 {
+		t.Errorf("rule = %+v", r)
+	}
+	b, _ := json.Marshal(r)
+	if !strings.Contains(string(b), `"olderThan":"30d"`) || !strings.Contains(string(b), `"maxSize":"10GiB"`) ||
+		!strings.Contains(string(b), `"notDownloadedFor":"36h0m0s"`) {
+		t.Errorf("marshal = %s", b)
+	}
+	for in, want := range map[string]repo.ByteSize{`500`: 500, `"500MB"`: 500e6, `"1.5KiB"`: 1536, `"2 TB"`: 2e12} {
+		var s repo.ByteSize
+		if err := json.Unmarshal([]byte(in), &s); err != nil || s != want {
+			t.Errorf("ByteSize(%s) = %d, %v", in, s, err)
+		}
+	}
+	for _, bad := range []string{`"lots"`, `"-1GB"`, `"5XB"`} {
+		var s repo.ByteSize
+		if err := json.Unmarshal([]byte(bad), &s); err == nil {
+			t.Errorf("ByteSize(%s) accepted", bad)
+		}
+	}
+	for _, bad := range []string{`"30days"`, `"-1d"`, `30`} {
+		var p repo.Period
+		if err := json.Unmarshal([]byte(bad), &p); err == nil {
+			t.Errorf("Period(%s) accepted", bad)
+		}
+	}
+}

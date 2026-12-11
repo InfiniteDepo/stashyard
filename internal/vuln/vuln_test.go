@@ -404,3 +404,29 @@ func TestExceptionAcceptsBundledFindings(t *testing.T) {
 		t.Error("naming every CVE (or *) should accept the bundle")
 	}
 }
+
+func TestIsPrerelease(t *testing.T) {
+	for _, c := range []struct {
+		eco, v string
+		want   bool
+	}{
+		{"npm", "1.2.3", false}, {"npm", "1.2.3-beta.1", true}, {"npm", "1.2.3+build.5", false},
+		{"Go", "v0.0.0-20260101000000-abcdef123456", true}, {"Go", "v1.4.0", false},
+		{"PyPI", "2.0", false}, {"PyPI", "2.0rc1", true}, {"PyPI", "2.0.dev3", true}, {"PyPI", "2.0a1", true},
+		{"PyPI", "2.0.post1", false}, {"PyPI", "2.0+local.a1", false},
+		{"Maven", "1.0-SNAPSHOT", true}, {"Maven", "1.0.0", false}, {"Maven", "2.0-rc1", true},
+		{"Maven", "1.0-M2", true}, {"Maven", "5.3.20.RELEASE", false}, {"Maven", "1.0-beta", true},
+		{"Maven", "31.1-jre", false},
+		{"RubyGems", "7.1.0", false}, {"RubyGems", "7.1.0.rc2", true},
+		{"Debian:12", "1.0~rc1-1", true}, {"Debian:12", "1.0-1", false},
+		{"Alpine:v3.20", "1.0_rc1-r0", true}, {"Alpine:v3.20", "1.0-r0", false},
+		{"NuGet", "6.0.0-preview.1", true}, {"Packagist", "2.0.0-RC1", true}, {"Packagist", "2.0.0", false},
+	} {
+		if got := IsPrerelease(c.eco, c.v); got != c.want {
+			t.Errorf("IsPrerelease(%s, %s) = %v", c.eco, c.v, got)
+		}
+	}
+	if c, ok := CompareVersions("Maven", "1.10", "1.9"); !ok || c <= 0 {
+		t.Errorf("CompareVersions(Maven, 1.10, 1.9) = %d %v", c, ok)
+	}
+}

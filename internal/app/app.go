@@ -22,6 +22,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/declarative"
@@ -58,6 +59,7 @@ type App struct {
 	Audit     *audit.Log
 	Auth      *auth.Service
 	Vuln      *vuln.Gate
+	Cleanup   *cleanup.Service
 	Server    *server.Server
 }
 
@@ -119,6 +121,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		n, err = a.Vuln.Store().PruneEvents(ctx, vulnEventRetention)
 		if n > 0 {
 			log.Info("pruned vulnerability events", "count", n)
+		}
+		if err != nil {
+			return err
+		}
+		n, err = a.Cleanup.PruneRuns(ctx, cleanupRunRetention)
+		if n > 0 {
+			log.Info("pruned cleanup run history", "count", n)
 		}
 		return err
 	})
@@ -187,6 +196,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
 
+	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log})
+	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
+	a.Queue.Register(cleanup.DispatchJobKind, func(ctx context.Context, _ jobs.Job) error { return a.Cleanup.Dispatch(ctx) })
+	a.Queue.Register(cleanup.PurgeJobKind, func(ctx context.Context, _ jobs.Job) error {
+		_, err := a.Cleanup.PurgeExpired(ctx)
+		return err
+	})
+
 	a.Server = server.New(server.Options{
 		Logger:            log,
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
@@ -196,7 +213,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
-		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
@@ -222,6 +239,9 @@ const pruneJobKind = "jobs.prune"
 
 // vulnEventRetention is how long blocked and reported download events are kept.
 const vulnEventRetention = 90 * 24 * time.Hour
+
+// cleanupRunRetention is how long cleanup run history is kept (deletes themselves stay in the audit log).
+const cleanupRunRetention = 90 * 24 * time.Hour
 
 // enqueue queues a job of kind unless one is already queued or running, and wakes a worker.
 func (a *App) enqueue(kind string) {
@@ -335,6 +355,10 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 		})
 	}
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "vuln-reevaluate", 15*time.Minute, vuln.ReevaluateJobKind, struct{}{}) })
+	if a.Config.Cleanup.Enabled {
+		wg.Go(func() { a.Queue.Schedule(bgCtx, "cleanup-dispatch", time.Minute, cleanup.DispatchJobKind, struct{}{}) })
+	}
+	wg.Go(func() { a.Queue.Schedule(bgCtx, "cleanup-purge", time.Hour, cleanup.PurgeJobKind, struct{}{}) })
 
 	err := a.Server.Serve(ctx, ln)
 	stopBG()

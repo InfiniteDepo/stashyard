@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cleanup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/audit"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Job kinds.
+const (
+	// RunJobKind runs one repository's policy; payload RunPayload.
+	RunJobKind = "cleanup.run"
+	// DispatchJobKind enqueues the runs that are due.
+	DispatchJobKind = "cleanup.dispatch"
+	// PurgeJobKind deletes expired trash.
+	PurgeJobKind = "cleanup.purge"
+)
+
+// Run triggers.
+const (
+	TriggerSchedule = "schedule"
+	TriggerManual   = "manual"
+)
+
+// SystemActor is the audit actor of scheduled runs and trash expiry.
+const SystemActor = "system:cleanup"
+
+// ErrNoPolicy means the repository has no cleanup policy to run.
+var ErrNoPolicy = fmt.Errorf("%w: the repository has no cleanup policy", httpx.ErrBadRequest)
+
+func init() {
+	// A trashed artifact keeps its blob until it is restored or purged.
+	blob.ReferenceChecks = append(blob.ReferenceChecks, "EXISTS (SELECT 1 FROM trash WHERE blob_digest = $1)")
+}
+
+// Protector lets a format keep artifacts beyond the rules, for example the layers of a kept image. It returns the
+// ids it protects with a short reason.
+type Protector func(ctx context.Context, q db.Conn, rp *repo.Repository, items []Item) (map[int64]string, error)
+
+var (
+	protectorsMu sync.RWMutex
+	protectors   = map[string][]Protector{}
+)
+
+// RegisterProtector adds a protector for repositories of a format. Formats call it at init time.
+func RegisterProtector(format string, p Protector) {
+	protectorsMu.Lock()
+	defer protectorsMu.Unlock()
+	protectors[format] = append(protectors[format], p)
+}
+
+// Service previews and runs cleanup policies and manages the trash.
+type Service struct {
+	pool  *pgxpool.Pool
+	repos *repo.Store
+	audit *audit.Log
+	log   *slog.Logger
+	kick  func()
+	now   func() time.Time
+}
+
+// Options configures a Service.
+type Options struct {
+	Audit *audit.Log
+	// Kick wakes the job workers after jobs are enqueued.
+	Kick   func()
+	Logger *slog.Logger
+	// Now is the clock, for tests.
+	Now func() time.Time
+}
+
+// New returns a Service.
+func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Kick == nil {
+		opts.Kick = func() {}
+	}
+	return &Service{pool: pool, repos: repos, audit: opts.Audit, log: opts.Logger, kick: opts.Kick, now: opts.Now}
+}
+
+// load reads every artifact of the repository, ordered by id.
+func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
+	rows, err := q.Query(ctx, `SELECT id, path, blob_digest, size, updated_at, last_downloaded_at, coalesce(purl, ''),
+		legal_hold FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		var it Item
+		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold); err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *repo.CleanupPolicy) (*Plan, error) {
+	items, err := load(ctx, q, rp.ID)
+	if err != nil {
+		return nil, err
+	}
+	external := map[int64]string{}
+	protectorsMu.RLock()
+	ps := protectors[rp.Format]
+	protectorsMu.RUnlock()
+	for _, prot := range ps {
+		m, err := prot(ctx, q, rp, items)
+		if err != nil {
+			return nil, err
+		}
+		for id, why := range m {
+			external[id] = why
+		}
+	}
+	return Compute(p, items, external, s.now()), nil
+}
+
+// Preview is a dry run: what the next run would delete and the space it would free.
+type Preview struct {
+	Repository  string              `json:"repository"`
+	GeneratedAt time.Time           `json:"generatedAt"`
+	Policy      *repo.CleanupPolicy `json:"policy"`
+	*Plan
+	// FreedBytes is the storage the deletes free: blobs no other artifact, in any repository, or the trash still
+	// uses. With the trash on it is freed when the trash retention ends.
+	FreedBytes int64 `json:"freedBytes"`
+	// Trash reports whether deletes go to the trash, and for how long they can be restored.
+	Trash          bool        `json:"trash"`
+	TrashRetention repo.Period `json:"trashRetention,omitempty"`
+	// Candidates lists the artifacts to delete, by path, up to the requested limit.
+	Candidates []Candidate `json:"candidates"`
+	Truncated  bool        `json:"truncated"`
+}
+
+// Preview plans a run of policy (the repository's own when nil) without changing anything.
+func (s *Service) Preview(ctx context.Context, rp *repo.Repository, policy *repo.CleanupPolicy, limit int) (*Preview, error) {
+	if rp.Kind == repo.Virtual {
+		return nil, fmt.Errorf("%w: virtual repositories store nothing to clean up", httpx.ErrBadRequest)
+	}
+	if policy == nil {
+		policy = rp.Cleanup
+	} else if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	plan, err := s.plan(ctx, s.pool, rp, policy)
+	if err != nil {
+		return nil, err
+	}
+	freed, err := freedBytes(ctx, s.pool, plan.Delete)
+	if err != nil {
+		return nil, err
+	}
+	trash, ret := policy.TrashFor(rp.Kind)
+	out := &Preview{Repository: rp.Name, GeneratedAt: s.now().UTC(), Policy: policy, Plan: plan, FreedBytes: freed,
+		Trash: trash, Candidates: plan.Delete}
+	if trash {
+		out.TrashRetention = repo.Period(ret)
+	}
+	if limit > 0 && len(out.Candidates) > limit {
+		out.Candidates, out.Truncated = out.Candidates[:limit], true
+	}
+	if out.Candidates == nil {
+		out.Candidates = []Candidate{}
+	}
+	return out, nil
+}
+
+// freedBytes sums the sizes of the deleted artifacts' blobs that nothing else references.
+func freedBytes(ctx context.Context, q db.Conn, del []Candidate) (int64, error) {
+	if len(del) == 0 {
+		return 0, nil
+	}
+	ids := make([]int64, len(del))
+	digests := make([]string, len(del))
+	for i, c := range del {
+		ids[i], digests[i] = c.ID, c.Digest
+	}
+	var n int64
+	err := q.QueryRow(ctx, `SELECT coalesce(sum(b.size), 0) FROM blobs b
+		WHERE b.digest IN (SELECT DISTINCT unnest($1::text[]))
+		AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.blob_digest = b.digest AND NOT (a.id = ANY($2)))
+		AND NOT EXISTS (SELECT 1 FROM trash t WHERE t.blob_digest = b.digest)`, digests, ids).Scan(&n)
+	return n, err
+}
+
+// RunPayload is the payload of a RunJobKind job.
+type RunPayload struct {
+	Repository string `json:"repository"`
+	Trigger    string `json:"trigger"`
+	Actor      string `json:"actor"`
+}
+
+// RunRecord is one run in a repository's history.
+type RunRecord struct {
+	ID         int64      `json:"id"`
+	Trigger    string     `json:"trigger"`
+	Actor      string     `json:"actor"`
+	State      string     `json:"state"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Deleted    int        `json:"deleted"`
+	Trashed    int        `json:"trashed"`
+	Skipped    int        `json:"skipped"`
+	Bytes      int64      `json:"bytes"`
+	Error      string     `json:"error,omitempty"`
+}
+
+// UniqueKey is the job key that keeps one queued or running cleanup per repository.
+func UniqueKey(repoID int64) string { return "cleanup:" + strconv.FormatInt(repoID, 10) }
+
+// Enqueue queues a run of the repository's policy. queued is false if one is already queued or running.
+func (s *Service) Enqueue(ctx context.Context, q jobs.Querier, rp *repo.Repository, trigger, actor string) (id int64, queued bool, err error) {
+	if rp.Cleanup == nil {
+		return 0, false, ErrNoPolicy
+	}
+	id, queued, err = jobs.Enqueue(ctx, q, RunJobKind, RunPayload{Repository: rp.Name, Trigger: trigger, Actor: actor},
+		jobs.EnqueueOptions{UniqueKey: UniqueKey(rp.ID)})
+	if err == nil && queued {
+		s.kick()
+	}
+	return id, queued, err
+}
+
+// batchSize is how many artifacts one delete transaction handles.
+const batchSize = 500
+
+// Run applies the repository's policy now. Only one run per repository happens at a time across the cluster: if
+// another node is running it, Run returns (nil, nil).
+func (s *Service) Run(ctx context.Context, rp *repo.Repository, trigger, actor string) (*RunRecord, error) {
+	if rp.Cleanup == nil || rp.Kind == repo.Virtual {
+		return nil, ErrNoPolicy
+	}
+	var rec *RunRecord
+	acquired, err := db.TryLock(ctx, s.pool, db.LockKey("cleanup", strconv.FormatInt(rp.ID, 10)), func(conn *pgxpool.Conn) error {
+		var err error
+		rec, err = s.run(ctx, conn, rp, trigger, actor)
+		return err
+	})
+	if err != nil || !acquired {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (s *Service) run(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repository, trigger, actor string) (*RunRecord, error) {
+	rec := &RunRecord{Trigger: trigger, Actor: actor, State: "running"}
+	if err := conn.QueryRow(ctx, `INSERT INTO cleanup_runs (repository_id, trigger, actor) VALUES ($1, $2, $3)
+		RETURNING id, started_at`, rp.ID, trigger, actor).Scan(&rec.ID, &rec.StartedAt); err != nil {
+		return nil, err
+	}
+	runErr := s.execute(ctx, conn, rp, rec)
+	rec.State = "succeeded"
+	if runErr != nil {
+		rec.State, rec.Error = "failed", runErr.Error()
+	}
+	// Record the outcome even if the job's context ended.
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := conn.QueryRow(fctx, `UPDATE cleanup_runs SET state = $2, finished_at = now(), deleted = $3, trashed = $4,
+		skipped = $5, bytes = $6, error = $7 WHERE id = $1 RETURNING finished_at`, rec.ID, rec.State, rec.Deleted,
+		rec.Trashed, rec.Skipped, rec.Bytes, rec.Error).Scan(&rec.FinishedAt); err != nil && runErr == nil {
+		runErr = err
+	}
+	if s.audit != nil {
+		s.audit.Record(fctx, audit.Entry{Actor: actor, Action: "cleanup.run", Target: rp.Name, Success: runErr == nil,
+			Details: map[string]any{"run": rec.ID, "trigger": trigger, "deleted": rec.Deleted, "trashed": rec.Trashed,
+				"skipped": rec.Skipped, "bytes": rec.Bytes, "error": rec.Error}})
+	}
+	s.log.Info("cleanup run finished", "repo", rp.Name, "run", rec.ID, "trigger", trigger, "state", rec.State,
+		"deleted", rec.Deleted, "trashed", rec.Trashed, "skipped", rec.Skipped, "bytes", rec.Bytes)
+	return rec, runErr
+}
+
+func (s *Service) execute(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repository, rec *RunRecord) error {
+	plan, err := s.plan(ctx, conn, rp, rp.Cleanup)
+	if err != nil {
+		return err
+	}
+	trash, retention := rp.Cleanup.TrashFor(rp.Kind)
+	for start := 0; start < len(plan.Delete); start += batchSize {
+		batch := plan.Delete[start:min(start+batchSize, len(plan.Delete))]
+		n, bytes, err := s.deleteBatch(ctx, conn, rp, rec, batch, trash, retention)
+		if err != nil {
+			return err
+		}
+		if trash {
+			rec.Trashed += n
+		} else {
+			rec.Deleted += n
+		}
+		rec.Bytes += bytes
+		rec.Skipped += len(batch) - n
+	}
+	return nil
+}
+
+// deleteBatch deletes the planned artifacts that are unchanged since planning (not overwritten, not put under
+// hold), moving them to the trash if it is on, with an audit entry for each naming its rule. It returns the count
+// and size deleted.
+func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.Repository, rec *RunRecord,
+	batch []Candidate, trash bool, retention time.Duration) (int, int64, error) {
+	ids := make([]int64, len(batch))
+	updated := make([]time.Time, len(batch))
+	digests := make([]string, len(batch))
+	rules := make([]string, len(batch))
+	for i, c := range batch {
+		ids[i], updated[i], digests[i], rules[i] = c.ID, c.Updated, c.Digest, c.Rule
+	}
+	var n int
+	var bytes int64
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `WITH c AS (
+				SELECT * FROM unnest($1::bigint[], $2::timestamptz[], $3::text[], $4::text[]) AS c(id, updated, digest, rule)
+			), d AS (
+				DELETE FROM artifacts a USING c
+				WHERE a.id = c.id AND a.repository_id = $5 AND a.updated_at = c.updated AND a.blob_digest = c.digest
+					AND NOT a.legal_hold
+				RETURNING a.*, c.rule
+			), t AS (
+				INSERT INTO trash (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
+					published_at, created_at, updated_at, last_downloaded_at, download_count, expires_at, deleted_by,
+					rule, run_id)
+				SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
+					created_at, updated_at, last_downloaded_at, download_count,
+					now() + make_interval(secs => $7), $8, rule, $9
+				FROM d WHERE $6
+			), au AS (
+				INSERT INTO audit_log (actor, action, target, details)
+				SELECT $8, 'artifact.cleanup', $10 || '/' || path,
+					jsonb_build_object('rule', rule, 'run', $9::bigint, 'trash', $6::boolean, 'size', size)
+				FROM d
+			)
+			SELECT count(*), coalesce(sum(size), 0) FROM d`,
+			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&n, &bytes)
+	})
+	return n, bytes, err
+}
+
+// Runs returns the repository's most recent runs, newest first.
+func (s *Service) Runs(ctx context.Context, rp *repo.Repository, limit int) ([]RunRecord, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, trigger, actor, state, started_at, finished_at, deleted, trashed, skipped,
+		bytes, error FROM cleanup_runs WHERE repository_id = $1 ORDER BY id DESC LIMIT $2`, rp.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RunRecord, error) {
+		var r RunRecord
+		err := row.Scan(&r.ID, &r.Trigger, &r.Actor, &r.State, &r.StartedAt, &r.FinishedAt, &r.Deleted, &r.Trashed,
+			&r.Skipped, &r.Bytes, &r.Error)
+		return r, err
+	})
+}
+
+// Dispatch enqueues the scheduled runs that are due. Each repository's next run time is advanced in the same
+// statement that claims it, so concurrent dispatchers on several nodes enqueue each run once.
+func (s *Service) Dispatch(ctx context.Context) error {
+	all, err := s.repos.List(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	enabled := []int64{}
+	var errs []error
+	for _, rp := range all {
+		if rp.Cleanup == nil || !rp.Cleanup.Enabled || rp.Kind == repo.Virtual {
+			continue
+		}
+		enabled = append(enabled, rp.ID)
+		spec, next := rp.Cleanup.Schedule.Spec(), rp.Cleanup.Schedule.Next(now)
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			// First sight, or a changed schedule: plan the next occurrence without running now.
+			if _, err := tx.Exec(ctx, `INSERT INTO cleanup_schedules (repository_id, spec, next_run_at) VALUES ($1, $2, $3)
+				ON CONFLICT (repository_id) DO UPDATE SET spec = excluded.spec, next_run_at = excluded.next_run_at
+				WHERE cleanup_schedules.spec <> excluded.spec`, rp.ID, spec, next); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE cleanup_schedules SET next_run_at = $2
+				WHERE repository_id = $1 AND next_run_at <= $3`, rp.ID, next, now)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			_, _, err = jobs.Enqueue(ctx, tx, RunJobKind, RunPayload{Repository: rp.Name, Trigger: TriggerSchedule,
+				Actor: SystemActor}, jobs.EnqueueOptions{UniqueKey: UniqueKey(rp.ID)})
+			return err
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", rp.Name, err))
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM cleanup_schedules WHERE NOT (repository_id = ANY($1))`, enabled); err != nil {
+		errs = append(errs, err)
+	}
+	s.kick()
+	return errors.Join(errs...)
+}
+
+// RunJob is the handler of RunJobKind jobs.
+func (s *Service) RunJob(ctx context.Context, j jobs.Job) error {
+	var p RunPayload
+	if err := json.Unmarshal(j.Payload, &p); err != nil {
+		return jobs.Permanent(err)
+	}
+	rp, err := s.repos.Get(ctx, p.Repository)
+	if errors.Is(err, repo.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rp.Cleanup == nil {
+		return nil // the policy was removed after the run was queued
+	}
+	_, err = s.Run(ctx, rp, p.Trigger, p.Actor)
+	if err != nil {
+		return jobs.Permanent(err) // recorded in the run history; the next scheduled run tries again
+	}
+	return nil
+}
+
+// PruneRuns deletes run history older than age.
+func (s *Service) PruneRuns(ctx context.Context, age time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM cleanup_runs WHERE started_at < now() - make_interval(secs => $1)
+		AND state <> 'running'`, age.Seconds())
+	return tag.RowsAffected(), err
+}

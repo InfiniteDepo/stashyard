@@ -25,6 +25,7 @@ var (
 	ErrNotFound    = errors.New("artifact not found")
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
+	ErrHeld        = errors.New("artifact is under legal hold")
 )
 
 // Artifact is one stored file.
@@ -47,6 +48,8 @@ type Artifact struct {
 	Licenses []string `json:"licenses,omitempty"`
 	// PublishedAt is when the package version was published upstream, if known.
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+	// LegalHold protects the artifact from deletion, overwrite and cleanup until released.
+	LegalHold bool `json:"legalHold,omitempty"`
 }
 
 // Package describes the package version an artifact holds.
@@ -144,13 +147,16 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 			q += ` ON CONFLICT (repository_id, path) DO UPDATE SET blob_digest = excluded.blob_digest,
 				size = excluded.size, content_type = excluded.content_type, metadata = excluded.metadata,
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
-				updated_at = now()`
+				updated_at = now() WHERE NOT artifacts.legal_hold`
 		}
 		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata,
 			purl, licenses, pkg.PublishedAt)
 		got, err := scan(row)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrHeld, path) // the conflicting row is held, so it was not updated
 		}
 		a = got
 		return err
@@ -169,13 +175,13 @@ func ColumnsOf(alias string) string {
 	return alias + "id, " + alias + "repository_id, " + alias + "path, " + alias + "blob_digest, " + alias + "size, " +
 		alias + "content_type, " + alias + "metadata, " + alias + "created_at, " + alias + "updated_at, " +
 		alias + "last_downloaded_at, " + alias + "download_count, coalesce(" + alias + "purl, ''), " +
-		alias + "licenses, " + alias + "published_at"
+		alias + "licenses, " + alias + "published_at, " + alias + "legal_hold"
 }
 
 func scan(row pgx.Row, extra ...any) (*Artifact, error) {
 	var a Artifact
 	err := row.Scan(append([]any{&a.ID, &a.RepositoryID, &a.Path, &a.Digest, &a.Size, &a.ContentType, &a.Metadata,
-		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount, &a.PURL, &a.Licenses, &a.PublishedAt},
+		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount, &a.PURL, &a.Licenses, &a.PublishedAt, &a.LegalHold},
 		extra...)...)
 	if err != nil {
 		return nil, err
@@ -198,16 +204,33 @@ func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, 
 	return a, err
 }
 
-// Delete removes the artifact at path. Its blob is reclaimed by garbage collection once nothing references it.
+// Delete removes the artifact at path, unless it is under legal hold. Its blob is reclaimed by garbage collection
+// once nothing references it.
 func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
-	tag, err := s.q.Exec(ctx, "DELETE FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path)
+	var held bool
+	err := s.q.QueryRow(ctx, `WITH t AS (SELECT id, legal_hold FROM artifacts WHERE repository_id = $1 AND path = $2),
+		d AS (DELETE FROM artifacts WHERE id IN (SELECT id FROM t WHERE NOT legal_hold))
+		SELECT legal_hold FROM t`, repoID, path).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: %s", ErrNotFound, path)
+	if held {
+		return fmt.Errorf("%w: %s", ErrHeld, path)
 	}
 	return nil
+}
+
+// SetLegalHold places or releases a legal hold on the artifact at path.
+func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
+	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
+		RETURNING `+columns, repoID, path, hold))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
+	return a, err
 }
 
 // List returns up to limit artifacts whose path starts with prefix and sorts after `after`, ordered by path.

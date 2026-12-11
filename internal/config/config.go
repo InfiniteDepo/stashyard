@@ -41,9 +41,11 @@ type Config struct {
 	Auth     Auth      `yaml:"auth"`
 	Secrets  Secrets   `yaml:"secrets"`
 	GC       GC        `yaml:"gc"`
-	Jobs     Jobs      `yaml:"jobs"`
-	Remote   Remote    `yaml:"remote"`
-	Apply    Apply     `yaml:"apply"`
+	// Cleanup configures scheduled cleanup and retention runs (docs/cleanup.md).
+	Cleanup Cleanup `yaml:"cleanup"`
+	Jobs    Jobs    `yaml:"jobs"`
+	Remote  Remote  `yaml:"remote"`
+	Apply   Apply   `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 }
@@ -151,6 +153,13 @@ type GC struct {
 	UploadGrace time.Duration `yaml:"uploadGrace"`
 }
 
+// Cleanup configures repository cleanup. Policies themselves are part of each repository.
+type Cleanup struct {
+	// Enabled runs policies on their schedules. Turning it off pauses every scheduled run (manual runs, previews
+	// and trash expiry continue), for example during maintenance.
+	Enabled bool `yaml:"enabled"`
+}
+
 // Jobs configures the background job workers on this node.
 type Jobs struct {
 	Workers int `yaml:"workers"`
@@ -175,6 +184,7 @@ func Default() Config {
 		Database: db.Config{AutoMigrate: true, MaxConns: 32},
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
+		Cleanup:  Cleanup{Enabled: true},
 		Auth: Auth{
 			InitialAdmin: InitialAdmin{Username: "admin"},
 			SessionTTL:   12 * time.Hour,
@@ -291,6 +301,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
+		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {

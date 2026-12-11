@@ -208,6 +208,14 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 // Delete removes a repository and its artifacts. Blobs are reclaimed later by garbage collection.
 func (s *Store) Delete(ctx context.Context, name string) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var held bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM artifacts a JOIN repositories r
+			ON r.id = a.repository_id WHERE r.name = $1 AND a.legal_hold)`, name).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return fmt.Errorf("%w: release the holds before deleting %s", ErrHeld, name)
+		}
 		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE name = $1", name)
 		if isForeignKeyViolation(err) {
 			return fmt.Errorf("%w: %s", ErrInUse, name)

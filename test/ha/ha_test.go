@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -197,5 +198,69 @@ func TestNodeKilledMidUpload(t *testing.T) {
 	waitReady(t, node1)
 	if code, b := do(t, "GET", node1+fmt.Sprintf("/generic/%s/while-down-0", repo), nil, nil); code != 200 || string(b) != "ok" {
 		t.Errorf("restarted node reads data written while it was down: %d %q", code, b)
+	}
+}
+
+// TestCleanupRunsOncePerRepository: both nodes are asked to run the same repository's cleanup at the same time,
+// repeatedly. Runs never overlap, so every artifact is deleted exactly once and no run fails.
+func TestCleanupRunsOncePerRepository(t *testing.T) {
+	repo := unique("cleanup")
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local",
+		"cleanup":{"default":{"action":"cleanup","keepLatest":1}}}`, repo))
+	for i := range 20 {
+		if code, b := do(t, "PUT", fmt.Sprintf("%s/generic/%s/builds/%02d.zip", lb, repo, i), strings.NewReader(fmt.Sprint(i)), admin); code != 201 {
+			t.Fatalf("upload: %d %s", code, b)
+		}
+		time.Sleep(5 * time.Millisecond) // distinct upload times: the newest file is kept
+	}
+	var wg sync.WaitGroup
+	for i := range 10 {
+		node := []string{node1, node2}[i%2]
+		wg.Go(func() {
+			if code, b := do(t, "POST", node+"/api/v1/repositories/"+repo+"/cleanup/run", nil, admin); code != 202 {
+				t.Errorf("run: %d %s", code, b)
+			}
+		})
+	}
+	wg.Wait()
+	var runs struct {
+		Runs []struct {
+			State   string
+			Trashed int
+		}
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		code, b := do(t, "GET", lb+"/api/v1/repositories/"+repo+"/cleanup/runs?limit=100", nil, admin)
+		if code != 200 {
+			t.Fatalf("runs: %d %s", code, b)
+		}
+		_ = json.Unmarshal(b, &runs)
+		busy := false
+		for _, r := range runs.Runs {
+			busy = busy || r.State == "running"
+		}
+		_, jb := do(t, "GET", lb+"/api/v1/repositories/"+repo+"/artifacts", nil, admin)
+		if !busy && len(runs.Runs) > 0 && bytes.Count(jb, []byte(`"path"`)) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cleanup did not settle: %+v %s", runs, jb)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	total := 0
+	for _, r := range runs.Runs {
+		if r.State != "succeeded" {
+			t.Errorf("run %+v", r)
+		}
+		total += r.Trashed
+	}
+	if total != 19 {
+		t.Errorf("trashed %d in %d runs, want 19", total, len(runs.Runs))
+	}
+	_, b := do(t, "GET", lb+"/api/v1/repositories/"+repo+"/trash?limit=1000", nil, admin)
+	if n := bytes.Count(b, []byte(`"path"`)); n != 19 {
+		t.Errorf("trash entries = %d", n)
 	}
 }

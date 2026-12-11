@@ -228,3 +228,38 @@ func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {
 		return cmp(va, vb), true
 	}
 }
+
+// CompareVersions compares versions a and b in an ecosystem's ordering (the Ecosystem ParsePURL reports). ok is
+// false if either version cannot be parsed.
+func CompareVersions(ecosystem, a, b string) (c int, ok bool) { return comparerFor(ecosystem)(a, b) }
+
+var (
+	preSemver = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)*-`)
+	prePEP440 = regexp.MustCompile(`(?i)([0-9]|[._-])(a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]*($|[._+-])`)
+	preMaven  = regexp.MustCompile(`(?i)snapshot|(^|[0-9.-])(alpha|beta|milestone|rc|cr|preview|ea|m[0-9]+)([0-9]*)([.-]|$)`)
+	preAlpine = regexp.MustCompile(`_(alpha|beta|pre|rc)[0-9]*`)
+	preOther  = regexp.MustCompile(`(?i)snapshot|alpha|beta|preview|nightly|(^|[^a-z])(rc|pre|dev)([^a-z]|$)`)
+	hasLetter = regexp.MustCompile(`[a-zA-Z]`)
+)
+
+// IsPrerelease reports whether version is a pre-release, development or SNAPSHOT version in the ecosystem's
+// scheme.
+func IsPrerelease(ecosystem, version string) bool {
+	v, _, _ := strings.Cut(version, "+") // build metadata and PEP 440 local versions do not count
+	switch baseEcosystem(ecosystem) {
+	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet":
+		return preSemver.MatchString(v)
+	case "PyPI":
+		return prePEP440.MatchString(v)
+	case "Maven":
+		return preMaven.MatchString(v)
+	case "RubyGems":
+		return hasLetter.MatchString(v)
+	case "Debian", "Ubuntu", "AlmaLinux", "Rocky Linux", "Red Hat":
+		return strings.Contains(v, "~")
+	case "Alpine":
+		return preAlpine.MatchString(v)
+	default:
+		return preOther.MatchString(v) || preSemver.MatchString(v)
+	}
+}
