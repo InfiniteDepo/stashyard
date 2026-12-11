@@ -22,8 +22,9 @@ info:
     index at `/rubygems/<repository>/` (docs/formats/rubygems.md), Go modules through the GOPROXY protocol at
     `/go/<repository>/` (docs/formats/go.md), NuGet packages through the NuGet v3 API at
     `/nuget/<repository>/v3/index.json` (docs/formats/nuget.md), Rust crates through the Cargo sparse
-    registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), and Helm charts through classic chart
-    repositories at `/helm/<repository>/` (docs/formats/helm.md).
+    registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), Helm charts through classic chart
+    repositories at `/helm/<repository>/` (docs/formats/helm.md), and Debian packages through apt
+    repositories at `/apt/<repository>/` (docs/formats/apt.md).
 servers:
   - url: http://localhost:8080
 security:

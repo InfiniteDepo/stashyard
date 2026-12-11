@@ -99,7 +99,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -125,6 +125,8 @@ jobs:
         run: test/clients/cargo.sh
       - name: Helm client tests (helm)
         run: test/clients/helm.sh
+      - name: apt client tests (apt-get, dpkg-deb)
+        run: test/clients/apt.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

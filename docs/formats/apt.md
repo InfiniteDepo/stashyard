@@ -1,0 +1,122 @@
+# Debian and Ubuntu packages (apt)
+
+An apt repository: `apt-get` reads its signed `InRelease` and package indexes and downloads `.deb` packages from
+its pool. It is tested with apt 2.6 (Debian bookworm). Packages are uploaded with a plain HTTP `PUT`.
+
+Each repository is an apt archive root at `/apt/<repository>/`, with `dists/` and `pool/` below it, so a
+`sources.list` line names it like any Debian mirror:
+
+```
+deb [signed-by=/etc/apt/keyrings/stashyard.gpg] https://registry.example.org/apt/debian bookworm main
+```
+
+| Kind | Behaviour |
+| --- | --- |
+| local | Upload, delete and download. Its indexes are generated from the stored packages and signed with the repository's own key. A package is immutable unless `local.allowOverwrite` is `true`: uploading a different package to the same pool path is refused with `409`, while the same package again succeeds, so a retried upload works. `local.maxUploadSize` caps a package. |
+| remote | A pass-through cache of an upstream archive (a Debian or Ubuntu mirror, or any apt repository). Its release files are passed through unchanged, still signed by the upstream, and cached for `remote.metadataTTL` (default 10 minutes), served from cache if the upstream is down. Index files are checked against the SHA-256 the cached Release lists; packages are fetched once and kept. |
+| virtual | Its indexes merge the members' packages and are signed with the virtual repository's own key. A package that a local member hosts is served from local members only; remote members' versions of the same name are left out (see below). Uploads go to the default deploy target. |
+
+## Create repositories
+
+```sh
+TOKEN=...   # an admin API key, or the bootstrap token
+API=https://registry.example.org/api/v1/repositories
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"apt-local","format":"apt","kind":"local"}'
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"debian-cache","format":"apt","kind":"remote",
+  "remote":{"url":"https://deb.debian.org/debian"}}'
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"debian","format":"apt","kind":"virtual",
+  "virtual":{"members":["apt-local","debian-cache"],"defaultDeploy":"apt-local"}}'
+```
+
+A remote's URL is the upstream archive's root (where `dists/` and `pool/` are). A private archive authenticates
+with `remote.username` and `remote.password` (HTTP basic auth). `remote.include` and `remote.exclude` match paths
+below the root (`dists/bookworm/**`, `pool/main/**`).
+
+### Signing keys
+
+Local and virtual repositories sign their release files with an Ed25519 OpenPGP key derived from the server's
+secrets key (`secrets.key` / `STASHYARD_SECRETS_KEY`) and the repository's identity, so every node signs with the
+same key without storing it. Serving them needs a secrets key. The public key is at `/apt/<repository>/key.gpg`
+(binary, for `signed-by`) and `key.asc` (armored). **Changing the secrets key changes every repository's signing
+key**: clients must fetch the new key. A remote has no key of its own: clients use the upstream's keyring.
+
+### A remote's trusted keyring
+
+A virtual repository re-signs what its remote members serve, so it vouches for their indexes. Store the
+upstream's public keys as a remote's trusted keyring, and its release files must verify against them before they
+are used or served:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -X PUT --data-binary @/usr/share/keyrings/debian-archive-keyring.gpg \
+  https://registry.example.org/apt/debian-cache/trusted.gpg
+```
+
+The keyring may be binary or armored; managing the repository is needed to store or (with `DELETE`) remove it.
+Without one, a virtual repository uses a remote member's indexes only if its upstream is https, and so trusts the
+upstream's TLS certificate rather than its signature. A plain-http remote without a trusted keyring makes its
+virtual repositories' release files fail with `400`.
+
+## Use it
+
+```sh
+sudo curl -fsSL -u "$USER:$API_KEY" -o /etc/apt/keyrings/stashyard.gpg https://registry.example.org/apt/debian/key.gpg
+echo "deb [signed-by=/etc/apt/keyrings/stashyard.gpg] https://registry.example.org/apt/debian bookworm main" |
+  sudo tee /etc/apt/sources.list.d/stashyard.list
+printf 'machine registry.example.org/apt/\nlogin %s\npassword %s\n' "$USER" "$API_KEY" |
+  sudo tee /etc/apt/auth.conf.d/stashyard.conf
+sudo apt-get update && sudo apt-get install my-package
+```
+
+apt sends `auth.conf` credentials over plain http only when the `machine` line starts with `http://`
+(`machine http://registry.example.org/apt/`).
+
+Upload a package to a distribution and component; the server reads its control file and files it in the pool:
+
+```sh
+curl -f -u "$USER:$API_KEY" -T my-package_1.0_amd64.deb \
+  https://registry.example.org/apt/debian/upload/bookworm/main/my-package_1.0_amd64.deb
+```
+
+The response names the pool path (`{"path":"pool/main/m/my-package/my-package_1.0_amd64.deb"}`). The file name in
+the upload URL only needs to end in `.deb`. Uploading the same package to another distribution adds it there
+too. Delete a package, from every distribution, by its pool path:
+
+```sh
+curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/apt/debian/pool/main/m/my-package/my-package_1.0_amd64.deb
+```
+
+## Dependency confusion
+
+Through a virtual repository, a package name that any local member hosts is served from local members only: the
+merged indexes leave out remote members' versions of it, and pool files of it are not fetched from remotes. This
+holds whatever the caller may read, so a caller who cannot see the local package does not get an upstream one in
+its place.
+
+## Repository layout
+
+```
+pool/<comp>/<prefix>/<source>/<package>_<version>_<arch>.deb   a package (the version without its epoch)
+dists/<dist>/...                                               a remote's cached release and index files
+_apt/trusted.gpg                                               a remote's trusted keyring
+```
+
+`<prefix>` is the source name's first letter, or its first four for `lib` names, as in Debian. A package's
+control file, distributions and MD5 and SHA-1 sums are its metadata. Its package URL is
+`pkg:deb/debian/<package>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has
+no advisories for it. Listings show the pool. Cleanup rules never delete a remote's `dists/` files or keyring.
+
+## Compatibility notes
+
+- Generated distributions have the components of their packages, always including `main`, and the architectures
+  `amd64`, `arm64` and those of their packages. `Architecture: all` packages are listed under every architecture
+  (`No-Support-for-Architecture-all: Packages`). A virtual repository also has its remote members' components,
+  and lists their packages for the architectures above that the upstream has.
+- Only `Packages.gz` is served for generated distributions; the Release lists the uncompressed `Packages` too, as
+  apt expects. There are no `Contents`, `Translation` or by-hash files.
+- Generated distributions are kept in memory by their inputs (the last eight); a change to a package, or to a
+  remote member's Release, regenerates them. A virtual repository over a full Debian archive takes a few seconds
+  and a few hundred MiB to regenerate. When the caller may not read everything, its view is filtered by pool
+  path and kept for one minute.
+- The Release `Date` is the newest input's time, so every node produces the same bytes.
+- A remote serves only the index files its upstream's Release lists, and by-hash files checked against their
+  name.

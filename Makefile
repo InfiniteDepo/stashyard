@@ -94,6 +94,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/nuget.sh
 	test/clients/cargo.sh
 	test/clients/helm.sh
+	test/clients/apt.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

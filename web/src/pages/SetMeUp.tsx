@@ -289,6 +289,45 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "apt": {
+      const out: Snippet[] = [];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Trust the repository's signing key",
+          code: `sudo curl -fsSL${auth} -o /etc/apt/keyrings/stashyard.gpg ${url}/key.gpg`,
+        });
+      }
+      // A remote passes the upstream's signatures through: use the upstream's keyring (Debian's here).
+      const signedBy =
+        rp.kind === "remote"
+          ? "/usr/share/keyrings/debian-archive-keyring.gpg"
+          : "/etc/apt/keyrings/stashyard.gpg";
+      // apt sends credentials over https to a bare host, and over plain http only to a machine written with http://.
+      const machine = url.startsWith("https://") ? url.slice("https://".length) : url;
+      const lines = [
+        `echo "deb [signed-by=${signedBy}] ${url} bookworm main" | sudo tee /etc/apt/sources.list.d/stashyard.list`,
+      ];
+      if (!rp.anonymousRead) {
+        lines.push(
+          `printf "machine ${machine}/\\nlogin %s\\npassword %s\\n" "$USER" "$API_KEY" | sudo tee /etc/apt/auth.conf.d/stashyard.conf`,
+        );
+      }
+      lines.push("sudo apt-get update");
+      out.push(
+        {
+          title: "Add the repository (with your distribution and components for bookworm and main)",
+          code: lines.join("\n"),
+        },
+        { title: "Install a package", code: "sudo apt-get install my-package" },
+      );
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a package to a distribution and component",
+          code: `curl -f -u "$USER:$API_KEY" -T my-package_1.0_amd64.deb ${url}/upload/bookworm/main/my-package_1.0_amd64.deb`,
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

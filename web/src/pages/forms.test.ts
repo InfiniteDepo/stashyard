@@ -162,6 +162,26 @@ describe("helpers", () => {
         .join("\n"),
     ).not.toContain("api/charts");
   });
+  it("configures apt", () => {
+    const virt: Repository = { name: "debian", format: "apt", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("https://registry.example.org/apt/debian/key.gpg");
+    expect(all).toContain(
+      "[signed-by=/etc/apt/keyrings/stashyard.gpg] https://registry.example.org/apt/debian bookworm main",
+    );
+    expect(all).toContain("machine registry.example.org/apt/debian/");
+    expect(all).toContain(
+      "https://registry.example.org/apt/debian/upload/bookworm/main/my-package_1.0_amd64.deb",
+    );
+    const cache: Repository = { name: "debian-cache", format: "apt", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("key.gpg");
+    expect(remote).not.toContain("upload");
+  });
   it("configures cargo", () => {
     const virt: Repository = { name: "crates", format: "cargo", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

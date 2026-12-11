@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
@@ -34,5 +35,6 @@ func Register() {
 		format.Register(nuget.Format{})
 		format.Register(cargo.Format{})
 		format.Register(helm.Format{})
+		format.Register(apt.Format{})
 	})
 }
