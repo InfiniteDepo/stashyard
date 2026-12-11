@@ -20,6 +20,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
@@ -144,19 +145,19 @@ func (h *handler) resolveRemote(ctx context.Context, rp *repo.Repository, path s
 	}
 	src := upstreamURL(cfg.URL, path)
 
-	done := func(ctx context.Context) (bool, error) {
-		_, err := h.svc.Artifacts.Get(ctx, rp.ID, path)
+	done := func(ctx context.Context, conn db.Conn) (bool, error) {
+		_, err := h.svc.Artifacts.With(conn).Get(ctx, rp.ID, path)
 		if errors.Is(err, artifact.ErrNotFound) {
 			return false, nil
 		}
 		return err == nil, err
 	}
-	fetch := func(ctx context.Context) error {
+	fetch := func(ctx context.Context, conn db.Conn) error {
 		u, meta, err := h.svc.Fetcher.Download(ctx, up, src, blob.Expect{Size: -1})
 		if err != nil {
 			return err
 		}
-		_, err = h.svc.Artifacts.Put(ctx, rp.ID, path, u, artifact.PutOptions{ContentType: meta.ContentType, Overwrite: true})
+		_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, path, u, artifact.PutOptions{ContentType: meta.ContentType, Overwrite: true})
 		if err == nil {
 			h.svc.Log.Info("cached from upstream", "repo", rp.Name, "path", path, "digest", u.Digest, "size", u.Size)
 		}

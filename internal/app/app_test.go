@@ -332,6 +332,35 @@ func (u *upstream) count(p string) int {
 	return u.hits[p]
 }
 
+// TestColdFetchesDoNotExhaustPool: three times as many concurrent cold fetches of different paths as the pool has
+// connections must all complete; work under the single-flight lock reuses the lock's connection.
+func TestColdFetchesDoNotExhaustPool(t *testing.T) {
+	n := cluster(t, 1)[0]
+	up := newUpstream(t)
+	up.delay = 200 * time.Millisecond
+	for i := range 30 {
+		up.files[fmt.Sprintf("/f%d", i)] = []byte(fmt.Sprintf("file %d", i))
+	}
+	createRepo(t, n.url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","remote":{"url":%q}}`, up.URL))
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	var wg sync.WaitGroup
+	for i := range 30 {
+		wg.Go(func() {
+			res, err := client.Get(fmt.Sprintf("%s/generic/proxy/f%d", n.url, i))
+			if err != nil {
+				t.Errorf("fetch %d: %v", i, err)
+				return
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Errorf("fetch %d: %d", i, res.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // TestRemoteCachesAndSingleFlight: 10 clients through two nodes fetch an uncached file; the upstream is contacted
 // once, and later reads are served from cache even with the upstream gone.
 func TestRemoteCachesAndSingleFlight(t *testing.T) {

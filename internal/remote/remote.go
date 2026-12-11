@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +92,9 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   opts.Timeout,
 			ExpectContinueTimeout: time.Second,
+			// Cache exactly the bytes the upstream serves: a .tar.gz sent with Content-Encoding: gzip must not
+			// be decompressed on the way in.
+			DisableCompression: true,
 		}
 	}
 	return &Fetcher{pool: pool, blobs: blobs, client: &http.Client{Transport: opts.Transport}, opts: opts}
@@ -100,16 +104,19 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 // is already finished. Concurrent callers on this node share one execution; callers on other nodes wait on a
 // PostgreSQL advisory lock and then find the work done. The shared execution is detached from the callers'
 // contexts (bounded by MaxDownload), so one impatient client cannot abort a download others are waiting for.
-func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context) (bool, error), fetch func(context.Context) error) error {
+//
+// done and fetch receive the connection holding the lock and must do their database work on it: taking a second
+// pool connection while holding this one can exhaust the pool and deadlock the node under concurrent cold fetches.
+func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context, db.Conn) (bool, error), fetch func(context.Context, db.Conn) error) error {
 	ch := f.sf.DoChan(key, func() (any, error) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
-		err := db.WithLock(sctx, f.pool, db.LockKey("remote-fetch", key), func(*pgxpool.Conn) error {
-			ok, err := done(sctx)
+		err := db.WithLock(sctx, f.pool, db.LockKey("remote-fetch", key), func(conn *pgxpool.Conn) error {
+			ok, err := done(sctx, conn)
 			if err != nil || ok {
 				return err
 			}
-			return fetch(sctx)
+			return fetch(sctx, conn)
 		})
 		return nil, err
 	})
@@ -159,7 +166,7 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 		if e.Size < 0 && resp.ContentLength >= 0 {
 			e.Size = resp.ContentLength
 		}
-		body := &resumingBody{f: f, ctx: ctx, up: up, url: url, etag: meta.ETag, resp: resp,
+		body := &resumingBody{f: f, ctx: ctx, up: up, url: url, validator: validator(meta), resp: resp,
 			attemptsLeft: f.opts.Attempts - attempt}
 		u, err := f.blobs.Ingest(ctx, body, e)
 		body.close()
@@ -173,6 +180,15 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 		attempt += body.resumes // resumes count against the attempt budget
 	}
 	return nil, Response{}, fmt.Errorf("%w: giving up after %d attempts: %w", ErrUpstream, f.opts.Attempts, lastErr)
+}
+
+// validator returns the If-Range value that makes a resume safe: a strong ETag, else Last-Modified, else "" (do
+// not resume: without a validator, a changed upstream would splice two versions into one blob).
+func validator(m Response) string {
+	if m.ETag != "" && !strings.HasPrefix(m.ETag, "W/") {
+		return m.ETag
+	}
+	return m.LastModified
 }
 
 type statusError struct {
@@ -233,6 +249,11 @@ func (f *Fetcher) get(ctx context.Context, up Upstream, url string, offset int64
 		if cause != nil && ctx.Err() == nil {
 			return nil, cause
 		}
+		// The URL may be a post-redirect presigned URL whose query carries a signature.
+		var ue *neturl.Error
+		if errors.As(err, &ue) {
+			ue.URL = redact(ue.URL)
+		}
 		return nil, err
 	}
 
@@ -285,7 +306,8 @@ type resumingBody struct {
 	f            *Fetcher
 	ctx          context.Context
 	up           Upstream
-	url, etag    string
+	url          string
+	validator    string // If-Range value; empty means the body cannot be resumed safely
 	resp         *http.Response
 	n            int64
 	attemptsLeft int
@@ -303,14 +325,14 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 			}
 			return n, err
 		}
-		if b.ctx.Err() != nil || b.attemptsLeft <= 0 {
+		if b.ctx.Err() != nil || b.attemptsLeft <= 0 || b.validator == "" {
 			return 0, err
 		}
 		b.attemptsLeft--
 		b.resumes++
 		b.f.opts.Logger.Info("resuming upstream download", "url", redact(b.url), "offset", b.n, "err", err)
 		_ = b.resp.Body.Close()
-		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.etag)
+		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.validator)
 		if rerr != nil {
 			return 0, fmt.Errorf("resume after %w: %w", err, rerr)
 		}

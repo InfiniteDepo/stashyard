@@ -55,6 +55,9 @@ remote:
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
 ```
 
+With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
+(`AbortIncompleteMultipartUpload`): parts of an upload interrupted by a node crash are not cleaned up otherwise.
+
 Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upstream credentials cannot be decrypted
 without it.
 

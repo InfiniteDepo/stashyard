@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 )
 
 // Errors.
@@ -63,13 +64,22 @@ func ValidatePath(p string) error {
 // Store reads and writes artifacts.
 type Store struct {
 	pool  *pgxpool.Pool
+	q     db.Conn // pool, or the connection given to With
 	blobs *blob.Store
 	log   *slog.Logger
 }
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
-	return &Store{pool: pool, blobs: blobs, log: log}
+	return &Store{pool: pool, q: pool, blobs: blobs, log: log}
+}
+
+// With returns a Store that runs its queries on conn, e.g. a connection already holding an advisory lock, so the
+// caller does not need a second pool connection while holding the first.
+func (s *Store) With(conn db.Conn) *Store {
+	c := *s
+	c.q = conn
+	return &c
 }
 
 // Blobs returns the blob store.
@@ -96,7 +106,7 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 		opts.Metadata = json.RawMessage("{}")
 	}
 	var a *Artifact
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
 		if err := s.blobs.Commit(ctx, tx, u); err != nil {
 			return err
 		}
@@ -136,7 +146,7 @@ func scan(row pgx.Row) (*Artifact, error) {
 
 // Get returns the artifact at path.
 func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, error) {
-	a, err := scan(s.pool.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path))
+	a, err := scan(s.q.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
@@ -145,7 +155,7 @@ func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, 
 
 // Delete removes the artifact at path. Its blob is reclaimed by garbage collection once nothing references it.
 func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path)
+	tag, err := s.q.Exec(ctx, "DELETE FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path)
 	if err != nil {
 		return err
 	}
@@ -160,7 +170,7 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.pool.Query(ctx, "SELECT "+columns+` FROM artifacts
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts
 		WHERE repository_id = $1 AND starts_with(path, $2) AND path > $3 ORDER BY path LIMIT $4`,
 		repoID, prefix, after, limit)
 	if err != nil {

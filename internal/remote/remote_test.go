@@ -3,6 +3,8 @@
 package remote_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
@@ -241,13 +244,13 @@ func TestOnceAcrossNodes(t *testing.T) {
 
 	var mu sync.Mutex
 	stored := false
-	done := func(context.Context) (bool, error) {
+	done := func(context.Context, db.Conn) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return stored, nil
 	}
-	fetchWith := func(f *remote.Fetcher) func(context.Context) error {
-		return func(ctx context.Context) error {
+	fetchWith := func(f *remote.Fetcher) func(context.Context, db.Conn) error {
+		return func(ctx context.Context, _ db.Conn) error {
 			u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/pkg", blob.Expect{Size: -1})
 			if err != nil {
 				return err
@@ -284,7 +287,7 @@ func TestOnceCallerCancelDoesNotAbortSharedFetch(t *testing.T) {
 	finished := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		err := f.Once(ctx, "k", func(context.Context) (bool, error) { return false, nil }, func(c context.Context) error {
+		err := f.Once(ctx, "k", func(context.Context, db.Conn) (bool, error) { return false, nil }, func(c context.Context, _ db.Conn) error {
 			close(started)
 			select {
 			case <-time.After(300 * time.Millisecond):
@@ -304,5 +307,117 @@ func TestOnceCallerCancelDoesNotAbortSharedFetch(t *testing.T) {
 	case <-finished:
 	case <-time.After(5 * time.Second):
 		t.Fatal("shared fetch was aborted by one caller's cancellation")
+	}
+}
+
+// killAfter writes b, then drops the connection mid-body.
+func killAfter(w http.ResponseWriter, b []byte) {
+	_, _ = w.Write(b)
+	w.(http.Flusher).Flush()
+	conn, _, _ := w.(http.Hijacker).Hijack()
+	_ = conn.Close()
+}
+
+func TestNoValidatorRestartsInsteadOfResuming(t *testing.T) {
+	v1, v2 := payload(1<<20), payload(1<<20)
+	var ranged, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No ETag or Last-Modified; the content changes after the first request.
+		if rg := r.Header.Get("Range"); rg != "" {
+			ranged.Add(1)
+			off, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, len(v2)-1, len(v2)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(v2[off:])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(v1)))
+		if calls.Add(1) == 1 {
+			killAfter(w, v1[:len(v1)/2])
+			return
+		}
+		_, _ = w.Write(v2)
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{})
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/f", blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if u.Digest != sha(v2) || ranged.Load() != 0 {
+		t.Errorf("digest is v2: %v, range requests = %d; want a restart from byte 0", u.Digest == sha(v2), ranged.Load())
+	}
+}
+
+func TestWeakETagResumesWithLastModified(t *testing.T) {
+	data := payload(1 << 20)
+	const lm = "Wed, 01 Jan 2025 00:00:00 GMT"
+	var ifRange atomic.Value
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `W/"weak"`)
+		w.Header().Set("Last-Modified", lm)
+		if rg := r.Header.Get("Range"); rg != "" {
+			ifRange.Store(r.Header.Get("If-Range"))
+			off, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, len(data)-1, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[off:])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if calls.Add(1) == 1 {
+			killAfter(w, data[:len(data)/2])
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{})
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/f", blob.Expect{Digest: sha(data), Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if got, _ := ifRange.Load().(string); got != lm {
+		t.Errorf("If-Range = %q, want Last-Modified %q", got, lm)
+	}
+}
+
+func TestContentEncodingKeptAsServed(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(payload(10000))
+	_ = zw.Close()
+	gz := buf.Bytes()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(gz)
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{})
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/pkg.tar.gz", blob.Expect{Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if u.Digest != sha(gz) {
+		t.Error("cached bytes differ from the bytes the upstream served (transparently decompressed?)")
+	}
+}
+
+func TestTransportErrorRedactsSignedURL(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/blob?X-Amz-Signature=topsecret", http.StatusFound)
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{Attempts: 1})
+	_, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/f", blob.Expect{Size: -1})
+	if err == nil || strings.Contains(err.Error(), "topsecret") {
+		t.Errorf("error leaks the signed URL or is nil: %v", err)
 	}
 }

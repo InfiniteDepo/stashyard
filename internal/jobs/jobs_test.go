@@ -206,6 +206,35 @@ func TestHeartbeatKeepsLongJobLeased(t *testing.T) {
 	}
 }
 
+// TestLeaseIsPerClaim: when a job is re-claimed by another worker of the same node (simulated by bumping its
+// attempt), the first worker must notice it lost the lease, even though locked_by still names its node.
+func TestLeaseIsPerClaim(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	id, _, _ := jobs.Enqueue(ctx, pool, "work", nil, jobs.EnqueueOptions{})
+	lost := make(chan bool, 1)
+	q := newQueue(pool, "node-a", func(o *jobs.Options) { o.Lease = 600 * time.Millisecond; o.Workers = 1 })
+	q.Register("work", func(ctx context.Context, _ jobs.Job) error {
+		if _, err := pool.Exec(ctx, "UPDATE jobs SET attempts = attempts + 1 WHERE id = $1", id); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			lost <- true
+		case <-time.After(3 * time.Second):
+			lost <- false
+		}
+		return nil
+	})
+	run(t, q)
+	if !<-lost {
+		t.Error("worker kept running a job whose claim was taken over")
+	}
+	if s, _, _ := state(t, pool, id); s == "succeeded" {
+		t.Error("stale claim recorded the job result")
+	}
+}
+
 func TestShutdownReleasesJob(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()

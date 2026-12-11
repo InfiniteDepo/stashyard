@@ -236,7 +236,7 @@ func (q *Queue) run(ctx context.Context, j Job, maxAttempts int) {
 	defer stopGrace()
 
 	hbDone := make(chan struct{})
-	go q.heartbeat(jobCtx, j.ID, cancelJob, hbDone)
+	go q.heartbeat(jobCtx, j, cancelJob, hbDone)
 
 	q.mu.RLock()
 	h := q.handlers[j.Kind]
@@ -281,7 +281,7 @@ func safeRun(ctx context.Context, h Handler, j Job) (err error) {
 	return h(ctx, j)
 }
 
-func (q *Queue) heartbeat(ctx context.Context, id int64, cancel context.CancelCauseFunc, done chan<- struct{}) {
+func (q *Queue) heartbeat(ctx context.Context, j Job, cancel context.CancelCauseFunc, done chan<- struct{}) {
 	defer close(done)
 	t := time.NewTicker(q.opts.Lease / 3)
 	defer t.Stop()
@@ -292,7 +292,8 @@ func (q *Queue) heartbeat(ctx context.Context, id int64, cancel context.CancelCa
 		case <-t.C:
 		}
 		tag, err := q.pool.Exec(ctx, `UPDATE jobs SET locked_until = now() + make_interval(secs => $3)
-			WHERE id = $1 AND locked_by = $2 AND state = 'running'`, id, q.opts.NodeID, q.opts.Lease.Seconds())
+			WHERE id = $1 AND locked_by = $2 AND attempts = $4 AND state = 'running'`,
+			j.ID, q.opts.NodeID, q.opts.Lease.Seconds(), j.Attempts)
 		if err == nil && tag.RowsAffected() == 0 {
 			cancel(errLeaseLost)
 			return
@@ -314,7 +315,8 @@ func (q *Queue) finish(j Job, state string, jobErr error, log *slog.Logger) {
 		msg = &s
 	}
 	if _, err := q.pool.Exec(ctx, `UPDATE jobs SET state = $3, finished_at = now(), last_error = $4,
-		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2`, j.ID, q.opts.NodeID, state, msg); err != nil {
+		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2 AND attempts = $5`,
+		j.ID, q.opts.NodeID, state, msg, j.Attempts); err != nil {
 		log.Error("record job result", "err", err)
 	}
 }
@@ -329,8 +331,8 @@ func (q *Queue) retry(j Job, jobErr error, log *slog.Logger) {
 	ctx, cancel := bg()
 	defer cancel()
 	if _, err := q.pool.Exec(ctx, `UPDATE jobs SET state = 'queued', run_at = now() + make_interval(secs => $3), last_error = $4,
-		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2`,
-		j.ID, q.opts.NodeID, Backoff(j.Attempts).Seconds(), jobErr.Error()); err != nil {
+		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2 AND attempts = $5`,
+		j.ID, q.opts.NodeID, Backoff(j.Attempts).Seconds(), jobErr.Error(), j.Attempts); err != nil {
 		log.Error("schedule job retry", "err", err)
 	}
 }
@@ -339,7 +341,8 @@ func (q *Queue) release(j Job, log *slog.Logger) {
 	ctx, cancel := bg()
 	defer cancel()
 	if _, err := q.pool.Exec(ctx, `UPDATE jobs SET state = 'queued', attempts = greatest(attempts - 1, 0),
-		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2`, j.ID, q.opts.NodeID); err != nil {
+		locked_by = NULL, locked_until = NULL WHERE id = $1 AND locked_by = $2 AND attempts = $3`,
+		j.ID, q.opts.NodeID, j.Attempts); err != nil {
 		log.Error("release job", "err", err)
 	}
 }
@@ -361,7 +364,8 @@ func (q *Queue) Schedule(ctx context.Context, name string, every time.Duration, 
 }
 
 func (q *Queue) tick(ctx context.Context, name string, every time.Duration, kind string, payload any) error {
-	return pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
+	var kick bool
+	err := pgx.BeginFunc(ctx, q.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO schedules (name) VALUES ($1) ON CONFLICT DO NOTHING`, name); err != nil {
 			return err
 		}
@@ -371,11 +375,13 @@ func (q *Queue) tick(ctx context.Context, name string, every time.Duration, kind
 			return err
 		}
 		_, enqueued, err := Enqueue(ctx, tx, kind, payload, EnqueueOptions{UniqueKey: "schedule:" + name})
-		if err == nil && enqueued {
-			defer q.Kick()
-		}
+		kick = err == nil && enqueued
 		return err
 	})
+	if err == nil && kick {
+		q.Kick() // after commit, so the woken worker can see the job
+	}
+	return err
 }
 
 // Prune deletes finished jobs older than age.
