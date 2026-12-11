@@ -17,6 +17,7 @@ User=stashyard
 Group=stashyard
 Environment=STASHYARD_CONFIG=/etc/stashyard/stashyard.yaml
 Environment=STASHYARD_LOG_FORMAT=json
+Environment=STASHYARD_TRIVY_PATH=/usr/local/bin/trivy
 Environment=STASHYARD_TRIVY_CACHE_DIR=/var/cache/stashyard/trivy
 EnvironmentFile=-/etc/stashyard/stashyard.env
 ExecStart=/usr/local/bin/stashyard serve

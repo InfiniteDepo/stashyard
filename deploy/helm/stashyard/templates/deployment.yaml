@@ -5,11 +5,16 @@
 {{- fail "set database.url (an external PostgreSQL), postgresql.enabled=true (bundled, for evaluation) or secrets.existingSecret" }}
 {{- end }}
 {{- $az := .Values.storage.azure }}
+{{- $s3 := .Values.storage.s3 }}
+{{- $sec := .Values.secrets }}
+{{- if and $sec.existingSecret (or .Values.database.url $az.connectionString $s3.accessKeyID $s3.secretAccessKey .Values.postgresql.password $sec.secretsKey $sec.adminPassword $sec.bootstrapToken) }}
+{{- fail "with secrets.existingSecret, put secrets in that Secret (database-url, azure-connection-string, s3-access-key-id, s3-secret-access-key, postgres-password, secrets-key, admin-password, bootstrap-token), not in values" }}
+{{- end }}
 {{- if and (eq .Values.storage.type "azure") (not .Values.azurite.enabled) (not (or $az.accountURL $az.connectionString .Values.secrets.existingSecret)) }}
 {{- fail "set storage.azure.accountURL or storage.azure.connectionString, another storage.type, or azurite.enabled=true (bundled, for evaluation)" }}
 {{- end }}
-{{- if and $fs (not .Values.azurite.enabled) (gt (int .Values.replicaCount) 1) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
-{{- fail "storage.type filesystem with more than one replica needs a ReadWriteMany volume" }}
+{{- if and $fs (not .Values.azurite.enabled) (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
+{{- fail "storage.type filesystem with more than one replica (or autoscaling) needs a ReadWriteMany volume" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -56,7 +61,8 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: {{ add (int (trimSuffix "s" .Values.shutdownTimeout)) 15 }}
+      # The preStop sleep, then draining for shutdownTimeoutSeconds, then 15 seconds to spare.
+      terminationGracePeriodSeconds: {{ add (int .Values.shutdownTimeoutSeconds) 25 }}
       {{- if .Values.postgresql.enabled }}
       initContainers:
         - name: wait-for-postgresql
@@ -85,7 +91,7 @@ spec:
             - name: STASHYARD_LOG_LEVEL
               value: {{ .Values.logLevel | quote }}
             - name: STASHYARD_SHUTDOWN_TIMEOUT
-              value: {{ .Values.shutdownTimeout | quote }}
+              value: {{ printf "%ds" (int .Values.shutdownTimeoutSeconds) | quote }}
             - name: STASHYARD_TRUST_PROXY_HEADERS
               value: {{ .Values.trustProxyHeaders | quote }}
             {{- with .Values.publicURL }}
@@ -182,6 +188,12 @@ spec:
           envFrom:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          lifecycle:
+            # Keep serving while endpoints and ingress controllers stop routing to the pod, before SIGTERM.
+            # The native sleep action needs Kubernetes 1.30 or newer.
+            preStop:
+              sleep:
+                seconds: 10
           startupProbe:
             {{- toYaml .Values.probes.startup | nindent 12 }}
           livenessProbe:

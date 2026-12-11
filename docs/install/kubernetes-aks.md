@@ -132,6 +132,10 @@ The ingress must stream bodies rather than buffer them: container layers and mod
 The annotations above do that for ingress-nginx; for Application Gateway for Containers or another controller, set
 its equivalents (no request size limit, no buffering, long timeouts).
 
+Pods wait 10 seconds in a `preStop` sleep before they are signalled, so the Service and ingress stop routing to them
+first; the native sleep action needs Kubernetes 1.30 or newer (every supported AKS version has it). They then drain
+in-flight requests for `shutdownTimeoutSeconds` (30 by default).
+
 ## Upgrades
 
 `helm upgrade` replaces one pod at a time and never takes a ready replica away first (`maxUnavailable: 0`). Database
@@ -144,8 +148,8 @@ migrations run on startup. Set `image.tag` to pin a version.
 | Value | Purpose |
 | --- | --- |
 | `publicURL` | The URL clients reach Stashyard at (needed for single sign-on and the registry token service). |
-| `secrets.existingSecret` | A Secret holding `secrets-key`, `database-url` and optionally `admin-password`, `bootstrap-token`, `azure-connection-string`, `s3-access-key-id`, `s3-secret-access-key`. Without it, the chart creates one, generating the secrets key and admin password on first install and keeping them on upgrades and uninstall. |
-| `database.url` | An external PostgreSQL, when not in the existing Secret. |
+| `secrets.existingSecret` | A Secret holding every secret: `secrets-key` and `database-url`, and optionally `admin-password`, `bootstrap-token`, `azure-connection-string`, `s3-access-key-id`, `s3-secret-access-key` (and `postgres-password` with the bundled PostgreSQL). With it, secrets in values (`database.url`, storage credentials, `postgresql.password`, `secrets.*`) are refused. Without it, the chart creates a Secret from those values, generating the secrets key and admin password on first install and keeping them on upgrades and uninstall. |
+| `database.url` | An external PostgreSQL, without `secrets.existingSecret`. |
 | `storage.type` | `azure`, `s3` or `filesystem` (a ReadWriteMany volume, or a single replica). |
 | `workloadIdentity.azure`, `.aws.roleARN`, `.gcp.serviceAccount` | Service account annotations (and the pod label for Azure) for keyless cloud access. |
 | `env`, `extraEnv`, `envFrom` | Any other setting from docs/configuration.md, as `STASHYARD_*` environment variables. |

@@ -26,9 +26,14 @@ extraEnv: []
 # Environment variables from existing ConfigMaps or Secrets (envFrom).
 envFrom: []
 
-# Secrets Stashyard needs. With existingSecret, the chart creates none and reads these keys from it:
-#   secrets-key (required), admin-password, bootstrap-token, database-url, azure-connection-string,
-#   s3-access-key-id, s3-secret-access-key
+# Secrets Stashyard needs. With existingSecret, the chart creates none and reads every secret from it, ignoring
+# none: the secret values below, database.url, storage.azure.connectionString, storage.s3 keys and
+# postgresql.password must then be empty (the chart refuses to render otherwise). Its keys:
+#   secrets-key            required
+#   database-url           required
+#   postgres-password      required with postgresql.enabled (and database-url must use it)
+#   azure-connection-string  required with azurite.enabled; otherwise optional (Entra ID is used without it)
+#   admin-password, bootstrap-token, s3-access-key-id, s3-secret-access-key   optional
 secrets:
   existingSecret: ""
   # Base64 of 32 random bytes (openssl rand -base64 32), encrypting stored upstream credentials. Generated on
@@ -42,7 +47,7 @@ secrets:
 
 database:
   # An external PostgreSQL (14 or newer): postgres://user:password@host:5432/stashyard?sslmode=require.
-  # Ignored when postgresql.enabled is true. With secrets.existingSecret it is read from database-url instead.
+  # Ignored when postgresql.enabled is true. Must be empty with secrets.existingSecret (put database-url there).
   url: ""
   maxConns: 0
 
@@ -168,8 +173,9 @@ probes:
     timeoutSeconds: 5
     failureThreshold: 3
 
-# Draining requests on shutdown (STASHYARD_SHUTDOWN_TIMEOUT); the pod's grace period is 15s longer.
-shutdownTimeout: 30s
+# Seconds to drain requests on shutdown (STASHYARD_SHUTDOWN_TIMEOUT). Pods first wait 10 seconds in preStop for
+# traffic to stop arriving (Kubernetes 1.30 or newer), and their grace period is 25 seconds longer than this.
+shutdownTimeoutSeconds: 30
 
 podAnnotations: {}
 podLabels: {}

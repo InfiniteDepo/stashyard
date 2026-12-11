@@ -18,8 +18,10 @@ sudo install -m 0755 bin/stashyard /usr/local/bin/stashyard
 stashyard version
 ```
 
-Container image scanning uses Trivy: install it (`/usr/local/bin/trivy`) to scan images before they are served, or
-set `STASHYARD_TRIVY_PATH=` to turn image scans off (docs/vulnerabilities.md).
+Container image scanning uses Trivy: the systemd unit runs `/usr/local/bin/trivy` to scan images before they are
+served, so install it there (from Trivy's releases or its apt repository). Without it, image scans fail. To turn
+image scans off instead, put `STASHYARD_TRIVY_PATH=` in `/etc/stashyard/stashyard.env`, which overrides the unit's
+setting (docs/vulnerabilities.md).
 
 ## 2. PostgreSQL
 
