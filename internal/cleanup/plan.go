@@ -87,6 +87,10 @@ type pkgVersion struct {
 	prerelease              bool
 }
 
+// fallbackEcosystems are the version schemes of package URL types that need a distribution release to name an
+// ecosystem (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier).
+var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat"}
+
 func versionOf(it *Item) pkgVersion {
 	if it.PURL != "" {
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
@@ -94,8 +98,11 @@ func versionOf(it *Item) pkgVersion {
 				prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
 		}
 		if p, err := packageurl.FromString(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version,
-				prerelease: vuln.IsPrerelease("", p.Version)}
+			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
+			// their own version scheme.
+			eco := fallbackEcosystems[p.Type]
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version, ecosystem: eco,
+				prerelease: vuln.IsPrerelease(eco, p.Version)}
 		}
 	}
 	// Without coordinates, each file in a folder is a version of the folder, ordered by upload time.

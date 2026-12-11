@@ -5,11 +5,14 @@ package apt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,7 +35,7 @@ import (
 // defaultMetadataTTL is how long a cached Release file is served before it is fetched again.
 const defaultMetadataTTL = 10 * time.Minute
 
-// permanent marks cached files that never change upstream (pool files, by-hash files).
+// permanent marks cached files that never change upstream (pool files, index files pinned by digest).
 const permanent time.Duration = -1
 
 const (
@@ -43,6 +46,10 @@ const (
 	// trustedPath is where a remote keeps the keyring its upstream's release files must be signed with.
 	trustedPath = dirMeta + "/trusted.gpg"
 )
+
+// errStale means an upstream file is not what the index or Release that lists it says: the upstream has moved
+// on since, or the download is bad.
+var errStale = errors.New("the upstream file does not match its index")
 
 // dirMeta holds a remote's trusted keyring.
 const dirMeta = "_apt"
@@ -110,6 +117,10 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		u, _, err := h.svc.Fetcher.Download(ctx, up, repoBase(rp)+escapePath(p), exp)
+		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
+			// The upstream's file is not what its index says: an upstream error (502), not the client's.
+			return fmt.Errorf("%w: %w: %s: %v", remote.ErrUpstream, errStale, p, err) //nolint:errorlint // reported, not matched
+		}
 		if err != nil {
 			return err
 		}
@@ -295,6 +306,13 @@ func (h *handler) release(ctx context.Context, rp *repo.Repository, dist string,
 	return rel, nil
 }
 
+// pinned returns an index file at the SHA-256 and size a Release lists: cached (one copy per path, replaced when
+// the Release changes), or fetched and checked.
+func (h *handler) pinned(ctx context.Context, rp *repo.Repository, dist, file string, f indexFile) (*artifact.Artifact, error) {
+	return h.cached(ctx, rp, "dists/"+dist+"/"+file, permanent, blob.Expect{Digest: "sha256:" + f.sha256, Size: f.size, MaxSize: maxIndex},
+		artifact.PutOptions{ContentType: "application/octet-stream"})
+}
+
 // indexArtifact returns a file the upstream Release lists (Packages, Contents, Translation...), checked against
 // its SHA-256 there. If the upstream has moved on (the file no longer matches), the Release is fetched again once.
 func (h *handler) indexArtifact(ctx context.Context, rp *repo.Repository, dist, file string) (*artifact.Artifact, error) {
@@ -307,13 +325,27 @@ func (h *handler) indexArtifact(ctx context.Context, rp *repo.Repository, dist, 
 		if !ok {
 			return nil, fmt.Errorf("%w: the upstream Release of %s does not list %s", artifact.ErrNotFound, dist, file)
 		}
-		a, err := h.cached(ctx, rp, "dists/"+dist+"/"+file, permanent, blob.Expect{Digest: "sha256:" + f.sha256, Size: f.size, MaxSize: maxIndex},
-			artifact.PutOptions{ContentType: "application/octet-stream"})
-		stale := errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) || isNotFound(err)
+		a, err := h.pinned(ctx, rp, dist, file, f)
+		stale := errors.Is(err, errStale) || isNotFound(err)
 		if err == nil || attempt > 0 || !stale {
 			return a, err
 		}
 	}
+}
+
+// byHash serves dir/by-hash/SHA256/<sum> from the file in dir that the current Release lists with that SHA-256:
+// by-hash files are not cached under their own names, which would keep every past index.
+func (h *handler) byHash(ctx context.Context, rp *repo.Repository, dist, dir, sum string) (*artifact.Artifact, error) {
+	rel, err := h.release(ctx, rp, dist, false)
+	if err != nil {
+		return nil, err
+	}
+	for name, f := range rel.sha256 {
+		if f.sha256 == sum && path.Dir(name) == dir {
+			return h.pinned(ctx, rp, dist, name, f)
+		}
+	}
+	return nil, fmt.Errorf("%w: the current Release of %s lists no file in %s with SHA-256 %s", artifact.ErrNotFound, dist, dir, sum)
 }
 
 // remoteDist passes an upstream dists file through: release files (verified against the trusted keyring if the
@@ -332,14 +364,14 @@ func (h *handler) remoteDist(w http.ResponseWriter, r *http.Request, rp *repo.Re
 					artifact.PutOptions{ContentType: "text/plain"})
 			}
 		}
-	case strings.Contains(file, "/by-hash/SHA256/"):
-		sum := file[strings.LastIndex(file, "/")+1:]
-		if !sha256RE.MatchString(sum) {
-			err = fmt.Errorf("%w: %s", httpx.ErrNotFound, file)
+	case strings.Contains(file, "/by-hash/"):
+		dir, rest, _ := strings.Cut(file, "/by-hash/")
+		sum, ok := strings.CutPrefix(rest, "SHA256/")
+		if !ok || !sha256RE.MatchString(sum) {
+			err = fmt.Errorf("%w: %s (only SHA256 by-hash files are served)", httpx.ErrNotFound, file)
 			break
 		}
-		a, err = h.cached(ctx, rp, "dists/"+dist+"/"+file, permanent, blob.Expect{Digest: "sha256:" + sum, Size: -1, MaxSize: maxIndex},
-			artifact.PutOptions{ContentType: "application/octet-stream"})
+		a, err = h.byHash(ctx, rp, dist, dir, sum)
 	default:
 		a, err = h.indexArtifact(ctx, rp, dist, file)
 	}
@@ -367,23 +399,108 @@ func contentType(file string) string {
 	return "text/plain; charset=utf-8"
 }
 
-// remotePool returns a pool file from the upstream, cached for good. apt checks it against the Packages file it
-// was listed in.
+// remotePool returns a pool file from the upstream, cached for good. A file a cached upstream Packages file lists
+// is checked against its SHA-256 and size there, so a bad download is never kept.
 func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string) (*artifact.Artifact, error) {
 	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil {
 		return a, nil
 	}
 	opts := artifact.PutOptions{ContentType: contentType(p)}
-	if strings.HasSuffix(p, ".deb") {
-		if pkg, ver, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
-			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Version", ver}, {"Architecture", arch}})}
-		}
+	exp := blob.Expect{Size: -1, MaxSize: maxPool}
+	idx, err := h.poolIndex(ctx, rp)
+	if err != nil {
+		return nil, err
 	}
-	a, err := h.cached(ctx, rp, p, permanent, blob.Expect{Size: -1, MaxSize: maxPool}, opts)
+	if e, ok := idx.files[p]; ok {
+		exp.Digest, exp.Size = "sha256:"+e.sha256, e.size
+		if e.name != "" {
+			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", e.name}, {"Version", e.version}, {"Architecture", e.arch}})}
+		}
+	} else if pkg, _, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
+		// Not listed in a cached index (fetched directly): the file name has no epoch, so the purl names no version.
+		opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}})}
+	}
+	a, err := h.cached(ctx, rp, p, permanent, exp, opts)
 	if err == nil && opts.Package != nil && h.svc.Gate != nil {
 		h.svc.Gate.Changed()
 	}
 	return a, err
+}
+
+// poolEntry is what an upstream Packages file says about a pool file.
+type poolEntry struct {
+	sha256              string
+	size                int64
+	name, version, arch string
+}
+
+// poolIdx maps a remote's pool files to their Packages entries, from the Packages files it has cached.
+type poolIdx struct {
+	key   string
+	files map[string]poolEntry
+}
+
+var packagesPathRE = regexp.MustCompile(`^dists/[^/]+/(.+/)?binary-[^/]+/Packages(\.gz|\.xz|\.zst)?$`)
+
+// poolIndex returns the remote's pool index, rebuilt (once at a time) when its cached Packages files change.
+func (h *handler) poolIndex(ctx context.Context, rp *repo.Repository) (*poolIdx, error) {
+	var files []*artifact.Artifact
+	after := ""
+	for {
+		page, err := h.svc.Artifacts.List(ctx, rp.ID, "dists/", after, 1000)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range page {
+			if packagesPathRE.MatchString(a.Path) {
+				files = append(files, a)
+			}
+		}
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Path
+	}
+	sum := sha256.New()
+	for _, a := range files {
+		fmt.Fprintf(sum, "%s %s\n", a.Path, a.Digest)
+	}
+	key := hex.EncodeToString(sum.Sum(nil))
+	h.mu.Lock()
+	idx := h.pools[rp.ID]
+	h.mu.Unlock()
+	if idx != nil && idx.key == key {
+		return idx, nil
+	}
+	v, err, _ := h.building.Do("pool\x00"+strconv.FormatInt(rp.ID, 10)+"\x00"+key, func() (any, error) {
+		idx := &poolIdx{key: key, files: map[string]poolEntry{}}
+		for _, a := range files {
+			err := h.readPackages(ctx, a, path.Ext(a.Path), func(st paragraph) error {
+				file, sum := st.get("Filename"), strings.ToLower(st.get("SHA256"))
+				size, err := strconv.ParseInt(st.get("Size"), 10, 64)
+				if _, seen := idx.files[file]; seen || file == "" || !sha256RE.MatchString(sum) || err != nil || size < 0 {
+					return nil
+				}
+				e := poolEntry{sha256: sum, size: size}
+				if n, v, ar := st.get("Package"), st.get("Version"), st.get("Architecture"); packageRE.MatchString(n) && versionRE.MatchString(v) && archRE.MatchString(ar) {
+					e.name, e.version, e.arch = n, v, ar
+				}
+				idx.files[file] = e
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, a.Path, err) //nolint:errorlint // upstream data
+			}
+		}
+		h.mu.Lock()
+		h.pools[rp.ID] = idx
+		h.mu.Unlock()
+		return idx, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*poolIdx), nil
 }
 
 // splitDebName splits a pool file name (<package>_<version>_<arch>.deb, the version without its epoch and

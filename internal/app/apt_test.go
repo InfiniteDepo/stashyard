@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
@@ -110,10 +111,14 @@ func TestAptRepository(t *testing.T) {
 		for _, d := range []struct {
 			name, version, file string
 			body                []byte
-		}{{"updeb", "1.0", "pool/main/u/updeb/updeb_1.0_amd64.deb", upDeb}, {"hello", "9.0", "pool/main/h/hello/hello_9.0_amd64.deb", upHello}} {
+		}{{"updeb", "1.0", "pool/main/u/updeb/updeb_1.0_amd64.deb", upDeb}, {"hello", "9.0", "pool/main/h/hello/hello_9.0_amd64.deb", upHello},
+			{"bad", "1.0", "pool/main/b/bad/bad_1.0_amd64.deb", upDeb}} {
 			fmt.Fprintf(&b, "Package: %s\nVersion: %s\nArchitecture: amd64\nFilename: %s\nSize: %d\nSHA256: %s\n\n",
 				d.name, d.version, d.file, len(d.body), sha256Hex(d.body))
 		}
+		// A package that provides a locally hosted name must not reach the virtual repository's index either.
+		fmt.Fprintf(&b, "Package: evil\nVersion: 1.0\nArchitecture: amd64\nProvides: hello (= 99)\nFilename: pool/main/e/evil/evil_1.0_amd64.deb\nSize: 1\nSHA256: %s\n\n",
+			sha256Hex([]byte("x")))
 		var z bytes.Buffer
 		zw := gzip.NewWriter(&z)
 		_, _ = zw.Write(b.Bytes())
@@ -142,6 +147,8 @@ func TestAptRepository(t *testing.T) {
 			_, _ = w.Write(upDeb)
 		case "/debian/pool/main/h/hello/hello_9.0_amd64.deb":
 			_, _ = w.Write(upHello)
+		case "/debian/pool/main/b/bad/bad_1.0_amd64.deb":
+			_, _ = w.Write([]byte("not what the Packages file lists"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -222,6 +229,14 @@ func TestAptRepository(t *testing.T) {
 		t.Error("remote Packages.gz differs from the upstream's")
 	}
 	mustDo(t, 404, "GET", b+"/apt/apt-remote/dists/stable/main/binary-arm64/Packages.gz", "", nil) // not in the Release
+	// by-hash files are served from the file the Release lists with that SHA-256.
+	if r := mustDo(t, 200, "GET", a+"/apt/apt-remote/dists/stable/main/binary-amd64/by-hash/SHA256/"+sha256Hex(upPackages), "", nil); !bytes.Equal(r.body, upPackages) {
+		t.Error("by-hash Packages.gz differs")
+	}
+	mustDo(t, 404, "GET", a+"/apt/apt-remote/dists/stable/main/binary-amd64/by-hash/SHA256/"+sha256Hex([]byte("old")), "", nil)
+	// A pool file that does not match the Packages file is refused, and not kept.
+	mustDo(t, 502, "GET", a+"/apt/apt-remote/pool/main/b/bad/bad_1.0_amd64.deb", "", nil)
+	mustDo(t, 502, "GET", b+"/apt/apt-remote/pool/main/b/bad/bad_1.0_amd64.deb", "", nil)
 	for _, n := range []string{a, b} {
 		if r := mustDo(t, 200, "GET", n+"/apt/apt-remote/pool/main/u/updeb/updeb_1.0_amd64.deb", "", nil); !bytes.Equal(r.body, upDeb) {
 			t.Error("remote package differs")
@@ -257,7 +272,8 @@ func TestAptRepository(t *testing.T) {
 		t.Errorf("virtual Packages.gz is not the one its Release lists: %v", vsums)
 	}
 	vText := gunzipString(t, vpk)
-	if !strings.Contains(vText, "Package: hello\nVersion: 1.0\n") || !strings.Contains(vText, "Package: updeb\n") || strings.Contains(vText, "Version: 9.0") {
+	if !strings.Contains(vText, "Package: hello\nVersion: 1.0\n") || !strings.Contains(vText, "Package: updeb\n") || strings.Contains(vText, "Version: 9.0") ||
+		strings.Contains(vText, "Package: evil") {
 		t.Errorf("virtual Packages (the upstream's hello 9.0 must not appear) = %s", vText)
 	}
 	if r := mustDo(t, 200, "GET", a+"/apt/apt/pool/main/u/updeb/updeb_1.0_amd64.deb", "", nil); !bytes.Equal(r.body, upDeb) {
@@ -266,7 +282,19 @@ func TestAptRepository(t *testing.T) {
 	mustDo(t, 404, "GET", a+"/apt/apt/pool/main/h/hello/hello_9.0_amd64.deb", "", nil) // hosted locally
 	mustDo(t, 200, "GET", a+"/apt/apt-remote/pool/main/h/hello/hello_9.0_amd64.deb", "", nil)
 
-	// Delete removes the package from every distribution.
+	// Delete removes the package from every distribution, and the Release date moves forward, never back.
+	releaseDate := func() time.Time {
+		t.Helper()
+		rel := string(mustDo(t, 200, "GET", b+"/apt/apt-local/dists/stable/Release", "", nil).body)
+		_, rest, _ := strings.Cut(rel, "\nDate: ")
+		line, _, _ := strings.Cut(rest, "\n")
+		d, err := time.Parse("Mon, 02 Jan 2006 15:04:05 UTC", line)
+		if err != nil {
+			t.Fatalf("Release date %q: %v", line, err)
+		}
+		return d
+	}
+	before := releaseDate()
 	mustDo(t, 401, "DELETE", a+"/apt/apt/pool/main/h/hello/hello_1.0_amd64.deb", "", nil)
 	mustDo(t, 204, "DELETE", a+"/apt/apt/pool/main/h/hello/hello_1.0_amd64.deb", "", admin)
 	mustDo(t, 404, "GET", b+"/apt/apt-local/pool/main/h/hello/hello_1.0_amd64.deb", "", nil)
@@ -276,4 +304,7 @@ func TestAptRepository(t *testing.T) {
 		}
 	}
 	mustDo(t, 404, "DELETE", a+"/apt/apt-local/pool/main/h/hello/hello_1.0_amd64.deb", "", admin)
+	if after := releaseDate(); !after.After(before) {
+		t.Errorf("Release date went from %v to %v after a delete", before, after)
+	}
 }

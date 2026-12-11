@@ -13,7 +13,7 @@ deb [signed-by=/etc/apt/keyrings/stashyard.gpg] https://registry.example.org/apt
 | Kind | Behaviour |
 | --- | --- |
 | local | Upload, delete and download. Its indexes are generated from the stored packages and signed with the repository's own key. A package is immutable unless `local.allowOverwrite` is `true`: uploading a different package to the same pool path is refused with `409`, while the same package again succeeds, so a retried upload works. `local.maxUploadSize` caps a package. |
-| remote | A pass-through cache of an upstream archive (a Debian or Ubuntu mirror, or any apt repository). Its release files are passed through unchanged, still signed by the upstream, and cached for `remote.metadataTTL` (default 10 minutes), served from cache if the upstream is down. Index files are checked against the SHA-256 the cached Release lists; packages are fetched once and kept. |
+| remote | A pass-through cache of an upstream archive (a Debian or Ubuntu mirror, or any apt repository). Its release files are passed through unchanged, still signed by the upstream, and cached for `remote.metadataTTL` (default 10 minutes), served from cache if the upstream is down. Index files are checked against the SHA-256 the cached Release lists, and by-hash files are served from the listed file with that SHA-256; packages are fetched once, checked against the SHA-256 and size of the cached Packages file that lists them, and kept. |
 | virtual | Its indexes merge the members' packages and are signed with the virtual repository's own key. A package that a local member hosts is served from local members only; remote members' versions of the same name are left out (see below). Uploads go to the default deploy target. |
 
 ## Create repositories
@@ -88,7 +88,8 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/apt/debian/po
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged indexes leave out remote members' versions of it, and pool files of it are not fetched from remotes. This
+merged indexes leave out remote members' versions of it, and remote packages that provide or replace it
+(`Provides`, `Replaces`), and pool files of it are not fetched from remotes. This
 holds whatever the caller may read, so a caller who cannot see the local package does not get an upstream one in
 its place.
 
@@ -98,12 +99,16 @@ its place.
 pool/<comp>/<prefix>/<source>/<package>_<version>_<arch>.deb   a package (the version without its epoch)
 dists/<dist>/...                                               a remote's cached release and index files
 _apt/trusted.gpg                                               a remote's trusted keyring
+_apt/dates/<dist>[-<view>].json                                a generated distribution's last inputs and date
 ```
 
 `<prefix>` is the source name's first letter, or its first four for `lib` names, as in Debian. A package's
 control file, distributions and MD5 and SHA-1 sums are its metadata. Its package URL is
 `pkg:deb/debian/<package>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has
-no advisories for it. Listings show the pool. Cleanup rules never delete a remote's `dists/` files or keyring.
+no advisories for it; cleanup orders its versions by Debian version rules. A remote's pool files fetched without a
+listing Packages file have no version in their package URL (file names drop the epoch). Listings show the pool.
+Cleanup rules never delete a remote's release files (`InRelease`, `Release`, `Release.gpg`), its keyring or the
+stored dates; cached index files may be deleted, and are fetched again by the digest the Release lists.
 
 ## Compatibility notes
 
@@ -117,6 +122,11 @@ no advisories for it. Listings show the pool. Cleanup rules never delete a remot
   remote member's Release, regenerates them. A virtual repository over a full Debian archive takes a few seconds
   and a few hundred MiB to regenerate. When the caller may not read everything, its view is filtered by pool
   path and kept for one minute.
-- The Release `Date` is the newest input's time, so every node produces the same bytes.
-- A remote serves only the index files its upstream's Release lists, and by-hash files checked against their
-  name.
+- The Release `Date` is the newest input's time, but always later than the last one served for the distribution
+  (stored in the database, so every node produces the same bytes): it never goes back after a delete or a member
+  removed from a virtual repository, which would make apt keep a stale index.
+- A remote serves only the index files its upstream's Release lists. A by-hash file is served only while the
+  current Release lists a file with that SHA-256 (`404` otherwise; apt fetches the Release again on its next
+  update).
+- A virtual repository reads a remote member's index files at the SHA-256 its pinned Release gives; if the
+  upstream has published since, the Release is fetched again and the distribution rebuilt.

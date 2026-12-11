@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -72,6 +74,7 @@ type plan struct {
 	inputs   hash.Hash
 	date     time.Time
 	filtered bool
+	force    bool // fetch remote members' Releases again
 }
 
 // localPackages returns a local repository's stored packages with their metadata.
@@ -171,7 +174,7 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, dist string, dep
 			}
 		}
 	case repo.Remote:
-		rel, err := h.release(ctx, rp, dist, false)
+		rel, err := h.release(ctx, rp, dist, p.force)
 		if isNotFound(err) {
 			return nil // the upstream has no such distribution
 		}
@@ -212,14 +215,23 @@ func (h *handler) canResign(ctx context.Context, rp *repo.Repository) error {
 }
 
 // generate returns a local or virtual repository's distribution as the caller may see it: generated, or kept
-// from an earlier request with the same inputs.
+// from an earlier request with the same inputs. If a remote member's upstream has published since its Release was
+// cached (a pinned index file no longer matches), the Releases are fetched again and the plan made once more.
 func (h *handler) generate(r *http.Request, rp *repo.Repository, dist string) (*distFiles, error) {
+	df, err := h.generateOnce(r, rp, dist, false)
+	if errors.Is(err, errStale) {
+		df, err = h.generateOnce(r, rp, dist, true)
+	}
+	return df, err
+}
+
+func (h *handler) generateOnce(r *http.Request, rp *repo.Repository, dist string, force bool) (*distFiles, error) {
 	ctx := r.Context()
 	e, err := h.signingKey(rp)
 	if err != nil {
 		return nil, err
 	}
-	p := &plan{inputs: sha256.New()}
+	p := &plan{inputs: sha256.New(), force: force}
 	fmt.Fprintf(p.inputs, "%d %s %s %s\n", rp.ID, rp.Name, rp.CreatedAt.UTC().Format(time.RFC3339Nano), dist)
 	if err := h.collect(r, rp, dist, 0, nil, p); err != nil {
 		return nil, err
@@ -232,10 +244,15 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dist string) (*
 		names := slices.Sorted(maps.Keys(hosted))
 		fmt.Fprintf(p.inputs, "hosted %s\n", strings.Join(names, " "))
 	}
-	key := hex.EncodeToString(p.inputs.Sum(nil))
+	inputs, view := hex.EncodeToString(p.inputs.Sum(nil)), ""
 	if p.filtered {
-		key += "\x00" + h.svc.Auth.Actor(r)
+		sum := sha256.Sum256([]byte(h.svc.Auth.Actor(r)))
+		view = "-" + hex.EncodeToString(sum[:8])
 	}
+	if p.date, err = h.distDate(ctx, rp, dist, view, inputs, p.date); err != nil {
+		return nil, err
+	}
+	key := inputs + view + p.date.Format(time.RFC3339)
 	h.mu.Lock()
 	df := h.dists[key]
 	if df != nil && !df.expires.IsZero() && time.Now().After(df.expires) {
@@ -275,6 +292,69 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dist string) (*
 		return nil, err
 	}
 	return v.(*distFiles), nil
+}
+
+// distState is a generated distribution's last inputs and Release date, stored at _apt/dates/<dist>[-<view>].json.
+type distState struct {
+	Inputs string    `json:"inputs"`
+	Date   time.Time `json:"date"`
+}
+
+// distDate returns the Release date of a distribution's view: the stored one while the inputs stay the same, and
+// otherwise the newest input's time but always later than the last date, so that the date never goes back (after
+// a delete, or a member removed from a virtual repository) and apt never keeps a stale index. It is stored in the
+// database, so every node uses the same date.
+func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist, view, inputs string, newest time.Time) (time.Time, error) {
+	p := dirMeta + "/dates/" + dist + view + ".json"
+	read := func() (distState, bool, error) {
+		var st distState
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if errors.Is(err, artifact.ErrNotFound) {
+			return st, false, nil
+		}
+		if err != nil {
+			return st, false, err
+		}
+		b, err := h.readArtifact(ctx, a, 1<<16)
+		if err != nil {
+			return st, false, err
+		}
+		return st, json.Unmarshal(b, &st) == nil, nil
+	}
+	st, ok, err := read()
+	if err != nil || (ok && st.Inputs == inputs) {
+		return st.Date, err
+	}
+	var out time.Time
+	err = h.svc.Lock(ctx, func() error {
+		st, ok, err := read()
+		if err != nil || (ok && st.Inputs == inputs) {
+			out = st.Date
+			return err
+		}
+		d := newest.UTC().Truncate(time.Second)
+		if created := rp.CreatedAt.UTC().Truncate(time.Second); d.Before(created) {
+			d = created // a signature cannot predate its key
+		}
+		if ok && !d.After(st.Date) {
+			d = st.Date.Add(time.Second)
+		}
+		b, err := json.Marshal(distState{Inputs: inputs, Date: d})
+		if err != nil {
+			return err
+		}
+		upl, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(b), blob.Expect{Size: int64(len(b))})
+		if err != nil {
+			return err
+		}
+		defer upl.Discard(ctx)
+		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true}); err != nil {
+			return err
+		}
+		out = d
+		return nil
+	}, Name, "date", rp.Name, dist, view)
+	return out, err
 }
 
 func fieldList(p paragraph, name string) []string {
@@ -326,11 +406,7 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dist string, p *pl
 			listed[name] = plain
 		}
 	}
-	date := p.date
-	if created := rp.CreatedAt.UTC().Truncate(time.Second); date.Before(created) {
-		date = created // a signature cannot predate its key
-	}
-	date = date.UTC().Truncate(time.Second)
+	date := p.date // from distDate
 	var rel bytes.Buffer
 	paragraph{{"Origin", "Stashyard"}, {"Label", rp.Name}, {"Suite", dist}, {"Codename", dist},
 		{"Date", date.Format("Mon, 02 Jan 2006 15:04:05 UTC")}, {"Architectures", strings.Join(arches, " ")},
@@ -394,7 +470,7 @@ func (h *handler) packagesFile(r *http.Request, dist, comp, arch string, p *plan
 		}
 		err := h.readUpstreamPackages(r.Context(), s, dist, comp+"/binary-"+arch+"/Packages", func(st paragraph) error {
 			name, file := st.get("Package"), st.get("Filename")
-			if hosted[name] || file == "" || artifact.ValidatePath(file) != nil {
+			if hosted[name] || namesHosted(st, hosted) || file == "" || artifact.ValidatePath(file) != nil {
 				return nil
 			}
 			for _, x := range s.chain {
@@ -414,41 +490,47 @@ func (h *handler) packagesFile(r *http.Request, dist, comp, arch string, p *plan
 	return out.Bytes(), sums{md5: plainMD5.Sum(nil), sha256: plainSHA.Sum(nil), size: plainSize}, nil
 }
 
-// readUpstreamPackages reads a remote's Packages file (the fastest to unpack its Release lists), checked against
-// the Release.
+// readUpstreamPackages reads a remote's Packages file (the fastest to unpack its Release lists) at the SHA-256 the
+// pinned Release gives, so that what is read matches the inputs the distribution is kept under.
 func (h *handler) readUpstreamPackages(ctx context.Context, s remoteSrc, dist, base string, fn func(paragraph) error) error {
 	for _, ext := range []string{".gz", ".zst", ".xz", ""} { // the fastest to unpack first
-		if _, ok := s.rel.sha256[base+ext]; !ok {
+		f, ok := s.rel.sha256[base+ext]
+		if !ok {
 			continue
 		}
-		a, err := h.indexArtifact(ctx, s.rp, dist, base+ext)
+		a, err := h.pinned(ctx, s.rp, dist, base+ext, f)
 		if err != nil {
 			return err
 		}
-		rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rc.Close() }()
-		var zr io.Reader = rc
-		switch ext {
-		case ".xz":
-			zr, err = xz.NewReader(rc)
-		case ".gz":
-			zr, err = gzip.NewReader(rc)
-		case ".zst":
-			var d *zstd.Decoder
-			if d, err = zstd.NewReader(rc); err == nil {
-				defer d.Close()
-				zr = d
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("%s%s from %s: %w", base, ext, s.rp.Name, err)
-		}
-		return readParagraphs(&capReader{r: zr, n: maxPackages}, fn)
+		return h.readPackages(ctx, a, ext, fn)
 	}
 	return fmt.Errorf("%w: the upstream Release of %s lists no %s", artifact.ErrNotFound, dist, base)
+}
+
+// readPackages reads a cached Packages file, compressed as its extension says.
+func (h *handler) readPackages(ctx context.Context, a *artifact.Artifact, ext string, fn func(paragraph) error) error {
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	var zr io.Reader = rc
+	switch ext {
+	case ".xz":
+		zr, err = xz.NewReader(rc)
+	case ".gz":
+		zr, err = gzip.NewReader(rc)
+	case ".zst":
+		var d *zstd.Decoder
+		if d, err = zstd.NewReader(rc); err == nil {
+			defer d.Close()
+			zr = d
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", a.Path, err)
+	}
+	return readParagraphs(&capReader{r: zr, n: maxPackages}, fn)
 }
 
 // dist serves a distribution's files: passed through from the upstream for a remote, generated otherwise.
@@ -514,3 +596,23 @@ func sumsOf(r io.Reader) sums {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// namesHosted reports whether a stanza provides or replaces a package that a local member hosts: apt could pick it
+// in place of the local package (dependency confusion through Provides and Replaces).
+func namesHosted(st paragraph, hosted map[string]bool) bool {
+	if len(hosted) == 0 {
+		return false
+	}
+	for _, f := range []string{"Provides", "Replaces"} {
+		for _, alt := range strings.FieldsFunc(st.get(f), func(r rune) bool { return r == ',' || r == '|' }) {
+			n := strings.TrimSpace(alt)
+			n, _, _ = strings.Cut(n, " ")
+			n, _, _ = strings.Cut(n, "(")
+			n, _, _ = strings.Cut(n, ":")
+			if hosted[n] {
+				return true
+			}
+		}
+	}
+	return false
+}

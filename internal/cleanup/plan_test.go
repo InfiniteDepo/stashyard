@@ -213,3 +213,14 @@ func TestDeps(t *testing.T) {
 		}
 	}
 }
+
+func TestDebVersionsWithoutDistroOrderByDebianVersion(t *testing.T) {
+	var items []Item
+	// Uploaded newest-version-first, so upload time would keep the wrong ones.
+	for i, v := range []string{"2:0.9-1", "1.10-1", "1.9-1", "1.10~rc1-1"} {
+		items = append(items, item(int64(i+1), "pool/main/h/hello/"+v+".deb", i+1, "pkg:deb/debian/hello@"+v+"?arch=amd64"))
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	// Newest by Debian version: 2:0.9-1 (epoch), 1.10-1, then 1.10~rc1-1, 1.9-1.
+	check(t, "keep 2", Compute(keep2, items, nil, now), "pool/main/h/hello/1.10~rc1-1.deb", "pool/main/h/hello/1.9-1.deb")
+}

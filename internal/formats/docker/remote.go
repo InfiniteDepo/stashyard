@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,7 +58,8 @@ func (h *handler) upstreamFor(rp *repo.Repository, image string) (*upstream, err
 		}
 	}
 	auth := &tokenAuth{cache: h.tokens, client: h.svc.Fetcher.HTTPClient(), key: rp.Name + "\x00" + upImage,
-		username: cfg.Username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std()}
+		username: cfg.Username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std(),
+		host: u.Host, fileHosts: cfg.FileHosts}
 	return &upstream{base: u.String(), image: upImage, conn: remote.Upstream{
 		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}},
 	}}, nil
@@ -301,7 +304,22 @@ type tokenAuth struct {
 	// plainHTTP allows an http token service with credentials, for an upstream reached over http anyway.
 	plainHTTP bool
 	timeout   time.Duration
+	// host is the upstream's, and fileHosts the other hosts the remote trusts: token realms there get the
+	// credentials (as do the known token services of public registries).
+	host      string
+	fileHosts []string
 }
+
+// tokenHosts are the token services of public registries, by registry host.
+var tokenHosts = map[string]string{"registry-1.docker.io": "auth.docker.io"}
+
+var (
+	// realmRE, serviceRE and scopeRE accept a challenge's token realm, service and scope; anything else is refused
+	// before it reaches a request.
+	realmRE   = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$`)
+	serviceRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{0,253}$`)
+	scopeRE   = regexp.MustCompile(`^[A-Za-z0-9._:/,*@ -]*$`)
+)
 
 func (a *tokenAuth) Authorize(req *http.Request) {
 	if t := a.cache.get(a.key); t != "" {
@@ -313,14 +331,27 @@ func (a *tokenAuth) Authorize(req *http.Request) {
 
 func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) {
 	scheme, params := parseChallenge(header)
-	if !strings.EqualFold(scheme, "bearer") || params["realm"] == "" {
+	raw, service, scope := params["realm"], params["service"], params["scope"]
+	if !strings.EqualFold(scheme, "bearer") || raw == "" {
 		return false, nil // basic: the credentials were already sent
 	}
-	realm, err := url.Parse(params["realm"])
-	if err != nil || (realm.Scheme != "https" && realm.Scheme != "http") {
-		return false, fmt.Errorf("invalid token realm %q", params["realm"])
+	if !realmRE.MatchString(raw) || !serviceRE.MatchString(service) || !scopeRE.MatchString(scope) || len(raw)+len(scope) > 4096 {
+		return false, fmt.Errorf("%w: invalid token challenge", remote.ErrUpstream)
 	}
-	if a.username != "" && realm.Scheme == "http" && !a.plainHTTP {
+	realm, err := url.Parse(raw)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid token realm", remote.ErrUpstream)
+	}
+	// The remote's credentials go only to a realm on a host it trusts; a realm elsewhere gets an anonymous token
+	// request, and only if it is a public address.
+	trusted := realm.Host == a.host || slices.Contains(a.fileHosts, realm.Host) || tokenHosts[a.host] == realm.Host
+	if !trusted {
+		if err := remote.CheckPublicHost(ctx, realm.Hostname()); err != nil {
+			return false, err
+		}
+	}
+	creds := trusted && a.username != ""
+	if creds && realm.Scheme == "http" && !a.plainHTTP {
 		return false, fmt.Errorf("%w: refusing to send credentials to the http token realm %s", remote.ErrAuth, realm.Host)
 	}
 	timeout := a.timeout
@@ -330,18 +361,18 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	q := realm.Query()
-	if s := params["service"]; s != "" {
-		q.Set("service", s)
+	if service != "" {
+		q.Set("service", service)
 	}
-	if s := params["scope"]; s != "" {
-		q.Set("scope", s)
+	if scope != "" {
+		q.Set("scope", scope)
 	}
 	realm.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
 		return false, err
 	}
-	if a.username != "" {
+	if creds {
 		req.SetBasicAuth(a.username, a.password)
 	}
 	resp, err := a.client.Do(req)

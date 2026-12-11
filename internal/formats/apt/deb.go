@@ -66,47 +66,67 @@ func (p paragraph) write(b *bytes.Buffer) {
 	}
 }
 
-// readParagraphs calls fn for each paragraph of a control file, Packages file or Release file.
+const (
+	// maxLine caps a line of a control, Packages or Release file, and maxParagraph a paragraph.
+	maxLine      = 1 << 20
+	maxParagraph = 8 << 20
+)
+
+// readParagraphs calls fn for each paragraph of a control file, Packages file or Release file. Its work is
+// linear in the input: a field's continuation lines are joined once, when the field ends.
 func readParagraphs(r io.Reader, fn func(paragraph) error) error {
-	br := bufio.NewReaderSize(r, 64<<10)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	var p paragraph
+	var lines []string // the current field's value, line by line
+	size := 0
+	endField := func() {
+		if len(lines) > 0 {
+			p[len(p)-1].Value = strings.Join(lines, "\n")
+			lines = lines[:0]
+		}
+	}
 	flush := func() error {
+		endField()
 		if len(p) == 0 {
 			return nil
 		}
 		err := fn(p)
-		p = nil
+		p, size = nil, 0
 		return err
 	}
-	for {
-		line, err := br.ReadString('\n')
-		if len(line) > 0 {
-			line = strings.TrimRight(line, "\r\n")
-			switch {
-			case strings.TrimSpace(line) == "":
-				if ferr := flush(); ferr != nil {
-					return ferr
-				}
-			case line[0] == ' ' || line[0] == '\t':
-				if len(p) > 0 {
-					p[len(p)-1].Value += "\n" + line
-				}
-			case line[0] == '#':
-			default:
-				name, value, ok := strings.Cut(line, ":")
-				if !ok {
-					return fmt.Errorf("invalid control line %q", truncate(line, 80))
-				}
-				p = append(p, field{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		if size += len(line) + 1; size > maxParagraph {
+			return errors.New("a paragraph is larger than 8 MiB")
+		}
+		switch {
+		case strings.TrimSpace(line) == "":
+			if err := flush(); err != nil {
+				return err
 			}
-		}
-		if errors.Is(err, io.EOF) {
-			return flush()
-		}
-		if err != nil {
-			return err
+		case line[0] == ' ' || line[0] == '\t':
+			if len(p) > 0 {
+				lines = append(lines, line)
+			}
+		case line[0] == '#':
+		default:
+			name, value, ok := strings.Cut(line, ":")
+			if !ok {
+				return fmt.Errorf("invalid control line %q", truncate(line, 80))
+			}
+			endField()
+			p = append(p, field{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+			lines = append(lines, strings.TrimSpace(value))
 		}
 	}
+	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return errors.New("a line is longer than 1 MiB")
+		}
+		return err
+	}
+	return flush()
 }
 
 func truncate(s string, n int) string {

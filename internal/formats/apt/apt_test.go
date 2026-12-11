@@ -184,3 +184,25 @@ func TestSignatures(t *testing.T) {
 		t.Error("seedReader is not deterministic")
 	}
 }
+
+func TestReadParagraphsIsLinear(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Package: big\nDescription: x\n")
+	for range 200000 { // 1.2 MB of continuation lines
+		b.WriteString(" line\n")
+	}
+	start := time.Now()
+	var got paragraph
+	if err := readParagraphs(strings.NewReader(b.String()), func(p paragraph) error { got = p; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if n := strings.Count(got.get("Description"), "\n"); n != 200000 {
+		t.Errorf("description has %d lines", n)
+	}
+	if readParagraphs(strings.NewReader("Package: a\nX: "+strings.Repeat("y", maxLine+1)+"\n"), func(paragraph) error { return nil }) == nil {
+		t.Error("an overlong line was accepted")
+	}
+}

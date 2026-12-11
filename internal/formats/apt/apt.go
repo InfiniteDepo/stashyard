@@ -69,7 +69,7 @@ func (Format) HiddenFolders() []string { return []string{"dists", dirMeta} }
 
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
-	return &handler{svc: svc, dists: map[string]*distFiles{}}
+	return &handler{svc: svc, dists: map[string]*distFiles{}, pools: map[int64]*poolIdx{}}
 }
 
 func init() {
@@ -84,7 +84,8 @@ type handler struct {
 	keys     sync.Map              // signing keys, by repository ID
 	dists    map[string]*distFiles // generated distributions, by their inputs (and caller, if filtered)
 	seq      int
-	building singleflight.Group // distribution builds, by their key
+	pools    map[int64]*poolIdx // remotes' pool indexes, by repository ID
+	building singleflight.Group // distribution and pool index builds, by their key
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -162,12 +163,14 @@ func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.R
 	return out
 }
 
-// protectMetadata keeps a remote's cached dists files and keyring whatever the cleanup rules say: they are not
-// packages.
+// protectMetadata keeps a remote's cached release files and keyring whatever the cleanup rules say: they are not
+// packages. Cached index files may go: they are fetched again, by the digest the Release lists, when needed.
 func protectMetadata(_ context.Context, _ db.Conn, _ *repo.Repository, items []cleanup.Item) (map[int64]string, error) {
 	out := map[int64]string{}
 	for _, it := range items {
-		if strings.HasPrefix(it.Path, "dists/") || strings.HasPrefix(it.Path, dirMeta+"/") {
+		base := it.Path[strings.LastIndex(it.Path, "/")+1:]
+		release := strings.HasPrefix(it.Path, "dists/") && (base == "InRelease" || base == "Release" || base == "Release.gpg")
+		if release || strings.HasPrefix(it.Path, dirMeta+"/") {
 			out[it.ID] = "registryMetadata"
 		}
 	}
