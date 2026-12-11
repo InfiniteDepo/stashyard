@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import { api, qs } from "../api";
+import { apiPath, api, qs } from "../api";
 import { Await, Empty, Notice, Table, TextField, confirmed } from "../components";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync } from "../hooks";
@@ -17,7 +17,7 @@ export function TrashTab({ rp }: { rp: Repository }) {
   const trash = useAsync(
     () =>
       api.get<{ entries: TrashEntry[]; next?: number }>(
-        `/repositories/${rp.name}/trash${qs({ limit: 200, after })}`,
+        apiPath`/repositories/${rp.name}/trash` + qs({ limit: 200, after }),
       ),
     [rp.name, after],
   );
@@ -35,11 +35,11 @@ export function TrashTab({ rp }: { rp: Repository }) {
     trash.reload();
   };
   const restore = useAction(async (body: { ids?: number[]; prefix?: string; all?: boolean }) => {
-    done(await api.post<Restored>(`/repositories/${rp.name}/trash/restore`, body));
+    done(await api.post<Restored>(apiPath`/repositories/${rp.name}/trash/restore`, body));
   });
   const purge = useAction(async (ids: number[] | "all") => {
-    if (ids === "all") await api.del(`/repositories/${rp.name}/trash`);
-    else for (const id of ids) await api.del(`/repositories/${rp.name}/trash/${id}`);
+    if (ids === "all") await api.del(apiPath`/repositories/${rp.name}/trash`);
+    else for (const id of ids) await api.del(apiPath`/repositories/${rp.name}/trash/${id}`);
     setResult(ids === "all" ? "Trash emptied." : `Deleted ${ids.length} for good.`);
     setSelected(new Set());
     trash.reload();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { Await, Badge, Notice, Page, Tabs, confirmed } from "../components";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -15,7 +15,7 @@ import { TrashTab } from "./Trash";
 import { Upload } from "./Upload";
 
 export function RepositoryPage({ name, tab }: { name: string; tab: string }) {
-  const state = useAsync(() => api.get<Repository>(`/repositories/${name}`), [name]);
+  const state = useAsync(() => api.get<Repository>(apiPath`/repositories/${name}`), [name]);
   useTitle(name);
   return <Await state={state}>{(rp) => <RepositoryView rp={rp} tab={tab} reload={state.reload} />}</Await>;
 }
@@ -23,7 +23,7 @@ export function RepositoryPage({ name, tab }: { name: string; tab: string }) {
 function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; reload: () => void }) {
   const { me } = useSession();
   const remove = useAction(async () => {
-    await api.del(`/repositories/${rp.name}`);
+    await api.del(apiPath`/repositories/${rp.name}`);
     navigate("/repositories");
   });
   const base = `/repositories/${rp.name}`;

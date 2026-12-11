@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import { api, qs } from "../api";
+import { apiPath, api, qs } from "../api";
 import { Await, Badge, Check, Empty, Table } from "../components";
 import { relative } from "../format";
 import { useAsync } from "../hooks";
@@ -17,7 +17,8 @@ export function RepoSecurity({ rp }: { rp: Repository }) {
   const report = useAsync(
     () =>
       api.get<{ policy: { mode: string; severities: string[] }; artifacts: ReportRow[]; next?: string }>(
-        `/repositories/${rp.name}/vulnerabilities${qs({ status: failedOnly ? "failed" : "", limit: 500 })}`,
+        apiPath`/repositories/${rp.name}/vulnerabilities` +
+          qs({ status: failedOnly ? "failed" : "", limit: 500 }),
       ),
     [rp.name, failedOnly],
   );

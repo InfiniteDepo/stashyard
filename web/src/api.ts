@@ -62,6 +62,17 @@ export const api = {
 };
 
 /** Builds a query string from the defined, non-empty values. */
+/**
+ * Builds an API path, encoding every interpolated value as one path segment: apiPath`/repositories/${name}`. Route
+ * parameters come from the address bar, so a value like "../users/bob?" must not reach other API paths.
+ */
+export function apiPath(strings: TemplateStringsArray, ...values: (string | number)[]): string {
+  return strings.reduce(
+    (out, s, i) => out + s + (i < values.length ? encodeURIComponent(String(values[i])) : ""),
+    "",
+  );
+}
+
 export function qs(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {

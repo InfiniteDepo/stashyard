@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { api, artifactURL, qs, request } from "../api";
+import { apiPath, api, artifactURL, qs, request } from "../api";
 import { Await, Badge, Empty, Notice, Page, Table, confirmed } from "../components";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -8,22 +8,23 @@ import { Link, navigate, useLocation } from "../router";
 import type { Artifact, Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { severityKind } from "./RepoSecurity";
+import { requestLink } from "./Security";
 
 export function ArtifactPage({ name }: { name: string }) {
   const { query } = useLocation();
   const path = query.get("path") ?? "";
   useTitle(path);
-  const rp = useAsync(() => api.get<Repository>(`/repositories/${name}`), [name]);
+  const rp = useAsync(() => api.get<Repository>(apiPath`/repositories/${name}`), [name]);
   const art = useAsync(
-    () => api.get<Artifact>(`/repositories/${name}/artifact${qs({ path })}`),
+    () => api.get<Artifact>(apiPath`/repositories/${name}/artifact` + qs({ path })),
     [name, path],
   );
   const scan = useAsync(
-    () => api.get<Decision>(`/repositories/${name}/vulnerabilities/check${qs({ path })}`),
+    () => api.get<Decision>(apiPath`/repositories/${name}/vulnerabilities/check` + qs({ path })),
     [name, path],
   );
   const hold = useAction(async (on: boolean) => {
-    await request(on ? "PUT" : "DELETE", `/repositories/${name}/legal-hold${qs({ path })}`);
+    await request(on ? "PUT" : "DELETE", apiPath`/repositories/${name}/legal-hold` + qs({ path }));
     art.reload();
   });
   const remove = useAction(async (format: string) => {
@@ -158,9 +159,7 @@ export function ArtifactPage({ name }: { name: string }) {
               )}{" "}
               Policy mode: {d.mode}.{" "}
               {(d.failed || (d.findings?.length ?? 0) > 0) && (
-                <Link to={`/security/exceptions?repository=${encodeURIComponent(name)}`}>
-                  Request an exception
-                </Link>
+                <Link to={requestLink(name, d, art.data?.digest)}>Request an exception</Link>
               )}
             </p>
             {(d.violations ?? []).map((v) => (

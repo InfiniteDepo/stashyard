@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { Await, Empty, Field, Notice, Page, Table, TextField, confirmed } from "../components";
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -66,7 +66,7 @@ export function Groups() {
 
 export function GroupPage({ name }: { name: string }) {
   useTitle(name);
-  const g = useAsync(() => api.get<Group>(`/groups/${name}`), [name]);
+  const g = useAsync(() => api.get<Group>(apiPath`/groups/${name}`), [name]);
   return <Await state={g}>{(x) => <GroupForm g={x} reload={g.reload} />}</Await>;
 }
 
@@ -84,12 +84,12 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
       externalNames: list(external),
     };
     if (lifetime.trim()) body.tokenMaxLifetime = lifetime.trim();
-    await api.put(`/groups/${g.name}`, body);
+    await api.put(apiPath`/groups/${g.name}`, body);
     setMsg("Saved.");
     reload();
   });
   const remove = useAction(async () => {
-    await api.del(`/groups/${g.name}`);
+    await api.del(apiPath`/groups/${g.name}`);
     navigate("/groups");
   });
   return (

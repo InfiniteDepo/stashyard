@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api, qs } from "../api";
+import { apiPath, api, qs } from "../api";
 import { useSession } from "../auth";
 import {
   Await,
@@ -11,6 +11,7 @@ import {
   Field,
   Notice,
   Page,
+  SelectField,
   Table,
   Tabs,
   TextField,
@@ -19,21 +20,31 @@ import {
 import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
-import type { VulnEvent, VulnException, VulnStatus } from "../types";
+import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
 import { severityKind } from "./RepoSecurity";
 
 export function Security({ tab }: { tab: string }) {
   useTitle("Security");
+  const { me } = useSession();
+  // The server-wide log of blocked downloads is for admins; repository readers see their repository's on its
+  // Security tab.
   const tabs: [string, string, string][] = [
     ["overview", "Overview", "/security"],
-    ["blocked", "Blocked downloads", "/security/blocked"],
+    ...(me.admin ? [["blocked", "Blocked downloads", "/security/blocked"] as [string, string, string]] : []),
+    ["requests", "Exception requests", "/security/requests"],
     ["exceptions", "Exceptions", "/security/exceptions"],
   ];
   return (
     <Page title="Security">
       <Tabs label="Security sections" tabs={tabs} current={tab} />
       {tab === "overview" && <Overview />}
-      {tab === "blocked" && <Blocked />}
+      {tab === "blocked" &&
+        (me.admin ? (
+          <Blocked />
+        ) : (
+          <Notice kind="error">The server-wide log of blocked downloads needs administrator rights.</Notice>
+        ))}
+      {tab === "requests" && <Requests />}
       {tab === "exceptions" && <Exceptions />}
     </Page>
   );
@@ -180,6 +191,294 @@ function Blocked() {
   );
 }
 
+type Draft = {
+  repository: string;
+  package: string;
+  versions: string;
+  digest: string;
+  advisories: string;
+  rules: string;
+  reason: string;
+  expiresAt: string;
+};
+
+/** draftFrom pre-fills the form from the address (the link in a 403 message or on an artifact page). */
+export function draftFrom(query: URLSearchParams): Draft {
+  return {
+    repository: query.get("repository") ?? "",
+    package: query.get("package") ?? "",
+    versions: query.get("versions") ?? "",
+    digest: query.get("digest") ?? "",
+    advisories: query.get("advisories") ?? "",
+    rules: query.get("rules") ?? "",
+    reason: "",
+    expiresAt: defaultExpiry(),
+  };
+}
+
+/** requestLink is the portal address of a request form pre-filled from a scan decision, as the 403 message links. */
+export function requestLink(repository: string, d: Decision, digest?: string): string {
+  const pkg = d.package;
+  const counted = (d.findings ?? []).filter((x) => x.counted).map((x) => x.id);
+  const rules = (d.violations ?? []).filter((v) => !v.exception).map((v) => v.rule);
+  return (
+    "/security/requests" +
+    qs({
+      repository,
+      // The package URL without its version (and qualifiers), as exceptions name packages.
+      package: pkg ? pkg.purl.replace(/[?#].*$/, "").replace(/@[^@/]*$/, "") : undefined,
+      versions: pkg?.version,
+      digest: pkg ? undefined : digest,
+      advisories: counted.join(", "),
+      rules: rules.join(", "),
+    })
+  );
+}
+
+/** bodyOf turns the form into the JSON the exception and exception request endpoints take. */
+export function bodyOf(f: Draft): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    repository: f.repository.trim(),
+    advisories: list(f.advisories),
+    rules: list(f.rules),
+    reason: f.reason.trim(),
+    expiresAt: new Date(f.expiresAt + "T23:59:59Z").toISOString(),
+  };
+  if (f.package.trim()) body.package = f.package.trim();
+  if (f.versions.trim()) body.versions = f.versions.trim();
+  if (f.digest.trim()) body.digest = f.digest.trim();
+  return body;
+}
+
+function appliesTo(e: { package?: string; versions?: string; digest?: string }) {
+  return e.package ? `${e.package}${e.versions ? " " + e.versions : ""}` : <code>{e.digest}</code>;
+}
+
+function ExceptionFields({
+  f,
+  setF,
+  repositoryHint,
+}: {
+  f: Draft;
+  setF: (f: Draft) => void;
+  repositoryHint: string;
+}) {
+  return (
+    <>
+      <div className="grid">
+        <TextField
+          label="Repository"
+          required
+          hint={repositoryHint}
+          value={f.repository}
+          onChange={(e) => setF({ ...f, repository: e.target.value })}
+        />
+        <TextField
+          label="Package URL"
+          placeholder="pkg:npm/lodash"
+          hint="Without a version. Or give a digest."
+          value={f.package}
+          onChange={(e) => setF({ ...f, package: e.target.value })}
+        />
+        <TextField
+          label="Versions"
+          placeholder=">=4.17.0, <4.17.21"
+          hint="Empty means every version."
+          value={f.versions}
+          onChange={(e) => setF({ ...f, versions: e.target.value })}
+        />
+        <TextField
+          label="Digest"
+          placeholder="sha256:…"
+          value={f.digest}
+          onChange={(e) => setF({ ...f, digest: e.target.value })}
+        />
+        <TextField
+          label="Advisories"
+          placeholder="CVE-2026-0001, GHSA-…"
+          hint="Comma separated, or * for every vulnerability."
+          value={f.advisories}
+          onChange={(e) => setF({ ...f, advisories: e.target.value })}
+        />
+        <TextField
+          label="Waived rules"
+          placeholder="license, min-age"
+          value={f.rules}
+          onChange={(e) => setF({ ...f, rules: e.target.value })}
+        />
+        <TextField
+          label="Expires on"
+          type="date"
+          required
+          hint="At most the longest lifetime the server allows."
+          value={f.expiresAt}
+          onChange={(e) => setF({ ...f, expiresAt: e.target.value })}
+        />
+      </div>
+      <Field label="Reason">
+        {(p) => (
+          <textarea
+            {...p}
+            required
+            value={f.reason}
+            onChange={(e) => setF({ ...f, reason: e.target.value })}
+          />
+        )}
+      </Field>
+    </>
+  );
+}
+
+function Requests() {
+  const { query } = useLocation();
+  const [status, setStatus] = useState("pending");
+  const list_ = useAsync(
+    () => api.get<{ requests: ExceptionRequest[] }>("/vulnerabilities/exception-requests" + qs({ status })),
+    [status],
+  );
+  const [f, setF] = useState(() => draftFrom(query));
+  const [note, setNote] = useState("");
+  const [msg, setMsg] = useState<string>();
+  const submitRequest = useAction(async () => {
+    const q = await api.post<ExceptionRequest>("/vulnerabilities/exception-requests", bodyOf(f));
+    setMsg(
+      `Request ${q.id} submitted. Someone with the scan-exception permission on ${q.repository} approves or rejects it.`,
+    );
+    setF({ ...draftFrom(new URLSearchParams()), repository: f.repository });
+    list_.reload();
+  });
+  const decide = useAction(async (q: ExceptionRequest, verdict: "approve" | "reject") => {
+    const r = await api.post<ExceptionRequest>(
+      apiPath`/vulnerabilities/exception-requests/${q.id}/${verdict}`,
+      note.trim() ? { note: note.trim() } : {},
+    );
+    setMsg(
+      verdict === "approve"
+        ? `Request ${q.id} approved: exception ${r.exceptionId ?? ""} granted.`
+        : `Request ${q.id} rejected.`,
+    );
+    setNote("");
+    list_.reload();
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitRequest.run();
+  };
+  return (
+    <>
+      <p>
+        Anyone who can read a repository may request an exception. Someone with the scan-exception permission
+        on the repository approves it, which grants the exception, or rejects it. Nobody decides their own
+        request.
+      </p>
+      <Notice kind="error">{submitRequest.error || decide.error}</Notice>
+      {msg && <Notice kind="success">{msg}</Notice>}
+      <SelectField
+        label="Show"
+        value={status}
+        onChange={(e) => setStatus(e.target.value)}
+        options={[
+          ["pending", "Pending requests"],
+          ["", "All requests"],
+        ]}
+      />
+      <Await state={list_}>
+        {(d) =>
+          d.requests.length === 0 ? (
+            <Empty>No {status ? "pending " : ""}requests.</Empty>
+          ) : (
+            <>
+              {d.requests.some((q) => q.canDecide) && (
+                <TextField
+                  label="Note with your decision"
+                  hint="Optional; shown to the requester."
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              )}
+              <Table caption="Exception requests">
+                <thead>
+                  <tr>
+                    <th>Repository</th>
+                    <th>Applies to</th>
+                    <th>Accepts</th>
+                    <th>Reason</th>
+                    <th>Expires</th>
+                    <th>Status</th>
+                    <th>
+                      <span className="visually-hidden">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.requests.map((q) => (
+                    <tr key={q.id}>
+                      <td>{q.repository}</td>
+                      <td className="path">{appliesTo(q)}</td>
+                      <td>{[...q.advisories, ...q.rules].join(", ")}</td>
+                      <td>
+                        {q.reason}
+                        <div className="muted">
+                          requested by {q.requestedBy}, {relative(q.createdAt)}
+                        </div>
+                      </td>
+                      <td>{date(q.expiresAt)}</td>
+                      <td>
+                        <Badge
+                          kind={q.status === "approved" ? "ok" : q.status === "rejected" ? "danger" : "warn"}
+                        >
+                          {q.status}
+                        </Badge>
+                        {q.decidedBy && (
+                          <div className="muted">
+                            by {q.decidedBy}
+                            {q.note ? `: ${q.note}` : ""}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {q.canDecide && (
+                          <div className="actions">
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={decide.busy}
+                              onClick={() => void decide.run(q, "approve")}
+                            >
+                              Approve<span className="visually-hidden"> request {q.id}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="danger"
+                              disabled={decide.busy}
+                              onClick={() => void decide.run(q, "reject")}
+                            >
+                              Reject<span className="visually-hidden"> request {q.id}</span>
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </>
+          )
+        }
+      </Await>
+      <h2>Request an exception</h2>
+      <form onSubmit={submit}>
+        <ExceptionFields f={f} setF={setF} repositoryHint="The repository the artifact is in." />
+        <div className="actions">
+          <button type="submit" className="primary" disabled={submitRequest.busy}>
+            Submit request
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}
+
 function Exceptions() {
   const { query } = useLocation();
   const [expired, setExpired] = useState(false);
@@ -187,35 +486,16 @@ function Exceptions() {
     () => api.get<{ exceptions: VulnException[] }>("/vulnerabilities/exceptions" + qs({ expired })),
     [expired],
   );
-  const [f, setF] = useState(() => ({
-    repository: query.get("repository") ?? "",
-    package: "",
-    versions: "",
-    digest: "",
-    advisories: "",
-    rules: "",
-    reason: "",
-    expiresAt: defaultExpiry(),
-  }));
+  const [f, setF] = useState(() => draftFrom(query));
   const [msg, setMsg] = useState<string>();
   const create = useAction(async () => {
-    const body: Record<string, unknown> = {
-      repository: f.repository.trim(),
-      advisories: list(f.advisories),
-      rules: list(f.rules),
-      reason: f.reason.trim(),
-    };
-    if (f.package.trim()) body.package = f.package.trim();
-    if (f.versions.trim()) body.versions = f.versions.trim();
-    if (f.digest.trim()) body.digest = f.digest.trim();
-    body.expiresAt = new Date(f.expiresAt + "T23:59:59Z").toISOString();
-    await api.post("/vulnerabilities/exceptions", body);
+    await api.post("/vulnerabilities/exceptions", bodyOf(f));
     setMsg("Exception granted.");
     list_.reload();
   });
   const revoke = useAction(async (e: VulnException) => {
     if (!confirmed(`Revoke exception ${e.id}? Downloads it allowed are checked again.`)) return;
-    await api.del(`/vulnerabilities/exceptions/${e.id}`);
+    await api.del(apiPath`/vulnerabilities/exceptions/${e.id}`);
     list_.reload();
   });
   const submit = (e: FormEvent) => {
@@ -226,8 +506,8 @@ function Exceptions() {
     <>
       <p>
         An exception accepts named vulnerabilities (or a license or minimum-age rule) for a package or one
-        artifact until it expires. Granting one needs the scan-exception permission on the repository; ask a
-        repository manager if you lack it.
+        artifact until it expires. Granting one directly needs the scan-exception permission on the
+        repository; without it, <Link to="/security/requests">request an exception</Link>.
       </p>
       <Notice kind="error">{create.error || revoke.error}</Notice>
       {msg && <Notice kind="success">{msg}</Notice>}
@@ -258,13 +538,7 @@ function Exceptions() {
                 {d.exceptions.map((e) => (
                   <tr key={e.id}>
                     <td>{e.repository === "*" ? "all repositories" : e.repository}</td>
-                    <td className="path">
-                      {e.package ? (
-                        `${e.package}${e.versions ? " " + e.versions : ""}`
-                      ) : (
-                        <code>{e.digest}</code>
-                      )}
-                    </td>
+                    <td className="path">{appliesTo(e)}</td>
                     <td>{[...e.advisories, ...e.rules].join(", ")}</td>
                     <td>
                       {e.reason}
@@ -285,66 +559,7 @@ function Exceptions() {
       </Await>
       <h2>Grant an exception</h2>
       <form onSubmit={submit}>
-        <div className="grid">
-          <TextField
-            label="Repository"
-            required
-            hint="A repository name, or * for all (admins)."
-            value={f.repository}
-            onChange={(e) => setF({ ...f, repository: e.target.value })}
-          />
-          <TextField
-            label="Package URL"
-            placeholder="pkg:npm/lodash"
-            hint="Without a version. Or give a digest."
-            value={f.package}
-            onChange={(e) => setF({ ...f, package: e.target.value })}
-          />
-          <TextField
-            label="Versions"
-            placeholder=">=4.17.0, <4.17.21"
-            hint="Empty means every version."
-            value={f.versions}
-            onChange={(e) => setF({ ...f, versions: e.target.value })}
-          />
-          <TextField
-            label="Digest"
-            placeholder="sha256:…"
-            value={f.digest}
-            onChange={(e) => setF({ ...f, digest: e.target.value })}
-          />
-          <TextField
-            label="Advisories"
-            placeholder="CVE-2026-0001, GHSA-…"
-            hint="Comma separated, or * for every vulnerability."
-            value={f.advisories}
-            onChange={(e) => setF({ ...f, advisories: e.target.value })}
-          />
-          <TextField
-            label="Waived rules"
-            placeholder="license, min-age"
-            value={f.rules}
-            onChange={(e) => setF({ ...f, rules: e.target.value })}
-          />
-          <TextField
-            label="Expires on"
-            type="date"
-            required
-            hint="At most the longest lifetime the server allows."
-            value={f.expiresAt}
-            onChange={(e) => setF({ ...f, expiresAt: e.target.value })}
-          />
-        </div>
-        <Field label="Reason">
-          {(p) => (
-            <textarea
-              {...p}
-              required
-              value={f.reason}
-              onChange={(e) => setF({ ...f, reason: e.target.value })}
-            />
-          )}
-        </Field>
+        <ExceptionFields f={f} setF={setF} repositoryHint="A repository name, or * for all (admins)." />
         <div className="actions">
           <button type="submit" className="primary" disabled={create.busy}>
             Grant exception

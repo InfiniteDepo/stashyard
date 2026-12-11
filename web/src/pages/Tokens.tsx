@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import {
   Await,
@@ -113,12 +113,12 @@ export function Tokens() {
   });
   const revoke = useAction(async (t: Token) => {
     if (!confirmed(`Revoke API key ${t.name}? Clients using it stop working.`)) return;
-    await api.del(`/tokens/${t.id}`);
+    await api.del(apiPath`/tokens/${t.id}`);
     reload();
   });
   const rotate = useAction(async (t: Token) => {
     if (!confirmed(`Rotate ${t.name}? The old secret stops working.`)) return;
-    const n = await api.post<Token>(`/tokens/${t.id}/rotate`);
+    const n = await api.post<Token>(apiPath`/tokens/${t.id}/rotate`);
     setSecret({ name: n.name, secret: n.secret ?? "" });
     reload();
   });

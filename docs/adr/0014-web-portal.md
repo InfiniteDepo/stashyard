@@ -39,6 +39,9 @@ client paths.
 - A format adding a new top-level path must add it to the dev server proxy in `web/vite.config.ts`.
 - Search is a substring match in Postgres (`ILIKE`), fine for phase 1 sizes; a search index is a candidate for the
   performance work (requirements §12).
-- Exceptions are granted directly by users with the `scan-exception` permission; a request-and-approve flow would
-  be a later addition.
-- The vulnerability policy is shown read-only, because it is server configuration.
+- Readers request exceptions and `scan-exception` holders approve or reject them (a request table beside the
+  exceptions; approval creates the exception in the same transaction). The 403 message of a blocked download links
+  to the pre-filled form, so the portal URL is part of the client-facing message.
+- The server-wide vulnerability policy is shown read-only, because it is server configuration; per-repository
+  policies are edited with the repository.
+- Repository and permission target names cannot be `new`, the portal's page for creating one.

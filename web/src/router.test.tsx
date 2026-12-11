@@ -9,6 +9,7 @@ describe("router", () => {
     expect(match("/repositories/:name", "/repositories/libs/setup")).toBeNull();
     expect(match("/", "/")).toEqual({});
     expect(match("/users/:name", "/users/a%40b")).toEqual({ name: "a@b" });
+    expect(match("/users/:name", "/users/%E0")).toBeNull();
   });
   it("routes links in place under /ui", () => {
     navigate("/");

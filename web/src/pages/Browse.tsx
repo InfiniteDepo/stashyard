@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { api, qs } from "../api";
+import { apiPath, api, qs } from "../api";
 import { Await, Empty, Notice, Table } from "../components";
 import { bytes, plural, relative } from "../format";
 import { useAsync } from "../hooks";
@@ -18,7 +18,9 @@ export function Browse({ rp }: { rp: Repository }) {
   const path = query.get("path") ?? "";
   const tree = useAsync(
     () =>
-      api.get<{ entries: TreeEntry[]; truncated?: boolean }>(`/repositories/${rp.name}/tree${qs({ path })}`),
+      api.get<{ entries: TreeEntry[]; truncated?: boolean }>(
+        apiPath`/repositories/${rp.name}/tree` + qs({ path }),
+      ),
     [rp.name, path],
   );
   const base = `/repositories/${rp.name}`;

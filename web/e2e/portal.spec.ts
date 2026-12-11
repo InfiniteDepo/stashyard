@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The portal end to end on the compose stack: sign-in (local, OIDC, SAML), repositories, users, groups and
-// permissions, upload and browse, cleanup rules with preview, run, trash and restore, a blocked artifact and an
-// exception, accessibility in both themes, and the phone layout.
+// permissions, upload and browse, cleanup rules with preview, run, trash and restore, a blocked artifact, an
+// exception request and its approval, accessibility in both themes, and the phone layout.
 
 import { expect, test, type Page } from "@playwright/test";
 import { asAdmin, expectAccessible, run, signIn, zip } from "./helpers";
@@ -158,7 +158,11 @@ test("cleanup rules: preview, save, run, then restore from the trash", async ({ 
   await expect(page.getByRole("table", { name: "Cleanup policies" })).toContainText(repo);
 });
 
-test("a vulnerable artifact is blocked until an exception is granted", async ({ page, request }) => {
+test("a blocked artifact is served once an exception request is approved", async ({
+  page,
+  browser,
+  request,
+}) => {
   const record = {
     id: advisory,
     aliases: [],
@@ -194,18 +198,62 @@ test("a vulnerable artifact is blocked until an exception is granted", async ({ 
   await expect(page.getByText("blocked", { exact: true })).toBeVisible();
   await expect(page.getByRole("table", { name: "Vulnerabilities" })).toContainText(advisory);
 
+  // The artifact page links to a request form pre-filled from the scan.
   await page.getByRole("link", { name: "Request an exception" }).click();
-  await expect(page.getByLabel("Repository", { exact: true })).toHaveValue(repo);
-  await page.getByLabel("Package URL").fill(`pkg:npm/${pkg}`);
-  await page.getByLabel("Advisories").fill(advisory);
-  await page.getByLabel("Reason").fill("Not reachable in our build; upgrade tracked separately.");
-  await page.getByRole("button", { name: "Grant exception" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "granted" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Exceptions" })).toContainText(`pkg:npm/${pkg}`);
+  await expect(page.getByLabel("Package URL")).toHaveValue(`pkg:npm/${pkg}`);
+  await expect(page.getByLabel("Advisories")).toHaveValue(advisory);
+
+  // A reader without scan-exception follows the link in the 403 message and requests an exception.
+  const blocked = await request.get(`/generic/${repo}/${path}`, {
+    headers: { Authorization: "Basic " + Buffer.from(`${dev}:${devPassword}`).toString("base64") },
+  });
+  expect(blocked.status()).toBe(403);
+  const message = ((await blocked.json()) as { error: string }).error;
+  const link = /request an exception: (\S+);/.exec(message)?.[1];
+  expect(link, message).toContain("/ui/security/requests?");
+  const devContext = await browser.newContext();
+  const devPage = await devContext.newPage();
+  await signIn(devPage, dev, devPassword);
+  await devPage.goto("/ui/security");
+  await expect(devPage.getByRole("link", { name: "Exception requests" })).toBeVisible();
+  await expect(devPage.getByRole("link", { name: "Blocked downloads" })).toHaveCount(0);
+  await devPage.goto(new URL(link ?? "").pathname + new URL(link ?? "").search);
+  await expect(devPage.getByLabel("Repository", { exact: true })).toHaveValue(repo);
+  await expect(devPage.getByLabel("Package URL")).toHaveValue(`pkg:npm/${pkg}`);
+  await expect(devPage.getByLabel("Versions")).toHaveValue("1.0.0");
+  await expect(devPage.getByLabel("Advisories")).toHaveValue(advisory);
+  await devPage.getByLabel("Reason").fill("Not reachable in our build; upgrade tracked separately.");
+  await devPage.getByRole("button", { name: "Submit request" }).click();
+  await expect(devPage.getByRole("status").filter({ hasText: "submitted" })).toBeVisible();
+  const mine = devPage
+    .getByRole("table", { name: "Exception requests" })
+    .getByRole("row")
+    .filter({ hasText: pkg });
+  await expect(mine).toContainText("pending");
+  await expect(mine.getByRole("button", { name: /Approve/ })).toHaveCount(0);
+
+  // An admin approves it; the exception is granted and the download is served.
+  await page.goto("/ui/security/requests");
+  const row = page
+    .getByRole("table", { name: "Exception requests" })
+    .getByRole("row")
+    .filter({ hasText: pkg });
+  await expect(row).toContainText(`requested by ${dev}`);
+  await page.getByLabel("Note with your decision").fill("Approved until the upgrade lands.");
+  await row.getByRole("button", { name: /Approve/ }).click();
+  await expect(page.getByRole("status").filter({ hasText: "approved" })).toBeVisible();
+  await page.goto("/ui/security/exceptions");
+  await expect(page.getByRole("table", { name: "Exceptions" })).toContainText(`pkg:npm/${pkg} 1.0.0`);
 
   await expect(async () => {
     expect((await request.get(`/generic/${repo}/${path}`, { headers: asAdmin })).status()).toBe(200);
   }).toPass({ timeout: 20_000 });
+
+  await devPage.reload();
+  await devPage.getByLabel("Show").selectOption({ label: "All requests" });
+  await expect(mine).toContainText("approved");
+  await expect(mine).toContainText("Approved until the upgrade lands.");
+  await devContext.close();
 });
 
 test("sign-in with OIDC", async ({ page }) => {
@@ -240,6 +288,7 @@ test("pages are accessible in light and dark themes", async ({ page }) => {
       `/ui/repositories/${repo}/cleanup`,
       `/ui/repositories/${repo}/settings`,
       "/ui/security",
+      "/ui/security/requests",
       "/ui/security/exceptions",
       "/ui/system/storage",
       "/ui/users",

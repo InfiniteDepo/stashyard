@@ -122,6 +122,22 @@ func TestPortalAPI(t *testing.T) {
 		mustDo(t, 403, "GET", a+p, "", dev)
 	}
 
+	// Anonymous readers do not learn who uploaded an artifact.
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/other", `{"name":"other","format":"generic","kind":"local","anonymousRead":true}`, admin)
+	eventually(t, 200, "GET", b+"/generic/other/app.tgz")
+	var pub struct{ UploadedBy string }
+	mustDo(t, 200, "GET", b+"/api/v1/repositories/other/artifact?path=app.tgz", "", admin).json(t, &pub)
+	if pub.UploadedBy == "" {
+		t.Error("uploader missing for an authenticated caller")
+	}
+	if r := mustDo(t, 200, "GET", b+"/api/v1/repositories/other/artifact?path=app.tgz", "", nil); strings.Contains(string(r.body), "uploadedBy") {
+		t.Errorf("anonymous artifact = %s", r.body)
+	}
+	if r := mustDo(t, 200, "GET", b+"/api/v1/repositories/other/artifacts", "", nil); strings.Contains(string(r.body), "uploadedBy") {
+		t.Errorf("anonymous list = %s", r.body)
+	}
+	mustDo(t, 400, "POST", a+"/api/v1/repositories", `{"name":"new","format":"generic","kind":"local"}`, admin)
+
 	// The portal is served under /ui/ (the placeholder page when the binary was built without it).
 	if r := mustDo(t, 200, "GET", a+"/ui/repositories/libs", "", nil); !strings.Contains(string(r.body), "<html") ||
 		r.hdr.Get("Content-Security-Policy") == "" {

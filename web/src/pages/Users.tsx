@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import {
   Await,
   Badge,
@@ -154,8 +154,8 @@ interface PermissionView {
 
 export function UserPage({ name }: { name: string }) {
   useTitle(name);
-  const user = useAsync(() => api.get<User>(`/users/${name}`), [name]);
-  const perms = useAsync(() => api.get<PermissionView>(`/users/${name}/permissions`), [name]);
+  const user = useAsync(() => api.get<User>(apiPath`/users/${name}`), [name]);
+  const perms = useAsync(() => api.get<PermissionView>(apiPath`/users/${name}/permissions`), [name]);
   return <Await state={user}>{(u) => <UserView u={u} perms={perms.data} reload={user.reload} />}</Await>;
 }
 
@@ -167,17 +167,17 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState<string>();
   const save = useAction(async () => {
-    await api.patch(`/users/${u.username}`, { displayName, email, admin, disabled });
+    await api.patch(apiPath`/users/${u.username}`, { displayName, email, admin, disabled });
     setMsg("Saved.");
     reload();
   });
   const setPw = useAction(async () => {
-    await api.put(`/users/${u.username}/password`, { password });
+    await api.put(apiPath`/users/${u.username}/password`, { password });
     setPassword("");
     setMsg("Password set.");
   });
   const remove = useAction(async () => {
-    await api.del(`/users/${u.username}`);
+    await api.del(apiPath`/users/${u.username}`);
     navigate("/users");
   });
   return (

@@ -32,6 +32,7 @@ func TestMigrateUpDownUp(t *testing.T) {
 	}
 	assertVersion(t, pool, len(migs))
 	assertTable(t, pool, "artifacts", true)
+	assertTable(t, pool, "artifacts_path_trgm", true) // pg_trgm is available in the test database
 
 	// Running again is a no-op.
 	if err := db.Migrate(ctx, pool, discard); err != nil {
@@ -43,6 +44,7 @@ func TestMigrateUpDownUp(t *testing.T) {
 	}
 	assertVersion(t, pool, 0)
 	assertTable(t, pool, "artifacts", false)
+	assertTable(t, pool, "artifacts_path_trgm", false)
 
 	if err := db.Migrate(ctx, pool, discard); err != nil {
 		t.Fatalf("up again: %v", err)

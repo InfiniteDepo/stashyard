@@ -16,7 +16,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | --- | --- | --- |
 | Home | Repositories you can read, and search | everyone |
 | Search | Artifacts whose path or package URL contains the text, across the repositories you can read | everyone |
-| Repositories | List, create, edit and delete repositories | list: everyone; changes: admins |
+| Repositories | List, create, edit and delete repositories, including their vulnerability policy | list: everyone; changes: admins |
 | Repository → Browse | Folders and files, with size, count and last change | readers |
 | Repository → Set me up | Copy-paste snippets for the repository's clients, with the server's public URL | readers |
 | Repository → Upload | Upload files, with a progress bar per file | writers of local repositories |
@@ -25,7 +25,8 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Repository → Trash | Deleted artifacts; restore or purge | repository managers |
 | Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, legal hold, download link | readers |
 | Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
-| Security | Advisory database status and refresh, the policy, blocked downloads, exceptions | everyone with read on any repository; grant needs `scan-exception` |
+| Security | Advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
+| Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
 | System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, audit log | admins |
 | Account | Your details and groups; change your password (local accounts) | everyone signed in |
 | API keys | Create, rotate and revoke your own keys | everyone signed in |

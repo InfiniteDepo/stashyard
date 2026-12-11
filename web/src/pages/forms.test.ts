@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import type { Repository } from "../types";
+import type { Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
 import { draftOf, repositoryOf } from "./RepositoryForm";
+import { bodyOf, draftFrom, requestLink } from "./Security";
 import { snippets } from "./SetMeUp";
 import { uploadPath } from "./Upload";
 
@@ -101,5 +102,60 @@ describe("helpers", () => {
     expect(s.map((x) => x.title)).toContain("Upload a file");
     expect(s[0]?.code).toContain("https://registry.example.org/generic/libs/");
     expect(snippets({ ...local, kind: "remote" }, "https://registry.example.org")).toHaveLength(1);
+  });
+});
+
+describe("exception request form", () => {
+  it("links a blocked package to a pre-filled request", () => {
+    const d: Decision = {
+      repository: "js",
+      mode: "block",
+      package: { purl: "pkg:npm/%40scope/left-pad@1.0.0?arch=x", version: "1.0.0" },
+      findings: [
+        { id: "CVE-1", severity: "critical", counted: true },
+        { id: "CVE-2", severity: "low", counted: false },
+      ],
+      violations: [{ rule: "license", message: "denied" }],
+      failed: true,
+      blocked: true,
+    };
+    const link = requestLink("js", d, "sha256:abc");
+    const q = new URLSearchParams(link.split("?")[1]);
+    expect(link.startsWith("/security/requests?")).toBe(true);
+    expect(Object.fromEntries(q)).toEqual({
+      repository: "js",
+      package: "pkg:npm/%40scope/left-pad",
+      versions: "1.0.0",
+      advisories: "CVE-1",
+      rules: "license",
+    });
+    const draft = draftFrom(q);
+    expect(draft.package).toBe("pkg:npm/%40scope/left-pad");
+    expect(draft.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("uses the digest when there is no package, and builds the request body", () => {
+    const d: Decision = {
+      repository: "r",
+      mode: "block",
+      findings: null,
+      violations: null,
+      failed: true,
+      blocked: true,
+    };
+    expect(requestLink("r", d, "sha256:abc")).toBe("/security/requests?repository=r&digest=sha256%3Aabc");
+    const body = bodyOf({
+      ...draftFrom(new URLSearchParams("repository=r&digest=sha256:abc&advisories=A, B")),
+      reason: " why ",
+      expiresAt: "2030-01-02",
+    });
+    expect(body).toEqual({
+      repository: "r",
+      digest: "sha256:abc",
+      advisories: ["A", "B"],
+      rules: [],
+      reason: "why",
+      expiresAt: "2030-01-02T23:59:59.000Z",
+    });
   });
 });

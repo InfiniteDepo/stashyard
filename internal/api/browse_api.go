@@ -140,7 +140,12 @@ func (a *api) artifactDetail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, art)
+	p, err := a.Auth.Principal(r)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, forCaller(p, art))
 }
 
 type searchHit struct {

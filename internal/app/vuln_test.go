@@ -146,6 +146,74 @@ func TestVulnerabilityGate(t *testing.T) {
 	mustDo(t, 204, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", secAuth)
 	eventually(t, 403, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz")
 
+	// Exception requests: readers submit, scan-exception holders approve or reject, never their own.
+	reqs := a + "/api/v1/vulnerabilities/exception-requests"
+	mustDo(t, 401, "POST", reqs, excBody, nil)
+	mustDo(t, 400, "POST", reqs, strings.Replace(excBody, `"js"`, `"*"`, 1), devAuth)
+	mustDo(t, 400, "POST", reqs, strings.Replace(excBody, `"reason":"only used in tests"`, `"reason":" "`, 1), devAuth)
+	type request struct {
+		ID          int64
+		Status      string
+		RequestedBy string
+		DecidedBy   string
+		ExceptionID *int64
+		CanDecide   bool
+	}
+	var rq1, rq2 request
+	mustDo(t, 201, "POST", reqs, excBody, devAuth).json(t, &rq1)
+	if rq1.Status != "pending" || rq1.RequestedBy != "dev" || rq1.CanDecide {
+		t.Errorf("request = %+v", rq1)
+	}
+	mustDo(t, 201, "POST", reqs, excBody, devAuth).json(t, &rq2)
+	mustDo(t, 403, "POST", fmt.Sprintf("%s/%d/approve", reqs, rq1.ID), "", devAuth)
+	var pending struct{ Requests []request }
+	mustDo(t, 200, "GET", reqs+"?status=pending", "", secAuth).json(t, &pending)
+	if len(pending.Requests) != 2 || !pending.Requests[0].CanDecide {
+		t.Errorf("pending for sec = %+v", pending)
+	}
+	mustDo(t, 400, "GET", reqs+"?status=maybe", "", secAuth)
+	mustDo(t, 404, "GET", reqs+"/999999", "", secAuth)
+	var rejected request
+	mustDo(t, 200, "POST", fmt.Sprintf("%s/%d/reject", reqs, rq2.ID), `{"note":"duplicate"}`, secAuth).json(t, &rejected)
+	if rejected.Status != "rejected" || rejected.DecidedBy != "sec" {
+		t.Errorf("rejected = %+v", rejected)
+	}
+	tooLate := time.Now().Add(400 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	mustDo(t, 400, "POST", fmt.Sprintf("%s/%d/approve", reqs, rq1.ID), `{"expiresAt":"`+tooLate+`"}`, secAuth)
+	shorter := time.Now().Add(2 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	var approved request
+	mustDo(t, 200, "POST", fmt.Sprintf("%s/%d/approve", reqs, rq1.ID), `{"expiresAt":"`+shorter+`","note":"ok"}`, secAuth).
+		json(t, &approved)
+	if approved.Status != "approved" || approved.ExceptionID == nil {
+		t.Fatalf("approved = %+v", approved)
+	}
+	mustDo(t, 409, "POST", fmt.Sprintf("%s/%d/approve", reqs, rq1.ID), "", secAuth)
+	mustDo(t, 409, "POST", fmt.Sprintf("%s/%d/reject", reqs, rq2.ID), "", secAuth)
+	eventually(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz")
+	var granted struct{ Approver, Reason string }
+	mustDo(t, 200, "GET", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, *approved.ExceptionID), "", devAuth).
+		json(t, &granted)
+	if granted.Approver != "sec" || granted.Reason != "only used in tests" {
+		t.Errorf("granted = %+v", granted)
+	}
+	var mine struct{ Requests []request }
+	mustDo(t, 200, "GET", reqs, "", devAuth).json(t, &mine)
+	if len(mine.Requests) != 2 || mine.Requests[0].CanDecide {
+		t.Errorf("dev's requests = %+v", mine)
+	}
+	var audited struct{ Entries []struct{ Actor string } }
+	mustDo(t, 200, "GET", a+"/api/v1/audit?action=vulnerabilities.exception-request.approve", "", admin).json(t, &audited)
+	if len(audited.Entries) != 1 || audited.Entries[0].Actor != "sec" {
+		t.Errorf("audit = %+v", audited)
+	}
+	mustDo(t, 204, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, *approved.ExceptionID), "", secAuth)
+	var afterRevoke request
+	mustDo(t, 200, "GET", fmt.Sprintf("%s/%d", reqs, rq1.ID), "", devAuth).json(t, &afterRevoke)
+	if afterRevoke.ExceptionID != nil {
+		t.Errorf("revoked exception still linked: %+v", afterRevoke)
+	}
+	eventually(t, 403, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz")
+
 	// Report-only serves the download and records it.
 	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true,
 		"vulnerabilities":{"mode":"report-only"}}`, admin)

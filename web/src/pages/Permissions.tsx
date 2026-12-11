@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { Await, Empty, Field, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -68,7 +68,7 @@ export function PermissionPage({ name }: { name: string }) {
     () =>
       name === "new"
         ? Promise.resolve<PermissionTarget>({ name: "", repositories: [], paths: [], grants: [] })
-        : api.get<PermissionTarget>(`/permissions/${name}`),
+        : api.get<PermissionTarget>(apiPath`/permissions/${name}`),
     [name],
   );
   return <Await state={t}>{(x) => <TargetForm t={x} isNew={name === "new"} reload={t.reload} />}</Await>;
@@ -109,13 +109,13 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
       await api.post("/permissions", body());
       navigate(`/permissions/${name}`);
     } else {
-      await api.put(`/permissions/${t.name}`, body());
+      await api.put(apiPath`/permissions/${t.name}`, body());
       setMsg("Saved.");
       reload();
     }
   });
   const remove = useAction(async () => {
-    await api.del(`/permissions/${t.name}`);
+    await api.del(apiPath`/permissions/${t.name}`);
     navigate("/permissions");
   });
   const submit = (e: FormEvent) => {

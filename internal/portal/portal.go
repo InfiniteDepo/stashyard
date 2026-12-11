@@ -6,7 +6,9 @@ package portal
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io/fs"
 	"net/http"
 	"path"
@@ -48,7 +50,7 @@ func Handler() http.Handler {
 	if err != nil {
 		index = []byte(notBuilt)
 	}
-	modTime := time.Now()
+	indexTag := etag(index)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
@@ -64,10 +66,13 @@ func Handler() http.Handler {
 				} else {
 					h.Set("Cache-Control", "no-cache")
 				}
-				http.ServeContent(w, r, name, modTime, bytes.NewReader(data))
+				h.Set("ETag", etag(data))
+				http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 				return
 			}
-			if strings.HasPrefix(name, "assets/") || path.Ext(name) != "" {
+			// A missing build file is a 404. Page paths may contain dots (a repository named libs.release, a
+			// user first.last), so only top-level names with an extension count as files.
+			if strings.HasPrefix(name, "assets/") || (!strings.Contains(name, "/") && path.Ext(name) != "") {
 				http.NotFound(w, r)
 				return
 			}
@@ -75,6 +80,14 @@ func Handler() http.Handler {
 		// Any other path is a portal page: the app routes it in the browser.
 		h.Set("Cache-Control", "no-cache")
 		h.Set("Content-Type", "text/html; charset=utf-8")
-		http.ServeContent(w, r, "index.html", modTime, bytes.NewReader(index))
+		h.Set("ETag", indexTag)
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
 	})
+}
+
+// etag is a strong validator from the content, so nodes of different releases behind one load balancer never
+// answer 304 for each other's files (a modification time would differ per node, not per content).
+func etag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }

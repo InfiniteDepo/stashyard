@@ -282,14 +282,8 @@ func (s *Store) CreateException(ctx context.Context, e *Exception, approver stri
 	var out *Exception
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		out, err = scanException(tx.QueryRow(ctx, `INSERT INTO vuln_exceptions (repository, ecosystem, name, versions,
-			digest, advisories, rules, reason, approver, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING `+exceptionColumns, e.Repository, e.Ecosystem, e.Name, e.Versions, e.Digest, e.Advisories, e.Rules,
-			e.Reason, approver, e.ExpiresAt))
-		if err != nil {
-			return err
-		}
-		return notify.Publish(ctx, tx, Topic, "exceptions")
+		out, err = insertException(ctx, tx, e, approver)
+		return err
 	})
 	return out, err
 }

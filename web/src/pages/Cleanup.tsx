@@ -2,7 +2,7 @@
 // Cleanup rules for a repository: edit, preview (dry run), save, run now, and the run history.
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { Await, Check, Empty, Field, Notice, SelectField, Stat, Table, TextField } from "../components";
 import { bytes, date, list, plural } from "../format";
@@ -162,7 +162,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
   const [preview, setPreview] = useState<CleanupPreview>();
   const [message, setMessage] = useState<string>();
   const runs = useAsync(
-    () => api.get<{ runs: CleanupRun[] }>(`/repositories/${rp.name}/cleanup/runs`),
+    () => api.get<{ runs: CleanupRun[] }>(apiPath`/repositories/${rp.name}/cleanup/runs`),
     [rp.name],
   );
   const edit = (next: PolicyDraft) => {
@@ -175,17 +175,20 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
 
   const doPreview = useAction(async () => {
     setPreview(
-      await api.post<CleanupPreview>(`/repositories/${rp.name}/cleanup/preview?limit=500`, policyOf(d)),
+      await api.post<CleanupPreview>(
+        apiPath`/repositories/${rp.name}/cleanup/preview` + "?limit=500",
+        policyOf(d),
+      ),
     );
   });
   const save = useAction(async () => {
-    await api.put(`/repositories/${rp.name}`, { ...rp, cleanup: policyOf(d) });
+    await api.put(apiPath`/repositories/${rp.name}`, { ...rp, cleanup: policyOf(d) });
     setDirty(false);
     setMessage("Cleanup policy saved.");
     onSaved();
   });
   const run = useAction(async () => {
-    const r = await api.post<{ queued: boolean }>(`/repositories/${rp.name}/cleanup/run`);
+    const r = await api.post<{ queued: boolean }>(apiPath`/repositories/${rp.name}/cleanup/run`);
     setMessage(
       r.queued
         ? "Cleanup run queued. It appears in the history below when it starts."

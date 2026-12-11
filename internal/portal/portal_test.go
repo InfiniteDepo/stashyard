@@ -23,7 +23,8 @@ func TestPortalRoutes(t *testing.T) {
 	if w := get("/ui"); w.Code != http.StatusMovedPermanently {
 		t.Errorf("/ui = %d", w.Code)
 	}
-	for _, p := range []string{"/ui/", "/ui/repositories/libs", "/ui/system/audit"} {
+	for _, p := range []string{"/ui/", "/ui/repositories/libs", "/ui/system/audit", "/ui/repositories/libs.release",
+		"/ui/users/first.last", "/ui/users/owner@example.com", "/ui/repositories/libs/artifact?path=a/b.tgz"} {
 		w := get(p)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<html") ||
 			!strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
@@ -35,5 +36,24 @@ func TestPortalRoutes(t *testing.T) {
 		if w := get(p); w.Code != http.StatusNotFound {
 			t.Errorf("%s = %d", p, w.Code)
 		}
+	}
+	// The ETag comes from the content, so a revalidation is answered the same by every node of a release.
+	w := get("/ui/")
+	tag := w.Header().Get("ETag")
+	if tag == "" || w.Header().Get("Last-Modified") != "" {
+		t.Fatalf("validators = %v", w.Header())
+	}
+	r := httptest.NewRequest(http.MethodGet, "/ui/users", nil)
+	r.Header.Set("If-None-Match", tag)
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != http.StatusNotModified {
+		t.Errorf("revalidation = %d", w.Code)
+	}
+	r.Header.Set("If-None-Match", `"other"`)
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("revalidation with another tag = %d", w.Code)
 	}
 }

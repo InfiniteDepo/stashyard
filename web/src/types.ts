@@ -215,6 +215,26 @@ export interface VulnException {
   createdAt: string;
 }
 
+export interface ExceptionRequest {
+  id: number;
+  repository: string;
+  package?: string;
+  versions?: string;
+  digest?: string;
+  advisories: string[];
+  rules: string[];
+  reason: string;
+  expiresAt: string;
+  requestedBy: string;
+  status: "pending" | "approved" | "rejected";
+  decidedBy?: string;
+  decidedAt?: string;
+  note?: string;
+  exceptionId?: number;
+  canDecide: boolean;
+  createdAt: string;
+}
+
 export interface Finding {
   id: string;
   aliases?: string[];
@@ -246,6 +266,7 @@ export interface ReportRow {
 export interface Decision {
   repository: string;
   path?: string;
+  package?: { purl: string; version: string };
   mode: string;
   findings: Finding[] | null;
   violations: Violation[] | null;

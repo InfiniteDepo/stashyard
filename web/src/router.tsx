@@ -48,8 +48,13 @@ export function match(pattern: string, path: string): Record<string, string> | n
   for (let i = 0; i < ps.length; i++) {
     const p = ps[i] as string;
     const x = xs[i] as string;
-    if (p.startsWith(":")) out[p.slice(1)] = decodeURIComponent(x);
-    else if (p !== x) return null;
+    if (p.startsWith(":")) {
+      try {
+        out[p.slice(1)] = decodeURIComponent(x);
+      } catch {
+        return null; // malformed escape such as %E0: no route matches, so the page shows "not found"
+      }
+    } else if (p !== x) return null;
   }
   return out;
 }

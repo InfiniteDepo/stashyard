@@ -2,7 +2,7 @@
 // Create a repository, or edit one (the repository's Settings tab). Cleanup has its own tab.
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { apiPath, api } from "../api";
 import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../components";
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -127,7 +127,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
   const save = useAction(async () => {
     const body = repositoryOf(d, existing);
     if (existing) {
-      await api.put(`/repositories/${existing.name}`, body);
+      await api.put(apiPath`/repositories/${existing.name}`, body);
       setSaved(true);
       onSaved?.();
     } else {

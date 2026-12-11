@@ -168,13 +168,14 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	if !d.Blocked {
 		return true
 	}
-	details := ""
+	details, request := "", ""
 	if g.opts.PublicURL != "" {
 		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
 			url.QueryEscape(a.Path)
+		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(a.Digest).Encode()
 	}
 	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
-	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: d.Message(details), Decision: d})
+	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: d.Message(details, request), Decision: d})
 	return false
 }
 
