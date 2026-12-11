@@ -106,6 +106,14 @@ func (s scope) dir() string {
 	return s.ref.path() + "/" + s.rrev + "/package/" + s.pkgid + "/" + s.prev + "/"
 }
 
+// revision is the scope's own revision: the recipe revision, or the package revision.
+func (s scope) revision() string {
+	if s.pkgid == "" {
+		return s.rrev
+	}
+	return s.prev
+}
+
 // api is the scope's API path, below v2/conans/.
 func (s scope) api() string {
 	if s.pkgid == "" {

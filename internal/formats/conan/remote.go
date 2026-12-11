@@ -4,6 +4,7 @@ package conan
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // see checkManifest
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -176,13 +179,38 @@ func (h *handler) remoteFiles(ctx context.Context, rp *repo.Repository, s scope)
 	if !allowed(rp.Remote, s.ref.path()+"/") {
 		return nil, fmt.Errorf("%w: %s is excluded", artifact.ErrNotFound, s.ref.path())
 	}
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+s.api()+"/files.json", apiURL(rp, s.api()+"/files"), permanent, func(b []byte) error {
-		var d filesDoc
-		if json.Unmarshal(b, &d) != nil || d.Files == nil {
-			return errors.New("not a file list")
+	// A complete list (with the manifest, and a package's conaninfo.txt) never changes and is kept for good; an
+	// incomplete one (an upload still in progress upstream) is kept only for the metadata TTL.
+	required := []string{manifest}
+	if s.pkgid != "" {
+		required = append(required, "conaninfo.txt")
+	}
+	list := func(complete bool) func([]byte) error {
+		return func(b []byte) error {
+			var d filesDoc
+			if json.Unmarshal(b, &d) != nil || d.Files == nil {
+				return errors.New("not a file list")
+			}
+			for _, f := range required {
+				if _, ok := d.Files[f]; complete && !ok {
+					return fmt.Errorf("the list lacks %s", f)
+				}
+			}
+			return nil
 		}
-		return nil
-	})
+	}
+	link := apiURL(rp, s.api()+"/files")
+	partial := dirMeta + "/" + s.api() + "/files-partial.json"
+	var b []byte
+	var err error
+	if a, gerr := h.svc.Artifacts.Get(ctx, rp.ID, partial); gerr == nil && time.Since(a.UpdatedAt) < metadataTTL(rp) {
+		b, err = h.cachedDoc(ctx, rp, partial, link, metadataTTL(rp), list(false))
+	} else {
+		b, err = h.cachedDoc(ctx, rp, dirMeta+"/"+s.api()+"/files.json", link, permanent, list(true))
+		if err != nil && !isNotFound(err) {
+			b, err = h.cachedDoc(ctx, rp, partial, link, metadataTTL(rp), list(false))
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +231,9 @@ func (h *handler) remoteFiles(ctx context.Context, rp *repo.Repository, s scope)
 // never change).
 func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, s scope, file string) (*artifact.Artifact, error) {
 	p := s.dir() + file
+	if !allowed(rp.Remote, s.ref.path()+"/") {
+		return nil, fmt.Errorf("%w: %s is excluded", artifact.ErrNotFound, s.ref.path())
+	}
 	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil {
 		return a, nil
 	}
@@ -238,6 +269,11 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, s scope, 
 			return err
 		}
 		defer u.Discard(ctx)
+		if file == manifest {
+			if err := checkManifest(ctx, u, s.revision()); err != nil {
+				return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+			}
+		}
 		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: contentTypeOf(file),
 			Package: &artifact.Package{PURL: s.purl()}}); err != nil {
 			return err
@@ -250,6 +286,57 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, s scope, 
 	}
 	return h.svc.Artifacts.Get(ctx, rp.ID, p)
 }
+
+var md5RevRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// checkManifest checks that a manifest matches its revision. A revision in hash mode is the manifest's summary
+// hash: the MD5 of its "<file>: <md5>" lines, sorted by file name and each ended by a newline, without the
+// timestamp on the first line (a revision in scm mode, a commit, is not checked).
+func checkManifest(ctx context.Context, u *blob.Upload, rev string) error {
+	if !md5RevRE.MatchString(rev) {
+		return nil
+	}
+	rc, err := u.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	b, err := io.ReadAll(io.LimitReader(rc, maxManifest+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxManifest {
+		return errors.New("the manifest is too large")
+	}
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	sums := map[string]string{}
+	for _, l := range lines[1:] {
+		if l == "" {
+			continue
+		}
+		i := strings.LastIndex(l, ": ")
+		if i < 0 {
+			return fmt.Errorf("a malformed manifest line %q", l)
+		}
+		sums[l[:i]] = l[i+2:]
+	}
+	names := make([]string, 0, len(sums))
+	for n := range sums {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	sum := md5.New() //nolint:gosec // Conan names hash-mode revisions by an MD5 of the manifest; not a security use.
+	for _, n := range names {
+		_, _ = io.WriteString(sum, n+": "+sums[n]+"\n")
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != rev {
+		return fmt.Errorf("the manifest's summary hash is %s, not the revision %s", got, rev)
+	}
+	return nil
+}
+
+// maxManifest caps a manifest read for its check.
+const maxManifest = 16 << 20
 
 // remotePackages returns an upstream recipe revision's packages and their settings (a package search).
 func (h *handler) remotePackages(ctx context.Context, rp *repo.Repository, s scope) (map[string]packageInfo, error) {

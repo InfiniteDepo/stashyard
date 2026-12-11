@@ -3,6 +3,8 @@
 package app_test
 
 import (
+	"crypto/md5" //nolint:gosec // Conan revision hashes
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,6 +100,7 @@ func TestConanRepository(t *testing.T) {
 	mustDo(t, 201, "PUT", base+"/files/conanmanifest.txt", "manifest 1", admin)
 	mustDo(t, 201, "PUT", base+"/files/conanfile.py", "recipe", admin)       // the same file again
 	mustDo(t, 409, "PUT", base+"/files/conanfile.py", "changed", admin)      // other content
+	mustDo(t, 409, "PUT", base+"/files/extra.txt", "late", admin)            // a completed revision takes no new files
 	mustDo(t, 404, "PUT", base+"/files/conanfile.py", "", map[string]string{ // a deploy by checksum alone
 		"Authorization": "Bearer " + token, "X-Checksum-Deploy": "true", "X-Checksum-Sha1": strings.Repeat("0", 40)})
 	mustDo(t, 404, "PUT", base+"/files/..%2Fx", "x", admin)
@@ -214,4 +217,51 @@ func TestConanRepository(t *testing.T) {
 	mustDo(t, 405, "DELETE", a+"/conan/conan-remote/v2/conans/zlib/1.0/_/_", "", admin)
 	// With the recipe gone from the local repository, the upstream's is offered again.
 	mustDo(t, 200, "GET", b+"/conan/conans/v2/conans/hello/9.0/_/_/latest", "", admin)
+}
+
+// TestConanRemoteChecks covers an upstream file list that lacks the manifest (cached for the metadata TTL only,
+// never for good) and the MD5 check of a hash-mode revision's manifest.
+func TestConanRemoteChecks(t *testing.T) {
+	var complete atomic.Bool
+	const manifest = "1700000000\nconanfile.py: 5e0fc6193591c8f6055fd4a97445a4f1\nconandata.yml: 0548419b4d47b41d49d9bd609fc0c113\n"
+	// A hash-mode revision is the MD5 of the sorted file lines, without the timestamp.
+	good := fmt.Sprintf("%x", md5.Sum([]byte("conandata.yml: 0548419b4d47b41d49d9bd609fc0c113\nconanfile.py: 5e0fc6193591c8f6055fd4a97445a4f1\n")))
+	bad := fmt.Sprintf("%x", md5.Sum([]byte(manifest)))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/conans/zlib/1.0/_/_/revisions/zrev1/files":
+			if complete.Load() {
+				_, _ = w.Write([]byte(`{"files":{"conanfile.py":{},"conanmanifest.txt":{}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"files":{"conanfile.py":{}}}`))
+		case "/v2/conans/zlib/1.0/_/_/revisions/" + good + "/files", "/v2/conans/zlib/1.0/_/_/revisions/" + bad + "/files":
+			_, _ = w.Write([]byte(`{"files":{"conanfile.py":{},"conanmanifest.txt":{}}}`))
+		case "/v2/conans/zlib/1.0/_/_/revisions/" + good + "/files/conanmanifest.txt",
+			"/v2/conans/zlib/1.0/_/_/revisions/" + bad + "/files/conanmanifest.txt":
+			_, _ = w.Write([]byte(manifest))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	a := cluster(t, 1)[0].url
+	createRepo(t, a, `{"name":"conan-remote","format":"conan","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s"}}`)
+	rev := a + "/conan/conan-remote/v2/conans/zlib/1.0/_/_/revisions/"
+
+	if r := mustDo(t, 200, "GET", rev+"zrev1/files", "", admin); strings.Contains(string(r.body), "conanmanifest.txt") {
+		t.Errorf("partial file list = %s", r.body)
+	}
+	complete.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	if r := mustDo(t, 200, "GET", rev+"zrev1/files", "", admin); !strings.Contains(string(r.body), "conanmanifest.txt") {
+		t.Errorf("file list after the upstream completed the revision = %s", r.body)
+	}
+
+	if r := mustDo(t, 200, "GET", rev+good+"/files/conanmanifest.txt", "", admin); string(r.body) != manifest {
+		t.Errorf("manifest = %q", r.body)
+	}
+	mustDo(t, 502, "GET", rev+bad+"/files/conanmanifest.txt", "", admin) // the manifest does not match its revision
+	mustDo(t, 502, "GET", rev+bad+"/files/conanmanifest.txt", "", admin) // and was not kept
 }

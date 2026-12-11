@@ -14,8 +14,8 @@ conan install --requires=zlib/1.3.1 -r stash
 
 | Kind | Behaviour |
 | --- | --- |
-| local | Upload, delete and download of recipe and package revisions. A file of a revision is immutable unless `local.allowOverwrite` is `true`: uploading a different file under the same name is refused with `409`, while the same file again succeeds, so a retried or forced upload works. `local.maxUploadSize` caps a file. |
-| remote | A cache of an upstream Conan 2 server (`https://center2.conan.io`, Artifactory or another server with the revisions API). Revision lists, package searches and recipe searches are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a revision's file list and files never change, so they are fetched once and kept. |
+| local | Upload, delete and download of recipe and package revisions. A file of a revision is immutable unless `local.allowOverwrite` is `true`: uploading a different file under the same name is refused with `409`, while the same file again succeeds, so a retried or forced upload works. Once a revision's manifest is stored the revision is complete, and a file under a new name is refused with `409` as well. `local.maxUploadSize` caps a file. |
+| remote | A cache of an upstream Conan 2 server (`https://center2.conan.io`, Artifactory or another server with the revisions API). Revision lists, package searches and recipe searches are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a revision's files never change, so they are fetched once and kept. A revision's file list is kept for good once it names the manifest (and `conaninfo.txt` for a package revision); a list without them, from a revision still being uploaded, is cached for `remote.metadataTTL` only. A hash-mode revision must be the summary hash of its `conanmanifest.txt` (the MD5 of its file lines, without the timestamp), or the manifest is refused with `502` and not kept. |
 | virtual | Merges the members' revisions, newest first, and their search results. A recipe that a local member hosts is served from local members only (see below). Uploads go to the default deploy target. |
 
 ## Create repositories
@@ -79,6 +79,15 @@ _conan/...                                                              a remote
 Each file's package URL is `pkg:conan/<name>@<version>?rrev=<rrev>` (with `user`, `channel` and `prev` when they
 apply), which the vulnerability gate checks against ConanCenter advisories. Cleanup rules never delete a remote's
 cached documents.
+
+## Cleanup
+
+Cleanup works on whole revisions. A recipe revision is everything under `<rrev>/`, its binaries included; a package
+revision is everything under `package/<pkgid>/<prev>/`. `keepLatest` keeps the newest versions of a reference (by
+Conan version order), the newest recipe revisions of a version and the newest package revisions of a binary: each
+level is ranked on its own and a rule deleting at any level removes that revision as a whole. A rule matching only
+some files of a revision (`**/conan_export.tgz`) deletes nothing, since a revision missing a file would be broken;
+the run reports those files as protected. A legal hold on any file keeps its revision.
 
 ## Compatibility notes
 
