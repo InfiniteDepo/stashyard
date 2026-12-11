@@ -77,6 +77,7 @@ func fileOf(project string, a *artifact.Artifact) distFile {
 	name := a.Path[strings.LastIndexByte(a.Path, '/')+1:]
 	if m.Version == "" {
 		m.Version, _ = versionOf(project, name)
+		m.Version, _ = canonicalVersion(m.Version)
 	}
 	t := a.CreatedAt
 	return distFile{Filename: name, Version: m.Version, SHA256: strings.TrimPrefix(a.Digest, "sha256:"),
@@ -141,7 +142,8 @@ func (h *handler) files(r *http.Request, rp *repo.Repository, project string, de
 // wantsJSON reports whether the client asked for the PEP 691 JSON form (pip and uv do; browsers do not).
 func wantsJSON(r *http.Request) bool {
 	if f := r.URL.Query().Get("format"); f != "" {
-		return f == typeSimpleJSON
+		// An unescaped "+" in the query string reads as a space.
+		return f == typeSimpleJSON || f == strings.ReplaceAll(typeSimpleJSON, "+", " ")
 	}
 	accept := r.Header.Get("Accept")
 	j, hq := -1.0, -1.0
@@ -169,7 +171,12 @@ func (h *handler) project(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 	project := normalize(name)
 	if project != name {
 		// PEP 503: redirect to the normalized name.
-		w.Header().Set("Location", "../"+project+"/") // relative: the handler does not know its mount path
+		// Relative, as the handler does not know its mount path: from .../simple/My_Lib/ or .../simple/My_Lib.
+		loc := "../" + project + "/"
+		if !strings.HasSuffix(r.URL.Path, "/") {
+			loc = "./" + project + "/"
+		}
+		w.Header().Set("Location", loc)
 		w.WriteHeader(http.StatusMovedPermanently)
 		return
 	}
@@ -189,6 +196,7 @@ func (h *handler) project(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 	slices.SortFunc(fs, func(a, b distFile) int { return strings.Compare(a.Filename, b.Filename) })
 	base := h.svc.BaseURL(r) + "/" + Name + "/" + url.PathEscape(rp.Name) + "/packages/" + project + "/"
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Add("Vary", "Accept")
 	if wantsJSON(r) {
 		writeSimpleJSON(w, r, project, fs, base)
 		return
@@ -306,6 +314,7 @@ func (h *handler) index(w http.ResponseWriter, r *http.Request, rp *repo.Reposit
 	}
 	slices.Sort(list)
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Add("Vary", "Accept")
 	if wantsJSON(r) {
 		type project struct {
 			Name string `json:"name"`
@@ -330,7 +339,10 @@ func (h *handler) index(w http.ResponseWriter, r *http.Request, rp *repo.Reposit
 	writeHTML(w, r, b.String())
 }
 
+// projects adds the names of rp's projects the caller may read to names; through a virtual repository, the
+// caller must be able to read the project in each repository along the way.
 func (h *handler) projects(r *http.Request, rp *repo.Repository, names map[string]bool, depth int) error {
+	found := map[string]bool{}
 	switch rp.Kind {
 	case repo.Local, repo.Remote:
 		entries, err := h.svc.Artifacts.Tree(r.Context(), rp.ID, "", 100000)
@@ -339,7 +351,7 @@ func (h *handler) projects(r *http.Request, rp *repo.Repository, names map[strin
 		}
 		for _, e := range entries {
 			if e.Folder {
-				names[e.Name] = true
+				found[e.Name] = true
 			}
 		}
 	case repo.Virtual:
@@ -348,9 +360,15 @@ func (h *handler) projects(r *http.Request, rp *repo.Repository, names map[strin
 			return err
 		}
 		for _, m := range members {
-			if err := h.projects(r, m, names, depth+1); err != nil {
+			if err := h.projects(r, m, found, depth+1); err != nil {
 				return err
 			}
+		}
+	}
+	all := h.readsEverything(r, rp)
+	for n := range found {
+		if all || h.authorize(r, rp, n, auth.Read) == nil {
+			names[n] = true
 		}
 	}
 	return nil

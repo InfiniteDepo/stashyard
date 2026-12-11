@@ -118,10 +118,17 @@ func TestAffectedMatch(t *testing.T) {
 			t.Errorf("Match(%s) = %v %v, want affected, fixed %v", v, ok, got, fixed)
 		}
 	}
-	for _, v := range []string{"1.2.0", "1.9.9", "2.3.1", "3.0.0", "garbage"} {
+	for _, v := range []string{"1.2.0", "1.9.9", "2.3.1", "3.0.0"} {
 		if ok, _ := a.Match(v); ok {
 			t.Errorf("Match(%s) affected", v)
 		}
+	}
+	// A version that cannot be placed in a range fails closed: affected, with no fix to suggest.
+	if ok, fixed := a.Match("garbage"); !ok || len(fixed) != 0 {
+		t.Errorf("Match(garbage) = %v %v, want affected", ok, fixed)
+	}
+	if ok, _ := (&Affected{Ecosystem: "PyPI", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "1.1")}}}).Match("1_0!x"); !ok {
+		t.Error("unparseable PyPI version unaffected")
 	}
 	// last_affected without a fix; unsorted events; explicit versions.
 	b := Affected{Ecosystem: "PyPI", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("l", "1.5", "i", "1.0")}},

@@ -13,7 +13,8 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
   record it automatically; for generic files, send it with the upload (see below).
 - **Matching** follows OSV range semantics with each ecosystem's own version ordering (semver, npm, PEP 440, Maven,
-  RubyGems, Debian, Alpine, RPM). Advisories describing the same issue (a GHSA and its CVE) are merged into one
+  RubyGems, Debian, Alpine, RPM). A version the ecosystem's ordering cannot parse fails closed: it counts as
+  affected by every range of an advisory for its package, with no fix to suggest. Advisories describing the same issue (a GHSA and its CVE) are merged into one
   finding, named by the CVE when there is one.
 - **Severity** is the advisory's own rating, otherwise computed from its CVSS v3 or v4 vector, otherwise the
   distribution's priority; findings with no rating are `unknown`. Advisories scored only with CVSS v2 count as

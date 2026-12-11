@@ -41,6 +41,14 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, err)
 		return
 	}
+	// Deploying somewhere in both repositories is needed before the body is read; the project's own folder is
+	// checked once its name is known.
+	for _, dst := range []*repo.Repository{rp, target} {
+		if err := h.svc.Auth.Authorize(r, dst, "", auth.Deploy); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		h.fail(w, fmt.Errorf("%w: expected a multipart form upload", httpx.ErrBadRequest))
@@ -114,10 +122,20 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		return
 	}
 	project := normalize(name)
-	if v, ok := versionOf(project, file); !ok || normalize(v) != normalize(version) {
+	canonical, ok := canonicalVersion(version)
+	if !ok {
+		h.fail(w, fmt.Errorf("%w: %q is not a PEP 440 version", httpx.ErrBadRequest, version))
+		return
+	}
+	fileVersion, ok := versionOf(project, file)
+	if ok {
+		fileVersion, ok = canonicalVersion(fileVersion)
+	}
+	if !ok || fileVersion != canonical {
 		h.fail(w, fmt.Errorf("%w: %s is not a distribution file of %s %s", httpx.ErrBadRequest, file, name, version))
 		return
 	}
+	version = canonical
 	for field, got := range map[string]string{"sha256_digest": strings.TrimPrefix(upl.Digest, "sha256:"),
 		"md5_digest": hex.EncodeToString(md5Sum), "blake2_256_digest": hex.EncodeToString(blakeSum)} {
 		if want := strings.ToLower(strings.TrimSpace(fields[field])); want != "" && want != got {

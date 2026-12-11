@@ -30,9 +30,17 @@ A remote's URL is the index root (`https://pypi.org`) or its simple API (`https:
 private index authenticates with `remote.username` and `remote.password` (HTTP basic auth). `remote.include` and
 `remote.exclude` match project folders (`example-org-*/**`).
 
-Indexes often serve files from another host (pypi.org links `files.pythonhosted.org`). A remote fetches files
-where the upstream's page links them, with two limits: never over plain `http` when the upstream is `https`, and the
-upstream's credentials go to the upstream's own host only.
+Indexes often serve files from another host (pypi.org links `files.pythonhosted.org`). A remote fetches files from
+the upstream's own host, and from the hosts in `remote.fileHosts` (for `https://pypi.org`, `files.pythonhosted.org`
+unless the list is set), so an index page cannot point the server at any other address. A file on another host
+must have a sha256 in the page, is never fetched over plain `http` when the upstream is `https`, and gets none of the
+upstream's credentials. Redirects from `https` to `http` are refused, and a redirect to another host drops the
+credentials.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"internal-index","format":"pypi","kind":"remote",
+  "remote":{"url":"https://pypi.example.org","fileHosts":["files.example.org"]}}'
+```
 
 ## Use it
 
@@ -62,8 +70,10 @@ twine upload --repository-url https://registry.example.org/pypi/pypi/ -u __token
 ```
 
 The upload checks the `sha256_digest`, `md5_digest` and `blake2_256_digest` twine sends, and that the file name
-belongs to the project and version in the form; the file streams to storage as the request is read. Project names
-are normalized (PEP 503: `My_Lib` is `my-lib`), and a page asked for under another spelling redirects to the
+belongs to the project and version in the form; the file streams to storage as the request is read. Uploading needs
+the deploy permission somewhere in the repository before the body is read, and on the project's folder once its
+name is known. Versions must be PEP 440 versions and are recorded in their normal form (`1.0.0-RC1` is `1.0.0rc1`),
+so the vulnerability gate matches them against advisories. Project names are normalized (PEP 503: `My_Lib` is `my-lib`), and a page asked for under another spelling redirects to the
 normalized name. twine 6 offers `--skip-existing` for PyPI only; the `409` with "File already exists" lets other
 tools skip existing files. The portal's **Set me up** tab shows this configuration for each repository.
 

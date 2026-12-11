@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 
+	pep440 "github.com/aquasecurity/go-pep440-version"
 	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -163,6 +164,25 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.fail(w, fmt.Errorf("%w: %s %s", httpx.ErrNotFound, r.Method, r.URL.Path))
 	}
+}
+
+// readsEverything reports whether the caller may read every path of rp, so listings need no per-project checks.
+func (h *handler) readsEverything(r *http.Request, rp *repo.Repository) bool {
+	type everywhere interface {
+		AuthorizeEverywhere(r *http.Request, rp *repo.Repository, action auth.Action) error
+	}
+	e, ok := h.svc.Auth.(everywhere)
+	return ok && e.AuthorizeEverywhere(r, rp, auth.Read) == nil
+}
+
+// canonicalVersion is a version in its PEP 440 normal form (1.0.0-RC1 is 1.0.0rc1), so package URLs match
+// advisories. ok is false if it is not a PEP 440 version.
+func canonicalVersion(v string) (string, bool) {
+	pv, err := pep440.Parse(v)
+	if err != nil {
+		return v, false
+	}
+	return pv.String(), true
 }
 
 // authorize checks the caller's permission on a project's folder.

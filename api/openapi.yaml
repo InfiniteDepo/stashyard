@@ -1248,6 +1248,12 @@ components:
             timeout: {type: string, example: 30s}
             include: {type: array, items: {type: string}}
             exclude: {type: array, items: {type: string}}
+            fileHosts:
+              type: array
+              items: {type: string}
+              description: >-
+                Hosts besides the upstream's that files may be fetched from, for formats whose index links files
+                elsewhere (PyPI; pypi.org defaults to files.pythonhosted.org). Such files need a digest in the index.
         virtual:
           type: object
           properties:

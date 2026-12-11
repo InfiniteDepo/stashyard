@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -84,6 +85,10 @@ type RemoteConfig struct {
 	// Include pattern (or Include is empty) and no Exclude pattern.
 	Include []string `json:"include,omitempty"`
 	Exclude []string `json:"exclude,omitempty"`
+	// FileHosts are hosts other than the upstream's that files may be fetched from, for formats whose index links
+	// files elsewhere (PyPI: pypi.org links files.pythonhosted.org, the default for it). Files from them must have
+	// a digest in the index.
+	FileHosts []string `json:"fileHosts,omitempty"`
 
 	sealedPassword string
 }
@@ -254,6 +259,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		if r.Remote.MetadataTTL < 0 || r.Remote.Timeout < 0 {
 			return invalid("remote durations must not be negative")
 		}
+		for _, h := range r.Remote.FileHosts {
+			if h == "" || len(h) > 253 || strings.ContainsAny(h, "/@?#* \t") {
+				return invalid("remote.fileHosts entry %q must be a host name, optionally with a port", h)
+			}
+		}
 	case Virtual:
 		if r.Virtual == nil {
 			return invalid("virtual repositories need a virtual block with members")
@@ -297,6 +307,7 @@ type storedRemote struct {
 	Timeout        Duration `json:"timeout,omitempty"`
 	Include        []string `json:"include,omitempty"`
 	Exclude        []string `json:"exclude,omitempty"`
+	FileHosts      []string `json:"fileHosts,omitempty"`
 }
 
 func (r *Repository) toStored() storedConfig {
@@ -306,7 +317,7 @@ func (r *Repository) toStored() storedConfig {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
 			Offline: r.Remote.Offline, MetadataTTL: r.Remote.MetadataTTL, Timeout: r.Remote.Timeout,
-			Include: r.Remote.Include, Exclude: r.Remote.Exclude,
+			Include: r.Remote.Include, Exclude: r.Remote.Exclude, FileHosts: r.Remote.FileHosts,
 		}
 	}
 	if r.Virtual != nil {
@@ -331,7 +342,7 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 				URL: sc.Remote.URL, Username: sc.Remote.Username, sealedPassword: sc.Remote.SealedPassword,
 				PasswordSet: sc.Remote.SealedPassword != "", Offline: sc.Remote.Offline,
 				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout,
-				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude,
+				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude, FileHosts: sc.Remote.FileHosts,
 			}
 		}
 	case Virtual:
@@ -353,6 +364,7 @@ func (r *Repository) Clone() *Repository {
 		rc := *r.Remote
 		rc.Include = append([]string(nil), r.Remote.Include...)
 		rc.Exclude = append([]string(nil), r.Remote.Exclude...)
+		rc.FileHosts = append([]string(nil), r.Remote.FileHosts...)
 		rc.Password = nil
 		c.Remote = &rc
 	}

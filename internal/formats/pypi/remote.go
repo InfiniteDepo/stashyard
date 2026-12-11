@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,7 +170,9 @@ func parsePage(pageURL, project string, body []byte, contentType string) (*remot
 			f.SHA256 = ""
 		}
 		if v, ok := versionOf(project, f.Filename); ok {
-			f.Version = v
+			// The normal form where there is one, for the package URL; another is kept as it is, and the gate treats
+			// a version it cannot order as affected.
+			f.Version, _ = canonicalVersion(v)
 		}
 		doc.Files = append(doc.Files, f)
 	}
@@ -253,7 +256,7 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, project, 
 	if f == nil || rp.Remote.Offline {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 	}
-	up, src, err := h.fileSource(rp, f.URL)
+	up, src, err := h.fileSource(rp, f.URL, f.SHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +304,23 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, project, 
 	return h.svc.Artifacts.Get(ctx, rp.ID, p)
 }
 
-// fileSource decides how a file the upstream page links is fetched. Indexes serve files from another host
-// (pypi.org links files.pythonhosted.org), so other hosts are allowed, but never over plain http from an https
-// upstream, and the upstream's credentials are sent to the upstream's own host only.
-func (h *handler) fileSource(rp *repo.Repository, link string) (remote.Upstream, string, error) {
+// defaultFileHosts are where well-known indexes serve files, for remotes that list no remote.fileHosts.
+var defaultFileHosts = map[string][]string{"pypi.org": {"files.pythonhosted.org"}}
+
+// fileHosts lists the hosts other than the upstream's that a remote fetches files from.
+func fileHosts(rp *repo.Repository, base *url.URL) []string {
+	if len(rp.Remote.FileHosts) > 0 {
+		return rp.Remote.FileHosts
+	}
+	return defaultFileHosts[base.Host]
+}
+
+// fileSource decides how a file the upstream page links is fetched. Indexes may serve files from another host
+// (pypi.org links files.pythonhosted.org), but only from hosts the remote allows (remote.fileHosts), so a page
+// cannot point the server at an arbitrary, possibly internal, address. From another host, a file needs a sha256
+// in the page, is never fetched over plain http from an https upstream, and gets none of the upstream's
+// credentials.
+func (h *handler) fileSource(rp *repo.Repository, link, sha256 string) (remote.Upstream, string, error) {
 	up, err := h.upstream(rp)
 	if err != nil {
 		return up, "", err
@@ -319,6 +335,12 @@ func (h *handler) fileSource(rp *repo.Repository, link string) (remote.Upstream,
 	}
 	u.User = nil
 	if u.Host != base.Host {
+		if !slices.Contains(fileHosts(rp, base), u.Host) {
+			return up, "", fmt.Errorf("%w: the upstream links a file on %s, which remote.fileHosts does not list", remote.ErrUpstream, u.Host)
+		}
+		if sha256 == "" {
+			return up, "", fmt.Errorf("%w: the upstream links a file on another host without a sha256", remote.ErrUpstream)
+		}
 		if u.Scheme != "https" && base.Scheme == "https" {
 			return up, "", fmt.Errorf("%w: the upstream links a file over plain http on another host", remote.ErrUpstream)
 		}

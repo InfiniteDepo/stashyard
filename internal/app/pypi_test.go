@@ -69,7 +69,7 @@ func TestPypiRepository(t *testing.T) {
 			_, _ = w.Write(wheel)
 		case "/f/requests-2.1-py3-none-any.whl":
 			_, _ = w.Write([]byte("tampered"))
-		case "/f/private_lib-9.0-py3-none-any.whl":
+		case "/f/private_lib-9.0-py3-none-any.whl", "/f/nohash-1.0.tar.gz":
 			_, _ = w.Write([]byte("from the internet"))
 		default:
 			http.NotFound(w, r)
@@ -87,6 +87,10 @@ func TestPypiRepository(t *testing.T) {
 					{"filename": "requests-2.1-py3-none-any.whl", "url": files.URL + "/f/requests-2.1-py3-none-any.whl",
 						"hashes": map[string]string{"sha256": sum([]byte("the real 2.1"))}, "yanked": "broken"},
 				}})
+		case "/simple/nohash/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<a href="` + files.URL + `/f/nohash-1.0.tar.gz">nohash-1.0.tar.gz</a>` +
+				`<a href="http://192.0.2.1/f/nohash-1.1.tar.gz#sha256=` + sum([]byte("x")) + `">nohash-1.1.tar.gz</a>`))
 		case "/simple/private-lib/":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<html><body><a href="` + files.URL + `/f/private_lib-9.0-py3-none-any.whl#sha256=` +
@@ -101,7 +105,7 @@ func TestPypiRepository(t *testing.T) {
 	a, b := nodes[0].url, nodes[1].url
 	createRepo(t, a, `{"name":"py-local","format":"pypi","kind":"local","anonymousRead":true}`)
 	createRepo(t, a, `{"name":"pypi-org","format":"pypi","kind":"remote","anonymousRead":true,
-		"remote":{"url":"`+index.URL+`","username":"u","password":"p"}}`)
+		"remote":{"url":"`+index.URL+`","username":"u","password":"p","fileHosts":["`+strings.TrimPrefix(files.URL, "http://")+`"]}}`)
 	createRepo(t, a, `{"name":"py","format":"pypi","kind":"virtual","anonymousRead":true,
 		"virtual":{"members":["py-local","pypi-org"],"defaultDeploy":"py-local"}}`)
 
@@ -109,6 +113,9 @@ func TestPypiRepository(t *testing.T) {
 	sdist := []byte("my-lib 1.0 sdist")
 	body, ct := pypiUpload(t, "My_Lib", "1.0", "my_lib-1.0.tar.gz", sdist, nil)
 	mustDo(t, 401, "POST", a+"/pypi/py/", body, map[string]string{"Content-Type": ct})
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"pia","password":"`+userPW+`"}`, admin)
+	pia := map[string]string{"Authorization": "Basic " + basic("pia", userPW)}
+	mustDo(t, 403, "POST", a+"/pypi/py/", body, with(pia, "Content-Type", ct)) // reading is not deploying
 	mustDo(t, 200, "POST", a+"/pypi/py/legacy/", body, with(admin, "Content-Type", ct))
 	mustDo(t, 200, "POST", b+"/pypi/py-local/", body, with(admin, "Content-Type", ct)) // the same file again
 	body, ct = pypiUpload(t, "my-lib", "1.0", "my_lib-1.0.tar.gz", []byte("changed"), nil)
@@ -120,6 +127,12 @@ func TestPypiRepository(t *testing.T) {
 	mustDo(t, 400, "POST", a+"/pypi/py-local/", body, with(admin, "Content-Type", ct))
 	body, ct = pypiUpload(t, "my-lib", "1.1", "other-1.1-py3-none-any.whl", []byte("whl"), nil)
 	mustDo(t, 400, "POST", a+"/pypi/py-local/", body, with(admin, "Content-Type", ct))
+	// Versions are compared and recorded in their PEP 440 normal form; others are refused.
+	body, ct = pypiUpload(t, "my-lib", "1.2.0-RC1", "my_lib-1.2.0rc1.tar.gz", []byte("rc"), nil)
+	mustDo(t, 200, "POST", a+"/pypi/py-local/", body, with(admin, "Content-Type", ct))
+	body, ct = pypiUpload(t, "my-lib", "1_0x", "my_lib-1_0x.tar.gz", []byte("odd"), nil)
+	mustDo(t, 400, "POST", a+"/pypi/py-local/", body, with(admin, "Content-Type", ct))
+	mustDo(t, 204, "DELETE", a+"/pypi/py-local/packages/my-lib/my_lib-1.2.0rc1.tar.gz", "", admin)
 	whl := []byte("my-lib 1.1 wheel")
 	body, ct = pypiUpload(t, "my-lib", "1.1", "my_lib-1.1-py3-none-any.whl", whl, nil)
 	mustDo(t, 200, "POST", a+"/pypi/py-local/", body, with(admin, "Content-Type", ct))
@@ -132,6 +145,13 @@ func TestPypiRepository(t *testing.T) {
 	}
 	if r := do(t, "GET", b+"/pypi/py/simple/My_Lib/", nil, nil); r.code != 200 || !strings.Contains(string(r.body), "Links for my-lib") {
 		t.Errorf("non-normalized name (redirected) = %d %s", r.code, r.body)
+	}
+	if r := do(t, "GET", b+"/pypi/py/simple/My_Lib", nil, nil); r.code != 200 || !strings.Contains(string(r.body), "Links for my-lib") {
+		t.Errorf("non-normalized name without a slash (redirected) = %d %s", r.code, r.body)
+	}
+	if r := mustDo(t, 200, "GET", b+"/pypi/py/simple/my-lib/?format=application/vnd.pypi.simple.v1+json", "", nil); !strings.HasPrefix(string(r.body), "{") ||
+		!strings.Contains(r.hdr.Get("Vary"), "Accept") {
+		t.Errorf("?format= with an unescaped + = %s (Vary %q)", r.body, r.hdr.Get("Vary"))
 	}
 	var sj simpleJSON
 	mustDo(t, 200, "GET", b+"/pypi/py/simple/my-lib/", "", map[string]string{"Accept": simpleAccept}).json(t, &sj)
@@ -174,6 +194,9 @@ func TestPypiRepository(t *testing.T) {
 		t.Errorf("upstream file fetched %d times", fileHits.Load())
 	}
 	mustDo(t, 502, "GET", a+"/pypi/pypi-org/packages/requests/requests-2.1-py3-none-any.whl", "", nil)
+	// Files on other hosts need a sha256, and only hosts in remote.fileHosts are contacted.
+	mustDo(t, 502, "GET", a+"/pypi/pypi-org/packages/nohash/nohash-1.0.tar.gz", "", nil)
+	mustDo(t, 502, "GET", a+"/pypi/pypi-org/packages/nohash/nohash-1.1.tar.gz", "", nil)
 	mustDo(t, 404, "GET", a+"/pypi/py/packages/requests/requests-9.9-py3-none-any.whl", "", nil)
 
 	// A locally hosted project hides the upstream's files of the same name.
@@ -186,6 +209,22 @@ func TestPypiRepository(t *testing.T) {
 	}
 	mustDo(t, 404, "GET", a+"/pypi/py/packages/private-lib/private_lib-9.0-py3-none-any.whl", "", nil)
 	mustDo(t, 200, "GET", a+"/pypi/pypi-org/packages/private-lib/private_lib-9.0-py3-none-any.whl", "", nil)
+
+	// The project list shows only what the caller may read in each member.
+	createRepo(t, a, `{"name":"py-team","format":"pypi","kind":"local"}`)
+	createRepo(t, a, `{"name":"py-priv","format":"pypi","kind":"virtual","virtual":{"members":["py-team"]}}`)
+	for _, p := range []string{"my-lib", "private-lib"} {
+		body, ct = pypiUpload(t, p, "1.0", strings.ReplaceAll(p, "-", "_")+"-1.0.tar.gz", []byte(p), nil)
+		mustDo(t, 200, "POST", a+"/pypi/py-team/", body, with(admin, "Content-Type", ct))
+	}
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"pia-virtual","repositories":["py-priv"],
+		"grants":[{"user":"pia","actions":["read"]}]}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"pia-my-lib","repositories":["py-team"],"paths":["my-lib/**"],
+		"grants":[{"user":"pia","actions":["read"]}]}`, admin)
+	if r := mustDo(t, 200, "GET", b+"/pypi/py-priv/simple/", "", pia); !strings.Contains(string(r.body), "my-lib") ||
+		strings.Contains(string(r.body), "private-lib") {
+		t.Errorf("project list with path-limited read = %s", r.body)
+	}
 
 	// The vulnerability gate.
 	feed := osvZip(t, `{"id":"PYSEC-0000-1","aliases":["CVE-2026-2222"],"modified":"2026-11-01T00:00:00Z",`+
