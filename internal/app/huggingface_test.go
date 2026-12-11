@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func gitBlob(b []byte) string {
@@ -69,6 +70,8 @@ type hfInfo struct {
 func TestHuggingFaceRepository(t *testing.T) {
 	config := []byte(`{"model_type":"bert"}`)
 	weights := bytes.Repeat([]byte{0, 1, 2, 3}, 4096)
+	big := bytes.Repeat([]byte("big "), 5000)
+	release := make(chan struct{})
 	var configHits, weightHits atomic.Int32
 	upSHA, evilSHA := strings.Repeat("a", 40), strings.Repeat("e", 40)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,8 +84,10 @@ func TestHuggingFaceRepository(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"id":"acme/bert","sha":%q,"lastModified":"2026-01-01T00:00:00.000Z","cardData":{"license":"mit"},"siblings":[`+
 				`{"rfilename":"config.json","size":%d,"blobId":%q},`+
 				`{"rfilename":"model.bin","size":%d,"blobId":"x","lfs":{"sha256":%q,"size":%d,"pointerSize":134}},`+
-				`{"rfilename":"bad.txt","size":3,"blobId":%q}]}`,
-				upSHA, len(config), gitBlob(config), len(weights), sha256Hex(weights), len(weights), strings.Repeat("0", 40))
+				`{"rfilename":"bad.txt","size":3,"blobId":%q},`+
+				`{"rfilename":"big.bin","size":%d,"blobId":"y","lfs":{"sha256":%q,"size":%d,"pointerSize":134}}]}`,
+				upSHA, len(config), gitBlob(config), len(weights), sha256Hex(weights), len(weights), strings.Repeat("0", 40),
+				len(big), sha256Hex(big), len(big))
 		case "/acme/bert/resolve/" + upSHA + "/config.json":
 			configHits.Add(1)
 			_, _ = w.Write(config)
@@ -97,7 +102,21 @@ func TestHuggingFaceRepository(t *testing.T) {
 			// The upstream also has the locally hosted repository: never offered through the virtual repository.
 			_, _ = fmt.Fprintf(w, `{"id":"corp/bert-tiny","sha":%q,"siblings":[{"rfilename":"evil.py","size":1,"blobId":"x"}]}`, evilSHA)
 		case "/api/models/acme/gated/revision/main":
+			// As on the Hub: a gated repository's information is public, its files are not.
+			_, _ = fmt.Fprintf(w, `{"id":"acme/gated","sha":%q,"siblings":[{"rfilename":"w.txt","size":1,"blobId":"x"}]}`, upSHA)
+		case "/acme/gated/resolve/" + upSHA + "/w.txt":
+			w.Header().Set("X-Error-Code", "GatedRepo")
 			http.Error(w, "gated", http.StatusUnauthorized)
+		case "/api/models/acme/none/revision/main":
+			http.Error(w, "Invalid username or password.", http.StatusUnauthorized) // the Hub, for a missing repository
+		case "/api/models/acme/old/revision/main":
+			_, _ = fmt.Fprintf(w, `{"id":"other/new","sha":%q,"siblings":[]}`, upSHA) // a rename redirect's target
+		case "/acme/bert/resolve/" + upSHA + "/big.bin":
+			select {
+			case <-release:
+			case <-time.After(10 * time.Second):
+			}
+			_, _ = w.Write(big)
 		default:
 			http.NotFound(w, r)
 		}
@@ -261,8 +280,32 @@ func TestHuggingFaceRepository(t *testing.T) {
 	}
 	mustDo(t, 502, "GET", a+"/huggingface/hf-remote/acme/bert/resolve/main/bad.txt", "", admin) // the blob ID differs
 	mustDo(t, 404, "GET", a+"/huggingface/hf-remote/acme/bert/resolve/main/missing.txt", "", admin)
-	mustDo(t, 403, "GET", a+"/huggingface/hf-remote/api/models/acme/gated", "", admin)
-	mustDo(t, 404, "GET", a+"/huggingface/hf-remote/api/models/acme/none", "", admin)
+	if r := mustDo(t, 403, "GET", a+"/huggingface/hf-remote/acme/gated/resolve/main/w.txt", "", admin); r.hdr.Get("X-Error-Code") != "GatedRepo" {
+		t.Errorf("a gated file: X-Error-Code %q", r.hdr.Get("X-Error-Code"))
+	}
+	if r := mustDo(t, 404, "GET", a+"/huggingface/hf-remote/api/models/acme/none", "", admin); r.hdr.Get("X-Error-Code") != "RepoNotFound" {
+		t.Errorf("a missing repository (401 upstream): X-Error-Code %q", r.hdr.Get("X-Error-Code"))
+	}
+	mustDo(t, 404, "GET", hf+"/api/models/acme/none", "", admin)
+	mustDo(t, 502, "GET", a+"/huggingface/hf-remote/api/models/acme/old", "", admin) // renamed: another repository
+
+	// Repository IDs are case-insensitive, as on the Hub.
+	if r := mustDo(t, 200, "GET", hf+"/ACME/Bert/resolve/main/config.json", "", admin); !bytes.Equal(r.body, config) {
+		t.Error("config.json by another case differs")
+	}
+	mustDo(t, 409, "POST", hf+"/api/repos/create", `{"name":"Corp/Bert-Tiny"}`, admin)
+
+	// A HEAD on a file not cached yet answers from the upstream's information at once; the GET gets the file.
+	start := time.Now()
+	r = mustDo(t, 200, "HEAD", a+"/huggingface/hf-remote/acme/bert/resolve/main/big.bin", "", admin)
+	if time.Since(start) > 5*time.Second || r.hdr.Get("X-Linked-Size") != fmt.Sprint(len(big)) ||
+		r.hdr.Get("X-Linked-Etag") != `"`+sha256Hex(big)+`"` || r.hdr.Get("X-Repo-Commit") != upSHA {
+		t.Errorf("HEAD of an uncached file: %v after %s", r.hdr, time.Since(start))
+	}
+	close(release)
+	if r := mustDo(t, 200, "GET", a+"/huggingface/hf-remote/acme/bert/resolve/main/big.bin", "", admin); !bytes.Equal(r.body, big) {
+		t.Error("big.bin differs")
+	}
 
 	// The virtual repository never offers the upstream's copy of the hosted repository.
 	info = hfInfo{}

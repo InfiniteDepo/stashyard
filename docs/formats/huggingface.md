@@ -18,7 +18,7 @@ hf download acme/reviews --repo-type dataset
 | Kind | Behaviour |
 | --- | --- |
 | local | Model and dataset repositories you create and commit to (`hf upload`, `HfApi.upload_folder`, `create_commit`). Each has one branch, `main`; every commit stays readable by its ID. |
-| remote | A cache of the Hub (or another server with its API). A repository's information at a branch is cached for `remote.metadataTTL` (default 10 minutes), and for good at a commit ID; a file is fetched once per commit and kept, checked against the SHA-256 (large files) or git blob ID (others) the Hub gives. |
+| remote | A cache of the Hub (or another server with its API). A repository's information at a branch is cached for `remote.metadataTTL` (default 10 minutes), and for good at a commit ID; a file is fetched once per commit and kept, checked against the SHA-256 (large files) or git blob ID (others) the Hub gives. A file's first download starts once the server has the whole file (a `HEAD` for it answers at once, from the repository's information). |
 | virtual | The first member that has a repository answers for it. A repository that a local member has is served from local members only (see below). Uploads go to the default deploy target. |
 
 ## Create repositories
@@ -34,9 +34,14 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"hfs","format":"
 ```
 
 A remote's `remote.password` is a Hub access token, sent as a bearer token; it lets the remote read gated and private
-repositories the token may read. Without one, a gated repository is refused with `403`. `remote.include` and
+repositories the token may read. Without one, a gated repository's files are refused with `403` (`GatedRepo`), and a
+repository the Hub answers `401` for (one that does not exist, or a private one) is `404` (`RepoNotFound`). A
+repository the Hub has renamed is refused (`502`): its new name may not pass `remote.include` and `remote.exclude`. `remote.include` and
 `remote.exclude` match `models/<namespace>/<name>/` and `datasets/<namespace>/<name>/` (`models/meta-llama/**`).
 Spaces are not served.
+
+Repository IDs are case-insensitive, as on the Hub: `ACME/Bert` and `acme/bert` are one repository, stored, matched
+against `remote.include` and `remote.exclude`, and given in lower case.
 
 ## Upload
 
@@ -76,7 +81,7 @@ _huggingface/<kind>/<id>/revisions/<rev>.json   a remote's cached repository inf
 ```
 
 A file unchanged by a commit is stored once, whatever the number of commits that hold it. A file's package URL is
-`pkg:huggingface/<namespace>/<name>@<commit>`. Cleanup rules never delete commits, branches or a remote's cached
+`pkg:huggingface/<namespace>/<name>@<commit>` (with `?repository_type=dataset` for a dataset's). Cleanup rules never delete commits, branches or a remote's cached
 information (a large file uploaded for a commit that never came may be deleted), and `keepLatest` keeps a
 repository's newest commits.
 

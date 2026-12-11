@@ -105,11 +105,18 @@ var unscopedTypes = map[string]bool{"cocoapods": true}
 // uploader gives, so its folder (<scope>/<name>) keeps one package's releases from counting against another's.
 var folderScopedTypes = map[string]bool{"cran": true, "swift": true}
 
+// qualifierScopedTypes are package URL types whose versions are kept per value of a qualifier: a Hugging Face
+// dataset and a model with the same ID are different repositories (repository_type).
+var qualifierScopedTypes = map[string]string{"huggingface": "repository_type"}
+
 // distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
 // distribution or branch and component, a module's system, a provider's registry), architecture and operating
 // system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
 // copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
+	if q, ok := qualifierScopedTypes[p.Type]; ok {
+		return "\x00" + p.Qualifiers.Map()[q]
+	}
 	if folderScopedTypes[p.Type] {
 		return "\x00" + path.Dir(it.Path)
 	}

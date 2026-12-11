@@ -4,6 +4,7 @@ package cleanup
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,4 +314,16 @@ func TestSwiftVersionsKeptPerPackage(t *testing.T) {
 	}
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "mona/linkedlist/1.0.0.zip")
+}
+
+func TestHuggingFaceModelsAndDatasetsKeptApart(t *testing.T) {
+	// A model and a dataset with the same ID: a newer dataset commit does not count against the model's head.
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	items := []Item{
+		item(1, "models/acme/x/"+a+"/w.bin", 3, "pkg:huggingface/acme/x@"+a),
+		item(2, "models/acme/x/"+b+"/w.bin", 2, "pkg:huggingface/acme/x@"+b),
+		item(3, "datasets/acme/x/"+c+"/d.csv", 1, "pkg:huggingface/acme/x@"+c+"?repository_type=dataset"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "models/acme/x/"+a+"/w.bin")
 }

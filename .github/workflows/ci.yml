@@ -59,6 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -81,6 +83,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -103,6 +107,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - name: Start the compose stack
         run: docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
         env:
@@ -192,6 +198,8 @@ jobs:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -228,6 +236,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
       - name: docker build
         run: docker build -t stashyard:ci .
       - name: Smoke test

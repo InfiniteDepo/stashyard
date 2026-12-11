@@ -83,6 +83,8 @@ func TestGitLFSRepository(t *testing.T) {
 			_, _ = w.Write(upObj)
 		case "/objects/bad":
 			_, _ = w.Write(badObj)
+		case "/broken/info/lfs/objects/batch":
+			http.Error(w, "down", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -186,6 +188,47 @@ func TestGitLFSRepository(t *testing.T) {
 	if r := mustDo(t, 200, "GET", lfs+"/objects/"+upOID, "", admin); !bytes.Equal(r.body, upObj) {
 		t.Errorf("direct download = %d bytes", len(r.body))
 	}
+	// An upstream that fails does not fail the batch: objects others have are served, the rest are 502 each.
+	createRepo(t, u, `{"name":"lfs-broken","format":"gitlfs","kind":"remote","remote":{"url":"`+up.URL+`/broken/info/lfs"}}`)
+	createRepo(t, u, `{"name":"lfs2","format":"gitlfs","kind":"virtual","virtual":{"members":["lfs-broken","lfs-local"]}}`)
+	b = lfsBatch{}
+	mustDo(t, 200, "POST", u+"/gitlfs/lfs2/objects/batch", lfsBatchBody("download", map[string]int{oid: len(obj), strings.Repeat("1", 64): 5}),
+		with(admin)).json(t, &b)
+	res := map[string]string{}
+	for _, o := range b.Objects {
+		if o.Error != nil {
+			res[o.OID] = fmt.Sprint(o.Error.Code)
+		} else {
+			res[o.OID] = o.Actions["download"].Href
+		}
+	}
+	if res[strings.Repeat("1", 64)] != "502" || !strings.Contains(res[oid], "/gitlfs/lfs2/objects/"+oid) {
+		t.Errorf("batch with a failing upstream = %v", got)
+	}
+	if r := mustDo(t, 200, "GET", res[oid], "", nil); !bytes.Equal(r.body, obj) {
+		t.Errorf("object through lfs2 = %d bytes", len(r.body))
+	}
+
+	// A reader limited to some objects gets the others refused one by one, in the batch as on the direct route.
+	carol := map[string]string{"Authorization": "Bearer " + userKey(t, u, "lfscarol")}
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"lfs-carol","repositories":["lfs","lfs-local","lfs-remote"],
+		"paths":["objects/`+oid[:2]+`/**"],"grants":[{"user":"lfscarol","actions":["read"]}]}`, admin)
+	other := sum([]byte("y"))
+	b = lfsBatch{}
+	mustDo(t, 200, "POST", lfs+"/objects/batch", lfsBatchBody("download", map[string]int{oid: len(obj), other: 1}), with(carol)).json(t, &b)
+	res = map[string]string{}
+	for _, o := range b.Objects {
+		if o.Error != nil {
+			res[o.OID] = fmt.Sprint(o.Error.Code)
+		} else {
+			res[o.OID] = "ok"
+		}
+	}
+	if oid[:2] != other[:2] && (res[oid] != "ok" || res[other] != "403") {
+		t.Errorf("a path-limited reader's batch = %v", got)
+	}
+	mustDo(t, 403, "GET", lfs+"/objects/"+other, "", carol)
+
 	// A download URL is for its object and its repository only.
 	mustDo(t, 401, "GET", strings.Replace(got[oid], "/gitlfs/lfs/", "/gitlfs/lfs-local/", 1), "", nil)
 

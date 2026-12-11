@@ -266,19 +266,32 @@ func (h *handler) resolveFile(w http.ResponseWriter, r *http.Request, rp *repo.R
 		h.fail(w, err)
 		return
 	}
-	var a *artifact.Artifact
-	if s.rp.Kind == repo.Remote {
+	w.Header().Set("X-Repo-Commit", s.Commit)
+	w.Header().Set("X-Linked-Etag", `"`+f.etag()+`"`)
+	w.Header().Set("X-Linked-Size", strconv.FormatInt(f.Size, 10))
+	a, err := h.svc.Artifacts.Get(r.Context(), s.rp.ID, p)
+	if errors.Is(err, artifact.ErrNotFound) && s.rp.Kind == repo.Remote {
+		if r.Method == http.MethodHead {
+			// huggingface_hub asks for a file's metadata first, and gives up after 10 seconds: answer from the
+			// upstream's information, and start the download, which the GET that follows joins.
+			go func(ctx context.Context) {
+				if _, err := h.remoteFile(ctx, s.rp, x, s.Commit, f); err != nil {
+					h.svc.Log.Warn("background fetch failed", "repo", s.rp.Name, "path", p, "err", err)
+				}
+			}(context.WithoutCancel(r.Context()))
+			w.Header().Set("ETag", `"`+f.etag()+`"`)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		a, err = h.remoteFile(r.Context(), s.rp, x, s.Commit, f)
-	} else {
-		a, err = h.svc.Artifacts.Get(r.Context(), s.rp.ID, p)
 	}
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	w.Header().Set("X-Repo-Commit", s.Commit)
-	w.Header().Set("X-Linked-Etag", `"`+f.etag()+`"`)
-	w.Header().Set("X-Linked-Size", strconv.FormatInt(f.Size, 10))
 	a.ContentType = "application/octet-stream"
 	format.ServeArtifact(w, r, h.svc, rp, a)
 }

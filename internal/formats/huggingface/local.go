@@ -152,7 +152,7 @@ func (q repoRequest) target(actor string) (hfRepo, error) {
 	if !parseID(id) || !strings.Contains(id, "/") {
 		return hfRepo{}, fmt.Errorf("%w: %q is not a repository ID (<namespace>/<name>)", httpx.ErrBadRequest, id)
 	}
-	return hfRepo{kind: kind, id: id}, nil
+	return newRepo(kind, id), nil
 }
 
 func (h *handler) readRepoRequest(r *http.Request) (hfRepo, error) {
@@ -674,6 +674,9 @@ func (h *handler) applyCommit(r *http.Request, target *repo.Repository, x hfRepo
 		case c != nil && c.upl != nil:
 			_, err = h.svc.Artifacts.Put(ctx, target.ID, p, c.upl, opts)
 		case c != nil:
+			_, err = h.svc.Artifacts.Link(ctx, target.ID, p, "sha256:"+f.LFS, opts)
+		case f.LFS != "":
+			// An unchanged large file, by its content: the parent's copy may be gone (cleanup).
 			_, err = h.svc.Artifacts.Link(ctx, target.ID, p, "sha256:"+f.LFS, opts)
 		default:
 			var old *artifact.Artifact

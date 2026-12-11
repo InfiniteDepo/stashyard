@@ -31,7 +31,7 @@ const (
 	maxLockBody = 64 << 10
 	// defaultLockLimit and maxLockLimit bound a page of locks.
 	defaultLockLimit = 100
-	maxLockLimit     = 1000
+	maxLockLimit     = 500
 )
 
 // lock is a locked file, as the locking API gives it.
@@ -87,6 +87,11 @@ func (h *handler) readLock(ctx context.Context, rp *repo.Repository, id string) 
 	if err != nil {
 		return nil, err
 	}
+	return h.lockOf(ctx, a)
+}
+
+// lockOf reads a stored lock.
+func (h *handler) lockOf(ctx context.Context, a *artifact.Artifact) (*lock, error) {
 	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
 	if err != nil {
 		return nil, err
@@ -98,7 +103,7 @@ func (h *handler) readLock(ctx context.Context, rp *repo.Repository, id string) 
 	}
 	var l lock
 	if err := json.Unmarshal(b, &l); err != nil {
-		return nil, fmt.Errorf("lock %s: %w", id, err)
+		return nil, fmt.Errorf("lock %s: %w", a.Path, err)
 	}
 	return &l, nil
 }
@@ -163,38 +168,34 @@ func (h *handler) createLock(w http.ResponseWriter, r *http.Request, rp *repo.Re
 	writeJSON(w, http.StatusCreated, map[string]any{"lock": l})
 }
 
-// locks returns a page of target's locks after cursor (a lock ID), at most limit, and the next page's cursor.
+// locks returns a page of target's locks after cursor (a lock ID), at most limit, in ID order, and the next page's
+// cursor (empty after the last page).
 func (h *handler) locks(ctx context.Context, target *repo.Repository, cursor string, limit int) ([]*lock, string, error) {
-	var out []*lock
-	after := locksDir
+	after := ""
 	if cursor != "" {
 		if !validLockID(cursor) {
 			return nil, "", fmt.Errorf("%w: invalid cursor", httpx.ErrBadRequest)
 		}
 		after = lockPath(cursor)
 	}
-	paths, err := h.svc.Artifacts.Paths(ctx, target.ID, locksDir, maxLockLimit*10)
+	page, err := h.svc.Artifacts.List(ctx, target.ID, locksDir, after, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
-	for _, p := range paths {
-		if (cursor != "" && p.Path <= after) || !strings.HasSuffix(p.Path, ".json") {
-			continue
-		}
-		if len(out) == limit {
-			return out, out[len(out)-1].ID, nil
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(p.Path, locksDir), ".json")
-		l, err := h.readLock(ctx, target, id)
-		if errors.Is(err, artifact.ErrNotFound) {
-			continue // unlocked meanwhile
-		}
+	next := ""
+	if len(page) > limit {
+		page = page[:limit]
+		next = strings.TrimSuffix(strings.TrimPrefix(page[limit-1].Path, locksDir), ".json")
+	}
+	out := make([]*lock, 0, len(page))
+	for _, a := range page {
+		l, err := h.lockOf(ctx, a)
 		if err != nil {
 			return nil, "", err
 		}
 		out = append(out, l)
 	}
-	return out, "", nil
+	return out, next, nil
 }
 
 func lockLimit(s string) (int, error) {

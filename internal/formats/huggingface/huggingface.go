@@ -65,6 +65,11 @@ type hfRepo struct {
 	kind, id string
 }
 
+// newRepo names a repository. IDs are case-insensitive, as on the Hub (which redirects OPENAI-COMMUNITY/GPT2 to
+// openai-community/gpt2): they are kept in lower case, so storage, remote.include and remote.exclude, and a local
+// member's precedence over remotes see one repository whatever the case it is asked for in.
+func newRepo(kind, id string) hfRepo { return hfRepo{kind: kind, id: strings.ToLower(id)} }
+
 // prefix is the folder of the repository's files: <kind>/<id>/.
 func (x hfRepo) prefix() string { return x.kind + "/" + x.id + "/" }
 
@@ -108,7 +113,15 @@ func validFile(p string) bool {
 	return true
 }
 
-func purlOf(x hfRepo, commit string) string { return "pkg:huggingface/" + x.id + "@" + commit }
+// purlOf is a file's package URL. A dataset's says so (repository_type=dataset), so that a model and a dataset with
+// the same ID are different packages, whose commits cleanup counts apart.
+func purlOf(x hfRepo, commit string) string {
+	p := "pkg:huggingface/" + x.id + "@" + commit
+	if x.kind == "datasets" {
+		p += "?repository_type=dataset"
+	}
+	return p
+}
 
 // Format implements format.Format.
 type Format struct{}
@@ -185,7 +198,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, notFound)
 			return
 		}
-		h.lfsPut(w, r, rp, hfRepo{kind: segs[2], id: strings.Join(id, "/")}, oid)
+		h.lfsPut(w, r, rp, newRepo(segs[2], strings.Join(id, "/")), oid)
 	case len(segs) >= 3 && segs[0] == "api" && kinds[segs[1]] != "":
 		h.api(w, r, rp, segs[1], segs[2:])
 	default:
@@ -202,7 +215,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, notFound)
 				return
 			}
-			h.lfsBatch(w, r, rp, hfRepo{kind: kind, id: strings.Join(id, "/")})
+			h.lfsBatch(w, r, rp, newRepo(kind, strings.Join(id, "/")))
 			return
 		}
 		id, rest, ok := splitID(segs, "resolve")
@@ -215,7 +228,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, notFound)
 			return
 		}
-		h.resolveFile(w, r, rp, hfRepo{kind: kind, id: strings.Join(id, "/")}, rest[1], file)
+		h.resolveFile(w, r, rp, newRepo(kind, strings.Join(id, "/")), rest[1], file)
 	}
 }
 
@@ -228,7 +241,7 @@ func (h *handler) api(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 		h.fail(w, notFound)
 		return
 	}
-	x := hfRepo{kind: kind, id: strings.Join(id, "/")}
+	x := newRepo(kind, strings.Join(id, "/"))
 	switch {
 	case len(rest) == 0 && get:
 		h.info(w, r, rp, x, mainBranch)

@@ -40,11 +40,14 @@ type object struct {
 // transferToken is what a transfer URL carries: git lfs sends an upload or download to it with the action's
 // headers only, so the URL itself grants that transfer of that object, for transferTTL.
 type transferToken struct {
-	Op      string `json:"p"`
-	Repo    int64  `json:"r"`
-	OID     string `json:"o"`
-	Size    int64  `json:"s"`
-	Actor   string `json:"a"`
+	Op    string `json:"p"`
+	Repo  int64  `json:"r"`
+	OID   string `json:"o"`
+	Size  int64  `json:"s"`
+	Actor string `json:"a"`
+	// Member is the repository the batch API found a download's object in: through a virtual repository, the
+	// download is served from it alone, as the batch checked the caller may read it there.
+	Member  string `json:"m,omitempty"`
 	Expires int64  `json:"e"`
 }
 
@@ -103,9 +106,9 @@ func cutDot(s string) (string, string, bool) {
 	return "", "", false
 }
 
-func (h *handler) transferURL(r *http.Request, rp *repo.Repository, op string, o object) (map[string]any, error) {
+func (h *handler) transferURL(r *http.Request, rp *repo.Repository, op string, o object, member string) (map[string]any, error) {
 	tok, err := h.sign(transferToken{Op: op, Repo: rp.ID, OID: o.OID, Size: o.Size, Actor: h.svc.Auth.Actor(r),
-		Expires: time.Now().Add(transferTTL).Unix()})
+		Member: member, Expires: time.Now().Add(transferTTL).Unix()})
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +167,7 @@ func (h *handler) batchUpload(r *http.Request, rp *repo.Repository, objs []objec
 	if err != nil {
 		return nil, err
 	}
-	if err := h.authorizeAll(r, []*repo.Repository{rp, target}, "objects/", auth.Deploy); err != nil {
+	if err := h.authorizeAll(r, []*repo.Repository{rp, target}, "", auth.Deploy); err != nil {
 		return nil, err
 	}
 	out := make([]map[string]any, 0, len(objs))
@@ -172,6 +175,9 @@ func (h *handler) batchUpload(r *http.Request, rp *repo.Repository, objs []objec
 		switch {
 		case !oidRE.MatchString(o.OID) || o.Size < 0:
 			out = append(out, objectError(o, http.StatusUnprocessableEntity, "invalid object"))
+			continue
+		case h.authorizeAll(r, []*repo.Repository{rp, target}, objectPath(o.OID), auth.Deploy) != nil:
+			out = append(out, objectError(o, http.StatusForbidden, "you may not upload this object"))
 			continue
 		case target.Local.MaxUploadSize > 0 && o.Size > target.Local.MaxUploadSize:
 			out = append(out, objectError(o, http.StatusUnprocessableEntity, "the object is larger than the repository accepts"))
@@ -185,7 +191,7 @@ func (h *handler) batchUpload(r *http.Request, rp *repo.Repository, objs []objec
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return nil, err
 		default:
-			if e["actions"], err = h.transferURL(r, rp, "upload", o); err != nil {
+			if e["actions"], err = h.transferURL(r, rp, "upload", o, ""); err != nil {
 				return nil, err
 			}
 		}
@@ -195,30 +201,34 @@ func (h *handler) batchUpload(r *http.Request, rp *repo.Repository, objs []objec
 }
 
 func (h *handler) batchDownload(r *http.Request, rp *repo.Repository, objs []object) ([]map[string]any, error) {
-	if err := h.svc.Auth.Authorize(r, rp, "objects/", auth.Read); err != nil {
+	if err := h.svc.Auth.Authorize(r, rp, "", auth.Read); err != nil {
 		return nil, err
 	}
 	var valid []object
 	for _, o := range objs {
-		if oidRE.MatchString(o.OID) && o.Size >= 0 {
+		if oidRE.MatchString(o.OID) && o.Size >= 0 && h.svc.Auth.Authorize(r, rp, objectPath(o.OID), auth.Read) == nil {
 			valid = append(valid, o)
 		}
 	}
-	found, err := h.locate(r, rp, valid, 0)
+	found, failed, err := h.locate(r, rp, valid, 0)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]map[string]any, 0, len(objs))
 	for _, o := range objs {
-		size, ok := found[o.OID]
+		l, ok := found[o.OID]
 		switch {
 		case !oidRE.MatchString(o.OID) || o.Size < 0:
 			out = append(out, objectError(o, http.StatusUnprocessableEntity, "invalid object"))
+		case h.svc.Auth.Authorize(r, rp, objectPath(o.OID), auth.Read) != nil:
+			out = append(out, objectError(o, http.StatusForbidden, "you may not download this object"))
+		case !ok && failed[o.OID]:
+			out = append(out, objectError(o, http.StatusBadGateway, "the upstream could not be asked for this object"))
 		case !ok:
 			out = append(out, objectError(o, http.StatusNotFound, "object does not exist"))
 		default:
-			o.Size = size
-			actions, err := h.transferURL(r, rp, "download", o)
+			o.Size = l.size
+			actions, err := h.transferURL(r, rp, "download", o, l.member)
 			if err != nil {
 				return nil, err
 			}
@@ -228,11 +238,19 @@ func (h *handler) batchDownload(r *http.Request, rp *repo.Repository, objs []obj
 	return out, nil
 }
 
-// locate finds which objects rp has (stored, cached, or on a remote's upstream), with their sizes. Through a
-// virtual repository, members the caller may not read are not asked.
-func (h *handler) locate(r *http.Request, rp *repo.Repository, objs []object, depth int) (map[string]int64, error) {
+// located is where locate found an object: its size, and the local or remote repository that has it.
+type located struct {
+	size   int64
+	member string
+}
+
+// locate finds which objects rp has (stored, cached, or on a remote's upstream), with their sizes and the
+// repository that has each. Through a virtual repository, members are asked only for the objects the caller may
+// read in them. An upstream that cannot be asked does not fail the batch: its objects are reported as failed (when
+// no other member has them), and the other members are still asked.
+func (h *handler) locate(r *http.Request, rp *repo.Repository, objs []object, depth int) (map[string]located, map[string]bool, error) {
 	ctx := r.Context()
-	out := map[string]int64{}
+	out, failed := map[string]located{}, map[string]bool{}
 	switch rp.Kind {
 	case repo.Local, repo.Remote:
 		var missing []object
@@ -240,49 +258,58 @@ func (h *handler) locate(r *http.Request, rp *repo.Repository, objs []object, de
 			a, err := h.svc.Artifacts.Get(ctx, rp.ID, objectPath(o.OID))
 			switch {
 			case err == nil:
-				out[o.OID] = a.Size
+				out[o.OID] = located{a.Size, rp.Name}
 			case errors.Is(err, artifact.ErrNotFound):
 				missing = append(missing, o)
 			default:
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if rp.Kind == repo.Remote && len(missing) > 0 && !rp.Remote.Offline {
 			actions, err := h.upstreamBatch(ctx, rp, missing)
-			if err != nil && !isNotFound(err) {
-				return nil, err
-			}
-			for oid, a := range actions {
-				out[oid] = a.size
+			switch {
+			case err != nil && !isNotFound(err):
+				h.svc.Log.Warn("upstream batch failed", "repo", rp.Name, "err", err)
+				for _, o := range missing {
+					failed[o.OID] = true
+				}
+			case err == nil:
+				for oid, a := range actions {
+					out[oid] = located{a.size, rp.Name}
+				}
 			}
 		}
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
-			return out, nil
+			return out, failed, nil
 		}
 		for _, m := range h.allMembers(ctx, rp) {
 			var rest []object
 			for _, o := range objs {
-				if _, ok := out[o.OID]; !ok {
+				if _, ok := out[o.OID]; !ok && h.svc.Auth.Authorize(r, m, objectPath(o.OID), auth.Read) == nil {
 					rest = append(rest, o)
 				}
 			}
 			if len(rest) == 0 {
-				break
-			}
-			if h.svc.Auth.Authorize(r, m, "objects/", auth.Read) != nil {
 				continue
 			}
-			got, err := h.locate(r, m, rest, depth+1)
+			got, bad, err := h.locate(r, m, rest, depth+1)
 			if err != nil {
-				return nil, err
+				h.svc.Log.Warn("a member could not be asked for objects", "repo", rp.Name, "member", m.Name, "err", err)
+				for _, o := range rest {
+					failed[o.OID] = true
+				}
+				continue
 			}
-			for oid, size := range got {
-				out[oid] = size
+			for oid, l := range got {
+				out[oid] = l
+			}
+			for oid := range bad {
+				failed[oid] = true
 			}
 		}
 	}
-	return out, nil
+	return out, failed, nil
 }
 
 // upload stores an object sent to an upload URL the batch API gave (or, with credentials, to the object's URL),
@@ -343,14 +370,23 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 // download serves an object, from a download URL the batch API gave or with credentials.
 func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repository, oid string) {
 	size := int64(-1)
-	trusted := false
+	from := rp
 	if tok := r.URL.Query().Get("token"); tok != "" {
 		t, err := h.openToken(tok, "download", rp, oid)
 		if err != nil {
 			h.fail(w, err)
 			return
 		}
-		size, trusted = t.Size, true
+		size = t.Size
+		if t.Member != "" && t.Member != rp.Name {
+			// The member the batch API found the object in, and checked the caller may read it in.
+			m, err := h.svc.Repos.Get(r.Context(), t.Member)
+			if err != nil || m.Format != Name || m.Kind == repo.Virtual {
+				h.fail(w, fmt.Errorf("%w: %s", artifact.ErrNotFound, objectPath(oid)))
+				return
+			}
+			from = m
+		}
 	} else if err := h.svc.Auth.Authorize(r, rp, objectPath(oid), auth.Read); err != nil {
 		h.fail(w, err)
 		return
@@ -358,7 +394,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 	if s, err := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64); err == nil && size < 0 {
 		size = s
 	}
-	a, err := h.resolve(r, rp, oid, size, 0, trusted)
+	a, err := h.resolve(r, from, oid, size, 0)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -367,9 +403,9 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 	format.ServeArtifact(w, r, h.svc, rp, a)
 }
 
-// resolve finds an object in rp: stored, cached, or (for a remote) fetched. trusted skips the members' permission
-// checks, which the batch API made when it gave the download URL.
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, oid string, size int64, depth int, trusted bool) (*artifact.Artifact, error) {
+// resolve finds an object in rp: stored, cached, or (for a remote) fetched. Through a virtual repository, members
+// the caller may not read the object in are not asked.
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, oid string, size int64, depth int) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	p := objectPath(oid)
 	switch rp.Kind {
@@ -383,10 +419,10 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, oid string, size
 		}
 		var firstErr error
 		for _, m := range h.allMembers(ctx, rp) {
-			if !trusted && h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
+			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, m, oid, size, depth+1, trusted)
+			a, err := h.resolve(r, m, oid, size, depth+1)
 			if err == nil {
 				return a, nil
 			}

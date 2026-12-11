@@ -147,6 +147,7 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link st
 
 // upstreamInfo is what the Hub says of a repository at a revision (with blobs=true).
 type upstreamInfo struct {
+	ID           string `json:"id"`
 	SHA          string `json:"sha"`
 	LastModified string `json:"lastModified"`
 	Siblings     []struct {
@@ -184,7 +185,12 @@ func (h *handler) remoteSnapshot(ctx context.Context, rp *repo.Repository, x hfR
 	}
 	link := strings.TrimSuffix(rp.Remote.URL, "/") + "/api/" + x.kind + "/" + x.id + "/revision/" + url.PathEscape(rev) + "?blobs=true"
 	b, err := h.cachedDoc(ctx, rp, x.meta()+"revisions/"+url.PathEscape(rev)+".json", link, ttl, func(b []byte) error {
-		_, err := parseInfo(b)
+		d, err := parseInfo(b)
+		// The Hub redirects a renamed repository to its new name: that is another repository, which
+		// remote.include, remote.exclude and local members' precedence were not checked against.
+		if err == nil && d.ID != "" && !strings.EqualFold(d.ID, x.id) {
+			return fmt.Errorf("the upstream answered for %s, not %s (renamed?)", d.ID, x.id)
+		}
 		return err
 	})
 	switch {
@@ -192,9 +198,12 @@ func (h *handler) remoteSnapshot(ctx context.Context, rp *repo.Repository, x hfR
 		return nil, repoNotFound(x)
 	case errors.Is(err, remote.ErrNotFound):
 		return nil, &hubError{"RevisionNotFound", fmt.Errorf("%w: %s at %s not found upstream", artifact.ErrNotFound, x.id, rev)}
+	case errors.Is(err, remote.ErrAuth) && rp.Remote.SealedPassword() == "":
+		// Without a token, the Hub answers 401 for a repository that does not exist (and for a private one);
+		// a gated repository's information is public.
+		return nil, repoNotFound(x)
 	case errors.Is(err, remote.ErrAuth):
-		return nil, &hubError{"GatedRepo", fmt.Errorf("%w: the upstream refuses %s (gated or private: the remote needs a token that may read it)",
-			auth.ErrForbidden, x.id)}
+		return nil, gated(x)
 	case err != nil:
 		return nil, err
 	}
@@ -271,12 +280,21 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, x hfRepo,
 		return nil
 	}
 	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+		if errors.Is(err, remote.ErrAuth) {
+			return nil, gated(x) // a gated repository's files need a token with access
+		}
 		return nil, err
 	}
 	if h.svc.Gate != nil {
 		h.svc.Gate.Changed()
 	}
 	return h.svc.Artifacts.Get(ctx, rp.ID, p)
+}
+
+// gated is the Hub's answer for a repository the upstream will not let the remote read.
+func gated(x hfRepo) error {
+	return &hubError{"GatedRepo", fmt.Errorf("%w: the upstream refuses %s (gated or private: the remote needs a token that may read it)",
+		auth.ErrForbidden, x.id)}
 }
 
 // blobIDOf computes an upload's git blob ID.

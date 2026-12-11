@@ -60,7 +60,11 @@ The batch API answers an upload with a URL for each object the repository does n
 in that repository, for an hour, and is signed by a key derived from the server's master key (so transfers need
 one). An upload must match the object's SHA-256 and size; anything else is refused with `400`. An object can also
 be downloaded, or uploaded, at `/gitlfs/<repository>/objects/<oid>` with credentials. Only SHA-256 object IDs are
-supported, and objects through a virtual repository come from members the caller may read.
+supported. Each object is checked against the caller's permissions on its own path (`objects/<aa>/<bb>/<oid>`): one
+the caller may not read or upload gets a `403` error of its own. Through a virtual repository, objects come from
+members the caller may read them in, and a download URL serves its object from the member the batch API found it in.
+A remote whose upstream cannot be asked does not fail the batch: its objects that no other member has get a `502`
+error each.
 
 ## Locks
 
@@ -74,8 +78,7 @@ git lfs unlock --force model.bin    # another user's lock
 A lock is on a path, for the user who took it. A second lock on the same path is refused with the existing lock.
 On push, `git lfs` gives the pushing user's locks and others' (set `lfs.locksverify true` to have it refuse to push
 files others hold). Locking and unlocking need the deploy permission on the path; unlocking another user's lock needs
-the delete permission as well. Locks belong to one repository and are not tied to a branch. Listings give up to the
-first 10,000 locks.
+the delete permission as well. Locks belong to one repository and are not tied to a branch.
 
 ## Storage layout
 
