@@ -104,6 +104,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/cocoapods.sh
 	test/clients/pub.sh
 	test/clients/swift.sh
+	test/clients/cran.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

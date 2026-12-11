@@ -451,6 +451,25 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "cran": {
+      // R takes credentials from the repository URL.
+      const repos = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");
+      const out: Snippet[] = [
+        {
+          title:
+            "Use the repository (in ~/.Rprofile; write your user name and API key in place of $USER and $API_KEY)",
+          code: `options(repos = c(stashyard = "${repos}"))`,
+        },
+        { title: "Install a package", code: 'install.packages("mypackage")' },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a source package built with R CMD build",
+          code: `curl -f -u "$USER:$API_KEY" -T mypackage_1.0.0.tar.gz ${url}/src/contrib/mypackage_1.0.0.tar.gz`,
+        });
+      }
+      return out;
+    }
     case "swift": {
       const out: Snippet[] = [];
       if (!rp.anonymousRead || rp.kind !== "remote") {

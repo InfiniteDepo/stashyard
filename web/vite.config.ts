@@ -13,6 +13,7 @@ const proxied = [
   "/conan",
   "/cocoapods",
   "/conda",
+  "/cran",
   "/generic",
   "/go",
   "/helm",

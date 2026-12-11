@@ -292,3 +292,14 @@ func TestCocoaPodsVersionsOrderByVersion(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "Lib/1.9.0/Lib-1.9.0.tar.gz")
 }
+
+func TestCRANVersionsKeptPerDirectory(t *testing.T) {
+	items := []Item{
+		item(1, "src/contrib/R6_2.6.1.tar.gz", 1, "pkg:cran/R6@2.6.1"),
+		item(2, "src/contrib/R6_2.10.0.tar.gz", 2, "pkg:cran/R6@2.10.0"),
+		item(3, "bin/windows/contrib/4.5/R6_2.6.1.zip", 3, "pkg:cran/R6@2.6.1"),
+		item(4, "bin/windows/contrib/4.6/R6_2.10.0.zip", 4, "pkg:cran/R6@2.10.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "src/contrib/R6_2.6.1.tar.gz")
+}

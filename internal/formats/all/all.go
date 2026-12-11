@@ -14,6 +14,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/composer"
 	"github.com/infinitedepo/stashyard/internal/formats/conan"
 	"github.com/infinitedepo/stashyard/internal/formats/conda"
+	"github.com/infinitedepo/stashyard/internal/formats/cran"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
@@ -54,5 +55,6 @@ func Register() {
 		format.Register(cocoapods.Format{})
 		format.Register(pub.Format{})
 		format.Register(swift.Format{})
+		format.Register(cran.Format{})
 	})
 }

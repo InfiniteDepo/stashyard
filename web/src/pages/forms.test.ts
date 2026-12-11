@@ -215,6 +215,27 @@ describe("helpers", () => {
     expect(remote).not.toContain("conan upload");
   });
 
+  it("configures cran", () => {
+    const virt: Repository = { name: "crans", format: "cran", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain(
+      'options(repos = c(stashyard = "https://$USER:$API_KEY@registry.example.org/cran/crans"))',
+    );
+    expect(all).toContain(
+      'curl -f -u "$USER:$API_KEY" -T mypackage_1.0.0.tar.gz https://registry.example.org/cran/crans/src/contrib/mypackage_1.0.0.tar.gz',
+    );
+    const cache: Repository = { name: "cran-remote", format: "cran", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).toContain(
+      'options(repos = c(stashyard = "https://registry.example.org/cran/cran-remote"))',
+    );
+    expect(remote).not.toContain("curl");
+  });
+
   it("configures swift", () => {
     const virt: Repository = { name: "swifts", format: "swift", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

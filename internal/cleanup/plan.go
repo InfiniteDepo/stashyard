@@ -99,11 +99,19 @@ var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rp
 // cannot scope versions.
 var unscopedTypes = map[string]bool{"cocoapods": true}
 
+// folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
+// a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest
+// binary for one R version says nothing of another.
+var folderScopedTypes = map[string]bool{"cran": true}
+
 // distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
 // distribution or branch and component, a module's system, a provider's registry), architecture and operating
 // system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
 // copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
+	if folderScopedTypes[p.Type] {
+		return "\x00" + path.Dir(it.Path)
+	}
 	if _, ok := fallbackEcosystems[p.Type]; !ok || unscopedTypes[p.Type] {
 		return ""
 	}
