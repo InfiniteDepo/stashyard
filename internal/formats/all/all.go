@@ -17,6 +17,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/cran"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
+	"github.com/infinitedepo/stashyard/internal/formats/gitlfs"
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
 	"github.com/infinitedepo/stashyard/internal/formats/helm"
 	"github.com/infinitedepo/stashyard/internal/formats/huggingface"
@@ -58,5 +59,6 @@ func Register() {
 		format.Register(swift.Format{})
 		format.Register(cran.Format{})
 		format.Register(huggingface.Format{})
+		format.Register(gitlfs.Format{})
 	})
 }

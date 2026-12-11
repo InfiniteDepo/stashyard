@@ -470,6 +470,32 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "gitlfs": {
+      const out: Snippet[] = [
+        {
+          title: "Point a Git repository's large files at the repository",
+          code: `git config -f .lfsconfig lfs.url ${url}\ngit add .lfsconfig`,
+        },
+      ];
+      if (!rp.anonymousRead) {
+        // git lfs asks git's credential helper; store the key as the password for the server's host.
+        const u = new URL(url);
+        const cred = `protocol=${u.protocol.slice(0, -1)}\\nhost=${u.host}\\nusername=$USER\\npassword=%s\\n\\n`;
+        out.push({
+          title: "Give git lfs your API key (as the password, with any user name)",
+          code: `git config --global credential.helper store\nprintf '${cred}' "$API_KEY" | git credential approve`,
+        });
+      }
+      out.push(
+        rp.kind === "remote"
+          ? { title: "Fetch the objects of a checkout", code: "git lfs pull" }
+          : {
+              title: "Track, push and lock large files",
+              code: 'git lfs track "*.bin"\ngit push\ngit lfs lock model.bin',
+            },
+      );
+      return out;
+    }
     case "cran": {
       // R takes credentials from the repository URL.
       const repos = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");

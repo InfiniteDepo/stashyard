@@ -38,7 +38,12 @@ func TestSealOpen(t *testing.T) {
 	if _, err := other.Open(s1); err == nil {
 		t.Error("Open with the wrong master key should fail")
 	}
-	tampered := s1[:len(s1)-2] + "AA"
+	// Change the last two characters (to ones they are not: "AA" alone is no change when s1 ends in it).
+	tail := "AA"
+	if strings.HasSuffix(s1, tail) {
+		tail = "BB"
+	}
+	tampered := s1[:len(s1)-2] + tail
 	if _, err := box.Open(tampered); err == nil {
 		t.Error("Open of tampered value should fail")
 	}

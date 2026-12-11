@@ -236,6 +236,23 @@ describe("helpers", () => {
     expect(remote).not.toContain("hf upload");
   });
 
+  it("configures gitlfs", () => {
+    const virt: Repository = { name: "lfs", format: "gitlfs", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("git config -f .lfsconfig lfs.url https://registry.example.org/gitlfs/lfs");
+    expect(all).toContain("protocol=https\\nhost=registry.example.org\\n");
+    expect(all).toContain("git lfs lock model.bin");
+    const cache: Repository = { name: "lfs-remote", format: "gitlfs", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("git credential");
+    expect(remote).not.toContain("git lfs lock");
+    expect(remote).toContain("git lfs pull");
+  });
+
   it("configures cran", () => {
     const virt: Repository = { name: "crans", format: "cran", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")
