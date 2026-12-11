@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package repo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/cache"
+	"github.com/infinitedepo/stashyard/internal/notify"
+	"github.com/infinitedepo/stashyard/internal/secret"
+)
+
+// Topic is the notification topic for repository changes.
+const Topic = "repo"
+
+// cacheTTL bounds how stale a node's view of a repository can be if a notification is missed.
+const cacheTTL = 30 * time.Second
+
+// Store reads and writes repository definitions, caching them per node.
+type Store struct {
+	pool        *pgxpool.Pool
+	box         *secret.Box
+	cache       *cache.Cache[*Repository]
+	formatKnown func(string) bool
+}
+
+// NewStore returns a Store. formatKnown reports whether a format is registered. If bus is non-nil, the store's
+// cache is invalidated by changes made on any node.
+func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown func(string) bool) *Store {
+	s := &Store{pool: pool, box: box, cache: cache.New[*Repository](cacheTTL), formatKnown: formatKnown}
+	if bus != nil {
+		bus.Subscribe(Topic, func(name string) {
+			s.cache.Delete(name)
+			// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
+			s.cache.Clear()
+		})
+		bus.OnReset(s.cache.Clear)
+	}
+	return s
+}
+
+// Box returns the secret box used for upstream credentials.
+func (s *Store) Box() *secret.Box { return s.box }
+
+// Get returns a repository by name.
+func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
+	if r, ok := s.cache.Get(name); ok {
+		return r.Clone(), nil
+	}
+	r, err := s.load(ctx, s.pool, name)
+	if err != nil {
+		return nil, err
+	}
+	s.cache.Set(name, r)
+	return r.Clone(), nil
+}
+
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func (s *Store) load(ctx context.Context, q querier, name string) (*Repository, error) {
+	var (
+		r   Repository
+		raw []byte
+	)
+	err := q.QueryRow(ctx, `SELECT id, name, format, kind, description, config, created_at, updated_at
+		FROM repositories WHERE name = $1`, name).
+		Scan(&r.ID, &r.Name, &r.Format, &r.Kind, &r.Description, &raw, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sc storedConfig
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return nil, fmt.Errorf("decode config of %s: %w", name, err)
+	}
+	var members []string
+	if r.Kind == Virtual {
+		rows, err := q.Query(ctx, `SELECT m.name FROM virtual_members v JOIN repositories m ON m.id = v.member_id
+			WHERE v.virtual_id = $1 ORDER BY v.position`, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		if members, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return nil, err
+		}
+	}
+	r.fromStored(sc, members)
+	return &r, nil
+}
+
+// List returns every repository ordered by name.
+func (s *Store) List(ctx context.Context) ([]*Repository, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name FROM repositories ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Repository, 0, len(names))
+	for _, n := range names {
+		r, err := s.Get(ctx, n)
+		if errors.Is(err, ErrNotFound) {
+			continue // deleted meanwhile
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// Create stores a new repository.
+func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) {
+	if err := r.validate(s.formatKnown); err != nil {
+		return nil, err
+	}
+	if err := s.sealPassword(r, nil); err != nil {
+		return nil, err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		cfg, _ := json.Marshal(r.toStored())
+		err := tx.QueryRow(ctx, `INSERT INTO repositories (name, format, kind, description, config)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id`, r.Name, r.Format, r.Kind, r.Description, cfg).Scan(&r.ID)
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: %s", ErrExists, r.Name)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.writeMembers(ctx, tx, r); err != nil {
+			return err
+		}
+		return notify.Publish(ctx, tx, Topic, r.Name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.cache.Clear()
+	return s.Get(ctx, r.Name)
+}
+
+// Update replaces a repository's configuration. Name, format and kind cannot change.
+func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Repository, error) {
+	r.Name = name
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		cur, err := s.load(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM repositories WHERE id = $1 FOR UPDATE", cur.ID); err != nil {
+			return err
+		}
+		if r.Format == "" {
+			r.Format = cur.Format
+		}
+		if r.Kind == "" {
+			r.Kind = cur.Kind
+		}
+		if r.Format != cur.Format || r.Kind != cur.Kind {
+			return invalid("format and kind cannot be changed; create a new repository instead")
+		}
+		if err := r.validate(s.formatKnown); err != nil {
+			return err
+		}
+		if err := s.sealPassword(r, cur.Remote); err != nil {
+			return err
+		}
+		r.ID = cur.ID
+		cfg, _ := json.Marshal(r.toStored())
+		if _, err := tx.Exec(ctx, `UPDATE repositories SET description = $2, config = $3, updated_at = now()
+			WHERE id = $1`, r.ID, r.Description, cfg); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM virtual_members WHERE virtual_id = $1", r.ID); err != nil {
+			return err
+		}
+		if err := s.writeMembers(ctx, tx, r); err != nil {
+			return err
+		}
+		return notify.Publish(ctx, tx, Topic, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.cache.Clear()
+	return s.Get(ctx, name)
+}
+
+// Delete removes a repository and its artifacts. Blobs are reclaimed later by garbage collection.
+func (s *Store) Delete(ctx context.Context, name string) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE name = $1", name)
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("%w: %s", ErrInUse, name)
+		}
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: %s", ErrNotFound, name)
+		}
+		return notify.Publish(ctx, tx, Topic, name)
+	})
+	if err == nil {
+		s.cache.Clear()
+	}
+	return err
+}
+
+func (s *Store) writeMembers(ctx context.Context, tx pgx.Tx, r *Repository) error {
+	if r.Kind != Virtual {
+		return nil
+	}
+	for i, m := range r.Virtual.Members {
+		var (
+			id     int64
+			format string
+			kind   Kind
+		)
+		err := tx.QueryRow(ctx, "SELECT id, format, kind FROM repositories WHERE name = $1", m).Scan(&id, &format, &kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return invalid("member %q does not exist", m)
+		}
+		if err != nil {
+			return err
+		}
+		if format != r.Format {
+			return invalid("member %q is a %s repository; members must have format %s", m, format, r.Format)
+		}
+		if m == r.Virtual.DefaultDeploy && kind != Local {
+			return invalid("virtual.defaultDeploy %q must be a local repository", m)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO virtual_members (virtual_id, member_id, position) VALUES ($1, $2, $3)",
+			r.ID, id, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sealPassword encrypts a newly supplied password, or carries over the stored one when none was supplied.
+func (s *Store) sealPassword(r *Repository, cur *RemoteConfig) error {
+	if r.Remote == nil {
+		return nil
+	}
+	switch {
+	case r.Remote.Password == nil:
+		if cur != nil {
+			r.Remote.sealedPassword = cur.sealedPassword
+		}
+	case *r.Remote.Password == "":
+		r.Remote.sealedPassword = ""
+	default:
+		sealed, err := s.box.Seal(*r.Remote.Password)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		r.Remote.sealedPassword = sealed
+	}
+	r.Remote.Password = nil
+	return nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505"
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23503"
+}
