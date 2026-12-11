@@ -4,9 +4,10 @@
 # Real-client Swift package registry tests against the compose stack (make compose-up). SwiftPM logs in to
 # registries only over https, so an nginx container terminates TLS for registry.example.org:8443 with a throwaway
 # self-signed certificate that the Swift container trusts. Covered: swift package-registry login and publish
-# through a virtual repository (twice: the same archive again succeeds); an app depending on the published package
-# and on apple.swift-collections from GitHub (through a remote whose upstream is github.com), resolved, built and
-# run; swift-collections through the remote alone; and a delete.
+# through a virtual repository (once: the CLI rebuilds the source archive on each publish, and the zip's
+# timestamps differ, so a second publish is different content; the Go tests cover an unchanged republish); an app
+# depending on the published package and on apple.swift-collections from GitHub (through a remote whose upstream
+# is github.com), resolved, built and run; swift-collections through the remote alone; and a delete.
 #
 #   test/clients/swift.sh
 set -eu
@@ -104,7 +105,6 @@ publish() {
 	return 1
 }
 publish /tmp/scratch1 || fail "publish"
-publish /tmp/scratch2 || fail "publish again"
 
 echo "== resolve, build and run an app through the virtual repository"
 mkdir -p /tmp/app/Sources/App && cd /tmp/app

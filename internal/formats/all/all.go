@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
 	"github.com/infinitedepo/stashyard/internal/formats/swift"
 	"github.com/infinitedepo/stashyard/internal/formats/terraform"
+	"github.com/infinitedepo/stashyard/internal/formats/vagrant"
 )
 
 var once sync.Once
@@ -62,5 +63,6 @@ func Register() {
 		format.Register(huggingface.Format{})
 		format.Register(gitlfs.Format{})
 		format.Register(ansible.Format{})
+		format.Register(vagrant.Format{})
 	})
 }

@@ -257,6 +257,28 @@ describe("helpers", () => {
     expect(remote).not.toContain("collection publish");
   });
 
+  it("configures vagrant", () => {
+    const virt: Repository = { name: "vagrants", format: "vagrant", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("export VAGRANT_SERVER_URL=https://registry.example.org/vagrant/vagrants");
+    expect(all).toContain("VAGRANT_CLOUD_TOKEN=<your API key>");
+    expect(all).toContain("vagrant cloud publish");
+    const cache: Repository = {
+      name: "vagrant-remote",
+      format: "vagrant",
+      kind: "remote",
+      anonymousRead: true,
+    };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).toContain("vagrant box add");
+    expect(remote).not.toContain("VAGRANT_CLOUD_TOKEN");
+    expect(remote).not.toContain("cloud publish");
+  });
+
   it("configures gitlfs", () => {
     const virt: Repository = { name: "lfs", format: "gitlfs", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

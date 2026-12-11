@@ -91,14 +91,14 @@ type pkgVersion struct {
 // pkg:apk, pkg:rpm without a distro qualifier, pkg:conda, pkg:terraform and pkg:cocoapods, which OSV has no
 // ecosystem for). Their versions are kept per folder and arch (see distroScope): a Terraform module's folder names
 // its system, a provider's its registry. CocoaPods versions order as RubyGems versions do (CocoaPods compares
-// versions with Gem::Version). Ansible collection versions are semantic versions (ordered as crates.io's), kept per
-// collection folder.
+// versions with Gem::Version), as Vagrant box versions do. Ansible collection versions are semantic versions
+// (ordered as crates.io's), kept per collection folder.
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
-	"cocoapods": "RubyGems", "ansible": "crates.io"}
+	"cocoapods": "RubyGems", "ansible": "crates.io", "vagrant": "RubyGems"}
 
-// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
-// cannot scope versions.
-var unscopedTypes = map[string]bool{"cocoapods": true}
+// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/, a box's
+// <org>/<name>/<version>/<provider>/), so it cannot scope versions.
+var unscopedTypes = map[string]bool{"cocoapods": true, "vagrant": true}
 
 // folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
 // a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest

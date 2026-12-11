@@ -30,6 +30,7 @@ const proxied = [
   "/swift",
   "/terraform",
   "/v2",
+  "/vagrant",
   "/healthz",
   "/.well-known",
 ];

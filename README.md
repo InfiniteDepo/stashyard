@@ -38,7 +38,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [Composer](docs/formats/composer.md), [Terraform](docs/formats/terraform.md), [Conan](docs/formats/conan.md),
 [CocoaPods](docs/formats/cocoapods.md), [Pub](docs/formats/pub.md), [Swift](docs/formats/swift.md),
 [CRAN](docs/formats/cran.md), [Hugging Face](docs/formats/huggingface.md),
-[Git LFS](docs/formats/gitlfs.md), [Ansible Galaxy](docs/formats/ansible.md),
+[Git LFS](docs/formats/gitlfs.md), [Ansible Galaxy](docs/formats/ansible.md), [Vagrant](docs/formats/vagrant.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -102,6 +102,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Models and datasets (Hugging Face)](docs/formats/huggingface.md)
 - [Large files in Git (Git LFS)](docs/formats/gitlfs.md)
 - [Ansible collections (Ansible Galaxy)](docs/formats/ansible.md)
+- [Vagrant boxes (Vagrant Cloud API)](docs/formats/vagrant.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

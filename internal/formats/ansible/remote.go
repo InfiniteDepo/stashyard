@@ -94,6 +94,9 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p string, 
 		if err != nil {
 			return err
 		}
+		if len(b) > maxMetadata {
+			return fmt.Errorf("%w: %s is larger than %d MiB", remote.ErrUpstream, p, maxMetadata>>20)
+		}
 		u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(b), blob.Expect{Size: int64(len(b))})
 		if err != nil {
 			return err
@@ -157,8 +160,8 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, c col
 				} `json:"links"`
 				Data []listed `json:"data"`
 			}
-			if err := json.Unmarshal(b, &page); err != nil || page.Data == nil {
-				return nil, fmt.Errorf("%w: %s: not a page of versions", remote.ErrUpstream, c)
+			if err := json.Unmarshal(b, &page); err != nil || page.Data == nil || len(page.Data) > upstreamPage {
+				return nil, fmt.Errorf("%w: %s: not a page of at most %d versions", remote.ErrUpstream, c, upstreamPage)
 			}
 			for _, v := range page.Data {
 				if versionRE.MatchString(v.Version) {
@@ -166,6 +169,10 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, c col
 				}
 			}
 			if page.Links.Next == nil || *page.Links.Next == "" {
+				if len(out) == 0 {
+					// Never replace a cached list with nothing the server can serve.
+					return nil, fmt.Errorf("%w: %s: no usable version", remote.ErrUpstream, c)
+				}
 				return json.Marshal(map[string]any{"versions": out})
 			}
 			if link, err = sameHost(link, *page.Links.Next); err != nil {

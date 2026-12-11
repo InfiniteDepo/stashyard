@@ -108,6 +108,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/huggingface.sh
 	test/clients/gitlfs.sh
 	test/clients/ansible.sh
+	test/clients/vagrant.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

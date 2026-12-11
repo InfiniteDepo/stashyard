@@ -486,6 +486,22 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "vagrant": {
+      const out: Snippet[] = [
+        {
+          title: "Point vagrant at the repository",
+          code: `export VAGRANT_SERVER_URL=${url}${rp.anonymousRead ? "" : "\nexport VAGRANT_CLOUD_TOKEN=<your API key>"}`,
+        },
+        { title: "Add a box", code: "vagrant box add generic/alpine318 --provider virtualbox" },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Publish a box",
+          code: "vagrant cloud publish my-org/my-box 1.0.0 virtualbox my-box.box --architecture amd64 --release --force",
+        });
+      }
+      return out;
+    }
     case "gitlfs": {
       const out: Snippet[] = [
         {

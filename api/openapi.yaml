@@ -36,8 +36,9 @@ info:
     through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), R packages through
     CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), Hugging Face models and datasets
     through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), Git LFS objects and
-    locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), and Ansible collections through the Galaxy API at
-    `/ansible/<repository>/` (docs/formats/ansible.md).
+    locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), Ansible collections through the Galaxy API at
+    `/ansible/<repository>/` (docs/formats/ansible.md), and Vagrant boxes through the Vagrant Cloud API at
+    `/vagrant/<repository>` (docs/formats/vagrant.md).
 servers:
   - url: http://localhost:8080
 security:
