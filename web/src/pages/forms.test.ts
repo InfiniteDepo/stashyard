@@ -103,6 +103,20 @@ describe("helpers", () => {
     expect(s[0]?.code).toContain("https://registry.example.org/generic/libs/");
     expect(snippets({ ...local, kind: "remote" }, "https://registry.example.org")).toHaveLength(1);
   });
+  it("configures npm with the registry URL and an API key", () => {
+    const pkgs: Repository = { name: "npm-local", format: "npm", kind: "local", anonymousRead: false };
+    const s = snippets(pkgs, "https://registry.example.org");
+    expect(s[0]?.code).toBe(
+      "registry=https://registry.example.org/npm/npm-local/\n" +
+        "//registry.example.org/npm/npm-local/:_authToken=${STASHYARD_API_KEY}\n",
+    );
+    expect(s.map((x) => x.code).join("\n")).toContain("npm publish");
+    expect(
+      snippets({ ...pkgs, kind: "remote" }, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("npm publish");
+  });
   it("uses registry names for container images", () => {
     const images: Repository = { name: "containers", format: "docker", kind: "local", anonymousRead: false };
     const s = snippets(images, "https://registry.example.org");

@@ -9,6 +9,7 @@
 package blob
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -64,6 +65,16 @@ type Expect struct {
 	Size int64
 	// MaxSize, if > 0, caps the content length.
 	MaxSize int64
+	// Checksums are other digests the content must match, such as npm's sha512 integrity or Maven's sha1.
+	Checksums []Checksum
+}
+
+// Checksum is a digest the content must match, computed while it streams in.
+type Checksum struct {
+	// Name appears in mismatch errors, e.g. "sha512".
+	Name string
+	New  func() hash.Hash
+	Sum  []byte
 }
 
 // Upload is ingested content waiting to be committed or discarded.
@@ -82,7 +93,13 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	}
 	tmp := "uploads/" + randomID()
 	h := sha256.New()
-	src := io.TeeReader(r, h)
+	writers := []io.Writer{h}
+	extra := make([]hash.Hash, len(exp.Checksums))
+	for i, c := range exp.Checksums {
+		extra[i] = c.New()
+		writers = append(writers, extra[i])
+	}
+	src := io.TeeReader(r, io.MultiWriter(writers...))
 	if exp.MaxSize > 0 {
 		src = &limitReader{r: src, n: exp.MaxSize}
 	}
@@ -97,6 +114,11 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 		err = fmt.Errorf("%w: got %d bytes, want %d", ErrSizeMismatch, n, exp.Size)
 	case exp.Digest != "" && u.Digest != exp.Digest:
 		err = fmt.Errorf("%w: got %s, want %s", ErrDigestMismatch, u.Digest, exp.Digest)
+	}
+	for i, c := range exp.Checksums {
+		if err == nil && !bytes.Equal(extra[i].Sum(nil), c.Sum) {
+			err = fmt.Errorf("%w: %s does not match", ErrDigestMismatch, c.Name)
+		}
 	}
 	if err != nil {
 		u.Discard(ctx)

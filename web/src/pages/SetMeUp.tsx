@@ -48,6 +48,25 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "npm": {
+      const registry = `${url}/`;
+      const authLine = `//${registry.replace(/^https?:\/\//, "")}:_authToken=\${STASHYARD_API_KEY}`;
+      const out: Snippet[] = [
+        {
+          title: "Use it for every package (.npmrc)",
+          code: `registry=${registry}\n${authLine}\n`,
+        },
+        {
+          title: "Or only for one scope (.npmrc)",
+          code: `@example-org:registry=${registry}\n${authLine}\n`,
+        },
+        { title: "Install packages", code: "npm install" },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({ title: "Publish a package", code: `npm publish --registry ${registry}` });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

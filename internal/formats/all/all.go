@@ -9,6 +9,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
+	"github.com/infinitedepo/stashyard/internal/formats/npm"
 )
 
 var once sync.Once
@@ -18,5 +19,6 @@ func Register() {
 	once.Do(func() {
 		format.Register(docker.Format{})
 		format.Register(generic.Format{})
+		format.Register(npm.Format{})
 	})
 }

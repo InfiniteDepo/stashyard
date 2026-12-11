@@ -84,8 +84,9 @@ compose-down: ## Stop the compose stack and delete its volumes
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
 
-test-registry: ## Run the OCI conformance suite and docker CLI tests against the compose stack
+test-registry: ## Run the OCI conformance suite and the docker and npm client tests against the compose stack
 	test/registry/run.sh
+	test/clients/npm.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

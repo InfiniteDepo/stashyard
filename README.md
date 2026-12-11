@@ -30,7 +30,7 @@ curl -u $ADMIN -X POST localhost:8080/api/v1/tokens -d '{"name":"laptop","expire
 This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and Azurite (Azure Blob emulator). Open
 <http://localhost:8080/> for the [web portal](docs/portal.md).
 Repositories are private unless `anonymousRead` is set; grant access with groups and permission targets. See
-[generic files](docs/formats/generic.md), [Docker/OCI images](docs/formats/docker.md),
+[generic files](docs/formats/generic.md), [Docker/OCI images](docs/formats/docker.md), [npm](docs/formats/npm.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -72,6 +72,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
 - [Docker and OCI images](docs/formats/docker.md)
+- [npm packages](docs/formats/npm.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

@@ -14,8 +14,9 @@ info:
     session cookie must also send `X-Stashyard-Request: 1`. Wrong or expired credentials get 401 and are never
     treated as anonymous; anonymous read is allowed only on repositories with `anonymousRead`.
 
-    Package clients use their own protocols, outside this API: generic files under `/generic/`, and container
-    images through the OCI distribution API at `/v2/` (docs/formats/docker.md).
+    Package clients use their own protocols, outside this API: generic files under `/generic/`, container
+    images through the OCI distribution API at `/v2/` (docs/formats/docker.md), and npm packages through the npm
+    registry API at `/npm/<repository>/` (docs/formats/npm.md).
 servers:
   - url: http://localhost:8080
 security:
