@@ -16,7 +16,7 @@ jobs:
   live:
     name: Live upstreams, full list (${{ matrix.format }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +40,7 @@ jobs:
           STASHYARD_LIVE_SET: full
           STASHYARD_LIVE_FORMATS: ${{ matrix.format }}
       - name: Compose logs
-        if: failure()
+        if: failure() || cancelled()
         run: $COMPOSE logs --no-color
       - name: Stop the compose stack
         if: always()

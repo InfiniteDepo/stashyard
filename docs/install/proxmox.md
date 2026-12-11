@@ -71,7 +71,7 @@ upstream stashyard {
 }
 # in the server block: proxy_pass http://stashyard;
 #                      proxy_connect_timeout 2s;
-#                      proxy_next_upstream error timeout http_502 http_503;
+#                      proxy_next_upstream error timeout;   # not http_502: an upstream registry error is not a dead node
 ```
 
 Stopping either app guest (`pct shutdown 123`) leaves the registry serving through the other: this is what the HA

@@ -60,6 +60,8 @@ const (
 	mavenImage  = "maven:3-eclipse-temurin-21"
 	// advisoryWait bounds the wait for the advisory feeds' first import, which starts with the stack.
 	advisoryWait = 20 * time.Minute
+	// cacheTTL is the metadata TTL of the remotes the packages are installed through.
+	cacheTTL = 3 * time.Second
 )
 
 type pkg struct {
@@ -309,12 +311,25 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 	vfiles := f.install(t, virtual, p)
 	f.verify(t, p, vfiles)
 
+	// The package's mutable metadata is cached too (pinned Maven installs never ask for maven-metadata.xml).
+	for _, repo := range []string{remote, virtual} {
+		u, _ := f.metadataURL(t, repo, p)
+		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+			t.Fatalf("metadata %s: %d %.200s", u, code, body)
+		}
+	}
+	// Past the remotes' metadata TTL, so the nodes try the upstream and must fall back to their cache.
+	time.Sleep(cacheTTL + time.Second)
 	since := proxySeq(t)
 	cut(t, f.cut)
 	defer cut(t, nil)
 	for _, repo := range []string{remote, virtual} {
 		again := f.install(t, repo, p)
 		f.verify(t, p, again)
+		u, _ := f.metadataURL(t, repo, p)
+		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+			t.Errorf("metadata %s with the upstream cut off: %d %.200s", u, code, body)
+		}
 	}
 	refused := map[string]int{}
 	for _, e := range proxyLog(t, since) {
@@ -322,8 +337,19 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 			refused[e.Host]++
 		}
 	}
-	// Remotes still try to revalidate, and a virtual repository asks every member; the cache answered instead.
+	// The remotes tried to revalidate expired metadata, and the cache answered instead.
 	t.Logf("upstream requests refused while cut off: %v", refused)
+	if len(refused) == 0 {
+		t.Errorf("no upstream request was refused while cut off: the stale-cache fallback was not exercised")
+	}
+}
+
+// acceptFor is the Accept header for f's metadata requests (image manifests need theirs).
+func acceptFor(f *format) map[string]string {
+	if f.name == "docker" {
+		return map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
+	}
+	return nil
 }
 
 // artifacts returns the sha256 digests of every artifact stored in repo.
@@ -374,13 +400,7 @@ func singleFlight(t *testing.T, f *format, p pkg) {
 			t.Errorf("client %d got different bytes", i)
 		}
 	}
-	n := upstreamHits(t, since, suffix)
-	switch {
-	case n == 1:
-	case n == 0 && f.name == "docker":
-		// Image layers are content-addressed: a layer another repository already stored is not fetched again.
-		t.Logf("layer %s was already in the blob store", suffix)
-	default:
+	if n := upstreamHits(t, since, suffix); n != 1 {
 		t.Errorf("upstream asked %d times for %s, want 1", n, suffix)
 	}
 }
@@ -392,10 +412,7 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
 		"vulnerabilities":{"mode":"report-only"}}`, repo, f.name, remote))
 	u, suffix := f.metadataURL(t, repo, p)
-	var hdr map[string]string
-	if f.name == "docker" {
-		hdr = map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
-	}
+	hdr := acceptFor(f)
 	since := proxySeq(t)
 	for range 2 {
 		if code, _, b := do(t, "GET", lb+u, nil, hdr); code != 200 {
@@ -469,6 +486,8 @@ func (r *repos) add(t *testing.T, name, format, remoteJSON string) string {
 	}
 	// The client installs bring dependencies with advisories of their own: report them, the gate is checked
 	// separately.
+	// A short metadata TTL, so the cut-off reinstall needs the stale-cache fallback.
+	remoteJSON = strings.TrimSuffix(remoteJSON, "}") + fmt.Sprintf(`,"metadataTTL":%q}`, cacheTTL.String())
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
 		"vulnerabilities":{"mode":"report-only"}}`, name, format, remoteJSON))
 	r.remotes = append(r.remotes, name)
