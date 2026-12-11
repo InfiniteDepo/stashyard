@@ -103,8 +103,8 @@ func (h *handler) putChecksum(w http.ResponseWriter, r *http.Request, rp *repo.R
 		return
 	}
 	if !strings.EqualFold(f[0], sums[sumType]) {
-		h.fail(w, fmt.Errorf("%w: %s checksum %s does not match the stored file (%s)", httpx.ErrBadRequest, sumType,
-			f[0], sums[sumType]))
+		h.fail(w, fmt.Errorf("%w: the %s checksum does not match the stored file (%s)", httpx.ErrBadRequest, sumType,
+			sums[sumType]))
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -159,24 +159,19 @@ func (h *handler) deploy(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	// immutable as a release.
 	overwrite := rp.Local.AllowOverwrite || (parsed && c.snapshot() && c.FileVersion == c.Version)
 	exp := blob.Expect{Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize}
-	if sum := r.Header.Get("X-Checksum-Sha256"); sum != "" {
-		exp.Digest = "sha256:" + strings.ToLower(sum)
-		if !blob.ValidDigest(exp.Digest) {
-			h.fail(w, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
-			return
-		}
-	}
 	hs := newHashes()
 	u, err := h.svc.Blobs.Ingest(r.Context(), io.TeeReader(r.Body, hs), exp)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
+	// Checksum headers are compared after the upload and never echoed: request headers stay out of errors and logs.
 	sums := hs.sums()
-	for name, want := range map[string]string{"X-Checksum-Sha1": sums.SHA1, "X-Checksum-Md5": sums.MD5} {
+	for name, want := range map[string]string{"X-Checksum-Sha1": sums.SHA1, "X-Checksum-Md5": sums.MD5,
+		"X-Checksum-Sha256": strings.TrimPrefix(u.Digest, "sha256:")} {
 		if got := r.Header.Get(name); got != "" && !strings.EqualFold(got, want) {
 			u.Discard(r.Context())
-			h.fail(w, fmt.Errorf("%w: %s %s does not match the content (%s)", httpx.ErrBadRequest, name, got, want))
+			h.fail(w, fmt.Errorf("%w: %s does not match the content (expected %s)", httpx.ErrBadRequest, name, want))
 			return
 		}
 	}
