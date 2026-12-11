@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
@@ -36,5 +37,6 @@ func Register() {
 		format.Register(cargo.Format{})
 		format.Register(helm.Format{})
 		format.Register(apt.Format{})
+		format.Register(apk.Format{})
 	})
 }

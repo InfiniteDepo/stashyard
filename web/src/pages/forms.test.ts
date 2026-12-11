@@ -162,6 +162,25 @@ describe("helpers", () => {
         .join("\n"),
     ).not.toContain("api/charts");
   });
+  it("configures apk", () => {
+    const virt: Repository = { name: "alpine", format: "apk", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain(
+      "-o /etc/apk/keys/stashyard-alpine.rsa.pub https://registry.example.org/apk/alpine/keys/stashyard-alpine.rsa.pub",
+    );
+    expect(all).toContain("https://$USER:$API_KEY@registry.example.org/apk/alpine/v3.20/main");
+    expect(all).toContain("https://registry.example.org/apk/alpine/v3.20/main/my-package-1.0-r0.apk");
+    const cache: Repository = { name: "alpine-cache", format: "apk", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("/keys/");
+    expect(remote).not.toContain("curl -f -u");
+    expect(remote).toContain('echo "https://registry.example.org/apk/alpine-cache/v3.20/main"');
+  });
+
   it("configures apt", () => {
     const virt: Repository = { name: "debian", format: "apt", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

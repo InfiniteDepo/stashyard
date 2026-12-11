@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package apk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/package-url/packageurl-go"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// meta is what a stored package keeps as metadata: its index entry.
+type meta struct {
+	Entry entry `json:"entry"`
+}
+
+// purlOf is a package's package URL, without a distribution release (the vulnerability gate cannot place it).
+func purlOf(name, version, arch string) string {
+	var q packageurl.Qualifiers
+	if arch != "" {
+		q = packageurl.QualifiersFromMap(map[string]string{"arch": arch})
+	}
+	return packageurl.NewPackageURL("apk", "alpine", name, version, q, "").ToString()
+}
+
+// upload stores a package in a branch and component, under its architecture (noarch packages under "noarch").
+// A different package at the same path is refused unless the repository allows overwrites.
+func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Repository, branch, comp string) {
+	ctx := r.Context()
+	if !segRE.MatchString(branch) || !segRE.MatchString(comp) {
+		h.fail(w, fmt.Errorf("%w: upload to <branch>/<component>/<file>.apk", httpx.ErrNotFound))
+		return
+	}
+	if h.svc.Auth.Actor(r) == "anonymous" {
+		h.fail(w, fmt.Errorf("%w: log in to upload", auth.ErrUnauthenticated)) // before reading the body
+		return
+	}
+	target, err := h.deployTarget(r, rp)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	for _, dst := range []*repo.Repository{rp, target} {
+		if err := h.svc.Auth.Authorize(r, dst, "", auth.Deploy); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	upl, err := h.svc.Blobs.Ingest(ctx, r.Body, blob.Expect{Size: -1, MaxSize: target.Local.MaxUploadSize})
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	defer upl.Discard(ctx)
+	rc, err := upl.Open(ctx)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	info, err := readPackage(rc)
+	_ = rc.Close()
+	if err != nil {
+		h.fail(w, fmt.Errorf("%w: %v", httpx.ErrBadRequest, err)) //nolint:errorlint // a 400
+		return
+	}
+	name, version, arch := info.get("pkgname"), info.get("pkgver"), info.get("arch")
+	p := branch + "/" + comp + "/" + arch + "/" + fileName(name, version)
+	for _, dst := range []*repo.Repository{rp, target} {
+		if err := h.svc.Auth.Authorize(r, dst, p, auth.Deploy); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	b, err := json.Marshal(meta{Entry: indexEntry(info, upl.Size)})
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	var a *artifact.Artifact
+	err = h.svc.Lock(ctx, func() error {
+		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
+		switch {
+		case err == nil && old.Digest == upl.Digest:
+			a = old // the same package again: a retried upload
+			return nil
+		case err == nil && !target.Local.AllowOverwrite:
+			return fmt.Errorf("%w: %s already exists with other content", artifact.ErrExists, p)
+		case err != nil && !errors.Is(err, artifact.ErrNotFound):
+			return err
+		}
+		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/vnd.apk",
+			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(name, version, arch)},
+			UploadedBy: h.svc.Auth.Actor(r)})
+		return err
+	}, Name, "upload", target.Name, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if h.svc.Gate != nil {
+		h.svc.Gate.Changed()
+	}
+	h.svc.Log.Info("package uploaded", "repo", target.Name, "path", p, "digest", a.Digest, "size", a.Size)
+	h.svc.Audit.Audit(r, "artifact.upload", target.Name+"/"+p, true, map[string]any{"digest": a.Digest, "size": a.Size})
+	httpx.JSON(w, http.StatusCreated, map[string]string{"path": p})
+}
+
+// delete removes a package.
+func (h *handler) delete(w http.ResponseWriter, r *http.Request, rp *repo.Repository, p string) {
+	if artifact.ValidatePath(p) != nil || strings.HasPrefix(p, dirMeta+"/") {
+		h.fail(w, fmt.Errorf("%w: %s", httpx.ErrNotFound, p))
+		return
+	}
+	target, err := h.deployTarget(r, rp)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	for _, dst := range []*repo.Repository{rp, target} {
+		if err := h.svc.Auth.Authorize(r, dst, p, auth.Delete); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if err := h.svc.Artifacts.Delete(r.Context(), target.ID, p); err != nil {
+		h.fail(w, err)
+		return
+	}
+	h.svc.Log.Info("package deleted", "repo", target.Name, "path", p)
+	h.svc.Audit.Audit(r, "artifact.delete", target.Name+"/"+p, true, nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// noarchPath is where a noarch package requested under an architecture is stored.
+func noarchPath(p string) (string, bool) {
+	segs := strings.Split(p, "/")
+	if len(segs) != 4 || segs[2] == "noarch" {
+		return "", false
+	}
+	segs[2] = "noarch"
+	return strings.Join(segs, "/"), true
+}
+
+// localNames adds the names of the packages local repositories among the members (or nested in virtual members)
+// host, whatever the caller may read: remote packages of those names, or providing them, stay hidden (dependency
+// confusion), also from callers who cannot see the local ones.
+func (h *handler) localNames(ctx context.Context, members []*repo.Repository, names map[string]bool, depth int) error {
+	for _, m := range members {
+		switch m.Kind {
+		case repo.Local:
+			after := ""
+			for {
+				page, err := h.svc.Artifacts.List(ctx, m.ID, "", after, 1000)
+				if err != nil {
+					return err
+				}
+				for _, a := range page {
+					if n, _, ok := splitFile(a.Path[strings.LastIndex(a.Path, "/")+1:]); ok && !strings.HasPrefix(a.Path, dirMeta+"/") {
+						names[n] = true
+					}
+				}
+				if len(page) < 1000 {
+					break
+				}
+				after = page[len(page)-1].Path
+			}
+		case repo.Virtual:
+			if depth < maxVirtualDepth {
+				if err := h.localNames(ctx, h.allMembers(ctx, m), names, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// resolve finds a package in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
+// repository, a remote member never serves a package whose name a local member hosts (dependency confusion).
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly bool) (*artifact.Artifact, error) {
+	ctx := r.Context()
+	switch rp.Kind {
+	case repo.Local:
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if np, ok := noarchPath(p); errors.Is(err, artifact.ErrNotFound) && ok {
+			a, err = h.svc.Artifacts.Get(ctx, rp.ID, np)
+		}
+		return a, err
+	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+		}
+		return h.remotePackage(ctx, rp, p)
+	case repo.Virtual:
+		if depth >= maxVirtualDepth {
+			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+		}
+		if !localOnly {
+			name, _, ok := splitFile(p[strings.LastIndex(p, "/")+1:])
+			if !ok {
+				return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+			}
+			hosted := map[string]bool{}
+			if err := h.localNames(ctx, h.allMembers(ctx, rp), hosted, depth+1); err != nil {
+				return nil, err
+			}
+			localOnly = hosted[name]
+		}
+		var firstErr error
+		for _, m := range h.allMembers(ctx, rp) {
+			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
+				continue
+			}
+			a, err := h.resolve(r, m, p, depth+1, localOnly)
+			if err == nil {
+				return a, nil
+			}
+			if !isNotFound(err) && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+	}
+	return nil, fmt.Errorf("unknown repository kind %q", rp.Kind)
+}
+
+// download serves a package, through the vulnerability gate.
+func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repository, p string) {
+	if artifact.ValidatePath(p) != nil || strings.HasPrefix(p, dirMeta+"/") {
+		h.fail(w, fmt.Errorf("%w: %s", httpx.ErrNotFound, p))
+		return
+	}
+	if err := h.svc.Auth.Authorize(r, rp, p, auth.Read); err != nil {
+		h.fail(w, err)
+		return
+	}
+	a, err := h.resolve(r, rp, p, 0, false)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	a.ContentType = "application/octet-stream"
+	format.ServeArtifact(w, r, h.svc, rp, a)
+}
+
+// deployTarget resolves where an upload goes: the repository itself if local, or a virtual repository's default
+// deploy target.
+func (h *handler) deployTarget(r *http.Request, rp *repo.Repository) (*repo.Repository, error) {
+	if rp.Kind == repo.Virtual {
+		if rp.Virtual.DefaultDeploy == "" {
+			return nil, fmt.Errorf("%w: virtual repository %s has no default deploy target", httpx.ErrMethod, rp.Name)
+		}
+		target, err := h.svc.Repos.Get(r.Context(), rp.Virtual.DefaultDeploy)
+		if err != nil {
+			return nil, err
+		}
+		rp = target
+	}
+	if rp.Kind != repo.Local || rp.Format != Name {
+		return nil, fmt.Errorf("%w: %s is a %s repository", httpx.ErrMethod, rp.Name, rp.Kind)
+	}
+	return rp, nil
+}

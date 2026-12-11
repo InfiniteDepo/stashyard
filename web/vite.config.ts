@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
 const target = process.env.STASHYARD_URL ?? "http://localhost:8080";
 const proxied = [
   "/api",
+  "/apk",
   "/apt",
   "/cargo",
   "/generic",

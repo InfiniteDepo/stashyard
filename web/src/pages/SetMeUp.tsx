@@ -289,6 +289,31 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "apk": {
+      const out: Snippet[] = [];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Trust the repository's signing key",
+          code: `sudo curl -fsSL${auth} -o /etc/apk/keys/stashyard-${rp.name}.rsa.pub ${url}/keys/stashyard-${rp.name}.rsa.pub`,
+        });
+      }
+      // apk takes credentials from the repository URL.
+      const repoURL = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");
+      out.push(
+        {
+          title: "Add the repository (with your branch and repository for v3.20 and main)",
+          code: `echo "${repoURL}/v3.20/main" | sudo tee -a /etc/apk/repositories\nsudo apk update`,
+        },
+        { title: "Install a package", code: "sudo apk add my-package" },
+      );
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a package to a branch and repository",
+          code: `curl -f -u "$USER:$API_KEY" -T my-package-1.0-r0.apk ${url}/v3.20/main/my-package-1.0-r0.apk`,
+        });
+      }
+      return out;
+    }
     case "apt": {
       const out: Snippet[] = [];
       if (rp.kind !== "remote") {
