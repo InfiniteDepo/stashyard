@@ -247,6 +247,32 @@ jobs:
       - name: Smoke test
         run: docker run --rm stashyard:ci version
 
+  kubernetes:
+    name: Kubernetes (Helm chart on kind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - name: helm lint
+        run: |
+          helm lint --strict deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml
+          helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: stashyard
+      - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
+        run: test/k8s/smoke.sh
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl get all -o wide
+          kubectl describe pods
+          kubectl logs -l app.kubernetes.io/instance=stashyard --all-containers --tail=200
+
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
