@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package httpx holds small HTTP helpers shared by the API and the format handlers.
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// JSON writes v as JSON with the given status.
+func JSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ErrorBody is the JSON body of every error response.
+type ErrorBody struct {
+	Error string `json:"error"`
+}
+
+// Error maps err to an HTTP status and writes it as JSON. Unexpected errors are logged and reported as 500
+// without details.
+func Error(w http.ResponseWriter, log *slog.Logger, err error) {
+	status := Status(err)
+	msg := err.Error()
+	if status == http.StatusInternalServerError {
+		log.Error("request failed", "err", err)
+		msg = "internal error"
+	}
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Basic realm="stashyard"`)
+	}
+	JSON(w, status, ErrorBody{Error: msg})
+}
+
+// Status returns the HTTP status for err.
+func Status(err error) int {
+	switch {
+	case errors.Is(err, auth.ErrUnauthenticated):
+		return http.StatusUnauthorized
+	case errors.Is(err, auth.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, repo.ErrNotFound), errors.Is(err, artifact.ErrNotFound), errors.Is(err, remote.ErrNotFound),
+		errors.Is(err, blob.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, repo.ErrExists), errors.Is(err, repo.ErrInUse), errors.Is(err, artifact.ErrExists):
+		return http.StatusConflict
+	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, blob.ErrDigestMismatch),
+		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest):
+		return http.StatusBadRequest
+	case errors.Is(err, blob.ErrTooLarge):
+		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, ErrMethod):
+		return http.StatusMethodNotAllowed
+	case errors.Is(err, remote.ErrUpstream), errors.Is(err, remote.ErrAuth):
+		return http.StatusBadGateway
+	}
+	return http.StatusInternalServerError
+}
+
+// Generic client errors.
+var (
+	ErrBadRequest = errors.New("bad request")
+	ErrMethod     = errors.New("method not allowed for this repository")
+)

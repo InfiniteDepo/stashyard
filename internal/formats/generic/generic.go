@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package generic is the generic file format: any file at any path, with local, remote and virtual repositories.
+//
+//	GET|HEAD /generic/<repo>/<path>   download (remote: fetch from upstream once, then serve from cache)
+//	PUT      /generic/<repo>/<path>   upload (local, or virtual with a default deploy target)
+//	DELETE   /generic/<repo>/<path>   delete (local)
+//
+// Uploads may send X-Checksum-Sha256 (hex) to have the content verified before it is stored.
+package generic
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/pathmatch"
+	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Name is the format identifier.
+const Name = "generic"
+
+// maxVirtualDepth bounds nesting of virtual repositories inside virtual repositories (and breaks cycles).
+const maxVirtualDepth = 5
+
+// Format implements format.Format.
+type Format struct{}
+
+// Name implements format.Format.
+func (Format) Name() string { return Name }
+
+// Handler implements format.Format.
+func (Format) Handler(svc *format.Services) http.Handler {
+	h := &handler{svc: svc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{repo}/{path...}", h.get)
+	mux.HandleFunc("HEAD /{repo}/{path...}", h.get)
+	mux.HandleFunc("PUT /{repo}/{path...}", h.put)
+	mux.HandleFunc("DELETE /{repo}/{path...}", h.delete)
+	return mux
+}
+
+type handler struct {
+	svc *format.Services
+}
+
+// target loads the repository and checks the caller's permission and the path.
+func (h *handler) target(r *http.Request, action auth.Action) (*repo.Repository, string, error) {
+	rp, err := h.svc.Repos.Get(r.Context(), r.PathValue("repo"))
+	if err != nil {
+		return nil, "", err
+	}
+	if rp.Format != Name {
+		return nil, "", fmt.Errorf("%w: %s", repo.ErrNotFound, rp.Name)
+	}
+	if err := h.svc.Auth.Authorize(r, rp, action); err != nil {
+		return nil, "", err
+	}
+	path := r.PathValue("path")
+	if err := artifact.ValidatePath(path); err != nil {
+		return nil, "", err
+	}
+	return rp, path, nil
+}
+
+func (h *handler) get(w http.ResponseWriter, r *http.Request) {
+	rp, path, err := h.target(r, auth.Read)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	a, err := h.resolve(r.Context(), rp, path, 0)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	format.ServeArtifact(w, r, h.svc, a)
+}
+
+// resolve finds the artifact at path, fetching it from the upstream for remote repositories.
+func (h *handler) resolve(ctx context.Context, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+	switch rp.Kind {
+	case repo.Local:
+		return h.svc.Artifacts.Get(ctx, rp.ID, path)
+	case repo.Remote:
+		return h.resolveRemote(ctx, rp, path)
+	case repo.Virtual:
+		if depth >= maxVirtualDepth {
+			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+		}
+		var firstErr error
+		for _, name := range rp.Virtual.Members {
+			member, err := h.svc.Repos.Get(ctx, name)
+			if err != nil {
+				continue
+			}
+			a, err := h.resolve(ctx, member, path, depth+1)
+			if err == nil {
+				return a, nil
+			}
+			if !isNotFound(err) && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
+	}
+	return nil, fmt.Errorf("unknown repository kind %q", rp.Kind)
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, artifact.ErrNotFound) || errors.Is(err, remote.ErrNotFound)
+}
+
+func (h *handler) resolveRemote(ctx context.Context, rp *repo.Repository, path string) (*artifact.Artifact, error) {
+	a, err := h.svc.Artifacts.Get(ctx, rp.ID, path)
+	if err == nil || !errors.Is(err, artifact.ErrNotFound) {
+		return a, err
+	}
+	cfg := rp.Remote
+	if cfg.Offline {
+		return nil, err
+	}
+	if (len(cfg.Include) > 0 && !pathmatch.Any(cfg.Include, path)) || pathmatch.Any(cfg.Exclude, path) {
+		return nil, err
+	}
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std()}
+	if sealed := cfg.SealedPassword(); sealed != "" {
+		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
+			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
+		}
+	}
+	src := upstreamURL(cfg.URL, path)
+
+	done := func(ctx context.Context) (bool, error) {
+		_, err := h.svc.Artifacts.Get(ctx, rp.ID, path)
+		if errors.Is(err, artifact.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	fetch := func(ctx context.Context) error {
+		u, meta, err := h.svc.Fetcher.Download(ctx, up, src, blob.Expect{Size: -1})
+		if err != nil {
+			return err
+		}
+		_, err = h.svc.Artifacts.Put(ctx, rp.ID, path, u, artifact.PutOptions{ContentType: meta.ContentType, Overwrite: true})
+		if err == nil {
+			h.svc.Log.Info("cached from upstream", "repo", rp.Name, "path", path, "digest", u.Digest, "size", u.Size)
+		}
+		return err
+	}
+	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+path, done, fetch); err != nil {
+		return nil, err
+	}
+	return h.svc.Artifacts.Get(ctx, rp.ID, path)
+}
+
+// upstreamURL joins the base URL and an artifact path, escaping each segment.
+func upstreamURL(base, path string) string {
+	segs := strings.Split(path, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.TrimSuffix(base, "/") + "/" + strings.Join(segs, "/")
+}
+
+func (h *handler) put(w http.ResponseWriter, r *http.Request) {
+	rp, path, err := h.target(r, auth.Deploy)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	if rp.Kind == repo.Virtual {
+		if rp.Virtual.DefaultDeploy == "" {
+			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: virtual repository %s has no default deploy target", httpx.ErrMethod, rp.Name))
+			return
+		}
+		if rp, err = h.svc.Repos.Get(r.Context(), rp.Virtual.DefaultDeploy); err != nil {
+			httpx.Error(w, h.svc.Log, err)
+			return
+		}
+		if err := h.svc.Auth.Authorize(r, rp, auth.Deploy); err != nil {
+			httpx.Error(w, h.svc.Log, err)
+			return
+		}
+	}
+	if rp.Kind != repo.Local {
+		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: %s is a %s repository", httpx.ErrMethod, rp.Name, rp.Kind))
+		return
+	}
+	exp := blob.Expect{Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize}
+	if sum := r.Header.Get("X-Checksum-Sha256"); sum != "" {
+		exp.Digest = "sha256:" + strings.ToLower(sum)
+		if !blob.ValidDigest(exp.Digest) {
+			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
+			return
+		}
+	}
+	if !rp.Local.AllowOverwrite {
+		// Fail fast before reading the body.
+		if _, err := h.svc.Artifacts.Get(r.Context(), rp.ID, path); err == nil {
+			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: %s", artifact.ErrExists, path))
+			return
+		}
+	}
+	u, err := h.svc.Blobs.Ingest(r.Context(), r.Body, exp)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{
+		ContentType: r.Header.Get("Content-Type"),
+		Overwrite:   rp.Local.AllowOverwrite,
+	})
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	h.svc.Log.Info("artifact uploaded", "repo", rp.Name, "path", path, "digest", a.Digest, "size", a.Size)
+	httpx.JSON(w, http.StatusCreated, a)
+}
+
+func (h *handler) delete(w http.ResponseWriter, r *http.Request) {
+	rp, path, err := h.target(r, auth.Delete)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	if rp.Kind != repo.Local {
+		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: delete from the local repository instead", httpx.ErrMethod))
+		return
+	}
+	if err := h.svc.Artifacts.Delete(r.Context(), rp.ID, path); err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
+	h.svc.Log.Info("artifact deleted", "repo", rp.Name, "path", path)
+	w.WriteHeader(http.StatusNoContent)
+}

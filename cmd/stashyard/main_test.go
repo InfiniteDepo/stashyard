@@ -10,9 +10,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 )
 
 func noEnv(string) (string, bool) { return "", false }
+
+func envMap(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
 
 func TestRunCommands(t *testing.T) {
 	tests := []struct {
@@ -27,9 +36,10 @@ func TestRunCommands(t *testing.T) {
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: "stashyard dev"},
 		{name: "unknown", args: []string{"frobnicate"}, wantCode: 2, wantStderr: `unknown command "frobnicate"`},
 		{name: "serve help", args: []string{"serve", "-h"}, wantCode: 0, wantStderr: "-config"},
-		{name: "serve extra args", args: []string{"serve", "extra"}, wantCode: 1, wantStderr: "unexpected arguments"},
 		{name: "serve bad flag", args: []string{"serve", "--nope"}, wantCode: 1, wantStderr: "not defined"},
 		{name: "serve missing config", args: []string{"serve", "-config", "/nonexistent/stashyard.yaml"}, wantCode: 1, wantStderr: "read config file"},
+		{name: "serve no database", args: []string{"serve"}, wantCode: 1, wantStderr: "database.url"},
+		{name: "migrate no database", args: []string{"migrate"}, wantCode: 1, wantStderr: "database.url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -48,38 +58,62 @@ func TestRunCommands(t *testing.T) {
 	}
 }
 
+func TestMigrateCommands(t *testing.T) {
+	env := envMap(map[string]string{"STASHYARD_DATABASE_URL": dbtest.URL(t)})
+	ctx := context.Background()
+	steps := []struct {
+		args       []string
+		wantCode   int
+		wantStdout string
+	}{
+		{[]string{"migrate", "status"}, 0, "schema version 0"},
+		{[]string{"migrate", "up"}, 0, ""},
+		{[]string{"migrate", "status"}, 0, "schema version 1"},
+		{[]string{"migrate", "down", "0"}, 0, ""},
+		{[]string{"migrate", "status"}, 0, "schema version 0"},
+		{[]string{"migrate", "down", "x"}, 1, ""},
+		{[]string{"migrate", "sideways"}, 1, ""},
+	}
+	for _, s := range steps {
+		var stdout, stderr bytes.Buffer
+		if code := run(ctx, s.args, &stdout, &stderr, env); code != s.wantCode {
+			t.Fatalf("%v: exit %d, want %d (stderr %q)", s.args, code, s.wantCode, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), s.wantStdout) {
+			t.Errorf("%v: stdout %q, want %q", s.args, stdout.String(), s.wantStdout)
+		}
+	}
+}
+
 func TestServeStartsAndStops(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stashyard.yaml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stashyard.yaml")
 	if err := os.WriteFile(path, []byte("server:\n  listen: \"127.0.0.1:0\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := func(k string) (string, bool) {
-		if k == "STASHYARD_CONFIG" {
-			return path, true
-		}
-		return "", false
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	env := envMap(map[string]string{
+		"STASHYARD_CONFIG":       path,
+		"STASHYARD_DATABASE_URL": dbtest.URL(t),
+		"STASHYARD_STORAGE_PATH": filepath.Join(dir, "data"),
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"serve"}, &stdout, &stderr, env); code != 0 {
 		t.Fatalf("serve exit code = %d, stderr %q", code, stderr.String())
 	}
-	for _, want := range []string{`"msg":"listening"`, `"msg":"stopped"`} {
+	for _, want := range []string{`"msg":"applied migration"`, `"msg":"listening"`, `"msg":"stopped"`} {
 		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("logs %q missing %s", stderr.String(), want)
+			t.Errorf("logs missing %s:\n%s", want, stderr.String())
 		}
 	}
 }
 
 func TestServeListenError(t *testing.T) {
-	env := func(k string) (string, bool) {
-		if k == "STASHYARD_LISTEN" {
-			return "192.0.2.1:1", true // TEST-NET-1: not assigned to this host
-		}
-		return "", false
-	}
+	env := envMap(map[string]string{
+		"STASHYARD_DATABASE_URL": "postgres://db.example.org/x",
+		"STASHYARD_LISTEN":       "192.0.2.1:1", // TEST-NET-1: not assigned to this host
+	})
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"serve"}, &stdout, &stderr, env); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)

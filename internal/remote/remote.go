@@ -142,7 +142,7 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 			case <-time.After(wait):
 			}
 		}
-		resp, err := f.get(ctx, up, url, 0, "")
+		resp, err := f.get(ctx, up, url, 0, "") //nolint:bodyclose // closed by body.close() below, after resumes
 		if err != nil {
 			lastErr = err
 			if retryable(err) {
@@ -312,7 +312,7 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 		_ = b.resp.Body.Close()
 		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.etag)
 		if rerr != nil {
-			return 0, fmt.Errorf("resume after %v: %w", err, rerr)
+			return 0, fmt.Errorf("resume after %w: %w", err, rerr)
 		}
 		if resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", b.n)) {
 			_ = resp.Body.Close()

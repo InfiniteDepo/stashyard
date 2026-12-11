@@ -56,6 +56,12 @@ func New(opts Options) *Server {
 // Handler returns the root HTTP handler.
 func (s *Server) Handler() http.Handler { return s.mux }
 
+// Mux returns the router so the API and formats can register routes.
+func (s *Server) Mux() *http.ServeMux { return s.mux }
+
+// AddChecker adds a readiness check. Call it before serving.
+func (s *Server) AddChecker(c Checker) { s.opts.Checkers = append(s.opts.Checkers, c) }
+
 // Serve serves on ln until ctx is cancelled, then stops accepting connections and waits up to ShutdownTimeout for
 // in-flight requests. It returns nil after a clean shutdown.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {

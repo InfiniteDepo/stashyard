@@ -3,9 +3,9 @@
 // Package pathmatch matches slash-separated paths against glob patterns, as used by include/exclude rules,
 // cleanup rules and permission targets.
 //
-//	*   matches any run of characters except '/'
-//	**  matches any run of characters including '/' (as a whole segment, "a/**" also matches "a")
-//	?   matches one character except '/'
+//   - matches any run of characters except '/'
+//     **  matches any run of characters including '/' (as a whole segment, "a/**" also matches "a")
+//     ?   matches one character except '/'
 //
 // Everything else matches itself.
 package pathmatch

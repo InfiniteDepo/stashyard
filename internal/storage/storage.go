@@ -61,12 +61,16 @@ func ValidateKey(key string) error {
 			return fmt.Errorf("storage: invalid key %q", key)
 		}
 		for _, c := range seg {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			if !keyChar(c) {
 				return fmt.Errorf("storage: invalid character %q in key %q", c, key)
 			}
 		}
 	}
 	return nil
+}
+
+func keyChar(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
 }
 
 // ValidatePrefix is like ValidateKey but allows an empty prefix and a trailing slash.

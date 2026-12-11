@@ -24,7 +24,7 @@ run: build ## Build and run a node on :8080
 	./$(BIN) serve
 
 test: ## Run unit tests with the race detector
-	CGO_ENABLED=1 $(GO) test -race -coverprofile=coverage.out ./...
+	CGO_ENABLED=1 $(GO) test -race -coverpkg=./... -coverprofile=coverage.out ./...
 
 cover: test ## Show test coverage per function
 	$(GO) tool cover -func=coverage.out

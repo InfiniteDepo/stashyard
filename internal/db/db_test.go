@@ -163,7 +163,8 @@ func TestOpenErrors(t *testing.T) {
 }
 
 func TestLockKeyStable(t *testing.T) {
-	if db.LockKey("a", "b") != db.LockKey("a", "b") {
+	k1, k2 := db.LockKey("a", "b"), db.LockKey("a", "b")
+	if k1 != k2 {
 		t.Error("LockKey not deterministic")
 	}
 	if db.LockKey("ab", "") == db.LockKey("a", "b") {
