@@ -11,6 +11,7 @@ const proxied = [
   "/cargo",
   "/composer",
   "/conan",
+  "/cocoapods",
   "/conda",
   "/generic",
   "/go",

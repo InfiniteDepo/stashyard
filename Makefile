@@ -101,6 +101,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/composer.sh
 	test/clients/terraform.sh
 	test/clients/conan.sh
+	test/clients/cocoapods.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

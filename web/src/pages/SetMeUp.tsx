@@ -451,6 +451,27 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "cocoapods": {
+      const host = origin.replace(/^https?:\/\//, "").replace(/:\d+$/, "");
+      const out: Snippet[] = [];
+      if (!rp.anonymousRead) {
+        out.push({
+          title: "Store your credentials in ~/.netrc (with an API key in place of $API_KEY)",
+          code: `printf 'machine ${host} login %s password %s\\n' "$USER" "$API_KEY" >> ~/.netrc\nchmod 600 ~/.netrc`,
+        });
+      }
+      out.push({
+        title: "Use the repository as the Podfile's source (in place of the CocoaPods trunk)",
+        code: `source '${url}/'\n\ntarget 'App' do\n  pod 'Alamofire', '~> 5.9'\nend`,
+      });
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a pod: a .tar.gz or .zip with its <Name>.podspec.json at the top",
+          code: `curl -f -u "$USER:$API_KEY" -T MyPod-1.0.0.tar.gz ${url}/pods/MyPod/1.0.0/MyPod-1.0.0.tar.gz`,
+        });
+      }
+      return out;
+    }
     case "terraform": {
       // Terraform reaches registries and mirrors over https only, by host name: the module address names the host.
       const host = origin.replace(/^https?:\/\//, "");

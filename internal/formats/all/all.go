@@ -10,6 +10,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
+	"github.com/infinitedepo/stashyard/internal/formats/cocoapods"
 	"github.com/infinitedepo/stashyard/internal/formats/composer"
 	"github.com/infinitedepo/stashyard/internal/formats/conan"
 	"github.com/infinitedepo/stashyard/internal/formats/conda"
@@ -48,5 +49,6 @@ func Register() {
 		format.Register(composer.Format{})
 		format.Register(terraform.Format{})
 		format.Register(conan.Format{})
+		format.Register(cocoapods.Format{})
 	})
 }

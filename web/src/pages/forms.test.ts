@@ -215,6 +215,22 @@ describe("helpers", () => {
     expect(remote).not.toContain("conan upload");
   });
 
+  it("configures cocoapods", () => {
+    const virt: Repository = { name: "pods", format: "cocoapods", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("machine registry.example.org login");
+    expect(all).toContain("source 'https://registry.example.org/cocoapods/pods/'");
+    expect(all).toContain("https://registry.example.org/cocoapods/pods/pods/MyPod/1.0.0/MyPod-1.0.0.tar.gz");
+    const cache: Repository = { name: "trunk", format: "cocoapods", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain(".netrc");
+    expect(remote).not.toContain("MyPod-1.0.0.tar.gz");
+  });
+
   it("configures terraform", () => {
     const virt: Repository = { name: "tf", format: "terraform", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")
