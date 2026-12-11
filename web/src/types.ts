@@ -37,7 +37,7 @@ export interface Repository {
   kind: Kind;
   description?: string;
   anonymousRead: boolean;
-  local?: { allowOverwrite: boolean; maxUploadSize?: number };
+  local?: { allowOverwrite: boolean; maxUploadSize?: number; versionPolicy?: string };
   remote?: {
     url: string;
     username?: string;

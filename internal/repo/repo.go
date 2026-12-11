@@ -60,6 +60,8 @@ type LocalConfig struct {
 	AllowOverwrite bool `json:"allowOverwrite"`
 	// MaxUploadSize caps a single upload in bytes; 0 means no limit.
 	MaxUploadSize int64 `json:"maxUploadSize,omitempty"`
+	// VersionPolicy restricts the versions a Maven repository accepts: "releases", "snapshots", or "" for both.
+	VersionPolicy string `json:"versionPolicy,omitempty"`
 }
 
 // RemoteConfig configures a caching proxy of one upstream.
@@ -228,6 +230,15 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		}
 		if r.Local.MaxUploadSize < 0 {
 			return invalid("local.maxUploadSize must not be negative")
+		}
+		switch r.Local.VersionPolicy {
+		case "":
+		case "releases", "snapshots":
+			if r.Format != "maven" {
+				return invalid("local.versionPolicy applies to maven repositories only")
+			}
+		default:
+			return invalid("local.versionPolicy must be \"releases\", \"snapshots\" or empty")
 		}
 	case Remote:
 		if r.Remote == nil {

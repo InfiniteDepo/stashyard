@@ -68,6 +68,19 @@ describe("repository form", () => {
     expect(repositoryOf({ ...draftOf(remote), password: "s3cret" }, remote).remote?.password).toBe("s3cret");
     expect(repositoryOf({ ...draftOf(remote), clearPassword: true }, remote).remote?.password).toBe("");
   });
+  it("keeps a Maven repository's version policy", () => {
+    const maven: Repository = {
+      name: "releases",
+      format: "maven",
+      kind: "local",
+      anonymousRead: false,
+      local: { allowOverwrite: false, versionPolicy: "releases" },
+    };
+    expect(repositoryOf(draftOf(maven), maven).local).toEqual({
+      allowOverwrite: false,
+      versionPolicy: "releases",
+    });
+  });
   it("builds a vulnerability override only from what is set", () => {
     const d = {
       ...draftOf(),
@@ -102,6 +115,20 @@ describe("helpers", () => {
     expect(s.map((x) => x.title)).toContain("Upload a file");
     expect(s[0]?.code).toContain("https://registry.example.org/generic/libs/");
     expect(snippets({ ...local, kind: "remote" }, "https://registry.example.org")).toHaveLength(1);
+  });
+  it("configures Maven and Gradle", () => {
+    const virt: Repository = { name: "maven", format: "maven", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("<url>https://registry.example.org/maven/maven/</url>");
+    expect(all).toContain("<mirrorOf>*</mirrorOf>");
+    expect(all).toContain('url = uri("https://registry.example.org/maven/maven/")');
+    expect(all).toContain("<distributionManagement>");
+    const cache: Repository = { name: "central", format: "maven", kind: "remote", anonymousRead: true };
+    const codes = snippets(cache, "https://registry.example.org").map((x) => x.code);
+    expect(codes.join("\n")).not.toContain("distributionManagement");
+    expect(codes.join("\n")).not.toContain("credentials");
   });
   it("configures npm with the registry URL and an API key", () => {
     const pkgs: Repository = { name: "npm-local", format: "npm", kind: "local", anonymousRead: false };

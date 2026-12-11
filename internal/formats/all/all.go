@@ -9,6 +9,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
+	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
 )
 
@@ -19,6 +20,7 @@ func Register() {
 	once.Do(func() {
 		format.Register(docker.Format{})
 		format.Register(generic.Format{})
+		format.Register(maven.Format{})
 		format.Register(npm.Format{})
 	})
 }

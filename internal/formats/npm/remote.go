@@ -270,6 +270,10 @@ func (h *handler) remoteTarball(ctx context.Context, rp *repo.Repository, name, 
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		u, _, err := h.svc.Fetcher.Download(ctx, up, src, blob.Expect{Size: -1, Checksums: checks})
+		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
+			// The upstream's fault, not the client's.
+			return fmt.Errorf("%w: %s@%s: %v", remote.ErrUpstream, name, version, err) //nolint:errorlint // a 502, not a 400
+		}
 		if err != nil {
 			return err
 		}

@@ -195,7 +195,7 @@ func TestNpmRegistry(t *testing.T) {
 		t.Errorf("upstream tarball fetched %d times", hits.Load())
 	}
 	// A tarball that does not match the upstream's integrity is refused and not stored.
-	if r := do(t, "GET", a+"/npm/js-remote/left-pad/-/left-pad-1.1.0.tgz", nil, nil); r.code < 400 {
+	if r := do(t, "GET", a+"/npm/js-remote/left-pad/-/left-pad-1.1.0.tgz", nil, nil); r.code != 502 {
 		t.Errorf("tampered tarball = %d", r.code)
 	}
 	mustDo(t, 404, "GET", a+"/npm/js-remote/nope", "", nil)

@@ -20,6 +20,7 @@ export interface RepoDraft {
   anonymousRead: boolean;
   allowOverwrite: boolean;
   maxUploadSize: string;
+  versionPolicy: string;
   url: string;
   username: string;
   password: string;
@@ -49,6 +50,7 @@ export function draftOf(r?: Repository): RepoDraft {
     anonymousRead: r?.anonymousRead ?? false,
     allowOverwrite: r?.local?.allowOverwrite ?? false,
     maxUploadSize: r?.local?.maxUploadSize ? String(r.local.maxUploadSize) : "",
+    versionPolicy: r?.local?.versionPolicy ?? "",
     url: r?.remote?.url ?? "",
     username: r?.remote?.username ?? "",
     password: "",
@@ -82,6 +84,7 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
   if (d.kind === "local") {
     r.local = { allowOverwrite: d.allowOverwrite };
     if (d.maxUploadSize.trim()) r.local.maxUploadSize = Number(d.maxUploadSize);
+    if (d.versionPolicy && d.format === "maven") r.local.versionPolicy = d.versionPolicy;
   } else if (d.kind === "remote") {
     r.remote = { url: d.url.trim(), offline: d.offline };
     if (d.username.trim()) r.remote.username = d.username.trim();
@@ -210,6 +213,18 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
             value={d.maxUploadSize}
             onChange={(e) => set("maxUploadSize", e.target.value)}
           />
+          {d.format === "maven" && (
+            <SelectField
+              label="Versions"
+              value={d.versionPolicy}
+              onChange={(e) => set("versionPolicy", e.target.value)}
+              options={[
+                ["", "Releases and snapshots"],
+                ["releases", "Releases only"],
+                ["snapshots", "Snapshots only"],
+              ]}
+            />
+          )}
         </fieldset>
       )}
 

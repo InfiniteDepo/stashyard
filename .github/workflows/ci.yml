@@ -99,7 +99,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm CLI)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven and Gradle CLIs)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -111,6 +111,8 @@ jobs:
         run: test/registry/run.sh
       - name: npm client tests
         run: test/clients/npm.sh
+      - name: Maven and Gradle client tests
+        run: test/clients/maven.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

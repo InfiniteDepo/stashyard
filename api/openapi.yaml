@@ -15,8 +15,9 @@ info:
     treated as anonymous; anonymous read is allowed only on repositories with `anonymousRead`.
 
     Package clients use their own protocols, outside this API: generic files under `/generic/`, container
-    images through the OCI distribution API at `/v2/` (docs/formats/docker.md), and npm packages through the npm
-    registry API at `/npm/<repository>/` (docs/formats/npm.md).
+    images through the OCI distribution API at `/v2/` (docs/formats/docker.md), npm packages through the npm
+    registry API at `/npm/<repository>/` (docs/formats/npm.md), and Maven and Gradle artifacts through the Maven
+    repository layout at `/maven/<repository>/` (docs/formats/maven.md).
 servers:
   - url: http://localhost:8080
 security:
@@ -1232,6 +1233,7 @@ components:
           properties:
             allowOverwrite: {type: boolean}
             maxUploadSize: {type: integer, format: int64}
+            versionPolicy: {type: string, enum: ["", releases, snapshots], description: "Maven only: accept release versions, snapshot versions, or both (empty)."}
         remote:
           type: object
           required: [url]
