@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 )
 
 // refused are ranges besides loopback, private and link-local that reach no public host: shared address space
@@ -29,31 +30,72 @@ func inRefused(a netip.Addr) bool {
 // must not point the server at its own network. Hosts from the configuration (the upstream's, remote.fileHosts)
 // are trusted and need no check.
 func CheckPublicHost(ctx context.Context, host string) error {
-	var addrs []netip.Addr
-	if a, err := netip.ParseAddr(host); err == nil {
-		addrs = []netip.Addr{a}
-	} else {
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil {
-			return fmt.Errorf("%w: resolve %s: %v", ErrUpstream, host, err) //nolint:errorlint // a lookup failure
-		}
-		addrs = ips
+	addrs, err := resolve(ctx, host)
+	if err != nil {
+		return fmt.Errorf("%w: resolve %s: %v", ErrUpstream, host, err) //nolint:errorlint // a lookup failure
 	}
 	for _, a := range addrs {
-		a = a.Unmap()
-		if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() ||
-			a.IsMulticast() || !a.IsValid() || inRefused(a) {
+		if !public(a) {
 			return fmt.Errorf("%w: the upstream named %s, which is not a public address", ErrUpstream, host)
 		}
 	}
 	return nil
 }
 
-// CheckRedirectHop refuses a redirect to another host that is not a public address (see CheckPublicHost). A redirect
-// to the host the first request went to (any port) is the configured upstream's own and is allowed.
+func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a}, nil
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func public(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsValid() && !a.IsLoopback() && !a.IsPrivate() && !a.IsLinkLocalUnicast() && !a.IsLinkLocalMulticast() &&
+		!a.IsUnspecified() && !a.IsMulticast() && !inRefused(a)
+}
+
+// internalHost reports whether a host resolves, and to an address that is not public.
+func internalHost(ctx context.Context, host string) bool {
+	addrs, err := resolve(ctx, host)
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if !public(a) {
+			return true
+		}
+	}
+	return false
+}
+
+type redirectHostsKey struct{}
+
+func withRedirectHosts(ctx context.Context, hosts []string) context.Context {
+	if len(hosts) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectHostsKey{}, hosts)
+}
+
+// CheckRedirectHop refuses a redirect to another host that is not a public address (see CheckPublicHost), unless:
+//
+//   - it goes to the host the first request went to (any port): the configured upstream's own;
+//   - the host is one of the remote's fileHosts (Upstream.RedirectHosts), which the admin trusts;
+//   - the first request went to a host that is itself not public: the admin chose an internal upstream, which may
+//     redirect to internal object storage (MinIO, an S3 VPC endpoint).
 func CheckRedirectHop(req *http.Request, via []*http.Request) error {
-	if len(via) > 0 && req.URL.Hostname() == via[0].URL.Hostname() {
+	if len(via) == 0 {
+		return CheckPublicHost(req.Context(), req.URL.Hostname())
+	}
+	if req.URL.Hostname() == via[0].URL.Hostname() {
 		return nil
+	}
+	if hosts, _ := req.Context().Value(redirectHostsKey{}).([]string); slices.Contains(hosts, req.URL.Host) || slices.Contains(hosts, req.URL.Hostname()) {
+		return nil
+	}
+	if internalHost(req.Context(), via[0].URL.Hostname()) {
+		return nil // an internal upstream
 	}
 	return CheckPublicHost(req.Context(), req.URL.Hostname())
 }

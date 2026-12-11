@@ -41,7 +41,7 @@ const (
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std()}
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
@@ -236,7 +236,7 @@ func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string
 		if u, err := url.Parse(rp.Remote.URL); err == nil && name != defaultSumdb {
 			scheme = u.Scheme
 		}
-		up := remote.Upstream{Timeout: rp.Remote.Timeout.Std()}
+		up := remote.Upstream{Timeout: rp.Remote.Timeout.Std(), RedirectHosts: rp.Remote.FileHosts}
 		return h.cachedFrom(r.Context(), rp, up, dirSumdb+"/"+name+"/"+p, scheme+"://"+name+"/"+p, ttl, maxMeta,
 			artifact.PutOptions{ContentType: "application/octet-stream"})
 	case repo.Virtual:

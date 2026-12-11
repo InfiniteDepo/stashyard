@@ -102,8 +102,10 @@ pulls (registry tokens are sealed with it), and every node must use the same key
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
 credentials to another host, and never to another host that is not a public address (loopback, private,
 link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
-at its own network. Redirects to the upstream's own host are followed whatever its address, so an upstream on an
-internal network still works.
+at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
+(any port), to a host in the remote's `remote.fileHosts`, or when the upstream itself is on an internal address:
+an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
+endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
 
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 

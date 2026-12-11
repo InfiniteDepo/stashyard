@@ -38,7 +38,7 @@ type upstreamDoc struct {
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(),
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts,
 		Header: http.Header{"Accept": {"application/json"}}}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error

@@ -61,7 +61,7 @@ func (h *handler) upstreamFor(rp *repo.Repository, image string) (*upstream, err
 		username: cfg.Username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std(),
 		host: u.Host, fileHosts: cfg.FileHosts}
 	return &upstream{base: u.String(), image: upImage, conn: remote.Upstream{
-		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}},
+		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}}, RedirectHosts: cfg.FileHosts,
 	}}, nil
 }
 

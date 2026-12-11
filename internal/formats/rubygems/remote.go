@@ -34,7 +34,7 @@ const permanent time.Duration = -1
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std()}
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {

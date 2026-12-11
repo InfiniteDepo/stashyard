@@ -45,6 +45,9 @@ type Upstream struct {
 	// Auth, if set, authorizes requests instead of Username and Password, and may answer an authentication
 	// challenge (such as a registry's bearer token flow) so the request is retried once.
 	Auth Authenticator
+	// RedirectHosts are hosts redirects may go to whatever their address (the remote's fileHosts), such as an
+	// internal object store an internal upstream redirects downloads to.
+	RedirectHosts []string
 }
 
 // Authenticator authorizes upstream requests that need more than static credentials.
@@ -342,7 +345,7 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		timeout = f.opts.Timeout
 	}
 	reqCtx, cancel := context.WithCancelCause(ctx)
-	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
+	req, err := http.NewRequestWithContext(withRedirectHosts(reqCtx, up.RedirectHosts), method, url, nil)
 	if err != nil {
 		cancel(nil)
 		return nil, err

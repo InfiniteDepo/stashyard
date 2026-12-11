@@ -37,4 +37,17 @@ func TestCheckRedirect(t *testing.T) {
 	if err := checkRedirect(req("http://127.0.0.1:2/x"), []*http.Request{req("http://127.0.0.1:1/a")}); err != nil {
 		t.Errorf("redirect on the upstream's own host: %v", err)
 	}
+	// An internal upstream may redirect to internal object storage.
+	if err := checkRedirect(req("http://10.0.0.9:9000/bucket/x"), []*http.Request{req("http://10.0.0.5/a")}); err != nil {
+		t.Errorf("internal upstream to internal storage: %v", err)
+	}
+	// So may a public upstream, to a host the remote lists in fileHosts.
+	hop := req("http://10.0.0.9:9000/bucket/x")
+	hop = hop.WithContext(withRedirectHosts(hop.Context(), []string{"10.0.0.9:9000"}))
+	if err := checkRedirect(hop, []*http.Request{req("http://192.0.2.1/a")}); err != nil {
+		t.Errorf("redirect to a fileHosts host: %v", err)
+	}
+	if err := checkRedirect(req("http://10.0.0.9:9000/bucket/x"), []*http.Request{req("http://192.0.2.1/a")}); !errors.Is(err, ErrUpstream) {
+		t.Errorf("public upstream to an unlisted internal host allowed: %v", err)
+	}
 }

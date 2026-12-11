@@ -146,7 +146,7 @@ func (h *handler) resolveRemote(ctx context.Context, rp *repo.Repository, path s
 	if (len(cfg.Include) > 0 && !pathmatch.Any(cfg.Include, path)) || pathmatch.Any(cfg.Exclude, path) {
 		return nil, err
 	}
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std()}
+	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
 			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
