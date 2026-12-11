@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+// The dev server proxies the API and repository paths to a running node (make run, or the compose stack).
+const target = process.env.STASHYARD_URL ?? "http://localhost:8080";
+const proxied = ["/api", "/generic", "/healthz"];
+
+export default defineConfig({
+  base: "/ui/",
+  plugins: [react()],
+  build: {
+    // Embedded in the Go binary by internal/portal. public/.gitkeep keeps the directory in git.
+    outDir: "../internal/portal/dist",
+    emptyOutDir: true,
+    sourcemap: false,
+  },
+  server: {
+    proxy: Object.fromEntries(proxied.map((p) => [p, { target, changeOrigin: false }])),
+  },
+  test: {
+    environment: "jsdom",
+    setupFiles: ["src/test-setup.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
+    css: false,
+  },
+});

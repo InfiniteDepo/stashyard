@@ -1,0 +1,88 @@
+{
+  "realm": "stashyard",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "groups": [{ "name": "e2e-sso" }],
+  "users": [
+    {
+      "username": "olivia",
+      "email": "olivia@example.com",
+      "emailVerified": true,
+      "firstName": "Olivia",
+      "lastName": "Example",
+      "enabled": true,
+      "groups": ["e2e-sso"],
+      "credentials": [{ "type": "password", "value": "olivia-e2e-password", "temporary": false }]
+    },
+    {
+      "username": "sam",
+      "email": "sam@example.com",
+      "emailVerified": true,
+      "firstName": "Sam",
+      "lastName": "Example",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "sam-e2e-password", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "stashyard",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "local-e2e-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://stashyard.e2e.test/api/v1/auth/oidc/keycloak/callback"],
+      "webOrigins": ["http://stashyard.e2e.test"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "http://stashyard.e2e.test/api/v1/auth/saml/keycloak-saml/metadata",
+      "protocol": "saml",
+      "enabled": true,
+      "frontchannelLogout": false,
+      "redirectUris": ["http://stashyard.e2e.test/*"],
+      "attributes": {
+        "saml.client.signature": "false",
+        "saml.authnstatement": "true",
+        "saml.server.signature": "true",
+        "saml.assertion.signature": "true",
+        "saml.force.name.id.format": "true",
+        "saml_name_id_format": "username",
+        "saml_assertion_consumer_url_post": "http://stashyard.e2e.test/api/v1/auth/saml/keycloak-saml/acs",
+        "saml.signature.algorithm": "RSA_SHA256"
+      },
+      "protocolMappers": [
+        {
+          "name": "username",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": { "user.attribute": "username", "attribute.name": "username", "attribute.nameformat": "Basic" }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": { "user.attribute": "email", "attribute.name": "email", "attribute.nameformat": "Basic" }
+        }
+      ]
+    }
+  ]
+}

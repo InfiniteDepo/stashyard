@@ -39,3 +39,10 @@ go.work.sum
 
 # Test service environment written by make services
 /.test-services.env
+
+# Portal: dependencies, test output, and the build embedded by internal/portal (only .gitkeep is tracked)
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
+/internal/portal/dist/*
+!/internal/portal/dist/.gitkeep

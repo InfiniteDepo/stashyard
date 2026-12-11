@@ -78,6 +78,8 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerAudit(mux)
 	a.registerVuln(mux)
 	a.registerCleanup(mux)
+	a.registerSystem(mux)
+	a.registerBrowse(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such API endpoint"})
 	})

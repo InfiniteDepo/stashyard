@@ -4,3 +4,8 @@ dist
 coverage.out
 data
 web/node_modules
+web/test-results
+web/playwright-report
+internal/portal/dist/assets
+internal/portal/dist/index.html
+internal/portal/dist/favicon.svg

@@ -50,6 +50,8 @@ type Artifact struct {
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	// LegalHold protects the artifact from deletion, overwrite and cleanup until released.
 	LegalHold bool `json:"legalHold,omitempty"`
+	// UploadedBy is the user who uploaded the artifact; empty for cached remote content.
+	UploadedBy string `json:"uploadedBy,omitempty"`
 }
 
 // Package describes the package version an artifact holds.
@@ -109,6 +111,8 @@ type PutOptions struct {
 	Metadata    json.RawMessage
 	// Package, if set, records the package coordinates for the vulnerability gate.
 	Package *Package
+	// UploadedBy is the uploading user, shown in the portal.
+	UploadedBy string
 }
 
 // Put commits an ingested upload as the artifact at path, in one transaction: when Put returns, the artifact is
@@ -142,15 +146,15 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 			return err
 		}
 		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
-			published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
+			published_at, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''))`
 		if opts.Overwrite {
 			q += ` ON CONFLICT (repository_id, path) DO UPDATE SET blob_digest = excluded.blob_digest,
 				size = excluded.size, content_type = excluded.content_type, metadata = excluded.metadata,
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
-				updated_at = now() WHERE NOT artifacts.legal_hold`
+				uploaded_by = excluded.uploaded_by, updated_at = now() WHERE NOT artifacts.legal_hold`
 		}
 		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata,
-			purl, licenses, pkg.PublishedAt)
+			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
 		got, err := scan(row)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
@@ -175,13 +179,14 @@ func ColumnsOf(alias string) string {
 	return alias + "id, " + alias + "repository_id, " + alias + "path, " + alias + "blob_digest, " + alias + "size, " +
 		alias + "content_type, " + alias + "metadata, " + alias + "created_at, " + alias + "updated_at, " +
 		alias + "last_downloaded_at, " + alias + "download_count, coalesce(" + alias + "purl, ''), " +
-		alias + "licenses, " + alias + "published_at, " + alias + "legal_hold"
+		alias + "licenses, " + alias + "published_at, " + alias + "legal_hold, coalesce(" + alias + "uploaded_by, '')"
 }
 
 func scan(row pgx.Row, extra ...any) (*Artifact, error) {
 	var a Artifact
 	err := row.Scan(append([]any{&a.ID, &a.RepositoryID, &a.Path, &a.Digest, &a.Size, &a.ContentType, &a.Metadata,
-		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount, &a.PURL, &a.Licenses, &a.PublishedAt, &a.LegalHold},
+		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount, &a.PURL, &a.Licenses, &a.PublishedAt, &a.LegalHold,
+		&a.UploadedBy},
 		extra...)...)
 	if err != nil {
 		return nil, err
@@ -290,4 +295,64 @@ func (s *Store) RecordDownload(id int64) {
 func isUniqueViolation(err error) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == "23505"
+}
+
+// TreeEntry is one name directly under a folder: a file, or a folder summarizing the artifacts below it.
+type TreeEntry struct {
+	Name      string    `json:"name"`
+	Folder    bool      `json:"folder"`
+	Artifacts int64     `json:"artifacts"`
+	Size      int64     `json:"size"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Tree lists the files and folders directly under prefix (empty, or ending in "/"), folders first, at most limit.
+func (s *Store) Tree(ctx context.Context, repoID int64, prefix string, limit int) ([]TreeEntry, error) {
+	rows, err := s.q.Query(ctx, `SELECT name, folder, count(*), sum(size)::bigint, max(updated_at) FROM (
+			SELECT split_part(rest, '/', 1) AS name, strpos(rest, '/') > 0 AS folder, size, updated_at FROM (
+				SELECT substr(path, length($2) + 1) AS rest, size, updated_at FROM artifacts
+				WHERE repository_id = $1 AND starts_with(path, $2)) x) y
+		GROUP BY name, folder ORDER BY folder DESC, name LIMIT $3`, repoID, prefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[TreeEntry])
+}
+
+// PathInfo is the part of an artifact a listing needs.
+type PathInfo struct {
+	Path      string
+	Size      int64
+	UpdatedAt time.Time
+}
+
+// Paths lists the paths under prefix in order, at most limit, for listings that check permissions per path.
+func (s *Store) Paths(ctx context.Context, repoID int64, prefix string, limit int) ([]PathInfo, error) {
+	rows, err := s.q.Query(ctx, `SELECT path, size, updated_at FROM artifacts
+		WHERE repository_id = $1 AND starts_with(path, $2) ORDER BY path LIMIT $3`, repoID, prefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PathInfo])
+}
+
+// SearchHit is an artifact found by Search.
+type SearchHit struct {
+	RepositoryID int64
+	Path         string
+	Size         int64
+	UpdatedAt    time.Time
+	PURL         string
+}
+
+// Search finds artifacts in the given repositories whose path contains q (case-insensitive), newest first.
+func (s *Store) Search(ctx context.Context, repoIDs []int64, q string, limit int) ([]SearchHit, error) {
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
+	rows, err := s.q.Query(ctx, `SELECT repository_id, path, size, updated_at, coalesce(purl, '') FROM artifacts
+		WHERE repository_id = ANY($1) AND (path ILIKE $2 OR purl ILIKE $2)
+		ORDER BY updated_at DESC, id DESC LIMIT $3`, repoIDs, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[SearchHit])
 }

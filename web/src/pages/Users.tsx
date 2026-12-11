@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { useState, type FormEvent } from "react";
+import { api } from "../api";
+import {
+  Await,
+  Badge,
+  Check,
+  Empty,
+  Notice,
+  Page,
+  SelectField,
+  Table,
+  TextField,
+  confirmed,
+} from "../components";
+import { relative } from "../format";
+import { useAction, useAsync, useTitle } from "../hooks";
+import { Link, navigate } from "../router";
+import type { Group, User } from "../types";
+
+export function Users() {
+  useTitle("Users");
+  const users = useAsync(() => api.get<{ users: User[] }>("/users"), []);
+  const groups = useAsync(() => api.get<{ groups: Group[] }>("/groups"), []);
+  const [n, setN] = useState({
+    username: "",
+    displayName: "",
+    email: "",
+    password: "",
+    admin: false,
+    kind: "user",
+    ownerGroup: "",
+  });
+  const create = useAction(async () => {
+    const body: Record<string, unknown> = { ...n };
+    if (n.kind === "service") delete body.password;
+    else delete body.ownerGroup;
+    await api.post("/users", body);
+    navigate(`/users/${n.username}`);
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void create.run();
+  };
+  return (
+    <Page title="Users">
+      <Await state={users}>
+        {(d) => (
+          <Table caption="Users">
+            <thead>
+              <tr>
+                <th>Username</th>
+                <th>Name</th>
+                <th>Source</th>
+                <th>Groups</th>
+                <th>Last sign-in</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.users.map((u) => (
+                <tr key={u.username}>
+                  <td>
+                    <Link to={`/users/${u.username}`}>{u.username}</Link>{" "}
+                    {u.admin && <Badge kind="warn">admin</Badge>}{" "}
+                    {u.disabled && <Badge kind="danger">disabled</Badge>}{" "}
+                    {u.kind === "service" && <Badge>service</Badge>}
+                  </td>
+                  <td>{u.displayName}</td>
+                  <td>{u.source}</td>
+                  <td>{u.groups.join(", ")}</td>
+                  <td>{relative(u.lastLoginAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+      </Await>
+      <h2>Add a user</h2>
+      <form onSubmit={submit}>
+        <Notice kind="error">{create.error}</Notice>
+        <div className="grid">
+          <SelectField
+            label="Account type"
+            value={n.kind}
+            onChange={(e) => setN({ ...n, kind: e.target.value })}
+            options={[
+              ["user", "Person"],
+              ["service", "Service account (API keys only)"],
+            ]}
+          />
+          <TextField
+            label="Username"
+            required
+            autoComplete="off"
+            value={n.username}
+            onChange={(e) => setN({ ...n, username: e.target.value })}
+          />
+          <TextField
+            label="Display name"
+            value={n.displayName}
+            onChange={(e) => setN({ ...n, displayName: e.target.value })}
+          />
+          <TextField
+            label="Email"
+            type="email"
+            value={n.email}
+            onChange={(e) => setN({ ...n, email: e.target.value })}
+          />
+          {n.kind === "user" ? (
+            <TextField
+              label="Initial password"
+              type="password"
+              autoComplete="new-password"
+              hint="Leave empty for single sign-on only."
+              value={n.password}
+              onChange={(e) => setN({ ...n, password: e.target.value })}
+            />
+          ) : (
+            <SelectField
+              label="Owner group"
+              hint="Members of this group manage the account's API keys."
+              value={n.ownerGroup}
+              required
+              onChange={(e) => setN({ ...n, ownerGroup: e.target.value })}
+              options={[["", "Choose a group…"], ...(groups.data?.groups ?? []).map((g) => g.name)]}
+            />
+          )}
+        </div>
+        {n.kind === "user" && (
+          <Check
+            label="Administrator"
+            checked={n.admin}
+            onChange={(e) => setN({ ...n, admin: e.target.checked })}
+          />
+        )}
+        <div className="actions">
+          <button type="submit" className="primary" disabled={create.busy}>
+            Add user
+          </button>
+        </div>
+      </form>
+    </Page>
+  );
+}
+
+interface PermissionView {
+  repositories: {
+    repository: string;
+    actions: string[];
+    reasons: { target: string; via: string; paths?: string[] }[];
+  }[];
+}
+
+export function UserPage({ name }: { name: string }) {
+  useTitle(name);
+  const user = useAsync(() => api.get<User>(`/users/${name}`), [name]);
+  const perms = useAsync(() => api.get<PermissionView>(`/users/${name}/permissions`), [name]);
+  return <Await state={user}>{(u) => <UserView u={u} perms={perms.data} reload={user.reload} />}</Await>;
+}
+
+function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reload: () => void }) {
+  const [displayName, setDisplayName] = useState(u.displayName);
+  const [email, setEmail] = useState(u.email);
+  const [admin, setAdmin] = useState(u.admin);
+  const [disabled, setDisabled] = useState(u.disabled);
+  const [password, setPassword] = useState("");
+  const [msg, setMsg] = useState<string>();
+  const save = useAction(async () => {
+    await api.patch(`/users/${u.username}`, { displayName, email, admin, disabled });
+    setMsg("Saved.");
+    reload();
+  });
+  const setPw = useAction(async () => {
+    await api.put(`/users/${u.username}/password`, { password });
+    setPassword("");
+    setMsg("Password set.");
+  });
+  const remove = useAction(async () => {
+    await api.del(`/users/${u.username}`);
+    navigate("/users");
+  });
+  return (
+    <Page title={u.username}>
+      <Notice kind="error">{save.error || setPw.error || remove.error}</Notice>
+      {msg && <Notice kind="success">{msg}</Notice>}
+      <p>
+        {u.kind === "service" ? `Service account owned by ${u.ownerGroup}.` : `Signs in with ${u.source}.`}{" "}
+        Groups:{" "}
+        {u.groups.length
+          ? u.groups.map((g, i) => (
+              <span key={g}>
+                {i > 0 && ", "}
+                <Link to={`/groups/${g}`}>{g}</Link>
+              </span>
+            ))
+          : "none"}
+        .
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save.run();
+        }}
+      >
+        <div className="grid">
+          <TextField
+            label="Display name"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+          <TextField label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </div>
+        <Check label="Administrator" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
+        <Check
+          label="Disabled"
+          hint="Disabled users cannot sign in and their API keys stop working."
+          checked={disabled}
+          onChange={(e) => setDisabled(e.target.checked)}
+        />
+        <div className="actions">
+          <button type="submit" className="primary" disabled={save.busy}>
+            Save
+          </button>
+        </div>
+      </form>
+      {u.source === "local" && u.kind !== "service" && (
+        <>
+          <h2>Set password</h2>
+          <form
+            className="toolbar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void setPw.run();
+            }}
+          >
+            <TextField
+              label="New password"
+              type="password"
+              autoComplete="new-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button type="submit" disabled={setPw.busy}>
+              Set password
+            </button>
+          </form>
+        </>
+      )}
+      <h2>Effective permissions</h2>
+      {!perms ? null : perms.repositories.length === 0 ? (
+        <Empty>No access to any repository.</Empty>
+      ) : (
+        <Table caption={`Permissions of ${u.username}`}>
+          <thead>
+            <tr>
+              <th>Repository</th>
+              <th>Actions</th>
+              <th>Granted by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {perms.repositories.map((r) => (
+              <tr key={r.repository}>
+                <td>{r.repository}</td>
+                <td>{r.actions.join(", ")}</td>
+                <td>
+                  {(r.reasons ?? [])
+                    .map((x) => `${x.target} (${x.via}${x.paths ? ": " + x.paths.join(", ") : ""})`)
+                    .join("; ") || (u.admin ? "administrator" : "anonymous read")}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+      <h2>Delete user</h2>
+      <button
+        type="button"
+        className="danger"
+        disabled={remove.busy}
+        onClick={() => confirmed(`Delete user ${u.username}?`) && void remove.run()}
+      >
+        Delete {u.username}
+      </button>
+    </Page>
+  );
+}

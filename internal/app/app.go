@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/notify"
+	"github.com/infinitedepo/stashyard/internal/portal"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -40,6 +41,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
+	"github.com/infinitedepo/stashyard/internal/system"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
@@ -222,6 +224,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			return applier.Apply(ctx, d)
 		},
 	})
+	portal.Register(a.Server.Mux())
 	format.Mount(a.Server.Mux(), &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
 		Gate: a.Vuln, Log: log,
@@ -347,6 +350,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.Bus.Run(bgCtx) })
 	wg.Go(func() { a.Queue.Run(bgCtx) })
+	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
 	if a.Config.Vulnerabilities.OSV.URL != "" {

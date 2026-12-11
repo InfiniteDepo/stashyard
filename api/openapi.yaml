@@ -7,7 +7,7 @@ info:
     name: Apache-2.0
     identifier: Apache-2.0
   description: |
-    The REST API of Stashyard. The portal and the CLI use only this API.
+    The REST API of Stashyard. The portal (served at `/ui/`) and the CLI use only this API.
 
     Authenticate with an API key (`sy_...`) as a bearer token or as the password of HTTP basic auth, with a local
     username and password over basic auth, or with the portal session cookie. Requests that change state with the
@@ -91,6 +91,74 @@ paths:
                 properties:
                   artifacts: {type: array, items: {$ref: "#/components/schemas/Artifact"}}
                   next: {type: string}
+  /api/v1/repositories/{name}/tree:
+    get:
+      summary: List the files and folders directly under a path, folders first
+      description: Folders holding nothing the caller may read are left out. At most 1000 entries.
+      security: [{}, {bearer: []}, {basic: []}, {session: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: path, in: query, description: Folder path; empty for the top level, schema: {type: string, example: releases/1.2/}}
+      responses:
+        "200":
+          description: Folder listing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: {type: string}
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        folder: {type: boolean}
+                        artifacts: {type: integer, format: int64, description: Artifacts in the folder (1 for a file)}
+                        size: {type: integer, format: int64}
+                        updatedAt: {type: string, format: date-time}
+                  truncated: {type: boolean}
+  /api/v1/repositories/{name}/artifact:
+    get:
+      summary: Metadata of one artifact
+      security: [{}, {bearer: []}, {basic: []}, {session: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: path, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Artifact
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Artifact"}
+        "404": {description: "Not found, or not readable by the caller"}
+  /api/v1/search:
+    get:
+      summary: Find artifacts whose path or package URL contains a text, in the repositories the caller may read
+      security: [{}, {bearer: []}, {basic: []}, {session: []}]
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2}}
+        - {name: repository, in: query, description: Search one repository only, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+      responses:
+        "200":
+          description: Matches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        repository: {type: string}
+                        path: {type: string}
+                        size: {type: integer, format: int64}
+                        updatedAt: {type: string, format: date-time}
+                        purl: {type: string}
   /api/v1/system/info:
     get:
       summary: Version, node and schema information
@@ -555,6 +623,94 @@ paths:
                   next: {type: integer}
             text/csv: {schema: {type: string}}
             application/x-ndjson: {schema: {type: string}}
+  /api/v1/system/nodes:
+    get:
+      summary: Registered nodes and their heartbeats (admin)
+      responses:
+        "200":
+          description: Nodes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nodes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        version: {type: string}
+                        commit: {type: string}
+                        startedAt: {type: string, format: date-time}
+                        lastSeen: {type: string, format: date-time}
+                        healthy: {type: boolean, description: Sent a heartbeat in the last 30 seconds}
+  /api/v1/system/storage:
+    get:
+      summary: Storage use, in total and per repository (admin)
+      description: Logical bytes count every artifact; stored bytes count each blob once.
+      responses:
+        "200":
+          description: Storage use
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  blobs: {type: integer, format: int64}
+                  storedBytes: {type: integer, format: int64}
+                  artifacts: {type: integer, format: int64}
+                  logicalBytes: {type: integer, format: int64}
+                  trashBytes: {type: integer, format: int64}
+                  repositories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        repository: {type: string}
+                        format: {type: string}
+                        kind: {type: string}
+                        artifacts: {type: integer, format: int64}
+                        bytes: {type: integer, format: int64}
+                        trashItems: {type: integer, format: int64}
+                        trashBytes: {type: integer, format: int64}
+  /api/v1/system/jobs:
+    get:
+      summary: Background job counts and the most recent jobs (admin)
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [queued, running, succeeded, failed]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 50}}
+      responses:
+        "200":
+          description: Job queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  counts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: {type: string}
+                        state: {type: string}
+                        count: {type: integer, format: int64}
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer, format: int64}
+                        kind: {type: string}
+                        state: {type: string}
+                        attempts: {type: integer}
+                        maxAttempts: {type: integer}
+                        runAt: {type: string, format: date-time}
+                        lockedBy: {type: string}
+                        lastError: {type: string}
+                        createdAt: {type: string, format: date-time}
+                        finishedAt: {type: string, format: date-time}
   /api/v1/system/gc:
     post:
       summary: Queue a garbage collection run (admin)
@@ -1045,6 +1201,7 @@ components:
         licenses: {type: array, items: {type: string}}
         publishedAt: {type: string, format: date-time}
         legalHold: {type: boolean, description: "Protected from deletion, overwrite and cleanup"}
+        uploadedBy: {type: string, description: The uploading user; absent for cached remote content}
     CleanupRule:
       type: object
       required: [action]

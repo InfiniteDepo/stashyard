@@ -85,9 +85,10 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 		}
 		for _, e := range entries {
 			tag, err := tx.Exec(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type,
-				metadata, purl, licenses, published_at, created_at, updated_at, last_downloaded_at, download_count)
+				metadata, purl, licenses, published_at, created_at, updated_at, last_downloaded_at, download_count,
+					uploaded_by)
 				SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
-					created_at, now(), last_downloaded_at, download_count FROM trash WHERE id = $1
+					created_at, now(), last_downloaded_at, download_count, uploaded_by FROM trash WHERE id = $1
 				ON CONFLICT (repository_id, path) DO NOTHING`, e.ID)
 			if err != nil {
 				return err

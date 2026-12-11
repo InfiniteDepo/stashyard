@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Single sign-on for the end-to-end tests: Keycloak (realm.json) as an OIDC provider and a SAML identity provider.
+auth:
+  oidc:
+    - name: keycloak
+      displayName: Keycloak (OIDC)
+      issuer: http://idp.e2e.test/realms/stashyard
+      clientID: stashyard
+      clientSecret: local-e2e-client-secret
+  saml:
+    - name: keycloak-saml
+      displayName: Keycloak (SAML)
+      idpMetadataURL: http://idp.e2e.test/realms/stashyard/protocol/saml/descriptor
+      usernameAttribute: username

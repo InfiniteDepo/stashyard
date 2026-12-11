@@ -240,6 +240,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		ContentType: r.Header.Get("Content-Type"),
 		Overwrite:   rp.Local.AllowOverwrite,
 		Package:     pkg,
+		UploadedBy:  h.svc.Auth.Actor(r),
 	})
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)

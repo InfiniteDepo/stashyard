@@ -343,10 +343,10 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 				RETURNING a.*, c.rule
 			), t AS (
 				INSERT INTO trash (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
-					published_at, created_at, updated_at, last_downloaded_at, download_count, expires_at, deleted_by,
-					rule, run_id)
+					published_at, created_at, updated_at, last_downloaded_at, download_count, uploaded_by, expires_at,
+					deleted_by, rule, run_id)
 				SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
-					created_at, updated_at, last_downloaded_at, download_count,
+					created_at, updated_at, last_downloaded_at, download_count, uploaded_by,
 					now() + make_interval(secs => $7), $8, rule, $9
 				FROM d WHERE $6
 			), au AS (

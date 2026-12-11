@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# End-to-end browser tests (requirements §13, layer 8): the compose stack plus Keycloak as the OIDC provider and SAML
+# identity provider, and Playwright running inside the same network. Local test values only.
+#
+#   docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e \
+#     up -d --build --wait lb keycloak
+#   docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e \
+#     run --rm playwright
+#
+# The browser reaches Stashyard and Keycloak as stashyard.e2e.test and idp.e2e.test: one site, so the SAML response
+# (a cross-origin POST) carries the login state cookie over plain HTTP. Relative paths below resolve from the first
+# compose file's directory, deploy/compose.
+
+x-e2e-node: &e2e-node
+  STASHYARD_PUBLIC_URL: http://stashyard.e2e.test
+  STASHYARD_CONFIG: /e2e/stashyard.yaml
+
+services:
+  stashyard-1:
+    environment:
+      <<: *e2e-node
+    volumes:
+      - ../../test/e2e/stashyard.yaml:/e2e/stashyard.yaml:ro
+
+  stashyard-2:
+    environment:
+      <<: *e2e-node
+    volumes:
+      - ../../test/e2e/stashyard.yaml:/e2e/stashyard.yaml:ro
+
+  lb:
+    networks:
+      default:
+        aliases: [stashyard.e2e.test]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm", "--http-port=80", "--hostname=http://idp.e2e.test"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-e2e-only
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ../../test/e2e/realm.json:/opt/keycloak/data/import/realm.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q UP <&3
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    networks:
+      default:
+        aliases: [idp.e2e.test]
+
+  playwright:
+    profiles: ["e2e"]
+    image: mcr.microsoft.com/playwright:v1.64.1-noble
+    working_dir: /src/web
+    command: ["npx", "playwright", "test"]
+    environment:
+      STASHYARD_E2E_URL: http://stashyard.e2e.test
+      CI: ${CI:-}
+    volumes:
+      - ../..:/src
+    depends_on:
+      lb:
+        condition: service_started
+      keycloak:
+        condition: service_healthy
+    ipc: host
