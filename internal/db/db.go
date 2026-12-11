@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package db connects to PostgreSQL, the single source of truth (ADR 0004), and runs schema migrations.
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Conn is a pool or a single connection: anything that can run queries and start transactions.
+type Conn interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// Config configures the connection pool.
+type Config struct {
+	// URL is a PostgreSQL connection string, e.g. "postgres://stashyard:secret@db.example.org:5432/stashyard".
+	URL string `yaml:"url"`
+	// MaxConns caps the pool size. Cold remote fetches hold a connection while they download (ADR 0006).
+	MaxConns int32 `yaml:"maxConns"`
+	// AutoMigrate runs pending migrations at startup.
+	AutoMigrate bool `yaml:"autoMigrate"`
+}
+
+// Open creates a connection pool and checks the database is reachable.
+func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
+	if cfg.URL == "" {
+		return nil, errors.New("database url is required")
+	}
+	pc, err := pgxpool.ParseConfig(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse database url: %w", err)
+	}
+	if cfg.MaxConns > 0 {
+		pc.MaxConns = cfg.MaxConns
+	}
+	pc.MaxConnIdleTime = 5 * time.Minute
+	pc.HealthCheckPeriod = 15 * time.Second
+
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("ping database: %w", err)
+	}
+	return pool, nil
+}
+
+// LockKey derives a 64-bit advisory lock key from its parts. Collisions only cause extra waiting, never
+// incorrect results (ADR 0006).
+func LockKey(parts ...string) int64 {
+	h := fnv.New64a()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return int64(h.Sum64()) //nolint:gosec // G115: wrapping into the signed key space is intended.
+}
+
+// WithLock holds a session-level advisory lock on a dedicated connection while fn runs. It blocks until the lock
+// is free or ctx ends. fn receives the connection, so work that must happen under the lock can use it.
+func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+		return fmt.Errorf("advisory lock: %w", err)
+	}
+	defer unlock(conn, key)
+	return fn(conn)
+}
+
+// TryLock is like WithLock but returns acquired=false without waiting if another session holds the lock.
+func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) (acquired bool, err error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Release()
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
+		return false, fmt.Errorf("advisory lock: %w", err)
+	}
+	if !acquired {
+		return false, nil
+	}
+	defer unlock(conn, key)
+	return true, fn(conn)
+}
+
+func unlock(conn *pgxpool.Conn, key int64) {
+	// Use a fresh context: the caller's may be cancelled, and a lock left held would block other nodes until
+	// this connection closes. If unlocking fails, drop the connection so the server releases the lock.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", key); err != nil {
+		_ = conn.Conn().Close(ctx)
+	}
+}
+
+// InTx runs fn in a transaction, committing if it returns nil and rolling back otherwise.
+func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, pool, fn)
+}
+
+// Checker reports database reachability to /readyz.
+type Checker struct{ Pool *pgxpool.Pool }
+
+// Name implements server.Checker.
+func (Checker) Name() string { return "database" }
+
+// Check implements server.Checker.
+func (c Checker) Check(ctx context.Context) error { return c.Pool.Ping(ctx) }

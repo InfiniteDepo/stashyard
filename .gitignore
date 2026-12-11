@@ -36,3 +36,6 @@ go.work.sum
 # Build output
 /bin/
 /dist/
+
+# Test service environment written by make services
+/.test-services.env

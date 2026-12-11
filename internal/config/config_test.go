@@ -17,6 +17,15 @@ func env(m map[string]string) LookupEnv {
 	}
 }
 
+// base is the minimum environment for a valid config.
+func base(extra map[string]string) LookupEnv {
+	m := map[string]string{"STASHYARD_DATABASE_URL": "postgres://db.example.org/stashyard"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return env(m)
+}
+
 func writeFile(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "stashyard.yaml")
@@ -27,47 +36,79 @@ func writeFile(t *testing.T, content string) string {
 }
 
 func TestLoadDefaults(t *testing.T) {
-	cfg, err := Load("", env(nil))
+	cfg, err := Load("", base(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != Default() {
-		t.Errorf("Load() = %+v, want defaults %+v", cfg, Default())
+	want := Default()
+	want.Database.URL = "postgres://db.example.org/stashyard"
+	want.Node.ID = cfg.Node.ID
+	if cfg != want {
+		t.Errorf("Load() = %+v, want defaults %+v", cfg, want)
+	}
+	if cfg.Node.ID == "" {
+		t.Error("node id should default to hostname-pid")
 	}
 }
 
 func TestLoadFileThenEnv(t *testing.T) {
 	path := writeFile(t, `
+node:
+  id: node-1
 server:
   listen: "127.0.0.1:9000"
   shutdownTimeout: 5s
 log:
   level: debug
   format: text
+database:
+  url: postgres://file.example.org/db
+  maxConns: 10
+storage:
+  type: s3
+  s3:
+    bucket: artifacts
+    endpoint: https://s3.example.org
+    usePathStyle: true
+gc:
+  grace: 48h
 `)
+	secretFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(secretFile, []byte("from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := Load(path, env(map[string]string{
-		"STASHYARD_LOG_LEVEL":           "warn",
-		"STASHYARD_READ_HEADER_TIMEOUT": "2s",
+		"STASHYARD_LOG_LEVEL":            "warn",
+		"STASHYARD_READ_HEADER_TIMEOUT":  "2s",
+		"STASHYARD_BOOTSTRAP_TOKEN_FILE": secretFile,
+		"STASHYARD_S3_USE_PATH_STYLE":    "false",
+		"STASHYARD_JOBS_WORKERS":         "8",
+		"STASHYARD_DATABASE_MAX_CONNS":   "64",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Config{
-		Server: Server{Listen: "127.0.0.1:9000", ShutdownTimeout: 5 * time.Second, ReadHeaderTimeout: 2 * time.Second},
-		Log:    Log{Level: "warn", Format: "text"},
+	if cfg.Node.ID != "node-1" || cfg.Server.Listen != "127.0.0.1:9000" || cfg.Server.ShutdownTimeout != 5*time.Second ||
+		cfg.Server.ReadHeaderTimeout != 2*time.Second || cfg.Log.Level != "warn" || cfg.Log.Format != "text" {
+		t.Errorf("server/log = %+v %+v", cfg.Server, cfg.Log)
 	}
-	if cfg != want {
-		t.Errorf("Load() = %+v, want %+v", cfg, want)
+	if cfg.Database.URL != "postgres://file.example.org/db" || cfg.Database.MaxConns != 64 {
+		t.Errorf("database = %+v", cfg.Database)
+	}
+	if cfg.Storage.Type != "s3" || cfg.Storage.S3.Bucket != "artifacts" || cfg.Storage.S3.UsePathStyle {
+		t.Errorf("storage = %+v", cfg.Storage)
+	}
+	if cfg.Auth.BootstrapToken != "from-file" {
+		t.Errorf("token from file = %q", cfg.Auth.BootstrapToken)
+	}
+	if cfg.GC.Grace != 48*time.Hour || cfg.Jobs.Workers != 8 {
+		t.Errorf("gc/jobs = %+v %+v", cfg.GC, cfg.Jobs)
 	}
 }
 
 func TestLoadEmptyFile(t *testing.T) {
-	cfg, err := Load(writeFile(t, ""), env(nil))
-	if err != nil {
+	if _, err := Load(writeFile(t, ""), base(nil)); err != nil {
 		t.Fatal(err)
-	}
-	if cfg != Default() {
-		t.Errorf("empty file should give defaults, got %+v", cfg)
 	}
 }
 
@@ -76,6 +117,7 @@ func TestLoadErrors(t *testing.T) {
 		name    string
 		file    string
 		env     map[string]string
+		noDB    bool
 		wantErr string
 	}{
 		{name: "unknown key", file: "server:\n  lisen: ':1'\n", wantErr: "lisen"},
@@ -85,6 +127,19 @@ func TestLoadErrors(t *testing.T) {
 		{name: "bad level", env: map[string]string{"STASHYARD_LOG_LEVEL": "loud"}, wantErr: "log.level"},
 		{name: "bad format", env: map[string]string{"STASHYARD_LOG_FORMAT": "xml"}, wantErr: "log.format"},
 		{name: "zero timeout", file: "server:\n  shutdownTimeout: 0s\n  readHeaderTimeout: -1s\n", wantErr: "shutdownTimeout must be positive"},
+		{name: "no database", noDB: true, wantErr: "database.url"},
+		{name: "bad storage", env: map[string]string{"STASHYARD_STORAGE_TYPE": "tape"}, wantErr: "storage.type"},
+		{name: "fs no path", env: map[string]string{"STASHYARD_STORAGE_PATH": ""}, wantErr: "filesystem.path"},
+		{name: "s3 no bucket", env: map[string]string{"STASHYARD_STORAGE_TYPE": "s3"}, wantErr: "s3.bucket"},
+		{name: "azure incomplete", env: map[string]string{"STASHYARD_STORAGE_TYPE": "azure"}, wantErr: "azure.container"},
+		{name: "short grace", env: map[string]string{"STASHYARD_GC_GRACE": "1m"}, wantErr: "gc.grace"},
+		{name: "no workers", env: map[string]string{"STASHYARD_JOBS_WORKERS": "0"}, wantErr: "jobs.workers"},
+		{name: "bad int", env: map[string]string{"STASHYARD_JOBS_WORKERS": "many"}, wantErr: "not an integer"},
+		{name: "bad max conns", env: map[string]string{"STASHYARD_DATABASE_MAX_CONNS": "x"}, wantErr: "DATABASE_MAX_CONNS"},
+		{name: "bad bool", env: map[string]string{"STASHYARD_DATABASE_AUTO_MIGRATE": "maybe"}, wantErr: "not a boolean"},
+		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},
+		{name: "both file and value", env: map[string]string{"STASHYARD_SECRETS_KEY": "a", "STASHYARD_SECRETS_KEY_FILE": "/x"}, wantErr: "not both"},
+		{name: "missing secret file", env: map[string]string{"STASHYARD_SECRETS_KEY_FILE": "/nonexistent/key"}, wantErr: "SECRETS_KEY_FILE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,7 +147,11 @@ func TestLoadErrors(t *testing.T) {
 			if tt.file != "" {
 				path = writeFile(t, tt.file)
 			}
-			_, err := Load(path, env(tt.env))
+			lookup := base(tt.env)
+			if tt.noDB {
+				lookup = env(tt.env)
+			}
+			_, err := Load(path, lookup)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 			}
@@ -101,7 +160,7 @@ func TestLoadErrors(t *testing.T) {
 }
 
 func TestLoadMissingFile(t *testing.T) {
-	_, err := Load(filepath.Join(t.TempDir(), "missing.yaml"), env(nil))
+	_, err := Load(filepath.Join(t.TempDir(), "missing.yaml"), base(nil))
 	if err == nil || !strings.Contains(err.Error(), "read config file") {
 		t.Fatalf("Load() error = %v, want read error", err)
 	}
@@ -109,11 +168,24 @@ func TestLoadMissingFile(t *testing.T) {
 
 func TestLoadUsesOSEnvWhenNil(t *testing.T) {
 	t.Setenv("STASHYARD_LISTEN", ":9999")
+	t.Setenv("STASHYARD_DATABASE_URL", "postgres://db.example.org/x")
 	cfg, err := Load("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Server.Listen != ":9999" {
 		t.Errorf("Listen = %q, want :9999", cfg.Server.Listen)
+	}
+}
+
+func TestAzureValid(t *testing.T) {
+	_, err := Load("", base(map[string]string{
+		"STASHYARD_STORAGE_TYPE":           "azure",
+		"STASHYARD_AZURE_CONTAINER":        "artifacts",
+		"STASHYARD_AZURE_ACCOUNT_URL":      "https://account.blob.core.windows.net",
+		"STASHYARD_AZURE_CREATE_CONTAINER": "true",
+	}))
+	if err != nil {
+		t.Fatal(err)
 	}
 }

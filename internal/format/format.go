@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package format defines the interface each package format implements (ADR 0007) and the services the core
+// gives it. A format lives in internal/formats/<name> and is registered in internal/formats/all.
+package format
+
+import (
+	"log/slog"
+	"net/http"
+	"sort"
+	"sync"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Services is everything the core offers a format. Formats never use SQL or the storage driver directly.
+type Services struct {
+	Repos     *repo.Store
+	Artifacts *artifact.Store
+	Blobs     *blob.Store
+	Fetcher   *remote.Fetcher
+	Auth      auth.Authorizer
+	Log       *slog.Logger
+}
+
+// Format is a package format.
+type Format interface {
+	// Name is the format's identifier, used in repository definitions and as its URL prefix: /<name>/...
+	Name() string
+	// Handler serves the format's client protocol. It receives requests with the "/<name>" prefix stripped.
+	Handler(svc *Services) http.Handler
+}
+
+var (
+	mu       sync.RWMutex
+	registry = map[string]Format{}
+)
+
+// Register adds a format. It panics on duplicates, which are programming errors.
+func Register(f Format) {
+	mu.Lock()
+	defer mu.Unlock()
+	if _, dup := registry[f.Name()]; dup {
+		panic("format registered twice: " + f.Name())
+	}
+	registry[f.Name()] = f
+}
+
+// Known reports whether a format is registered.
+func Known(name string) bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	_, ok := registry[name]
+	return ok
+}
+
+// All returns the registered formats ordered by name.
+func All() []Format {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := make([]Format, 0, len(registry))
+	for _, f := range registry {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
+}
+
+// Mount registers every format's handler on mux under /<name>/.
+func Mount(mux *http.ServeMux, svc *Services) {
+	for _, f := range All() {
+		prefix := "/" + f.Name()
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, f.Handler(svc)))
+	}
+}

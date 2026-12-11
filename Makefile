@@ -24,7 +24,7 @@ run: build ## Build and run a node on :8080
 	./$(BIN) serve
 
 test: ## Run unit tests with the race detector
-	CGO_ENABLED=1 $(GO) test -race -coverprofile=coverage.out ./...
+	CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
 
 cover: test ## Show test coverage per function
 	$(GO) tool cover -func=coverage.out
@@ -51,3 +51,20 @@ clean: ## Remove build output
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
+
+.PHONY: services test-integration compose-up compose-down test-ha
+
+services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
+	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
+
+test-integration: services ## Run all tests including integration tests against real services
+	set -a && . ./.test-services.env && set +a && CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+
+compose-up: ## Start the two-node docker compose stack on :8080 (with the test upstream)
+	docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait
+
+compose-down: ## Stop the compose stack and delete its volumes
+	docker compose -f deploy/compose/docker-compose.yml --profile test down -v
+
+test-ha: ## Run multi-node HA tests against the compose stack
+	$(GO) test -tags ha -count=1 -v ./test/ha/...
