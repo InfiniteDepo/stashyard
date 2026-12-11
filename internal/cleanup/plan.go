@@ -91,9 +91,10 @@ type pkgVersion struct {
 // pkg:apk, pkg:rpm without a distro qualifier, pkg:conda, pkg:terraform and pkg:cocoapods, which OSV has no
 // ecosystem for). Their versions are kept per folder and arch (see distroScope): a Terraform module's folder names
 // its system, a provider's its registry. CocoaPods versions order as RubyGems versions do (CocoaPods compares
-// versions with Gem::Version).
+// versions with Gem::Version). Ansible collection versions are semantic versions (ordered as crates.io's), kept per
+// collection folder.
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
-	"cocoapods": "RubyGems"}
+	"cocoapods": "RubyGems", "ansible": "crates.io"}
 
 // unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
 // cannot scope versions.

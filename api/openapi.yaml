@@ -35,8 +35,9 @@ info:
     packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md), Swift packages
     through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), R packages through
     CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), Hugging Face models and datasets
-    through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), and Git LFS objects and
-    locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md).
+    through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), Git LFS objects and
+    locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), and Ansible collections through the Galaxy API at
+    `/ansible/<repository>/` (docs/formats/ansible.md).
 servers:
   - url: http://localhost:8080
 security:

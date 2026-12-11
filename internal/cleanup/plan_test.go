@@ -327,3 +327,14 @@ func TestHuggingFaceModelsAndDatasetsKeptApart(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "models/acme/x/"+a+"/w.bin")
 }
+
+func TestAnsibleVersionsOrderBySemver(t *testing.T) {
+	// 1.10.0 is newer than 1.9.0 though stored earlier; each collection is ranked on its own.
+	items := []Item{
+		item(1, "corp/tools/corp-tools-1.10.0.tar.gz", 2, "pkg:ansible/corp/tools@1.10.0"),
+		item(2, "corp/tools/corp-tools-1.9.0.tar.gz", 1, "pkg:ansible/corp/tools@1.9.0"),
+		item(3, "corp/other/corp-other-0.1.0.tar.gz", 3, "pkg:ansible/corp/other@0.1.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "corp/tools/corp-tools-1.9.0.tar.gz")
+}

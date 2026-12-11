@@ -23,8 +23,16 @@ repo '{"name":"lfs-remote","format":"gitlfs","kind":"remote","remote":{"url":"ht
 repo '{"name":"lfs","format":"gitlfs","kind":"virtual","virtual":{"members":["lfs-local","lfs-remote"],"defaultDeploy":"lfs-local"}}'
 
 docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" "$ALPINE" sh -eu -c '
-fail() { echo "FAIL: $*" >&2; exit 1; }
-apk add -q git git-lfs >/tmp/apk.log 2>&1 || { cat /tmp/apk.log; fail "apk add"; }
+# fail reports a failure, with the end of a log if one is given, also as a GitHub Actions annotation (readable
+# without the job log).
+fail() {
+	msg="FAIL: $1"
+	if [ -n "${2:-}" ]; then cat "$2" >&2; msg="$msg: $(tail -n 15 "$2" | tr "\n" "|")"; fi
+	echo "::error title=git lfs client tests::$msg"
+	echo "$msg" >&2
+	exit 1
+}
+apk add -q git git-lfs >/tmp/apk.log 2>&1 || { fail "apk add" /tmp/apk.log; }
 git config --global user.name tester
 git config --global user.email owner@example.com
 git config --global init.defaultBranch main
@@ -42,27 +50,33 @@ head -c 3000000 /dev/urandom > a.bin
 head -c 1000 /dev/urandom > b.bin
 git add .gitattributes a.bin b.bin && git commit -qm "two objects"
 git remote add origin /tmp/origin.git
-git push -q origin main >/tmp/push.log 2>&1 || { cat /tmp/push.log; fail "git push"; }
-grep -q "Uploading LFS objects: 100% (2/2)" /tmp/push.log || { cat /tmp/push.log; fail "two objects uploaded"; }
-git lfs push --all origin >/tmp/push.log 2>&1 || { cat /tmp/push.log; fail "git lfs push again"; }
+git push -q origin main >/tmp/push.log 2>&1 || { fail "git push" /tmp/push.log; }
+# The objects are in the deploy target of the virtual repository (git push -q prints no progress to check).
+for f in a.bin b.bin; do
+	oid=$(sha256sum "$f" | cut -d" " -f1)
+	wget -q -O /tmp/object --header "Authorization: Bearer $TOKEN" "$API/gitlfs/lfs-local/objects/$oid" ||
+		fail "$f is not in lfs-local" /tmp/push.log
+	test "$(sha256sum /tmp/object | cut -d" " -f1)" = "$oid" || fail "$f differs in lfs-local"
+done
+git lfs push --all origin >/tmp/push.log 2>&1 || { fail "git lfs push again" /tmp/push.log; }
 
 echo "== git clone and git lfs pull"
 GIT_LFS_SKIP_SMUDGE=1 git clone -q /tmp/origin.git /tmp/clone
 cd /tmp/clone
 git config lfs.url "$API/gitlfs/lfs"
-git lfs pull >/tmp/pull.log 2>&1 || { cat /tmp/pull.log; fail "git lfs pull"; }
+git lfs pull >/tmp/pull.log 2>&1 || { fail "git lfs pull" /tmp/pull.log; }
 cmp a.bin /tmp/work/a.bin || fail "a.bin differs"
 cmp b.bin /tmp/work/b.bin || fail "b.bin differs"
 
 echo "== git lfs lock, locks, a push that verifies them, unlock"
-git lfs lock a.bin >/tmp/lock.log 2>&1 || { cat /tmp/lock.log; fail "git lfs lock"; }
+git lfs lock a.bin >/tmp/lock.log 2>&1 || { fail "git lfs lock" /tmp/lock.log; }
 git lfs lock a.bin >/tmp/lock.log 2>&1 && fail "a second lock on a.bin succeeded"
 git lfs locks | grep -q "^a.bin" || fail "git lfs locks does not list a.bin"
 git lfs locks --verify | grep -q "^O a.bin" || fail "git lfs locks --verify does not give a.bin as ours"
 head -c 2000 /dev/urandom > a.bin
 git commit -qam "change a locked file"
-git push -q origin main >/tmp/push.log 2>&1 || { cat /tmp/push.log; fail "git push with a lock"; }
-git lfs unlock a.bin >/tmp/lock.log 2>&1 || { cat /tmp/lock.log; fail "git lfs unlock"; }
+git push -q origin main >/tmp/push.log 2>&1 || { fail "git push with a lock" /tmp/push.log; }
+git lfs unlock a.bin >/tmp/lock.log 2>&1 || { fail "git lfs unlock" /tmp/lock.log; }
 test -z "$(git lfs locks)" || fail "a lock remains"
 
 echo "== an object from huggingface.co through the remote alone"
@@ -70,7 +84,7 @@ OID=9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13
 git init -q /tmp/hf && cd /tmp/hf
 git config lfs.url "$API/gitlfs/lfs-remote"
 printf "version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize 540217\n" "$OID" |
-	git lfs smudge pytorch_model.bin > /tmp/model.bin 2>/tmp/smudge.log || { cat /tmp/smudge.log; fail "git lfs smudge"; }
+	git lfs smudge pytorch_model.bin > /tmp/model.bin 2>/tmp/smudge.log || { fail "git lfs smudge" /tmp/smudge.log; }
 test "$(sha256sum /tmp/model.bin | cut -d" " -f1)" = "$OID" || fail "the object differs"
 echo "git lfs tests passed"
 '

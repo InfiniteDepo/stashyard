@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/formats/ansible"
 	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
@@ -60,5 +61,6 @@ func Register() {
 		format.Register(cran.Format{})
 		format.Register(huggingface.Format{})
 		format.Register(gitlfs.Format{})
+		format.Register(ansible.Format{})
 	})
 }

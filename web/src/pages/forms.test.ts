@@ -236,6 +236,27 @@ describe("helpers", () => {
     expect(remote).not.toContain("hf upload");
   });
 
+  it("configures ansible", () => {
+    const virt: Repository = { name: "ansibles", format: "ansible", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("url = https://registry.example.org/ansible/ansibles/");
+    expect(all).toContain("token = <your API key>");
+    expect(all).toContain("ansible-galaxy collection publish");
+    const cache: Repository = {
+      name: "ansible-remote",
+      format: "ansible",
+      kind: "remote",
+      anonymousRead: true,
+    };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("token =");
+    expect(remote).not.toContain("collection publish");
+  });
+
   it("configures gitlfs", () => {
     const virt: Repository = { name: "lfs", format: "gitlfs", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

@@ -470,6 +470,22 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "ansible": {
+      const out: Snippet[] = [
+        {
+          title: "Point ansible-galaxy at the repository (ansible.cfg)",
+          code: `[galaxy]\nserver_list = stashyard\n\n[galaxy_server.stashyard]\nurl = ${url}/${rp.anonymousRead ? "" : "\ntoken = <your API key>"}`,
+        },
+        { title: "Install a collection", code: "ansible-galaxy collection install community.general" },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Build and publish a collection",
+          code: "ansible-galaxy collection build\nansible-galaxy collection publish my_ns-my_collection-1.0.0.tar.gz",
+        });
+      }
+      return out;
+    }
     case "gitlfs": {
       const out: Snippet[] = [
         {
