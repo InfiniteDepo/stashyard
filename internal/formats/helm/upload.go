@@ -112,17 +112,34 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	var a *artifact.Artifact
 	err = h.svc.Lock(ctx, func() error {
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
+		exists := err == nil
 		switch {
-		case err == nil && old.Digest == chartUpl.Digest:
+		case exists && old.Digest == chartUpl.Digest:
 			a = old // the same chart again: a retried upload (adding its provenance file if sent)
-		case err == nil && !target.Local.AllowOverwrite:
+		case exists && !target.Local.AllowOverwrite:
 			return fmt.Errorf("%w: chart %s %s already exists", artifact.ErrExists, name, version)
-		case err != nil && !errors.Is(err, artifact.ErrNotFound):
+		case !exists && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
-		if provUpl != nil {
+		switch {
+		case provUpl != nil:
+			// A published version's provenance file is as immutable as its chart; one left by an upload that
+			// stopped before its chart was stored is not published and may be replaced.
+			oldProv, err := h.svc.Artifacts.Get(ctx, target.ID, p+".prov")
+			if err == nil && oldProv.Digest == provUpl.Digest {
+				break // the same signature again
+			}
+			if err != nil && !errors.Is(err, artifact.ErrNotFound) {
+				return err
+			}
 			if _, err := h.svc.Artifacts.Put(ctx, target.ID, p+".prov", provUpl, artifact.PutOptions{
-				ContentType: "application/pgp-signature", Overwrite: true, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)}); err != nil {
+				ContentType: "application/pgp-signature", Overwrite: target.Local.AllowOverwrite || !exists,
+				Package: pkg, UploadedBy: h.svc.Auth.Actor(r)}); err != nil {
+				return err
+			}
+		case exists && a == nil:
+			// A new chart over an old one, without a signature: the old chart's signature does not sign it.
+			if err := h.svc.Artifacts.Delete(ctx, target.ID, p+".prov"); err != nil && !errors.Is(err, artifact.ErrNotFound) {
 				return err
 			}
 		}

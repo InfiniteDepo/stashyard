@@ -140,6 +140,22 @@ func (h *handler) upstreamIndex(ctx context.Context, rp *repo.Repository) (*upst
 	if idx != nil {
 		return idx, nil
 	}
+	// Concurrent misses parse the index once: a large one takes seconds and much memory.
+	v, err, _ := h.parsing.Do(a.Digest, func() (any, error) { return h.parseIndex(context.WithoutCancel(ctx), a) })
+	if err != nil {
+		return nil, err
+	}
+	return v.(*upstreamIndex), nil
+}
+
+// parseIndex parses a cached upstream index and keeps it in memory, forgetting the oldest past keptIndexes.
+func (h *handler) parseIndex(ctx context.Context, a *artifact.Artifact) (*upstreamIndex, error) {
+	h.mu.Lock()
+	idx := h.parsed[a.Digest]
+	h.mu.Unlock()
+	if idx != nil {
+		return idx, nil // parsed while this call waited to start
+	}
 	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
 	if err != nil {
 		return nil, err

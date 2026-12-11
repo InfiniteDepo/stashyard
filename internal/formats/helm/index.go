@@ -31,10 +31,11 @@ type entry struct {
 
 func (e entry) version() string { v, _ := e.fields["version"].(string); return v }
 
-// withURL returns a copy of an index entry whose URL is this repository's, relative to the index.
+// withURL returns a copy of an index entry whose URL is this repository's, relative to the index. The URL names
+// the chart's folder, so it cannot be read as another chart's version (see splitFile).
 func withURL(fields map[string]any, name, version string) map[string]any {
 	out := maps.Clone(fields)
-	out["urls"] = []string{"charts/" + chartFile(name, version)}
+	out["urls"] = []string{"charts/" + chartPath(name, version)}
 	return out
 }
 
@@ -234,8 +235,10 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, name, version st
 	return nil, fmt.Errorf("unknown repository kind %q", rp.Kind)
 }
 
-// download serves a chart (through the vulnerability gate) or its provenance file.
-func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repository, file string) {
+// download serves a chart (through the vulnerability gate) or its provenance file. With the chart's folder in the
+// URL (name), the file names one version. A flat file name is served only if exactly one of the ways to read it
+// resolves: otherwise a chart named like another chart's version could stand in for it.
+func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, file string) {
 	base, prov := strings.CutSuffix(file, ".tgz.prov")
 	if !prov {
 		var ok bool
@@ -244,8 +247,15 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 			return
 		}
 	}
+	var splits [][2]string
+	if name == "" {
+		splits = splitFile(base)
+	} else if v, ok := strings.CutPrefix(base, name+"-"); ok && validName(name) && validVersion(v) {
+		splits = [][2]string{{name, v}}
+	}
 	err := fmt.Errorf("%w: %s", httpx.ErrNotFound, r.URL.Path)
-	for _, nv := range splitFile(base) {
+	var found *artifact.Artifact
+	for _, nv := range splits {
 		if aerr := h.authorize(r, rp, nv[0], auth.Read); aerr != nil {
 			if isNotFound(err) {
 				err = aerr
@@ -259,14 +269,21 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 			}
 			continue
 		}
-		if prov {
-			a.ContentType = "application/pgp-signature"
-			format.StreamArtifact(w, r, h.svc, a)
+		if found != nil {
+			h.fail(w, fmt.Errorf("%w: %s names more than one chart; use charts/<name>/%s", httpx.ErrNotFound, file, file))
 			return
 		}
-		a.ContentType = "application/gzip"
-		format.ServeArtifact(w, r, h.svc, rp, a)
+		found = a
+	}
+	if found == nil {
+		h.fail(w, err)
 		return
 	}
-	h.fail(w, err)
+	if prov {
+		found.ContentType = "application/pgp-signature"
+		format.StreamArtifact(w, r, h.svc, found)
+		return
+	}
+	found.ContentType = "application/gzip"
+	format.ServeArtifact(w, r, h.svc, rp, found)
 }

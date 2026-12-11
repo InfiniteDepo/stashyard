@@ -95,3 +95,19 @@ func TestPlanCleanupKeepsVersionsWhole(t *testing.T) {
 		t.Errorf("delete = %v, want %v", got, want)
 	}
 }
+
+func TestReadChartCapsUnpackedSize(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	_ = tw.WriteHeader(&tar.Header{Name: "web/big", Mode: 0o644, Size: maxDecompressed + 1})
+	_, _ = tw.Write(make([]byte, maxDecompressed+1)) // zeros: a tiny archive
+	body := "apiVersion: v2\nname: web\nversion: 1.0.0\n"
+	_ = tw.WriteHeader(&tar.Header{Name: "web/Chart.yaml", Mode: 0o644, Size: int64(len(body))})
+	_, _ = tw.Write([]byte(body))
+	_ = tw.Close()
+	_ = zw.Close()
+	if _, err := readChart(bytes.NewReader(buf.Bytes())); err == nil {
+		t.Error("a chart over the unpacked limit was accepted")
+	}
+}

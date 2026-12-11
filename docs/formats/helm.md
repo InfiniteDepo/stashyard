@@ -79,8 +79,15 @@ charts.
 
 - `index.yaml` is generated per request from the stored charts' metadata and the remotes' upstream indexes, so it
   costs time and memory proportional to their size. Parsed upstream indexes are kept in memory (the last eight, by
-  digest). Revalidations with an unchanged index are answered `304`.
-- Entries' URLs are relative (`charts/<name>-<version>.tgz`), so the index works behind any base URL.
+  digest, each parsed once however many requests miss at the same time). Revalidations with an unchanged index are
+  answered `304`.
+- Entries' URLs are relative and name the chart's folder (`charts/<name>/<name>-<version>.tgz`), so the index works
+  behind any base URL and a URL names exactly one chart. The flat form `charts/<name>-<version>.tgz` other tools
+  use is served too, but only when it names one chart: `a-1.0.0-b-2.0.0.tgz` is chart `a` at `1.0.0-b-2.0.0` or
+  chart `a-1.0.0-b` at `2.0.0`, and is `404` while both exist.
+- A published version's provenance file is as immutable as its chart: an upload with another signature is `409`
+  unless the repository allows overwrites. An overwrite without a provenance file removes the old one.
+- Charts larger than 100 MiB unpacked are refused, as Helm refuses them.
 - Upstream entries are kept as the upstream wrote them, except their URLs; versions that are not semantic versions,
   and entries listed under another chart's name, are left out.
 - ChartMuseum's listing API (`GET /api/charts`) and `?force` are not served.

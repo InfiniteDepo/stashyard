@@ -106,15 +106,22 @@ entries:
 	mustDo(t, 201, "POST", upload, string(web), admin) // the same chart again
 	mustDo(t, 409, "POST", upload, string(makeChart(t, "web", "1.0.0", "changed: true\n")), admin)
 	mustDo(t, 400, "POST", upload, "not a chart", admin)
-	var form bytes.Buffer
-	mw := multipart.NewWriter(&form)
-	fw, _ := mw.CreateFormFile("chart", "web-1.1.0.tgz")
 	web11 := makeChart(t, "web", "1.1.0", "")
-	_, _ = fw.Write(web11)
-	fw, _ = mw.CreateFormFile("prov", "web-1.1.0.tgz.prov")
-	_, _ = fw.Write([]byte("-----BEGIN PGP SIGNED MESSAGE-----\n"))
-	_ = mw.Close()
-	mustDo(t, 201, "POST", upload, form.String(), with(admin, "Content-Type", mw.FormDataContentType()))
+	withProv := func(chart []byte, prov string) (string, map[string]string) {
+		var form bytes.Buffer
+		mw := multipart.NewWriter(&form)
+		fw, _ := mw.CreateFormFile("chart", "chart.tgz")
+		_, _ = fw.Write(chart)
+		fw, _ = mw.CreateFormFile("prov", "chart.tgz.prov")
+		_, _ = fw.Write([]byte(prov))
+		_ = mw.Close()
+		return form.String(), with(admin, "Content-Type", mw.FormDataContentType())
+	}
+	body, hdr := withProv(web11, "-----BEGIN PGP SIGNED MESSAGE-----\n")
+	mustDo(t, 201, "POST", upload, body, hdr)
+	mustDo(t, 201, "POST", upload, body, hdr) // a retry with the same signature
+	body, hdr = withProv(web11, "-----BEGIN PGP SIGNED MESSAGE-----\nreplaced\n")
+	mustDo(t, 409, "POST", upload, body, hdr) // a published version's signature is immutable
 	mustDo(t, 405, "POST", a+"/helm/helm-remote/api/charts", string(web), admin)
 
 	// The index, on the other node: local versions only for web, upstream charts with URLs here.
@@ -124,13 +131,13 @@ entries:
 		t.Fatal(err)
 	}
 	if w := idx.Entries["web"]; len(w) != 2 || w[0].Version != "1.1.0" || w[1].Version != "1.0.0" ||
-		w[1].URLs[0] != "charts/web-1.0.0.tgz" || w[1].Digest != sha256hex(web) {
+		w[1].URLs[0] != "charts/web/web-1.0.0.tgz" || w[1].Digest != sha256hex(web) {
 		t.Errorf("web entries = %+v (the upstream's 9.0.0 of a locally hosted chart must not appear)", w)
 	}
-	if u := idx.Entries["up-chart"]; len(u) != 1 || u[0].URLs[0] != "charts/up-chart-1.0.0.tgz" {
+	if u := idx.Entries["up-chart"]; len(u) != 1 || u[0].URLs[0] != "charts/up-chart/up-chart-1.0.0.tgz" {
 		t.Errorf("up-chart entries = %+v", u)
 	}
-	if f := idx.Entries["far-chart"]; len(f) != 1 || f[0].URLs[0] != "charts/far-chart-1.0.0.tgz" {
+	if f := idx.Entries["far-chart"]; len(f) != 1 || f[0].URLs[0] != "charts/far-chart/far-chart-1.0.0.tgz" {
 		t.Errorf("far-chart entries = %+v", f)
 	}
 	if r2 := do(t, "GET", b+"/helm/charts/index.yaml", nil, map[string]string{"If-None-Match": r.hdr.Get("ETag")}); r2.code != 304 {
@@ -141,9 +148,32 @@ entries:
 	if r := mustDo(t, 200, "GET", b+"/helm/charts/charts/web-1.0.0.tgz", "", nil); !bytes.Equal(r.body, web) {
 		t.Error("chart differs")
 	}
-	if r := mustDo(t, 200, "GET", b+"/helm/charts/charts/web-1.1.0.tgz.prov", "", nil); !strings.Contains(string(r.body), "PGP") {
+	if r := mustDo(t, 200, "GET", b+"/helm/charts/charts/web/web-1.1.0.tgz.prov", "", nil); string(r.body) != "-----BEGIN PGP SIGNED MESSAGE-----\n" {
 		t.Errorf("prov = %s", r.body)
 	}
+	mustDo(t, 200, "GET", b+"/helm/charts/charts/web/web-1.0.0.tgz", "", nil)
+	mustDo(t, 404, "GET", b+"/helm/charts/charts/web/other-1.0.0.tgz", "", nil)
+
+	// A flat file name that names two charts is served by neither: only the URLs with the chart's folder.
+	amb1, amb2 := makeChart(t, "amb", "1.0.0-b-2.0.0", ""), makeChart(t, "amb-1.0.0-b", "2.0.0", "")
+	mustDo(t, 201, "POST", upload, string(amb1), admin)
+	mustDo(t, 200, "GET", b+"/helm/charts/charts/amb-1.0.0-b-2.0.0.tgz", "", nil) // only one stored: served
+	mustDo(t, 201, "POST", upload, string(amb2), admin)
+	mustDo(t, 404, "GET", b+"/helm/charts/charts/amb-1.0.0-b-2.0.0.tgz", "", nil)
+	if r := mustDo(t, 200, "GET", b+"/helm/charts/charts/amb/amb-1.0.0-b-2.0.0.tgz", "", nil); !bytes.Equal(r.body, amb1) {
+		t.Error("amb 1.0.0-b-2.0.0 differs")
+	}
+	if r := mustDo(t, 200, "GET", b+"/helm/charts/charts/amb-1.0.0-b/amb-1.0.0-b-2.0.0.tgz", "", nil); !bytes.Equal(r.body, amb2) {
+		t.Error("amb-1.0.0-b 2.0.0 differs")
+	}
+
+	// With overwrites allowed, a new chart without a signature drops the old chart's signature.
+	createRepo(t, a, `{"name":"helm-mutable","format":"helm","kind":"local","anonymousRead":true,"local":{"allowOverwrite":true}}`)
+	body, hdr = withProv(web11, "sig\n")
+	mustDo(t, 201, "POST", a+"/helm/helm-mutable/api/charts", body, hdr)
+	mustDo(t, 200, "GET", b+"/helm/helm-mutable/charts/web/web-1.1.0.tgz.prov", "", nil)
+	mustDo(t, 201, "POST", a+"/helm/helm-mutable/api/charts", string(makeChart(t, "web", "1.1.0", "new: true\n")), admin)
+	mustDo(t, 404, "GET", b+"/helm/helm-mutable/charts/web/web-1.1.0.tgz.prov", "", nil)
 	mustDo(t, 404, "GET", b+"/helm/charts/charts/web-9.0.0.tgz", "", nil)
 	mustDo(t, 200, "GET", b+"/helm/helm-remote/charts/web-9.0.0.tgz", "", nil)
 	for _, n := range []string{a, b} {

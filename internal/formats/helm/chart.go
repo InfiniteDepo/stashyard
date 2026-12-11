@@ -16,6 +16,24 @@ import (
 // maxChartYAML caps a chart's Chart.yaml.
 const maxChartYAML = 1 << 20
 
+// maxDecompressed caps a chart's unpacked size, as Helm's MaxDecompressedChartSize does: a small archive must not
+// cost unbounded work to read.
+const maxDecompressed = 100 << 20
+
+// capReader fails once more than n bytes are read through it.
+type capReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.n -= int64(n); c.n < 0 {
+		return n, errors.New("the chart is larger than 100 MiB unpacked")
+	}
+	return n, err
+}
+
 // readChart reads a chart archive's Chart.yaml: a gzipped tarball whose entries are all under <name>/. The fields
 // come back as the index entry's (the index repeats Chart.yaml).
 func readChart(r io.Reader) (map[string]any, error) {
@@ -23,7 +41,7 @@ func readChart(r io.Reader) (map[string]any, error) {
 	if err != nil {
 		return nil, errors.New("the chart is not gzipped")
 	}
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(&capReader{r: zr, n: maxDecompressed})
 	top := ""
 	var chart map[string]any
 	for {

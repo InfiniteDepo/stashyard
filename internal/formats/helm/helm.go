@@ -5,8 +5,9 @@
 // helm cm-push and CI pipelines speak:
 //
 //	GET    /helm/<repo>/index.yaml                            the repository index
-//	GET    /helm/<repo>/charts/<name>-<version>.tgz           a chart
-//	GET    /helm/<repo>/charts/<name>-<version>.tgz.prov      its provenance file
+//	GET    /helm/<repo>/charts/<name>/<name>-<version>.tgz     a chart (the URLs the index lists)
+//	GET    /helm/<repo>/charts/<name>/<name>-<version>.tgz.prov its provenance file
+//	GET    /helm/<repo>/charts/<name>-<version>.tgz[.prov]      the same, by the flat name other tools use
 //	POST   /helm/<repo>/api/charts                            upload (the .tgz, or a form with chart and prov)
 //	DELETE /helm/<repo>/api/charts/<name>/<version>           delete a version (local)
 //
@@ -28,6 +29,7 @@ import (
 
 	"github.com/package-url/packageurl-go"
 	"golang.org/x/mod/semver"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -80,7 +82,8 @@ func chartFile(name, version string) string { return name + "-" + version + ".tg
 func chartPath(name, version string) string { return name + "/" + chartFile(name, version) }
 
 // splitFile splits a chart archive's file name (without .tgz) into the possible name and version pairs: names
-// may contain dashes and digits, so <name>-<version> is ambiguous until the repository is asked.
+// may contain dashes and digits, so <name>-<version> is ambiguous (a-1.0.0-b-2.0.0 is chart a at 1.0.0-b-2.0.0,
+// or chart a-1.0.0-b at 2.0.0). Index URLs name the chart's folder too, so only the flat form needs this.
 func splitFile(base string) [][2]string {
 	var out [][2]string
 	for i := range len(base) {
@@ -119,9 +122,10 @@ func init() {
 type handler struct {
 	svc *format.Services
 
-	mu     sync.Mutex
-	parsed map[string]*upstreamIndex // parsed upstream indexes, by digest
-	seq    int
+	mu      sync.Mutex
+	parsed  map[string]*upstreamIndex // parsed upstream indexes, by digest
+	seq     int
+	parsing singleflight.Group // parses of upstream indexes, by digest
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +144,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case rest == "index.yaml" && get:
 		h.index(w, r, rp)
 	case len(segs) == 2 && segs[0] == "charts" && get:
-		h.download(w, r, rp, segs[1])
+		h.download(w, r, rp, "", segs[1])
+	case len(segs) == 3 && segs[0] == "charts" && get:
+		h.download(w, r, rp, segs[1], segs[2])
 	case rest == "api/charts" && r.Method == http.MethodPost:
 		h.upload(w, r, rp)
 	case len(segs) == 4 && segs[0] == "api" && segs[1] == "charts" && r.Method == http.MethodDelete:
