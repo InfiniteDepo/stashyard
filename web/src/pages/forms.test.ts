@@ -131,6 +131,23 @@ describe("helpers", () => {
         .join("\n"),
     ).not.toContain("twine");
   });
+  it("configures the go command", () => {
+    const virt: Repository = { name: "gomods", format: "go", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org:8443")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("go env -w GOPROXY=https://registry.example.org:8443/go/gomods");
+    expect(all).toContain("machine registry.example.org login");
+    expect(all).not.toContain("curl");
+    const local: Repository = { name: "go-local", format: "go", kind: "local", anonymousRead: false };
+    expect(
+      snippets(local, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).toContain(
+      "-T module.zip https://registry.example.org/go/go-local/example.org/private/mod/@v/v1.0.0.zip",
+    );
+  });
   it("configures Bundler and gem", () => {
     const virt: Repository = { name: "gems", format: "rubygems", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

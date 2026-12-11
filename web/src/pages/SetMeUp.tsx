@@ -185,6 +185,26 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "go": {
+      const host = origin.replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+      const out: Snippet[] = [
+        {
+          title: "Use it as the module proxy (checksums are verified through it too)",
+          code: [`go env -w GOPROXY=${url}`, "go env -w GONOSUMDB=example.org/private/*"].join("\n"),
+        },
+        {
+          title: "Credentials (~/.netrc; the go command sends them over https only)",
+          code: `machine ${host} login $USER password $API_KEY`,
+        },
+      ];
+      if (rp.kind === "local") {
+        out.push({
+          title: "Upload a module zip (built with golang.org/x/mod/zip)",
+          code: `curl -f -u "$USER:$API_KEY" -T module.zip ${url}/example.org/private/mod/@v/v1.0.0.zip`,
+        });
+      }
+      return out;
+    }
     case "rubygems": {
       const out: Snippet[] = [
         {

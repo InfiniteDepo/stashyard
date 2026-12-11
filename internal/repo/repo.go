@@ -87,7 +87,7 @@ type RemoteConfig struct {
 	Exclude []string `json:"exclude,omitempty"`
 	// FileHosts are hosts other than the upstream's that files may be fetched from, for formats whose index links
 	// files elsewhere (PyPI: pypi.org links files.pythonhosted.org, the default for it). Files from them must have
-	// a digest in the index.
+	// a digest in the index. Go remotes also proxy the checksum databases named here, besides sum.golang.org.
 	FileHosts []string `json:"fileHosts,omitempty"`
 
 	sealedPassword string

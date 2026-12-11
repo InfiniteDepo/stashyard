@@ -32,7 +32,7 @@ This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and A
 Repositories are private unless `anonymousRead` is set; grant access with groups and permission targets. See
 [generic files](docs/formats/generic.md), [Docker/OCI images](docs/formats/docker.md), [npm](docs/formats/npm.md),
 [Maven and Gradle](docs/formats/maven.md), [PyPI](docs/formats/pypi.md),
-[RubyGems](docs/formats/rubygems.md),
+[RubyGems](docs/formats/rubygems.md), [Go modules](docs/formats/go.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -78,6 +78,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Maven and Gradle](docs/formats/maven.md)
 - [Python packages (PyPI)](docs/formats/pypi.md)
 - [Ruby gems (RubyGems and Bundler)](docs/formats/rubygems.md)
+- [Go modules (GOPROXY)](docs/formats/go.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

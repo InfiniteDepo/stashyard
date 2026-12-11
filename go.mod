@@ -27,6 +27,7 @@ require (
 	github.com/pandatix/go-cvss v0.6.4
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.60.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0

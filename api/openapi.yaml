@@ -18,8 +18,9 @@ info:
     images through the OCI distribution API at `/v2/` (docs/formats/docker.md), npm packages through the npm
     registry API at `/npm/<repository>/` (docs/formats/npm.md), Maven and Gradle artifacts through the Maven
     repository layout at `/maven/<repository>/` (docs/formats/maven.md), Python packages through the simple and
-    upload APIs at `/pypi/<repository>/` (docs/formats/pypi.md), and Ruby gems through the RubyGems API and compact
-    index at `/rubygems/<repository>/` (docs/formats/rubygems.md).
+    upload APIs at `/pypi/<repository>/` (docs/formats/pypi.md), Ruby gems through the RubyGems API and compact
+    index at `/rubygems/<repository>/` (docs/formats/rubygems.md), and Go modules through the GOPROXY protocol at
+    `/go/<repository>/` (docs/formats/go.md).
 servers:
   - url: http://localhost:8080
 security:
@@ -1255,6 +1256,7 @@ components:
               description: >-
                 Hosts besides the upstream's that files may be fetched from, for formats whose index links files
                 elsewhere (PyPI; pypi.org defaults to files.pythonhosted.org). Such files need a digest in the index.
+                Go remotes also proxy the checksum databases named here, besides sum.golang.org.
         virtual:
           type: object
           properties:
