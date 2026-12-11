@@ -12,7 +12,6 @@ API=${STASHYARD_URL:-http://localhost:8080}
 HOST=${API#http://}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 PASSWORD=${STASHYARD_ADMIN_PASSWORD:-local-dev-password}
-NETWORK=${STASHYARD_NETWORK:-stashyard_default}
 CONFORMANCE=ghcr.io/opencontainers/distribution-spec/conformance:v1.1.1
 
 repo() {
@@ -26,8 +25,9 @@ repo '{"name":"public","format":"docker","kind":"local","anonymousRead":true}'
 
 echo "== OCI distribution-spec conformance"
 results=$(mktemp -d)
-docker run --rm --network "$NETWORK" -v "$results:/results" -w /results \
-	-e OCI_ROOT_URL=http://lb -e OCI_NAMESPACE=conformance/test -e OCI_CROSSMOUNT_NAMESPACE=conformance/other \
+# On the host network, so the token service's address (the public URL) is reachable as it is for the docker CLI.
+docker run --rm --network host -v "$results:/results" -w /results \
+	-e OCI_ROOT_URL="$API" -e OCI_NAMESPACE=conformance/test -e OCI_CROSSMOUNT_NAMESPACE=conformance/other \
 	-e OCI_USERNAME=admin -e OCI_PASSWORD="$PASSWORD" \
 	-e OCI_TEST_PULL=1 -e OCI_TEST_PUSH=1 -e OCI_TEST_CONTENT_DISCOVERY=1 -e OCI_TEST_CONTENT_MANAGEMENT=1 \
 	-e OCI_HIDE_SKIPPED_WORKFLOWS=1 "$CONFORMANCE"

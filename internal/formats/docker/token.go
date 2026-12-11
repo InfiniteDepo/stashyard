@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -42,19 +41,8 @@ func (h *handler) challenge(r *http.Request) string {
 	if !h.bearerEnabled() {
 		return `Basic realm="stashyard"`
 	}
-	return fmt.Sprintf(`Bearer realm="%s/v2/%s",service="stashyard"`, h.realmBase(r), tokenPath)
-}
-
-// realmBase is the base URL of the token service as the client reached the registry: the public URL when the
-// request came to it, otherwise the address the request came to, which the client can reach too.
-func (h *handler) realmBase(r *http.Request) string {
-	base := h.svc.BaseURL(r)
-	if u, err := url.Parse(base); err == nil && u.Host == r.Host {
-		return base
-	}
-	direct := *h.svc
-	direct.PublicURL = ""
-	return direct.BaseURL(r)
+	// The public URL, not the request's Host: a reverse proxy may have rewritten that to an internal address.
+	return fmt.Sprintf(`Bearer realm="%s/v2/%s",service="stashyard"`, h.svc.BaseURL(r), tokenPath)
 }
 
 // fail writes err as a registry error, with the challenge if it is a 401.
