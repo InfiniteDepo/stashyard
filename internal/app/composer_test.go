@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // composerZip is an archive with a composer.json (in a top-level directory, as GitHub serves them) and a file.
@@ -34,9 +35,10 @@ func sha1hex(b []byte) string { s := sha1.Sum(b); return hex.EncodeToString(s[:]
 
 type composerMeta struct {
 	Packages map[string][]struct {
-		Version string         `json:"version"`
-		Source  map[string]any `json:"source"`
-		Dist    struct {
+		Version           string         `json:"version"`
+		VersionNormalized string         `json:"version_normalized"`
+		Source            map[string]any `json:"source"`
+		Dist              struct {
 			URL    string `json:"url"`
 			Shasum string `json:"shasum"`
 		} `json:"dist"`
@@ -52,6 +54,7 @@ func TestComposerRepository(t *testing.T) {
 	libZip := composerZip(t, "vendor-lib-abc/", `{"name":"vendor/lib","type":"library"}`, "<?php // lib")
 	badZip := composerZip(t, "", `{"name":"vendor/lib"}`, "<?php // changed")
 	var archiveHits atomic.Int32
+	var broken atomic.Bool
 	var up *httptest.Server
 	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -63,7 +66,18 @@ func TestComposerRepository(t *testing.T) {
 				 "dist":{"type":"zip","url":"` + up.URL + `/archives/lib-2.0.0.zip","reference":"ref200","shasum":"` + sha1hex(libZip) + `"}},
 				{"version":"1.9.0","dist":"__unset"},
 				{"version":"1.8.0","dist":{"type":"zip","url":"` + up.URL + `/archives/bad.zip","reference":"ref180","shasum":"` + sha1hex(libZip) + `"}},
-				{"version":"1.7.0","dist":{"type":"zip","url":"https://files.example.org/lib-1.7.0.zip","reference":"ref170"}}]}}`))
+				{"version":"1.7.0","dist":{"type":"zip","url":"https://files.example.org/lib-1.7.0.zip","reference":"ref170"}},
+				{"version":"latest","dist":{"type":"zip","url":"` + up.URL + `/archives/lib-2.0.0.zip","reference":"refx"}},
+				{"version":"1.0.0.0.0.0","dist":{"type":"zip","url":"` + up.URL + `/archives/lib-2.0.0.zip","reference":"refy"}}]}}`))
+		case "/flaky/packages.json":
+			_, _ = w.Write([]byte(`{"packages":[],"metadata-url":"/flaky/p2/%package%.json"}`))
+		case "/flaky/p2/vendor/lib.json":
+			if broken.Load() {
+				_, _ = w.Write([]byte("<html>maintenance</html>"))
+				return
+			}
+			_, _ = w.Write([]byte(`{"packages":{"vendor/lib":[{"name":"vendor/lib","version":"2.0.0","dist":{"type":"zip","url":"` +
+				up.URL + `/archives/lib-2.0.0.zip","reference":"ref200"}}]}}`))
 		case "/p2/vendor/lib~dev.json":
 			_, _ = w.Write([]byte(`{"minified":"composer/2.0","packages":{"vendor/lib":[
 				{"name":"vendor/lib","version":"dev-main","dist":{"type":"zip","url":"` + up.URL + `/archives/lib-2.0.0.zip","reference":"refmain"}}]}}`))
@@ -98,6 +112,9 @@ func TestComposerRepository(t *testing.T) {
 	mustDo(t, 400, "PUT", a+"/composer/php/hello.zip", "not a zip", admin)
 	mustDo(t, 400, "PUT", a+"/composer/php/x.zip", string(composerZip(t, "", `{"name":"acme/noversion"}`, "")), admin)
 	mustDo(t, 400, "PUT", a+"/composer/php/x.zip?version=2.0.0", string(hello), admin) // not composer.json's version
+	for _, v := range []string{"latest", "1.0.0.0.0.0"} {                              // versions Composer cannot read
+		mustDo(t, 400, "PUT", a+"/composer/php/x.zip?version="+v, string(composerZip(t, "", `{"name":"acme/other"}`, "")), admin)
+	}
 	dev := composerZip(t, "", `{"name":"acme/hello"}`, "<?php // dev")
 	mustDo(t, 201, "PUT", a+"/composer/php-local/x.zip?version=dev-main", string(dev), admin)
 	mustDo(t, 405, "PUT", a+"/composer/php-remote/x.zip", string(hello), admin)
@@ -117,7 +134,7 @@ func TestComposerRepository(t *testing.T) {
 	}
 	var meta composerMeta
 	mustDo(t, 200, "GET", b+"/composer/php-local/p2/acme/hello.json", "", admin).json(t, &meta)
-	if v := meta.Packages["acme/hello"]; len(v) != 1 || v[0].Version != "1.0.0" || v[0].Dist.Shasum != sha1hex(hello) ||
+	if v := meta.Packages["acme/hello"]; len(v) != 1 || v[0].Version != "1.0.0" || v[0].VersionNormalized != "1.0.0.0" || v[0].Dist.Shasum != sha1hex(hello) ||
 		v[0].Dist.URL != b+"/composer/php-local/dists/acme/hello/1.0.0.zip" {
 		t.Errorf("metadata = %+v", meta)
 	}
@@ -142,21 +159,21 @@ func TestComposerRepository(t *testing.T) {
 			t.Errorf("version %s keeps its source", v.Version)
 		}
 	}
-	if len(versions) != 3 || versions["2.0.0"] != b+"/composer/php-remote/dists/vendor/lib/ref200.zip" || versions["1.9.0"] != "" {
+	if len(versions) != 3 || versions["2.0.0"] != b+"/composer/php-remote/dists/vendor/lib/2.0.0-ref200.zip" || versions["1.9.0"] != "" {
 		t.Errorf("remote metadata = %v", versions)
 	}
 	for _, n := range []string{a, b} {
-		if r := mustDo(t, 200, "GET", n+"/composer/php-remote/dists/vendor/lib/ref200.zip", "", admin); !bytes.Equal(r.body, libZip) {
+		if r := mustDo(t, 200, "GET", n+"/composer/php-remote/dists/vendor/lib/2.0.0-ref200.zip", "", admin); !bytes.Equal(r.body, libZip) {
 			t.Error("remote archive differs")
 		}
 	}
 	if archiveHits.Load() != 1 {
 		t.Errorf("upstream archive fetched %d times", archiveHits.Load())
 	}
-	mustDo(t, 502, "GET", a+"/composer/php-remote/dists/vendor/lib/ref180.zip", "", admin) // not the listed SHA-1
-	mustDo(t, 502, "GET", a+"/composer/php-remote/dists/vendor/lib/ref170.zip", "", admin) // a host remote.fileHosts does not list
+	mustDo(t, 502, "GET", a+"/composer/php-remote/dists/vendor/lib/1.8.0-ref180.zip", "", admin) // not the listed SHA-1
+	mustDo(t, 502, "GET", a+"/composer/php-remote/dists/vendor/lib/1.7.0-ref170.zip", "", admin) // a host remote.fileHosts does not list
 	mustDo(t, 404, "GET", a+"/composer/php-remote/dists/vendor/lib/nope.zip", "", admin)
-	if r := mustDo(t, 200, "GET", a+"/composer/php-remote/dists/vendor/lib/refmain.zip", "", admin); !bytes.Equal(r.body, libZip) {
+	if r := mustDo(t, 200, "GET", a+"/composer/php-remote/dists/vendor/lib/dev-main-refmain.zip", "", admin); !bytes.Equal(r.body, libZip) {
 		t.Error("remote dev archive differs")
 	}
 
@@ -173,16 +190,37 @@ func TestComposerRepository(t *testing.T) {
 	if v := meta.Packages["acme/hello"]; len(v) != 1 || v[0].Version != "1.0.0" || v[0].Dist.URL != b+"/composer/php/dists/acme/hello/1.0.0.zip" {
 		t.Errorf("virtual metadata (the upstream's 9.0.0 must not appear) = %+v", meta)
 	}
-	mustDo(t, 404, "GET", a+"/composer/php/dists/acme/hello/evil.zip", "", admin) // hosted locally
+	mustDo(t, 404, "GET", a+"/composer/php/dists/acme/hello/9.0.0-evil.zip", "", admin) // hosted locally
 	meta = composerMeta{}
 	mustDo(t, 200, "GET", a+"/composer/php/p2/vendor/lib.json", "", admin).json(t, &meta)
 	if v := meta.Packages["vendor/lib"]; len(v) != 3 || !strings.HasPrefix(v[0].Dist.URL, a+"/composer/php/dists/vendor/lib/") {
 		t.Errorf("virtual remote metadata = %+v", meta)
 	}
-	if r := mustDo(t, 200, "GET", a+"/composer/php/dists/vendor/lib/ref200.zip", "", admin); !bytes.Equal(r.body, libZip) {
+	if r := mustDo(t, 200, "GET", a+"/composer/php/dists/vendor/lib/2.0.0-ref200.zip", "", admin); !bytes.Equal(r.body, libZip) {
 		t.Error("virtual archive from the remote differs")
 	}
 	mustDo(t, 200, "GET", a+"/composer/php/packages.json", "", admin)
+
+	// A virtual repository nested in another hides the upstream's acme/hello too.
+	createRepo(t, a, `{"name":"php-inner","format":"composer","kind":"virtual","virtual":{"members":["php-remote"]}}`)
+	createRepo(t, a, `{"name":"php-outer","format":"composer","kind":"virtual","virtual":{"members":["php-local","php-inner"]}}`)
+	meta = composerMeta{}
+	mustDo(t, 200, "GET", b+"/composer/php-outer/p2/acme/hello.json", "", admin).json(t, &meta)
+	if v := meta.Packages["acme/hello"]; len(v) != 1 || v[0].Version != "1.0.0" {
+		t.Errorf("nested virtual metadata (the upstream's 9.0.0 must not appear) = %+v", meta)
+	}
+	mustDo(t, 404, "GET", a+"/composer/php-outer/dists/acme/hello/9.0.0-evil.zip", "", admin)
+
+	// An upstream document that does not parse never replaces the cached one.
+	createRepo(t, a, `{"name":"php-flaky","format":"composer","kind":"remote","remote":{"url":"`+up.URL+`/flaky","metadataTTL":"1s"}}`)
+	mustDo(t, 200, "GET", a+"/composer/php-flaky/p2/vendor/lib.json", "", admin)
+	broken.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	meta = composerMeta{}
+	mustDo(t, 200, "GET", b+"/composer/php-flaky/p2/vendor/lib.json", "", admin).json(t, &meta)
+	if v := meta.Packages["vendor/lib"]; len(v) != 1 || v[0].Version != "2.0.0" {
+		t.Errorf("metadata after a broken upstream = %+v", meta)
+	}
 
 	// composer audit answers from the advisory database.
 	feed := osvZip(t, `{"id":"GHSA-0000-1111-2222","aliases":["CVE-2026-0001"],"modified":"2026-11-01T00:00:00Z","published":"2026-10-01T00:00:00Z",`+

@@ -81,7 +81,7 @@ func (h *handler) metadata(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	vs, err := h.collect(r, rp, name, dev, 0, nil, h.repoURL(r, rp))
+	vs, err := h.collect(r, rp, name, dev, 0, nil, h.repoURL(r, rp), false)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -97,7 +97,7 @@ func (h *handler) metadata(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 // chain holds the repositories above rp that filter by path. Through a virtual repository, locals come first and
 // a version is listed once; remote versions of a package a local member hosts are left out, whatever the caller
 // may read.
-func (h *handler) collect(r *http.Request, rp *repo.Repository, name string, dev bool, depth int, chain []*repo.Repository, base string) ([]map[string]json.RawMessage, error) {
+func (h *handler) collect(r *http.Request, rp *repo.Repository, name string, dev bool, depth int, chain []*repo.Repository, base string, localOnly bool) ([]map[string]json.RawMessage, error) {
 	ctx := r.Context()
 	if !h.readsEverything(r, rp) {
 		chain = append(slices.Clip(chain), rp)
@@ -133,13 +133,16 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, name string, dev
 			out = append(out, v)
 		}
 	case repo.Remote:
+		if localOnly {
+			return nil, nil // a virtual repository above hosts the package locally
+		}
 		vs, err := h.remoteVersions(ctx, rp, name, dev)
 		if err != nil {
 			return nil, err
 		}
 		for _, v := range vs {
 			d, _ := distOf(v)
-			key := distKey(d)
+			key := distKey(str(v, "version"), d)
 			if !readable(name + "/" + key + ".zip") {
 				continue
 			}
@@ -159,17 +162,20 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, name string, dev
 		if err != nil {
 			return nil, err
 		}
-		hosted, err := h.hosts(ctx, h.allMembers(ctx, rp), name, depth+1)
-		if err != nil {
-			return nil, err
+		if !localOnly {
+			hosted, err := h.hosts(ctx, h.allMembers(ctx, rp), name, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			localOnly = hosted
 		}
 		seen := map[string]bool{}
 		for _, local := range []bool{true, false} {
 			for _, m := range members {
-				if (m.Kind == repo.Remote) == local || (hosted && m.Kind == repo.Remote) {
+				if (m.Kind == repo.Remote) == local {
 					continue
 				}
-				vs, err := h.collect(r, m, name, dev, depth+1, chain, base)
+				vs, err := h.collect(r, m, name, dev, depth+1, chain, base, localOnly)
 				if err != nil {
 					return nil, err
 				}

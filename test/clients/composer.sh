@@ -26,7 +26,8 @@ repo '{"name":"php","format":"composer","kind":"virtual","virtual":{"members":["
 
 VERSION=1.0.$(date +%s)
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+# Composer writes $WORK/app as the container's user (root on a rootful Docker), so remove it from a container too.
+trap 'docker run --rm -v "$WORK:/work" "$COMPOSER" rm -rf /work/app >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
 # A package archive: composer.json and a class.
 archive() {

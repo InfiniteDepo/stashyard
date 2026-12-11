@@ -76,7 +76,9 @@ curl -f -u "$USER:$API_KEY" -T my-package.zip "https://registry.example.org/comp
 ```
 
 The response names the stored path (`{"path":"vendor/my-package/1.0.0.zip"}`). Versions starting with `dev-` or
-ending in `-dev` are listed as development versions (`<name>~dev.json`). Delete a version by its archive's path:
+ending in `-dev` are listed as development versions (`<name>~dev.json`). A version must be one Composer can read
+(`1.0.0`, `v2.1`, `1.0.0-beta2`, a date such as `2024.01.15`, `dev-<branch>` or `<branch>.x-dev`); others, such as
+`latest`, are refused with `400`. Its normalized form is listed as `version_normalized`. Delete a version by its archive's path:
 
 ```sh
 curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/composer/php/dists/vendor/my-package/1.0.0.zip
@@ -100,7 +102,7 @@ place.
 
 ```
 <vendor>/<name>/<version>.zip     a local archive
-<vendor>/<name>/<reference>.zip   a remote's cached archive (or a hash of its URL)
+<vendor>/<name>/<version>-<reference>.zip  a remote's cached archive (or <version>-<hash of its URL>)
 _composer/packages.json           a remote's cached root
 _composer/p2/<vendor>/<name>.json a remote's cached metadata (and <name>~dev.json)
 _composer/github-token            a remote's sealed GitHub token
@@ -116,5 +118,8 @@ Cleanup rules never delete a remote's cached metadata or token.
 - Served metadata is expanded (not minified) and has no `source`: Composer installs from archives only, and
   versions an upstream offers only as a VCS checkout are left out.
 - Only zip archives are served.
+- A remote leaves out upstream versions Composer cannot read. An upstream root or package document that does not
+  parse (or lacks `metadata-url`) never replaces the cached copy; the cached copy is served until the upstream
+  sends a valid one.
 - A local repository lists its packages in `packages.json` (`available-packages`), so Composer asks it for no
   others; remote and virtual repositories are asked for every package.

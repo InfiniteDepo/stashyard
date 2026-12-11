@@ -72,11 +72,11 @@ func TestVersionsMinified(t *testing.T) {
 }
 
 func TestDistKeyAndDev(t *testing.T) {
-	if k := distKey(dist{URL: "https://api.github.com/repos/a/b/zipball/0123abcd", Reference: "0123abcd"}); k != "0123abcd" {
+	if k := distKey("1.0.0", dist{URL: "https://api.github.com/repos/a/b/zipball/0123abcd", Reference: "0123abcd"}); k != "1.0.0-0123abcd" {
 		t.Errorf("distKey with a reference = %q", k)
 	}
-	k := distKey(dist{URL: "https://example.org/a b.zip", Reference: "not a ref/"})
-	if !keyRE.MatchString(k) || len(k) != 32 {
+	k := distKey("dev-main", dist{URL: "https://example.org/a b.zip", Reference: "not a ref/"})
+	if !keyRE.MatchString(k) || len(k) != len("dev-main-")+32 {
 		t.Errorf("distKey without a usable reference = %q", k)
 	}
 	for v, dev := range map[string]bool{"1.0.0": false, "dev-main": true, "2.x-dev": true, "1.0.x-dev": true, "v1.2.3-beta1": false} {
@@ -104,6 +104,24 @@ func TestConstraint(t *testing.T) {
 		}
 		if got := constraint(a); got != c.want {
 			t.Errorf("constraint(%s) = %q, want %q", c.aff, got, c.want)
+		}
+	}
+}
+
+func TestNormalizeVersion(t *testing.T) {
+	for v, want := range map[string]string{
+		"1.0": "1.0.0.0", "v1.2.3": "1.2.3.0", "1.0.0-beta1": "1.0.0.0-beta1", "2.1.0-RC2": "2.1.0.0-RC2",
+		"1.0.0a1": "1.0.0.0-alpha1", "1.0.0-p2": "1.0.0.0-patch2", "1.0.0-dev": "1.0.0.0-dev", "dev-main": "dev-main",
+		"1.x-dev": "1.9999999.9999999.9999999-dev", "2.0.x-dev": "2.0.9999999.9999999-dev", "feature-dev": "dev-feature",
+		"1.0.0+build.5": "1.0.0.0", "1.0.0-stable": "1.0.0.0", "20261211": "20261211",
+	} {
+		if got, ok := normalizeVersion(v); !ok || got != want {
+			t.Errorf("normalizeVersion(%q) = %q, %v; want %q", v, got, ok, want)
+		}
+	}
+	for _, v := range []string{"latest", "foo", "1.0.0.0.0.0", "", "1.0.0-beta-gamma"} {
+		if got, ok := normalizeVersion(v); ok {
+			t.Errorf("normalizeVersion(%q) = %q, accepted", v, got)
 		}
 	}
 }

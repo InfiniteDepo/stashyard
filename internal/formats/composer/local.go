@@ -75,12 +75,13 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, fmt.Errorf("%w: composer.json has no valid name (vendor/name, lowercase)", httpx.ErrBadRequest))
 		return
 	}
-	if !versionRE.MatchString(version) {
-		h.fail(w, fmt.Errorf("%w: give a version in composer.json or as ?version=", httpx.ErrBadRequest))
+	normalized, ok := normalizeVersion(version)
+	if version == "" || !versionRE.MatchString(version) || !ok {
+		h.fail(w, fmt.Errorf("%w: give a version Composer reads (1.2.3, v1.2.3-beta1, dev-main, 1.x-dev) in composer.json or as ?version=", httpx.ErrBadRequest))
 		return
 	}
 	doc["version"], _ = json.Marshal(version)
-	delete(doc, "version_normalized")
+	doc["version_normalized"], _ = json.Marshal(normalized)
 	p := name + "/" + version + ".zip"
 	for _, dst := range []*repo.Repository{rp, target} {
 		if err := h.svc.Auth.Authorize(r, dst, p, auth.Deploy); err != nil {

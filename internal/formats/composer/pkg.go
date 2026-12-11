@@ -24,8 +24,95 @@ var (
 	// versionRE is what a stored version (and so an archive's file name) may be.
 	versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	// keyRE is a dist key: a stored version, an upstream reference, or a hash of the upstream URL.
-	keyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	keyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$`)
+
+	modifier    = `[._-]?(?:(stable|beta|b|rc|alpha|a|patch|pl|p)((?:[.-]?\d+)*)?)?([.-]?dev)?`
+	classicalRE = regexp.MustCompile(`(?i)^v?(\d{1,5})(\.\d+)?(\.\d+)?(\.\d+)?` + modifier + `$`)
+	dateRE      = regexp.MustCompile(`(?i)^v?(\d{4}(?:[.:-]?\d{2}){1,6}(?:[.:-]?\d{1,3}){0,2})` + modifier + `$`)
+	branchRE    = regexp.MustCompile(`(?i)^v?(\d+)(\.(?:\d+|[x*]))?(\.(?:\d+|[x*]))?(\.(?:\d+|[x*]))?$`)
+	nonDigitRE  = regexp.MustCompile(`\D`)
 )
+
+// normalizeVersion normalizes a version as Composer's VersionParser does (1.0 is 1.0.0.0, v2.1-beta1 is
+// 2.1.0.0-beta1, 1.x-dev is 1.9999999.9999999.9999999-dev, dev-<branch> stays), and reports whether Composer can
+// read it at all: one version it cannot read makes it refuse the whole package.
+func normalizeVersion(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 128 {
+		return "", false
+	}
+	if i := strings.Index(v, "+"); i > 0 && !strings.ContainsAny(v[i+1:], " \t") {
+		v = v[:i] // build metadata
+	}
+	if len(v) > 4 && strings.EqualFold(v[:4], "dev-") {
+		return "dev-" + v[4:], true
+	}
+	var m []string
+	var out string
+	idx := 0
+	if m = classicalRE.FindStringSubmatch(v); m != nil {
+		out = m[1]
+		for _, p := range m[2:5] {
+			if p == "" {
+				p = ".0"
+			}
+			out += p
+		}
+		idx = 5
+	} else if m = dateRE.FindStringSubmatch(v); m != nil {
+		out = nonDigitRE.ReplaceAllString(m[1], ".")
+		idx = 2
+	}
+	if m != nil {
+		if s := strings.ToLower(m[idx]); s != "" {
+			if s == "stable" {
+				return out, true
+			}
+			switch s {
+			case "a":
+				s = "alpha"
+			case "b":
+				s = "beta"
+			case "p", "pl":
+				s = "patch"
+			case "rc":
+				s = "RC"
+			}
+			out += "-" + s + strings.TrimLeft(m[idx+1], ".-")
+		}
+		if m[idx+2] != "" {
+			out += "-dev"
+		}
+		return out, true
+	}
+	// A branch: 1.x-dev, 2.0.x-dev, or <name>-dev.
+	if b, ok := cutDev(v); ok {
+		if bm := branchRE.FindStringSubmatch(b); bm != nil {
+			out = bm[1]
+			for _, p := range bm[2:5] {
+				switch {
+				case p == "":
+					p = ".9999999"
+				case strings.ContainsAny(p, "xX*"):
+					p = ".9999999"
+				}
+				out += p
+			}
+			return out + "-dev", true
+		}
+		return "dev-" + b, b != ""
+	}
+	return "", false
+}
+
+func cutDev(v string) (string, bool) {
+	l := strings.ToLower(v)
+	if !strings.HasSuffix(l, "dev") {
+		return "", false
+	}
+	b := v[:len(v)-3]
+	return strings.TrimRight(b, ".-"), true
+}
 
 // isDev reports whether a version is a development version (Composer lists them in <name>~dev.json).
 func isDev(v string) bool {

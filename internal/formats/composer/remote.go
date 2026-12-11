@@ -82,7 +82,7 @@ type cacheMeta struct {
 
 // cachedDoc returns an upstream metadata document cached at p: cached for the metadata TTL, fetched once across
 // the cluster when missing or older, and served from cache when the upstream is unreachable.
-func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link string) ([]byte, error) {
+func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link string, check func([]byte) error) ([]byte, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 		return nil, err
@@ -109,6 +109,10 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link st
 				return err
 			}
 			defer u.Discard(ctx)
+			// A document that does not parse (an error page, say) never replaces the cached one.
+			if err := checkUpload(ctx, u, check); err != nil {
+				return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+			}
 			_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
 			return err
 		}
@@ -136,7 +140,15 @@ func (h *handler) read(ctx context.Context, a *artifact.Artifact, limit int64) (
 // metadataURL returns the upstream URL of a package's metadata, from the metadata-url its packages.json names.
 func (h *handler) metadataURL(ctx context.Context, rp *repo.Repository, name string, dev bool) (string, error) {
 	base := strings.TrimSuffix(rp.Remote.URL, "/")
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/packages.json", base+"/packages.json")
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/packages.json", base+"/packages.json", func(b []byte) error {
+		var root struct {
+			MetadataURL string `json:"metadata-url"`
+		}
+		if json.Unmarshal(b, &root) != nil || root.MetadataURL == "" {
+			return errors.New("not a Composer 2 packages.json (no metadata-url)")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
@@ -178,7 +190,10 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, name 
 	if dev {
 		p = dirMeta + "/p2/" + name + "~dev.json"
 	}
-	b, err := h.cachedDoc(ctx, rp, p, link)
+	b, err := h.cachedDoc(ctx, rp, p, link, func(b []byte) error {
+		_, err := versions(b, name)
+		return err
+	})
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -191,20 +206,22 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, name 
 	}
 	out := all[:0]
 	for _, v := range all {
-		if _, ok := distOf(v); ok && versionRE.MatchString(str(v, "version")) {
+		_, normal := normalizeVersion(str(v, "version"))
+		if _, ok := distOf(v); ok && normal && versionRE.MatchString(str(v, "version")) {
 			out = append(out, v)
 		}
 	}
 	return out, nil
 }
 
-// distKey names a remote version's archive: its reference (a commit or tag), or a hash of its URL.
-func distKey(d dist) string {
-	if keyRE.MatchString(d.Reference) {
-		return d.Reference
+// distKey names a remote version's archive: its version and reference (a commit or tag), or a hash of its URL.
+// The version is part of it: two versions on one commit are two artifacts, each with its own package URL.
+func distKey(version string, d dist) string {
+	if k := version + "-" + d.Reference; d.Reference != "" && keyRE.MatchString(k) {
+		return k
 	}
 	s := sha256.Sum256([]byte(d.URL))
-	return hex.EncodeToString(s[:16])
+	return version + "-" + hex.EncodeToString(s[:16])
 }
 
 // remoteArchive returns a remote version's archive: cached, or fetched from where its metadata points and kept
@@ -225,7 +242,7 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, 
 			return nil, err
 		}
 		for _, v := range vs {
-			if dv, _ := distOf(v); distKey(dv) == key {
+			if dv, _ := distOf(v); distKey(str(v, "version"), dv) == key {
 				found, d = v, dv
 				break
 			}
@@ -401,4 +418,21 @@ func (h *handler) githubToken(w http.ResponseWriter, r *http.Request, rp *repo.R
 	}
 	h.svc.Audit.Audit(r, "repository.github-token.set", rp.Name, true, nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkUpload runs check over an upload's content.
+func checkUpload(ctx context.Context, u *blob.Upload, check func([]byte) error) error {
+	if check == nil {
+		return nil
+	}
+	rc, err := u.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	b, err := io.ReadAll(io.LimitReader(rc, maxMetadata))
+	if err != nil {
+		return err
+	}
+	return check(b)
 }
