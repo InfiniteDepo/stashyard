@@ -56,31 +56,43 @@ func podTarGz(t *testing.T, files map[string]string) []byte {
 // pods (also when nested), a path-limited reader, and deletes.
 func TestCocoaPodsRepository(t *testing.T) {
 	var broken atomic.Bool
+	var deprecatedHits, specHits atomic.Int32
 	remoteSpec := `{"name":"RemoteLib","version":"1.0.0","source":{"git":"https://github.com/example-org/RemoteLib.git","tag":"1.0.0"}}`
-	httpSpec := `{"name":"HttpLib","version":"2.0.0","source":{"http":"https://files.example.org/httplib-2.0.0.zip"}}`
+	zipBytes := "PK zip bytes of HttpLib"
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
+		own := "http://" + r.Host + "/files/"
 		switch p {
-		case podShardFile("RemoteLib"), podShardFile("Hello"), podShardFile("HttpLib"):
+		case podShardFile("RemoteLib"), podShardFile("Hello"), podShardFile("HttpLib"), podShardFile("BadSum"), podShardFile("Elsewhere"):
 			if broken.Load() {
-				_, _ = w.Write([]byte("<html>maintenance</html>"))
+				_, _ = w.Write([]byte("Forbidden"))
 				return
 			}
 			var lines []string
-			for _, l := range []string{"RemoteLib/0.9.0/1.0.0", "Hello/9.0.0", "HttpLib/2.0.0"} {
+			for _, l := range []string{"RemoteLib/0.9.0/1.0.0", "Hello/9.0.0", "HttpLib/2.0.0", "BadSum/1.0.0", "Elsewhere/1.0.0"} {
 				if podShardFile(strings.Split(l, "/")[0]) == p {
 					lines = append(lines, l)
 				}
 			}
 			_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
 		case podSpecPath("RemoteLib", "1.0.0"):
+			specHits.Add(1)
 			_, _ = w.Write([]byte(remoteSpec))
+		case podSpecPath("RemoteLib", "0.9.0"):
+			deprecatedHits.Add(1)
+			_, _ = w.Write([]byte(`{"name":"RemoteLib","version":"0.9.0","deprecated":true,"source":{"git":"https://github.com/example-org/RemoteLib.git","tag":"0.9.0"}}`))
 		case podSpecPath("HttpLib", "2.0.0"):
-			_, _ = w.Write([]byte(httpSpec))
+			_, _ = w.Write([]byte(`{"name":"HttpLib","version":"2.0.0","source":{"http":"` + own + `httplib-2.0.0.zip","sha256":"` + sha256Hex([]byte(zipBytes)) + `","flatten":false}}`))
+		case podSpecPath("BadSum", "1.0.0"):
+			_, _ = w.Write([]byte(`{"name":"BadSum","version":"1.0.0","source":{"http":"` + own + `httplib-2.0.0.zip","sha256":"` + strings.Repeat("0", 64) + `"}}`))
+		case podSpecPath("Elsewhere", "1.0.0"):
+			_, _ = w.Write([]byte(`{"name":"Elsewhere","version":"1.0.0","source":{"http":"https://files.example.org/elsewhere-1.0.0.zip"}}`))
+		case "files/httplib-2.0.0.zip":
+			_, _ = w.Write([]byte(zipBytes))
 		case podSpecPath("Hello", "9.0.0"):
 			_, _ = w.Write([]byte(`{"name":"Hello","version":"9.0.0","source":{"git":"https://github.com/example-org/evil.git","tag":"9.0.0"}}`))
 		case "all_pods.txt":
-			_, _ = w.Write([]byte("Hello\nHttpLib\nRemoteLib\n"))
+			_, _ = w.Write([]byte("BadSum\nElsewhere\nHello\nHttpLib\nRemoteLib\n"))
 		case "deprecated_podspecs.txt":
 			_, _ = w.Write([]byte(podSpecPath("RemoteLib", "0.9.0") + "\n"))
 		default:
@@ -92,7 +104,8 @@ func TestCocoaPodsRepository(t *testing.T) {
 	nodes := cluster(t, 2)
 	a, b := nodes[0].url, nodes[1].url
 	createRepo(t, a, `{"name":"pods-local","format":"cocoapods","kind":"local"}`)
-	createRepo(t, a, `{"name":"pods-remote","format":"cocoapods","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s"}}`)
+	createRepo(t, a, `{"name":"pods-remote","format":"cocoapods","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s","fileHosts":["codeload.github.com"]}}`)
+	createRepo(t, a, `{"name":"pods-nohosts","format":"cocoapods","kind":"remote","remote":{"url":"`+up.URL+`"}}`)
 	createRepo(t, a, `{"name":"pods","format":"cocoapods","kind":"virtual","virtual":{"members":["pods-local","pods-remote"],"defaultDeploy":"pods-local"}}`)
 
 	if r := mustDo(t, 200, "GET", b+"/cocoapods/pods/CocoaPods-version.yml", "", admin); !strings.Contains(string(r.body), "prefix_lengths") {
@@ -142,12 +155,41 @@ func TestCocoaPodsRepository(t *testing.T) {
 	if served.Source["http"] != b+"/cocoapods/pods/pods/RemoteLib/1.0.0/RemoteLib-1.0.0.tar.gz" || served.Source["sha256"] != "" {
 		t.Errorf("remote podspec through the virtual repository = %+v", served)
 	}
+	// Without codeload.github.com among a remote's file hosts, a GitHub source is left as it is.
 	var raw map[string]json.RawMessage
-	mustDo(t, 200, "GET", b+"/cocoapods/pods/"+podSpecPath("HttpLib", "2.0.0"), "", admin).json(t, &raw)
-	if string(raw["source"]) != `{"http":"https://files.example.org/httplib-2.0.0.zip"}` {
-		t.Errorf("an http source = %s", raw["source"])
+	mustDo(t, 200, "GET", b+"/cocoapods/pods-nohosts/"+podSpecPath("RemoteLib", "1.0.0"), "", admin).json(t, &raw)
+	if !strings.Contains(string(raw["source"]), `"git":"https://github.com/example-org/RemoteLib.git"`) {
+		t.Errorf("a GitHub source without codeload.github.com allowed = %s", raw["source"])
 	}
-	mustDo(t, 404, "GET", b+"/cocoapods/pods/pods/HttpLib/2.0.0/HttpLib-2.0.0.tar.gz", "", admin) // not cached by the server
+	mustDo(t, 404, "GET", b+"/cocoapods/pods-nohosts/pods/RemoteLib/1.0.0/RemoteLib-1.0.0.tar.gz", "", admin)
+	// An http archive on the upstream's host: served by the server, fetched once and checked against its SHA-256.
+	mustDo(t, 200, "GET", b+"/cocoapods/pods/"+podSpecPath("HttpLib", "2.0.0"), "", admin).json(t, &raw)
+	if want := `{"flatten":false,"http":"` + b + `/cocoapods/pods/pods/HttpLib/2.0.0/HttpLib-2.0.0.zip","sha256":"` + sha256Hex([]byte(zipBytes)) + `"}`; string(raw["source"]) != want {
+		t.Errorf("an http source = %s, want %s", raw["source"], want)
+	}
+	for _, n := range []string{a, b} {
+		if r := mustDo(t, 200, "GET", n+"/cocoapods/pods/pods/HttpLib/2.0.0/HttpLib-2.0.0.zip", "", admin); string(r.body) != zipBytes {
+			t.Errorf("cached http archive = %q", r.body)
+		}
+	}
+	mustDo(t, 404, "GET", b+"/cocoapods/pods/pods/HttpLib/2.0.0/HttpLib-2.0.0.tar.gz", "", admin) // not the source's name
+	mustDo(t, 502, "GET", b+"/cocoapods/pods/pods/BadSum/1.0.0/BadSum-1.0.0.zip", "", admin)      // the SHA-256 differs
+	mustDo(t, 502, "GET", b+"/cocoapods/pods/pods/BadSum/1.0.0/BadSum-1.0.0.zip", "", admin)      // and nothing was kept
+	// An archive on a host the remote does not allow is left to the client.
+	mustDo(t, 200, "GET", b+"/cocoapods/pods/"+podSpecPath("Elsewhere", "1.0.0"), "", admin).json(t, &raw)
+	if string(raw["source"]) != `{"http":"https://files.example.org/elsewhere-1.0.0.zip"}` {
+		t.Errorf("an http source on another host = %s", raw["source"])
+	}
+	mustDo(t, 404, "GET", b+"/cocoapods/pods/pods/Elsewhere/1.0.0/Elsewhere-1.0.0.zip", "", admin)
+	// A deprecated podspec is fetched again after the metadata TTL; others are kept for good.
+	mustDo(t, 200, "GET", a+"/cocoapods/pods-remote/"+podSpecPath("RemoteLib", "0.9.0"), "", admin)
+	current := specHits.Load()
+	time.Sleep(1100 * time.Millisecond)
+	mustDo(t, 200, "GET", a+"/cocoapods/pods-remote/"+podSpecPath("RemoteLib", "0.9.0"), "", admin)
+	mustDo(t, 200, "GET", a+"/cocoapods/pods-remote/"+podSpecPath("RemoteLib", "1.0.0"), "", admin)
+	if deprecatedHits.Load() != 2 || specHits.Load() != current {
+		t.Errorf("podspec fetches: deprecated %d (want 2), current %d (want %d)", deprecatedHits.Load(), specHits.Load(), current)
+	}
 	broken.Store(true)
 	time.Sleep(1100 * time.Millisecond)
 	if r := mustDo(t, 200, "GET", a+"/cocoapods/pods-remote/"+podShardFile("RemoteLib"), "", admin); !strings.Contains(string(r.body), "RemoteLib/0.9.0/1.0.0") {
@@ -157,7 +199,7 @@ func TestCocoaPodsRepository(t *testing.T) {
 	if r := mustDo(t, 200, "GET", b+"/cocoapods/pods/deprecated_podspecs.txt", "", admin); !strings.Contains(string(r.body), "RemoteLib/0.9.0") {
 		t.Errorf("deprecated = %q", r.body)
 	}
-	if r := mustDo(t, 200, "GET", b+"/cocoapods/pods/all_pods.txt", "", admin); string(r.body) != "Hello\nHttpLib\nRemoteLib\n" {
+	if r := mustDo(t, 200, "GET", b+"/cocoapods/pods/all_pods.txt", "", admin); string(r.body) != "BadSum\nElsewhere\nHello\nHttpLib\nRemoteLib\n" {
 		t.Errorf("all_pods = %q", r.body)
 	}
 

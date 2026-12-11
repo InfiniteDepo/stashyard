@@ -280,3 +280,15 @@ func TestTerraformProviderBuildsRankPerOS(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), dir+"terraform-provider-widget_1.0.0_linux_amd64.zip")
 }
+
+// TestCocoaPodsVersionsOrderByVersion checks that pods rank by version, across their per-version folders: keeping
+// one version keeps 1.10.0 even though 1.9.0 was stored later, and each pod is ranked on its own.
+func TestCocoaPodsVersionsOrderByVersion(t *testing.T) {
+	items := []Item{
+		item(1, "Lib/1.10.0/Lib-1.10.0.tar.gz", 1, "pkg:cocoapods/Lib@1.10.0"),
+		item(2, "Lib/1.9.0/Lib-1.9.0.tar.gz", 2, "pkg:cocoapods/Lib@1.9.0"),
+		item(3, "Other/0.1.0/Other-0.1.0.zip", 3, "pkg:cocoapods/Other@0.1.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "Lib/1.9.0/Lib-1.9.0.tar.gz")
+}

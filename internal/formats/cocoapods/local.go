@@ -252,26 +252,38 @@ type localPod struct {
 	spec json.RawMessage
 }
 
-// localPods returns a local repository's uploaded versions by pod name, for the names keep accepts.
-func (h *handler) localPods(ctx context.Context, rp *repo.Repository, keep func(name string) bool) (map[string]map[string]localPod, error) {
-	items, err := h.listAll(ctx, rp.ID, "")
+// maxLocalPods and maxLocalVersions bound what a shard or pod listing reads of a local repository.
+const (
+	maxLocalPods     = 1 << 20
+	maxLocalVersions = 100000
+)
+
+// localVersions returns a local repository's pod versions and their archives' paths, by pod name, for the names
+// keep accepts. It reads paths only: a podspec is loaded when one is served.
+func (h *handler) localVersions(ctx context.Context, rp *repo.Repository, keep func(name string) bool) (map[string]map[string]string, error) {
+	names, err := h.svc.Artifacts.Tree(ctx, rp.ID, "", maxLocalPods)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]map[string]localPod{}
-	for _, a := range items {
-		parts := strings.Split(a.Path, "/")
-		if len(parts) != 3 || !nameRE.MatchString(parts[0]) || !versionRE.MatchString(parts[1]) || !keep(parts[0]) {
+	out := map[string]map[string]string{}
+	for _, e := range names {
+		if !e.Folder || !nameRE.MatchString(e.Name) || !keep(e.Name) {
 			continue
 		}
-		var m podMeta
-		if json.Unmarshal(a.Metadata, &m) != nil || len(m.Podspec) == 0 {
-			continue
+		paths, err := h.svc.Artifacts.Paths(ctx, rp.ID, e.Name+"/", maxLocalVersions)
+		if err != nil {
+			return nil, err
 		}
-		if out[parts[0]] == nil {
-			out[parts[0]] = map[string]localPod{}
+		for _, p := range paths {
+			parts := strings.Split(p.Path, "/")
+			if len(parts) != 3 || !versionRE.MatchString(parts[1]) || !fileRE.MatchString(parts[2]) {
+				continue
+			}
+			if out[e.Name] == nil {
+				out[e.Name] = map[string]string{}
+			}
+			out[e.Name][parts[1]] = p.Path
 		}
-		out[parts[0]][parts[1]] = localPod{a: a, spec: m.Podspec}
 	}
 	return out, nil
 }

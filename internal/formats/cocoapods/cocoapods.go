@@ -187,23 +187,6 @@ func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.R
 	return out
 }
 
-// listAll returns every artifact in repoID whose path starts with prefix, a page at a time.
-func (h *handler) listAll(ctx context.Context, repoID int64, prefix string) ([]*artifact.Artifact, error) {
-	var out []*artifact.Artifact
-	after := ""
-	for {
-		page, err := h.svc.Artifacts.List(ctx, repoID, prefix, after, 1000)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, page...)
-		if len(page) < 1000 {
-			return out, nil
-		}
-		after = page[len(page)-1].Path
-	}
-}
-
 func protectMetadata(_ context.Context, _ db.Conn, _ *repo.Repository, items []cleanup.Item) (map[int64]string, error) {
 	out := map[int64]string{}
 	for _, it := range items {

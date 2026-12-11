@@ -49,13 +49,13 @@ func (h *handler) shardVersions(r *http.Request, rp *repo.Repository, sh string,
 	out := map[string][]ver{}
 	switch rp.Kind {
 	case repo.Local:
-		pods, err := h.localPods(ctx, rp, func(name string) bool { return shard(name) == sh })
+		pods, err := h.localVersions(ctx, rp, func(name string) bool { return shard(name) == sh })
 		if err != nil {
 			return nil, err
 		}
 		for name, versions := range pods {
 			for v, p := range versions {
-				if h.readable(r, chain, p.a.Path) {
+				if h.readable(r, chain, p) {
 					out[name] = append(out[name], ver{v, true})
 				}
 			}
@@ -139,11 +139,12 @@ func (h *handler) shardFile(w http.ResponseWriter, r *http.Request, rp *repo.Rep
 	text(w, b.Bytes())
 }
 
-// source is where a served podspec points its source: an uploaded archive (with its SHA-256) or a remote's
-// cached GitHub tarball; neither for a source the server does not cache.
+// source is where a served podspec points its source: an uploaded archive (with its SHA-256) or a remote's cached
+// archive (with the source keys the podspec gives it); neither for a source the server does not serve.
 type source struct {
 	file   string
 	sha256 string
+	keep   map[string]json.RawMessage
 }
 
 // findPodspec returns a version's podspec from rp and where its source is served: through a virtual repository,
@@ -172,8 +173,8 @@ func (h *handler) findPodspec(r *http.Request, rp *repo.Repository, name, versio
 			return nil, source{}, err
 		}
 		var src source
-		if _, ok := githubSource(spec); ok {
-			src.file = remoteArchiveName(name, version)
+		if rs, ok := h.servedSource(ctx, rp, name, version, spec); ok {
+			src = source{file: rs.file, keep: rs.keep}
 		}
 		return spec, src, nil
 	case repo.Virtual:
@@ -219,9 +220,13 @@ func (h *handler) podspec(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 			h.fail(w, err)
 			return
 		}
-		s := map[string]string{"http": h.svc.BaseURL(r) + "/" + Name + "/" + rp.Name + "/pods/" + name + "/" + version + "/" + src.file}
+		s := map[string]json.RawMessage{}
+		for k, v := range src.keep {
+			s[k] = v
+		}
+		s["http"], _ = json.Marshal(h.svc.BaseURL(r) + "/" + Name + "/" + rp.Name + "/pods/" + name + "/" + version + "/" + src.file)
 		if src.sha256 != "" {
-			s["sha256"] = src.sha256
+			s["sha256"], _ = json.Marshal(src.sha256)
 		}
 		obj["source"], _ = json.Marshal(s)
 		if spec, err = json.Marshal(obj); err != nil {
@@ -243,10 +248,10 @@ func (h *handler) resolveArchive(r *http.Request, rp *repo.Repository, name, ver
 	case repo.Local:
 		return h.svc.Artifacts.Get(ctx, rp.ID, p)
 	case repo.Remote:
-		if localOnly || file != remoteArchiveName(name, version) {
+		if localOnly {
 			break
 		}
-		return h.remoteArchive(ctx, rp, name, version)
+		return h.remoteArchive(ctx, rp, name, version, file)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			break
@@ -300,13 +305,13 @@ func (h *handler) lines(r *http.Request, rp *repo.Repository, file string, depth
 		if file != "all_pods.txt" {
 			return nil, nil
 		}
-		pods, err := h.localPods(ctx, rp, func(string) bool { return true })
+		pods, err := h.localVersions(ctx, rp, func(string) bool { return true })
 		if err != nil {
 			return nil, err
 		}
 		for name, versions := range pods {
 			for _, p := range versions {
-				if h.readable(r, chain, p.a.Path) {
+				if h.readable(r, chain, p) {
 					out = append(out, name)
 					break
 				}

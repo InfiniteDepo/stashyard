@@ -88,16 +88,23 @@ type pkgVersion struct {
 }
 
 // fallbackEcosystems are the version schemes of package URL types the vulnerability gate cannot place (pkg:deb,
-// pkg:apk, pkg:rpm without a distro qualifier, pkg:conda and pkg:terraform, which OSV has no ecosystem for). Their
-// versions are kept per folder and arch: a Terraform module's folder names its system, a provider's its registry.
-var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform"}
+// pkg:apk, pkg:rpm without a distro qualifier, pkg:conda, pkg:terraform and pkg:cocoapods, which OSV has no
+// ecosystem for). Their versions are kept per folder and arch (see distroScope): a Terraform module's folder names
+// its system, a provider's its registry. CocoaPods versions order as RubyGems versions do (CocoaPods compares
+// versions with Gem::Version).
+var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
+	"cocoapods": "RubyGems"}
+
+// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
+// cannot scope versions.
+var unscopedTypes = map[string]bool{"cocoapods": true}
 
 // distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
 // distribution or branch and component, a module's system, a provider's registry), architecture and operating
 // system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
 // copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
-	if _, ok := fallbackEcosystems[p.Type]; !ok {
+	if _, ok := fallbackEcosystems[p.Type]; !ok || unscopedTypes[p.Type] {
 		return ""
 	}
 	q := p.Qualifiers.Map()

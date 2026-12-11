@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1" // #nosec G505 -- podspecs give SHA-1 checksums; they are checked, not relied on for signing
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,32 +150,86 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link st
 	return h.read(ctx, a, maxDoc)
 }
 
-// checkList accepts a text file of lines starting with a pod name (a shard's versions, all_pods.txt) or a path
-// (deprecated_podspecs.txt); an HTML error page is not one.
-func checkList(b []byte) error {
+// listLines returns the non-empty lines of an upstream list; an HTML page is not a list.
+func listLines(b []byte) ([]string, error) {
 	if bytes.HasPrefix(bytes.TrimSpace(b), []byte("<")) {
-		return errors.New("an HTML page, not a list")
+		return nil, errors.New("an HTML page, not a list")
 	}
+	var out []string
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+		if line := strings.TrimSpace(sc.Text()); line != "" {
+			out = append(out, line)
 		}
-		first, _, _ := strings.Cut(line, "/")
-		if first != "Specs" && !nameRE.MatchString(first) {
+	}
+	return out, sc.Err()
+}
+
+// checkShard accepts a shard's version list: at least one line, each a pod name of that shard and its versions
+// (Name/1.0.0/1.1.0). The trunk lists some names no client can install (with spaces, or starting with "!"); they
+// pass here and are skipped when the list is read.
+func checkShard(sh string) func([]byte) error {
+	return func(b []byte) error {
+		lines, err := listLines(b)
+		if err != nil {
+			return err
+		}
+		if len(lines) == 0 {
+			return errors.New("an empty version list")
+		}
+		for _, line := range lines {
+			parts := strings.Split(line, "/")
+			if len(parts) < 2 || parts[0] == "" || shard(parts[0]) != sh || strings.ContainsAny(line, "<>") {
+				return fmt.Errorf("an unexpected line %q", line)
+			}
+			for _, v := range parts[1:] {
+				if v == "" {
+					return fmt.Errorf("an unexpected line %q", line)
+				}
+			}
+		}
+		return nil
+	}
+}
+
+// checkAllPods accepts all_pods.txt: at least one line, each a pod name.
+func checkAllPods(b []byte) error {
+	lines, err := listLines(b)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return errors.New("an empty pod list")
+	}
+	for _, line := range lines {
+		if strings.ContainsAny(line, "/<>") {
 			return fmt.Errorf("an unexpected line %q", line)
 		}
 	}
-	return sc.Err()
+	return nil
+}
+
+// checkDeprecated accepts deprecated_podspecs.txt (which may be empty): each line a podspec's path.
+func checkDeprecated(b []byte) error {
+	lines, err := listLines(b)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "Specs/") || !strings.HasSuffix(line, ".podspec.json") || strings.Count(line, "/") != 6 ||
+			strings.ContainsAny(line, "<>") {
+			return fmt.Errorf("an unexpected line %q", line)
+		}
+	}
+	return nil
 }
 
 // remoteVersions returns the pods of a shard and their versions, as an upstream lists them, without the pods the
 // remote excludes.
 func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, sh string) (map[string][]string, error) {
 	file := "all_pods_versions_" + sh[:1] + "_" + sh[1:2] + "_" + sh[2:] + ".txt"
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+file, upstreamURL(rp, file), metadataTTL(rp), checkList)
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+file, upstreamURL(rp, file), metadataTTL(rp), checkShard(sh))
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -197,21 +253,43 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, sh st
 	return out, sc.Err()
 }
 
-// remotePodspec returns an upstream's podspec of a version (a version's podspec never changes, so kept for good).
+// remotePodspec returns an upstream's podspec of a version. A podspec is kept for good, except one the upstream's
+// deprecated_podspecs.txt lists: the trunk marks a pod deprecated in its podspecs, so those are fetched again
+// after the metadata TTL.
 func (h *handler) remotePodspec(ctx context.Context, rp *repo.Repository, name, version string) (json.RawMessage, error) {
 	if !allowed(rp.Remote, name) {
 		return nil, fmt.Errorf("%w: %s is excluded", artifact.ErrNotFound, name)
 	}
 	sh := shard(name)
 	p := "Specs/" + sh[:1] + "/" + sh[1:2] + "/" + sh[2:] + "/" + name + "/" + version + "/" + name + ".podspec.json"
-	return h.cachedDoc(ctx, rp, dirMeta+"/"+p, upstreamURL(rp, p), permanent, func(b []byte) error {
+	ttl := permanent
+	if dep, err := h.remoteText(ctx, rp, "deprecated_podspecs.txt"); err == nil && hasLine(dep, p) {
+		ttl = metadataTTL(rp)
+	}
+	return h.cachedDoc(ctx, rp, dirMeta+"/"+p, upstreamURL(rp, p), ttl, func(b []byte) error {
 		return checkPodspec(b, name, version)
 	})
 }
 
+// hasLine reports whether one of b's lines is line.
+func hasLine(b []byte, line string) bool {
+	for len(b) > 0 {
+		var l []byte
+		l, b, _ = bytes.Cut(b, []byte("\n"))
+		if string(bytes.TrimSpace(l)) == line {
+			return true
+		}
+	}
+	return false
+}
+
 // remoteText returns one of an upstream's plain lists (all_pods.txt, deprecated_podspecs.txt).
 func (h *handler) remoteText(ctx context.Context, rp *repo.Repository, file string) ([]byte, error) {
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+file, upstreamURL(rp, file), metadataTTL(rp), checkList)
+	check := checkAllPods
+	if file == "deprecated_podspecs.txt" {
+		check = checkDeprecated
+	}
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+file, upstreamURL(rp, file), metadataTTL(rp), check)
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -219,8 +297,8 @@ func (h *handler) remoteText(ctx context.Context, rp *repo.Repository, file stri
 }
 
 // githubSource returns the GitHub tarball a podspec's source can be fetched as: a git repository on github.com at
-// a tag or commit, without submodules. Other sources (other hosts, a branch, submodules, http archives, svn, hg)
-// are left to the client.
+// a tag or commit, without submodules. Other git sources (other hosts, a branch, submodules) are left to the
+// client.
 func githubSource(spec []byte) (string, bool) {
 	var s struct {
 		Source struct {
@@ -249,13 +327,111 @@ func githubSource(spec []byte) (string, bool) {
 	return "https://codeload.github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git") + "/tar.gz/" + url.PathEscape(ref), true
 }
 
-// remoteArchiveName is the file name a remote's cached source tarball is served and stored as.
+// remoteArchiveName is the file name a remote's cached tarball is served and stored as; its path is also what read
+// permissions are checked on for a remote version.
 func remoteArchiveName(name, version string) string { return name + "-" + version + ".tar.gz" }
 
-// remoteArchive returns a remote pod version's source tarball, fetched once from GitHub (without the remote's
-// credentials, over https) and kept.
-func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, version string) (*artifact.Artifact, error) {
-	p := name + "/" + version + "/" + remoteArchiveName(name, version)
+// remoteSource is a remote pod version's source that the server fetches, keeps and serves in its place.
+type remoteSource struct {
+	link string // where it is fetched from
+	file string // the name it is stored and served as
+	// upstreamHost is true when link is on the upstream's host: fetched with the remote's credentials.
+	upstreamHost bool
+	// hostAllowed is true when link's host is the upstream's or one remote.fileHosts lists.
+	hostAllowed  bool
+	sha256, sha1 string
+	// keep are the source keys served along with the server's URL (type, flatten and checksums).
+	keep map[string]json.RawMessage
+}
+
+// archiveExts are the archive types the server caches, by CocoaPods' type names and file endings.
+var archiveExts = map[string]string{"zip": ".zip", "tgz": ".tar.gz", "tar.gz": ".tar.gz"}
+
+// sourceOf returns how a remote serves a podspec's source, if it can: a git repository on GitHub at a tag or commit
+// (as GitHub's tarball), or an http(s) archive (zip or tar.gz, without request headers). An http archive on another
+// host than the upstream's must be https. Other sources (other git hosts, svn, hg, other archive types) are left
+// to the client.
+func sourceOf(rp *repo.Repository, name, version string, spec []byte) (remoteSource, bool) {
+	base, err := url.Parse(rp.Remote.URL)
+	if err != nil {
+		return remoteSource{}, false
+	}
+	hostOK := func(u *url.URL) (upstream, ok bool) {
+		if u.Host == base.Host {
+			return true, true
+		}
+		return false, slices.Contains(fileHosts(rp), u.Host)
+	}
+	if link, ok := githubSource(spec); ok {
+		u, _ := url.Parse(link)
+		up, allowed := hostOK(u)
+		return remoteSource{link: link, file: remoteArchiveName(name, version), upstreamHost: up, hostAllowed: allowed}, true
+	}
+	var doc struct {
+		Source map[string]json.RawMessage `json:"source"`
+	}
+	if json.Unmarshal(spec, &doc) != nil || doc.Source == nil || doc.Source["headers"] != nil {
+		return remoteSource{}, false
+	}
+	str := func(k string) string {
+		var v string
+		_ = json.Unmarshal(doc.Source[k], &v)
+		return v
+	}
+	u, err := url.Parse(str("http"))
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return remoteSource{}, false
+	}
+	ext := archiveExts[str("type")]
+	if str("type") == "" {
+		for _, e := range []string{".zip", ".tar.gz", ".tgz"} {
+			if strings.HasSuffix(strings.ToLower(u.Path), e) {
+				ext = archiveExts[strings.TrimPrefix(e, ".")]
+			}
+		}
+	}
+	if ext == "" {
+		return remoteSource{}, false
+	}
+	up, allowed := hostOK(u)
+	if up {
+		u.Scheme = base.Scheme
+	} else if u.Scheme != "https" {
+		return remoteSource{}, false // never fetched over plain http from another host
+	}
+	src := remoteSource{link: u.String(), file: name + "-" + version + ext, upstreamHost: up, hostAllowed: allowed,
+		sha256: strings.ToLower(str("sha256")), sha1: strings.ToLower(str("sha1")), keep: map[string]json.RawMessage{}}
+	for _, k := range []string{"type", "flatten", "sha256", "sha1"} {
+		if v, ok := doc.Source[k]; ok {
+			src.keep[k] = v
+		}
+	}
+	return src, true
+}
+
+// servedSource returns where a remote serves a version's source from, if the server serves it: a source it can
+// fetch from an allowed host, or whose archive it already holds.
+func (h *handler) servedSource(ctx context.Context, rp *repo.Repository, name, version string, spec []byte) (remoteSource, bool) {
+	src, ok := sourceOf(rp, name, version, spec)
+	if !ok {
+		return src, false
+	}
+	if !src.hostAllowed {
+		if _, err := h.svc.Artifacts.Get(ctx, rp.ID, name+"/"+version+"/"+src.file); err != nil {
+			return src, false
+		}
+	}
+	return src, true
+}
+
+// remoteArchive returns a remote pod version's source archive, file as servedSource names it: fetched once (with
+// the remote's credentials only from the upstream's own host), its checksums checked when the podspec gives them,
+// and kept.
+func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, version, file string) (*artifact.Artifact, error) {
+	p := name + "/" + version + "/" + file
+	if !allowed(rp.Remote, name) {
+		return nil, fmt.Errorf("%w: %s is excluded", artifact.ErrNotFound, name)
+	}
 	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil {
 		return a, nil
 	}
@@ -263,18 +439,19 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, 
 	if err != nil {
 		return nil, err
 	}
-	link, ok := githubSource(spec)
-	if !ok {
-		return nil, fmt.Errorf("%w: %s %s has no source the server can cache", artifact.ErrNotFound, name, version)
+	src, ok := sourceOf(rp, name, version, spec)
+	if !ok || src.file != file || !src.hostAllowed {
+		return nil, fmt.Errorf("%w: %s %s has no source the server fetches as %s", artifact.ErrNotFound, name, version, file)
 	}
 	if rp.Remote.Offline {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 	}
-	u, _ := url.Parse(link)
-	if !slices.Contains(fileHosts(rp), u.Host) {
-		return nil, fmt.Errorf("%w: sources on %s are not fetched (remote.fileHosts)", remote.ErrUpstream, u.Host)
-	}
 	up := remote.Upstream{Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
+	if src.upstreamHost {
+		if up, err = h.upstream(rp); err != nil {
+			return nil, err
+		}
+	}
 	done := func(ctx context.Context, conn db.Conn) (bool, error) {
 		_, err := h.svc.Artifacts.With(conn).Get(ctx, rp.ID, p)
 		if errors.Is(err, artifact.ErrNotFound) {
@@ -283,12 +460,15 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, 
 		return err == nil, err
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
-		dl, _, err := h.svc.Fetcher.Download(ctx, up, link, blob.Expect{Size: -1, MaxSize: maxArchive})
+		dl, _, err := h.svc.Fetcher.Download(ctx, up, src.link, blob.Expect{Size: -1, MaxSize: maxArchive})
 		if err != nil {
 			return err
 		}
 		defer dl.Discard(ctx)
-		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, dl, artifact.PutOptions{ContentType: "application/gzip",
+		if err := checkSums(ctx, dl, src.sha256, src.sha1); err != nil {
+			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+		}
+		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, dl, artifact.PutOptions{ContentType: contentTypeOf(file),
 			Package: &artifact.Package{PURL: "pkg:cocoapods/" + name + "@" + version}}); err != nil {
 			return err
 		}
@@ -299,4 +479,27 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, 
 		return nil, err
 	}
 	return h.svc.Artifacts.Get(ctx, rp.ID, p)
+}
+
+// checkSums checks a download against the SHA-256 and SHA-1 a podspec gives (either may be empty).
+func checkSums(ctx context.Context, u *blob.Upload, sha256Hex, sha1Hex string) error {
+	if sha256Hex != "" && "sha256:"+sha256Hex != u.Digest {
+		return fmt.Errorf("SHA-256 %s, the podspec gives %s", strings.TrimPrefix(u.Digest, "sha256:"), sha256Hex)
+	}
+	if sha1Hex == "" {
+		return nil
+	}
+	rc, err := u.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	hs := sha1.New() // #nosec G401 -- a checksum the podspec gives, checked; not relied on for signing
+	if _, err := io.Copy(hs, rc); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hs.Sum(nil)); got != sha1Hex {
+		return fmt.Errorf("SHA-1 %s, the podspec gives %s", got, sha1Hex)
+	}
+	return nil
 }

@@ -24,7 +24,7 @@ chmod 600 ~/.netrc
 | Kind | Behaviour |
 | --- | --- |
 | local | Upload, delete and download of pod versions. A version is one source archive (`.tar.gz`, `.tgz` or `.zip`) carrying its `<Name>.podspec.json`; it is immutable unless `local.allowOverwrite` is `true`: uploading a different archive for the same version is refused with `409`, while the same archive again succeeds. `local.maxUploadSize` caps an archive. |
-| remote | A cache of an upstream CDN spec repository (the trunk at `https://cdn.cocoapods.org`, or another). Shard version lists, `all_pods.txt` and `deprecated_podspecs.txt` are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a version's podspec never changes, so it is fetched once and kept. A pod whose source is a GitHub repository at a tag or commit is served from a GitHub tarball the server fetches once and keeps (see below). |
+| remote | A cache of an upstream CDN spec repository (the trunk at `https://cdn.cocoapods.org`, or another). Shard version lists, `all_pods.txt` and `deprecated_podspecs.txt` are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a version's podspec is fetched once and kept, except those `deprecated_podspecs.txt` lists, which are fetched again after the metadata TTL (the trunk marks deprecations in podspecs). A list that is empty, an error page or not the shard asked for never replaces the cached copy. Sources the server can fetch are served from its cache (see below). |
 | virtual | Merges the members' pods and versions. A pod that a local member hosts is served from local members only (see below). Uploads go to the default deploy target. |
 
 ## Create repositories
@@ -60,12 +60,20 @@ version.
 
 ## Sources of remote pods
 
-Trunk podspecs mostly point at a git repository. When it is on `github.com` at a tag or a commit, without
-submodules, the served podspec points at the server instead, which fetches GitHub's tarball of that tag or commit
-once (over https, without the remote's credentials) and keeps it, so later installs never reach GitHub. Other
-sources (another git host, a branch, submodules, an http archive) are left as the podspec gives them, and CocoaPods
-fetches them itself. Tarballs are fetched only from hosts in `remote.fileHosts`; for the trunk it defaults to
-`cdn.jsdelivr.net`, `github.com` and `codeload.github.com`.
+A remote serves a pod's source itself, fetching it once and keeping it, so later installs reach neither GitHub nor
+the archive's host:
+
+- a git repository on `github.com` at a tag or a commit, without submodules, as GitHub's tarball from
+  `codeload.github.com`;
+- an http archive (`.zip`, `.tar.gz` or `.tgz`, or one with `type` `zip` or `tgz`) without request `headers`, on
+  the upstream's own host, or over https on another host.
+
+The archive's host must be the upstream's or one `remote.fileHosts` lists; for the trunk the list defaults to
+`cdn.jsdelivr.net`, `github.com` and `codeload.github.com`. Only the upstream's host gets the remote's
+credentials. The `sha256` or `sha1` a podspec gives is checked: an archive that does not match is refused with
+`502` and not kept. The served podspec points its source at the server and keeps its `type`, `flatten` and
+checksums. Other sources (another git host, a branch, submodules, svn, hg, other archive types, a host the remote
+does not allow) are left as the podspec gives them, and CocoaPods fetches them itself.
 
 ## Mixing local and remote pods
 
@@ -77,13 +85,13 @@ through nested virtual repositories. It stops an upstream from serving a newer v
 ## Storage layout
 
 ```
-<Name>/<version>/<file>      a version's source archive (uploaded, or a remote's cached GitHub tarball)
+<Name>/<version>/<file>      a version's source archive (uploaded, or a remote's cached source)
 _cocoapods/...                a remote's cached spec repository files and podspecs
 ```
 
 Each archive's package URL is `pkg:cocoapods/<Name>@<version>`. Cleanup rules never delete a remote's cached
-spec files. `keepLatest` keeps a pod's most recently stored versions (CocoaPods versions are not ranked by version
-order).
+spec files. `keepLatest` keeps a pod's newest versions, in CocoaPods' version order (as RubyGems orders them;
+pre-releases count).
 
 ## Compatibility notes
 
