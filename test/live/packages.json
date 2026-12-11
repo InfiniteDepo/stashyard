@@ -1,0 +1,35 @@
+{
+  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits.",
+  "npm": [
+    { "name": "is-number", "version": "7.0.0", "pr": true, "why": "tiny, popular" },
+    { "name": "@types/node", "version": "22.10.2", "pr": true, "why": "scoped" },
+    { "name": "esbuild", "version": "0.24.2", "why": "native binaries in platform packages" },
+    { "name": "express", "version": "4.21.2", "why": "many dependencies" },
+    { "name": "typescript", "version": "5.7.2", "why": "large" },
+    { "name": "left-pad", "version": "1.3.0", "why": "obscure, deprecated" }
+  ],
+  "pypi": [
+    { "name": "six", "version": "1.16.0", "pr": true, "why": "tiny, popular" },
+    { "name": "requests", "version": "2.32.4", "pr": true, "why": "dependencies" },
+    { "name": "numpy", "version": "2.2.1", "why": "large native wheel" },
+    { "name": "zope.interface", "version": "7.2", "why": "dotted (namespaced) name, native wheel" },
+    { "name": "Flask", "version": "3.1.0", "why": "mixed-case name, dependencies" }
+  ],
+  "maven": [
+    { "name": "org.apache.commons:commons-lang3", "version": "3.17.0", "pr": true, "why": "popular" },
+    { "name": "com.google.guava:guava", "version": "33.4.0-jre", "pr": true, "why": "dependencies" },
+    { "name": "org.lwjgl:lwjgl", "version": "3.3.4", "classifier": "natives-linux", "why": "native libraries in a classifier jar" },
+    { "name": "org.jetbrains.kotlin:kotlin-compiler-embeddable", "version": "2.1.0", "why": "large" }
+  ],
+  "docker": [
+    { "name": "mcr.microsoft.com/oss/kubernetes/pause", "version": "3.9", "pr": true, "why": "MCR, multi-arch" },
+    { "name": "ghcr.io/containerd/busybox", "version": "1.36", "pr": true, "why": "ghcr.io anonymous token, multi-arch" },
+    { "name": "mcr.microsoft.com/azurelinux/base/core", "version": "3.0", "why": "larger image" },
+    { "name": "docker.io/library/busybox", "version": "1.36", "why": "Docker Hub" }
+  ],
+  "vulnerable": {
+    "npm": { "name": "lodash", "blocked": "4.17.15", "cve": "CVE-2020-8203", "fixed": "4.18.1" },
+    "pypi": { "name": "requests", "blocked": "2.19.1", "cve": "CVE-2018-18074", "fixed": "2.34.2" },
+    "maven": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" }
+  }
+}

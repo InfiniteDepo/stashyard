@@ -305,9 +305,7 @@ func (o *osvSource) rows(f *zip.File) ([][]any, error) {
 	if summary == "" {
 		summary, _, _ = strings.Cut(strings.TrimSpace(rec.Details), "\n")
 	}
-	if len(summary) > 500 {
-		summary = summary[:500]
-	}
+	summary = clip(summary, 500)
 	var out [][]any
 	for _, a := range rec.Affected {
 		eco := a.Package.Ecosystem
@@ -335,4 +333,14 @@ func (o *osvSource) rows(f *zip.File) ([][]any, error) {
 			refs, af.Ecosystem, af.Name, data})
 	}
 	return out, nil
+}
+
+// clip shortens s to at most n bytes without splitting a UTF-8 character (PostgreSQL refuses invalid text), and
+// drops NUL characters, which PostgreSQL text cannot hold either.
+func clip(s string, n int) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "")
+	}
+	return s
 }
