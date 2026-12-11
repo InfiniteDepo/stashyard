@@ -236,7 +236,10 @@ func CheckFailed(rp *repo.Repository) { metrics.VulnDecisions.WithLabelValues(rp
 // message to show the client: the findings, a link to the details and how to request an exception. Formats with
 // their own error bodies (the registry API) use it in place of Guard.
 func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string, d *Decision) (string, bool) {
-	if d == nil || !d.Failed {
+	if d == nil { // the gate is off for the repository, or there is nothing to check
+		return "", false
+	}
+	if !d.Failed {
 		metrics.VulnDecisions.WithLabelValues(rp.Name, "allowed").Inc()
 		return "", false
 	}

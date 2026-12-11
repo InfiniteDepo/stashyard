@@ -1063,8 +1063,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host, result) (rate(stashyard_upstream_requests_total{instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{result}}",
+          "expr": "sum by (upstream, result) (rate(stashyard_upstream_requests_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{upstream}} {{result}}",
           "refId": "A"
         }
       ],
@@ -1114,8 +1114,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, host) (rate(stashyard_upstream_request_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "{{host}}",
+          "expr": "histogram_quantile(0.95, sum by (le, upstream) (rate(stashyard_upstream_request_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{upstream}}",
           "refId": "A"
         }
       ],
@@ -1165,8 +1165,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host) (rate(stashyard_upstream_received_bytes_total{instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{host}}",
+          "expr": "sum by (upstream) (rate(stashyard_upstream_received_bytes_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{upstream}}",
           "refId": "A"
         }
       ],
@@ -1216,8 +1216,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host) (rate(stashyard_upstream_retries_total{instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{host}}",
+          "expr": "sum by (upstream) (rate(stashyard_upstream_retries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{upstream}}",
           "refId": "A"
         }
       ],
@@ -1267,8 +1267,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (host, result) (rate(stashyard_upstream_fetches_total{result!~\"ok|not_found\",instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{result}}",
+          "expr": "sum by (upstream, result) (rate(stashyard_upstream_fetches_total{result!~\"ok|not_found\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{upstream}} {{result}}",
           "refId": "A"
         }
       ],

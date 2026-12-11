@@ -38,6 +38,9 @@ var (
 
 // Upstream identifies an upstream and how to reach it.
 type Upstream struct {
+	// Label names the upstream in metrics: the remote repository's name. URLs, which upstreams can supply (a
+	// download link on any host), would make the series unbounded.
+	Label    string
 	Username string
 	// Password is sent with Username as basic auth, or alone as a bearer token.
 	Password string
@@ -212,7 +215,7 @@ func (f *Fetcher) HTTPClient() *http.Client { return f.client }
 // Fetch downloads a small document such as a registry manifest or tag list into memory, retrying transient
 // failures. Bodies over maxSize fail with blob.ErrTooLarge.
 func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize int64) (body []byte, meta Response, err error) {
-	defer countFetch(url, &err)
+	defer countFetch(up.Label, &err)
 	var lastErr error
 	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
 		if attempt > 1 {
@@ -221,7 +224,7 @@ func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize in
 				return nil, Response{}, ctx.Err()
 			case <-time.After(backoff(attempt-1, lastErr)):
 			}
-			metrics.UpstreamRetries.WithLabelValues(hostOf(url)).Inc()
+			metrics.UpstreamRetries.WithLabelValues(up.Label).Inc()
 		}
 		resp, err := f.do(ctx, http.MethodGet, up, url, 0, "")
 		if err != nil {
@@ -258,7 +261,7 @@ func (f *Fetcher) Head(ctx context.Context, up Upstream, url string) (Response, 
 // Download fetches url into an ingested blob upload, retrying transient failures and resuming interrupted bodies
 // with Range requests. The caller commits or discards the upload.
 func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blob.Expect) (upload *blob.Upload, meta Response, err error) {
-	defer countFetch(url, &err)
+	defer countFetch(up.Label, &err)
 	var lastErr error
 	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
 		if attempt > 1 {
@@ -269,7 +272,7 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 				return nil, Response{}, ctx.Err()
 			case <-time.After(wait):
 			}
-			metrics.UpstreamRetries.WithLabelValues(hostOf(url)).Inc()
+			metrics.UpstreamRetries.WithLabelValues(up.Label).Inc()
 		}
 		resp, err := f.get(ctx, up, url, 0, "") //nolint:bodyclose // closed by body.close() below, after resumes
 		if err != nil {
@@ -393,15 +396,15 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 	}
 	timer := time.AfterFunc(timeout, func() { cancel(fmt.Errorf("no response from upstream within %s", timeout)) })
 	metrics.MarkUpstream(ctx)
-	host, start := req.URL.Host, time.Now()
+	start := time.Now()
 	resp, err := f.client.Do(req)
 	timer.Stop()
-	metrics.UpstreamDuration.WithLabelValues(host).Observe(time.Since(start).Seconds())
+	metrics.UpstreamDuration.WithLabelValues(up.Label).Observe(time.Since(start).Seconds())
 	result := "error"
 	if err == nil {
-		result = strconv.Itoa(resp.StatusCode)
+		result = statusClass(resp.StatusCode)
 	}
-	metrics.UpstreamRequests.WithLabelValues(host, method, result).Inc()
+	metrics.UpstreamRequests.WithLabelValues(up.Label, method, result).Inc()
 	if err != nil {
 		cause := context.Cause(reqCtx)
 		cancel(nil)
@@ -438,7 +441,7 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		}
 		return nil, se
 	}
-	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, received: metrics.UpstreamBytes.WithLabelValues(host)}
+	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, received: metrics.UpstreamBytes.WithLabelValues(up.Label)}
 	return resp, nil
 }
 
@@ -496,7 +499,7 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 		}
 		b.attemptsLeft--
 		b.resumes++
-		metrics.UpstreamRetries.WithLabelValues(hostOf(b.url)).Inc()
+		metrics.UpstreamRetries.WithLabelValues(b.up.Label).Inc()
 		b.f.opts.Logger.Info("resuming upstream download", "url", redact(b.url), "offset", b.n, "err", err)
 		_ = b.resp.Body.Close()
 		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.validator)
@@ -513,16 +516,16 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 
 func (b *resumingBody) close() { _ = b.resp.Body.Close() }
 
-// hostOf returns the host of an upstream URL, the label of the upstream metrics.
-func hostOf(u string) string {
-	if p, err := neturl.Parse(u); err == nil {
-		return p.Host
+// statusClass maps an HTTP status code to its class (2xx ... 5xx), the result label of upstream requests.
+func statusClass(code int) string {
+	if code < 100 || code > 599 {
+		return "error"
 	}
-	return ""
+	return strconv.Itoa(code/100) + "xx"
 }
 
 // countFetch counts a finished Fetch or Download by result.
-func countFetch(url string, err *error) {
+func countFetch(label string, err *error) {
 	result := "ok"
 	switch {
 	case *err == nil:
@@ -535,7 +538,7 @@ func countFetch(url string, err *error) {
 	default:
 		result = "error"
 	}
-	metrics.UpstreamFetches.WithLabelValues(hostOf(url), result).Inc()
+	metrics.UpstreamFetches.WithLabelValues(label, result).Inc()
 }
 
 // redact drops any query string, which may carry signed tokens, from URLs before logging.

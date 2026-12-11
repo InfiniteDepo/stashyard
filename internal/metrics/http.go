@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/felixge/httpsnoop"
 )
 
 // Request carries the labels of one HTTP request, filled in as the request is routed and served.
@@ -89,7 +91,7 @@ func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		req := &Request{handler: handlerOf(r.URL.Path)}
-		rw := &responseWriter{ResponseWriter: w}
+		rw := &recorder{}
 		HTTPInFlight.Inc()
 		defer func() {
 			HTTPInFlight.Dec()
@@ -111,7 +113,7 @@ func Middleware(next http.Handler) http.Handler {
 				CacheRequests.WithLabelValues(format, repository, result).Inc()
 			}
 		}()
-		next.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), requestKey{}, req)))
+		next.ServeHTTP(rw.wrap(w), r.WithContext(context.WithValue(r.Context(), requestKey{}, req)))
 	})
 }
 
@@ -125,49 +127,43 @@ func method(m string) string {
 	return "OTHER"
 }
 
-// responseWriter records the status code and body size. It keeps the underlying writer's ReadFrom (sendfile for
-// files on disk) and exposes it to http.ResponseController through Unwrap.
-type responseWriter struct {
-	http.ResponseWriter
+// recorder records the status code and body size of a response.
+type recorder struct {
 	code  int
 	bytes int64
 }
 
-func (w *responseWriter) WriteHeader(code int) {
-	if w.code == 0 && code >= 200 {
-		w.code = code
-	}
-	w.ResponseWriter.WriteHeader(code)
+// wrap returns w with hooks that fill in rec. httpsnoop keeps every optional interface w has (ReadFrom, so
+// sendfile still serves files on disk; Flush; Hijack) and supports http.ResponseController.
+func (rec *recorder) wrap(w http.ResponseWriter) http.ResponseWriter {
+	return httpsnoop.Wrap(w, httpsnoop.Hooks{
+		WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
+			return func(code int) {
+				if rec.code == 0 && code >= 200 {
+					rec.code = code
+				}
+				next(code)
+			}
+		},
+		Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
+			return func(b []byte) (int, error) {
+				if rec.code == 0 {
+					rec.code = http.StatusOK
+				}
+				n, err := next(b)
+				rec.bytes += int64(n)
+				return n, err
+			}
+		},
+		ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
+			return func(src io.Reader) (int64, error) {
+				if rec.code == 0 {
+					rec.code = http.StatusOK
+				}
+				n, err := next(src)
+				rec.bytes += n
+				return n, err
+			}
+		},
+	})
 }
-
-func (w *responseWriter) Write(b []byte) (int, error) {
-	if w.code == 0 {
-		w.code = http.StatusOK
-	}
-	n, err := w.ResponseWriter.Write(b)
-	w.bytes += int64(n)
-	return n, err
-}
-
-func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
-	if w.code == 0 {
-		w.code = http.StatusOK
-	}
-	var n int64
-	var err error
-	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
-		n, err = rf.ReadFrom(r)
-	} else {
-		n, err = io.Copy(struct{ io.Writer }{w.ResponseWriter}, r)
-	}
-	w.bytes += n
-	return n, err
-}
-
-func (w *responseWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

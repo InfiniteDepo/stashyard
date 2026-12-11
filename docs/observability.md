@@ -26,12 +26,20 @@ the load balancer): counters are per node, and Prometheus adds the `instance` la
 ```yaml
 metrics:
   enabled: true      # STASHYARD_METRICS_ENABLED: false removes /metrics
-  token: ""          # STASHYARD_METRICS_TOKEN (or _FILE): require "Authorization: Bearer <token>" to scrape
+  listen: ""         # STASHYARD_METRICS_ADDR: serve /metrics on its own address, e.g. ":9090"
+  public: false      # STASHYARD_METRICS_PUBLIC: let anyone scrape /metrics on the main port
+  token: ""          # STASHYARD_METRICS_TOKEN (or _FILE): scrapes may send "Authorization: Bearer <token>"
 ```
 
-`/metrics` is unauthenticated by default, like `/healthz`. It shows repository names and upstream hosts, so set a
-token, or block `/metrics` at the load balancer, when the server is reachable from untrusted networks. A
-Prometheus scrape config with a token:
+Metrics show repository names and traffic, so they are not public by default:
+
+- With `metrics.listen`, `/metrics` is served only on that address, which clients and the load balancer should
+  not reach. There it is open, unless a token is set, which is then required. This is the recommended setup, and
+  the Helm chart's default (port 9090).
+- Without it, `/metrics` is on the main port and needs the token or an admin's credentials (an admin API key as
+  a bearer token), unless `metrics.public` is true (then only a configured token is required).
+
+A Prometheus scrape config for a separate metrics port, with a token:
 
 ```yaml
 scrape_configs:
@@ -39,11 +47,13 @@ scrape_configs:
     authorization:
       credentials_file: /etc/prometheus/stashyard-metrics-token
     static_configs:
-      - targets: ["192.0.2.11:8080", "192.0.2.12:8080"]
+      - targets: ["192.0.2.11:9090", "192.0.2.12:9090"]
 ```
 
-The [Helm chart](install/kubernetes-aks.md) annotates pods with `prometheus.io/scrape`, `/port` and `/path`
-(`metrics.podAnnotations`), and can create a prometheus-operator ServiceMonitor (`metrics.serviceMonitor.enabled`).
+The [Helm chart](install/kubernetes-aks.md) serves metrics on a `metrics` container and Service port (9090,
+`metrics.port`), which the Ingress does not route to; it annotates pods with `prometheus.io/scrape`, `/port` and
+`/path` (`metrics.podAnnotations`), and can create a prometheus-operator ServiceMonitor for the `metrics` port
+(`metrics.serviceMonitor.enabled`).
 
 ### Requests
 
@@ -79,15 +89,16 @@ sum(rate(stashyard_cache_requests_total{result="hit"}[5m])) / sum(rate(stashyard
 
 | Metric | Type | Labels |
 |--------|------|--------|
-| `stashyard_upstream_requests_total` | counter | `host`, `method`, `result` (the HTTP status code, or `error`) |
-| `stashyard_upstream_request_duration_seconds` | histogram | `host` (time to the response headers) |
-| `stashyard_upstream_retries_total` | counter | `host` (retried requests and bodies resumed with a Range request) |
-| `stashyard_upstream_fetches_total` | counter | `host`, `result` (`ok`, `not_found`, `auth`, `canceled`, `error`) |
-| `stashyard_upstream_received_bytes_total` | counter | `host` |
+| `stashyard_upstream_requests_total` | counter | `upstream`, `method`, `result` (`2xx`, `3xx`, `4xx`, `5xx` or `error`) |
+| `stashyard_upstream_request_duration_seconds` | histogram | `upstream` (time to the response headers) |
+| `stashyard_upstream_retries_total` | counter | `upstream` (retried requests and bodies resumed with a Range request) |
+| `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `canceled`, `error`) |
+| `stashyard_upstream_received_bytes_total` | counter | `upstream` |
 | `stashyard_upstream_singleflight_shared_total` | counter | `scope` (`node`, `cluster`) |
 
 A fetch is one download or document with all its retries; `error` there means the upstream failed after every
-attempt. `host` is the host of the URL Stashyard asked for, before redirects. `singleflight_shared` counts fetches
+attempt. `upstream` is the name of the remote repository the request was made for (not the URL's host: upstreams
+supply download links on any host, which would make the series unbounded). `singleflight_shared` counts fetches
 that did not go to the upstream because another client was already downloading the same file: on the same node
 (`node`), or on another node, found done after waiting for the cluster-wide lock (`cluster`).
 
@@ -98,7 +109,9 @@ that did not go to the upstream because another client was already downloading t
 | `stashyard_vuln_gate_decisions_total` | counter | `repository`, `outcome` (`allowed`, `reported`, `blocked`, `error`) |
 | `stashyard_vuln_image_scan_duration_seconds` | histogram | `scanner`, `result` (`ok`, `error`) |
 
-`reported` is a failed check in report-only mode; `error` a download refused because the check could not be made.
+`allowed` is a download that was checked and passed (downloads the gate does not check, such as files without
+package coordinates or repositories with the gate off, are not counted); `reported` is a failed check in
+report-only mode; `error` a download refused because the check could not be made.
 Blocked downloads are also in the event log (`GET /api/v1/vulnerabilities/events`).
 
 ### Storage
@@ -134,10 +147,13 @@ Blocked downloads are also in the event log (`GET /api/v1/vulnerabilities/events
 | `stashyard_db_pool_empty_acquires_total` | counter | acquires that waited because no connection was idle |
 | `stashyard_db_pool_canceled_acquires_total` | counter | |
 | `stashyard_db_pool_acquire_seconds_total` | counter | |
+| `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
 The job queue, storage and repository gauges describe the whole cluster: every node reports the same values,
-read from the database at most every 30 seconds. Aggregate them with `max`, not `sum`.
+read from the database in the background about every 5 minutes (never during a scrape, since it scans the artifact
+and job tables), and appear after a node's first read. Aggregate them with `max`, not `sum`.
+`stashyard_jobs_oldest_queued_seconds` is computed at scrape time from the last read.
 
 ## Grafana dashboard
 
@@ -160,4 +176,5 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.example.org:4318
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` works too; `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` turn
 tracing off again. Every request gets a server span (named by its HTTP method; health and metrics requests are
 not traced) that continues a W3C `traceparent` the client sent, and every upstream request a client span. Trace
-context is not forwarded to upstreams. The service name defaults to `stashyard` and the instance ID to the node ID.
+context is not forwarded to upstreams. Spans never record a URL's query string or user info, which can carry
+credentials (Git LFS and Hugging Face `?token=` links, presigned object store URLs). The service name defaults to `stashyard` and the instance ID to the node ID.

@@ -132,7 +132,12 @@ type Log struct {
 type Metrics struct {
 	// Enabled serves /metrics. Default true.
 	Enabled bool `yaml:"enabled"`
-	// Token, if set, must be sent as a bearer token to scrape /metrics.
+	// Listen serves /metrics on its own address (e.g. ":9090"), not on the main port.
+	Listen string `yaml:"listen"`
+	// Public lets anyone scrape /metrics on the main port. Otherwise it needs the token or an admin's
+	// credentials there.
+	Public bool `yaml:"public"`
+	// Token, if set, must be sent as a bearer token to scrape /metrics (on either port).
 	Token string `yaml:"token"`
 }
 
@@ -320,6 +325,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
 		"METRICS_TOKEN":           &cfg.Metrics.Token,
+		"METRICS_ADDR":            &cfg.Metrics.Listen,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -340,6 +346,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
 		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
 		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
+		"METRICS_PUBLIC":           &cfg.Metrics.Public,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -442,6 +449,13 @@ func (c Config) Validate() error {
 	var errs []error
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("server.listen %q: %w", c.Server.Listen, err))
+	}
+	if c.Metrics.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Metrics.Listen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics.listen %q: %w", c.Metrics.Listen, err))
+		} else if c.Metrics.Listen == c.Server.Listen {
+			errs = append(errs, errors.New("metrics.listen must differ from server.listen"))
+		}
 	}
 	if c.Server.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("server.shutdownTimeout must be positive"))

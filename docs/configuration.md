@@ -21,7 +21,9 @@ log:
   format: json                    # STASHYARD_LOG_FORMAT: json, text
 metrics:                          # Prometheus metrics (docs/observability.md)
   enabled: true                   # STASHYARD_METRICS_ENABLED: serve /metrics
-  token: ""                       # STASHYARD_METRICS_TOKEN: if set, scrapes must send it as a bearer token
+  listen: ""                      # STASHYARD_METRICS_ADDR: serve /metrics on its own address (e.g. ":9090"), not the main port
+  public: false                   # STASHYARD_METRICS_PUBLIC: on the main port, let anyone scrape (default: token or admin)
+  token: ""                       # STASHYARD_METRICS_TOKEN: bearer token for scrapes (required on the metrics port if set)
 database:
   url: postgres://stashyard:secret@db.example.org:5432/stashyard   # STASHYARD_DATABASE_URL (required)
   maxConns: 32                    # STASHYARD_DATABASE_MAX_CONNS

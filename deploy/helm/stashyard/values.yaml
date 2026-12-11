@@ -182,6 +182,10 @@ metrics:
   # STASHYARD_METRICS_ENABLED. To require a bearer token, set STASHYARD_METRICS_TOKEN with extraEnv (from a
   # Secret) and give the ServiceMonitor the same Secret in bearerTokenSecret.
   enabled: true
+  # Serve /metrics on this separate container port (STASHYARD_METRICS_ADDR), named "metrics" in the pod and the
+  # Service. The Ingress only routes to the http port, so metrics stay inside the cluster. 0 serves them on the
+  # http port instead, where they need an admin's credentials or the token (or STASHYARD_METRICS_PUBLIC=true).
+  port: 9090
   # Annotates pods with prometheus.io/scrape, /port and /path, for Prometheus setups that discover pods that way.
   podAnnotations: true
   # A prometheus-operator ServiceMonitor (needs its CRDs).

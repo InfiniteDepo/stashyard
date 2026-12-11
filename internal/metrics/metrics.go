@@ -44,32 +44,32 @@ var (
 		Help: "Successful requests to remote and virtual repositories by result (hit: served without contacting an upstream).",
 	}, []string{"format", "repository", "result"})
 
-	// UpstreamRequests counts single HTTP requests to upstreams, by result (the status code, or "error").
+	// UpstreamRequests counts single HTTP requests to upstreams, by result (the status class, or "error").
 	UpstreamRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "upstream_requests_total",
-		Help: "HTTP requests to upstreams by upstream host, method and result (status code, or error).",
-	}, []string{"host", "method", "result"})
+		Help: "HTTP requests to upstreams by upstream (the remote repository), method and result (2xx, 3xx, 4xx, 5xx or error).",
+	}, []string{"upstream", "method", "result"})
 	// UpstreamDuration observes the time to an upstream's response headers.
 	UpstreamDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "upstream_request_duration_seconds",
-		Help:    "Time to an upstream's response headers by upstream host.",
+		Help:    "Time to an upstream's response headers by upstream (the remote repository).",
 		Buckets: durationBuckets,
-	}, []string{"host"})
+	}, []string{"upstream"})
 	// UpstreamRetries counts retried upstream downloads and resumed bodies.
 	UpstreamRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "upstream_retries_total",
-		Help: "Upstream requests retried after a transient failure, and bodies resumed with a Range request, by upstream host.",
-	}, []string{"host"})
+		Help: "Upstream requests retried after a transient failure, and bodies resumed with a Range request, by upstream (the remote repository).",
+	}, []string{"upstream"})
 	// UpstreamFetches counts upstream fetches (all attempts of one download or document) by outcome.
 	UpstreamFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "upstream_fetches_total",
-		Help: "Upstream fetches (with their retries) by upstream host and result: ok, not_found, auth, canceled or error.",
-	}, []string{"host", "result"})
+		Help: "Upstream fetches (with their retries) by upstream (the remote repository) and result: ok, not_found, auth, canceled or error.",
+	}, []string{"upstream", "result"})
 	// UpstreamBytes counts bytes received from upstreams.
 	UpstreamBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "upstream_received_bytes_total",
-		Help: "Response body bytes received from upstreams by upstream host.",
-	}, []string{"host"})
+		Help: "Response body bytes received from upstreams by upstream (the remote repository).",
+	}, []string{"upstream"})
 	// UpstreamShared counts callers that did not fetch themselves because another one was already fetching
 	// the same file: on this node (node) or on another node (cluster).
 	UpstreamShared = prometheus.NewCounterVec(prometheus.CounterOpts{

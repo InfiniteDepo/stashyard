@@ -62,12 +62,13 @@ func TestMetrics(t *testing.T) {
 		t.Fatalf("missing = %d", r.code)
 	}
 
-	r := do(t, "GET", n.url+"/metrics", nil, nil)
+	n.app.Metrics.Refresh(t.Context()) // the storage and job gauges are refreshed in the background
+	r := do(t, "GET", n.url+"/metrics", nil, admin)
 	if r.code != 200 || !strings.HasPrefix(r.hdr.Get("Content-Type"), "text/plain") {
 		t.Fatalf("/metrics = %d %s", r.code, r.hdr.Get("Content-Type"))
 	}
 	text := string(r.body)
-	host := strings.TrimPrefix(up.URL, "http://")
+	upstream := `upstream="metrics-proxy"`
 	for _, c := range []struct {
 		name   string
 		labels []string
@@ -80,12 +81,12 @@ func TestMetrics(t *testing.T) {
 		{"stashyard_http_response_bytes_total", []string{`format="generic"`}, float64(2 * len(payload))},
 		{"stashyard_cache_requests_total", []string{`repository="metrics-proxy"`, `result="miss"`}, 1},
 		{"stashyard_cache_requests_total", []string{`repository="metrics-proxy"`, `result="hit"`}, 1},
-		{"stashyard_upstream_requests_total", []string{`host="` + host + `"`, `result="200"`}, 1},
-		{"stashyard_upstream_requests_total", []string{`host="` + host + `"`, `result="404"`}, 1},
-		{"stashyard_upstream_fetches_total", []string{`host="` + host + `"`, `result="ok"`}, 1},
-		{"stashyard_upstream_fetches_total", []string{`host="` + host + `"`, `result="not_found"`}, 1},
-		{"stashyard_upstream_received_bytes_total", []string{`host="` + host + `"`}, float64(len(payload))},
-		{"stashyard_upstream_request_duration_seconds_count", []string{`host="` + host + `"`}, 2},
+		{"stashyard_upstream_requests_total", []string{upstream, `result="2xx"`}, 1},
+		{"stashyard_upstream_requests_total", []string{upstream, `result="4xx"`}, 1},
+		{"stashyard_upstream_fetches_total", []string{upstream, `result="ok"`}, 1},
+		{"stashyard_upstream_fetches_total", []string{upstream, `result="not_found"`}, 1},
+		{"stashyard_upstream_received_bytes_total", []string{upstream}, float64(len(payload))},
+		{"stashyard_upstream_request_duration_seconds_count", []string{upstream}, 2},
 		{"stashyard_storage_operations_total", []string{`operation="put"`, `result="ok"`}, 1},
 		{"stashyard_storage_operations_total", []string{`operation="get"`, `result="ok"`}, 2},
 		{"stashyard_storage_written_bytes_total", nil, float64(len(payload))},
@@ -105,22 +106,46 @@ func TestMetrics(t *testing.T) {
 	}
 }
 
-// TestMetricsSettings: a token protects /metrics, and metrics can be turned off.
+// TestMetricsSettings: on the main port /metrics needs an admin or the token unless metrics.public is set; on
+// its own port (metrics.listen) it is open unless a token is set.
 func TestMetricsSettings(t *testing.T) {
-	nodes := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Token = "scrape-secret" })
-	if r := do(t, "GET", nodes[0].url+"/metrics", nil, nil); r.code != 401 {
-		t.Errorf("no token = %d", r.code)
+	bearer := func(tok string) map[string]string { return map[string]string{"Authorization": "Bearer " + tok} }
+	def := cluster(t, 1)[0]
+	if r := do(t, "GET", def.url+"/metrics", nil, nil); r.code != 401 {
+		t.Errorf("anonymous = %d", r.code)
 	}
-	if r := do(t, "GET", nodes[0].url+"/metrics", nil, map[string]string{"Authorization": "Bearer wrong"}); r.code != 401 {
+	if r := do(t, "GET", def.url+"/metrics", nil, admin); r.code != 200 {
+		t.Errorf("admin = %d", r.code)
+	}
+	if def.app.MetricsAddr() != "" {
+		t.Errorf("metrics address = %q without metrics.listen", def.app.MetricsAddr())
+	}
+
+	tok := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Token = "scrape-secret" })[0]
+	if r := do(t, "GET", tok.url+"/metrics", nil, bearer("wrong")); r.code != 401 {
 		t.Errorf("wrong token = %d", r.code)
 	}
-	if r := do(t, "GET", nodes[0].url+"/metrics", nil, map[string]string{"Authorization": "Bearer scrape-secret"}); r.code != 200 ||
+	if r := do(t, "GET", tok.url+"/metrics", nil, bearer("scrape-secret")); r.code != 200 ||
 		!strings.Contains(string(r.body), "stashyard_build_info") {
 		t.Errorf("token = %d", r.code)
 	}
 
-	off := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Enabled = false })
-	if r := do(t, "GET", off[0].url+"/metrics", nil, nil); r.code == 200 {
+	pub := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Public = true })[0]
+	if r := do(t, "GET", pub.url+"/metrics", nil, nil); r.code != 200 {
+		t.Errorf("public = %d", r.code)
+	}
+
+	sep := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Listen = "127.0.0.1:0" })[0]
+	if r := do(t, "GET", sep.url+"/metrics", nil, admin); r.code == 200 {
+		t.Errorf("main port with metrics.listen = %d", r.code)
+	}
+	if r := do(t, "GET", "http://"+sep.app.MetricsAddr()+"/metrics", nil, nil); r.code != 200 ||
+		!strings.Contains(string(r.body), "stashyard_http_requests_total") {
+		t.Errorf("metrics port = %d", r.code)
+	}
+
+	off := clusterWith(t, 1, func(c *config.Config) { c.Metrics.Enabled = false })[0]
+	if r := do(t, "GET", off.url+"/metrics", nil, admin); r.code == 200 {
 		t.Errorf("disabled /metrics = %d", r.code)
 	}
 }

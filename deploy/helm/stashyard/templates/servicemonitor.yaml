@@ -15,7 +15,7 @@ spec:
     matchLabels:
       {{- include "stashyard.serverSelectorLabels" . | nindent 6 }}
   endpoints:
-    - port: http
+    - port: {{ if .Values.metrics.port }}metrics{{ else }}http{{ end }}
       path: /metrics
       interval: {{ $sm.interval }}
       scrapeTimeout: {{ $sm.scrapeTimeout }}
