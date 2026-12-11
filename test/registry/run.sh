@@ -63,8 +63,9 @@ esac
 push busybox:1.36 public
 
 echo "== pulls through remote and virtual repositories"
-pull() { # pull <image through this server>: pulled, run where it has a shell, and removed
-	docker pull -q "$HOST/$1" >/dev/null || { echo "pull $1 failed" >&2; exit 1; }
+pull() { # pull <image through this server>: pulled and removed; retried once, for upstream rate limits
+	docker pull -q "$HOST/$1" >/dev/null || { sleep 15; docker pull -q "$HOST/$1" >/dev/null; } ||
+		{ echo "pull $1 failed" >&2; exit 1; }
 	docker image inspect "$HOST/$1" >/dev/null
 	docker rmi -f "$HOST/$1" >/dev/null
 }

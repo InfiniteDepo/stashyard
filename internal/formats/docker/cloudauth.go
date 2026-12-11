@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -34,6 +35,8 @@ const (
 	// credRefresh is how long before they expire cloud registry credentials are renewed (ECR's last 12 hours,
 	// ACR's refresh tokens 3 hours).
 	credRefresh = 30 * time.Minute
+	// credFailure is how long a failure to get credentials is remembered before the cloud is asked again.
+	credFailure = 30 * time.Second
 	// acrUsername is the user name ACR expects with a refresh token.
 	acrUsername = "00000000-0000-0000-0000-000000000000"
 	// acrScope is the Entra ID scope of ACR's data plane.
@@ -42,20 +45,22 @@ const (
 	defaultAuthority = "https://login.microsoftonline.com/"
 )
 
-// ecrHostRE matches an ECR registry host and captures its region.
-var ecrHostRE = regexp.MustCompile(`^[0-9]{12}\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$`)
+// ecrHostRE matches an ECR registry host name (IPv4 or dual-stack endpoint) and captures its region.
+var ecrHostRE = regexp.MustCompile(`^[0-9]{12}\.dkr[.-]ecr(?:-fips)?\.([a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|on\.aws)$`)
 
 // cloudCreds caches registry credentials obtained from cloud identities, per repository and configuration.
 type cloudCreds struct {
 	mu    sync.Mutex
 	creds map[string]cloudCred
-	// fetch serializes getting new credentials per key, so concurrent pulls ask the cloud once.
-	fetch sync.Map
+	// fetch shares one request to the cloud between concurrent pulls, its failure included.
+	fetch singleflight.Group
 }
 
 type cloudCred struct {
 	username, password string
 	expires            time.Time
+	// err is a recent failure, kept until expires so a broken identity is not asked again on every pull.
+	err error
 }
 
 func newCloudCreds() *cloudCreds { return &cloudCreds{creds: map[string]cloudCred{}} }
@@ -70,55 +75,69 @@ func (h *handler) registryCreds(ctx context.Context, rp *repo.Repository, host, 
 	key := strings.Join([]string{rp.Name, rp.Remote.URL, ca.Type, ca.Region, ca.RoleARN, ca.ExternalID, ca.TenantID,
 		username, rp.Remote.SealedPassword()}, "\x00")
 	c := h.cloud
-	valid := func() (cloudCred, bool) {
+	cached := func() (cloudCred, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		cr, ok := c.creds[key]
+		if cr.err != nil {
+			return cr, ok && time.Now().Before(cr.expires)
+		}
 		return cr, ok && time.Until(cr.expires) > credRefresh
 	}
-	if cr, ok := valid(); ok {
-		return cr.username, cr.password, nil
+	if cr, ok := cached(); ok {
+		return cr.username, cr.password, cr.err
 	}
-	mu, _ := c.fetch.LoadOrStore(key, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
-	if cr, ok := valid(); ok {
-		return cr.username, cr.password, nil
+	ch := c.fetch.DoChan(key, func() (any, error) {
+		if cr, ok := cached(); ok {
+			return cr, nil
+		}
+		// Not tied to one pull: the result is shared with the others waiting, and cached.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		var cr cloudCred
+		var err error
+		switch ca.Type {
+		case repo.CloudECR:
+			cr, err = ecrCreds(fctx, ca, host, username, password)
+		case repo.CloudACR:
+			cr, err = acrCreds(fctx, h.svc.Fetcher.HTTPClient(), ca, host, scheme, username, password)
+		default:
+			err = fmt.Errorf("unknown cloudAuth type %q", ca.Type)
+		}
+		if err != nil {
+			cr = cloudCred{err: fmt.Errorf("%w: %s credentials for %s: %v", remote.ErrAuth, ca.Type, rp.Name, err), //nolint:errorlint // reported
+				expires: time.Now().Add(credFailure)}
+			h.svc.Log.Warn("registry credentials failed", "repo", rp.Name, "type", ca.Type, "err", err)
+		} else {
+			h.svc.Log.Info("registry credentials obtained", "repo", rp.Name, "type", ca.Type, "expires", cr.expires)
+		}
+		c.mu.Lock()
+		if len(c.creds) > 1000 {
+			c.creds = map[string]cloudCred{}
+		}
+		c.creds[key] = cr
+		c.mu.Unlock()
+		return cr, nil
+	})
+	select {
+	case res := <-ch:
+		cr := res.Val.(cloudCred)
+		return cr.username, cr.password, cr.err
+	case <-ctx.Done():
+		return "", "", ctx.Err()
 	}
-	var cr cloudCred
-	var err error
-	switch ca.Type {
-	case repo.CloudECR:
-		cr, err = ecrCreds(ctx, h.svc.Fetcher.HTTPClient(), ca, host, username, password)
-	case repo.CloudACR:
-		cr, err = acrCreds(ctx, h.svc.Fetcher.HTTPClient(), ca, host, scheme, username, password)
-	default:
-		err = fmt.Errorf("unknown cloudAuth type %q", ca.Type)
-	}
-	if err != nil {
-		return "", "", fmt.Errorf("%w: %s credentials for %s: %v", remote.ErrAuth, ca.Type, rp.Name, err) //nolint:errorlint // reported
-	}
-	c.mu.Lock()
-	if len(c.creds) > 1000 {
-		c.creds = map[string]cloudCred{}
-	}
-	c.creds[key] = cr
-	c.mu.Unlock()
-	h.svc.Log.Info("registry credentials obtained", "repo", rp.Name, "type", ca.Type, "expires", cr.expires)
-	return cr.username, cr.password, nil
 }
 
 // ecrCreds asks ECR for an authorization token, with an access key or the AWS default chain (environment, IRSA,
 // EKS Pod Identity, instance role), after assuming a role if one is configured. AWS_ENDPOINT_URL_ECR and
 // AWS_ENDPOINT_URL_STS point the clients elsewhere (VPC endpoints).
-func ecrCreds(ctx context.Context, client *http.Client, ca *repo.CloudAuth, host, keyID, secret string) (cloudCred, error) {
+// The SDK uses its own HTTP client, which honours AWS_CA_BUNDLE and the proxy environment.
+func ecrCreds(ctx context.Context, ca *repo.CloudAuth, host, keyID, secret string) (cloudCred, error) {
 	region := ca.Region
 	if region == "" {
-		if m := ecrHostRE.FindStringSubmatch(host); m != nil {
-			region = m[1]
-		}
+		region = ecrRegion(host)
 	}
-	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithHTTPClient(client)}
+	var opts []func(*awsconfig.LoadOptions) error
 	if region != "" {
 		opts = append(opts, awsconfig.WithRegion(region))
 	}
@@ -159,6 +178,14 @@ func ecrCreds(ctx context.Context, client *http.Client, ca *repo.CloudAuth, host
 		expires = *d.ExpiresAt
 	}
 	return cloudCred{username: user, password: pass, expires: expires}, nil
+}
+
+// ecrRegion is the region of an ECR registry host ("host" or "host:port"), or "" for another host.
+func ecrRegion(host string) string {
+	if m := ecrHostRE.FindStringSubmatch((&url.URL{Host: host}).Hostname()); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // acrCreds gets an Entra ID access token for ACR (a service principal's secret, workload identity from

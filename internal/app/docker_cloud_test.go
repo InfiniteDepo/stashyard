@@ -5,6 +5,7 @@ package app_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -160,7 +161,14 @@ func TestDockerECRRemote(t *testing.T) {
 	}
 	aws.setExpiry(12 * time.Hour)
 
-	// No keys: the AWS default chain (here the environment).
+	// No keys: the AWS default chain (here the environment), with a custom CA bundle configured.
+	tlsSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tlsSrv.Close()
+	t.Setenv("AWS_CA_BUNDLE", bundle)
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAENV")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "env-secret")
 	createRepo(t, a, `{"name":"ecr-env","format":"docker","kind":"remote","anonymousRead":true,"remote":{"url":"`+reg.URL+`",
@@ -173,9 +181,23 @@ func TestDockerECRRemote(t *testing.T) {
 	// Rejected keys fail the pull, and invalid configurations are refused.
 	createRepo(t, a, `{"name":"ecr-bad","format":"docker","kind":"remote","anonymousRead":true,"remote":{"url":"`+reg.URL+`",
 		"username":"AKIABAD","password":"s","cloudAuth":{"type":"ecr","region":"eu-west-1"}}}`)
-	if r := do(t, "GET", a+"/v2/ecr-bad/src/team/app/manifests/1", nil, nil); r.code == 200 {
+	// Concurrent pulls share one failed request, and the failure is remembered for a while.
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if r := do(t, "GET", a+"/v2/ecr-bad/src/team/app/manifests/1", nil, nil); r.code == 200 {
+				t.Errorf("pull with rejected keys = %d", r.code)
+			}
+		})
+	}
+	wg.Wait()
+	if r := do(t, "GET", a+"/v2/ecr-bad/src/team/app/manifests/2", nil, nil); r.code == 200 {
 		t.Errorf("pull with rejected keys = %d", r.code)
 	}
+	if got := strings.Join(aws.take(), " "); got != "ecr:AKIABAD" {
+		t.Errorf("AWS calls with rejected keys = %s", got)
+	}
+	mustDo(t, 400, "POST", a+"/api/v1/repositories", `{"name":"x","format":"docker","kind":"remote","remote":{"url":"http://registry.example.org","cloudAuth":{"type":"ecr"}}}`, admin)
 	for _, bad := range []string{`{"type":"gcr"}`, `{"type":"acr","region":"x"}`, `{"type":"ecr","roleARN":"pull"}`,
 		`{"type":"ecr","externalID":"x"}`, `{"type":"ecr","tenantID":"t"}`} {
 		mustDo(t, 400, "POST", a+"/api/v1/repositories", `{"name":"x","format":"docker","kind":"remote","remote":{"url":"https://registry.example.org","cloudAuth":`+bad+`}}`, admin)

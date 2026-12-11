@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -302,6 +303,8 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 				return invalid("remote.cloudAuth.roleARN must be an ARN (arn:aws:iam::<account>:role/<name>)")
 			case ca.ExternalID != "" && ca.RoleARN == "":
 				return invalid("remote.cloudAuth.externalID needs a roleARN")
+			case u.Scheme != "https" && !loopback(u.Hostname()):
+				return invalid("remote.cloudAuth needs an https:// URL: registry credentials are not sent in clear text")
 			}
 		}
 	case Virtual:
@@ -448,4 +451,13 @@ func (p *VulnPolicy) Clone() *VulnPolicy {
 			Deny: append([]string(nil), p.Licenses.Deny...)}
 	}
 	return &c
+}
+
+// loopback reports whether host names this machine (for tests against a local registry).
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

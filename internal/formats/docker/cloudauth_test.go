@@ -26,16 +26,16 @@ func TestRegistryImageMapsDockerHub(t *testing.T) {
 
 func TestECRHostRegion(t *testing.T) {
 	for host, want := range map[string]string{
-		"123456789012.dkr.ecr.eu-west-1.amazonaws.com":          "eu-west-1",
-		"123456789012.dkr.ecr-fips.us-gov-west-1.amazonaws.com": "us-gov-west-1",
-		"123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn":      "cn-north-1",
-		"registry.example.org":                                  "",
+		"123456789012.dkr.ecr.eu-west-1.amazonaws.com":             "eu-west-1",
+		"123456789012.dkr.ecr-fips.us-gov-west-1.amazonaws.com":    "us-gov-west-1",
+		"123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn":         "cn-north-1",
+		"123456789012.dkr.ecr.eu-west-1.amazonaws.com:443":         "eu-west-1",
+		"123456789012.dkr-ecr.eu-west-1.on.aws":                    "eu-west-1",
+		"123456789012.dkr-ecr-fips.us-east-1.on.aws:443":           "us-east-1",
+		"registry.example.org":                                     "",
+		"123456789012.dkr.ecr.eu-west-1.amazonaws.com.example.org": "",
 	} {
-		got := ""
-		if m := ecrHostRE.FindStringSubmatch(host); m != nil {
-			got = m[1]
-		}
-		if got != want {
+		if got := ecrRegion(host); got != want {
 			t.Errorf("region of %s = %q, want %q", host, got, want)
 		}
 	}
