@@ -492,6 +492,11 @@ func TestDockerImageScan(t *testing.T) {
 		t.Fatalf("vulnerable pull = %d %s", r.code, r.body)
 	}
 	mustDo(t, 403, "GET", a+"/v2/scanned/app/manifests/"+bad, "", nil)
+	// HEAD has no body to carry the message: it answers, marked blocked, and the client's GET is refused.
+	if r := do(t, "HEAD", a+"/v2/scanned/app/manifests/bad", nil, nil); r.code != 200 ||
+		r.hdr.Get("X-Stashyard-Blocked") != "vulnerability-policy" || r.hdr.Get("Docker-Content-Digest") != bad {
+		t.Fatalf("HEAD of a blocked manifest = %d %v", r.code, r.hdr)
+	}
 	if n := runs(t, count); n != 2 {
 		t.Errorf("scanned %d times", n)
 	}

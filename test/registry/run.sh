@@ -51,7 +51,7 @@ if out=$(docker pull "$HOST/images/alpine:3.10.0" 2>&1); then
 	exit 1
 fi
 case $out in
-*"blocked by the vulnerability policy"*) echo "alpine:3.10.0 blocked as expected" ;;
+*"blocked by the vulnerability policy"*) printf "alpine:3.10.0 blocked as expected:\n%s\n" "$out" ;;
 *) echo "unexpected pull failure: $out" >&2; exit 1 ;;
 esac
 push busybox:1.36 public

@@ -106,6 +106,11 @@ Error response from daemon: error from registry: containers/team/app:1.0 is bloc
 repository containers: CVE-2019-14697 (critical, fixed in musl 1.1.22-r3); ...
 ```
 
+A `HEAD` of a blocked manifest still answers `200`, with the `X-Stashyard-Blocked: vulnerability-policy` header:
+a `HEAD` response has no body to carry the message, and clients that resolve tags with `HEAD` (containerd, and
+Docker with the containerd image store) then `GET` the manifest by digest, which is refused with the message
+(naming the image by digest, `containers/team/app@sha256:...`).
+
 ## Cleanup
 
 [Cleanup rules](../cleanup.md#container-images) apply to tags, with image names as folders; manifests and layers go

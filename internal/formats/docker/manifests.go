@@ -213,7 +213,8 @@ func (h *handler) getManifest(w http.ResponseWriter, r *http.Request, t *target)
 
 // gate applies the vulnerability policy of the repository the client asked for to a manifest pull. An image is
 // content-scanned before its manifest is first served (requirements §6), fetching layers a remote has not cached
-// yet; a refusal is a registry error the client shows.
+// yet; a refusal is a registry error the client shows. A blocked manifest still answers HEAD (marked with the
+// X-Stashyard-Blocked header), because only a GET can carry the message.
 func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *artifact.Artifact) bool {
 	g := h.svc.Gate
 	if g == nil {
@@ -291,6 +292,11 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 	}
 	if msg, blocked := g.Verdict(r, t.rp, a.Path, a.Digest, d); blocked {
 		w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+		if r.Method == http.MethodHead {
+			// A HEAD response has no body, so a refusal here would reach the client as a bare "403 Forbidden".
+			// Clients resolve a tag with HEAD and then GET the manifest, which is refused with the message.
+			return true
+		}
 		h.fail(w, r, detailed{errCode{http.StatusForbidden, "DENIED", msg}, d})
 		return false
 	}
