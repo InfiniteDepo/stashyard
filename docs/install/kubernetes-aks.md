@@ -153,6 +153,7 @@ migrations run on startup. Set `image.tag` to pin a version.
 | `storage.type` | `azure`, `s3` or `filesystem` (a ReadWriteMany volume, or a single replica). |
 | `workloadIdentity.azure`, `.aws.roleARN`, `.gcp.serviceAccount` | Service account annotations (and the pod label for Azure) for keyless cloud access. |
 | `env`, `extraEnv`, `envFrom` | Any other setting from docs/configuration.md, as `STASHYARD_*` environment variables. |
+| `metrics.enabled`, `metrics.port`, `metrics.podAnnotations`, `metrics.serviceMonitor` | Prometheus metrics at `/metrics` on a separate `metrics` port (9090, not routed by the Ingress), `prometheus.io/*` pod annotations, and a prometheus-operator ServiceMonitor ([observability](../observability.md)). OpenTelemetry tracing is set with `OTEL_*` variables in `env`. |
 | `postgresql.enabled`, `azurite.enabled` | A bundled PostgreSQL and Azurite, for evaluation only. |
 
 To try the chart on a laptop with the bundled PostgreSQL and Azurite:

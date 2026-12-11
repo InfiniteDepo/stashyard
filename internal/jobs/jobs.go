@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
 // Job is a claimed job passed to its handler.
@@ -245,26 +247,34 @@ func (q *Queue) run(ctx context.Context, j Job, maxAttempts int) {
 	err := safeRun(jobCtx, h, j)
 	cancelJob(nil)
 	<-hbDone
+	metrics.JobDuration.WithLabelValues(j.Kind).Observe(time.Since(start).Seconds())
 
+	var result string
 	switch {
 	case errors.Is(context.Cause(jobCtx), errLeaseLost):
+		result = "lease_lost"
 		log.Warn("job lease lost; another node may run it")
 	case err == nil:
+		result = "succeeded"
 		log.Info("job succeeded", "duration", time.Since(start).String())
 		q.finish(j, "succeeded", nil, log)
 	case errors.Is(context.Cause(jobCtx), errShutdown):
+		result = "released"
 		log.Info("job interrupted by shutdown; releasing")
 		q.release(j, log)
 	default:
 		var perm permanentError
 		if errors.As(err, &perm) || j.Attempts >= maxAttempts {
+			result = "failed"
 			log.Error("job failed", "err", err)
 			q.finish(j, "failed", err, log)
 		} else {
+			result = "retry"
 			log.Warn("job failed; will retry", "err", err)
 			q.retry(j, err, log)
 		}
 	}
+	metrics.JobRuns.WithLabelValues(j.Kind, result).Inc()
 }
 
 var (

@@ -53,7 +53,7 @@ type upstreamVersion struct {
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp),
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp),
 		Header: http.Header{"Accept": {mediaType}}}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error

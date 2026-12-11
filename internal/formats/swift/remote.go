@@ -59,7 +59,7 @@ func fileHosts(rp *repo.Repository) []string {
 
 func (h *handler) upstream(rp *repo.Repository, accept string) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
 	if accept != "" {
 		up.Header = http.Header{"Accept": {accept}}
 	}
@@ -434,7 +434,7 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		if !slices.Contains(fileHosts(rp), "codeload.github.com") {
 			return nil, fmt.Errorf("%w: archives on codeload.github.com are not fetched (remote.fileHosts)", remote.ErrUpstream)
 		}
-		up = remote.Upstream{Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
+		up = remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
 		metadata, _ = json.Marshal(map[string]any{"repositoryURLs": []string{"https://github.com/" + p.path() + ".git"}})
 		pinned, err := h.svc.Artifacts.Get(ctx, rp.ID, pinPath(p, version))
 		switch {

@@ -38,6 +38,11 @@ spec:
     metadata:
       annotations:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- if and .Values.metrics.enabled .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.metrics.port | default 8080 | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -79,6 +84,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if and .Values.metrics.enabled .Values.metrics.port }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           env:
             - name: STASHYARD_NODE_ID
               valueFrom:
@@ -94,6 +103,12 @@ spec:
               value: {{ printf "%ds" (int .Values.shutdownTimeoutSeconds) | quote }}
             - name: STASHYARD_TRUST_PROXY_HEADERS
               value: {{ .Values.trustProxyHeaders | quote }}
+            - name: STASHYARD_METRICS_ENABLED
+              value: {{ .Values.metrics.enabled | quote }}
+            {{- if and .Values.metrics.enabled .Values.metrics.port }}
+            - name: STASHYARD_METRICS_ADDR
+              value: {{ printf ":%d" (int .Values.metrics.port) | quote }}
+            {{- end }}
             {{- with .Values.publicURL }}
             - name: STASHYARD_PUBLIC_URL
               value: {{ . | quote }}

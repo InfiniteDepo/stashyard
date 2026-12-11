@@ -19,11 +19,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/metrics"
+	"github.com/infinitedepo/stashyard/internal/tracing"
 )
 
 // Errors.
@@ -35,6 +38,9 @@ var (
 
 // Upstream identifies an upstream and how to reach it.
 type Upstream struct {
+	// Label names the upstream in metrics: the remote repository's name. URLs, which upstreams can supply (a
+	// download link on any host), would make the series unbounded.
+	Label    string
 	Username string
 	// Password is sent with Username as basic auth, or alone as a bearer token.
 	Password string
@@ -71,7 +77,9 @@ type Options struct {
 	MaxDownload time.Duration
 	// Transport overrides the HTTP transport (tests). The default honours HTTP(S)_PROXY.
 	Transport http.RoundTripper
-	Logger    *slog.Logger
+	// Trace adds an OpenTelemetry client span to every upstream request.
+	Trace  bool
+	Logger *slog.Logger
 }
 
 // Fetcher downloads upstream files into the blob store.
@@ -114,7 +122,11 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 			DisableCompression: true,
 		}
 	}
-	return &Fetcher{pool: pool, blobs: blobs, client: &http.Client{Transport: opts.Transport, CheckRedirect: checkRedirect},
+	rt := opts.Transport
+	if opts.Trace {
+		rt = tracing.Transport(rt)
+	}
+	return &Fetcher{pool: pool, blobs: blobs, client: &http.Client{Transport: rt, CheckRedirect: checkRedirect},
 		opts: opts}
 }
 
@@ -142,12 +154,19 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // done and fetch receive the connection holding the lock and must do their database work on it: taking a second
 // pool connection while holding this one can exhaust the pool and deadlock the node under concurrent cold fetches.
 func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context, db.Conn) (bool, error), fetch func(context.Context, db.Conn) error) error {
+	metrics.MarkUpstream(ctx)
+	leader := false
 	ch := f.sf.DoChan(key, func() (any, error) {
+		leader = true
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
 		err := db.WithLock(sctx, f.pool, db.LockKey("remote-fetch", key), func(conn *pgxpool.Conn) error {
 			ok, err := done(sctx, conn)
 			if err != nil || ok {
+				if ok {
+					// Another node fetched it while this one waited for the lock.
+					metrics.UpstreamShared.WithLabelValues("cluster").Inc()
+				}
 				return err
 			}
 			return fetch(sctx, conn)
@@ -158,6 +177,9 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 	case <-ctx.Done():
 		return ctx.Err()
 	case r := <-ch:
+		if r.Shared && !leader {
+			metrics.UpstreamShared.WithLabelValues("node").Inc()
+		}
 		return r.Err
 	}
 }
@@ -192,7 +214,8 @@ func (f *Fetcher) HTTPClient() *http.Client { return f.client }
 
 // Fetch downloads a small document such as a registry manifest or tag list into memory, retrying transient
 // failures. Bodies over maxSize fail with blob.ErrTooLarge.
-func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize int64) ([]byte, Response, error) {
+func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize int64) (body []byte, meta Response, err error) {
+	defer countFetch(up.Label, &err)
 	var lastErr error
 	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
 		if attempt > 1 {
@@ -201,6 +224,7 @@ func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize in
 				return nil, Response{}, ctx.Err()
 			case <-time.After(backoff(attempt-1, lastErr)):
 			}
+			metrics.UpstreamRetries.WithLabelValues(up.Label).Inc()
 		}
 		resp, err := f.do(ctx, http.MethodGet, up, url, 0, "")
 		if err != nil {
@@ -236,7 +260,8 @@ func (f *Fetcher) Head(ctx context.Context, up Upstream, url string) (Response, 
 
 // Download fetches url into an ingested blob upload, retrying transient failures and resuming interrupted bodies
 // with Range requests. The caller commits or discards the upload.
-func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blob.Expect) (*blob.Upload, Response, error) {
+func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blob.Expect) (upload *blob.Upload, meta Response, err error) {
+	defer countFetch(up.Label, &err)
 	var lastErr error
 	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
 		if attempt > 1 {
@@ -247,6 +272,7 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 				return nil, Response{}, ctx.Err()
 			case <-time.After(wait):
 			}
+			metrics.UpstreamRetries.WithLabelValues(up.Label).Inc()
 		}
 		resp, err := f.get(ctx, up, url, 0, "") //nolint:bodyclose // closed by body.close() below, after resumes
 		if err != nil {
@@ -369,8 +395,16 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		}
 	}
 	timer := time.AfterFunc(timeout, func() { cancel(fmt.Errorf("no response from upstream within %s", timeout)) })
+	metrics.MarkUpstream(ctx)
+	start := time.Now()
 	resp, err := f.client.Do(req)
 	timer.Stop()
+	metrics.UpstreamDuration.WithLabelValues(up.Label).Observe(time.Since(start).Seconds())
+	result := "error"
+	if err == nil {
+		result = statusClass(resp.StatusCode)
+	}
+	metrics.UpstreamRequests.WithLabelValues(up.Label, method, result).Inc()
 	if err != nil {
 		cause := context.Cause(reqCtx)
 		cancel(nil)
@@ -407,15 +441,16 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		}
 		return nil, se
 	}
-	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout}
+	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, received: metrics.UpstreamBytes.WithLabelValues(up.Label)}
 	return resp, nil
 }
 
 // stallReader cancels the request if a single Read waits longer than timeout for data.
 type stallReader struct {
-	rc      io.ReadCloser
-	cancel  context.CancelCauseFunc
-	timeout time.Duration
+	rc       io.ReadCloser
+	cancel   context.CancelCauseFunc
+	timeout  time.Duration
+	received prometheus.Counter
 }
 
 var errStalled = errors.New("upstream download stalled")
@@ -424,6 +459,7 @@ func (s *stallReader) Read(p []byte) (int, error) {
 	t := time.AfterFunc(s.timeout, func() { s.cancel(errStalled) })
 	n, err := s.rc.Read(p)
 	t.Stop()
+	s.received.Add(float64(n))
 	return n, err
 }
 
@@ -463,6 +499,7 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 		}
 		b.attemptsLeft--
 		b.resumes++
+		metrics.UpstreamRetries.WithLabelValues(b.up.Label).Inc()
 		b.f.opts.Logger.Info("resuming upstream download", "url", redact(b.url), "offset", b.n, "err", err)
 		_ = b.resp.Body.Close()
 		resp, rerr := b.f.get(b.ctx, b.up, b.url, b.n, b.validator)
@@ -478,6 +515,31 @@ func (b *resumingBody) Read(p []byte) (int, error) {
 }
 
 func (b *resumingBody) close() { _ = b.resp.Body.Close() }
+
+// statusClass maps an HTTP status code to its class (2xx ... 5xx), the result label of upstream requests.
+func statusClass(code int) string {
+	if code < 100 || code > 599 {
+		return "error"
+	}
+	return strconv.Itoa(code/100) + "xx"
+}
+
+// countFetch counts a finished Fetch or Download by result.
+func countFetch(label string, err *error) {
+	result := "ok"
+	switch {
+	case *err == nil:
+	case errors.Is(*err, ErrNotFound):
+		result = "not_found"
+	case errors.Is(*err, ErrAuth):
+		result = "auth"
+	case errors.Is(*err, context.Canceled):
+		result = "canceled"
+	default:
+		result = "error"
+	}
+	metrics.UpstreamFetches.WithLabelValues(label, result).Inc()
+}
 
 // redact drops any query string, which may carry signed tokens, from URLs before logging.
 func redact(u string) string {

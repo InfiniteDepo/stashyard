@@ -5,6 +5,7 @@ metadata:
   name: {{ include "stashyard.fullname" . }}
   labels:
     {{- include "stashyard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
   {{- with .Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -15,5 +16,10 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
+    {{- if and .Values.metrics.enabled .Values.metrics.port }}
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+    {{- end }}
   selector:
     {{- include "stashyard.serverSelectorLabels" . | nindent 4 }}
