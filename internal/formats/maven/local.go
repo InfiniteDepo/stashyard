@@ -4,7 +4,9 @@ package maven
 
 import (
 	"bytes"
+	"crypto/md5"  //nolint:gosec // see maven.go
 	"crypto/sha1" //nolint:gosec // see maven.go
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,10 @@ import (
 )
 
 func newSHA1() hash.Hash { return sha1.New() } //nolint:gosec // see maven.go
+
+func newMD5() hash.Hash { return md5.New() } //nolint:gosec // see maven.go
+
+func newSHA512() hash.Hash { return sha512.New() }
 
 // deployTarget resolves where an upload goes: the repository itself if local, or a virtual repository's default
 // deploy target, and checks the caller may deploy there.
@@ -104,16 +110,22 @@ func (h *handler) putChecksum(w http.ResponseWriter, r *http.Request, rp *repo.R
 	w.WriteHeader(http.StatusCreated)
 }
 
-// putMetadata stores an uploaded maven-metadata.xml. It is served only where nothing is generated from the stored
-// versions, such as the plugin prefixes of a group.
+// putMetadata stores an uploaded group maven-metadata.xml (a group's plugin prefixes), the only kind that is not
+// generated from the stored files; other uploaded metadata is accepted and dropped.
 func (h *handler) putMetadata(w http.ResponseWriter, r *http.Request, rp *repo.Repository, p string) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMetadata))
 	if err != nil {
 		h.fail(w, fmt.Errorf("%w: %s is over %d bytes", blob.ErrTooLarge, metadataFile, maxMetadata))
 		return
 	}
-	if _, err := parseMetadata(body); err != nil {
+	doc, err := parseMetadata(body)
+	if err != nil {
 		h.fail(w, fmt.Errorf("%w: %w: %w", httpx.ErrBadRequest, errNotMetadata, err))
+		return
+	}
+	if !groupMetadata(doc) {
+		// Artifact and snapshot metadata is generated from the stored files; a stored copy would only go stale.
+		w.WriteHeader(http.StatusCreated)
 		return
 	}
 	u, err := h.svc.Blobs.Ingest(r.Context(), bytes.NewReader(body), blob.Expect{Size: int64(len(body))})
@@ -143,7 +155,9 @@ func (h *handler) deploy(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return
 		}
 	}
-	overwrite := rp.Local.AllowOverwrite || (parsed && c.snapshot())
+	// Only the non-unique snapshot name (lib-1.0-SNAPSHOT.jar) is replaced by design; a timestamped build is as
+	// immutable as a release.
+	overwrite := rp.Local.AllowOverwrite || (parsed && c.snapshot() && c.FileVersion == c.Version)
 	exp := blob.Expect{Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize}
 	if sum := r.Header.Get("X-Checksum-Sha256"); sum != "" {
 		exp.Digest = "sha256:" + strings.ToLower(sum)
@@ -184,7 +198,7 @@ func (h *handler) deploy(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			w.WriteHeader(http.StatusCreated) // the same file again
 			return
 		}
-		err = fmt.Errorf("%w: %s is already deployed and %s does not allow redeploying releases", artifact.ErrExists,
+		err = fmt.Errorf("%w: %s is already deployed and %s does not allow redeploying it", artifact.ErrExists,
 			p, rp.Name)
 	}
 	if err != nil {

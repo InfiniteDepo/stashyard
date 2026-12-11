@@ -74,7 +74,10 @@ type Checksum struct {
 	// Name appears in mismatch errors, e.g. "sha512".
 	Name string
 	New  func() hash.Hash
-	Sum  []byte
+	// Sum is the expected digest. Nil computes the digest without checking it, for Out.
+	Sum []byte
+	// Out, if set, receives the computed digest.
+	Out *[]byte
 }
 
 // Upload is ingested content waiting to be committed or discarded.
@@ -116,7 +119,11 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 		err = fmt.Errorf("%w: got %s, want %s", ErrDigestMismatch, u.Digest, exp.Digest)
 	}
 	for i, c := range exp.Checksums {
-		if err == nil && !bytes.Equal(extra[i].Sum(nil), c.Sum) {
+		got := extra[i].Sum(nil)
+		if c.Out != nil {
+			*c.Out = got
+		}
+		if err == nil && c.Sum != nil && !bytes.Equal(got, c.Sum) {
 			err = fmt.Errorf("%w: %s does not match", ErrDigestMismatch, c.Name)
 		}
 	}

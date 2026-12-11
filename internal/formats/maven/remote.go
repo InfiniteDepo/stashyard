@@ -3,8 +3,10 @@
 package maven
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -81,21 +83,36 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 		return err == nil && fresh(a), err
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
-		exp := blob.Expect{Size: -1}
-		if strings.HasSuffix(p, "/"+metadataFile) {
+		// The file first, so a miss costs one upstream request; its checksums are computed on the way in and the
+		// upstream's .sha1 is checked afterwards.
+		var md5Sum, sha1Sum, sha512Sum []byte
+		exp := blob.Expect{Size: -1, Checksums: []blob.Checksum{
+			{Name: "md5", New: newMD5, Out: &md5Sum}, {Name: "sha1", New: newSHA1, Out: &sha1Sum},
+			{Name: "sha512", New: newSHA512, Out: &sha512Sum}}}
+		isMeta := strings.HasSuffix(p, "/"+metadataFile) || p == metadataFile
+		if isMeta {
 			exp.MaxSize = maxMetadata
-		} else if sum := h.upstreamSHA1(ctx, up, src); sum != nil {
-			exp.Checksums = []blob.Checksum{{Name: "sha1", New: newSHA1, Sum: sum}}
 		}
 		u, _, err := h.svc.Fetcher.Download(ctx, up, src, exp)
-		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
-			// The upstream's fault, not the client's.
-			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // keep it a 502, not a 400
+		if errors.Is(err, blob.ErrSizeMismatch) {
+			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // a 502, not a 400
 		}
 		if err != nil {
 			return err
 		}
-		opts := artifact.PutOptions{ContentType: contentType(p), Overwrite: true}
+		if !isMeta {
+			if want := h.upstreamSHA1(ctx, up, src); want != nil && !bytes.Equal(want, sha1Sum) {
+				u.Discard(ctx)
+				return fmt.Errorf("%w: %s does not match the upstream's sha1 %x", remote.ErrUpstream, p, want)
+			}
+		}
+		meta, err := json.Marshal(fileSums{MD5: hex.EncodeToString(md5Sum), SHA1: hex.EncodeToString(sha1Sum),
+			SHA512: hex.EncodeToString(sha512Sum)})
+		if err != nil {
+			u.Discard(ctx)
+			return err
+		}
+		opts := artifact.PutOptions{ContentType: contentType(p), Overwrite: true, Metadata: meta}
 		if c, ok := parseFile(p); ok {
 			opts.Package = &artifact.Package{PURL: c.purl()}
 		}

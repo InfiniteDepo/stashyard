@@ -124,7 +124,7 @@ func (h *handler) virtualMembers(r *http.Request, rp *repo.Repository, name stri
 		members = append(members, member)
 	}
 	if !localOnly {
-		hosted, err := h.hostedLocally(r, members, name, depth)
+		hosted, err := h.hostedLocally(r, h.allMembers(r.Context(), rp), name, depth)
 		if err != nil {
 			return nil, false, err
 		}
@@ -133,7 +133,20 @@ func (h *handler) virtualMembers(r *http.Request, rp *repo.Repository, name stri
 	return members, localOnly, nil
 }
 
-// hostedLocally reports whether a local repository among members (or their members) holds a version of name.
+// allMembers returns the npm members of a virtual repository, without regard to the caller's permissions.
+func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.Repository {
+	var out []*repo.Repository
+	for _, name := range rp.Virtual.Members {
+		if m, err := h.svc.Repos.Get(ctx, name); err == nil && m.Format == Name {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// hostedLocally reports whether a local repository among members (or their members) holds a version of name. It
+// looks at every member, whatever the caller may read: it reveals nothing, and remote versions must stay hidden
+// from callers who cannot see the local ones too.
 func (h *handler) hostedLocally(r *http.Request, members []*repo.Repository, name string, depth int) (bool, error) {
 	for _, m := range members {
 		switch m.Kind {
@@ -149,11 +162,7 @@ func (h *handler) hostedLocally(r *http.Request, members []*repo.Repository, nam
 			if depth+1 >= maxVirtualDepth {
 				continue
 			}
-			nested, _, err := h.virtualMembers(r, m, name, depth+1, true)
-			if err != nil {
-				return false, err
-			}
-			if ok, err := h.hostedLocally(r, nested, name, depth+1); err != nil || ok {
+			if ok, err := h.hostedLocally(r, h.allMembers(r.Context(), m), name, depth+1); err != nil || ok {
 				return ok, err
 			}
 		}

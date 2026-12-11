@@ -319,6 +319,33 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 	return out, rows.Err()
 }
 
+// ListAt is List restricted to paths exactly depth segments below prefix (which ends with "/"): with depth 2,
+// prefix+"a/b" but not prefix+"a" or prefix+"a/b/c". The filter runs in the database, so a deep subtree under
+// prefix costs no transfer.
+func (s *Store) ListAt(ctx context.Context, repoID int64, prefix string, depth int, after string, limit int) ([]*Artifact, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts
+		WHERE repository_id = $1 AND starts_with(path, $2) AND path > $3
+			AND length(path) - length(replace(path, '/', '')) = $4
+		ORDER BY path LIMIT $5`,
+		repoID, prefix, after, strings.Count(prefix, "/")+depth-1, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Artifact
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // Touch marks the artifacts at paths as updated now and returns the paths that do not exist. A format calls it
 // when new content comes to depend on stored artifacts (an image manifest on its layers), so that a cleanup
 // planned before the touch skips them; a cleanup that already ran shows as a missing path.

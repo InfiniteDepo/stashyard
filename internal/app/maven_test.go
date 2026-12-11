@@ -149,7 +149,12 @@ func TestMavenRepository(t *testing.T) {
 		mustDo(t, 201, "PUT", snap+"lib-2.0-"+build+".pom", "pom "+build, admin)
 	}
 	mustDo(t, 201, "PUT", snap+"lib-2.0-20261202.100000-2-sources.jar", "sources", admin)
-	mustDo(t, 201, "PUT", snap+"lib-2.0-20261202.100000-2.jar", "rebuilt", admin) // snapshots may be replaced
+	// A build is immutable (the same content again is fine); only the non-unique snapshot name is replaced.
+	mustDo(t, 201, "PUT", snap+"lib-2.0-20261202.100000-2.jar", "jar 20261202.100000-2", admin)
+	mustDo(t, 409, "PUT", snap+"lib-2.0-20261202.100000-2.jar", "rebuilt", admin)
+	mustDo(t, 201, "PUT", snap+"lib-2.0-SNAPSHOT.zip", "one", admin)
+	mustDo(t, 201, "PUT", snap+"lib-2.0-SNAPSHOT.zip", "two", admin)
+	mustDo(t, 204, "DELETE", snap+"lib-2.0-SNAPSHOT.zip", "", admin)
 	sm := getMeta(t, b+"/maven/mvn/org/example/lib/2.0-SNAPSHOT/maven-metadata.xml")
 	if sm.Version != "2.0-SNAPSHOT" || sm.Versioning.Snapshot.BuildNumber != 2 || sm.Versioning.Snapshot.Timestamp != "20261202.100000" ||
 		len(sm.Versioning.SnapshotVersions) != 3 {
@@ -205,4 +210,60 @@ func TestMavenRepository(t *testing.T) {
 		t.Errorf("vulnerable jar = %d %s", r.code, r.body)
 	}
 	mustDo(t, 200, "GET", b+"/maven/mvn/org/example/vuln-lib/1.1/vuln-lib-1.1.jar", "", nil)
+}
+
+// TestMavenMetadataAndPermissions: uploaded artifact and snapshot metadata never goes stale (only a group's plugin
+// metadata is kept), generated metadata lists only versions the caller may read, and remote versions of a locally
+// hosted artifact stay hidden from callers who cannot read the local repository.
+func TestMavenMetadataAndPermissions(t *testing.T) {
+	up := newUpstream(t)
+	up.files["/org/example/secret/9.0/secret-9.0.jar"] = []byte("from the internet")
+	up.files["/org/example/secret/maven-metadata.xml"] = []byte(`<metadata><groupId>org.example</groupId>` +
+		`<artifactId>secret</artifactId><versioning><versions><version>9.0</version></versions></versioning></metadata>`)
+	u := cluster(t, 1)[0].url
+	createRepo(t, u, `{"name":"mv-local","format":"maven","kind":"local"}`)
+	createRepo(t, u, `{"name":"mv-remote","format":"maven","kind":"remote","remote":{"url":"`+up.URL+`"}}`)
+	createRepo(t, u, `{"name":"mv","format":"maven","kind":"virtual","virtual":{"members":["mv-local","mv-remote"]}}`)
+	base := u + "/maven/mv-local/org/example/secret/"
+	for _, v := range []string{"1.0", "1.1", "2.0"} {
+		mustDo(t, 201, "PUT", base+v+"/secret-"+v+".jar", "jar "+v, admin)
+	}
+
+	// Snapshot metadata follows the stored builds; an uploaded copy is not kept to go stale.
+	build := base + "3.0-SNAPSHOT/secret-3.0-20261201.100000-1.jar"
+	mustDo(t, 201, "PUT", build, "build 1", admin)
+	mustDo(t, 201, "PUT", base+"3.0-SNAPSHOT/maven-metadata.xml", `<metadata><version>3.0-SNAPSHOT</version>`+
+		`<versioning><snapshot><timestamp>20261201.100000</timestamp><buildNumber>1</buildNumber></snapshot></versioning></metadata>`, admin)
+	mustDo(t, 200, "GET", base+"3.0-SNAPSHOT/maven-metadata.xml", "", admin)
+	mustDo(t, 204, "DELETE", build, "", admin)
+	mustDo(t, 404, "GET", base+"3.0-SNAPSHOT/maven-metadata.xml", "", admin)
+	// A group's plugin metadata is kept as uploaded.
+	plugins := `<metadata><plugins><plugin><name>Example</name><prefix>example</prefix>` +
+		`<artifactId>example-maven-plugin</artifactId></plugin></plugins></metadata>`
+	mustDo(t, 201, "PUT", u+"/maven/mv-local/org/example/maven-metadata.xml", plugins, admin)
+	if r := mustDo(t, 200, "GET", u+"/maven/mv/org/example/maven-metadata.xml", "", admin); !strings.Contains(string(r.body), "<prefix>example</prefix>") {
+		t.Errorf("group metadata = %s", r.body)
+	}
+
+	// A user who may read 1.x only sees 1.x in the metadata.
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"partial","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"secret-1x","repositories":["mv-local"],
+		"paths":["org/example/secret/1.*/**","org/example/secret/maven-metadata.xml*"],"grants":[{"user":"partial","actions":["read"]}]}`, admin)
+	partial := bearerOf(newKey(t, u, "partial"))
+	r := mustDo(t, 200, "GET", base+"maven-metadata.xml", "", partial)
+	var m mavenMeta
+	if err := xml.Unmarshal(r.body, &m); err != nil || strings.Join(m.Versioning.Versions, ",") != "1.0,1.1" {
+		t.Errorf("metadata for a 1.x reader = %s", r.body)
+	}
+	mustDo(t, 401, "GET", base+"maven-metadata.xml", "", nil)
+
+	// A user who may read the virtual and remote repositories but not the local one still gets no upstream
+	// versions of the locally hosted artifact.
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"outsider","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"outsider","repositories":["mv","mv-remote"],
+		"grants":[{"user":"outsider","actions":["read"]}]}`, admin)
+	outsider := bearerOf(newKey(t, u, "outsider"))
+	mustDo(t, 404, "GET", u+"/maven/mv/org/example/secret/maven-metadata.xml", "", outsider)
+	mustDo(t, 404, "GET", u+"/maven/mv/org/example/secret/9.0/secret-9.0.jar", "", outsider)
+	mustDo(t, 200, "GET", u+"/maven/mv-remote/org/example/secret/9.0/secret-9.0.jar", "", outsider)
 }

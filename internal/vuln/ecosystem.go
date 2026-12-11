@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	gem "github.com/aquasecurity/go-gem-version"
@@ -187,7 +188,7 @@ func comparerFor(ecosystem string) comparer {
 	case "PyPI":
 		return wrap(pep440.Parse, func(a, b pep440.Version) int { return a.Compare(b) })
 	case "Maven":
-		return wrap(mvn.NewVersion, func(a, b mvn.Version) int { return a.Compare(b) })
+		return mavenComparer(wrap(mvn.NewVersion, func(a, b mvn.Version) int { return a.Compare(b) }))
 	case "RubyGems":
 		return wrap(gem.NewVersion, func(a, b gem.Version) int { return a.Compare(b) })
 	case "Debian", "Ubuntu":
@@ -227,6 +228,47 @@ func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {
 		}
 		return cmp(va, vb), true
 	}
+}
+
+// mavenBuildRE matches a timestamped snapshot build as deployed: 1.0-20260101.120000-3.
+var mavenBuildRE = regexp.MustCompile(`^(.+)-(\d{8}\.\d{6})-(\d+)$`)
+
+// mavenComparer orders a timestamped snapshot build as its snapshot (1.0-20260101.120000-3 as 1.0-SNAPSHOT, so
+// before 1.0), and builds of one snapshot by timestamp and build number, after the snapshot's plain name.
+func mavenComparer(c comparer) comparer {
+	split := func(v string) (string, string, int) {
+		m := mavenBuildRE.FindStringSubmatch(v)
+		if m == nil {
+			return v, "", 0
+		}
+		n, err := strconv.Atoi(m[3])
+		if err != nil {
+			return v, "", 0
+		}
+		return m[1] + "-SNAPSHOT", m[2], n
+	}
+	return func(a, b string) (int, bool) {
+		ba, ta, na := split(a)
+		bb, tb, nb := split(b)
+		r, ok := c(ba, bb)
+		if !ok || r != 0 {
+			return r, ok
+		}
+		if r := strings.Compare(ta, tb); r != 0 {
+			return r, true
+		}
+		return cmpInt(na, nb), true
+	}
+}
+
+func cmpInt(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // CompareVersions compares versions a and b in an ecosystem's ordering (the Ecosystem ParsePURL reports). ok is

@@ -54,7 +54,7 @@ lockfiles record `resolved` URLs on the registry and `npm ci` installs from it.
 ### Private packages and dependency confusion
 
 When a local member of a virtual repository hosts a package, the virtual repository serves that package from its
-local members only, whatever the member order: versions of the same name on a remote (npmjs) are neither listed nor
+local members only, whatever the member order and whatever the caller may read: versions of the same name on a remote (npmjs) are neither listed nor
 downloadable through it. Someone publishing `private-lib@99.0.0` on the public registry therefore cannot get it
 installed in place of your `private-lib`. Packages no local member hosts come from the remotes as usual. Use
 scopes you own (`@example-org/...`) for private packages as well.

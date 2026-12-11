@@ -331,6 +331,13 @@ func TestNpmWriteSafety(t *testing.T) {
 	}
 	mustDo(t, 404, "GET", u+"/npm/all/private-lib/-/private-lib-9.0.0.tgz", "", admin)
 	mustDo(t, 200, "GET", u+"/npm/pub/private-lib/-/private-lib-9.0.0.tgz", "", admin) // the remote itself still serves it
+	// Also for a caller who may read the virtual and remote repositories but not the local one.
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"outsider","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"outsider","repositories":["all","pub"],
+		"grants":[{"user":"outsider","actions":["read"]}]}`, admin)
+	outsider := bearerOf(newKey(t, u, "outsider"))
+	mustDo(t, 404, "GET", u+"/npm/all/private-lib", "", outsider)
+	mustDo(t, 404, "GET", u+"/npm/all/private-lib/-/private-lib-9.0.0.tgz", "", outsider)
 
 	// A document read before a publish cannot unpublish the new version.
 	mustDo(t, 200, "GET", u+"/npm/own/private-lib", "", admin).json(t, reset(&doc))

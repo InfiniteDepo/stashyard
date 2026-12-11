@@ -8,8 +8,8 @@ Each repository is at `/maven/<repository>/`: `https://registry.example.org/mave
 
 | Kind | Behaviour |
 | --- | --- |
-| local | Deploy and resolve. Released files are immutable unless `local.allowOverwrite` is `true`: deploying different content again is refused with `409`, while the same content succeeds, so a retried deploy works. Snapshot files may always be replaced. `local.versionPolicy` restricts the repository to `releases` or `snapshots` (empty: both). `local.maxUploadSize` caps a file. |
-| remote | Resolve through a cache of an upstream repository. Released files and timestamped snapshot builds are fetched once and checked against the upstream's `.sha1`; `maven-metadata.xml` and non-unique snapshot files (`lib-1.0-SNAPSHOT.jar`) are fetched again after `remote.metadataTTL` (default 10 minutes), and served from cache if the upstream is down. |
+| local | Deploy and resolve. Released files are immutable unless `local.allowOverwrite` is `true`: deploying different content again is refused with `409`, while the same content succeeds, so a retried deploy works. A timestamped snapshot build (`lib-1.0-20261201.101500-3.jar`) is immutable too; only the non-unique snapshot name (`lib-1.0-SNAPSHOT.jar`) may always be replaced. `local.versionPolicy` restricts the repository to `releases` or `snapshots` (empty: both). `local.maxUploadSize` caps a file. |
+| remote | Resolve through a cache of an upstream repository. Released files and timestamped snapshot builds are fetched once and then checked against the upstream's `.sha1` (a file the upstream does not have costs one request); `maven-metadata.xml` and non-unique snapshot files (`lib-1.0-SNAPSHOT.jar`) are fetched again after `remote.metadataTTL` (default 10 minutes), and served from cache if the upstream is down. |
 | virtual | Resolve searches the members, and the first member that has a file wins. An artifact's `maven-metadata.xml` lists the versions of every member. An artifact that a local member hosts is served from local members only: remote members' versions of the same `groupId:artifactId` are left out (see below). Deploys go to the default deploy target. |
 
 ## Create repositories
@@ -144,7 +144,7 @@ shows this configuration for each repository.
 ### Private artifacts and dependency confusion
 
 When a local member of a virtual repository hosts an artifact (a `groupId:artifactId` with at least one version),
-the virtual repository serves that artifact from its local members only, whatever the member order: versions of it
+the virtual repository serves that artifact from its local members only, whatever the member order and whatever the caller may read: versions of it
 on a remote (Maven Central) are neither listed in `maven-metadata.xml` nor downloadable through it. Someone
 publishing `com.example-org:private-lib:99.0` on a public repository therefore cannot get it resolved in place of
 yours. Artifacts no local member hosts come from the remotes as usual. Use a `groupId` under a domain you own.
@@ -154,8 +154,8 @@ yours. Artifacts no local member hosts come from the remotes as usual. Use a `gr
 `maven-metadata.xml` of an artifact (`<group path>/<artifactId>/maven-metadata.xml`) and of a snapshot version
 (`.../<version>-SNAPSHOT/maven-metadata.xml`) is generated from the files stored, so concurrent deploys never lose a
 version, deleting a version removes it from the metadata, and `latest` and `release` follow Maven's version order.
-The metadata a client uploads is accepted and kept only where nothing is generated, such as a plugin group's
-prefixes. Checksum files (`.md5`, `.sha1`, `.sha256`, `.sha512`) are computed from the content they describe,
+It lists only the versions the caller may read, for permission targets limited to some paths. Uploaded artifact and
+snapshot metadata is accepted and dropped; only a group's metadata (its plugin prefixes) is kept as uploaded. Checksum files (`.md5`, `.sha1`, `.sha256`, `.sha512`) are computed from the content they describe,
 for every file and for the generated metadata; uploaded checksums are compared with the stored file, and a mismatch
 fails the deploy with `400`. A deploy may also send `X-Checksum-Sha1`, `X-Checksum-Md5` or `X-Checksum-Sha256`
 headers, which are verified before the file is stored.
@@ -175,12 +175,13 @@ policy can block a build's plugins too; grant exceptions for them, or use a sepa
 
 [Cleanup rules](../cleanup.md) match repository paths (`com/example-org/**`, `**/*-SNAPSHOT/**`). Files of one
 version count as one version for "keep the newest N", and each snapshot build is a version, so a rule can keep the
-newest builds of a snapshot. `maven-metadata.xml` files are always kept.
+newest builds of a snapshot. A build orders as its snapshot, before the release (`1.0-20261201.101500-3` is older
+than `1.0`), so rules keep releases over the builds that led to them. `maven-metadata.xml` files are always kept.
 
 ## Known gaps
 
 - Maven and Gradle do not show the reason for a blocked download (see above).
 - Group-level metadata for plugin prefixes is served as uploaded, not generated, and a virtual repository merges
   the plugin lists of its members.
-- Generating an artifact's metadata lists the artifact's files; artifacts with very many versions and files cost a
-  little more per metadata request.
+- Generating an artifact's metadata reads the files of its versions (`<version>/<file>`, never deeper folders);
+  artifacts with very many versions and files cost a little more per metadata request.

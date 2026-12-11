@@ -376,7 +376,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			return nil, err
 		}
 		if c, ok := parseFile(p); ok && !localOnly {
-			if localOnly, err = h.hostedLocally(r, members, c.dir(), depth+1); err != nil {
+			if localOnly, err = h.hostedLocally(r, h.allMembers(r.Context(), rp), c.dir(), depth+1); err != nil {
 				return nil, err
 			}
 		}
@@ -418,12 +418,13 @@ func (h *handler) members(r *http.Request, rp *repo.Repository, p string, depth 
 }
 
 // hostedLocally reports whether a local repository among the members (or nested in a virtual member) holds a
-// version of the artifact in dir.
+// version of the artifact in dir. It looks at every member, whatever the caller may read: it reveals nothing, and
+// remote versions must stay hidden from callers who cannot see the local ones too.
 func (h *handler) hostedLocally(r *http.Request, members []*repo.Repository, dir string, depth int) (bool, error) {
 	for _, m := range members {
 		switch m.Kind {
 		case repo.Local:
-			vs, err := h.localVersions(r.Context(), m, dir, 1)
+			vs, err := h.localVersions(r.Context(), m, dir, 1, nil)
 			if err != nil {
 				return false, err
 			}
@@ -431,16 +432,26 @@ func (h *handler) hostedLocally(r *http.Request, members []*repo.Repository, dir
 				return true, nil
 			}
 		case repo.Virtual:
-			nested, err := h.members(r, m, dir+"/"+metadataFile, depth)
-			if err != nil {
+			if depth >= maxVirtualDepth {
 				continue
 			}
-			if ok, err := h.hostedLocally(r, nested, dir, depth+1); ok || err != nil {
+			if ok, err := h.hostedLocally(r, h.allMembers(r.Context(), m), dir, depth+1); ok || err != nil {
 				return ok, err
 			}
 		}
 	}
 	return false, nil
+}
+
+// allMembers returns the Maven members of a virtual repository, without regard to the caller's permissions.
+func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.Repository {
+	var out []*repo.Repository
+	for _, name := range rp.Virtual.Members {
+		if m, err := h.svc.Repos.Get(ctx, name); err == nil && m.Format == Name {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func isNotFound(err error) bool {

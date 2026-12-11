@@ -442,3 +442,31 @@ func TestIsPrerelease(t *testing.T) {
 		t.Errorf("CompareVersions(Maven, 1.10, 1.9) = %d %v", c, ok)
 	}
 }
+
+// A timestamped snapshot build sorts as its snapshot: before the release, after the previous release, and builds
+// by build number. An advisory fixed in the release affects the release's snapshot builds.
+func TestMavenSnapshotBuildOrder(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0-20260101.120000-3", "1.0", -1},
+		{"1.0-20260101.120000-3", "0.9", 1},
+		{"1.0-20260101.120000-3", "1.0-SNAPSHOT", 1},
+		{"1.0-20260101.120000-3", "1.0-20260101.120000-12", -1},
+		{"1.0-20260102.000000-1", "1.0-20260101.120000-12", 1},
+		{"1.0-20260101.120000-3", "1.0-20260101.120000-3", 0},
+		{"1.10", "1.9", 1},
+	} {
+		if got, ok := CompareVersions("Maven", tc.a, tc.b); !ok || got != tc.want {
+			t.Errorf("CompareVersions(%s, %s) = %d, %v; want %d", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	events := []RangeEvent{{Introduced: "0"}, {Fixed: "1.0"}}
+	if hit, _ := matchRange(comparerFor("Maven"), events, "1.0-20260101.120000-3"); !hit {
+		t.Error("a 1.0 snapshot build is not affected by an advisory fixed in 1.0")
+	}
+	if hit, _ := matchRange(comparerFor("Maven"), events, "1.0"); hit {
+		t.Error("1.0 is affected")
+	}
+}

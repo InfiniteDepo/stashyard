@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
@@ -113,11 +114,11 @@ func artifactDir(dir string) (group, artifactID string, ok bool) {
 	return strings.ReplaceAll(dir[:i], "/", "."), dir[i+1:], true
 }
 
-// walk calls fn for every artifact under prefix, page by page.
-func (h *handler) walk(ctx context.Context, rp *repo.Repository, prefix string, fn func(*artifact.Artifact) bool) error {
+// walk calls fn for every artifact exactly depth folders below prefix, page by page, until fn returns false.
+func (h *handler) walk(ctx context.Context, rp *repo.Repository, prefix string, depth int, fn func(*artifact.Artifact) bool) error {
 	after := ""
 	for {
-		page, err := h.svc.Artifacts.List(ctx, rp.ID, prefix, after, listPage)
+		page, err := h.svc.Artifacts.ListAt(ctx, rp.ID, prefix, depth, after, listPage)
 		if err != nil {
 			return err
 		}
@@ -133,22 +134,34 @@ func (h *handler) walk(ctx context.Context, rp *repo.Repository, prefix string, 
 	}
 }
 
+// groupMetadata reports whether a metadata document is a group's (plugin prefixes), the only kind not generated.
+func groupMetadata(doc *metadataDoc) bool { return doc.Versioning == nil && len(doc.Plugins) > 0 }
+
 type versionInfo struct {
 	version string
 	updated time.Time
 }
 
 // localVersions returns the versions of the artifact in dir that a local repository holds, up to limit (0: all).
-func (h *handler) localVersions(ctx context.Context, rp *repo.Repository, dir string, limit int) ([]versionInfo, error) {
+// Only <dir>/<version>/<file> paths are read, never deeper folders. visible, if set, filters versions by the path
+// of their first file.
+func (h *handler) localVersions(ctx context.Context, rp *repo.Repository, dir string, limit int, visible func(string) bool) ([]versionInfo, error) {
 	group, artifactID, ok := artifactDir(dir)
 	if !ok {
 		return nil, nil
 	}
 	seen := map[string]int{}
 	var out []versionInfo
-	err := h.walk(ctx, rp, dir+"/", func(a *artifact.Artifact) bool {
+	err := h.walk(ctx, rp, dir+"/", 2, func(a *artifact.Artifact) bool {
 		c, ok := parseFile(a.Path)
 		if !ok || c.Group != group || c.Artifact != artifactID {
+			return true
+		}
+		if _, known := seen[c.Version]; !known && visible != nil && !visible(a.Path) {
+			seen[c.Version] = -1
+			return true
+		}
+		if seen[c.Version] < 0 {
 			return true
 		}
 		if i, ok := seen[c.Version]; ok {
@@ -165,8 +178,8 @@ func (h *handler) localVersions(ctx context.Context, rp *repo.Repository, dir st
 }
 
 // localArtifactMetadata generates an artifact's maven-metadata.xml from the versions stored; nil if there are none.
-func (h *handler) localArtifactMetadata(ctx context.Context, rp *repo.Repository, dir string) (*metadataDoc, error) {
-	vs, err := h.localVersions(ctx, rp, dir, 0)
+func (h *handler) localArtifactMetadata(ctx context.Context, rp *repo.Repository, dir string, visible func(string) bool) (*metadataDoc, error) {
+	vs, err := h.localVersions(ctx, rp, dir, 0, visible)
 	if err != nil || len(vs) == 0 {
 		return nil, err
 	}
@@ -211,7 +224,7 @@ func (h *handler) localSnapshotMetadata(ctx context.Context, rp *repo.Repository
 	var snap snapshotInfo
 	var last time.Time
 	found := false
-	err := h.walk(ctx, rp, dir+"/", func(a *artifact.Artifact) bool {
+	err := h.walk(ctx, rp, dir+"/", 1, func(a *artifact.Artifact) bool {
 		c, ok := parseFile(a.Path)
 		if !ok || c.Group != group || c.Artifact != artifactID || c.Version != version {
 			return true
@@ -270,7 +283,7 @@ func (h *handler) metadata(r *http.Request, rp *repo.Repository, dir string, dep
 		if isSnapshot(path.Base(dir)) {
 			doc, err = h.localSnapshotMetadata(ctx, rp, dir)
 		} else {
-			doc, err = h.localArtifactMetadata(ctx, rp, dir)
+			doc, err = h.localArtifactMetadata(ctx, rp, dir, h.visibleVersions(r, rp))
 		}
 		if err != nil {
 			return nil, err
@@ -278,12 +291,19 @@ func (h *handler) metadata(r *http.Request, rp *repo.Repository, dir string, dep
 		if doc != nil {
 			return encodeMetadata(doc)
 		}
-		// Nothing to generate from: serve what was uploaded, such as a plugin group's metadata.
+		// Nothing to generate from: a group's plugin prefixes are served as uploaded.
 		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 		if err != nil {
 			return nil, err
 		}
-		return h.readAll(ctx, a, maxMetadata)
+		b, err := h.readAll(ctx, a, maxMetadata)
+		if err != nil {
+			return nil, err
+		}
+		if up, err := parseMetadata(b); err != nil || !groupMetadata(up) {
+			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+		}
+		return b, nil
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
@@ -299,7 +319,7 @@ func (h *handler) metadata(r *http.Request, rp *repo.Repository, dir string, dep
 			return nil, err
 		}
 		if !localOnly {
-			if localOnly, err = h.hostedLocally(r, members, artifactDirOf(dir), depth+1); err != nil {
+			if localOnly, err = h.hostedLocally(r, h.allMembers(ctx, rp), artifactDirOf(dir), depth+1); err != nil {
 				return nil, err
 			}
 		}
@@ -388,6 +408,18 @@ func mergeMetadata(docs []*metadataDoc) *metadataDoc {
 		out.Versioning = artifactMetadata(out.GroupID, out.ArtifactID, vs, t).Versioning
 	}
 	return out
+}
+
+// visibleVersions returns a filter for the files (one per version) of an artifact that the caller may
+// read, so metadata lists only versions the caller can download; nil when the caller may read the whole repository.
+func (h *handler) visibleVersions(r *http.Request, rp *repo.Repository) func(string) bool {
+	type everywhere interface {
+		AuthorizeEverywhere(r *http.Request, rp *repo.Repository, action auth.Action) error
+	}
+	if e, ok := h.svc.Auth.(everywhere); ok && e.AuthorizeEverywhere(r, rp, auth.Read) == nil {
+		return nil
+	}
+	return func(p string) bool { return h.svc.Auth.Authorize(r, rp, p, auth.Read) == nil }
 }
 
 func (h *handler) readAll(ctx context.Context, a *artifact.Artifact, limit int64) ([]byte, error) {
