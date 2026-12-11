@@ -18,4 +18,5 @@ ADRs record *how* and *why*.
 | [0007](0007-format-module-interface.md) | Each package format is a self-contained module | accepted |
 | [0008](0008-own-migration-runner.md) | A small built-in migration runner | accepted |
 | [0009](0009-s3-tests-against-garage.md) | Test the S3 driver against Garage | accepted |
-| [0010](0010-bootstrap-authorization.md) | Bootstrap token authorization until users and permissions exist | accepted |
+| [0010](0010-bootstrap-authorization.md) | Bootstrap token authorization until users and permissions exist | superseded by 0011 |
+| [0011](0011-identity-and-access.md) | Identity and access: users, groups, permission targets and API keys in Postgres | accepted |

@@ -33,6 +33,8 @@ type Options struct {
 	ReadHeaderTimeout time.Duration
 	// Checkers are run by /readyz. Every one must pass for the node to be ready.
 	Checkers []Checker
+	// Middleware wraps every request, e.g. to resolve the caller once per request.
+	Middleware func(http.Handler) http.Handler
 }
 
 // Server is the node's HTTP server.
@@ -54,7 +56,12 @@ func New(opts Options) *Server {
 }
 
 // Handler returns the root HTTP handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler {
+	if s.opts.Middleware != nil {
+		return s.opts.Middleware(s.mux)
+	}
+	return s.mux
+}
 
 // Mux returns the router so the API and formats can register routes.
 func (s *Server) Mux() *http.ServeMux { return s.mux }
@@ -66,7 +73,7 @@ func (s *Server) AddChecker(c Checker) { s.opts.Checkers = append(s.opts.Checker
 // in-flight requests. It returns nil after a clean shutdown.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Handler:           s.mux,
+		Handler:           s.Handler(),
 		ReadHeaderTimeout: s.opts.ReadHeaderTimeout,
 		ErrorLog:          slog.NewLogLogger(s.opts.Logger.Handler(), slog.LevelWarn),
 	}

@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package iam_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/iam"
+)
+
+const pw = "correct horse battery"
+
+func newStore(t *testing.T) *iam.Store {
+	t.Helper()
+	return iam.NewStore(dbtest.New(t), nil)
+}
+
+func mustUser(t *testing.T, s *iam.Store, in iam.NewUser) *iam.User {
+	t.Helper()
+	u, err := s.CreateUser(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestUsersAndPasswords(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := mustUser(t, s, iam.NewUser{Username: "Alice", DisplayName: "Alice Example", Email: "owner@example.com", Password: pw})
+	if u.Username != "alice" || !u.PasswordSet || u.Kind != iam.KindUser || u.Source != iam.SourceLocal {
+		t.Errorf("created %+v", u)
+	}
+	if _, err := s.CreateUser(ctx, iam.NewUser{Username: "alice"}); !errors.Is(err, iam.ErrExists) {
+		t.Errorf("duplicate: %v", err)
+	}
+	for _, bad := range []iam.NewUser{
+		{Username: "Bad Name"},
+		{Username: "short", Password: "tooshort"},
+		{Username: "sa", Kind: iam.KindService},
+		{Username: "sa", Kind: iam.KindService, OwnerGroup: "missing"},
+		{Username: "x", Kind: "robot"},
+		{Username: "y", OwnerGroup: "g"},
+		{Username: "z", DisplayName: "line\nbreak"},
+	} {
+		if _, err := s.CreateUser(ctx, bad); !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("CreateUser(%+v) = %v, want invalid", bad, err)
+		}
+	}
+
+	if _, err := s.CheckPassword(ctx, "alice", pw); err != nil {
+		t.Errorf("good password: %v", err)
+	}
+	if _, err := s.CheckPassword(ctx, "nobody", pw); !errors.Is(err, iam.ErrBadPassword) {
+		t.Errorf("unknown user: %v", err)
+	}
+	for range 10 {
+		if _, err := s.CheckPassword(ctx, "alice", "wrong password!"); !errors.Is(err, iam.ErrBadPassword) {
+			t.Fatalf("bad password: %v", err)
+		}
+	}
+	if _, err := s.CheckPassword(ctx, "alice", pw); !errors.Is(err, iam.ErrLocked) {
+		t.Errorf("after 10 failures the account must lock: %v", err)
+	}
+	// An admin reset unlocks.
+	if err := s.SetPassword(ctx, "alice", pw+"!"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CheckPassword(ctx, "alice", pw+"!"); err != nil {
+		t.Errorf("after reset: %v", err)
+	}
+
+	disabled := true
+	u, err := s.UpdateUser(ctx, "alice", iam.UserPatch{Disabled: &disabled})
+	if err != nil || !u.Disabled {
+		t.Errorf("disable: %v %+v", err, u)
+	}
+	if n, _ := s.CountAdmins(ctx); n != 0 {
+		t.Errorf("admins = %d", n)
+	}
+	if err := s.DeleteUser(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetUser(ctx, "alice"); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("deleted: %v", err)
+	}
+	if err := s.DeleteUser(ctx, "alice"); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("delete twice: %v", err)
+	}
+}
+
+func TestGroupsServiceAccountsAndSSOMembership(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	mustUser(t, s, iam.NewUser{Username: "bob"})
+	ci, err := s.CreateGroup(ctx, &iam.Group{Name: "ci", Members: []string{"bob"}, ExternalNames: []string{"idp-ci"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ci.Members, []string{"bob"}) {
+		t.Errorf("members = %v", ci.Members)
+	}
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "x", Members: []string{"ghost"}}); !errors.Is(err, iam.ErrInvalid) {
+		t.Errorf("unknown member: %v", err)
+	}
+	sa := mustUser(t, s, iam.NewUser{Username: "deployer", Kind: iam.KindService, OwnerGroup: "ci"})
+	if sa.OwnerGroup != "ci" || sa.PasswordSet {
+		t.Errorf("service account %+v", sa)
+	}
+	if err := s.DeleteGroup(ctx, "ci"); !errors.Is(err, iam.ErrInUse) {
+		t.Errorf("deleting a group owning service accounts: %v", err)
+	}
+	yes := true
+	if _, err := s.UpdateUser(ctx, "deployer", iam.UserPatch{Admin: &yes}); !errors.Is(err, iam.ErrInvalid) {
+		t.Errorf("service account admin: %v", err)
+	}
+
+	// SSO login maps claims to groups, and replaces only SSO memberships at the next login.
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "devs", ExternalNames: []string{"idp-devs"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "sub-1", Username: "Carol@Example.org",
+		Email: "owner@example.com", Groups: []string{"idp-devs", "idp-ci", "unmapped"}}
+	u, err := s.UpsertExternalUser(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Username != "carol@example.org" || !slices.Equal(u.Groups, []string{"ci", "devs"}) {
+		t.Errorf("sso user %+v", u)
+	}
+	ci.Members = []string{"bob", "carol@example.org"}
+	if _, err := s.UpdateGroup(ctx, "ci", ci); err != nil {
+		t.Fatal(err)
+	}
+	id.Groups = nil
+	id.DisplayName = "Carol"
+	u, err = s.UpsertExternalUser(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.DisplayName != "Carol" || !slices.Equal(u.Groups, []string{"ci"}) {
+		t.Errorf("after second login %+v (manual membership must stay, sso ones go)", u)
+	}
+	g, _ := s.GetGroup(ctx, "devs")
+	if len(g.SSOMembers) != 0 {
+		t.Errorf("devs sso members = %v", g.SSOMembers)
+	}
+	// Another provider cannot take over an existing username.
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:other", ExternalID: "x", Username: "bob"}); !errors.Is(err, iam.ErrInvalid) {
+		t.Errorf("username takeover: %v", err)
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	dave := mustUser(t, s, iam.NewUser{Username: "dave"})
+	erin := mustUser(t, s, iam.NewUser{Username: "erin"})
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "readers", Members: []string{"erin"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.CreateTarget(ctx, &iam.Target{Name: "libs", Repositories: []string{"libs-*"}, Grants: []iam.Grant{
+		{User: "dave", Actions: []iam.Action{iam.Deploy}},
+		{Group: "readers", Actions: []iam.Action{iam.Read}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTarget(ctx, &iam.Target{Name: "team", Repositories: []string{"shared"}, Paths: []string{"team-a/**"},
+		Grants: []iam.Grant{{User: "erin", Actions: []iam.Action{iam.Manage}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []*iam.Target{
+		{Name: "a"},
+		{Name: "b", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "dave", Group: "readers", Actions: []iam.Action{iam.Read}}}},
+		{Name: "c", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "dave", Actions: []iam.Action{"fly"}}}},
+		{Name: "d", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "ghost", Actions: []iam.Action{iam.Read}}}},
+		{Name: "e", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "dave", Actions: []iam.Action{iam.Read}}, {User: "dave", Actions: []iam.Action{iam.Read}}}},
+	} {
+		if _, err := s.CreateTarget(ctx, bad); !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("CreateTarget(%s) = %v, want invalid", bad.Name, err)
+		}
+	}
+
+	pol, err := s.Policy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	erinGroups, _ := s.GroupIDs(ctx, erin.ID)
+	d := iam.Subject{UserID: dave.ID}
+	e := iam.Subject{UserID: erin.ID, GroupIDs: erinGroups}
+	cases := []struct {
+		sub        iam.Subject
+		repo, path string
+		action     iam.Action
+		want       bool
+	}{
+		{d, "libs-release", "a.jar", iam.Deploy, true},
+		{d, "libs-release", "a.jar", iam.Read, true}, // any action implies read
+		{d, "libs-release", "a.jar", iam.Delete, false},
+		{d, "apps", "a.jar", iam.Read, false},
+		{e, "libs-release", "", iam.Read, true},
+		{e, "libs-release", "a.jar", iam.Deploy, false},
+		{e, "shared", "team-a/x/y.bin", iam.Delete, true}, // manage implies everything
+		{e, "shared", "team-b/y.bin", iam.Read, false},
+		{e, "shared", "", iam.Read, true}, // repository-level: partly visible
+	}
+	for _, c := range cases {
+		if got := pol.Allowed(c.sub, c.repo, c.path, c.action); got != c.want {
+			t.Errorf("Allowed(user %d, %s, %q, %s) = %v, want %v", c.sub.UserID, c.repo, c.path, c.action, got, c.want)
+		}
+	}
+	reasons := pol.Explain(e, map[int64]string{erinGroups[0]: "readers"}, "libs-x")
+	if len(reasons) != 1 || reasons[0].Via != "group:readers" || reasons[0].Target != "libs" {
+		t.Errorf("explain = %+v", reasons)
+	}
+
+	// The cached policy is dropped on change.
+	if err := s.DeleteTarget(ctx, "libs"); err != nil {
+		t.Fatal(err)
+	}
+	pol, _ = s.Policy(ctx)
+	if pol.Allowed(d, "libs-release", "a.jar", iam.Deploy) {
+		t.Error("deleted target still grants")
+	}
+	// Deleting a user removes their grants.
+	if err := s.DeleteUser(ctx, "erin"); err != nil {
+		t.Fatal(err)
+	}
+	tg, _ := s.GetTarget(ctx, "team")
+	if len(tg.Grants) != 0 {
+		t.Errorf("grants after user delete = %+v", tg.Grants)
+	}
+}
+
+func TestTokens(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := mustUser(t, s, iam.NewUser{Username: "frank"})
+	pol := iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 30 * 24 * time.Hour}
+
+	secret, tok, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "laptop"}, pol, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(secret, iam.TokenPrefix) || !strings.HasPrefix(secret, strings.TrimSuffix(tok.Hint, "…")) {
+		t.Errorf("secret %q hint %q", secret, tok.Hint)
+	}
+	if tok.ExpiresAt == nil || time.Until(*tok.ExpiresAt) < 29*24*time.Hour || time.Until(*tok.ExpiresAt) > 31*24*time.Hour {
+		t.Errorf("default expiry = %v", tok.ExpiresAt)
+	}
+	got, owner, err := s.ResolveToken(ctx, secret)
+	if err != nil || got.ID != tok.ID || owner.Username != "frank" {
+		t.Fatalf("resolve: %v", err)
+	}
+	if _, _, err := s.ResolveToken(ctx, secret+"x"); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("wrong secret: %v", err)
+	}
+
+	day := iam.Duration(24 * time.Hour)
+	past := time.Now().Add(-time.Hour)
+	far := time.Now().Add(400 * 24 * time.Hour)
+	for _, bad := range []iam.NewToken{
+		{Name: ""},
+		{Name: "x", NeverExpires: true},
+		{Name: "x", ExpiresAt: &past},
+		{Name: "x", ExpiresAt: &far},
+		{Name: "x", ExpiresIn: &day, NeverExpires: true},
+	} {
+		if _, _, err := s.CreateToken(ctx, u.ID, bad, pol, "api"); !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("CreateToken(%+v) = %v, want invalid", bad, err)
+		}
+	}
+	// A group can extend the maximum for its members, and non-expiring keys can be allowed globally.
+	long := iam.Duration(2 * 365 * 24 * time.Hour)
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "robots", Members: []string{"frank"}, TokenMaxLifetime: &long}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "long", ExpiresAt: &far}, pol, "api"); err != nil {
+		t.Errorf("group override: %v", err)
+	}
+	pol.AllowNonExpiring = true
+	_, forever, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "forever", NeverExpires: true}, pol, "api")
+	if err != nil || forever.ExpiresAt != nil {
+		t.Errorf("non-expiring: %v", err)
+	}
+	// A child key cannot outlive its parent.
+	soon := time.Now().Add(time.Hour)
+	if _, _, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "child", ExpiresIn: &day, NotAfter: &soon}, pol, "api"); !errors.Is(err, iam.ErrInvalid) {
+		t.Errorf("child beyond parent: %v", err)
+	}
+	_, child, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "child", NotAfter: &soon}, pol, "api")
+	if err != nil || child.ExpiresAt.After(soon) {
+		t.Errorf("child default capped: %v %v", err, child)
+	}
+
+	// Rotation replaces the secret and keeps the lifetime.
+	newSecret, rotated, err := s.RotateToken(ctx, tok.ID, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ResolveToken(ctx, secret); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("old secret after rotation: %v", err)
+	}
+	if _, _, err := s.ResolveToken(ctx, newSecret); err != nil || rotated.Name != "laptop" {
+		t.Errorf("new secret: %v", err)
+	}
+
+	if err := s.TouchToken(ctx, tok.ID, "192.0.2.10"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListTokens(ctx, iam.TokenFilter{Owner: "frank", Query: "LAP"})
+	if err != nil || len(list) != 1 || list[0].LastUsedIP != "192.0.2.10" || list[0].LastUsedAt == nil {
+		t.Errorf("filtered list = %+v %v", list, err)
+	}
+	expiring, _ := s.ListTokens(ctx, iam.TokenFilter{ExpiringWithin: 2 * time.Hour})
+	if len(expiring) != 1 || expiring[0].Name != "child" {
+		t.Errorf("expiring within 2h = %+v", expiring)
+	}
+
+	// CI keys are short-lived and cannot be rotated.
+	_, ciTok, err := s.CreateCIToken(ctx, u.ID, "ci:rule", []string{"libs-*"}, true, 10*time.Minute)
+	if err != nil || ciTok.Origin != "ci" || !ciTok.ReadOnly {
+		t.Fatalf("ci token: %v %+v", err, ciTok)
+	}
+	if _, _, err := s.RotateToken(ctx, ciTok.ID, pol); !errors.Is(err, iam.ErrInvalid) {
+		t.Errorf("rotate ci token: %v", err)
+	}
+
+	if err := s.RevokeToken(ctx, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ResolveToken(ctx, newSecret); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("revoked: %v", err)
+	}
+	if err := s.RevokeToken(ctx, tok.ID); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("revoke twice: %v", err)
+	}
+
+	// Expired keys stop resolving and are pruned after the keep period.
+	exp, expTok, _ := s.CreateCIToken(ctx, u.ID, "ci:old", nil, false, time.Second)
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET expires_at = now() - interval '40 days' WHERE id = $1", expTok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ResolveToken(ctx, exp); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("expired: %v", err)
+	}
+	if n, err := s.Prune(ctx, 30*24*time.Hour); err != nil || n != 1 {
+		t.Errorf("prune = %d, %v", n, err)
+	}
+}
+
+func TestSessions(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := mustUser(t, s, iam.NewUser{Username: "gina", Password: pw})
+	secret, exp, err := s.CreateSession(ctx, u.ID, time.Hour, "192.0.2.1", strings.Repeat("a", 600))
+	if err != nil || time.Until(exp) < 59*time.Minute {
+		t.Fatal(err, exp)
+	}
+	if got, err := s.ResolveSession(ctx, secret); err != nil || got.ID != u.ID {
+		t.Errorf("resolve: %v", err)
+	}
+	// Disabling a user ends their sessions; so does a password change.
+	yes := true
+	if _, err := s.UpdateUser(ctx, "gina", iam.UserPatch{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveSession(ctx, secret); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("session of disabled user: %v", err)
+	}
+	no := false
+	_, _ = s.UpdateUser(ctx, "gina", iam.UserPatch{Disabled: &no})
+	secret, _, _ = s.CreateSession(ctx, u.ID, time.Hour, "", "")
+	if err := s.SetPassword(ctx, "gina", pw+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveSession(ctx, secret); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("session after password change: %v", err)
+	}
+	secret, _, _ = s.CreateSession(ctx, u.ID, time.Hour, "", "")
+	if err := s.DeleteSession(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveSession(ctx, secret); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("deleted session: %v", err)
+	}
+}
+
+func TestTrustRules(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "ci"}); err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, s, iam.NewUser{Username: "builder", Kind: iam.KindService, OwnerGroup: "ci"})
+	mustUser(t, s, iam.NewUser{Username: "human"})
+	rule := &iam.TrustRule{Name: "main", Issuer: "https://ci.example.org", Audience: "stashyard",
+		Claims: map[string]string{"repository": "example-org/*", "ref": "refs/heads/main"}, ServiceAccount: "builder"}
+	got, err := s.PutTrustRule(ctx, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TokenLifetime != iam.Duration(time.Hour) || got.ServiceAccountID() == 0 {
+		t.Errorf("rule %+v", got)
+	}
+	for _, bad := range []iam.TrustRule{
+		{Name: "a", Issuer: "http://ci.example.org", Audience: "x", Claims: map[string]string{"a": "b"}, ServiceAccount: "builder"},
+		{Name: "b", Issuer: "https://ci.example.org", Claims: map[string]string{"a": "b"}, ServiceAccount: "builder"},
+		{Name: "c", Issuer: "https://ci.example.org", Audience: "x", ServiceAccount: "builder"},
+		{Name: "d", Issuer: "https://ci.example.org", Audience: "x", Claims: map[string]string{"a": "b"}, ServiceAccount: "human"},
+		{Name: "e", Issuer: "https://ci.example.org", Audience: "x", Claims: map[string]string{"a": "b"}, ServiceAccount: "builder", TokenLifetime: iam.Duration(24 * time.Hour)},
+	} {
+		if _, err := s.PutTrustRule(ctx, &bad); !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("PutTrustRule(%s) = %v, want invalid", bad.Name, err)
+		}
+	}
+	if !got.MatchClaims(map[string]any{"repository": "example-org/app", "ref": "refs/heads/main"}) {
+		t.Error("matching claims rejected")
+	}
+	for _, claims := range []map[string]any{
+		{"repository": "other-org/app", "ref": "refs/heads/main"},
+		{"repository": "example-org/app", "ref": "refs/heads/feature"},
+		{"repository": "example-org/app"},
+		{"repository": "example-org/app", "ref": 42},
+	} {
+		if got.MatchClaims(claims) {
+			t.Errorf("claims %v accepted", claims)
+		}
+	}
+	if rules, _ := s.ListTrustRules(ctx, "https://ci.example.org"); len(rules) != 1 {
+		t.Errorf("rules by issuer = %d", len(rules))
+	}
+	if err := s.DeleteTrustRule(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTrustRule(ctx, "main"); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("delete twice: %v", err)
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"30d": 30 * 24 * time.Hour, "36h": 36 * time.Hour, "0d": 0} {
+		if got, err := iam.ParseDuration(in); err != nil || got != want {
+			t.Errorf("ParseDuration(%q) = %v, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"d", "1.5d", "-1d", "x", "99999d"} {
+		if _, err := iam.ParseDuration(bad); err == nil {
+			t.Errorf("ParseDuration(%q) accepted", bad)
+		}
+	}
+}

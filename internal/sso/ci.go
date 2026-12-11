@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sso
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/infinitedepo/stashyard/internal/iam"
+)
+
+// ErrUntrusted means no trust rule accepts the presented CI token.
+var ErrUntrusted = errors.New("the CI token is not trusted by any rule")
+
+// CIExchange verifies OIDC tokens from CI systems (GitHub Actions, Azure DevOps, GitLab and others) against the
+// trust rules and issues short-lived keys (requirements §7.2, keyless CI).
+type CIExchange struct {
+	store  *iam.Store
+	client *http.Client
+
+	mu        sync.Mutex
+	providers map[string]*oidc.Provider
+}
+
+// NewCIExchange returns a CIExchange. client reaches the issuers; nil means a default client.
+func NewCIExchange(store *iam.Store, client *http.Client) *CIExchange {
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	return &CIExchange{store: store, client: client, providers: map[string]*oidc.Provider{}}
+}
+
+func (c *CIExchange) provider(ctx context.Context, issuer string) (*oidc.Provider, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p, ok := c.providers[issuer]; ok {
+		return p, nil
+	}
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, c.client), issuer)
+	if err != nil {
+		return nil, err
+	}
+	c.providers[issuer] = p
+	return p, nil
+}
+
+// unverifiedIssuer reads the iss claim to pick the rules to verify against; the signature is checked afterwards.
+func unverifiedIssuer(raw string) (string, error) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return "", errors.New("not a JWT")
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", errors.New("not a JWT")
+	}
+	var c struct {
+		Iss string `json:"iss"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil || c.Iss == "" {
+		return "", errors.New("the token has no issuer")
+	}
+	return c.Iss, nil
+}
+
+// Result is the outcome of an exchange.
+type Result struct {
+	Rule   *iam.TrustRule
+	Secret string
+	Token  *iam.Token
+	// Subject is the CI token's sub claim, for the audit log.
+	Subject string
+}
+
+// Exchange verifies raw and, if a trust rule accepts it, issues a key for the rule's service account.
+func (c *CIExchange) Exchange(ctx context.Context, raw string) (*Result, error) {
+	iss, err := unverifiedIssuer(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUntrusted, err)
+	}
+	rules, err := c.store.ListTrustRules(ctx, iss)
+	if err != nil {
+		return nil, err
+	}
+	if len(rules) == 0 {
+		return nil, fmt.Errorf("%w: no rule for issuer %s", ErrUntrusted, iss)
+	}
+	p, err := c.provider(ctx, iss)
+	if err != nil {
+		return nil, fmt.Errorf("discover issuer %s: %w", iss, err)
+	}
+	tok, err := p.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(oidc.ClientContext(ctx, c.client), raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUntrusted, err)
+	}
+	var claims map[string]any
+	if err := tok.Claims(&claims); err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		if !slices.Contains(tok.Audience, r.Audience) || !r.MatchClaims(claims) {
+			continue
+		}
+		sa, err := c.store.GetUserByID(ctx, r.ServiceAccountID())
+		if err != nil {
+			return nil, err
+		}
+		if sa.Disabled {
+			return nil, fmt.Errorf("%w: service account %s is disabled", ErrUntrusted, sa.Username)
+		}
+		life := min(time.Duration(r.TokenLifetime), iam.MaxCITokenLifetime)
+		secret, t, err := c.store.CreateCIToken(ctx, sa.ID, "ci:"+r.Name, r.Repositories, r.ReadOnly, life)
+		if err != nil {
+			return nil, err
+		}
+		return &Result{Rule: r, Secret: secret, Token: t, Subject: tok.Subject}, nil
+	}
+	return nil, ErrUntrusted
+}

@@ -34,16 +34,18 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Repository is a repository definition. Exactly one of Local, Remote and Virtual is set, matching Kind.
 type Repository struct {
-	ID          int64          `json:"-"`
-	Name        string         `json:"name"`
-	Format      string         `json:"format"`
-	Kind        Kind           `json:"kind"`
-	Description string         `json:"description,omitempty"`
-	Local       *LocalConfig   `json:"local,omitempty"`
-	Remote      *RemoteConfig  `json:"remote,omitempty"`
-	Virtual     *VirtualConfig `json:"virtual,omitempty"`
-	CreatedAt   time.Time      `json:"createdAt"`
-	UpdatedAt   time.Time      `json:"updatedAt"`
+	ID          int64  `json:"-"`
+	Name        string `json:"name"`
+	Format      string `json:"format"`
+	Kind        Kind   `json:"kind"`
+	Description string `json:"description,omitempty"`
+	// AnonymousRead lets callers without credentials read the repository.
+	AnonymousRead bool           `json:"anonymousRead"`
+	Local         *LocalConfig   `json:"local,omitempty"`
+	Remote        *RemoteConfig  `json:"remote,omitempty"`
+	Virtual       *VirtualConfig `json:"virtual,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
 }
 
 // LocalConfig configures a hosted repository.
@@ -180,8 +182,9 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 
 // storedConfig is what goes in the repositories.config column.
 type storedConfig struct {
-	Local  *LocalConfig  `json:"local,omitempty"`
-	Remote *storedRemote `json:"remote,omitempty"`
+	AnonymousRead bool          `json:"anonymousRead,omitempty"`
+	Local         *LocalConfig  `json:"local,omitempty"`
+	Remote        *storedRemote `json:"remote,omitempty"`
 	// DefaultDeploy for virtual repositories; members live in virtual_members.
 	DefaultDeploy string `json:"defaultDeploy,omitempty"`
 }
@@ -198,7 +201,7 @@ type storedRemote struct {
 }
 
 func (r *Repository) toStored() storedConfig {
-	sc := storedConfig{Local: r.Local}
+	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead}
 	if r.Remote != nil {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
@@ -213,6 +216,7 @@ func (r *Repository) toStored() storedConfig {
 }
 
 func (r *Repository) fromStored(sc storedConfig, members []string) {
+	r.AnonymousRead = sc.AnonymousRead
 	switch r.Kind {
 	case Local:
 		r.Local = sc.Local

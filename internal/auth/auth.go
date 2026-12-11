@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package auth decides who may do what. This first version is a bootstrap authorizer: anonymous read, and a
-// single admin token for writes and administration. Users, groups, permission targets, API keys and SSO replace
-// it in the authentication and access area of phase 1.
+// Package auth decides, per request, who is calling and what they may do (ADR 0011). Callers authenticate with an
+// API key (bearer token, or the password of HTTP basic auth), a portal session cookie, a local username and password
+// over basic auth, or the break-glass bootstrap token. Permission targets, groups and per-repository anonymous read
+// come from package iam; every check happens in the server, never only in a client.
 package auth
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/infinitedepo/stashyard/internal/audit"
+	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -21,58 +30,348 @@ var (
 )
 
 // Action is something a caller wants to do to a repository.
-type Action string
+type Action = iam.Action
 
 // Actions.
 const (
-	Read   Action = "read"
-	Deploy Action = "deploy"
-	Delete Action = "delete"
+	Read          = iam.Read
+	Annotate      = iam.Annotate
+	Deploy        = iam.Deploy
+	Delete        = iam.Delete
+	Manage        = iam.Manage
+	ScanException = iam.ScanException
 )
 
-// Authorizer checks requests. Every check happens in the server, never only in a client.
+// Authorizer checks requests.
 type Authorizer interface {
-	// Authorize returns nil if the request may perform action on the repository.
-	Authorize(r *http.Request, rp *repo.Repository, action Action) error
-	// Admin returns nil if the request may change global settings and repositories.
+	// Authorize returns nil if the request may perform action on path in the repository. An empty path asks about
+	// the repository as a whole (listing it, for example).
+	Authorize(r *http.Request, rp *repo.Repository, path string, action Action) error
+	// Admin returns nil if the request may change global settings, repositories and access rules.
 	Admin(r *http.Request) error
 }
 
-// Bootstrap allows anonymous reads and requires the bootstrap token for everything else. With an empty token,
-// nothing but reads is possible.
-type Bootstrap struct {
-	Token string
+// Authentication methods.
+const (
+	MethodAnonymous = "anonymous"
+	MethodToken     = "token"
+	MethodSession   = "session"
+	MethodPassword  = "password"
+	MethodBootstrap = "bootstrap"
+)
+
+// Principal is the authenticated caller of a request.
+type Principal struct {
+	Method string
+	User   *iam.User // nil for anonymous and bootstrap
+	Groups []int64
+	// Token is the API key used, if Method is MethodToken.
+	Token *iam.Token
 }
 
-// Authorize implements Authorizer.
-func (b Bootstrap) Authorize(r *http.Request, _ *repo.Repository, action Action) error {
-	if action == Read {
-		return nil
+// Name returns the actor name used in the audit log.
+func (p *Principal) Name() string {
+	switch {
+	case p.User != nil:
+		return p.User.Username
+	case p.Method == MethodBootstrap:
+		return "bootstrap"
 	}
-	return b.Admin(r)
+	return "anonymous"
+}
+
+// Anonymous reports whether the caller presented no credentials.
+func (p *Principal) Anonymous() bool { return p.Method == MethodAnonymous }
+
+// IsAdmin reports whether the caller has global admin rights. A key scoped to repositories or read-only never does,
+// even if its owner is an admin.
+func (p *Principal) IsAdmin() bool {
+	if p.Method == MethodBootstrap {
+		return true
+	}
+	if p.User == nil || !p.User.Admin {
+		return false
+	}
+	return p.Token == nil || (len(p.Token.Repositories) == 0 && !p.Token.ReadOnly)
+}
+
+// Options configures a Service.
+type Options struct {
+	// BootstrapToken is a break-glass admin credential; empty disables it.
+	BootstrapToken string
+	// TrustProxyHeaders takes the client address from X-Forwarded-For (set by a trusted load balancer).
+	TrustProxyHeaders bool
+	// Audit receives audit entries; nil disables auditing.
+	Audit *audit.Log
+	// SessionTTL is the lifetime of portal sessions; SecureCookies marks the session cookie Secure.
+	SessionTTL    time.Duration
+	SecureCookies bool
+	Logger        *slog.Logger
+}
+
+// SessionCookie is the name of the portal session cookie.
+const SessionCookie = "stashyard_session"
+
+// CSRFHeader must accompany state-changing requests authenticated by the session cookie. Browsers cannot add it to
+// cross-site requests without a CORS preflight, which Stashyard never allows.
+const CSRFHeader = "X-Stashyard-Request"
+
+// Service is the Authorizer backed by the iam store.
+type Service struct {
+	store *iam.Store
+	opts  Options
+}
+
+// NewService returns a Service.
+func NewService(store *iam.Store, opts Options) *Service {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Service{store: store, opts: opts}
+}
+
+type memoKey struct{}
+
+type memo struct {
+	once sync.Once
+	p    *Principal
+	err  error
+}
+
+// Middleware resolves each request's principal at most once, however many checks the handler makes.
+func (s *Service) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), memoKey{}, &memo{})))
+	})
+}
+
+// Principal returns the caller of r. Invalid credentials are an error (ErrUnauthenticated), not anonymous access.
+func (s *Service) Principal(r *http.Request) (*Principal, error) {
+	if m, ok := r.Context().Value(memoKey{}).(*memo); ok {
+		m.once.Do(func() { m.p, m.err = s.resolve(r) })
+		return m.p, m.err
+	}
+	return s.resolve(r)
+}
+
+func unauthenticated(msg string) error { return fmt.Errorf("%w: %s", ErrUnauthenticated, msg) }
+
+func (s *Service) resolve(r *http.Request) (*Principal, error) {
+	ctx := r.Context()
+	h := r.Header.Get("Authorization")
+	var secret, username string
+	switch {
+	case strings.HasPrefix(h, "Bearer "):
+		secret = strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+	case h != "":
+		u, pw, ok := r.BasicAuth()
+		if !ok {
+			return nil, unauthenticated("unsupported Authorization header")
+		}
+		username, secret = u, pw
+	default:
+		if c, err := r.Cookie(SessionCookie); err == nil && c.Value != "" {
+			return s.resolveSession(r, c.Value)
+		}
+		return &Principal{Method: MethodAnonymous}, nil
+	}
+	if secret == "" {
+		return nil, unauthenticated("empty credentials")
+	}
+	if s.opts.BootstrapToken != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(s.opts.BootstrapToken)) == 1 {
+		return &Principal{Method: MethodBootstrap}, nil
+	}
+	if strings.HasPrefix(secret, iam.TokenPrefix) {
+		t, u, err := s.store.ResolveToken(ctx, secret)
+		if errors.Is(err, iam.ErrNotFound) {
+			return nil, unauthenticated("invalid or expired API key")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if u.Disabled {
+			return nil, unauthenticated("the key's owner is disabled")
+		}
+		groups, err := s.store.GroupIDs(ctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		ip := s.ClientIP(r)
+		go func() { //nolint:gosec // G118: recording use must outlive the request.
+			tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.store.TouchToken(tctx, t.ID, ip); err != nil {
+				s.opts.Logger.Debug("record key use", "err", err)
+			}
+		}()
+		return &Principal{Method: MethodToken, User: u, Groups: groups, Token: t}, nil
+	}
+	if username == "" {
+		return nil, unauthenticated("invalid credentials")
+	}
+	u, err := s.store.CheckPassword(ctx, username, secret)
+	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
+		return nil, unauthenticated(err.Error())
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, unauthenticated("account disabled")
+	}
+	groups, err := s.store.GroupIDs(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &Principal{Method: MethodPassword, User: u, Groups: groups}, nil
+}
+
+func (s *Service) resolveSession(r *http.Request, secret string) (*Principal, error) {
+	u, err := s.store.ResolveSession(r.Context(), secret)
+	if errors.Is(err, iam.ErrNotFound) {
+		return nil, unauthenticated("session expired; sign in again")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, unauthenticated("account disabled")
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && r.Header.Get(CSRFHeader) == "" {
+		return nil, fmt.Errorf("%w: browser requests that change state need the %s header", ErrForbidden, CSRFHeader)
+	}
+	groups, err := s.store.GroupIDs(r.Context(), u.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &Principal{Method: MethodSession, User: u, Groups: groups}, nil
+}
+
+// Authenticated returns the caller, or ErrUnauthenticated for anonymous requests.
+func (s *Service) Authenticated(r *http.Request) (*Principal, error) {
+	p, err := s.Principal(r)
+	if err != nil {
+		return nil, err
+	}
+	if p.Anonymous() {
+		return nil, ErrUnauthenticated
+	}
+	return p, nil
 }
 
 // Admin implements Authorizer.
-func (b Bootstrap) Admin(r *http.Request) error {
-	got := Credential(r)
-	if got == "" {
-		return ErrUnauthenticated
+func (s *Service) Admin(r *http.Request) error {
+	p, err := s.Authenticated(r)
+	if err != nil {
+		return err
 	}
-	if b.Token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(b.Token)) != 1 {
-		return ErrForbidden
+	if !p.IsAdmin() {
+		return fmt.Errorf("%w: admin rights required", ErrForbidden)
 	}
 	return nil
 }
 
-// Credential returns the secret a client presented: a bearer token, or the password of HTTP basic auth (so
-// "curl -u admin:<token>" and package managers that only speak basic auth work).
-func Credential(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if t, ok := strings.CutPrefix(h, "Bearer "); ok {
-		return strings.TrimSpace(t)
+// Authorize implements Authorizer.
+func (s *Service) Authorize(r *http.Request, rp *repo.Repository, path string, action Action) error {
+	p, err := s.Principal(r)
+	if err != nil {
+		return err
 	}
-	if _, pw, ok := r.BasicAuth(); ok {
-		return pw
+	ok, err := s.Allowed(r.Context(), p, rp, path, action)
+	if err != nil || ok {
+		return err
 	}
-	return ""
+	if p.Anonymous() {
+		return ErrUnauthenticated
+	}
+	return fmt.Errorf("%w: %s on %s", ErrForbidden, action, rp.Name)
+}
+
+// Allowed reports whether p may perform action on path in rp.
+func (s *Service) Allowed(ctx context.Context, p *Principal, rp *repo.Repository, path string, action Action) (bool, error) {
+	if t := p.Token; t != nil {
+		if len(t.Repositories) > 0 && !iam.MatchRepo(t.Repositories, rp.Name) {
+			return false, nil
+		}
+		if t.ReadOnly && action != Read {
+			return false, nil
+		}
+	}
+	if action == Read && rp.AnonymousRead {
+		return true, nil
+	}
+	if p.User == nil {
+		return p.Method == MethodBootstrap, nil
+	}
+	if p.IsAdmin() || (p.User.Admin && p.Token != nil) {
+		// An admin's scoped key keeps full rights within its scope.
+		return true, nil
+	}
+	pol, err := s.store.Policy(ctx)
+	if err != nil {
+		return false, err
+	}
+	return pol.Allowed(iam.Subject{UserID: p.User.ID, GroupIDs: p.Groups}, rp.Name, path, action), nil
+}
+
+// ClientIP returns the client address of r.
+func (s *Service) ClientIP(r *http.Request) string {
+	if s.opts.TrustProxyHeaders {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// Auditor records actions in the audit log on behalf of a request's caller.
+type Auditor interface {
+	Audit(r *http.Request, action, target string, success bool, details map[string]any)
+}
+
+// Audit implements Auditor.
+func (s *Service) Audit(r *http.Request, action, target string, success bool, details map[string]any) {
+	if s.opts.Audit == nil {
+		return
+	}
+	actor := "anonymous"
+	if p, err := s.Principal(r); err == nil {
+		actor = p.Name()
+		if p.Token != nil {
+			if details == nil {
+				details = map[string]any{}
+			}
+			details["token"] = p.Token.ID
+		}
+	}
+	s.opts.Audit.Record(r.Context(), audit.Entry{Actor: actor, Action: action, Target: target, IP: s.ClientIP(r),
+		Success: success, Details: details})
+}
+
+// StartSession signs u in: it creates a portal session and sets the session cookie.
+func (s *Service) StartSession(w http.ResponseWriter, r *http.Request, u *iam.User, _ string) error {
+	secret, exp, err := s.store.CreateSession(r.Context(), u.ID, s.opts.SessionTTL, s.ClientIP(r), r.UserAgent())
+	if err != nil {
+		return err
+	}
+	if err := s.store.RecordLogin(r.Context(), u.ID); err != nil {
+		return err
+	}
+	// Secure whenever the public URL or the request is https; plain http is only for local evaluation.
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: secret, Path: "/", Expires: exp, HttpOnly: true, //nolint:gosec // G124: see above.
+		Secure: s.opts.SecureCookies || r.TLS != nil, SameSite: http.SameSiteLaxMode})
+	return nil
+}
+
+// ClearSessionCookie removes the session cookie from the browser.
+func (s *Service) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, //nolint:gosec // G124: deletes the cookie.
+		Secure: s.opts.SecureCookies || r.TLS != nil, SameSite: http.SameSiteLaxMode})
 }

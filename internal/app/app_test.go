@@ -38,6 +38,12 @@ type node struct {
 // cluster starts n nodes sharing one database and one storage directory, like an HA deployment.
 func cluster(t *testing.T, n int) []*node {
 	t.Helper()
+	return clusterWith(t, n, nil)
+}
+
+// clusterWith is cluster with a hook to adjust each node's configuration.
+func clusterWith(t *testing.T, n int, mod func(*config.Config)) []*node {
+	t.Helper()
 	dbURL := dbtest.URL(t)
 	dataDir := filepath.Join(t.TempDir(), "data")
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
@@ -52,6 +58,9 @@ func cluster(t *testing.T, n int) []*node {
 		cfg.Secrets.Key = key
 		cfg.Server.ShutdownTimeout = 5 * time.Second
 		cfg.Remote.StallTimeout = 2 * time.Second
+		if mod != nil {
+			mod(&cfg)
+		}
 		log := slog.New(slog.DiscardHandler)
 		a, err := app.New(context.Background(), cfg, log)
 		if err != nil {
@@ -151,7 +160,7 @@ func TestRepositoryAPI(t *testing.T) {
 		t.Errorf("anonymous create = %d", r.code)
 	}
 	if r := do(t, "POST", n.url+"/api/v1/repositories", strings.NewReader(body),
-		map[string]string{"Authorization": "Bearer wrong"}); r.code != 403 {
+		map[string]string{"Authorization": "Bearer wrong"}); r.code != 401 {
 		t.Errorf("wrong-token create = %d", r.code)
 	}
 	createRepo(t, n.url, body)
@@ -167,7 +176,7 @@ func TestRepositoryAPI(t *testing.T) {
 
 	createRepo(t, n.url, `{"name":"proxy","format":"generic","kind":"remote",
 		"remote":{"url":"https://files.example.org","username":"u","password":"pw"}}`)
-	r := do(t, "GET", n.url+"/api/v1/repositories/proxy", nil, nil)
+	r := do(t, "GET", n.url+"/api/v1/repositories/proxy", nil, admin)
 	if r.code != 200 || strings.Contains(string(r.body), `"pw"`) || !strings.Contains(string(r.body), `"passwordSet":true`) {
 		t.Errorf("get remote = %d %s", r.code, r.body)
 	}
@@ -181,7 +190,7 @@ func TestRepositoryAPI(t *testing.T) {
 	}
 
 	var list struct{ Repositories []struct{ Name string } }
-	do(t, "GET", n.url+"/api/v1/repositories", nil, nil).json(t, &list)
+	do(t, "GET", n.url+"/api/v1/repositories", nil, admin).json(t, &list)
 	if len(list.Repositories) != 2 {
 		t.Errorf("list = %+v", list)
 	}
@@ -195,7 +204,7 @@ func TestRepositoryAPI(t *testing.T) {
 
 func TestLocalUploadDownload(t *testing.T) {
 	n := cluster(t, 1)[0]
-	createRepo(t, n.url, `{"name":"files","format":"generic","kind":"local","local":{"maxUploadSize":1000}}`)
+	createRepo(t, n.url, `{"name":"files","format":"generic","kind":"local","anonymousRead":true,"local":{"maxUploadSize":1000}}`)
 	content := []byte("hello from a local repository")
 	url := n.url + "/generic/files/docs/readme.txt"
 
@@ -266,7 +275,7 @@ func TestLocalUploadDownload(t *testing.T) {
 func TestReadAfterWriteAcrossNodes(t *testing.T) {
 	nodes := cluster(t, 2)
 	a, b := nodes[0], nodes[1]
-	createRepo(t, a.url, `{"name":"files","format":"generic","kind":"local"}`)
+	createRepo(t, a.url, `{"name":"files","format":"generic","kind":"local","anonymousRead":true}`)
 	for i := range 20 {
 		content := fmt.Appendf(nil, "artifact number %d", i)
 		path := fmt.Sprintf("/generic/files/n/%d.bin", i)
@@ -341,7 +350,7 @@ func TestColdFetchesDoNotExhaustPool(t *testing.T) {
 	for i := range 30 {
 		up.files[fmt.Sprintf("/f%d", i)] = []byte(fmt.Sprintf("file %d", i))
 	}
-	createRepo(t, n.url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","remote":{"url":%q}}`, up.URL))
+	createRepo(t, n.url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","anonymousRead":true,"remote":{"url":%q}}`, up.URL))
 
 	client := &http.Client{Timeout: 20 * time.Second}
 	var wg sync.WaitGroup
@@ -371,7 +380,7 @@ func TestRemoteCachesAndSingleFlight(t *testing.T) {
 	up.files["/dist/pkg-1.0.tgz"] = payload
 	up.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte("reader:upstream-pw"))
 
-	createRepo(t, nodes[0].url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote",
+	createRepo(t, nodes[0].url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","anonymousRead":true,
 		"remote":{"url":%q,"username":"reader","password":"upstream-pw","exclude":["**/*.exe"]}}`, up.URL))
 
 	var wg sync.WaitGroup
@@ -415,7 +424,7 @@ func TestRemoteCachesAndSingleFlight(t *testing.T) {
 
 	// Offline mode never contacts the upstream.
 	if r := do(t, "PUT", nodes[0].url+"/api/v1/repositories/proxy",
-		strings.NewReader(fmt.Sprintf(`{"remote":{"url":%q,"offline":true}}`, up.URL)), admin); r.code != 200 {
+		strings.NewReader(fmt.Sprintf(`{"anonymousRead":true,"remote":{"url":%q,"offline":true}}`, up.URL)), admin); r.code != 200 {
 		t.Fatal(r.code)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -429,10 +438,10 @@ func TestVirtualRepository(t *testing.T) {
 	up := newUpstream(t)
 	up.files["/shared.txt"] = []byte("from upstream")
 	up.files["/only-upstream.txt"] = []byte("upstream only")
-	createRepo(t, n.url, `{"name":"team","format":"generic","kind":"local"}`)
-	createRepo(t, n.url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","remote":{"url":%q}}`, up.URL))
-	createRepo(t, n.url, `{"name":"all","format":"generic","kind":"virtual","virtual":{"members":["team","proxy"],"defaultDeploy":"team"}}`)
-	createRepo(t, n.url, `{"name":"ro","format":"generic","kind":"virtual","virtual":{"members":["proxy"]}}`)
+	createRepo(t, n.url, `{"name":"team","format":"generic","kind":"local","anonymousRead":true}`)
+	createRepo(t, n.url, fmt.Sprintf(`{"name":"proxy","format":"generic","kind":"remote","anonymousRead":true,"remote":{"url":%q}}`, up.URL))
+	createRepo(t, n.url, `{"name":"all","format":"generic","kind":"virtual","anonymousRead":true,"virtual":{"members":["team","proxy"],"defaultDeploy":"team"}}`)
+	createRepo(t, n.url, `{"name":"ro","format":"generic","kind":"virtual","anonymousRead":true,"virtual":{"members":["proxy"]}}`)
 
 	if r := do(t, "PUT", n.url+"/generic/all/shared.txt", strings.NewReader("from local"), admin); r.code != 201 {
 		t.Fatalf("deploy via virtual = %d %s", r.code, r.body)
@@ -462,7 +471,7 @@ func TestVirtualRepository(t *testing.T) {
 
 func TestGCJobAcrossCluster(t *testing.T) {
 	nodes := cluster(t, 2)
-	createRepo(t, nodes[0].url, `{"name":"files","format":"generic","kind":"local"}`)
+	createRepo(t, nodes[0].url, `{"name":"files","format":"generic","kind":"local","anonymousRead":true}`)
 	if r := do(t, "PUT", nodes[0].url+"/generic/files/a", strings.NewReader("garbage soon"), admin); r.code != 201 {
 		t.Fatal(r.code)
 	}

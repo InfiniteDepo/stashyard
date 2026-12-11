@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestLoadDefaults(t *testing.T) {
 	want := Default()
 	want.Database.URL = "postgres://db.example.org/stashyard"
 	want.Node.ID = cfg.Node.ID
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v, want defaults %+v", cfg, want)
 	}
 	if cfg.Node.ID == "" {
@@ -122,6 +123,10 @@ func TestLoadErrors(t *testing.T) {
 	}{
 		{name: "unknown key", file: "server:\n  lisen: ':1'\n", wantErr: "lisen"},
 		{name: "bad yaml", file: "server: [", wantErr: "parse config file"},
+		{name: "unknown token key", file: "auth:\n  tokens:\n    maxLife: 1d\n", wantErr: "maxLife"},
+		{name: "bad token lifetime", file: "auth:\n  tokens:\n    maxLifetime: forever\n", wantErr: "forever"},
+		{name: "bad token bool", file: "auth:\n  tokens:\n    allowNonExpiring: maybe\n", wantErr: "allowNonExpiring"},
+		{name: "tokens not a mapping", file: "auth:\n  tokens: 1d\n", wantErr: "mapping"},
 		{name: "bad duration env", env: map[string]string{"STASHYARD_SHUTDOWN_TIMEOUT": "soon"}, wantErr: "STASHYARD_SHUTDOWN_TIMEOUT"},
 		{name: "bad listen", env: map[string]string{"STASHYARD_LISTEN": "8080"}, wantErr: "server.listen"},
 		{name: "bad level", env: map[string]string{"STASHYARD_LOG_LEVEL": "loud"}, wantErr: "log.level"},
@@ -156,6 +161,17 @@ func TestLoadErrors(t *testing.T) {
 				t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadTokenPolicyDays(t *testing.T) {
+	cfg, err := Load(writeFile(t, "auth:\n  tokens:\n    maxLifetime: 730d\n    allowNonExpiring: true\n"), base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := 24 * time.Hour
+	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring {
+		t.Fatalf("tokens = %+v", p)
 	}
 }
 

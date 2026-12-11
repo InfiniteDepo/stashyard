@@ -12,6 +12,8 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/declarative"
+	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -50,13 +52,17 @@ func Status(err error) int {
 		return http.StatusUnauthorized
 	case errors.Is(err, auth.ErrForbidden):
 		return http.StatusForbidden
+	case errors.Is(err, iam.ErrBadPassword), errors.Is(err, iam.ErrLocked):
+		return http.StatusUnauthorized
 	case errors.Is(err, repo.ErrNotFound), errors.Is(err, artifact.ErrNotFound), errors.Is(err, remote.ErrNotFound),
-		errors.Is(err, blob.ErrNotFound):
+		errors.Is(err, blob.ErrNotFound), errors.Is(err, iam.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, repo.ErrExists), errors.Is(err, repo.ErrInUse), errors.Is(err, artifact.ErrExists):
+	case errors.Is(err, repo.ErrExists), errors.Is(err, repo.ErrInUse), errors.Is(err, artifact.ErrExists),
+		errors.Is(err, iam.ErrExists), errors.Is(err, iam.ErrInUse):
 		return http.StatusConflict
 	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, blob.ErrDigestMismatch),
-		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest):
+		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
+		errors.Is(err, declarative.ErrInvalid):
 		return http.StatusBadRequest
 	case errors.Is(err, blob.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge

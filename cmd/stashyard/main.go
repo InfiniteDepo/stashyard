@@ -33,10 +33,13 @@ Commands:
   migrate down <ver>    Revert migrations down to version <ver>
   migrate status        Print the database schema version
   health [-url <url>]   Exit 0 if the node at <url> is ready (for container health checks)
+  login                 Sign in to a server and save an API key for the commands below
+  admin <command>       Manage users, groups, permissions, keys and the audit log (stashyard admin help)
+  apply -f <file>       Apply a configuration-as-code file (groups, repositories, permissions)
   version               Print version information
   help                  Show this help
 
-Every command reads its configuration from -config <file> (or STASHYARD_CONFIG) and STASHYARD_* variables.
+Server commands read their configuration from -config <file> (or STASHYARD_CONFIG) and STASHYARD_* variables.
 `
 
 func main() {
@@ -48,6 +51,9 @@ func main() {
 
 // run is main without process globals, so it can be tested. It returns the exit code.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) int {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -60,6 +66,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup co
 		err = migrate(ctx, args[1:], stdout, stderr, lookup)
 	case "health":
 		err = health(ctx, args[1:], stderr)
+	case "login":
+		err = login(ctx, args[1:], stdout, stderr, lookup)
+	case "admin":
+		err = admin(ctx, args[1:], stdout, stderr, lookup)
+	case "apply":
+		err = apply(ctx, args[1:], stdout, stderr, lookup)
 	case "version", "--version":
 		_, _ = fmt.Fprintln(stdout, buildinfo.String())
 		return 0

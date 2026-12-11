@@ -1,6 +1,6 @@
 # 0010. Bootstrap token authorization until users and permissions exist
 
-- Status: accepted (to be superseded by the authentication and access area)
+- Status: superseded by [0011](0011-identity-and-access.md)
 - Date: 2026-12-10
 
 ## Context

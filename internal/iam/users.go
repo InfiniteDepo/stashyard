@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/infinitedepo/stashyard/internal/cache"
+	"github.com/infinitedepo/stashyard/internal/notify"
+)
+
+// Topic is the notification topic for changes that affect authorization decisions.
+const Topic = "iam"
+
+// Login lockout: after maxFailedLogins failures in a row, password logins are refused for lockoutPeriod.
+const (
+	maxFailedLogins = 10
+	lockoutPeriod   = 15 * time.Minute
+)
+
+// Store reads and writes identities and access rules.
+type Store struct {
+	pool   *pgxpool.Pool
+	policy *cache.Cache[*Policy]
+}
+
+// NewStore returns a Store. If bus is non-nil, cached permission data is dropped on changes made on any node.
+func NewStore(pool *pgxpool.Pool, bus *notify.Bus) *Store {
+	s := &Store{pool: pool, policy: cache.New[*Policy](30 * time.Second)}
+	if bus != nil {
+		bus.Subscribe(Topic, func(string) { s.policy.Clear() })
+		bus.OnReset(s.policy.Clear)
+	}
+	return s
+}
+
+// Pool returns the database pool.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// changed invalidates cached permission data on every node once tx commits.
+func (s *Store) changed(ctx context.Context, tx pgx.Tx) error {
+	s.policy.Clear()
+	return notify.Publish(ctx, tx, Topic, "")
+}
+
+// NewUser is the input to CreateUser.
+type NewUser struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	Admin       bool   `json:"admin"`
+	// Kind is "user" (default) or "service". Service accounts have no password and need OwnerGroup.
+	Kind       string `json:"kind"`
+	OwnerGroup string `json:"ownerGroup"`
+}
+
+// CheckPasswordPolicy enforces the local password rules: 12 to 72 bytes (bcrypt's limit).
+func CheckPasswordPolicy(pw string) error {
+	if utf8.RuneCountInString(pw) < 12 || len(pw) > 72 {
+		return invalid("passwords must be at least 12 characters and at most 72 bytes")
+	}
+	return nil
+}
+
+func hashPassword(pw string) (string, error) {
+	if err := CheckPasswordPolicy(pw); err != nil {
+		return "", err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	return string(h), err
+}
+
+// dummyHash is compared against when a user does not exist, so timing does not reveal valid usernames.
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("stashyard-dummy-password"), bcrypt.DefaultCost)
+
+func validateProfile(username, display, email string) error {
+	if !usernameRE.MatchString(username) {
+		return invalid("username %q must be 1-128 characters of a-z, 0-9, '.', '_', '@' and '-'", username)
+	}
+	if len(display) > 256 || len(email) > 256 || strings.ContainsAny(display+email, "\r\n\x00") {
+		return invalid("displayName and email must be single lines of at most 256 bytes")
+	}
+	return nil
+}
+
+// CreateUser creates a local user or a service account.
+func (s *Store) CreateUser(ctx context.Context, in NewUser) (*User, error) {
+	in.Username = strings.ToLower(in.Username)
+	if err := validateProfile(in.Username, in.DisplayName, in.Email); err != nil {
+		return nil, err
+	}
+	if in.Kind == "" {
+		in.Kind = KindUser
+	}
+	var hash *string
+	var owner *int64
+	switch in.Kind {
+	case KindUser:
+		if in.OwnerGroup != "" {
+			return nil, invalid("only service accounts have an ownerGroup")
+		}
+		if in.Password != "" {
+			h, err := hashPassword(in.Password)
+			if err != nil {
+				return nil, err
+			}
+			hash = &h
+		}
+	case KindService:
+		if in.Password != "" || in.Admin {
+			return nil, invalid("service accounts have no password and cannot be admins; give them API keys and permissions")
+		}
+		if in.OwnerGroup == "" {
+			return nil, invalid("service accounts need an ownerGroup")
+		}
+		var id int64
+		if err := s.pool.QueryRow(ctx, "SELECT id FROM groups WHERE name = $1", in.OwnerGroup).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, invalid("group %q does not exist", in.OwnerGroup)
+			}
+			return nil, err
+		}
+		owner = &id
+	default:
+		return nil, invalid("kind must be user or service")
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO users (username, display_name, email, kind, password_hash, admin, owner_group_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, in.Username, in.DisplayName, in.Email, in.Kind, hash, in.Admin, owner)
+	if isUniqueViolation(err) {
+		return nil, fmt.Errorf("user %s %w", in.Username, ErrExists)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, in.Username)
+}
+
+const userColumns = `u.id, u.username, u.display_name, u.email, u.kind, u.source, coalesce(u.external_id, ''),
+	coalesce(u.password_hash, ''), u.admin, u.disabled, u.owner_group_id, coalesce(og.name, ''), u.last_login_at,
+	u.created_at, u.updated_at,
+	coalesce((SELECT array_agg(g.name ORDER BY g.name) FROM group_members m JOIN groups g ON g.id = m.group_id
+		WHERE m.user_id = u.id), '{}')`
+
+const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id `
+
+func scanUser(row pgx.Row) (*User, error) {
+	var u User
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.externalID,
+		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.CreatedAt,
+		&u.UpdatedAt, &u.Groups)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("user %w", ErrNotFound)
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.PasswordSet = u.passwordHash != ""
+	return &u, nil
+}
+
+// GetUser returns a user by username.
+func (s *Store) GetUser(ctx context.Context, username string) (*User, error) {
+	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.username = $1", strings.ToLower(username)))
+}
+
+// GetUserByID returns a user by id.
+func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
+	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.id = $1", id))
+}
+
+// ListUsers returns every user and service account, by username.
+func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+userColumns+userFrom+"ORDER BY u.username")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// CountAdmins returns the number of enabled admin users.
+func (s *Store) CountAdmins(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, "SELECT count(*) FROM users WHERE admin AND NOT disabled").Scan(&n)
+	return n, err
+}
+
+// UserPatch changes some fields of a user; nil fields are kept.
+type UserPatch struct {
+	DisplayName *string `json:"displayName"`
+	Email       *string `json:"email"`
+	Admin       *bool   `json:"admin"`
+	Disabled    *bool   `json:"disabled"`
+}
+
+// UpdateUser applies p. Disabling a user also ends their sessions; their API keys stop working at once because
+// every request checks the owner.
+func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*User, error) {
+	u, err := s.GetUser(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	if p.DisplayName != nil {
+		u.DisplayName = *p.DisplayName
+	}
+	if p.Email != nil {
+		u.Email = *p.Email
+	}
+	if p.Admin != nil {
+		if *p.Admin && u.Kind == KindService {
+			return nil, invalid("service accounts cannot be admins")
+		}
+		u.Admin = *p.Admin
+	}
+	if p.Disabled != nil {
+		u.Disabled = *p.Disabled
+	}
+	if err := validateProfile(u.Username, u.DisplayName, u.Email); err != nil {
+		return nil, err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2, email = $3, admin = $4, disabled = $5,
+			updated_at = now() WHERE id = $1`, u.ID, u.DisplayName, u.Email, u.Admin, u.Disabled); err != nil {
+			return err
+		}
+		if u.Disabled {
+			if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {
+				return err
+			}
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, username)
+}
+
+// SetPassword sets a local user's password and ends their other sessions.
+func (s *Store) SetPassword(ctx context.Context, username, pw string) error {
+	u, err := s.GetUser(ctx, username)
+	if err != nil {
+		return err
+	}
+	if u.Source != SourceLocal || u.Kind != KindUser {
+		return invalid("only local users have passwords")
+	}
+	h, err := hashPassword(pw)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, failed_logins = 0, locked_until = NULL,
+			updated_at = now() WHERE id = $1`, u.ID, h); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID)
+		return err
+	})
+}
+
+// DeleteUser removes a user with their tokens, sessions, memberships and grants.
+func (s *Store) DeleteUser(ctx context.Context, username string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "DELETE FROM users WHERE username = $1", strings.ToLower(username))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("user %w", ErrNotFound)
+		}
+		return s.changed(ctx, tx)
+	})
+}
+
+// CheckPassword verifies a local user's password, with lockout after repeated failures.
+func (s *Store) CheckPassword(ctx context.Context, username, pw string) (*User, error) {
+	u, err := s.GetUser(ctx, username)
+	if errors.Is(err, ErrNotFound) || (err == nil && u.passwordHash == "") {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(pw))
+		return nil, ErrBadPassword
+	}
+	if err != nil {
+		return nil, err
+	}
+	var lockedUntil *time.Time
+	if err := s.pool.QueryRow(ctx, "SELECT locked_until FROM users WHERE id = $1", u.ID).Scan(&lockedUntil); err != nil {
+		return nil, err
+	}
+	if lockedUntil != nil && lockedUntil.After(time.Now()) {
+		return nil, ErrLocked
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.passwordHash), []byte(pw)) != nil {
+		_, err := s.pool.Exec(ctx, `UPDATE users SET failed_logins = failed_logins + 1,
+			locked_until = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(secs => $3) END
+			WHERE id = $1`, u.ID, maxFailedLogins, lockoutPeriod.Seconds())
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrBadPassword
+	}
+	if _, err := s.pool.Exec(ctx, "UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1 AND failed_logins > 0", u.ID); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// RecordLogin sets the user's last login time.
+func (s *Store) RecordLogin(ctx context.Context, userID int64) error {
+	_, err := s.pool.Exec(ctx, "UPDATE users SET last_login_at = now() WHERE id = $1", userID)
+	return err
+}
+
+// ExternalIdentity is a user as an identity provider describes it at login.
+type ExternalIdentity struct {
+	// Source is "oidc:<provider>", "saml:<provider>" or "ldap".
+	Source      string
+	ExternalID  string
+	Username    string
+	DisplayName string
+	Email       string
+	// Groups are the group names or ids from the provider's claims.
+	Groups []string
+}
+
+// UpsertExternalUser finds or creates the user for an SSO identity, refreshes their profile, and replaces their
+// SSO group memberships with the groups whose external names match the identity's groups.
+func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
+	if id.Source == "" || id.Source == SourceLocal || id.ExternalID == "" {
+		return nil, invalid("external identities need a source and an id")
+	}
+	id.Username = strings.ToLower(id.Username)
+	if err := validateProfile(id.Username, id.DisplayName, id.Email); err != nil {
+		return nil, err
+	}
+	var userID int64
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now()
+			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id)
+				VALUES ($1, $2, $3, $4, $5) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
+			if isUniqueViolation(err) {
+				return invalid("username %q is already taken by another account", id.Username)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM group_members WHERE user_id = $1 AND origin = 'sso'", userID); err != nil {
+			return err
+		}
+		if groups := id.Groups; len(groups) > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin)
+				SELECT id, $1, 'sso' FROM groups WHERE external_names && $2
+				ON CONFLICT DO NOTHING`, userID, groups); err != nil {
+				return err
+			}
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUserByID(ctx, userID)
+}
+
+func isUniqueViolation(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505"
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23503"
+}
