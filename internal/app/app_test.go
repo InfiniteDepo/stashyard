@@ -58,6 +58,7 @@ func clusterWith(t *testing.T, n int, mod func(*config.Config)) []*node {
 		cfg.Secrets.Key = key
 		cfg.Server.ShutdownTimeout = 5 * time.Second
 		cfg.Remote.StallTimeout = 2 * time.Second
+		cfg.Vulnerabilities.OSV.URL = "" // tests import fixtures; never the network
 		if mod != nil {
 			mod(&cfg)
 		}

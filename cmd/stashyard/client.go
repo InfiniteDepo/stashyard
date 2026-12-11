@@ -100,6 +100,9 @@ type apiError struct {
 func (e *apiError) Error() string { return fmt.Sprintf("server returned %d: %s", e.Status, e.Msg) }
 
 // do sends a request and decodes a JSON response into out (if non-nil), or copies the raw body to raw.
+// upload is a request body sent as it is, such as an uploaded file.
+type upload struct{ r io.Reader }
+
 func (c *client) do(ctx context.Context, method, path string, body any, out any, raw io.Writer) error {
 	var rd io.Reader
 	ctype := "application/json"
@@ -108,6 +111,9 @@ func (c *client) do(ctx context.Context, method, path string, body any, out any,
 	case []byte:
 		rd = bytes.NewReader(b)
 		ctype = "application/yaml"
+	case upload:
+		rd = b.r
+		ctype = "application/octet-stream"
 	default:
 		j, err := json.Marshal(b)
 		if err != nil {

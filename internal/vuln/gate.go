@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package vuln is the vulnerability gate (requirements §6, ADR 0012): OSV advisories in Postgres, matching by
+// package coordinates, per-repository policies, exceptions, re-evaluation and reports.
+package vuln
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/cache"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/notify"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Options configures a Gate.
+type Options struct {
+	// Policy is the global policy; repositories override parts of it.
+	Policy repo.VulnPolicy
+	// ExceptionMaxLifetime caps how far ahead an exception may expire.
+	ExceptionMaxLifetime time.Duration
+	// PublicURL is used for links in blocked responses.
+	PublicURL string
+	// Actor names the caller of a request and its address, for the event log.
+	Actor func(r *http.Request) (name, ip string)
+	// Changed is called when artifacts with package coordinates were added, to schedule re-evaluation.
+	Changed func()
+	Logger  *slog.Logger
+}
+
+// Gate checks downloads against advisories and policies.
+type Gate struct {
+	store *Store
+	opts  Options
+	cands *cache.Cache[[]candidate]
+	excs  *cache.Cache[[]*Exception]
+	now   func() time.Time
+}
+
+// NewGate returns a Gate. With a bus, cached advisories and exceptions are dropped on changes from any node.
+func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opts.ExceptionMaxLifetime <= 0 {
+		opts.ExceptionMaxLifetime = 365 * 24 * time.Hour
+	}
+	g := &Gate{store: store, opts: opts, cands: cache.New[[]candidate](10 * time.Minute),
+		excs: cache.New[[]*Exception](time.Minute), now: time.Now}
+	if bus != nil {
+		bus.Subscribe(Topic, func(string) { g.reset() })
+		bus.OnReset(g.reset)
+	}
+	return g
+}
+
+func (g *Gate) reset() {
+	g.cands.Clear()
+	g.excs.Clear()
+}
+
+// Changed schedules re-evaluation of stored artifacts, e.g. after an upload with package coordinates.
+func (g *Gate) Changed() {
+	if g.opts.Changed != nil {
+		g.opts.Changed()
+	}
+}
+
+// Store returns the advisory store.
+func (g *Gate) Store() *Store { return g.store }
+
+// ExceptionMaxLifetime is the longest an exception may last.
+func (g *Gate) ExceptionMaxLifetime() time.Duration { return g.opts.ExceptionMaxLifetime }
+
+// Policy returns the effective policy of rp.
+func (g *Gate) Policy(rp *repo.Repository) Policy { return Effective(g.opts.Policy, rp) }
+
+// Findings returns the known vulnerabilities of a package version, merged by alias, most severe first.
+func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
+	key := pkg.Ecosystem + "\x00" + pkg.Name
+	cands, ok := g.cands.Get(key)
+	if !ok {
+		var err error
+		if cands, err = g.store.candidates(ctx, pkg.Ecosystem, pkg.Name); err != nil {
+			return nil, err
+		}
+		g.cands.Set(key, cands)
+	}
+	return match(cands, pkg.Version), nil
+}
+
+func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
+	if e, ok := g.excs.Get(""); ok {
+		return e, nil
+	}
+	e, err := g.store.ListExceptions(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	g.excs.Set("", e)
+	return e, nil
+}
+
+// SubjectOf describes artifact a in repository rp for evaluation.
+func SubjectOf(rp *repo.Repository, a *artifact.Artifact) Subject {
+	s := Subject{Repository: rp.Name, Path: a.Path, Digest: a.Digest, Licenses: a.Licenses, PublishedAt: a.PublishedAt}
+	if a.PURL != "" {
+		if pkg, err := ParsePURL(a.PURL); err == nil {
+			s.Package = &pkg
+		}
+	}
+	return s
+}
+
+// Evaluate applies rp's policy to the subject, whatever the mode.
+func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*Decision, error) {
+	var findings []Finding
+	if s.Package != nil {
+		var err error
+		if findings, err = g.Findings(ctx, *s.Package); err != nil {
+			return nil, err
+		}
+	}
+	excs, err := g.exceptions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return evaluate(g.Policy(rp), s, findings, excs, g.now()), nil
+}
+
+// Check evaluates a download of artifact a requested through repository rp. It returns nil when the gate does not
+// apply: the policy is off, or the artifact has no package coordinates, license or publish time.
+func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*Decision, error) {
+	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil) {
+		return nil, nil
+	}
+	return g.Evaluate(ctx, rp, SubjectOf(rp, a))
+}
+
+// blockedBody is the 403 response for a blocked download.
+type blockedBody struct {
+	Error    string    `json:"error"`
+	Decision *Decision `json:"vulnerabilities"`
+}
+
+// Guard checks a download and, if the policy blocks it, writes the 403 response and returns false. Failures and
+// report-only verdicts are recorded in the event log. If the check itself fails, the download is refused: the gate
+// fails closed.
+func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository, a *artifact.Artifact) bool {
+	d, err := g.Check(r.Context(), rp, a)
+	if err != nil {
+		g.opts.Logger.Error("vulnerability check failed; refusing the download", "repository", rp.Name, "path", a.Path, "err", err)
+		httpx.JSON(w, http.StatusServiceUnavailable, httpx.ErrorBody{Error: "vulnerability check unavailable; try again"})
+		return false
+	}
+	if d == nil || !d.Failed {
+		return true
+	}
+	g.record(r, d)
+	if !d.Blocked {
+		return true
+	}
+	details := ""
+	if g.opts.PublicURL != "" {
+		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
+			url.QueryEscape(a.Path)
+	}
+	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: d.Message(details), Decision: d})
+	return false
+}
+
+// record logs a failed check in vuln_events, in the background.
+func (g *Gate) record(r *http.Request, d *Decision) {
+	actor, ip := "", ""
+	if g.opts.Actor != nil {
+		actor, ip = g.opts.Actor(r)
+	}
+	outcome := "reported"
+	if d.Blocked {
+		outcome = "blocked"
+	}
+	var advisories, rules []string
+	sev := ""
+	for _, f := range d.Findings {
+		if f.Counted {
+			advisories = append(advisories, f.ID)
+			if sev == "" || severityRank(f.Severity) > severityRank(sev) {
+				sev = f.Severity
+			}
+		}
+	}
+	for _, v := range d.Violations {
+		if v.Exception == 0 {
+			rules = append(rules, v.Rule)
+		}
+	}
+	if sev == "" {
+		sev = Unknown
+	}
+	purl := ""
+	if d.Package != nil {
+		purl = d.Package.PURL
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := g.store.pool.Exec(ctx, `INSERT INTO vuln_events (repository, path, purl, outcome, severity,
+			advisories, rules, actor, ip) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, d.Repository, d.Path, purl,
+			outcome, sev, nonNil(advisories), nonNil(rules), actor, ip); err != nil {
+			g.opts.Logger.Warn("record vulnerability event", "err", err)
+		}
+	}()
+	g.opts.Logger.Info("vulnerability policy "+outcome+" a download", "repository", d.Repository, "path", d.Path,
+		"purl", purl, "advisories", advisories, "rules", rules, "actor", actor)
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// ReevaluateJobKind is the job that refreshes stored evaluations after advisories or artifacts change.
+const ReevaluateJobKind = "vuln.reevaluate"
+
+// Reevaluate records the current findings of every artifact whose evaluation is missing, older than the current
+// advisory generation, or for a different package. It returns how many artifacts it evaluated and how many of
+// them became vulnerable.
+func (g *Gate) Reevaluate(ctx context.Context) (evaluated, newlyVulnerable int, err error) {
+	gen, err := g.store.Generation(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	var after int64
+	for {
+		rows, err := g.store.pool.Query(ctx, `SELECT a.id, a.purl, coalesce(v.max_severity, '') FROM artifacts a
+			LEFT JOIN artifact_vulns v ON v.artifact_id = a.id
+			WHERE a.purl IS NOT NULL AND a.id > $1 AND (v.artifact_id IS NULL OR v.generation < $2 OR v.purl <> a.purl)
+			ORDER BY a.id LIMIT 500`, after, gen)
+		if err != nil {
+			return evaluated, newlyVulnerable, err
+		}
+		type item struct {
+			id         int64
+			purl, prev string
+		}
+		var items []item
+		for rows.Next() {
+			var it item
+			if err := rows.Scan(&it.id, &it.purl, &it.prev); err != nil {
+				rows.Close()
+				return evaluated, newlyVulnerable, err
+			}
+			items = append(items, it)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return evaluated, newlyVulnerable, err
+		}
+		if len(items) == 0 {
+			return evaluated, newlyVulnerable, nil
+		}
+		for _, it := range items {
+			after = it.id
+			var findings []Finding
+			if pkg, err := ParsePURL(it.purl); err == nil {
+				if findings, err = g.Findings(ctx, pkg); err != nil {
+					return evaluated, newlyVulnerable, err
+				}
+			}
+			if findings == nil {
+				findings = []Finding{}
+			}
+			data, err := json.Marshal(findings)
+			if err != nil {
+				return evaluated, newlyVulnerable, err
+			}
+			sev := maxSeverity(findings)
+			if _, err := g.store.pool.Exec(ctx, `INSERT INTO artifact_vulns (artifact_id, purl, generation, max_severity,
+				findings, evaluated_at) VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (artifact_id) DO UPDATE SET
+				purl = excluded.purl, generation = excluded.generation, max_severity = excluded.max_severity,
+				findings = excluded.findings, evaluated_at = now()`, it.id, it.purl, gen, sev, data); err != nil {
+				return evaluated, newlyVulnerable, err
+			}
+			evaluated++
+			if sev != "" && it.prev == "" {
+				newlyVulnerable++
+			}
+		}
+	}
+}

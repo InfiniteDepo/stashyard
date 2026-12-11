@@ -70,7 +70,7 @@ func TestMigrateCommands(t *testing.T) {
 	}{
 		{[]string{"migrate", "status"}, 0, "schema version 0"},
 		{[]string{"migrate", "up"}, 0, ""},
-		{[]string{"migrate", "status"}, 0, "schema version 2"},
+		{[]string{"migrate", "status"}, 0, "schema version 3"},
 		{[]string{"migrate", "down", "1"}, 0, ""},
 		{[]string{"migrate", "status"}, 0, "schema version 1"},
 		{[]string{"migrate", "up"}, 0, ""},
@@ -100,6 +100,7 @@ func TestServeStartsAndStops(t *testing.T) {
 		"STASHYARD_CONFIG":       path,
 		"STASHYARD_DATABASE_URL": dbtest.URL(t),
 		"STASHYARD_STORAGE_PATH": filepath.Join(dir, "data"),
+		"STASHYARD_OSV_URL":      "",
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

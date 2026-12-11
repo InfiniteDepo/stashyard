@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package vuln
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Artifact statuses in reports.
+const (
+	StatusClean    = "clean"    // no known vulnerability counts against the policy
+	StatusFailed   = "failed"   // something counts against the policy (blocked in block mode)
+	StatusExcepted = "excepted" // counted vulnerabilities are all accepted by exceptions
+	StatusPending  = "pending"  // not evaluated yet
+)
+
+// ReportRow is one artifact in a repository report.
+type ReportRow struct {
+	Path        string      `json:"path"`
+	PURL        string      `json:"purl"`
+	Digest      string      `json:"digest"`
+	Status      string      `json:"status"`
+	MaxSeverity string      `json:"maxSeverity,omitempty"`
+	Findings    []Evaluated `json:"findings"`
+	Violations  []Violation `json:"violations"`
+	EvaluatedAt *time.Time  `json:"evaluatedAt,omitempty"`
+}
+
+// Report lists artifacts with package coordinates in rp (path order, after `after`), with their stored findings
+// judged by rp's current policy and exceptions. Only failed artifacts are listed if failedOnly.
+func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, limit int, failedOnly bool) ([]ReportRow, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	excs, err := g.exceptions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pol := g.Policy(rp)
+	out := []ReportRow{}
+	for len(out) < limit {
+		rows, err := g.store.pool.Query(ctx, "SELECT "+artifact.ColumnsOf("a.")+`, v.findings, v.evaluated_at
+			FROM artifacts a LEFT JOIN artifact_vulns v ON v.artifact_id = a.id AND v.purl = a.purl
+			WHERE a.repository_id = $1 AND a.purl IS NOT NULL AND a.path > $2 ORDER BY a.path LIMIT $3`,
+			rp.ID, after, limit)
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for rows.Next() {
+			n++
+			var a *artifact.Artifact
+			var findings []byte
+			var at *time.Time
+			a, err = artifact.ScanWith(rows, &findings, &at)
+			if err != nil {
+				break
+			}
+			after = a.Path
+			row := ReportRow{Path: a.Path, PURL: a.PURL, Digest: a.Digest, Status: StatusPending, EvaluatedAt: at,
+				Findings: []Evaluated{}, Violations: []Violation{}}
+			if findings != nil {
+				var fs []Finding
+				if err = json.Unmarshal(findings, &fs); err != nil {
+					break
+				}
+				d := evaluate(pol, SubjectOf(rp, a), fs, excs, g.now())
+				row.Findings, row.Violations, row.MaxSeverity = d.Findings, d.Violations, maxSeverity(fs)
+				row.Status = statusOf(d)
+			}
+			if failedOnly && row.Status != StatusFailed {
+				continue
+			}
+			out = append(out, row)
+			if len(out) == limit {
+				break
+			}
+		}
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if n < limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func statusOf(d *Decision) string {
+	if d.Failed {
+		return StatusFailed
+	}
+	for _, f := range d.Findings {
+		if f.Exception != 0 {
+			return StatusExcepted
+		}
+	}
+	for _, v := range d.Violations {
+		if v.Exception != 0 {
+			return StatusExcepted
+		}
+	}
+	return StatusClean
+}
+
+// WriteReportCSV writes one line per finding (or per artifact without findings).
+func WriteReportCSV(w io.Writer, rows []ReportRow) error {
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary"})
+	for _, r := range rows {
+		if len(r.Findings) == 0 {
+			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", ""}))
+		}
+		for _, f := range r.Findings {
+			exc := ""
+			if f.Exception != 0 {
+				exc = fmt.Sprint(f.Exception)
+			}
+			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, f.ID, strings.Join(f.Aliases, " "), f.Severity,
+				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary}))
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+// defuse keeps spreadsheet applications from evaluating cells as formulas.
+func defuse(cells []string) []string {
+	for i, c := range cells {
+		if c != "" && strings.ContainsRune("=+-@\t\r", rune(c[0])) {
+			cells[i] = "'" + c
+		}
+	}
+	return cells
+}
+
+// SBOM formats.
+const (
+	CycloneDX = "cyclonedx"
+	SPDX      = "spdx"
+)
+
+// WriteSBOM writes a software bill of materials of rp's artifacts with package coordinates: CycloneDX 1.6 JSON
+// (with known vulnerabilities) or SPDX 2.3 JSON.
+func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, format string) error {
+	var rows []ReportRow
+	after := ""
+	for {
+		page, err := g.Report(ctx, rp, after, 1000, false)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, page...)
+		if len(page) < 1000 {
+			break
+		}
+		after = page[len(page)-1].Path
+	}
+	now := g.now().UTC().Format(time.RFC3339)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	switch format {
+	case CycloneDX:
+		return enc.Encode(cycloneDX(rp, rows, now))
+	case SPDX:
+		return enc.Encode(spdxDoc(rp, rows, now))
+	}
+	return invalid("format must be cyclonedx or spdx")
+}
+
+func cycloneDX(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
+	type ref struct {
+		Ref string `json:"ref"`
+	}
+	components := []map[string]any{}
+	vulns := map[string]map[string]any{}
+	var order []string
+	for _, r := range rows {
+		c := map[string]any{"type": "library", "bom-ref": r.PURL, "purl": r.PURL,
+			"hashes": []map[string]string{{"alg": "SHA-256", "content": strings.TrimPrefix(r.Digest, "sha256:")}}}
+		if pkg, err := ParsePURL(r.PURL); err == nil {
+			c["name"], c["version"] = pkg.Name, pkg.Version
+		} else {
+			c["name"] = r.Path
+		}
+		components = append(components, c)
+		for _, f := range r.Findings {
+			v, ok := vulns[f.ID]
+			if !ok {
+				v = map[string]any{"id": f.ID, "description": f.Summary,
+					"ratings": []map[string]any{{"severity": f.Severity, "score": f.Score}}, "affects": []ref{}}
+				if len(f.Aliases) > 0 {
+					refs := []map[string]string{}
+					for _, a := range f.Aliases {
+						refs = append(refs, map[string]string{"id": a})
+					}
+					v["references"] = refs
+				}
+				if len(f.Fixed) > 0 {
+					v["recommendation"] = "Upgrade to " + strings.Join(f.Fixed, " or ")
+				}
+				vulns[f.ID] = v
+				order = append(order, f.ID)
+			}
+			v["affects"] = append(v["affects"].([]ref), ref{Ref: r.PURL})
+		}
+	}
+	vs := make([]map[string]any, 0, len(order))
+	for _, id := range order {
+		vs = append(vs, vulns[id])
+	}
+	return map[string]any{
+		"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+		"metadata": map[string]any{
+			"timestamp": now,
+			"tools":     map[string]any{"components": []map[string]string{{"type": "application", "name": "stashyard", "version": buildinfo.Version}}},
+			"component": map[string]string{"type": "application", "name": rp.Name, "bom-ref": "repository:" + rp.Name},
+		},
+		"components": components, "vulnerabilities": vs,
+	}
+}
+
+func spdxDoc(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
+	pkgs := []map[string]any{}
+	rels := []map[string]string{}
+	for i, r := range rows {
+		id := fmt.Sprintf("SPDXRef-Package-%d", i+1)
+		p := map[string]any{"SPDXID": id, "name": r.Path, "downloadLocation": "NOASSERTION", "filesAnalyzed": false,
+			"checksums":    []map[string]string{{"algorithm": "SHA256", "checksumValue": strings.TrimPrefix(r.Digest, "sha256:")}},
+			"externalRefs": []map[string]string{{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": r.PURL}},
+		}
+		if pkg, err := ParsePURL(r.PURL); err == nil {
+			p["name"], p["versionInfo"] = pkg.Name, pkg.Version
+		}
+		pkgs = append(pkgs, p)
+		rels = append(rels, map[string]string{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": id})
+	}
+	return map[string]any{
+		"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+		"name":              "stashyard-repository-" + rp.Name,
+		"documentNamespace": "https://stashyard.invalid/spdx/" + rp.Name + "/" + now,
+		"creationInfo":      map[string]any{"created": now, "creators": []string{"Tool: stashyard-" + buildinfo.Version}},
+		"packages":          pkgs, "relationships": rels,
+	}
+}
+
+// Event is a blocked or reported download.
+type Event struct {
+	ID         int64     `json:"id"`
+	At         time.Time `json:"at"`
+	Repository string    `json:"repository"`
+	Path       string    `json:"path"`
+	PURL       string    `json:"purl,omitempty"`
+	Outcome    string    `json:"outcome"`
+	Severity   string    `json:"severity"`
+	Advisories []string  `json:"advisories"`
+	Rules      []string  `json:"rules"`
+	Actor      string    `json:"actor,omitempty"`
+	IP         string    `json:"ip,omitempty"`
+}
+
+// EventFilter selects events.
+type EventFilter struct {
+	Repository string
+	Outcome    string
+	Since      time.Time
+	Before     int64
+	Limit      int
+}
+
+// Events lists events, newest first.
+func (s *Store) Events(ctx context.Context, f EventFilter) ([]Event, error) {
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, at, repository, path, purl, outcome, severity, advisories, rules, actor, ip
+		FROM vuln_events WHERE ($1 = '' OR repository = $1) AND ($2 = '' OR outcome = $2) AND at >= $3
+		AND ($4 = 0 OR id < $4) ORDER BY id DESC LIMIT $5`, f.Repository, f.Outcome, f.Since, f.Before, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.At, &e.Repository, &e.Path, &e.PURL, &e.Outcome, &e.Severity, &e.Advisories,
+			&e.Rules, &e.Actor, &e.IP); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Bucket counts events in one time bucket, for the dashboard.
+type Bucket struct {
+	Start    time.Time `json:"start"`
+	Blocked  int       `json:"blocked"`
+	Reported int       `json:"reported"`
+}
+
+// EventSummary counts events per hour or day since a time.
+func (s *Store) EventSummary(ctx context.Context, repository, interval string, since time.Time) ([]Bucket, error) {
+	if interval != "hour" && interval != "day" {
+		return nil, invalid("interval must be hour or day")
+	}
+	rows, err := s.pool.Query(ctx, `SELECT date_trunc($1, at) AS b, count(*) FILTER (WHERE outcome = 'blocked'),
+		count(*) FILTER (WHERE outcome = 'reported') FROM vuln_events WHERE at >= $2 AND ($3 = '' OR repository = $3)
+		GROUP BY b ORDER BY b`, interval, since, repository)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Bucket{}
+	for rows.Next() {
+		var b Bucket
+		if err := rows.Scan(&b.Start, &b.Blocked, &b.Reported); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package vuln
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+func TestParsePURL(t *testing.T) {
+	ok := map[string]Package{
+		"pkg:npm/lodash@4.17.20":                                     {Ecosystem: "npm", Name: "lodash", Version: "4.17.20"},
+		"pkg:npm/%40babel/core@7.0.0":                                {Ecosystem: "npm", Name: "@babel/core", Version: "7.0.0"},
+		"pkg:pypi/Django_REST.framework@3.0":                         {Ecosystem: "PyPI", Name: "django-rest-framework", Version: "3.0"},
+		"pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1":       {Ecosystem: "Maven", Name: "org.apache.logging.log4j:log4j-core", Version: "2.14.1"},
+		"pkg:golang/github.com/example-org/example-repo@v1.2.3":      {Ecosystem: "Go", Name: "github.com/example-org/example-repo", Version: "v1.2.3"},
+		"pkg:nuget/Newtonsoft.Json@12.0.1":                           {Ecosystem: "NuGet", Name: "newtonsoft.json", Version: "12.0.1"},
+		"pkg:cargo/serde@1.0.0":                                      {Ecosystem: "crates.io", Name: "serde", Version: "1.0.0"},
+		"pkg:composer/Example/Lib@1.0.0":                             {Ecosystem: "Packagist", Name: "example/lib", Version: "1.0.0"},
+		"pkg:gem/rails@7.0.0":                                        {Ecosystem: "RubyGems", Name: "rails", Version: "7.0.0"},
+		"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12":           {Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1"},
+		"pkg:deb/debian/openssl@1.1.1n-0?distro=bullseye":            {Ecosystem: "Debian:11", Name: "openssl", Version: "1.1.1n-0"},
+		"pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1?distro=ubuntu-22.04":  {Ecosystem: "Ubuntu:22.04", Name: "openssl", Version: "3.0.2-0ubuntu1"},
+		"pkg:apk/alpine/openssl@3.1.4-r0?distro=3.18.4":              {Ecosystem: "Alpine:v3.18", Name: "openssl", Version: "3.1.4-r0"},
+		"pkg:rpm/almalinux/openssl@3.0.7-1.el9?distro=almalinux-9.3": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "3.0.7-1.el9"},
+		"pkg:rpm/rocky/openssl@3.0.7-1.el9?distro=rocky-9":           {Ecosystem: "Rocky Linux:9", Name: "openssl", Version: "3.0.7-1.el9"},
+	}
+	for in, want := range ok {
+		got, err := ParsePURL(in)
+		if err != nil {
+			t.Errorf("ParsePURL(%q): %v", in, err)
+			continue
+		}
+		got.PURL = ""
+		if got != want {
+			t.Errorf("ParsePURL(%q) = %+v, want %+v", in, got, want)
+		}
+	}
+	for _, bad := range []string{"", "lodash@1", "pkg:npm/lodash", "pkg:deb/debian/openssl@1.0", "pkg:deb/fedora/x@1?distro=1",
+		"pkg:apk/alpine/x@1?distro=edge", "pkg:rpm/redhat/x@1?distro=rhel-9", "pkg:generic/thing@1.0", "pkg:rpm/rocky/x@1"} {
+		if _, err := ParsePURL(bad); err == nil {
+			t.Errorf("ParsePURL(%q) accepted", bad)
+		}
+	}
+	if _, err := ParsePURL("pkg:generic/x@1"); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("generic: %v, want ErrUnsupported", err)
+	}
+}
+
+func TestComparers(t *testing.T) {
+	less := map[string][][2]string{
+		"npm":           {{"4.17.20", "4.17.21"}, {"1.0.0-beta.1", "1.0.0"}},
+		"PyPI":          {{"1.0rc1", "1.0"}, {"1.0", "1.0.post1"}, {"2.9", "2.10"}},
+		"Maven":         {{"1.0-SNAPSHOT", "1.0"}, {"2.14.1", "2.15.0"}, {"1.0-alpha", "1.0-beta"}},
+		"RubyGems":      {{"1.0.0.pre", "1.0.0"}, {"1.9", "1.10"}},
+		"Go":            {{"v1.2.3", "1.2.4"}, {"1.2.3", "v1.10.0"}},
+		"crates.io":     {{"0.9.0", "0.10.0"}},
+		"NuGet":         {{"1.0.0", "1.0.1"}, {"9.0", "10.0"}},
+		"Debian:12":     {{"2.0-1", "1:1.0-1"}, {"1.0~rc1", "1.0"}},
+		"Ubuntu:22.04":  {{"3.0.2-0ubuntu1", "3.0.2-0ubuntu1.1"}},
+		"Alpine:v3.18":  {{"3.1.4-r0", "3.1.4-r1"}, {"1.2_rc1", "1.2"}},
+		"AlmaLinux:9":   {{"1.0-1.el9", "1.0-2.el9"}, {"1.0-1", "1:0.1-1"}},
+		"Rocky Linux:9": {{"3.0.7-1.el9", "3.0.7-16.el9"}},
+	}
+	for eco, pairs := range less {
+		cmp := comparerFor(eco)
+		for _, p := range pairs {
+			if c, ok := cmp(p[0], p[1]); !ok || c >= 0 {
+				t.Errorf("%s: %s < %s: got %d %v", eco, p[0], p[1], c, ok)
+			}
+			if c, ok := cmp(p[1], p[0]); !ok || c <= 0 {
+				t.Errorf("%s: %s > %s: got %d %v", eco, p[1], p[0], c, ok)
+			}
+		}
+	}
+	if _, ok := comparerFor("npm")("not a version", "1.0.0"); ok {
+		t.Error("invalid npm version compared")
+	}
+}
+
+func ev(kv ...string) []RangeEvent {
+	var out []RangeEvent
+	for i := 0; i+1 < len(kv); i += 2 {
+		switch kv[i] {
+		case "i":
+			out = append(out, RangeEvent{Introduced: kv[i+1]})
+		case "f":
+			out = append(out, RangeEvent{Fixed: kv[i+1]})
+		case "l":
+			out = append(out, RangeEvent{LastAffected: kv[i+1]})
+		}
+	}
+	return out
+}
+
+func TestAffectedMatch(t *testing.T) {
+	a := Affected{Ecosystem: "npm", Name: "x", Ranges: []Range{
+		{Type: "SEMVER", Events: ev("i", "0", "f", "1.2.0", "i", "2.0.0", "f", "2.3.1")},
+		{Type: "GIT", Events: ev("i", "abc", "f", "def")},
+	}}
+	cases := map[string][]string{"0.1.0": {"1.2.0"}, "1.1.9": {"1.2.0"}, "2.0.0": {"2.3.1"}, "2.3.0": {"2.3.1"}}
+	for v, fixed := range cases {
+		ok, got := a.Match(v)
+		if !ok || !slices.Equal(got, fixed) {
+			t.Errorf("Match(%s) = %v %v, want affected, fixed %v", v, ok, got, fixed)
+		}
+	}
+	for _, v := range []string{"1.2.0", "1.9.9", "2.3.1", "3.0.0", "garbage"} {
+		if ok, _ := a.Match(v); ok {
+			t.Errorf("Match(%s) affected", v)
+		}
+	}
+	// last_affected without a fix; unsorted events; explicit versions.
+	b := Affected{Ecosystem: "PyPI", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("l", "1.5", "i", "1.0")}},
+		Versions: []string{"0.9.1"}}
+	for v, want := range map[string]bool{"0.9": false, "0.9.1": true, "1.0": true, "1.5": true, "1.5.1": false, "1.0rc1": false} {
+		if ok, fixed := b.Match(v); ok != want || len(fixed) != 0 {
+			t.Errorf("PyPI Match(%s) = %v %v, want %v", v, ok, fixed, want)
+		}
+	}
+	// Go ranges are written without the v prefix.
+	g := Affected{Ecosystem: "Go", Ranges: []Range{{Type: "SEMVER", Events: ev("i", "0", "f", "1.4.2")}}}
+	if ok, fixed := g.Match("v1.4.1"); !ok || !slices.Equal(fixed, []string{"1.4.2"}) {
+		t.Errorf("Go: %v %v", ok, fixed)
+	}
+	if ok, _ := g.Match("v1.4.2"); ok {
+		t.Error("Go fixed version affected")
+	}
+}
+
+func TestRecordSeverity(t *testing.T) {
+	ghsa := json.RawMessage(`{"severity":"MODERATE","cwe_ids":[]}`)
+	cases := []struct {
+		sev   []osvSeverity
+		db    json.RawMessage
+		level string
+	}{
+		{nil, ghsa, Medium},
+		{[]osvSeverity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"}}, nil, Critical},
+		{[]osvSeverity{{Type: "CVSS_V3", Score: "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}}, nil, High},
+		{[]osvSeverity{{Type: "CVSS_V4", Score: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}}, nil, Medium},
+		{[]osvSeverity{{Type: "Ubuntu", Score: "low"}}, nil, Low},
+		{[]osvSeverity{{Type: "CVSS_V3", Score: "garbage"}}, nil, Unknown},
+		{nil, json.RawMessage(`{"severity":["x"]}`), Unknown},
+		{nil, nil, Unknown},
+	}
+	for i, c := range cases {
+		if got, _ := recordSeverity(c.sev, c.db); got != c.level {
+			t.Errorf("case %d: %s, want %s", i, got, c.level)
+		}
+	}
+	if _, score := recordSeverity([]osvSeverity{{Type: "CVSS_V3", Score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"}}, ghsa); score != 10 {
+		t.Errorf("score = %v, want 10 (named severity still keeps the score)", score)
+	}
+}
+
+func cand(id string, aliases []string, sev string, score float64, aff Affected) candidate {
+	return candidate{adv: Advisory{ID: id, Aliases: aliases, Severity: sev, Score: score, Summary: id + " summary",
+		Refs: []string{"https://example.org/" + id}}, aff: aff}
+}
+
+func TestMatchMergesAliases(t *testing.T) {
+	aff := Affected{Ecosystem: "npm", Ranges: []Range{{Type: "SEMVER", Events: ev("i", "0", "f", "4.17.21")}}}
+	aff2 := Affected{Ecosystem: "npm", Ranges: []Range{{Type: "SEMVER", Events: ev("i", "0", "f", "4.17.12")}}}
+	none := Affected{Ecosystem: "npm", Ranges: []Range{{Type: "SEMVER", Events: ev("i", "5.0.0")}}}
+	cands := []candidate{
+		cand("GHSA-aaaa", []string{"CVE-2021-0001"}, High, 7.2, aff),
+		cand("OSV-1", []string{"GHSA-aaaa"}, Critical, 9.1, aff),
+		cand("GHSA-bbbb", nil, Low, 3, aff2),
+		cand("GHSA-cccc", nil, Critical, 9, none),
+	}
+	fs := match(cands, "4.17.0")
+	if len(fs) != 2 {
+		t.Fatalf("findings = %+v", fs)
+	}
+	f := fs[0]
+	if f.ID != "CVE-2021-0001" || !slices.Equal(f.Aliases, []string{"GHSA-aaaa", "OSV-1"}) || f.Severity != Critical ||
+		f.Score != 9.1 || !slices.Equal(f.Fixed, []string{"4.17.21"}) || len(f.Refs) != 2 || f.Summary != "OSV-1 summary" {
+		t.Errorf("merged = %+v", f)
+	}
+	if !f.HasID("ghsa-AAAA") || f.HasID("GHSA-bbbb") {
+		t.Error("HasID")
+	}
+	if fs[1].ID != "GHSA-bbbb" || maxSeverity(fs) != Critical || maxSeverity(nil) != "" {
+		t.Errorf("second = %+v", fs[1])
+	}
+	if got := match(cands, "4.17.21"); len(got) != 0 {
+		t.Errorf("fixed version: %+v", got)
+	}
+}
+
+func dur(d time.Duration) *repo.Duration { v := repo.Duration(d); return &v }
+func boolp(b bool) *bool                 { return &b }
+
+func TestEffectivePolicy(t *testing.T) {
+	global := DefaultPolicy()
+	if p := Effective(global, &repo.Repository{Kind: repo.Remote}); p.Mode != repo.VulnBlock || !p.FixedOnly ||
+		!slices.Equal(p.Severities, []string{Critical, High}) {
+		t.Errorf("remote default = %+v", p)
+	}
+	if p := Effective(global, &repo.Repository{Kind: repo.Local}); p.FixedOnly {
+		t.Errorf("local default counts all: %+v", p)
+	}
+	global.FixedOnly = boolp(false)
+	global.Licenses = &repo.LicensePolicy{Deny: []string{"AGPL-3.0-only"}}
+	global.MinAge = dur(time.Hour)
+	rp := &repo.Repository{Kind: repo.Remote, Vulnerabilities: &repo.VulnPolicy{Mode: repo.VulnReportOnly,
+		Severities: []string{Critical}, MinAge: dur(48 * time.Hour)}}
+	p := Effective(global, rp)
+	if p.Mode != repo.VulnReportOnly || p.FixedOnly || !slices.Equal(p.Severities, []string{Critical}) ||
+		p.MinAge != 48*time.Hour || !slices.Equal(p.Deny, []string{"AGPL-3.0-only"}) {
+		t.Errorf("override = %+v", p)
+	}
+	if p := Effective(repo.VulnPolicy{}, &repo.Repository{Kind: repo.Local}); p.Mode != repo.VulnBlock || len(p.Severities) != 2 {
+		t.Errorf("empty global = %+v", p)
+	}
+}
+
+func TestEvaluate(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	pkg := &Package{Ecosystem: "npm", Name: "lodash", Version: "4.17.20", PURL: "pkg:npm/lodash@4.17.20"}
+	findings := []Finding{
+		{ID: "CVE-1", Aliases: []string{"GHSA-1"}, Severity: High, Fixed: []string{"4.17.21"}},
+		{ID: "CVE-2", Severity: Critical},
+		{ID: "CVE-3", Severity: Medium, Fixed: []string{"5.0.0"}},
+	}
+	pol := Policy{Mode: repo.VulnBlock, Severities: []string{Critical, High}}
+	s := Subject{Repository: "npm-remote", Path: "lodash/-/lodash-4.17.20.tgz", Package: pkg}
+
+	d := evaluate(pol, s, findings, nil, now)
+	if !d.Blocked || !d.Findings[0].Counted || !d.Findings[1].Counted || d.Findings[2].Counted {
+		t.Fatalf("decision = %+v", d)
+	}
+	msg := d.Message("https://registry.example.org/x")
+	for _, want := range []string{"lodash@4.17.20 is blocked", "npm-remote", "CVE-1 (high, fixed in 4.17.21)",
+		"CVE-2 (critical, no fixed version yet)", "Details: https://registry.example.org/x", "scan-exception"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "CVE-3") {
+		t.Errorf("message lists an uncounted finding: %q", msg)
+	}
+
+	// Fixed-only ignores CVE-2; an exception (by alias) accepts CVE-1.
+	pol.FixedOnly = true
+	exc := &Exception{ID: 7, Repository: "npm-remote", Ecosystem: "npm", Name: "lodash", Versions: "<4.17.21",
+		Advisories: []string{"GHSA-1"}, ExpiresAt: now.Add(time.Hour)}
+	d = evaluate(pol, s, findings, []*Exception{exc}, now)
+	if d.Failed || d.Findings[0].Exception != 7 || d.Findings[1].Counted || statusOf(d) != StatusExcepted {
+		t.Errorf("fixed-only with exception = %+v", d)
+	}
+	// Expired, wrong repository, or wrong version range: no effect.
+	for _, e := range []*Exception{
+		{ID: 1, Repository: "npm-remote", Ecosystem: "npm", Name: "lodash", Advisories: []string{"*"}, ExpiresAt: now},
+		{ID: 2, Repository: "other", Ecosystem: "npm", Name: "lodash", Advisories: []string{"*"}, ExpiresAt: now.Add(time.Hour)},
+		{ID: 3, Repository: "*", Ecosystem: "npm", Name: "lodash", Versions: ">=4.17.21", Advisories: []string{"*"}, ExpiresAt: now.Add(time.Hour)},
+		{ID: 4, Repository: "*", Ecosystem: "npm", Name: "underscore", Advisories: []string{"*"}, ExpiresAt: now.Add(time.Hour)},
+		{ID: 5, Repository: "*", Digest: "sha256:other", Advisories: []string{"*"}, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if d := evaluate(pol, s, findings, []*Exception{e}, now); !d.Failed {
+			t.Errorf("exception %d applied", e.ID)
+		}
+	}
+	// Report-only fails but does not block.
+	pol.Mode = repo.VulnReportOnly
+	if d := evaluate(pol, s, findings, nil, now); !d.Failed || d.Blocked {
+		t.Errorf("report-only = %+v", d)
+	}
+
+	// License and minimum-age rules.
+	pol = Policy{Mode: repo.VulnBlock, Severities: []string{Critical}, Deny: []string{"agpl-3.0-only"}, MinAge: 72 * time.Hour}
+	pub := now.Add(-time.Hour)
+	s2 := Subject{Repository: "r", Path: "p", Licenses: []string{"AGPL-3.0-only"}, PublishedAt: &pub}
+	d = evaluate(pol, s2, nil, nil, now)
+	if !d.Blocked || len(d.Violations) != 2 || d.Violations[0].Rule != RuleLicense || d.Violations[1].Rule != RuleMinAge {
+		t.Fatalf("rules = %+v", d)
+	}
+	if msg := d.Message(""); !strings.Contains(msg, "p is blocked") || !strings.Contains(msg, "AGPL-3.0-only is denied") ||
+		!strings.Contains(msg, "minimum age is 72h0m0s") || strings.Contains(msg, "Details") {
+		t.Errorf("rules message = %q", msg)
+	}
+	waive := &Exception{ID: 9, Repository: "r", Digest: "sha256:abc", Rules: []string{RuleLicense, RuleMinAge}, ExpiresAt: now.Add(time.Hour)}
+	s2.Digest = "sha256:abc"
+	if d := evaluate(pol, s2, nil, []*Exception{waive}, now); d.Failed || d.Violations[0].Exception != 9 {
+		t.Errorf("waived = %+v", d)
+	}
+	pol.Deny, pol.Allow = nil, []string{"MIT", "Apache-2.0"}
+	if d := evaluate(pol, Subject{Licenses: []string{"GPL-2.0-only"}}, nil, nil, now); len(d.Violations) != 1 {
+		t.Errorf("allow list = %+v", d)
+	}
+	if d := evaluate(pol, Subject{Licenses: []string{"mit"}}, nil, nil, now); d.Failed {
+		t.Errorf("allowed license = %+v", d)
+	}
+	if d := evaluate(pol, Subject{}, nil, nil, now); d.Failed {
+		t.Errorf("unknown license and age must pass: %+v", d)
+	}
+}
+
+func TestExceptionValidateAndConstraints(t *testing.T) {
+	now := time.Now()
+	good := Exception{Repository: "npm-remote", Package: "pkg:npm/lodash", Versions: ">=4.0.0, <4.17.21",
+		Advisories: []string{"CVE-2021-23337"}, Reason: "not reachable", ExpiresAt: now.Add(24 * time.Hour)}
+	if err := good.validate(now, 30*24*time.Hour); err != nil || good.Ecosystem != "npm" || good.Name != "lodash" {
+		t.Fatalf("valid exception: %v %+v", err, good)
+	}
+	if packageRef("npm", "@babel/core") != "pkg:npm/%40babel/core" || packageRef("Maven", "g:a") != "pkg:maven/g/a" ||
+		packageRef("Debian:12", "x") != "Debian:12/x" {
+		t.Errorf("packageRef: %s %s", packageRef("npm", "@babel/core"), packageRef("Maven", "g:a"))
+	}
+	bad := []func(e *Exception){
+		func(e *Exception) { e.Repository = "" },
+		func(e *Exception) { e.Package = "" },
+		func(e *Exception) { e.Package = "pkg:generic/x" },
+		func(e *Exception) { e.Versions = ">=not a version" },
+		func(e *Exception) { e.Versions = ">=" },
+		func(e *Exception) { e.Advisories = nil },
+		func(e *Exception) { e.Rules = []string{"everything"} },
+		func(e *Exception) { e.Reason = "  " },
+		func(e *Exception) { e.ExpiresAt = now.Add(-time.Second) },
+		func(e *Exception) { e.ExpiresAt = now.Add(31 * 24 * time.Hour) },
+		func(e *Exception) { e.Package, e.Digest = "", "md5:x" },
+		func(e *Exception) { e.Package, e.Digest = "", "sha256:abc" }, // versions without package
+	}
+	for i, mod := range bad {
+		e := good
+		e.Advisories = slices.Clone(good.Advisories)
+		mod(&e)
+		if err := e.validate(now, 30*24*time.Hour); !errors.Is(err, ErrInvalid) {
+			t.Errorf("case %d accepted: %v", i, err)
+		}
+	}
+	cmp := comparerFor("npm")
+	for expr, cases := range map[string]map[string]bool{
+		"":                {"1.0.0": true},
+		"1.2.3":           {"1.2.3": true, "1.2.4": false},
+		"==1.2.3":         {"1.2.3": true},
+		">1.0.0, <=2.0.0": {"1.0.0": false, "1.5.0": true, "2.0.0": true, "2.0.1": false},
+		"!=1.5.0":         {"1.5.0": false, "1.5.1": true, "bogus": false},
+	} {
+		c, err := parseConstraint(expr, cmp)
+		if err != nil {
+			t.Fatalf("parseConstraint(%q): %v", expr, err)
+		}
+		for v, want := range cases {
+			if c(v) != want {
+				t.Errorf("%q matches %s = %v", expr, v, !want)
+			}
+		}
+	}
+}

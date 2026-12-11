@@ -55,7 +55,7 @@ func Status(err error) int {
 	case errors.Is(err, iam.ErrBadPassword), errors.Is(err, iam.ErrLocked):
 		return http.StatusUnauthorized
 	case errors.Is(err, repo.ErrNotFound), errors.Is(err, artifact.ErrNotFound), errors.Is(err, remote.ErrNotFound),
-		errors.Is(err, blob.ErrNotFound), errors.Is(err, iam.ErrNotFound):
+		errors.Is(err, blob.ErrNotFound), errors.Is(err, iam.ErrNotFound), errors.Is(err, ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, repo.ErrExists), errors.Is(err, repo.ErrInUse), errors.Is(err, artifact.ErrExists),
 		errors.Is(err, iam.ErrExists), errors.Is(err, iam.ErrInUse):
@@ -77,5 +77,6 @@ func Status(err error) int {
 // Generic client errors.
 var (
 	ErrBadRequest = errors.New("bad request")
+	ErrNotFound   = errors.New("not found")
 	ErrMethod     = errors.New("method not allowed for this repository")
 )

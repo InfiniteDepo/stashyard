@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package vuln
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Policy is the effective vulnerability policy of one repository: the global policy with the repository's
+// overrides applied.
+type Policy struct {
+	Mode       string        `json:"mode"`
+	Severities []string      `json:"severities"`
+	FixedOnly  bool          `json:"fixedOnly"`
+	Allow      []string      `json:"allowLicenses,omitempty"`
+	Deny       []string      `json:"denyLicenses,omitempty"`
+	MinAge     time.Duration `json:"-"`
+}
+
+// DefaultPolicy is the global policy when none is configured: block critical and high (requirements §1.4,
+// secure by default).
+func DefaultPolicy() repo.VulnPolicy {
+	return repo.VulnPolicy{Mode: repo.VulnBlock, Severities: []string{Critical, High}}
+}
+
+// Effective resolves the policy for rp.
+func Effective(global repo.VulnPolicy, rp *repo.Repository) Policy {
+	p := Policy{Mode: global.Mode, Severities: global.Severities}
+	if p.Mode == "" {
+		p.Mode = repo.VulnBlock
+	}
+	if p.Severities == nil {
+		p.Severities = []string{Critical, High}
+	}
+	fixed := global.FixedOnly
+	lic := global.Licenses
+	minAge := global.MinAge
+	if o := rp.Vulnerabilities; o != nil {
+		if o.Mode != "" {
+			p.Mode = o.Mode
+		}
+		if o.Severities != nil {
+			p.Severities = o.Severities
+		}
+		if o.FixedOnly != nil {
+			fixed = o.FixedOnly
+		}
+		if o.Licenses != nil {
+			lic = o.Licenses
+		}
+		if o.MinAge != nil {
+			minAge = o.MinAge
+		}
+	}
+	if fixed != nil {
+		p.FixedOnly = *fixed
+	} else {
+		p.FixedOnly = rp.Kind == repo.Remote
+	}
+	if lic != nil {
+		p.Allow, p.Deny = lic.Allow, lic.Deny
+	}
+	if minAge != nil {
+		p.MinAge = time.Duration(*minAge)
+	}
+	return p
+}
+
+// Evaluated is a finding with the policy's verdict.
+type Evaluated struct {
+	Finding
+	// Counted is true if the finding counts against the policy (severity, fix availability, no exception).
+	Counted bool `json:"counted"`
+	// Exception is the id of the exception that accepts it, if any.
+	Exception int64 `json:"exception,omitempty"`
+}
+
+// Violation is a failed license or minimum-age rule.
+type Violation struct {
+	Rule      string `json:"rule"`
+	Message   string `json:"message"`
+	Exception int64  `json:"exception,omitempty"`
+}
+
+// Decision is the gate's verdict on one artifact.
+type Decision struct {
+	Repository string      `json:"repository"`
+	Path       string      `json:"path,omitempty"`
+	Package    *Package    `json:"package,omitempty"`
+	Mode       string      `json:"mode"`
+	Findings   []Evaluated `json:"findings"`
+	Violations []Violation `json:"violations"`
+	// Failed is true if anything counts against the policy.
+	Failed bool `json:"failed"`
+	// Blocked is true if the download is refused (mode block and Failed).
+	Blocked bool `json:"blocked"`
+}
+
+// Subject is what the policy evaluates.
+type Subject struct {
+	Repository  string
+	Path        string
+	Digest      string
+	Package     *Package
+	Licenses    []string
+	PublishedAt *time.Time
+}
+
+// evaluate applies policy p and exceptions to the findings of subject s.
+func evaluate(p Policy, s Subject, findings []Finding, excs []*Exception, now time.Time) *Decision {
+	d := &Decision{Repository: s.Repository, Path: s.Path, Package: s.Package, Mode: p.Mode,
+		Findings: []Evaluated{}, Violations: []Violation{}}
+	var applicable []*Exception
+	for _, e := range excs {
+		if e.matches(s.Repository, s.Package, s.Digest, now) {
+			applicable = append(applicable, e)
+		}
+	}
+	for _, f := range findings {
+		ev := Evaluated{Finding: f}
+		ev.Counted = slices.Contains(p.Severities, f.Severity) && (!p.FixedOnly || len(f.Fixed) > 0)
+		if ev.Counted {
+			for _, e := range applicable {
+				if e.acceptsFinding(&f) {
+					ev.Counted, ev.Exception = false, e.ID
+					break
+				}
+			}
+		}
+		d.Failed = d.Failed || ev.Counted
+		d.Findings = append(d.Findings, ev)
+	}
+	addViolation := func(rule, msg string) {
+		v := Violation{Rule: rule, Message: msg}
+		for _, e := range applicable {
+			if e.waives(rule) {
+				v.Exception = e.ID
+				break
+			}
+		}
+		d.Failed = d.Failed || v.Exception == 0
+		d.Violations = append(d.Violations, v)
+	}
+	if len(s.Licenses) > 0 {
+		if denied := intersectFold(s.Licenses, p.Deny); len(denied) > 0 {
+			addViolation(RuleLicense, "license "+strings.Join(denied, ", ")+" is denied")
+		} else if len(p.Allow) > 0 && len(intersectFold(s.Licenses, p.Allow)) == 0 {
+			addViolation(RuleLicense, "license "+strings.Join(s.Licenses, ", ")+" is not on the allowed list")
+		}
+	}
+	if p.MinAge > 0 && s.PublishedAt != nil {
+		if age := now.Sub(*s.PublishedAt); age < p.MinAge {
+			addViolation(RuleMinAge, fmt.Sprintf("published %s ago, the minimum age is %s",
+				age.Truncate(time.Minute), p.MinAge))
+		}
+	}
+	d.Blocked = d.Failed && p.Mode == repo.VulnBlock
+	return d
+}
+
+func intersectFold(have, list []string) []string {
+	var out []string
+	for _, h := range have {
+		if slices.ContainsFunc(list, func(l string) bool { return strings.EqualFold(l, h) }) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// Message is the text a blocked client shows: what is wrong, how to fix it, and how to get an exception.
+func (d *Decision) Message(detailsURL string) string {
+	var b strings.Builder
+	what := d.Path
+	if d.Package != nil {
+		what = d.Package.Display()
+	}
+	fmt.Fprintf(&b, "%s is blocked by the vulnerability policy of repository %s:", what, d.Repository)
+	n := 0
+	for _, f := range d.Findings {
+		if !f.Counted {
+			continue
+		}
+		if n == 5 {
+			fmt.Fprintf(&b, " and %d more;", countCounted(d.Findings)-5)
+			break
+		}
+		fix := "no fixed version yet"
+		if len(f.Fixed) > 0 {
+			fix = "fixed in " + f.Fixed[0]
+		}
+		fmt.Fprintf(&b, " %s (%s, %s);", f.ID, f.Severity, fix)
+		n++
+	}
+	for _, v := range d.Violations {
+		if v.Exception == 0 {
+			fmt.Fprintf(&b, " %s;", v.Message)
+		}
+	}
+	s := strings.TrimSuffix(b.String(), ";") + "."
+	if detailsURL != "" {
+		s += " Details: " + detailsURL + "."
+	}
+	return s + " Use a fixed version, or ask someone with the scan-exception permission on " + d.Repository +
+		" to add an exception."
+}
+
+func countCounted(fs []Evaluated) int {
+	n := 0
+	for _, f := range fs {
+		if f.Counted {
+			n++
+		}
+	}
+	return n
+}

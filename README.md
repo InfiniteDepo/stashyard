@@ -7,7 +7,8 @@ cleanup policies included. There is no paid tier.
 
 > **Status:** early development. The core platform (generic files with local, remote and virtual repositories,
 > HA across nodes) and sign-in and access (local, OIDC and SAML login, groups, permission targets, expiring API
-> keys, keyless CI, audit log) work; package formats, scanning and the portal are next.
+> keys, keyless CI, audit log) and the vulnerability gate (OSV advisories, block or report policies, exceptions,
+> reports and SBOMs) work; package formats, cleanup and the portal are next.
 
 ## Quick start
 
@@ -35,7 +36,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 - Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for every format
 - Docker/OCI, npm, Maven, Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer,
   Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files
-- Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs
+- Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs (OSV gate done; Trivy with container images)
 - OIDC, SAML, LDAP and local login; groups; permission targets; self-service expiring API keys; keyless CI
 - Stateless nodes on PostgreSQL plus Azure Blob, S3-compatible or filesystem storage
 - Per-path cleanup and retention with dry-run and restore
@@ -62,6 +63,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Configuration](docs/configuration.md)
 - [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
+- [Vulnerability gate](docs/vulnerabilities.md)
 - [REST API (OpenAPI)](api/openapi.yaml)
 - [Architecture decision records](docs/adr/README.md)
 

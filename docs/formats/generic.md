@@ -39,6 +39,11 @@ curl -fLO http://localhost:8080/generic/files/app/1.0/app-1.0.tar.gz
 curl "http://localhost:8080/api/v1/repositories/files-local/artifacts?prefix=app/"
 ```
 
+To have downloads checked by the [vulnerability gate](../vulnerabilities.md), give the file's package coordinates
+with the upload: `X-Stashyard-Package` (a package URL with a version, such as `pkg:npm/lodash@4.17.20`), and
+optionally `X-Stashyard-Package-Licenses` (comma-separated SPDX ids) and `X-Stashyard-Package-Published` (RFC 3339
+time, for the minimum-age rule).
+
 Downloads carry `ETag` (the sha256 digest) and `X-Checksum-Sha256` headers. Every stored file is verified by sha256
 on the way in, and full downloads are verified again as they stream.
 
