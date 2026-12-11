@@ -3,6 +3,7 @@
 package terraform
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,7 +27,7 @@ func (h *handler) moduleAPI(w http.ResponseWriter, r *http.Request, segs []strin
 		return
 	}
 	repoName, ns, ok := strings.Cut(segs[0], repoSep)
-	m := module{ns, segs[1], segs[2]}
+	m := module{strings.ToLower(ns), strings.ToLower(segs[1]), strings.ToLower(segs[2])} // registry names are case-insensitive
 	if !ok || !m.valid() {
 		h.fail(w, fmt.Errorf("%w: a module address is <host>/<repository>%s<namespace>/<name>/<system>", httpx.ErrNotFound, repoSep))
 		return
@@ -86,7 +87,7 @@ func (h *handler) moduleVersions(r *http.Request, rp *repo.Repository, m module,
 	var out []string
 	switch rp.Kind {
 	case repo.Local:
-		page, err := h.svc.Artifacts.List(ctx, rp.ID, prefix, "", 10000)
+		page, err := h.listAll(ctx, rp.ID, prefix)
 		if err != nil {
 			return nil, err
 		}
@@ -257,7 +258,7 @@ func (h *handler) providerArchives(r *http.Request, rp *repo.Repository, p provi
 	out := map[string][]archive{}
 	switch rp.Kind {
 	case repo.Local:
-		page, err := h.svc.Artifacts.List(ctx, rp.ID, prefix, "", 10000)
+		page, err := h.listAll(ctx, rp.ID, prefix)
 		if err != nil {
 			return nil, err
 		}
@@ -440,4 +441,21 @@ func (h *handler) resolveProvider(r *http.Request, rp *repo.Repository, p provid
 		}
 	}
 	return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
+}
+
+// listAll returns every artifact in repoID whose path starts with prefix, a page at a time.
+func (h *handler) listAll(ctx context.Context, repoID int64, prefix string) ([]*artifact.Artifact, error) {
+	var out []*artifact.Artifact
+	after := ""
+	for {
+		page, err := h.svc.Artifacts.List(ctx, repoID, prefix, after, 1000)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < 1000 {
+			return out, nil
+		}
+		after = page[len(page)-1].Path
+	}
 }

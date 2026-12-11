@@ -4,6 +4,7 @@ package composer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -113,7 +115,7 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, name string, dev
 	var out []map[string]json.RawMessage
 	switch rp.Kind {
 	case repo.Local:
-		page, err := h.svc.Artifacts.List(ctx, rp.ID, name+"/", "", 10000)
+		page, err := h.listAll(ctx, rp.ID, name+"/")
 		if err != nil {
 			return nil, err
 		}
@@ -211,5 +213,22 @@ func serveJSON(w http.ResponseWriter, r *http.Request, doc any) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(b.Bytes())
+	}
+}
+
+// listAll returns every artifact in repoID whose path starts with prefix, a page at a time.
+func (h *handler) listAll(ctx context.Context, repoID int64, prefix string) ([]*artifact.Artifact, error) {
+	var out []*artifact.Artifact
+	after := ""
+	for {
+		page, err := h.svc.Artifacts.List(ctx, repoID, prefix, after, 1000)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < 1000 {
+			return out, nil
+		}
+		after = page[len(page)-1].Path
 	}
 }

@@ -92,14 +92,16 @@ type pkgVersion struct {
 // versions are kept per folder and arch: a Terraform module's folder names its system, a provider's its registry.
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform"}
 
-// distroScope is what else tells versions of a distribution or conda package apart: its folder (the distribution or branch
-// and component) and architecture, so that keeping the newest versions keeps them in each, and never deletes the
-// only copy in one because another has newer ones.
+// distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
+// distribution or branch and component, a module's system, a provider's registry), architecture and operating
+// system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
+// copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
 	if _, ok := fallbackEcosystems[p.Type]; !ok {
 		return ""
 	}
-	return "\x00" + path.Dir(it.Path) + "\x00" + p.Qualifiers.Map()["arch"]
+	q := p.Qualifiers.Map()
+	return "\x00" + path.Dir(it.Path) + "\x00" + q["arch"] + "\x00" + q["os"]
 }
 
 func versionOf(it *Item) pkgVersion {

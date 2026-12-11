@@ -184,6 +184,20 @@ func TestTerraformRepository(t *testing.T) {
 		t.Error("virtual provider archive from the remote differs")
 	}
 
+	// Registry names are case-insensitive: an address in other case finds the hosted module, and the upstream's
+	// versions of it stay hidden; an uploaded provider named in other case is served under its lowercase name.
+	if r := mustDo(t, 200, "GET", b+"/terraform/v1/modules/tf__ACME/App/aws/versions", "", admin); strings.Contains(string(r.body), "9.0.0") ||
+		!strings.Contains(string(r.body), "1.1.0") {
+		t.Errorf("versions in other case = %s", r.body)
+	}
+	upper := "/terraform/tf/providers/registry.example.org/Acme/Widget/terraform-provider-Widget_3.0.0_linux_amd64.zip"
+	mustDo(t, 201, "PUT", a+upper, string(prov), admin)
+	if r := mustDo(t, 200, "GET", b+pbase+"index.json", "", admin); !strings.Contains(string(r.body), `"3.0.0"`) {
+		t.Errorf("index.json after an upload in other case = %s", r.body)
+	}
+	mustDo(t, 200, "GET", b+pbase+"terraform-provider-widget_3.0.0_linux_amd64.zip", "", admin)
+	mustDo(t, 204, "DELETE", a+upper, "", admin)
+
 	// A virtual repository nested in another hides the upstream's versions of a hosted module too.
 	createRepo(t, a, `{"name":"tf-inner","format":"terraform","kind":"virtual","virtual":{"members":["tf-remote"]}}`)
 	createRepo(t, a, `{"name":"tf-outer","format":"terraform","kind":"virtual","virtual":{"members":["tf-local","tf-inner"]}}`)

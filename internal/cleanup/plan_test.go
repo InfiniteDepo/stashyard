@@ -264,3 +264,19 @@ func TestTerraformVersionsOrderPerFolder(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "modules/acme/app/aws/1.9.0.tar.gz")
 }
+
+// TestTerraformProviderBuildsRankPerOS checks that a provider's builds for each operating system are ranked apart:
+// keeping one version keeps the newest build for each, even where another system has newer versions.
+func TestTerraformProviderBuildsRankPerOS(t *testing.T) {
+	const dir = "providers/registry.example.org/acme/widget/"
+	purl := func(v, os string) string {
+		return "pkg:terraform/acme/widget@" + v + "?registry=registry.example.org&os=" + os + "&arch=amd64"
+	}
+	items := []Item{
+		item(1, dir+"terraform-provider-widget_1.1.0_linux_amd64.zip", 3, purl("1.1.0", "linux")),
+		item(2, dir+"terraform-provider-widget_1.0.0_linux_amd64.zip", 2, purl("1.0.0", "linux")),
+		item(3, dir+"terraform-provider-widget_1.0.0_darwin_amd64.zip", 1, purl("1.0.0", "darwin")),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), dir+"terraform-provider-widget_1.0.0_linux_amd64.zip")
+}

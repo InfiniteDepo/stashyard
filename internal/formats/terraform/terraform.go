@@ -113,7 +113,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case len(segs) == 6 && segs[1] == "modules":
-		m := module{segs[2], segs[3], segs[4]}
+		m := module{strings.ToLower(segs[2]), strings.ToLower(segs[3]), strings.ToLower(segs[4])}
 		version, ext, ok := moduleFile(segs[5])
 		if !ok || !m.valid() {
 			break
@@ -130,11 +130,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	case len(segs) == 6 && segs[1] == "providers":
-		p := provider{segs[2], segs[3], segs[4]}
+		p := provider{strings.ToLower(segs[2]), strings.ToLower(segs[3]), strings.ToLower(segs[4])}
 		if !p.valid() {
 			break
 		}
-		file := segs[5]
+		file := canonicalProviderFile(segs[5])
 		switch {
 		case get && file == "index.json":
 			h.providerIndex(w, r, rp, p)
@@ -160,6 +160,16 @@ func (m module) valid() bool {
 
 func (p provider) valid() bool {
 	return hostRE.MatchString(p.host) && partRE.MatchString(p.ns) && partRE.MatchString(p.typ)
+}
+
+// canonicalProviderFile lowercases the provider type in a provider archive's name: registry names are
+// case-insensitive, so terraform-provider-Widget_1.0.0_linux_amd64.zip is terraform-provider-widget_....
+func canonicalProviderFile(file string) string {
+	m := providerFileRE.FindStringSubmatch(file)
+	if m == nil {
+		return file
+	}
+	return "terraform-provider-" + strings.ToLower(m[1]) + "_" + m[2] + "_" + m[3] + "_" + m[4] + ".zip"
 }
 
 // moduleFile splits a module archive's file name into its version and extension.

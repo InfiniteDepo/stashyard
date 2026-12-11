@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,10 +95,18 @@ func (h *handler) read(ctx context.Context, a *artifact.Artifact, limit int64) (
 // cachedDoc returns an upstream JSON document cached at p: kept for ttl (or for good), fetched once across the
 // cluster when missing or older, served from cache when the upstream is unreachable. A document that is not JSON
 // never replaces the cached one.
-func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link string, ttl time.Duration) ([]byte, error) {
+func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link string, ttl time.Duration, check func([]byte) error) ([]byte, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 		return nil, err
+	}
+	if a != nil {
+		// A cached copy that does not pass the check (stored before it existed) counts as missing.
+		if b, err := h.read(ctx, a, maxDoc); err != nil {
+			return nil, err
+		} else if check(b) != nil {
+			a = nil
+		}
 	}
 	fresh := func(a *artifact.Artifact) bool { return ttl == permanent || time.Since(a.UpdatedAt) < ttl }
 	if a == nil || (!fresh(a) && !rp.Remote.Offline) {
@@ -121,7 +130,16 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link st
 				return err
 			}
 			defer u.Discard(ctx)
-			if err := checkJSON(ctx, u); err != nil {
+			rc, err := u.Open(ctx)
+			if err != nil {
+				return err
+			}
+			b, err := io.ReadAll(io.LimitReader(rc, maxDoc))
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			if err := check(b); err != nil {
 				return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
 			}
 			_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
@@ -139,15 +157,51 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link st
 	return h.read(ctx, a, maxDoc)
 }
 
-func checkJSON(ctx context.Context, u *blob.Upload) error {
-	rc, err := u.Open(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rc.Close() }()
+// checkObject accepts a JSON object (service discovery).
+func checkObject(b []byte) error {
 	var v map[string]json.RawMessage
-	if err := json.NewDecoder(io.LimitReader(rc, maxDoc)).Decode(&v); err != nil {
+	if json.Unmarshal(b, &v) != nil || v == nil {
 		return errors.New("not a JSON object")
+	}
+	return nil
+}
+
+// checkModuleVersions accepts a module versions answer: at least one module, each with a versions list.
+func checkModuleVersions(b []byte) error {
+	var d struct {
+		Modules []struct {
+			Versions []json.RawMessage `json:"versions"`
+		} `json:"modules"`
+	}
+	if json.Unmarshal(b, &d) != nil || len(d.Modules) == 0 {
+		return errors.New("not a module versions list")
+	}
+	for _, m := range d.Modules {
+		if m.Versions == nil {
+			return errors.New("a module without versions")
+		}
+	}
+	return nil
+}
+
+// checkProviderVersions accepts a provider versions answer: a versions list.
+func checkProviderVersions(b []byte) error {
+	var d struct {
+		Versions []json.RawMessage `json:"versions"`
+	}
+	if json.Unmarshal(b, &d) != nil || d.Versions == nil {
+		return errors.New("not a provider versions list")
+	}
+	return nil
+}
+
+var sha256RE = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// checkProviderDownload accepts a provider download answer: an archive name, a download URL and a SHA-256.
+func checkProviderDownload(b []byte) error {
+	var d providerDownload
+	if json.Unmarshal(b, &d) != nil || !providerFileRE.MatchString(d.Filename) || !sha256RE.MatchString(d.Shasum) || d.DownloadURL == "" {
+		return errors.New("not a provider download answer")
 	}
 	return nil
 }
@@ -159,7 +213,7 @@ func (h *handler) serviceURL(ctx context.Context, rp *repo.Repository, service s
 	if err != nil {
 		return "", err
 	}
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/discovery.json", base.ResolveReference(&url.URL{Path: ".well-known/terraform.json"}).String(), metadataTTL(rp))
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/discovery.json", base.ResolveReference(&url.URL{Path: ".well-known/terraform.json"}).String(), metadataTTL(rp), checkObject)
 	if err != nil {
 		return "", err
 	}
@@ -187,7 +241,7 @@ func (h *handler) remoteModuleVersions(ctx context.Context, rp *repo.Repository,
 	if err != nil {
 		return nil, err
 	}
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/modules/"+m.path()+"/versions.json", base+m.path()+"/versions", metadataTTL(rp))
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/modules/"+m.path()+"/versions.json", base+m.path()+"/versions", metadataTTL(rp), checkModuleVersions)
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -436,14 +490,15 @@ func (h *handler) fileSource(rp *repo.Repository, link string) (remote.Upstream,
 		return up, "", fmt.Errorf("%w: invalid file URL", remote.ErrUpstream)
 	}
 	u.User = nil
+	if u.Scheme != "https" && base.Scheme == "https" {
+		// Never over plain http from an https upstream, on its own host (its credentials) or another.
+		return up, "", fmt.Errorf("%w: the upstream links a file over plain http", remote.ErrUpstream)
+	}
 	if u.Host == base.Host {
 		return up, u.String(), nil
 	}
 	if !slices.Contains(fileHosts(rp), u.Host) {
 		return up, "", fmt.Errorf("%w: the upstream links a file on %s, which remote.fileHosts does not list", remote.ErrUpstream, u.Host)
-	}
-	if u.Scheme != "https" && base.Scheme == "https" {
-		return up, "", fmt.Errorf("%w: the upstream links a file over plain http on another host", remote.ErrUpstream)
 	}
 	up.Username, up.Password = "", ""
 	return up, u.String(), nil
@@ -514,7 +569,7 @@ func (h *handler) remoteProviderVersions(ctx context.Context, rp *repo.Repositor
 	if err != nil {
 		return nil, err
 	}
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/providers/"+p.ns+"/"+p.typ+"/versions.json", base+p.ns+"/"+p.typ+"/versions", metadataTTL(rp))
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/providers/"+p.ns+"/"+p.typ+"/versions.json", base+p.ns+"/"+p.typ+"/versions", metadataTTL(rp), checkProviderVersions)
 	if isNotFound(err) {
 		return &upstreamVersions{}, nil
 	}
@@ -541,14 +596,15 @@ func (h *handler) remoteProviderDownload(ctx context.Context, rp *repo.Repositor
 		return nil, err
 	}
 	link := base + p.ns + "/" + p.typ + "/" + version + "/download/" + osName + "/" + arch
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/providers/"+p.ns+"/"+p.typ+"/"+version+"/"+osName+"_"+arch+".json", link, permanent)
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/providers/"+p.ns+"/"+p.typ+"/"+version+"/"+osName+"_"+arch+".json", link, permanent, checkProviderDownload)
 	if err != nil {
 		return nil, err
 	}
 	var d providerDownload
-	if json.Unmarshal(b, &d) != nil || !providerFileRE.MatchString(d.Filename) || len(d.Shasum) != 64 || d.DownloadURL == "" {
+	if json.Unmarshal(b, &d) != nil || checkProviderDownload(b) != nil {
 		return nil, fmt.Errorf("%w: an invalid download answer for %s %s %s_%s", remote.ErrUpstream, p.path(), version, osName, arch)
 	}
+	d.Filename = canonicalProviderFile(d.Filename)
 	return &d, nil
 }
 

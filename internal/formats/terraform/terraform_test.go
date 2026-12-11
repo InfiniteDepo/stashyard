@@ -6,7 +6,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"strings"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 func TestArchiveSource(t *testing.T) {
@@ -83,5 +87,54 @@ func TestTopDir(t *testing.T) {
 	}
 	if _, err := topDir(bytes.NewReader([]byte("not gzip"))); err == nil {
 		t.Error("topDir of garbage succeeded")
+	}
+}
+
+func TestDocumentChecks(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		check func([]byte) error
+		doc   string
+		ok    bool
+	}{
+		{"object", checkObject, `{"modules.v1":"/v1/modules/"}`, true},
+		{"not an object", checkObject, `[]`, false},
+		{"module versions", checkModuleVersions, `{"modules":[{"versions":[{"version":"1.0.0"}]}]}`, true},
+		{"no modules", checkModuleVersions, `{}`, false},
+		{"errors", checkModuleVersions, `{"errors":["Not Found"]}`, false},
+		{"a module without versions", checkModuleVersions, `{"modules":[{}]}`, false},
+		{"provider versions", checkProviderVersions, `{"versions":[]}`, true},
+		{"no provider versions", checkProviderVersions, `{}`, false},
+		{"download", checkProviderDownload, `{"filename":"terraform-provider-x_1.0.0_linux_amd64.zip","download_url":"https://registry.example.org/x.zip","shasum":"` +
+			strings.Repeat("a", 64) + `"}`, true},
+		{"download without shasum", checkProviderDownload, `{"filename":"terraform-provider-x_1.0.0_linux_amd64.zip","download_url":"https://registry.example.org/x.zip"}`, false},
+		{"download with a short shasum", checkProviderDownload, `{"filename":"terraform-provider-x_1.0.0_linux_amd64.zip","download_url":"https://registry.example.org/x.zip","shasum":"abc"}`, false},
+	} {
+		if err := c.check([]byte(c.doc)); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
+func TestFileSourceNeverDowngrades(t *testing.T) {
+	h := &handler{svc: &format.Services{}}
+	rp := &repo.Repository{Name: "r", Kind: repo.Remote, Remote: &repo.RemoteConfig{URL: "https://registry.example.org", Username: "u"}}
+	for _, c := range []struct {
+		link, want string
+	}{
+		{"https://registry.example.org/files/a.zip", "https://registry.example.org/files/a.zip"},
+		{"http://registry.example.org/files/a.zip", ""}, // the upstream's own host, but over plain http
+		{"https://files.example.org/a.zip", ""},         // not in remote.fileHosts
+	} {
+		_, got, err := h.fileSource(rp, c.link)
+		if (err == nil) != (c.want != "") || got != c.want {
+			t.Errorf("fileSource(%q) = %q, %v; want %q", c.link, got, err, c.want)
+		}
+	}
+}
+
+func TestCanonicalProviderFile(t *testing.T) {
+	if got := canonicalProviderFile("terraform-provider-Widget_1.0.0-RC1_linux_amd64.zip"); got != "terraform-provider-widget_1.0.0-RC1_linux_amd64.zip" {
+		t.Errorf("canonicalProviderFile = %q", got)
 	}
 }

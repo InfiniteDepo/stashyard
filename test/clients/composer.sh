@@ -29,7 +29,8 @@ WORK=$(mktemp -d)
 # Composer writes $WORK/app as the container's user (root on a rootful Docker), so remove it from a container too
 # (with rm as the entrypoint: the image's own entrypoint takes "rm" for Composer's alias of "remove"). Running
 # Composer as the calling user instead would fail on a rootless Docker, where that user cannot write the mount.
-trap 'docker run --rm --entrypoint rm -v "$WORK:/work" "$COMPOSER" -rf /work/app; rm -rf "$WORK"' EXIT
+# "|| true" keeps a failure there (reported on stderr) from ending the trap before rm -rf "$WORK" under set -e.
+trap 'docker run --rm --entrypoint rm -v "$WORK:/work" "$COMPOSER" -rf /work/app || true; rm -rf "$WORK"' EXIT
 
 # A package archive: composer.json and a class.
 archive() {
