@@ -46,13 +46,15 @@ the name the repository (`apple.swift-collections` is github.com/apple/swift-col
 that are semantic versions (`1.2.3` or `v1.2.3`). Tags are read from GitHub's git endpoint, and a release's archive is
 the tag's zip from `codeload.github.com` (which must be in `remote.fileHosts`; it is by default), fetched once,
 without credentials, and kept. Its checksum, which SwiftPM records in `Package.resolved`, is that of the cached zip.
+GitHub builds these zips on request, so the first checksum is kept for good: should cleanup delete the cached zip,
+a zip fetched again with other bytes is refused rather than breaking every `Package.resolved` that recorded it.
 Repositories whose names are not valid package names (with a `.`, say) cannot be served.
 
 ### Another registry as the upstream
 
 Any other URL is a Swift package registry. A private one authenticates with `remote.username` and `remote.password`
 (basic auth), or `remote.password` alone (a bearer token). Withdrawn releases (those it lists with a `problem`) are left
-out.
+out. A release list paged with `Link: <...>; rel="next"` is followed on the upstream's host, up to 20 pages.
 
 ## Publish
 
@@ -63,8 +65,9 @@ swift package-registry publish mona.LinkedList 1.0.0 --url https://registry.exam
 ```
 
 `publish` builds the source archive (with `swift package archive-source`) and sends it with `package-metadata.json`
-if there is one. The archive must have `Package.swift` at its root or in its single top-level directory; alternative
-manifests (`Package@swift-5.9.swift`) are served too. Signed releases are not supported. List the package's source
+if there is one. Every entry of the archive must be in one top-level directory with `Package.swift` directly in it, as
+`swift package archive-source` makes it (SwiftPM strips that directory); alternative manifests
+(`Package@swift-5.9.swift`, up to 64) are served too. Signed releases are not supported. List the package's source
 repository in the metadata's `repositoryURLs` so that `identifiers?url=` finds it (and SwiftPM can use the registry
 in place of a git dependency with `--replace-scm-with-registry`). To remove a release:
 
@@ -75,7 +78,8 @@ curl -u "$USER:$API_KEY" -X DELETE https://registry.example.org/swift/swifts/mon
 ## Mixing local and remote packages
 
 When a virtual repository has a local member that hosts a package (any version), the remote members' releases of that
-package are left out, and their archives are not fetched. This holds whatever the caller may read, and through nested
+package are left out, and their archives are not fetched. Likewise, when a local member has a package from a source
+repository, `identifiers?url=` does not ask remote members. This holds whatever the caller may read, and through nested
 virtual repositories. It stops an upstream from serving a newer release in the place of a private package
 (dependency confusion).
 
@@ -83,14 +87,14 @@ virtual repositories. It stops an upstream from serving a newer release in the p
 
 ```
 <scope>/<name>/<version>.zip   a release's source archive (published, or a remote's cached copy), with its manifests
-_swift/...                     a remote's cached release lists, release metadata and tag lists
+_swift/...                     a remote's cached release lists, release metadata and tag lists, and GitHub archives' checksums
 ```
 
 Scopes and names are case-insensitive and stored lowercase. An archive's package URL names its source repository
 when the release's metadata gives one (`pkg:swift/github.com/apple/swift-collections@1.1.4`, as OSV's SwiftURL
 ecosystem names packages), else its scope and name; the vulnerability gate checks the former against OSV. Cleanup rules
-never delete a remote's cached documents, and `keepLatest` keeps a package's newest versions in semantic version
-order.
+never delete a remote's cached documents or kept checksums, and `keepLatest` keeps each package's (each
+`<scope>/<name>`'s) newest versions in semantic version order.
 
 ## Compatibility notes
 

@@ -15,7 +15,7 @@ install.packages("mypackage")
 | Kind | Behaviour |
 | --- | --- |
 | local | Upload, download and delete of source packages and Windows and macOS binaries. A version is immutable unless `local.allowOverwrite` is `true`: uploading a different file for the same version is refused with `409`, while the same file again succeeds. `local.maxUploadSize` caps a package. |
-| remote | A cache of a CRAN mirror (or any repository laid out as CRAN is, such as r-universe). Indexes are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a package is fetched once and kept, checked against the MD5 the upstream's index gives. |
+| remote | A cache of a CRAN mirror (or any repository laid out as CRAN is, such as r-universe). Indexes are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a package the upstream's index lists is fetched once, checked against the index's MD5 and kept; an older version (fetched from the upstream's `Archive/`, which no index lists) is kept for the metadata TTL only, then fetched again. |
 | virtual | Merges the members' indexes, listing each package's highest version. A package that a local member hosts is served from local members only (see below). Uploads go to the default deploy target. |
 
 ## Create repositories

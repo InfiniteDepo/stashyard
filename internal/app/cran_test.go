@@ -93,7 +93,7 @@ func gunzipped(t *testing.T, b []byte) string {
 // deletes.
 func TestCranRepository(t *testing.T) {
 	var broken atomic.Bool
-	var hits atomic.Int32
+	var hits, archiveHits atomic.Int32
 	remotePkg := cranSource(t, "remotepkg", "Package: remotepkg\nVersion: 1.0-2\nLicense: MIT\n")
 	oldPkg := cranSource(t, "remotepkg", "Package: remotepkg\nVersion: 0.9\nLicense: MIT\n")
 	index := "Package: remotepkg\nVersion: 1.0-2\nImports: utils\nLicense: MIT\nMD5sum: " + md5Hex(remotePkg) + "\nNeedsCompilation: no\n\n" +
@@ -112,6 +112,7 @@ func TestCranRepository(t *testing.T) {
 			hits.Add(1)
 			_, _ = w.Write(remotePkg)
 		case "/src/contrib/Archive/remotepkg/remotepkg_0.9.tar.gz":
+			archiveHits.Add(1)
 			_, _ = w.Write(oldPkg)
 		case "/src/contrib/badsum_1.0.tar.gz", "/src/contrib/hello_9.0.tar.gz":
 			_, _ = w.Write([]byte("other bytes"))
@@ -136,7 +137,8 @@ func TestCranRepository(t *testing.T) {
 	}
 	mustDo(t, 201, "PUT", put, string(src), admin)
 	mustDo(t, 201, "PUT", put, string(src), admin) // the same file again
-	mustDo(t, 409, "PUT", put, string(cranSource(t, "hello", desc+"Title: Changed\n")), admin)
+	mustDo(t, 409, "PUT", put, string(cranSource(t, "hello", strings.Replace(desc, "Title: Hello", "Title: Changed", 1))), admin)
+	mustDo(t, 400, "PUT", put, string(cranSource(t, "hello", desc+"Version: 2.0\n")), admin)  // two versions
 	mustDo(t, 400, "PUT", b+"/cran/crans/src/contrib/hello_1.0.1.tar.gz", string(src), admin) // DESCRIPTION says 1.0.0
 	mustDo(t, 400, "PUT", b+"/cran/crans/src/contrib/hello_1.0.1.tar.gz", "not a package", admin)
 	mustDo(t, 400, "PUT", b+"/cran/crans/src/contrib/other_1.0.0.tar.gz", string(cranSource(t, "hello", strings.Replace(desc, "hello", "other", 1))), admin)
@@ -189,6 +191,11 @@ func TestCranRepository(t *testing.T) {
 	if r := mustDo(t, 200, "GET", a+"/cran/crans/src/contrib/Archive/remotepkg/remotepkg_0.9.tar.gz", "", admin); !bytes.Equal(r.body, oldPkg) {
 		t.Error("archived remote package differs")
 	}
+	// Not in the index, so not verifiable: cached for the metadata TTL only.
+	mustDo(t, 200, "GET", a+"/cran/crans/src/contrib/remotepkg_0.9.tar.gz", "", admin)
+	if archiveHits.Load() != 1 {
+		t.Errorf("archived package fetched %d times within the TTL", archiveHits.Load())
+	}
 	mustDo(t, 502, "GET", a+"/cran/cran-remote/src/contrib/badsum_1.0.tar.gz", "", admin) // the MD5 differs
 	mustDo(t, 404, "GET", a+"/cran/cran-remote/src/contrib/remotepkg_3.0.tar.gz", "", admin)
 	broken.Store(true)
@@ -197,6 +204,10 @@ func TestCranRepository(t *testing.T) {
 		t.Errorf("remote index after a broken upstream index = %q", got)
 	}
 	broken.Store(false)
+	mustDo(t, 200, "GET", a+"/cran/crans/src/contrib/Archive/remotepkg/remotepkg_0.9.tar.gz", "", admin)
+	if archiveHits.Load() != 2 {
+		t.Errorf("unverified archived package fetched %d times after the TTL, want 2", archiveHits.Load())
+	}
 
 	// The virtual repository hides the upstream's versions of the hosted package, also when nested.
 	createRepo(t, a, `{"name":"cran-inner","format":"cran","kind":"virtual","virtual":{"members":["cran-remote"]}}`)

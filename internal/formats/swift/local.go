@@ -166,34 +166,41 @@ func uploadManifests(ctx context.Context, upl *blob.Upload) (map[string]string, 
 	return readManifests(tmp, n)
 }
 
-// readManifests returns the manifests at the root of a zip, or in its single top-level directory (as
-// swift package archive-source and GitHub's archives make them).
+const (
+	// maxManifests caps the manifests read of an archive, and maxManifestBytes their size together.
+	maxManifests     = 64
+	maxManifestBytes = 4 << 20
+)
+
+// readManifests returns the manifests of a source archive. As SwiftPM strips exactly one top-level directory, every
+// entry must be in one (as swift package archive-source and GitHub's archives make them), with Package.swift
+// directly in it. The manifests are capped in number and size together, and a name given twice is refused.
 func readManifests(r io.ReaderAt, size int64) (map[string]string, error) {
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, errors.New("the source archive is not a zip")
 	}
 	top := ""
-	for i, f := range zr.File {
+	for _, f := range zr.File {
 		first, _, nested := strings.Cut(strings.TrimPrefix(f.Name, "./"), "/")
-		if !nested {
-			first = ""
+		if !nested || first == "" || first == "." || first == ".." || (top != "" && first != top) {
+			return nil, errors.New("the source archive's entries are not all in one top-level directory " +
+				"(build it with swift package archive-source)")
 		}
-		if i == 0 {
-			top = first
-		} else if first != top {
-			top = ""
-			break
-		}
+		top = first
 	}
 	out := map[string]string{}
+	total := 0
 	for _, f := range zr.File {
-		name := strings.TrimPrefix(f.Name, "./")
-		if top != "" {
-			name = strings.TrimPrefix(name, top+"/")
-		}
+		name := strings.TrimPrefix(strings.TrimPrefix(f.Name, "./"), top+"/")
 		if path.Dir(name) != "." || !manifestRE.MatchString(name) || f.FileInfo().IsDir() {
 			continue
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("the source archive has %s more than once", name)
+		}
+		if len(out) == maxManifests {
+			return nil, fmt.Errorf("the source archive has more than %d manifests", maxManifests)
 		}
 		if f.UncompressedSize64 > maxManifest {
 			return nil, fmt.Errorf("%s is too large", name)
@@ -207,10 +214,16 @@ func readManifests(r io.ReaderAt, size int64) (map[string]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		if len(b) > maxManifest {
+			return nil, fmt.Errorf("%s is too large", name)
+		}
+		if total += len(b); total > maxManifestBytes {
+			return nil, fmt.Errorf("the source archive's manifests are larger than %d MiB together", maxManifestBytes>>20)
+		}
 		out[name] = string(b)
 	}
 	if _, ok := out["Package.swift"]; !ok {
-		return nil, errors.New("the source archive has no Package.swift at its root")
+		return nil, fmt.Errorf("the source archive has no Package.swift in its top-level directory %s", top)
 	}
 	return out, nil
 }

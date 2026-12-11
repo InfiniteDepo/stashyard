@@ -4,7 +4,9 @@ package cran
 
 import (
 	"bytes"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseFile(t *testing.T) {
@@ -84,7 +86,33 @@ func TestIndexRecordAndDescription(t *testing.T) {
 }
 
 func TestNewer(t *testing.T) {
-	if !newer("1.10", "1.9") || !newer("1.0-2", "1.0-1") || newer("1.0", "1.0") || !newer("1.0.1", "1.0") {
+	if !newer("1.10", "1.9") || !newer("1.0-2", "1.0-1") || newer("1.0", "1.0") || !newer("1.0.1", "1.0") ||
+		!newer("1.0-1", "1.0") || !newer("0.9-12", "0.9.2") {
 		t.Error("R version order wrong")
+	}
+}
+
+func TestDCFLinear(t *testing.T) {
+	big := "Package: a\nDescription: x\n" + strings.Repeat(" y\n", 300000) + "Version: 1.0\n"
+	start := time.Now()
+	recs, err := parseDCF([]byte(big))
+	if err != nil || len(recs) != 1 || recs[0].get("Version") != "1.0" {
+		t.Fatalf("parseDCF = %d records, %v", len(recs), err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("parseDCF took %v", d)
+	}
+	if _, err := parseDCF([]byte("Package: a\n" + strings.Repeat("A: b\n", maxFields))); err == nil {
+		t.Error("a record with too many fields accepted")
+	}
+	if _, err := parseDCF([]byte("Package: a\nDescription: x\n" + strings.Repeat(" "+strings.Repeat("y", 1000)+"\n", maxRecord/1000))); err == nil {
+		t.Error("a record over the size cap accepted")
+	}
+}
+
+func TestDuplicateDescriptionFields(t *testing.T) {
+	recs, _ := parseDCF([]byte("Package: a\nVersion: 1.0\nVersion: 2.0\n"))
+	if checkDescription(recs[0], pkgFile{dir: srcDir, name: "a", version: "1.0"}) == nil {
+		t.Error("a DESCRIPTION with two versions accepted")
 	}
 }

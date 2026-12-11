@@ -159,9 +159,10 @@ func NormalizeName(ecosystem, name string) string {
 	switch baseEcosystem(ecosystem) {
 	case "PyPI":
 		return pypiSep.ReplaceAllString(strings.ToLower(name), "-")
-	case "NuGet", "Packagist", "ConanCenter", "Go":
+	case "NuGet", "Packagist", "ConanCenter", "Go", "SwiftURL":
 		// Go module paths are case-sensitive, but package URLs lower-case the golang namespace
 		// (github.com/BurntSushi/toml becomes github.com/burntsushi/toml), so both sides are compared in lower case.
+		// SwiftURL names are repository URLs (github.com/ReactiveX/RxSwift), which Swift package URLs lower-case.
 		return strings.ToLower(name)
 	}
 	return name
@@ -202,9 +203,45 @@ func comparerFor(ecosystem string) comparer {
 	case "Packagist":
 		c := wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 		return func(a, b string) (int, bool) { return c(composerPatch(a), composerPatch(b)) }
-	default: // NuGet, Packagist, ConanCenter, CRAN and others with dotted numeric versions
+	case "CRAN":
+		return compareCRAN
+	default: // NuGet, ConanCenter and others with dotted numeric versions
 		return wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 	}
+}
+
+// cranSep separates the numbers of an R package version.
+var cranSep = regexp.MustCompile(`[.-]`)
+
+// compareCRAN compares R package versions as R does (package_version): numbers separated by "." or "-", compared
+// one by one as integers, a version that is a prefix of another sorting lower (1.0 < 1.0-1 < 1.0.2). None is a
+// pre-release.
+func compareCRAN(a, b string) (int, bool) {
+	parse := func(v string) ([]int, bool) {
+		var out []int
+		for _, p := range cranSep.Split(v, -1) {
+			n, err := strconv.Atoi(p)
+			if err != nil || p[0] < '0' || p[0] > '9' {
+				return nil, false
+			}
+			out = append(out, n)
+		}
+		return out, true
+	}
+	va, ok := parse(a)
+	if !ok {
+		return 0, false
+	}
+	vb, ok := parse(b)
+	if !ok {
+		return 0, false
+	}
+	for i := 0; i < len(va) && i < len(vb); i++ {
+		if c := cmpInt(va[i], vb[i]); c != 0 {
+			return c, true
+		}
+	}
+	return cmpInt(len(va), len(vb)), true
 }
 
 var composerPatchRE = regexp.MustCompile(`(?i)[-.]?(?:p|patch)(\d+)$`)

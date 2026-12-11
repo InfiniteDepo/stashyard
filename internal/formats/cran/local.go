@@ -117,8 +117,16 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	_, _ = fmt.Fprintf(w, "uploaded %s %s to %s\n", f.name, f.version, target.Name)
 }
 
-// checkDescription checks a package's DESCRIPTION against its file.
+// checkDescription checks a package's DESCRIPTION against its file. A field given twice is refused: R reads the
+// last, the index the first.
 func checkDescription(desc record, f pkgFile) error {
+	seen := map[string]bool{}
+	for _, fl := range desc {
+		if seen[fl.Key] {
+			return fmt.Errorf("DESCRIPTION gives %s more than once", fl.Key)
+		}
+		seen[fl.Key] = true
+	}
 	if got := desc.get("Package"); got != f.name {
 		return fmt.Errorf("DESCRIPTION names the package %q, the file name %q", got, f.name)
 	}

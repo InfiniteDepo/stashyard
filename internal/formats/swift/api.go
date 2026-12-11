@@ -3,6 +3,7 @@
 package swift
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -292,7 +293,7 @@ func (h *handler) identifiers(w http.ResponseWriter, r *http.Request, rp *repo.R
 		h.fail(w, fmt.Errorf("%w: give the repository's url", httpx.ErrBadRequest))
 		return
 	}
-	found, err := h.collectIdentifiers(r, rp, repoURL, 0, nil)
+	found, err := h.collectIdentifiers(r, rp, repoURL, 0, nil, false)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -304,7 +305,11 @@ func (h *handler) identifiers(w http.ResponseWriter, r *http.Request, rp *repo.R
 	writeJSON(w, map[string][]string{"identifiers": found})
 }
 
-func (h *handler) collectIdentifiers(r *http.Request, rp *repo.Repository, repoURL string, depth int, chain []*repo.Repository) ([]string, error) {
+// collectIdentifiers finds the packages in rp that come from a source repository, those the caller may read.
+// Through a virtual repository, remote members are not asked when a local member (at any depth) has a package from
+// the source repository, whatever the caller may read, and a remote's package that a local member hosts is left
+// out (dependency confusion).
+func (h *handler) collectIdentifiers(r *http.Request, rp *repo.Repository, repoURL string, depth int, chain []*repo.Repository, localOnly bool) ([]string, error) {
 	ctx := r.Context()
 	chain = append(slices.Clip(chain), rp)
 	var out []string
@@ -315,28 +320,17 @@ func (h *handler) collectIdentifiers(r *http.Request, rp *repo.Repository, repoU
 	}
 	switch rp.Kind {
 	case repo.Local:
-		want := normalizeRepoURL(repoURL)
-		items, err := h.listAll(ctx, rp.ID, "")
+		ps, err := h.localIdentifiers(ctx, rp, repoURL)
 		if err != nil {
 			return nil, err
 		}
-		for _, a := range items {
-			parts := strings.Split(a.Path, "/")
-			var m struct {
-				Metadata struct {
-					RepositoryURLs []string `json:"repositoryURLs"`
-				} `json:"metadata"`
-			}
-			if len(parts) != 3 || json.Unmarshal(a.Metadata, &m) != nil {
-				continue
-			}
-			for _, u := range m.Metadata.RepositoryURLs {
-				if p, ok := parsePkg(parts[0], parts[1]); ok && normalizeRepoURL(u) == want {
-					add(p)
-				}
-			}
+		for _, p := range ps {
+			add(p)
 		}
 	case repo.Remote:
+		if localOnly {
+			return nil, nil
+		}
 		ps, err := h.remoteIdentifiers(ctx, rp, repoURL)
 		if err != nil {
 			return nil, err
@@ -348,17 +342,97 @@ func (h *handler) collectIdentifiers(r *http.Request, rp *repo.Repository, repoU
 		if depth >= maxVirtualDepth {
 			return nil, nil
 		}
-		for _, m := range h.allMembers(ctx, rp) {
-			got, err := h.collectIdentifiers(r, m, repoURL, depth+1, chain)
+		members := h.allMembers(ctx, rp)
+		if !localOnly {
+			answered, err := h.localAnswers(ctx, members, repoURL, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			localOnly = answered
+		}
+		for _, m := range members {
+			got, err := h.collectIdentifiers(r, m, repoURL, depth+1, chain, localOnly)
 			if err != nil {
 				return nil, err
 			}
 			for _, id := range got {
-				if !slices.Contains(out, id) {
-					out = append(out, id)
+				if slices.Contains(out, id) {
+					continue
 				}
+				if m.Kind != repo.Local {
+					// A remote's package (possibly through a nested virtual repository) that a local member hosts.
+					p, ok := parseID(id)
+					if !ok {
+						continue
+					}
+					hosted, err := h.hosts(ctx, members, p, depth+1)
+					if err != nil {
+						return nil, err
+					}
+					if hosted && !h.hostedBy(ctx, m, p, depth+1) {
+						continue
+					}
+				}
+				out = append(out, id)
 			}
 		}
 	}
 	return out, nil
+}
+
+// hostedBy reports whether m itself (a virtual repository's local members) hosts p: its identity is then local.
+func (h *handler) hostedBy(ctx context.Context, m *repo.Repository, p pkg, depth int) bool {
+	if m.Kind != repo.Virtual {
+		return false
+	}
+	ok, err := h.hosts(ctx, h.allMembers(ctx, m), p, depth+1)
+	return err == nil && ok
+}
+
+// localIdentifiers returns the packages of a local repository whose releases list the source repository.
+func (h *handler) localIdentifiers(ctx context.Context, rp *repo.Repository, repoURL string) ([]pkg, error) {
+	want := normalizeRepoURL(repoURL)
+	items, err := h.listAll(ctx, rp.ID, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []pkg
+	for _, a := range items {
+		parts := strings.Split(a.Path, "/")
+		var m struct {
+			Metadata struct {
+				RepositoryURLs []string `json:"repositoryURLs"`
+			} `json:"metadata"`
+		}
+		if len(parts) != 3 || json.Unmarshal(a.Metadata, &m) != nil {
+			continue
+		}
+		for _, u := range m.Metadata.RepositoryURLs {
+			if p, ok := parsePkg(parts[0], parts[1]); ok && normalizeRepoURL(u) == want && !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, nil
+}
+
+// localAnswers reports whether a local repository among members (or nested in virtual members) has a package from
+// the source repository, whatever the caller may read.
+func (h *handler) localAnswers(ctx context.Context, members []*repo.Repository, repoURL string, depth int) (bool, error) {
+	for _, m := range members {
+		switch m.Kind {
+		case repo.Local:
+			ps, err := h.localIdentifiers(ctx, m, repoURL)
+			if err != nil || len(ps) > 0 {
+				return len(ps) > 0, err
+			}
+		case repo.Virtual:
+			if depth < maxVirtualDepth {
+				if ok, err := h.localAnswers(ctx, h.allMembers(ctx, m), repoURL, depth+1); err != nil || ok {
+					return ok, err
+				}
+			}
+		}
+	}
+	return false, nil
 }

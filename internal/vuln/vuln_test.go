@@ -161,6 +161,9 @@ func TestAffectedMatch(t *testing.T) {
 	if NormalizeName("Go", "github.com/BurntSushi/toml") != "github.com/burntsushi/toml" {
 		t.Error("Go names are not compared in lower case")
 	}
+	if NormalizeName("SwiftURL", "github.com/ReactiveX/RxSwift") != "github.com/reactivex/rxswift" {
+		t.Error("SwiftURL names are not compared in lower case")
+	}
 	// RPM with an epoch: a patched epoch-1 build is not affected by a fix written with its epoch.
 	r := Affected{Ecosystem: "AlmaLinux:9", Ranges: []Range{{Type: "ECOSYSTEM", Events: ev("i", "0", "f", "1:3.0.7-24.el9")}}}
 	pkg, _ := ParsePURL("pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1")
@@ -497,5 +500,27 @@ func TestCondaVersionOrder(t *testing.T) {
 	}
 	if _, ok := CompareVersions("conda", "1.0 beta", "1.0"); ok {
 		t.Error("a version with a space parses")
+	}
+}
+
+func TestCRANVersionOrder(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.0-1", "1.0", 1}, {"0.9-12", "0.9.2", 1}, {"1.10", "1.9", 1}, {"1.0.0", "1.0-0", 0},
+		{"1.0", "1.0.1", -1}, {"2.5-1", "2.5.1", 0}, {"0.3-0", "0.12", -1},
+	} {
+		if got, ok := CompareVersions("CRAN", tc.a, tc.b); !ok || got != tc.want {
+			t.Errorf("CompareVersions(CRAN, %s, %s) = %d, %v; want %d", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	for _, bad := range []string{"1.0a", "1..0", "+1.0", "1.0-"} {
+		if _, ok := CompareVersions("CRAN", bad, "1.0"); ok {
+			t.Errorf("CompareVersions(CRAN, %s) parsed", bad)
+		}
+	}
+	if IsPrerelease("CRAN", "1.0-1") {
+		t.Error("1.0-1 is a CRAN release")
 	}
 }

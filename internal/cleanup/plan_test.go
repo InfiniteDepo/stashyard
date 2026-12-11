@@ -303,3 +303,14 @@ func TestCRANVersionsKeptPerDirectory(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "src/contrib/R6_2.6.1.tar.gz")
 }
+
+func TestSwiftVersionsKeptPerPackage(t *testing.T) {
+	// Two packages whose uploaders name the same source repository: each keeps its own newest release.
+	items := []Item{
+		item(1, "mona/linkedlist/1.0.0.zip", 1, "pkg:swift/github.com/mona/linkedlist@1.0.0"),
+		item(2, "mona/linkedlist/1.1.0.zip", 2, "pkg:swift/github.com/mona/linkedlist@1.1.0"),
+		item(3, "other/copy/2.0.0.zip", 3, "pkg:swift/github.com/mona/linkedlist@2.0.0"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "mona/linkedlist/1.0.0.zip")
+}

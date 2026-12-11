@@ -44,33 +44,73 @@ func (rec record) get(key string) string {
 	return ""
 }
 
+// count returns how many times a field appears in the record.
+func (rec record) count(key string) int {
+	n := 0
+	for _, f := range rec {
+		if f.Key == key {
+			n++
+		}
+	}
+	return n
+}
+
+const (
+	// maxRecord caps a DCF record's size, and maxFields its fields.
+	maxRecord = 8 << 20
+	maxFields = 1000
+)
+
 // parseDCF reads records in Debian control file format, as R writes DESCRIPTION files and indexes: "Key: value"
-// lines, continuation lines starting with whitespace, records separated by blank lines.
+// lines, continuation lines starting with whitespace, records separated by blank lines. Its work is linear in the
+// input: a field's continuation lines are joined once, when the field ends.
 func parseDCF(b []byte) ([]record, error) {
 	var out []record
 	var cur record
-	for i, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+	var lines []string // the current field's value, line by line
+	size := 0
+	endField := func() {
+		if len(lines) > 0 {
+			cur[len(cur)-1].Value = strings.Join(lines, "\n")
+			lines = lines[:0]
+		}
+	}
+	endRecord := func() {
+		endField()
+		if cur != nil {
+			out, cur = append(out, cur), nil
+		}
+		size = 0
+	}
+	for i, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if size += len(line) + 1; size > maxRecord {
+			return nil, fmt.Errorf("line %d: a record larger than %d MiB", i+1, maxRecord>>20)
+		}
 		switch {
 		case strings.TrimSpace(line) == "":
-			if cur != nil {
-				out, cur = append(out, cur), nil
-			}
+			endRecord()
 		case line[0] == ' ' || line[0] == '\t':
 			if cur == nil {
 				return nil, fmt.Errorf("line %d: a continuation line outside a field", i+1)
 			}
-			cur[len(cur)-1].Value += "\n" + line
+			if len(lines) == 0 {
+				lines = append(lines, cur[len(cur)-1].Value)
+			}
+			lines = append(lines, line)
 		default:
+			endField()
 			k, v, ok := strings.Cut(line, ":")
 			if !ok || k == "" || strings.ContainsAny(k, " \t") {
 				return nil, fmt.Errorf("line %d: not a field", i+1)
 			}
+			if len(cur) >= maxFields {
+				return nil, fmt.Errorf("line %d: a record with more than %d fields", i+1, maxFields)
+			}
 			cur = append(cur, field{Key: k, Value: strings.TrimLeft(v, " \t")})
 		}
 	}
-	if cur != nil {
-		out = append(out, cur)
-	}
+	endRecord()
 	return out, nil
 }
 
@@ -273,14 +313,14 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, de
 }
 
 // memo keeps a few parsed remote indexes, by their cached copy's digest: CRAN's source index has over 20,000
-// entries, too many to parse on every request.
+// entries, too many to read and parse on every request.
 type memo struct {
 	mu    sync.Mutex
 	m     map[string][]record
 	order []string
 }
 
-const memoSize = 8
+const memoSize = 4
 
 func newMemo() *memo { return &memo{m: map[string][]record{}} }
 

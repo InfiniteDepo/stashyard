@@ -101,8 +101,9 @@ var unscopedTypes = map[string]bool{"cocoapods": true}
 
 // folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
 // a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest
-// binary for one R version says nothing of another.
-var folderScopedTypes = map[string]bool{"cran": true}
+// binary for one R version says nothing of another; a Swift release's package URL names the source repository its
+// uploader gives, so its folder (<scope>/<name>) keeps one package's releases from counting against another's.
+var folderScopedTypes = map[string]bool{"cran": true, "swift": true}
 
 // distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
 // distribution or branch and component, a module's system, a provider's registry), architecture and operating

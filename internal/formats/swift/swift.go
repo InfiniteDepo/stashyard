@@ -164,6 +164,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.fail(w, fmt.Errorf("%w: %s %s", httpx.ErrNotFound, r.Method, r.URL.Path))
 }
 
+// parseID reads a package identifier, scope.name.
+func parseID(id string) (pkg, bool) {
+	scope, name, ok := strings.Cut(id, ".")
+	if !ok {
+		return pkg{}, false
+	}
+	return parsePkg(scope, name)
+}
+
 func parsePkg(scope, name string) (pkg, bool) {
 	scope, name = strings.ToLower(scope), strings.ToLower(name)
 	return pkg{scope, name}, scopeRE.MatchString(scope) && nameRE.MatchString(name)

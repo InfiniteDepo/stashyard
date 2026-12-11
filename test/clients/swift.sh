@@ -67,8 +67,8 @@ docker run --rm --network host --add-host "$HOST:127.0.0.1" -v "$WORK/certs/cert
 	-e TOKEN="$TOKEN" -e VERSION="$VERSION" -e REGISTRY="https://$HOST:$PORT/swift" "$SWIFT" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cp /certs/cert.pem /usr/local/share/ca-certificates/stashyard-test.crt && update-ca-certificates >/dev/null 2>&1
-# swift package archive-source (run by publish) needs zip.
-(apt-get update -qq && apt-get install -y -qq zip unzip) >/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "install zip"; }
+# swift package archive-source (run by publish) needs zip; curl checks a publish the CLI aborted after.
+(apt-get update -qq && apt-get install -y -qq zip unzip curl) >/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "install zip"; }
 # SwiftPM keeps registry credentials in ~/.netrc: an API key (here the bootstrap token) as a token.
 # (Foundation on Linux can abort as login exits, after it has stored the credentials.)
 swift package-registry login "$REGISTRY/swifts" --token "$TOKEN" --no-confirm >/tmp/login.log 2>&1 ||
@@ -84,11 +84,27 @@ let package = Package(name: "LinkedList", products: [.library(name: "LinkedList"
 EOF
 echo "public let hello = \"hello from stashyard\"" > Sources/LinkedList/LinkedList.swift
 echo "{\"description\":\"A test package\",\"repositoryURLs\":[\"https://github.com/mona/LinkedList.git\"]}" > package-metadata.json
-mkdir -p /tmp/scratch1 /tmp/scratch2
-swift package-registry publish mona.LinkedList "$VERSION" --url "$REGISTRY/swifts" --scratch-directory /tmp/scratch1 >/tmp/publish.log 2>&1 ||
-	{ cat /tmp/publish.log; fail "publish"; }
-swift package-registry publish mona.LinkedList "$VERSION" --url "$REGISTRY/swifts" --scratch-directory /tmp/scratch2 >/tmp/publish.log 2>&1 ||
-	{ cat /tmp/publish.log; fail "publish again"; }
+# Foundation on Linux can abort (a _MultiHandle retain count) as the CLI exits, after the release is published:
+# such an abort counts as a publish if the registry has the release, and is retried (up to 3 times) if not. Any
+# other failure (a refused publish) fails at once.
+publish() {
+	for attempt in 1 2 3; do
+		rm -rf "$1" && mkdir -p "$1"
+		rc=0
+		swift package-registry publish mona.LinkedList "$VERSION" --url "$REGISTRY/swifts" --scratch-directory "$1" >/tmp/publish.log 2>&1 || rc=$?
+		[ "$rc" = 0 ] && return 0
+		cat /tmp/publish.log
+		if [ "$rc" -lt 128 ] && ! grep -q "non-zero retain count" /tmp/publish.log; then
+			return 1
+		fi
+		curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.swift.registry.v1+json" \
+			"$REGISTRY/swifts/mona/linkedlist/$VERSION" && { echo "(the CLI aborted after publishing; the release is stored)"; return 0; }
+		echo "publish aborted before the release was stored (attempt $attempt)"
+	done
+	return 1
+}
+publish /tmp/scratch1 || fail "publish"
+publish /tmp/scratch2 || fail "publish again"
 
 echo "== resolve, build and run an app through the virtual repository"
 mkdir -p /tmp/app/Sources/App && cd /tmp/app

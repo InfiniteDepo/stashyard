@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,8 +50,8 @@ func zipOf(t *testing.T, files map[string]string) []byte {
 
 func TestReadManifests(t *testing.T) {
 	for _, files := range []map[string]string{
-		{"Package.swift": "// swift-tools-version:5.9\n", "Package@swift-5.8.swift": "// swift-tools-version:5.8\n", "Sources/A/a.swift": ""},
 		{"Lib-1.0.0/Package.swift": "// swift-tools-version:5.9\n", "Lib-1.0.0/Package@swift-5.8.swift": "x", "Lib-1.0.0/Sources/A/a.swift": ""},
+		{"./Lib/Package.swift": "// swift-tools-version:5.9\n", "./Lib/Package@swift-5.8.swift": "x"},
 	} {
 		z := zipOf(t, files)
 		m, err := readManifests(bytes.NewReader(z), int64(len(z)))
@@ -62,6 +63,8 @@ func TestReadManifests(t *testing.T) {
 		{"Sources/A/a.swift": ""},
 		{"a/Package.swift": "x", "b/Package.swift": "y"},
 		{"Lib/Sub/Package.swift": "x"},
+		{"Package.swift": "x"}, // at the root: SwiftPM would strip a directory that is not there
+		{"Lib/Package.swift": "x", "README.md": ""},
 	} {
 		z := zipOf(t, files)
 		if _, err := readManifests(bytes.NewReader(z), int64(len(z))); err == nil {
@@ -70,6 +73,33 @@ func TestReadManifests(t *testing.T) {
 	}
 	if _, err := readManifests(bytes.NewReader([]byte("not a zip")), 9); err == nil {
 		t.Error("readManifests read a non-zip")
+	}
+	many := map[string]string{"Lib/Package.swift": "x"}
+	for i := range maxManifests {
+		many[fmt.Sprintf("Lib/Package@swift-5.%d.swift", i)] = "x"
+	}
+	z := zipOf(t, many)
+	if _, err := readManifests(bytes.NewReader(z), int64(len(z))); err == nil {
+		t.Error("readManifests read more than maxManifests manifests")
+	}
+	big := strings.Repeat("x", maxManifest)
+	large := map[string]string{"Lib/Package.swift": big}
+	for i := range maxManifestBytes / maxManifest {
+		large[fmt.Sprintf("Lib/Package@swift-6.%d.swift", i)] = big
+	}
+	z = zipOf(t, large)
+	if _, err := readManifests(bytes.NewReader(z), int64(len(z))); err == nil {
+		t.Error("readManifests read more than maxManifestBytes")
+	}
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for range 2 {
+		w, _ := zw.Create("Lib/Package.swift")
+		_, _ = w.Write([]byte("x"))
+	}
+	_ = zw.Close()
+	if _, err := readManifests(bytes.NewReader(b.Bytes()), int64(b.Len())); err == nil {
+		t.Error("readManifests read Package.swift twice")
 	}
 }
 

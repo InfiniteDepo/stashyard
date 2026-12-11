@@ -72,6 +72,12 @@ func TestSwiftRepository(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/remote/lib":
+			// Two pages, as registries may page their release lists.
+			if r.URL.Query().Get("page") == "2" {
+				_, _ = w.Write([]byte(`{"releases":{"0.9.0":{"url":"x"}}}`))
+				return
+			}
+			w.Header().Set("Link", `<`+"/remote/lib?page=2"+`>; rel="next"`)
 			_, _ = w.Write([]byte(`{"releases":{"1.0.0":{"url":"x"},"1.1.0":{"url":"x"},"2.0.0":{"url":"x","problem":{"status":410}}}}`))
 		case "/remote/lib/1.0.0":
 			_, _ = w.Write([]byte(release("remote.lib", "1.0.0", sha256Hex(remoteZip))))
@@ -88,8 +94,13 @@ func TestSwiftRepository(t *testing.T) {
 		case "/mona/linkedlist/9.0.0.zip":
 			_, _ = w.Write(remoteZip)
 		case "/identifiers":
-			if r.URL.Query().Get("url") == "https://github.com/example-org/lib" {
+			switch r.URL.Query().Get("url") {
+			case "https://github.com/example-org/lib":
 				_, _ = w.Write([]byte(`{"identifiers":["remote.lib"]}`))
+				return
+			case "git@github.com:mona/LinkedList.git":
+				// The upstream claims the local package's source repository for a package of its own.
+				_, _ = w.Write([]byte(`{"identifiers":["acme.lib"]}`))
 				return
 			}
 			http.NotFound(w, r)
@@ -126,7 +137,7 @@ func TestSwiftRepository(t *testing.T) {
 		t.Errorf("Location = %q", r.hdr.Get("Location"))
 	}
 	mustDo(t, 201, "PUT", put, body, hdr) // the same archive again
-	other, octype := swiftPublish(t, swiftZip(t, map[string]string{"Package.swift": "// changed\n"}), "")
+	other, octype := swiftPublish(t, swiftZip(t, map[string]string{"LinkedList/Package.swift": "// changed\n"}), "")
 	hdr["Content-Type"] = octype
 	if r := mustDo(t, 409, "PUT", put, other, hdr); r.hdr.Get("Content-Type") != "application/problem+json" {
 		t.Errorf("conflict type = %q", r.hdr.Get("Content-Type"))
@@ -184,15 +195,16 @@ func TestSwiftRepository(t *testing.T) {
 	if !bytes.Equal(r.body, archive) || r.hdr.Get("Digest") != "sha-256="+base64.StdEncoding.EncodeToString(sum) {
 		t.Errorf("archive differs, Digest %q", r.hdr.Get("Digest"))
 	}
-	if r := mustDo(t, 200, "GET", b+"/swift/swifts/identifiers?url=git@github.com:mona/LinkedList.git", "", admin); !strings.Contains(string(r.body), `"mona.linkedlist"`) {
+	if r := mustDo(t, 200, "GET", b+"/swift/swifts/identifiers?url=git@github.com:mona/LinkedList.git", "", admin); !strings.Contains(string(r.body), `"mona.linkedlist"`) ||
+		strings.Contains(string(r.body), "acme") {
 		t.Errorf("identifiers = %s", r.body)
 	}
 
 	// The remote: documents cached, archives fetched once and checked.
 	rels.Releases = nil
 	mustDo(t, 200, "GET", a+"/swift/swift-remote/remote/lib", "", admin).json(t, &rels)
-	if len(rels.Releases) != 2 {
-		t.Errorf("remote releases (the withdrawn 2.0.0 left out) = %+v", rels)
+	if _, paged := rels.Releases["0.9.0"]; len(rels.Releases) != 3 || !paged {
+		t.Errorf("remote releases (both pages, the withdrawn 2.0.0 left out) = %+v", rels)
 	}
 	for _, n := range []string{a, b} {
 		if r := mustDo(t, 200, "GET", n+"/swift/swifts/remote/lib/1.0.0.zip", "", admin); !bytes.Equal(r.body, remoteZip) {

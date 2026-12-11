@@ -109,7 +109,8 @@ func readUpload(ctx context.Context, u *blob.Upload, limit int64) ([]byte, error
 // cachedDoc returns an upstream document cached at p: kept for ttl (or for good), fetched once across the cluster
 // when missing or older, served from cache when the upstream is unreachable. A document check refuses never
 // replaces the cached one, and a cached copy that fails the check counts as missing.
-func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link, accept string, ttl time.Duration, check func([]byte) error) ([]byte, error) {
+// A paged document (a registry's release list) is followed through its Link rel="next" pages and kept merged.
+func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link, accept string, ttl time.Duration, paged bool, check func([]byte) error) ([]byte, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 		return nil, err
@@ -142,7 +143,7 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link, a
 		return err == nil && fresh(a), err
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
-		u, _, err := h.svc.Fetcher.Download(ctx, up, link, blob.Expect{Size: -1, MaxSize: maxDoc})
+		u, resp, err := h.svc.Fetcher.Download(ctx, up, link, blob.Expect{Size: -1, MaxSize: maxDoc})
 		if err != nil {
 			return err
 		}
@@ -153,6 +154,18 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link, a
 		}
 		if err := check(b); err != nil {
 			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+		}
+		if next := linkNext(resp.Link); paged && next != "" {
+			merged, err := h.releasePages(ctx, rp, up, link, b, next)
+			if err != nil {
+				return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+			}
+			mu, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(merged), blob.Expect{Size: int64(len(merged)), MaxSize: maxDoc})
+			if err != nil {
+				return err
+			}
+			defer mu.Discard(ctx)
+			u = mu
 		}
 		_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/octet-stream", Overwrite: true})
 		return err
@@ -211,6 +224,75 @@ func gitTags(b []byte) ([]string, error) {
 	return tags, nil
 }
 
+// maxPages caps the pages of a release list that are followed.
+const maxPages = 20
+
+// linkNext extracts the target of a rel="next" Link header.
+func linkNext(h string) string {
+	for part := range strings.SplitSeq(h, ",") {
+		target, params, _ := strings.Cut(part, ";")
+		for p := range strings.SplitSeq(params, ";") {
+			if k, v, _ := strings.Cut(strings.TrimSpace(p), "="); strings.EqualFold(k, "rel") && strings.Trim(v, `"`) == "next" {
+				target = strings.TrimSpace(target)
+				if strings.HasPrefix(target, "<") && strings.HasSuffix(target, ">") {
+					return target[1 : len(target)-1]
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// releasePages follows a release list's further pages (on the upstream's own host, at most maxPages in all) and
+// returns the list with the releases of every page.
+func (h *handler) releasePages(ctx context.Context, rp *repo.Repository, up remote.Upstream, link string, first []byte, next string) ([]byte, error) {
+	var doc struct {
+		Releases map[string]json.RawMessage `json:"releases"`
+	}
+	if err := json.Unmarshal(first, &doc); err != nil {
+		return nil, err
+	}
+	base, err := url.Parse(rp.Remote.URL)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := url.Parse(link)
+	if err != nil {
+		return nil, err
+	}
+	for page := 2; next != ""; page++ {
+		if page > maxPages {
+			return nil, fmt.Errorf("the release list has more than %d pages", maxPages)
+		}
+		u, err := cur.Parse(next)
+		if err != nil || u.Scheme != base.Scheme || u.Host != base.Host {
+			return nil, fmt.Errorf("the release list's next page %q is not on the upstream", next)
+		}
+		dl, resp, err := h.svc.Fetcher.Download(ctx, up, u.String(), blob.Expect{Size: -1, MaxSize: maxDoc})
+		if err != nil {
+			return nil, err
+		}
+		b, err := readUpload(ctx, dl, maxDoc)
+		dl.Discard(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var more struct {
+			Releases map[string]json.RawMessage `json:"releases"`
+		}
+		if json.Unmarshal(b, &more) != nil || more.Releases == nil {
+			return nil, fmt.Errorf("page %d is not a release list", page)
+		}
+		for v, rel := range more.Releases {
+			if _, dup := doc.Releases[v]; !dup {
+				doc.Releases[v] = rel
+			}
+		}
+		cur, next = u, linkNext(resp.Link)
+	}
+	return json.Marshal(doc)
+}
+
 // releasesDoc is a registry's list of a package's releases.
 type releasesDoc struct {
 	Releases map[string]struct {
@@ -227,7 +309,7 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, p pkg
 	out := map[string]string{}
 	if githubMode(rp) {
 		link := upstreamURL(rp, p.path()+".git/info/refs?service=git-upload-pack")
-		b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/refs", link, "", metadataTTL(rp), func(b []byte) error {
+		b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/refs", link, "", metadataTTL(rp), false, func(b []byte) error {
 			_, err := gitTags(b)
 			return err
 		})
@@ -248,7 +330,7 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, p pkg
 		}
 		return out, nil
 	}
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/releases.json", upstreamURL(rp, p.path()), jsonType, metadataTTL(rp), func(b []byte) error {
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/releases.json", upstreamURL(rp, p.path()), jsonType, metadataTTL(rp), true, func(b []byte) error {
 		var d releasesDoc
 		if json.Unmarshal(b, &d) != nil || d.Releases == nil {
 			return errors.New("not a release list")
@@ -291,7 +373,7 @@ type resource struct {
 
 // remoteReleaseDoc returns a registry upstream's metadata of a release (kept for good: a release never changes).
 func (h *handler) remoteReleaseDoc(ctx context.Context, rp *repo.Repository, p pkg, version string) (*releaseDoc, error) {
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/"+version+".json", upstreamURL(rp, p.path()+"/"+version), jsonType, permanent,
+	b, err := h.cachedDoc(ctx, rp, dirMeta+"/"+p.path()+"/"+version+".json", upstreamURL(rp, p.path()+"/"+version), jsonType, permanent, false,
 		func(b []byte) error {
 			var d releaseDoc
 			if json.Unmarshal(b, &d) != nil || !strings.EqualFold(d.ID, p.id()) || d.Version != version {
@@ -321,7 +403,9 @@ func (d *releaseDoc) sourceArchive() *resource {
 
 // remoteArchive returns a remote release's source archive: cached, or fetched once and kept with its manifests.
 // From a registry the archive comes from the upstream (with its credentials) and is checked against the release's
-// checksum; from GitHub it is the tag's zip from codeload.github.com (without credentials).
+// checksum; from GitHub it is the tag's zip from codeload.github.com (without credentials). GitHub builds that zip
+// on request, so its first checksum is kept for good (_swift/<scope>/<name>/<version>.sha256): Package.resolved
+// files record it, and an archive fetched again (after cleanup deleted the cached one) that differs is refused.
 func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg, version string) (*artifact.Artifact, error) {
 	ap := archivePath(p, version)
 	if !allowed(rp.Remote, p) {
@@ -352,6 +436,17 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		}
 		up = remote.Upstream{Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
 		metadata, _ = json.Marshal(map[string]any{"repositoryURLs": []string{"https://github.com/" + p.path() + ".git"}})
+		pinned, err := h.svc.Artifacts.Get(ctx, rp.ID, pinPath(p, version))
+		switch {
+		case err == nil:
+			b, err := h.read(ctx, pinned, 128)
+			if err != nil {
+				return nil, err
+			}
+			checksum = strings.TrimSpace(string(b))
+		case !errors.Is(err, artifact.ErrNotFound):
+			return nil, err
+		}
 	} else {
 		d, err := h.remoteReleaseDoc(ctx, rp, p, version)
 		if err != nil {
@@ -381,7 +476,11 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		}
 		defer dl.Discard(ctx)
 		if checksum != "" && "sha256:"+checksum != dl.Digest {
-			return fmt.Errorf("%w: %s: checksum %s, the release gives %s", remote.ErrUpstream, ap, strings.TrimPrefix(dl.Digest, "sha256:"), checksum)
+			what := "the release gives"
+			if githubMode(rp) {
+				what = "GitHub's archive first had (and Package.resolved files record)"
+			}
+			return fmt.Errorf("%w: %s: checksum %s, %s %s", remote.ErrUpstream, ap, strings.TrimPrefix(dl.Digest, "sha256:"), what, checksum)
 		}
 		manifests, err := uploadManifests(ctx, dl)
 		if err != nil {
@@ -390,6 +489,17 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		b, err := json.Marshal(meta{Metadata: metadata, Manifests: manifests})
 		if err != nil {
 			return err
+		}
+		if githubMode(rp) && checksum == "" {
+			sum := strings.TrimPrefix(dl.Digest, "sha256:") + "\n"
+			pin, err := h.svc.Blobs.Ingest(ctx, strings.NewReader(sum), blob.Expect{Size: int64(len(sum))})
+			if err != nil {
+				return err
+			}
+			defer pin.Discard(ctx)
+			if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, pinPath(p, version), pin, artifact.PutOptions{ContentType: "text/plain"}); err != nil {
+				return err
+			}
 		}
 		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, ap, dl, artifact.PutOptions{ContentType: "application/zip",
 			Metadata: b, Package: &artifact.Package{PURL: purlOf(p, version, metadata)}}); err != nil {
@@ -405,6 +515,11 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		h.svc.Gate.Changed()
 	}
 	return h.svc.Artifacts.Get(ctx, rp.ID, ap)
+}
+
+// pinPath is where a GitHub archive's first checksum is kept.
+func pinPath(p pkg, version string) string {
+	return dirMeta + "/" + p.path() + "/" + version + ".sha256"
 }
 
 // githubPkg returns the package a GitHub repository URL names (https://github.com/owner/repo(.git), or
@@ -440,7 +555,7 @@ func (h *handler) remoteIdentifiers(ctx context.Context, rp *repo.Repository, re
 	}
 	sum := sha256.Sum256([]byte(repoURL))
 	b, err := h.cachedDoc(ctx, rp, dirMeta+"/identifiers/"+hex.EncodeToString(sum[:16])+".json",
-		upstreamURL(rp, "identifiers?url="+url.QueryEscape(repoURL)), jsonType, metadataTTL(rp), func(b []byte) error {
+		upstreamURL(rp, "identifiers?url="+url.QueryEscape(repoURL)), jsonType, metadataTTL(rp), false, func(b []byte) error {
 			var d struct {
 				Identifiers []string `json:"identifiers"`
 			}
