@@ -295,3 +295,57 @@ func TestPruneEvents(t *testing.T) {
 		t.Errorf("pruned %d, %v", n, err)
 	}
 }
+
+func TestExceptionRequests(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	week := 7 * 24 * time.Hour
+	in := &vuln.ExceptionRequest{Repository: "js", Package: "pkg:npm/lodash", Versions: "4.17.20",
+		Advisories: []string{"CVE-2021-23337"}, Reason: "test only", ExpiresAt: time.Now().Add(24 * time.Hour)}
+	if _, err := st.CreateRequest(ctx, &vuln.ExceptionRequest{Repository: "*", Package: "pkg:npm/lodash",
+		Advisories: []string{"*"}, Reason: "x", ExpiresAt: time.Now().Add(time.Hour)}, "dev", week); !errors.Is(err, vuln.ErrInvalid) {
+		t.Errorf("request for every repository: %v", err)
+	}
+	q, err := st.CreateRequest(ctx, in, "dev", week)
+	if err != nil || q.Status != vuln.RequestPending || q.RequestedBy != "dev" || q.Ecosystem != "npm" || q.Package != "pkg:npm/lodash" {
+		t.Fatalf("create = %+v, %v", q, err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if _, _, err := st.ApproveRequest(ctx, q.ID, "sec", vuln.RequestDecision{ExpiresAt: &past}, week); !errors.Is(err, vuln.ErrInvalid) {
+		t.Errorf("approve with a past expiry: %v", err)
+	}
+	got, e, err := st.ApproveRequest(ctx, q.ID, "sec", vuln.RequestDecision{Note: " fine "}, week)
+	if err != nil || got.Status != vuln.RequestApproved || got.DecidedBy != "sec" || got.Note != "fine" ||
+		got.ExceptionID == nil || *got.ExceptionID != e.ID || e.Approver != "sec" || e.Versions != "4.17.20" {
+		t.Fatalf("approve = %+v %+v, %v", got, e, err)
+	}
+	if _, _, err := st.ApproveRequest(ctx, q.ID, "sec", vuln.RequestDecision{}, week); !errors.Is(err, vuln.ErrDecided) {
+		t.Errorf("second approve: %v", err)
+	}
+	if _, err := st.RejectRequest(ctx, q.ID, "sec", vuln.RequestDecision{}); !errors.Is(err, vuln.ErrDecided) {
+		t.Errorf("reject approved: %v", err)
+	}
+	if _, err := st.RejectRequest(ctx, 999999, "sec", vuln.RequestDecision{}); !errors.Is(err, vuln.ErrNotFound) {
+		t.Errorf("reject missing: %v", err)
+	}
+	q2, _ := st.CreateRequest(ctx, in, "dev", week)
+	if r, err := st.RejectRequest(ctx, q2.ID, "sec", vuln.RequestDecision{Note: "no"}); err != nil || r.Status != vuln.RequestRejected {
+		t.Errorf("reject = %+v, %v", r, err)
+	}
+	if l, _ := st.ListRequests(ctx, vuln.RequestPending, 10); len(l) != 0 {
+		t.Errorf("pending = %+v", l)
+	}
+	if l, _ := st.ListRequests(ctx, "", 10); len(l) != 2 || l[0].ID != q2.ID {
+		t.Errorf("all = %+v", l)
+	}
+	// Revoking the exception keeps the request, unlinked.
+	if err := st.DeleteException(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := st.GetRequest(ctx, q.ID); err != nil || r.ExceptionID != nil {
+		t.Errorf("after revoke = %+v, %v", r, err)
+	}
+	if _, err := st.GetRequest(ctx, 999999); !errors.Is(err, vuln.ErrNotFound) {
+		t.Errorf("get missing: %v", err)
+	}
+}

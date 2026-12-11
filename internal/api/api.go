@@ -7,7 +7,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -78,6 +80,9 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerAudit(mux)
 	a.registerVuln(mux)
 	a.registerCleanup(mux)
+	a.registerSystem(mux)
+	a.registerBrowse(mux)
+	a.registerRequests(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such API endpoint"})
 	})
@@ -103,6 +108,16 @@ func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("%w: invalid JSON body: %v", httpx.ErrBadRequest, err) //nolint:errorlint // message only
+	}
+	return nil
+}
+
+// decodeOptional decodes a JSON body into v; an empty body leaves v unchanged.
+func decodeOptional(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: invalid JSON body: %v", httpx.ErrBadRequest, err) //nolint:errorlint // message only
 	}
 	return nil
@@ -248,10 +263,21 @@ func (a *api) listArtifacts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ok {
-			out.Artifacts = append(out.Artifacts, art)
+			out.Artifacts = append(out.Artifacts, forCaller(p, art))
 		}
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// forCaller hides who uploaded an artifact from anonymous callers: a user name is not public information, even in
+// a repository with anonymous read.
+func forCaller(p *auth.Principal, art *artifact.Artifact) *artifact.Artifact {
+	if p.Anonymous() && art.UploadedBy != "" {
+		c := *art
+		c.UploadedBy = ""
+		return &c
+	}
+	return art
 }
 
 type systemInfo struct {

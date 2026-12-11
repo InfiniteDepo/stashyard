@@ -4,9 +4,12 @@ package vuln
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -174,7 +177,7 @@ func intersectFold(have, list []string) []string {
 }
 
 // Message is the text a blocked client shows: what is wrong, how to fix it, and how to get an exception.
-func (d *Decision) Message(detailsURL string) string {
+func (d *Decision) Message(detailsURL, requestURL string) string {
 	var b strings.Builder
 	what := d.Path
 	if d.Package != nil {
@@ -206,8 +209,47 @@ func (d *Decision) Message(detailsURL string) string {
 	if detailsURL != "" {
 		s += " Details: " + detailsURL + "."
 	}
-	return s + " Use a fixed version, or ask someone with the scan-exception permission on " + d.Repository +
-		" to add an exception."
+	s += " Use a fixed version, or request an exception"
+	if requestURL != "" {
+		s += ": " + requestURL
+	} else {
+		s += " in the portal (Security, Exception requests)"
+	}
+	return s + "; someone with the scan-exception permission on " + d.Repository + " approves it."
+}
+
+// RequestQuery returns the query string that pre-fills the portal's exception request form for this decision:
+// the repository, the package (or the digest) and exact version, and what failed.
+func (d *Decision) RequestQuery(digest string) url.Values {
+	v := url.Values{"repository": {d.Repository}}
+	if d.Package != nil {
+		if p, err := packageurl.FromString(d.Package.PURL); err == nil {
+			p.Version = ""
+			v.Set("package", p.ToString())
+			v.Set("versions", d.Package.Version)
+		}
+	}
+	if v.Get("package") == "" && digest != "" {
+		v.Set("digest", digest)
+	}
+	var ids, rules []string
+	for _, f := range d.Findings {
+		if f.Counted {
+			ids = append(ids, f.ID)
+		}
+	}
+	for _, x := range d.Violations {
+		if x.Exception == 0 {
+			rules = append(rules, x.Rule)
+		}
+	}
+	if len(ids) > 0 {
+		v.Set("advisories", strings.Join(ids, ", "))
+	}
+	if len(rules) > 0 {
+		v.Set("rules", strings.Join(rules, ", "))
+	}
+	return v
 }
 
 func countCounted(fs []Evaluated) int {

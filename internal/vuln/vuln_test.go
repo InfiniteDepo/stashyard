@@ -269,15 +269,19 @@ func TestEvaluate(t *testing.T) {
 	if !d.Blocked || !d.Findings[0].Counted || !d.Findings[1].Counted || d.Findings[2].Counted {
 		t.Fatalf("decision = %+v", d)
 	}
-	msg := d.Message("https://registry.example.org/x")
+	msg := d.Message("https://registry.example.org/x", "https://registry.example.org/ui/security/requests?r")
 	for _, want := range []string{"lodash@4.17.20 is blocked", "npm-remote", "CVE-1 (high, fixed in 4.17.21)",
-		"CVE-2 (critical, no fixed version yet)", "Details: https://registry.example.org/x", "scan-exception"} {
+		"CVE-2 (critical, no fixed version yet)", "Details: https://registry.example.org/x",
+		"request an exception: https://registry.example.org/ui/security/requests?r", "scan-exception"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message %q lacks %q", msg, want)
 		}
 	}
 	if strings.Contains(msg, "CVE-3") {
 		t.Errorf("message lists an uncounted finding: %q", msg)
+	}
+	if q := d.RequestQuery("sha256:abc").Encode(); q != "advisories=CVE-1%2C+CVE-2&package=pkg%3Anpm%2Flodash&repository=npm-remote&versions=4.17.20" {
+		t.Errorf("request query = %s", q)
 	}
 
 	// Fixed-only ignores CVE-2; an exception (by alias) accepts CVE-1.
@@ -314,9 +318,13 @@ func TestEvaluate(t *testing.T) {
 	if !d.Blocked || len(d.Violations) != 2 || d.Violations[0].Rule != RuleLicense || d.Violations[1].Rule != RuleMinAge {
 		t.Fatalf("rules = %+v", d)
 	}
-	if msg := d.Message(""); !strings.Contains(msg, "p is blocked") || !strings.Contains(msg, "AGPL-3.0-only is denied") ||
-		!strings.Contains(msg, "minimum age is 72h0m0s") || strings.Contains(msg, "Details") {
+	if msg := d.Message("", ""); !strings.Contains(msg, "p is blocked") || !strings.Contains(msg, "AGPL-3.0-only is denied") ||
+		!strings.Contains(msg, "minimum age is 72h0m0s") || strings.Contains(msg, "Details") ||
+		!strings.Contains(msg, "in the portal (Security, Exception requests)") {
 		t.Errorf("rules message = %q", msg)
+	}
+	if q := d.RequestQuery("sha256:abc").Encode(); q != "digest=sha256%3Aabc&repository=r&rules=license%2C+min-age" {
+		t.Errorf("rules request query = %s", q)
 	}
 	waive := &Exception{ID: 9, Repository: "r", Digest: "sha256:abc", Rules: []string{RuleLicense, RuleMinAge}, ExpiresAt: now.Add(time.Hour)}
 	s2.Digest = "sha256:abc"

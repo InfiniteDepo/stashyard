@@ -204,6 +204,7 @@ func TestPolicy(t *testing.T) {
 	}
 	for _, bad := range []*iam.Target{
 		{Name: "a"},
+		{Name: "new", Repositories: []string{"*"}},
 		{Name: "b", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "dave", Group: "readers", Actions: []iam.Action{iam.Read}}}},
 		{Name: "c", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "dave", Actions: []iam.Action{"fly"}}}},
 		{Name: "d", Repositories: []string{"*"}, Grants: []iam.Grant{{User: "ghost", Actions: []iam.Action{iam.Read}}}},

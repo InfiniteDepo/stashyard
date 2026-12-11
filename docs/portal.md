@@ -1,0 +1,60 @@
+# Web portal
+
+The portal is served by every node at `/ui/`; `/` redirects there. It is built into the binary, so there is nothing
+to deploy separately. It uses only the [REST API](../api/openapi.yaml), with the same permissions as any other
+client: a page or button you lack the permission for is hidden or refused by the server.
+
+## Signing in
+
+The sign-in page lists the enabled methods: a local username and password, and a button for each OIDC and SAML
+provider (see [configuration](configuration.md)). A sign-in creates a session cookie; every request that changes
+something also sends the header `X-Stashyard-Request: 1`, which a cross-site page cannot set.
+
+## Pages
+
+| Page | What it does | Who sees it |
+| --- | --- | --- |
+| Home | Repositories you can read, and search | everyone |
+| Search | Artifacts whose path or package URL contains the text, across the repositories you can read | everyone |
+| Repositories | List, create, edit and delete repositories, including their vulnerability policy | list: everyone; changes: admins |
+| Repository → Browse | Folders and files, with size, count and last change | readers |
+| Repository → Set me up | Copy-paste snippets for the repository's clients, with the server's public URL | readers |
+| Repository → Upload | Upload files, with a progress bar per file | writers of local repositories |
+| Repository → Security | Vulnerability findings, blocked downloads and the SBOM | readers |
+| Repository → Cleanup | Edit the rules, preview what they would delete, run them now | repository managers |
+| Repository → Trash | Deleted artifacts; restore or purge | repository managers |
+| Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, legal hold, download link | readers |
+| Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
+| Security | Advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
+| Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
+| System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, audit log | admins |
+| Account | Your details and groups; change your password (local accounts) | everyone signed in |
+| API keys | Create, rotate and revoke your own keys | everyone signed in |
+
+The Theme button in the menu switches between the system setting, light and dark; the choice is kept in the browser.
+
+## Accessibility and devices
+
+The portal targets WCAG 2.1 AA: every page has one main heading, a skip link and labelled controls, focus moves to
+the page content after navigation, and status changes are announced. Colours meet AA contrast in both themes. On
+narrow screens the menu folds behind a Menu button and tables scroll sideways. The browser tests run
+[axe](https://github.com/dequelabs/axe-core) against the main pages in both themes.
+
+## Security headers
+
+Portal responses carry a strict Content-Security-Policy (only the portal's own scripts, styles and API), deny
+framing, and set `nosniff`. Hashed assets are cached for a year; `index.html` is never cached, so a new release is
+picked up on the next page load.
+
+## Development
+
+```sh
+make run      # a node on :8080 (or the compose stack)
+make dev      # Vite dev server with hot reload on :5173, proxying the API to :8080 (STASHYARD_URL to change)
+make web-check   # tsc, ESLint, Prettier and Vitest
+make e2e      # Playwright against the compose stack with Keycloak (OIDC and SAML); make e2e-down afterwards
+```
+
+`make build` builds the portal and then the binary. A binary built with plain `go build` shows a page saying the
+portal was not built. Browser-test screenshots and traces of failed tests are kept in `web/test-results`; open a
+trace with `npx playwright show-trace`.

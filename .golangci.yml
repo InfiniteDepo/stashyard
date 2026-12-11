@@ -19,6 +19,9 @@ linters:
   exclusions:
     presets:
       - std-error-handling
+    # npm packages may ship Go sources (web/node_modules exists after npm ci).
+    paths:
+      - web/node_modules
     rules:
       # Tests may use simple HTTP calls and fixed file permissions.
       - path: _test\.go

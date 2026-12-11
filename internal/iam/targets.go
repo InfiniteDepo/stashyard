@@ -16,6 +16,9 @@ func (t *Target) validate() error {
 	if !nameRE.MatchString(t.Name) {
 		return invalid("permission target name %q must be 1-128 characters of a-z, 0-9, '.', '_' and '-'", t.Name)
 	}
+	if t.Name == "new" { // the portal's page for a new target
+		return invalid("permission target name %q is reserved", t.Name)
+	}
 	if len(t.Repositories) == 0 {
 		return invalid("a permission target needs at least one repository name or pattern")
 	}

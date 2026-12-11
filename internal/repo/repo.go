@@ -185,10 +185,16 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
+// ReservedName cannot name a repository or permission target: the portal uses it for the page that creates one.
+const ReservedName = "new"
+
 // validate checks everything that does not need the database.
 func (r *Repository) validate(formatKnown func(string) bool) error {
 	if !nameRE.MatchString(r.Name) {
 		return invalid("name %q must be 1-64 characters of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", r.Name)
+	}
+	if r.Name == ReservedName {
+		return invalid("name %q is reserved (the portal's page for a new repository)", r.Name)
 	}
 	if formatKnown != nil && !formatKnown(r.Format) {
 		return invalid("unknown format %q", r.Format)

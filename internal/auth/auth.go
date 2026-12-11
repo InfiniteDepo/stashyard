@@ -49,6 +49,8 @@ type Authorizer interface {
 	Authorize(r *http.Request, rp *repo.Repository, path string, action Action) error
 	// Admin returns nil if the request may change global settings, repositories and access rules.
 	Admin(r *http.Request) error
+	// Actor names the caller for records such as an artifact's uploader: a username, "bootstrap" or "anonymous".
+	Actor(r *http.Request) string
 }
 
 // Authentication methods.
@@ -376,6 +378,14 @@ func (s *Service) ClientIP(r *http.Request) string {
 // Auditor records actions in the audit log on behalf of a request's caller.
 type Auditor interface {
 	Audit(r *http.Request, action, target string, success bool, details map[string]any)
+}
+
+// Actor implements Authorizer.
+func (s *Service) Actor(r *http.Request) string {
+	if p, err := s.Principal(r); err == nil {
+		return p.Name()
+	}
+	return "anonymous"
 }
 
 // Audit implements Auditor.

@@ -123,6 +123,7 @@ func TestValidation(t *testing.T) {
 
 	cases := map[string]*repo.Repository{
 		"bad name":         {Name: "Bad Name", Format: "generic", Kind: repo.Local},
+		"reserved name":    {Name: "new", Format: "generic", Kind: repo.Local},
 		"unknown format":   {Name: "x", Format: "nope", Kind: repo.Local},
 		"bad kind":         {Name: "x", Format: "generic", Kind: "cloud"},
 		"two blocks":       {Name: "x", Format: "generic", Kind: repo.Local, Local: &repo.LocalConfig{}, Remote: &repo.RemoteConfig{}},

@@ -13,12 +13,26 @@ LDFLAGS  := -s -w \
 
 export CGO_ENABLED ?= 0
 
-.PHONY: all build run test cover lint fmt vet license-check vulncheck check clean help
+.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check vulncheck check clean help
 
 all: check build ## Run all checks, then build
 
-build: ## Build bin/stashyard
+build: web build-go ## Build the portal, then bin/stashyard with the portal embedded
+
+build-go: ## Build bin/stashyard only (embeds whatever portal build exists)
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/stashyard
+
+web/node_modules: web/package.json web/package-lock.json
+	cd web && npm ci --no-audit --no-fund
+	@touch web/node_modules
+
+web-deps: web/node_modules ## Install the portal's dependencies
+
+web: web/node_modules ## Build the portal into internal/portal/dist
+	cd web && npm run build
+
+web-check: web/node_modules ## Portal checks: tsc, ESLint, Prettier and Vitest
+	cd web && npm run typecheck && npm run lint && npm run format:check && npm test
 
 run: build ## Build and run a node on :8080
 	./$(BIN) serve
@@ -44,10 +58,11 @@ license-check: ## Check SPDX license headers
 vulncheck: ## Check dependencies for known vulnerabilities
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
-check: vet lint license-check test ## Run the checks CI runs
+check: vet lint license-check test web-check ## Run the checks CI runs
 
 clean: ## Remove build output
 	rm -f $(BIN) coverage.out
+	find internal/portal/dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -68,3 +83,19 @@ compose-down: ## Stop the compose stack and delete its volumes
 
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
+
+.PHONY: dev e2e e2e-up e2e-down
+
+E2E_COMPOSE := docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e
+
+dev: web/node_modules ## Portal dev server with hot reload on :5173, against the node on :8080 (run make run first)
+	cd web && npm run dev
+
+e2e-up: web/node_modules ## Start the compose stack with Keycloak for the browser tests
+	STASHYARD_OSV_URL= $(E2E_COMPOSE) up -d --build --wait lb keycloak
+
+e2e: e2e-up ## Run the Playwright browser tests against the compose stack
+	$(E2E_COMPOSE) run --rm playwright
+
+e2e-down: ## Stop the browser-test stack and delete its volumes
+	$(E2E_COMPOSE) down -v

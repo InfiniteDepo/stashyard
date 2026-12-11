@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { apiPath, api } from "../api";
+import { useSession } from "../auth";
+import { Await, Badge, Notice, Page, Tabs, confirmed } from "../components";
+import { useAction, useAsync, useTitle } from "../hooks";
+import { navigate } from "../router";
+import type { Repository } from "../types";
+import { Browse } from "./Browse";
+import { CleanupTab } from "./Cleanup";
+import { RepositoryForm } from "./RepositoryForm";
+import { RepoSecurity } from "./RepoSecurity";
+import { SetMeUp } from "./SetMeUp";
+import { TrashTab } from "./Trash";
+import { Upload } from "./Upload";
+
+export function RepositoryPage({ name, tab }: { name: string; tab: string }) {
+  const state = useAsync(() => api.get<Repository>(apiPath`/repositories/${name}`), [name]);
+  useTitle(name);
+  return <Await state={state}>{(rp) => <RepositoryView rp={rp} tab={tab} reload={state.reload} />}</Await>;
+}
+
+function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; reload: () => void }) {
+  const { me } = useSession();
+  const remove = useAction(async () => {
+    await api.del(apiPath`/repositories/${rp.name}`);
+    navigate("/repositories");
+  });
+  const base = `/repositories/${rp.name}`;
+  const tabs: [string, string, string][] = [
+    ["browse", "Browse", base],
+    ["setup", "Set me up", `${base}/setup`],
+  ];
+  const uploads = rp.kind === "local" || (rp.kind === "virtual" && !!rp.virtual?.defaultDeploy);
+  if (uploads) tabs.push(["upload", "Upload", `${base}/upload`]);
+  tabs.push(["security", "Security", `${base}/security`]);
+  if (rp.kind !== "virtual") {
+    tabs.push(["cleanup", "Cleanup", `${base}/cleanup`]);
+    tabs.push(["trash", "Trash", `${base}/trash`]);
+  }
+  if (me.admin) tabs.push(["settings", "Settings", `${base}/settings`]);
+
+  let body;
+  switch (tab) {
+    case "browse":
+      body = <Browse rp={rp} />;
+      break;
+    case "setup":
+      body = <SetMeUp rp={rp} />;
+      break;
+    case "upload":
+      body = uploads ? <Upload rp={rp} /> : null;
+      break;
+    case "security":
+      body = <RepoSecurity rp={rp} />;
+      break;
+    case "cleanup":
+      body = <CleanupTab rp={rp} onSaved={reload} />;
+      break;
+    case "trash":
+      body = <TrashTab rp={rp} />;
+      break;
+    case "settings":
+      body = me.admin ? (
+        <>
+          <RepositoryForm existing={rp} onSaved={reload} />
+          <h2>Delete repository</h2>
+          <p>Deletes the repository and every artifact in it. This cannot be undone.</p>
+          <Notice kind="error">{remove.error}</Notice>
+          <button
+            type="button"
+            className="danger"
+            disabled={remove.busy}
+            onClick={() =>
+              confirmed(`Delete repository ${rp.name} and all its artifacts?`) && void remove.run()
+            }
+          >
+            Delete {rp.name}
+          </button>
+        </>
+      ) : null;
+      break;
+  }
+  return (
+    <Page
+      title={
+        <>
+          {rp.name} <Badge>{rp.format}</Badge> <Badge>{rp.kind}</Badge>
+        </>
+      }
+    >
+      {rp.description && <p>{rp.description}</p>}
+      <Tabs label="Repository sections" tabs={tabs} current={tab} />
+      {body ?? <p>There is no such section.</p>}
+    </Page>
+  );
+}

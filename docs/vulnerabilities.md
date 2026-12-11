@@ -60,10 +60,11 @@ cannot reach the advisory database, downloads fail with `503` rather than being 
 ### What clients see
 
 A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header and a message
-package managers print, naming the package, the advisories and a link to the details:
+package managers print, naming the package, the advisories, a link to the details and a link to a pre-filled
+[exception request](#requesting-an-exception) (both links need `server.publicURL`):
 
 ```json
-{"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or ask someone with the scan-exception permission on npm-remote to add an exception.",
+{"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
  "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
 ```
 
@@ -87,6 +88,16 @@ with the approver.
 stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/lodash -versions "<4.17.21" \
   -advisories CVE-2021-23337 -reason "template() is not used with untrusted input" -expires 30d
 ```
+
+### Requesting an exception
+
+Anyone who can read a repository may request an exception for it, with the same fields as an exception (one
+repository, not `*`) and the expiry they ask for. The link in a blocked download's message opens the portal form
+pre-filled with the package, version and advisories (Security, Exception requests). Requests are pending until
+someone with the `scan-exception` permission on the repository approves or rejects them, with an optional note;
+nobody decides their own request. Approving creates the exception, recorded with the approver, and may shorten or
+renew the expiry. Submitting, approving and rejecting are in the audit log. See
+`/api/v1/vulnerabilities/exception-requests` in the [API](../api/openapi.yaml).
 
 ## Uploading generic files with package coordinates
 

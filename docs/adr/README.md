@@ -22,3 +22,4 @@ ADRs record *how* and *why*.
 | [0011](0011-identity-and-access.md) | Identity and access: users, groups, permission targets and API keys in Postgres | accepted |
 | [0012](0012-vulnerability-gate.md) | Vulnerability gate on OSV advisories imported into Postgres | accepted |
 | [0013](0013-cleanup-and-retention.md) | Cleanup and retention: planned runs, a trash table and legal holds | accepted |
+| [0014](0014-web-portal.md) | Web portal: a React build embedded in the binary, served at /ui/ | accepted |

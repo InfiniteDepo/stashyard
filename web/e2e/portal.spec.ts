@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+// The portal end to end on the compose stack: sign-in (local, OIDC, SAML), repositories, users, groups and
+// permissions, upload and browse, cleanup rules with preview, run, trash and restore, a blocked artifact, an
+// exception request and its approval, accessibility in both themes, and the phone layout.
+
+import { expect, test, type Page } from "@playwright/test";
+import { asAdmin, expectAccessible, run, signIn, zip } from "./helpers";
+
+const repo = `e2e-libs-${run}`;
+const group = `e2e-devs-${run}`;
+const dev = `e2e-dev-${run}`;
+const devPassword = "e2e-dev-password-1";
+const pkg = `e2e-vulnerable-${run}`;
+const advisory = `GHSA-e2e0-${run.slice(-4).padStart(4, "0")}-0001`;
+
+test.describe.configure({ mode: "serial" });
+
+async function openRepo(page: Page, tab?: string) {
+  await page.goto(`/ui/repositories/${repo}${tab ? "/" + tab : ""}`);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(repo);
+}
+
+async function upload(page: Page, folder: string, names: string[]) {
+  await openRepo(page, "upload");
+  await page.getByLabel("Folder").fill(folder);
+  await page.getByLabel("Files").setInputFiles(
+    names.map((name) => ({
+      name,
+      mimeType: "application/gzip",
+      buffer: Buffer.from(`content of ${folder}/${name}`),
+    })),
+  );
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "uploaded" })).toHaveText(
+    `${names.length} of ${names.length} uploaded.`,
+  );
+}
+
+test("local sign-in rejects a wrong password, then signs in", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/ui\/$/);
+  await page.getByLabel("Username", { exact: true }).fill("admin");
+  await page.getByLabel("Password").fill("not-the-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expectAccessible(page);
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: /Welcome/ })).toBeVisible();
+});
+
+test("admin creates a repository, a user, a group and a permission target", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Repositories" }).click();
+  await page.getByRole("link", { name: "Create repository" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(repo);
+  await page.getByLabel("Description", { exact: true }).fill("End-to-end test repository");
+  await page.getByRole("button", { name: "Create repository" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(repo);
+  await expect(page.getByRole("navigation", { name: "Repository sections" })).toBeVisible();
+
+  await page.goto("/ui/users");
+  await page.getByLabel("Username", { exact: true }).fill(dev);
+  await page.getByLabel("Initial password").fill(devPassword);
+  await page.getByRole("button", { name: "Add user" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: dev })).toBeVisible();
+
+  await page.goto("/ui/groups");
+  await page.getByLabel("Group name", { exact: true }).fill(group);
+  await page.getByRole("button", { name: "Add group" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: group })).toBeVisible();
+  await page.getByLabel("Members", { exact: true }).fill(dev);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved.");
+
+  await page.goto("/ui/permissions");
+  await page.getByRole("link", { name: "Add permission target" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(`${repo}-deploy`);
+  await page.getByLabel("Repositories", { exact: true }).fill(repo);
+  await page.getByRole("button", { name: "Add grant" }).click();
+  await page.getByLabel("To a").selectOption("group");
+  await page.getByLabel("Group name", { exact: true }).fill(group);
+  await page.getByLabel("deploy (upload)").check();
+  await page.getByRole("button", { name: "Add permission target" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: `${repo}-deploy` })).toBeVisible();
+
+  await page.goto(`/ui/users/${dev}`);
+  await expect(page.getByRole("table", { name: `Permissions of ${dev}` })).toContainText(repo);
+});
+
+test("a group member uploads through the portal and browses folders", async ({ page }) => {
+  await signIn(page, dev, devPassword);
+  await upload(page, "snapshots", ["app-1.tgz"]);
+  await upload(page, "snapshots", ["app-2.tgz"]);
+  await upload(page, "releases", ["app-1.0.tgz"]);
+
+  await openRepo(page);
+  const contents = page.getByRole("table", { name: `Contents of ${repo}` });
+  await expect(contents.getByRole("link")).toHaveText(["releases/", "snapshots/"]);
+  await contents.getByRole("link", { name: "snapshots/" }).click();
+  await page.getByRole("link", { name: "app-1.tgz" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "app-1.tgz" })).toBeVisible();
+  await expect(page.getByText(/by e2e-dev-/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Scan results" })).toBeVisible();
+
+  await page.goto("/ui/search?q=app-1");
+  await expect(page.getByRole("table", { name: /Search results/ })).toContainText("snapshots/app-1.tgz");
+});
+
+test("cleanup rules: preview, save, run, then restore from the trash", async ({ page }) => {
+  await signIn(page);
+  await openRepo(page, "cleanup");
+
+  await page.getByRole("button", { name: "Add rule" }).click();
+  await page.getByRole("button", { name: "Add rule" }).click();
+  const rules = page.locator("section.rule");
+  const releases = rules.nth(0);
+  await releases.getByLabel("Name", { exact: true }).fill("releases");
+  await releases.getByLabel("Action", { exact: true }).selectOption("keep");
+  await releases.getByLabel("Paths", { exact: true }).fill("releases/**");
+  const snapshots = rules.nth(1);
+  await snapshots.getByLabel("Name", { exact: true }).fill("snapshots");
+  await snapshots.getByLabel("Paths", { exact: true }).fill("snapshots/**");
+  await snapshots.getByLabel("Keep the newest versions").fill("1");
+  await expect(page.getByRole("button", { name: "Run now" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const candidates = page.getByRole("table", { name: "Artifacts the run would delete" });
+  await expect(candidates.getByRole("row")).toHaveCount(2); // header and one artifact
+  await expect(candidates).toContainText("snapshots/app-1.tgz");
+  await expect(candidates).toContainText("older than the 1 newest versions");
+  await expect(page.getByRole("table", { name: "Preview by rule" })).toContainText("keep forever");
+  await expectAccessible(page);
+
+  await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "saved" })).toBeVisible();
+  await page.getByRole("button", { name: "Run now" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "queued" })).toBeVisible();
+  const history = page.getByRole("table", { name: "Cleanup runs" });
+  await expect(async () => {
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(history).toContainText("succeeded", { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await expect(history).toContainText("manual by admin");
+
+  await openRepo(page, "trash");
+  const trash = page.getByRole("table", { name: "Trash" });
+  await expect(trash).toContainText("snapshots/app-1.tgz");
+  await expect(trash).toContainText("rule snapshots");
+  await trash.getByRole("checkbox", { name: /Select snapshots\/app-1\.tgz/ }).check();
+  await page.getByRole("button", { name: "Restore selected (1)" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Restored" })).toHaveText("Restored 1.");
+  await expect(page.getByText("The trash is empty.")).toBeVisible();
+
+  await page.goto(`/ui/repositories/${repo}?path=snapshots/`);
+  await expect(page.getByRole("link", { name: "app-1.tgz" })).toBeVisible();
+
+  await page.goto("/ui/system/cleanup");
+  await expect(page.getByRole("table", { name: "Cleanup policies" })).toContainText(repo);
+});
+
+test("a blocked artifact is served once an exception request is approved", async ({
+  page,
+  browser,
+  request,
+}) => {
+  const record = {
+    id: advisory,
+    aliases: [],
+    modified: "2026-11-01T00:00:00Z",
+    summary: `Remote code execution in ${pkg}`,
+    database_specific: { severity: "CRITICAL" },
+    affected: [
+      {
+        package: { ecosystem: "npm", name: pkg },
+        ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "1.0.1" }] }],
+      },
+    ],
+  };
+  const imported = await request.post("/api/v1/vulnerabilities/import?feed=npm", {
+    headers: { ...asAdmin, "Content-Type": "application/zip" },
+    data: zip({ [`${advisory}.json`]: JSON.stringify(record) }),
+  });
+  expect(imported.ok(), await imported.text()).toBeTruthy();
+  const path = `npm/${pkg}-1.0.0.tgz`;
+  const put = await request.put(`/generic/${repo}/${path}`, {
+    headers: { ...asAdmin, "X-Stashyard-Package": `pkg:npm/${pkg}@1.0.0` },
+    data: "tarball",
+  });
+  expect([201, 409]).toContain(put.status());
+  await expect(async () => {
+    expect((await request.get(`/generic/${repo}/${path}`, { headers: asAdmin })).status()).toBe(403);
+  }).toPass({ timeout: 20_000 });
+
+  await signIn(page);
+  await page.goto("/ui/security/blocked");
+  await expect(page.getByRole("table", { name: "Blocked downloads" })).toContainText(pkg);
+  await page.goto(`/ui/repositories/${repo}/artifact?path=${encodeURIComponent(path)}`);
+  await expect(page.getByText("blocked", { exact: true })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Vulnerabilities" })).toContainText(advisory);
+
+  // The artifact page links to a request form pre-filled from the scan.
+  await page.getByRole("link", { name: "Request an exception" }).click();
+  await expect(page.getByLabel("Package URL")).toHaveValue(`pkg:npm/${pkg}`);
+  await expect(page.getByLabel("Advisories")).toHaveValue(advisory);
+
+  // A reader without scan-exception follows the link in the 403 message and requests an exception.
+  const blocked = await request.get(`/generic/${repo}/${path}`, {
+    headers: { Authorization: "Basic " + Buffer.from(`${dev}:${devPassword}`).toString("base64") },
+  });
+  expect(blocked.status()).toBe(403);
+  const message = ((await blocked.json()) as { error: string }).error;
+  const link = /request an exception: (\S+);/.exec(message)?.[1];
+  expect(link, message).toContain("/ui/security/requests?");
+  const devContext = await browser.newContext();
+  const devPage = await devContext.newPage();
+  await signIn(devPage, dev, devPassword);
+  await devPage.goto("/ui/security");
+  await expect(devPage.getByRole("link", { name: "Exception requests" })).toBeVisible();
+  await expect(devPage.getByRole("link", { name: "Blocked downloads" })).toHaveCount(0);
+  await devPage.goto(new URL(link ?? "").pathname + new URL(link ?? "").search);
+  await expect(devPage.getByLabel("Repository", { exact: true })).toHaveValue(repo);
+  await expect(devPage.getByLabel("Package URL")).toHaveValue(`pkg:npm/${pkg}`);
+  await expect(devPage.getByLabel("Versions")).toHaveValue("1.0.0");
+  await expect(devPage.getByLabel("Advisories")).toHaveValue(advisory);
+  await devPage.getByLabel("Reason").fill("Not reachable in our build; upgrade tracked separately.");
+  await devPage.getByRole("button", { name: "Submit request" }).click();
+  await expect(devPage.getByRole("status").filter({ hasText: "submitted" })).toBeVisible();
+  const mine = devPage
+    .getByRole("table", { name: "Exception requests" })
+    .getByRole("row")
+    .filter({ hasText: pkg });
+  await expect(mine).toContainText("pending");
+  await expect(mine.getByRole("button", { name: /Approve/ })).toHaveCount(0);
+
+  // An admin approves it; the exception is granted and the download is served.
+  await page.goto("/ui/security/requests");
+  const row = page
+    .getByRole("table", { name: "Exception requests" })
+    .getByRole("row")
+    .filter({ hasText: pkg });
+  await expect(row).toContainText(`requested by ${dev}`);
+  await page.getByLabel("Note with your decision").fill("Approved until the upgrade lands.");
+  await row.getByRole("button", { name: /Approve/ }).click();
+  await expect(page.getByRole("status").filter({ hasText: "approved" })).toBeVisible();
+  await page.goto("/ui/security/exceptions");
+  await expect(page.getByRole("table", { name: "Exceptions" })).toContainText(`pkg:npm/${pkg} 1.0.0`);
+
+  await expect(async () => {
+    expect((await request.get(`/generic/${repo}/${path}`, { headers: asAdmin })).status()).toBe(200);
+  }).toPass({ timeout: 20_000 });
+
+  await devPage.reload();
+  await devPage.getByLabel("Show").selectOption({ label: "All requests" });
+  await expect(mine).toContainText("approved");
+  await expect(mine).toContainText("Approved until the upgrade lands.");
+  await devContext.close();
+});
+
+test("sign-in with OIDC", async ({ page }) => {
+  await page.goto("/ui/");
+  await page.getByRole("link", { name: "Keycloak (OIDC)" }).click();
+  await page.getByLabel("Username or email").fill("olivia");
+  await page.getByLabel("Password", { exact: true }).fill("olivia-e2e-password");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await expect(
+    page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "olivia" }),
+  ).toBeVisible();
+});
+
+test("sign-in with SAML", async ({ page }) => {
+  await page.goto("/ui/");
+  await page.getByRole("link", { name: "Keycloak (SAML)" }).click();
+  await page.getByLabel("Username or email").fill("sam");
+  await page.getByLabel("Password", { exact: true }).fill("sam-e2e-password");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await expect(
+    page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "sam" }),
+  ).toBeVisible();
+});
+
+test("pages are accessible in light and dark themes", async ({ page }) => {
+  await signIn(page);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const path of [
+      "/ui/repositories",
+      `/ui/repositories/${repo}`,
+      `/ui/repositories/${repo}/cleanup`,
+      `/ui/repositories/${repo}/settings`,
+      "/ui/security",
+      "/ui/security/requests",
+      "/ui/security/exceptions",
+      "/ui/system/storage",
+      "/ui/users",
+      "/ui/tokens",
+    ]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.getByText("Loading…")).toHaveCount(0);
+      await expectAccessible(page);
+    }
+  }
+});
+
+test("phone layout collapses the menu, and sign-out works", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  const menu = page.getByRole("button", { name: "Menu" });
+  const repositories = page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Repositories", exact: true });
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await expect(repositories).toBeHidden();
+  await menu.click();
+  await repositories.click();
+  await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await menu.click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+});
