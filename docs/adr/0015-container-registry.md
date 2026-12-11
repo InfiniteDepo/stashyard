@@ -45,8 +45,9 @@ addressed by digest (ADR 0005) and formats are modules on shared services (ADR 0
 
 - Image content is shared across repositories and images by digest; a cleanup frees only layers nothing else uses,
   which the preview reports.
-- The registry's internal folders (`_tags`, `_manifests`, `_blobs`) show in artifact listings and permission paths;
-  `team/**` covers an image and its parts.
+- The registry's internal folders appear in permission paths (`team/**` covers an image and its parts); formats
+  can hide such folders from the portal's tree and search (`format.Lister`), and the registry shows only images and
+  their `_tags`.
 - Image scans need the Trivy binary and its database: without network access, the database must be imported or a
   Trivy server provided, or first pulls fail with 503. Turning scans off (empty `trivy.path`) is explicit and logged.
 - Remote registries whose credentials expire within hours (Amazon ECR, Azure workload identity) need refreshing

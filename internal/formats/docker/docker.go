@@ -50,6 +50,10 @@ const (
 // maxManifestSize bounds a manifest or index, as registries commonly do.
 const maxManifestSize = 4 << 20
 
+// HiddenFolders implements format.Lister: portal listings show images and their tags, not the manifests and
+// layers behind them.
+func (Format) HiddenFolders() []string { return []string{dirManifests, dirBlobs} }
+
 // maxVirtualDepth bounds nesting of virtual repositories (and breaks cycles).
 const maxVirtualDepth = 5
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -43,6 +44,42 @@ type Format interface {
 // registry API at /v2/. Each pattern is registered on the server's mux with the handler, without stripping a prefix.
 type RootMounter interface {
 	RootPatterns() []string
+}
+
+// Lister is implemented by formats that store internal folders users should not browse, such as the manifests
+// and layers behind container image tags. Portal listings and search leave out folders with these names.
+type Lister interface {
+	HiddenFolders() []string
+}
+
+// Hidden reports whether path, in a repository of the named format, is inside a hidden folder.
+func Hidden(formatName, path string) bool {
+	for _, h := range hiddenFolders(formatName) {
+		if strings.HasPrefix(path, h+"/") || strings.Contains(path, "/"+h+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// HiddenFolder reports whether a folder named name is hidden in repositories of the named format.
+func HiddenFolder(formatName, name string) bool {
+	for _, h := range hiddenFolders(formatName) {
+		if name == h {
+			return true
+		}
+	}
+	return false
+}
+
+func hiddenFolders(formatName string) []string {
+	mu.RLock()
+	f := registry[formatName]
+	mu.RUnlock()
+	if l, ok := f.(Lister); ok {
+		return l.HiddenFolders()
+	}
+	return nil
 }
 
 var (

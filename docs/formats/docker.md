@@ -39,7 +39,7 @@ container registry (`https://ghcr.io`, a personal access token as password), Qua
 account), Microsoft Container Registry and Azure Container Registry with an admin user or a service principal's
 client id and secret as username and password. `remote.include` and `remote.exclude` match image names
 (`library/**`). Amazon ECR, whose passwords are short-lived tokens, and Azure workload identity need a credential
-that refreshes itself; they are not supported yet.
+that refreshes itself; they are not supported yet (known gap).
 
 ## Use it
 
@@ -77,6 +77,7 @@ mount layers from another image with `POST /v2/<name>/blobs/uploads/?mount=<dige
 uploading them again. Chunked uploads keep each chunk in the shared store and their progress in PostgreSQL, so the
 next chunk can land on any node.
 
+The portal's browser and search show images and their `_tags`; manifests and layers stay out of the listings.
 Permission targets see these paths: `team/**` grants an image folder and everything below it. Deleting a manifest
 by digest also deletes its tags; deleting a tag deletes only the tag.
 

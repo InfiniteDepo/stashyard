@@ -233,6 +233,23 @@ func TestDockerRegistry(t *testing.T) {
 	mustDo(t, 404, "GET", a+"/v2/containers/team/app/manifests/v1", "", nil)
 	mustDo(t, 404, "GET", a+"/v2/containers/team/app/manifests/"+md, "", nil)
 
+	// Portal listings show images and tags, not the manifests and layers behind them.
+	var tree struct{ Entries []struct{ Name string } }
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/containers/tree?path=team/app", "", admin).json(t, &tree)
+	if len(tree.Entries) != 1 || tree.Entries[0].Name != "_tags" {
+		t.Errorf("image folder = %+v", tree)
+	}
+	var found struct{ Results []struct{ Path string } }
+	mustDo(t, 200, "GET", a+"/api/v1/search?q=team/app&repository=containers", "", admin).json(t, &found)
+	for _, h := range found.Results {
+		if !strings.Contains(h.Path, "/_tags/") {
+			t.Errorf("search shows %s", h.Path)
+		}
+	}
+	if len(found.Results) == 0 {
+		t.Error("search found no tags")
+	}
+
 	// Virtual repositories pull through their members and push to the deploy target.
 	createRepo(t, a, `{"name":"all","format":"docker","kind":"virtual","anonymousRead":true,
 		"virtual":{"members":["frozen","containers"],"defaultDeploy":"containers"}}`)
