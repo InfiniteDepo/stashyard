@@ -89,6 +89,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/npm.sh
 	test/clients/maven.sh
 	test/clients/pypi.sh
+	test/clients/rubygems.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

@@ -165,6 +165,8 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	switch {
 	case strings.HasPrefix(h, "Bearer "):
 		secret = strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+	case h != "" && !strings.ContainsAny(h, " \t"):
+		secret = h // a bare API key, as gem push and cargo send it; only keys are accepted this way, not passwords
 	case h != "":
 		u, pw, ok := r.BasicAuth()
 		if !ok {

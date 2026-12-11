@@ -134,6 +134,15 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	return u, nil
 }
 
+// Open reads an upload's content before it is committed, for formats that inspect what was uploaded (a gem's
+// specification). It fails after Commit.
+func (u *Upload) Open(ctx context.Context) (io.ReadCloser, error) {
+	if u.tmpKey == "" {
+		return nil, errors.New("blob: the upload is committed or discarded")
+	}
+	return u.store.storage.Get(ctx, u.tmpKey, 0, -1)
+}
+
 // Discard removes the temporary object of an upload that will not be committed. It is safe to call after Commit.
 func (u *Upload) Discard(ctx context.Context) {
 	if u.tmpKey != "" {

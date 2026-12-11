@@ -12,6 +12,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
 	"github.com/infinitedepo/stashyard/internal/formats/pypi"
+	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
 )
 
 var once sync.Once
@@ -24,5 +25,6 @@ func Register() {
 		format.Register(maven.Format{})
 		format.Register(npm.Format{})
 		format.Register(pypi.Format{})
+		format.Register(rubygems.Format{})
 	})
 }

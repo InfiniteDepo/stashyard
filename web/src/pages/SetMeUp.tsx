@@ -185,6 +185,29 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "rubygems": {
+      const out: Snippet[] = [
+        {
+          title: "Bundler: the Gemfile's source",
+          code: `source "${url}/"`,
+        },
+        {
+          title: "Bundler: credentials (or BUNDLE_<HOST>__<PATH> in the environment)",
+          code: `bundle config set --global ${url}/ "$USER:$API_KEY"`,
+        },
+        {
+          title: "gem: use it as the only source",
+          code: `gem sources --clear-all --add ${url.replace(/^(https?:\/\/)/, "$1$USER:$API_KEY@")}/`,
+        },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Push with gem (the API key is sent as is)",
+          code: `GEM_HOST_API_KEY="$API_KEY" gem push --host ${url} my_gem-1.0.0.gem`,
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

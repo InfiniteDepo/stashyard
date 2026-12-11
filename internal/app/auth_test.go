@@ -105,6 +105,9 @@ func TestSessionsKeysAndDisableAcrossNodes(t *testing.T) {
 	if r.code != 200 {
 		t.Errorf("basic auth with key = %d", r.code)
 	}
+	// So does the bare key (gem push, cargo), but never a bare password.
+	mustDo(t, 200, "GET", b+"/generic/libs/app/1.0/app.jar", "", map[string]string{"Authorization": key.Secret})
+	mustDo(t, 401, "GET", b+"/generic/libs/app/1.0/app.jar", "", map[string]string{"Authorization": "not-a-key"})
 	// Keys cannot exceed the maximum lifetime.
 	mustDo(t, 400, "POST", a+"/api/v1/tokens", `{"name":"long","expiresIn":"400d"}`, bearerOf(key.Secret))
 	// A key made with a read-only key is read-only too.

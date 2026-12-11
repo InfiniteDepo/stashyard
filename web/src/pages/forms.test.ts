@@ -131,6 +131,28 @@ describe("helpers", () => {
         .join("\n"),
     ).not.toContain("twine");
   });
+  it("configures Bundler and gem", () => {
+    const virt: Repository = { name: "gems", format: "rubygems", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain('source "https://registry.example.org/rubygems/gems/"');
+    expect(all).toContain(
+      "gem sources --clear-all --add https://$USER:$API_KEY@registry.example.org/rubygems/gems/",
+    );
+    expect(all).toContain("gem push --host https://registry.example.org/rubygems/gems my_gem");
+    const cache: Repository = {
+      name: "rubygems-org",
+      format: "rubygems",
+      kind: "remote",
+      anonymousRead: true,
+    };
+    expect(
+      snippets(cache, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("gem push");
+  });
   it("configures Maven and Gradle", () => {
     const virt: Repository = { name: "maven", format: "maven", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")
