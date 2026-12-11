@@ -61,6 +61,8 @@ gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
   grace: 24h                      # STASHYARD_GC_GRACE: minimum age of an unreferenced blob before deletion
   uploadGrace: 24h                # STASHYARD_GC_UPLOAD_GRACE: age at which an unfinished upload is abandoned
+cleanup:
+  enabled: true                   # STASHYARD_CLEANUP_ENABLED: false pauses scheduled cleanup runs (docs/cleanup.md)
 jobs:
   workers: 4                      # STASHYARD_JOBS_WORKERS
 remote:

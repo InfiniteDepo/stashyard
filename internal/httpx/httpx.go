@@ -58,7 +58,8 @@ func Status(err error) int {
 		errors.Is(err, blob.ErrNotFound), errors.Is(err, iam.ErrNotFound), errors.Is(err, ErrNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, repo.ErrExists), errors.Is(err, repo.ErrInUse), errors.Is(err, artifact.ErrExists),
-		errors.Is(err, iam.ErrExists), errors.Is(err, iam.ErrInUse):
+		errors.Is(err, iam.ErrExists), errors.Is(err, iam.ErrInUse), errors.Is(err, artifact.ErrHeld), errors.Is(err, repo.ErrHeld),
+		errors.Is(err, ErrConflict):
 		return http.StatusConflict
 	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, blob.ErrDigestMismatch),
 		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
@@ -78,5 +79,6 @@ func Status(err error) int {
 var (
 	ErrBadRequest = errors.New("bad request")
 	ErrNotFound   = errors.New("not found")
+	ErrConflict   = errors.New("conflict")
 	ErrMethod     = errors.New("method not allowed for this repository")
 )

@@ -76,3 +76,16 @@ func containsMeta(s string) bool {
 	}
 	return false
 }
+
+func TestValidate(t *testing.T) {
+	for _, ok := range []string{"**", "a/**", "**/*.jar", "a/**/b/*.zip", "*.jar", "a?c"} {
+		if err := Validate(ok); err != nil {
+			t.Errorf("Validate(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"releases/**.jar", "releases/**-final.zip", "**.pom", "a/b**"} {
+		if err := Validate(bad); err == nil {
+			t.Errorf("Validate(%q) = nil", bad)
+		}
+	}
+}

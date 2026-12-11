@@ -773,6 +773,139 @@ paths:
             application/vnd.cyclonedx+json: {schema: {type: object}}
             application/spdx+json: {schema: {type: object}}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/cleanup/preview:
+    get:
+      summary: Dry run of the repository's cleanup policy (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, description: Most candidates to list, schema: {type: integer, default: 1000, maximum: 100000}}
+      responses:
+        "200": {description: Preview, content: {application/json: {schema: {$ref: "#/components/schemas/CleanupPreview"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Dry run of a draft cleanup policy, without saving it (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, default: 1000, maximum: 100000}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CleanupPolicy"}
+      responses:
+        "200": {description: Preview, content: {application/json: {schema: {$ref: "#/components/schemas/CleanupPreview"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/cleanup/run:
+    post:
+      summary: Run the cleanup policy now, through the job queue (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "202":
+          description: Queued, or already queued or running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued: {type: boolean}
+                  jobId: {type: integer, format: int64}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/cleanup/runs:
+    get:
+      summary: Recent cleanup runs, newest first (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, default: 20, maximum: 1000}}
+      responses:
+        "200":
+          description: Runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs: {type: array, items: {$ref: "#/components/schemas/CleanupRun"}}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/trash:
+    get:
+      summary: Soft-deleted artifacts that can be restored (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: prefix, in: query, schema: {type: string}}
+        - {name: after, in: query, description: Page cursor (the previous page's next), schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
+      responses:
+        "200":
+          description: Trash entries, by path
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries: {type: array, items: {$ref: "#/components/schemas/TrashEntry"}}
+                  next: {type: integer, format: int64}
+        "403": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Empty the repository's trash now (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Purged"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/trash/{id}:
+    delete:
+      summary: Delete one trash entry now (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        "200": {$ref: "#/components/responses/Purged"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/trash/restore:
+    post:
+      summary: Restore trash entries (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Give ids, a prefix, or all
+              properties:
+                ids: {type: array, items: {type: integer, format: int64}, maxItems: 10000}
+                prefix: {type: string}
+                all: {type: boolean}
+      responses:
+        "200":
+          description: Restored paths, and paths that exist again (their entries stay in the trash)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  restored: {type: array, items: {type: string}}
+                  conflicts: {type: array, items: {type: string}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/legal-hold:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: path, in: query, required: true, schema: {type: string}}
+    put:
+      summary: Place a legal hold on an artifact (manage on its path)
+      responses:
+        "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Release an artifact's legal hold (manage on its path)
+      responses:
+        "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "404": {$ref: "#/components/responses/Error"}
   /generic/{repo}/{path}:
     parameters:
       - {name: repo, in: path, required: true, schema: {type: string}}
@@ -825,6 +958,14 @@ components:
     basic: {type: http, scheme: basic}
     session: {type: apiKey, in: cookie, name: stashyard_session}
   responses:
+    Purged:
+      description: Entries deleted
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              purged: {type: integer, format: int64}
     Error:
       description: Error
       content:
@@ -886,6 +1027,7 @@ components:
             members: {type: array, items: {type: string}}
             defaultDeploy: {type: string}
         vulnerabilities: {$ref: "#/components/schemas/VulnPolicy"}
+        cleanup: {$ref: "#/components/schemas/CleanupPolicy"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
     Artifact:
@@ -902,6 +1044,102 @@ components:
         purl: {type: string, example: "pkg:npm/lodash@4.17.20"}
         licenses: {type: array, items: {type: string}}
         publishedAt: {type: string, format: date-time}
+        legalHold: {type: boolean, description: "Protected from deletion, overwrite and cleanup"}
+    CleanupRule:
+      type: object
+      required: [action]
+      properties:
+        name: {type: string}
+        paths: {type: array, items: {type: string}, example: ["snapshots/**"]}
+        action: {type: string, enum: [cleanup, keep]}
+        olderThan: {type: string, example: 30d}
+        notDownloadedFor: {type: string, example: 90d}
+        keepLatest: {type: integer, minimum: 0}
+        maxSize: {description: "Bytes, or a string with a unit such as 10GiB", oneOf: [{type: integer}, {type: string}]}
+        prereleaseOnly: {type: boolean}
+        allowDeleteLatest: {type: boolean}
+    CleanupPolicy:
+      type: object
+      description: Cleanup and retention (docs/cleanup.md). Local and remote repositories only.
+      properties:
+        enabled: {type: boolean, description: Run on the schedule}
+        schedule:
+          type: object
+          properties:
+            at: {type: string, example: "02:00", description: UTC time of day}
+            every: {type: string, example: 1d}
+        rules: {type: array, items: {$ref: "#/components/schemas/CleanupRule"}}
+        default: {$ref: "#/components/schemas/CleanupRule"}
+        trash:
+          type: object
+          properties:
+            enabled: {type: boolean}
+            retention: {type: string, example: 14d}
+    CleanupCandidate:
+      type: object
+      properties:
+        path: {type: string}
+        digest: {type: string}
+        size: {type: integer, format: int64}
+        uploadedAt: {type: string, format: date-time}
+        lastDownloadedAt: {type: string, format: date-time}
+        purl: {type: string}
+        rule: {type: string}
+        reason: {type: string}
+    CleanupPreview:
+      type: object
+      properties:
+        repository: {type: string}
+        generatedAt: {type: string, format: date-time}
+        policy: {$ref: "#/components/schemas/CleanupPolicy"}
+        scanned: {type: integer}
+        artifacts: {type: integer, description: Artifacts the run deletes}
+        bytes: {type: integer, format: int64}
+        freedBytes: {type: integer, format: int64, description: Storage freed (content nothing else uses)}
+        keptForever: {type: integer}
+        protected: {type: object, additionalProperties: {type: integer}, description: "Selected but protected, by reason (legalHold, newestVersion, ...)"}
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              rule: {type: string}
+              action: {type: string}
+              matched: {type: integer}
+              artifacts: {type: integer}
+              bytes: {type: integer, format: int64}
+        trash: {type: boolean}
+        trashRetention: {type: string}
+        candidates: {type: array, items: {$ref: "#/components/schemas/CleanupCandidate"}}
+        truncated: {type: boolean}
+    CleanupRun:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        trigger: {type: string, enum: [schedule, manual]}
+        actor: {type: string}
+        state: {type: string, enum: [running, succeeded, failed]}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        deleted: {type: integer}
+        trashed: {type: integer}
+        skipped: {type: integer, description: Planned but changed meanwhile}
+        bytes: {type: integer, format: int64}
+        error: {type: string}
+    TrashEntry:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        path: {type: string}
+        digest: {type: string}
+        size: {type: integer, format: int64}
+        purl: {type: string}
+        uploadedAt: {type: string, format: date-time}
+        deletedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        deletedBy: {type: string}
+        rule: {type: string}
+        run: {type: integer, format: int64}
     Severity:
       type: string
       enum: [critical, high, medium, low, unknown]

@@ -32,6 +32,11 @@ repositories:                            # same fields as the repositories API
     kind: local
     local: {allowOverwrite: false}
     vulnerabilities: {mode: block, severities: [critical, high]}   # overrides the global policy (docs/vulnerabilities.md)
+    cleanup:                             # cleanup and retention (docs/cleanup.md)
+      enabled: true
+      rules:
+        - {paths: ["releases/**"], action: keep}
+        - {paths: ["snapshots/**"], action: cleanup, olderThan: 30d}
   - name: upstream-files
     format: generic
     kind: remote

@@ -18,6 +18,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
@@ -46,6 +47,8 @@ type Deps struct {
 	CI        *sso.CIExchange
 	// Vuln is the vulnerability gate; nil leaves out its endpoints.
 	Vuln *vuln.Gate
+	// Cleanup runs cleanup policies; nil leaves out its endpoints.
+	Cleanup *cleanup.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens is the API key lifetime policy.
@@ -74,6 +77,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerTokens(mux)
 	a.registerAudit(mux)
 	a.registerVuln(mux)
+	a.registerCleanup(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such API endpoint"})
 	})

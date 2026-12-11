@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cleanup
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+var now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func ago(days int) time.Time { return now.Add(-time.Duration(days) * 24 * time.Hour) }
+
+func item(id int64, path string, uploaded int, purl string) Item {
+	return Item{ID: id, Path: path, Digest: "sha256:x", Size: 100, Updated: ago(uploaded), PURL: purl}
+}
+
+func deleted(p *Plan) []string {
+	var out []string
+	for _, c := range p.Delete {
+		out = append(out, c.Path)
+	}
+	return out
+}
+
+func check(t *testing.T, name string, p *Plan, want ...string) {
+	t.Helper()
+	got := deleted(p)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: deleted %v, want %v", name, got, want)
+	}
+}
+
+func TestSnapshotsOlderThan30DaysReleasesKeptForever(t *testing.T) {
+	pol := &repo.CleanupPolicy{Rules: []repo.CleanupRule{
+		{Paths: []string{"releases/**"}, Action: repo.CleanupKeep},
+		{Name: "old snapshots", Paths: []string{"snapshots/**"}, Action: repo.CleanupDelete, OlderThan: repo.Period(30 * 24 * time.Hour)},
+	}}
+	items := []Item{
+		item(1, "snapshots/app-1.tgz", 40, ""), item(2, "snapshots/app-2.tgz", 10, ""),
+		item(3, "releases/app-1.0.tgz", 400, ""), item(4, "other/x", 400, ""),
+	}
+	p := Compute(pol, items, nil, now)
+	check(t, "snapshots", p, "snapshots/app-1.tgz")
+	if p.KeptForever != 1 || p.Delete[0].Rule != "old snapshots" || p.Delete[0].Reason != "uploaded 40d ago" {
+		t.Errorf("plan = %+v %+v", p, p.Delete)
+	}
+	if p.Rules[2].Rule != "default" || p.Rules[2].Matched != 1 {
+		t.Errorf("rules = %+v", p.Rules)
+	}
+}
+
+func TestFirstMatchingRuleWins(t *testing.T) {
+	pol := &repo.CleanupPolicy{Rules: []repo.CleanupRule{
+		{Paths: []string{"a/keep/**"}, Action: repo.CleanupKeep},
+		{Paths: []string{"a/**"}, Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)},
+	}, Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(100 * 24 * time.Hour)}}
+	items := []Item{item(1, "a/keep/x", 50, ""), item(2, "a/y", 50, ""), item(3, "b/old", 200, ""), item(4, "b/new", 50, ""),
+		item(5, "a/z", 1, "")} // a/z and b/new are the newest files of their folders, so they stay
+	check(t, "first match", Compute(pol, items, nil, now), "a/y", "b/old")
+}
+
+func TestNotDownloadedFor(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, NotDownloadedFor: repo.Period(90 * 24 * time.Hour)}}
+	recent, old := ago(5), ago(120)
+	a, b, c := item(1, "a", 200, ""), item(2, "b", 200, ""), item(3, "c", 10, "")
+	a.LastDownloaded, b.LastDownloaded = &recent, &old
+	d := item(4, "d", 200, "") // never downloaded, uploaded long ago
+	check(t, "idle", Compute(pol, []Item{a, b, c, d}, nil, now), "b", "d")
+}
+
+func TestKeepLatestAndNewestProtection(t *testing.T) {
+	var items []Item
+	for i, v := range []string{"1.0.0", "1.1.0", "1.10.0", "1.2.0", "2.0.0-beta.1"} {
+		// Upload order deliberately differs from version order.
+		items = append(items, item(int64(i+1), "lib/"+v+"/lib.tgz", 10*(i+1), "pkg:npm/lib@"+v))
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	// Newest by version: 2.0.0-beta.1, 1.10.0, then 1.2.0, 1.1.0, 1.0.0.
+	check(t, "keep 2", Compute(keep2, items, nil, now), "lib/1.0.0/lib.tgz", "lib/1.1.0/lib.tgz", "lib/1.2.0/lib.tgz")
+
+	// Pre-releases only: the single beta is the newest version, so it is protected unless allowed.
+	pre := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, PrereleaseOnly: true, OlderThan: repo.Period(time.Hour)}}
+	p := Compute(pre, items, nil, now)
+	check(t, "pre-release newest protected", p)
+	if p.Protected[ProtectNewest] != 1 {
+		t.Errorf("protected = %v", p.Protected)
+	}
+	pre.Default.AllowDeleteLatest = true
+	check(t, "pre-release allowed", Compute(pre, items, nil, now), "lib/2.0.0-beta.1/lib.tgz")
+
+	// Age alone never deletes the newest version of a package.
+	old := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)}}
+	check(t, "newest kept", Compute(old, items, nil, now),
+		"lib/1.0.0/lib.tgz", "lib/1.1.0/lib.tgz", "lib/1.10.0/lib.tgz", "lib/1.2.0/lib.tgz")
+}
+
+func TestKeepLatestWithoutPackageCoordinatesCountsFilesPerFolder(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	items := []Item{item(1, "builds/a.zip", 3, ""), item(2, "builds/b.zip", 1, ""), item(3, "other/c.zip", 9, "")}
+	check(t, "per folder", Compute(pol, items, nil, now), "builds/a.zip")
+}
+
+func TestNewestFileOfAFolderIsProtected(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)}}
+	items := []Item{item(1, "builds/1.zip", 30, ""), item(2, "builds/2.zip", 20, ""), item(3, "builds/3.zip", 10, "")}
+	p := Compute(pol, items, nil, now)
+	check(t, "folder newest", p, "builds/1.zip", "builds/2.zip")
+	if p.Protected[ProtectNewest] != 1 {
+		t.Errorf("protected = %v", p.Protected)
+	}
+	pol.Default.AllowDeleteLatest = true
+	check(t, "folder newest allowed", Compute(pol, items, nil, now), "builds/1.zip", "builds/2.zip", "builds/3.zip")
+}
+
+func TestMaxSizeDeletesLeastRecentlyUsed(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, MaxSize: 250}}
+	used := ago(1)
+	a, b, c := item(1, "a", 30, ""), item(2, "b", 20, ""), item(3, "c", 10, "")
+	a.LastDownloaded = &used // recently used, so b goes first, then c
+	p := Compute(pol, []Item{a, b, c}, nil, now)
+	check(t, "max size", p, "b")
+	pol.Default.MaxSize = 100
+	// c is the newest file of the folder, so a goes instead.
+	check(t, "max size 100", Compute(pol, []Item{a, b, c}, nil, now), "a", "b")
+}
+
+func TestProtections(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)}}
+	held, layer, free := item(1, "held", 9, ""), item(2, "layer", 9, ""), item(3, "free", 9, "")
+	held.Hold = true
+	p := Compute(pol, []Item{held, layer, free}, map[int64]string{2: "referenced by a kept image"}, now)
+	check(t, "protections", p, "free")
+	if p.Protected[ProtectLegalHold] != 1 || p.Protected["referenced by a kept image"] != 1 {
+		t.Errorf("protected = %v", p.Protected)
+	}
+	if p := Compute(nil, []Item{free}, nil, now); len(p.Delete) != 0 {
+		t.Error("no policy deleted something")
+	}
+}
+
+func TestVersionsThatDoNotParseSortAfterThoseThatDo(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	items := []Item{item(1, "a", 5, "pkg:npm/x@not-a-version"), item(2, "b", 1, "pkg:npm/x@1.0.0")}
+	check(t, "unparseable", Compute(pol, items, nil, now), "a")
+	// The newest version was uploaded first and an odd version string last: 2.0.0 is still the one kept.
+	items = []Item{item(1, "a", 1, "pkg:npm/x@not-a-version"), item(2, "b", 5, "pkg:npm/x@1.0.0"),
+		item(3, "c", 10, "pkg:npm/x@2.0.0")}
+	check(t, "newest version kept", Compute(pol, items, nil, now), "a", "b")
+	// Package types the gate does not know still group by package URL.
+	items = []Item{item(1, "a", 5, "pkg:generic/tool@1"), item(2, "b", 1, "pkg:generic/tool@2")}
+	check(t, "generic purl", Compute(pol, items, nil, now), "a")
+}
+
+func TestPolicyValidation(t *testing.T) {
+	bad := []repo.CleanupPolicy{
+		{Rules: []repo.CleanupRule{{Paths: []string{"x/**"}, Action: repo.CleanupDelete}}},                          // no criteria
+		{Rules: []repo.CleanupRule{{Action: repo.CleanupKeep}}},                                                     // no paths
+		{Rules: []repo.CleanupRule{{Paths: []string{"x"}, Action: repo.CleanupKeep, KeepLatest: 2}}},                // keep with criteria
+		{Rules: []repo.CleanupRule{{Paths: []string{"x"}, Action: "archive", OlderThan: 1}}},                        // action
+		{Default: &repo.CleanupRule{Paths: []string{"x"}, Action: repo.CleanupKeep}},                                // default paths
+		{Schedule: &repo.CleanupSchedule{At: "25:00"}},                                                              // clock
+		{Schedule: &repo.CleanupSchedule{Every: repo.Period(time.Minute)}},                                          // too often
+		{Rules: []repo.CleanupRule{{Paths: []string{"/abs"}, Action: repo.CleanupKeep}}},                            // absolute
+		{Rules: []repo.CleanupRule{{Paths: []string{"x"}, Action: repo.CleanupDelete, OlderThan: repo.Period(-1)}}}, // negative
+		{Rules: []repo.CleanupRule{{Paths: []string{"releases/**.jar"}, Action: repo.CleanupKeep}}},                 // ** not a segment
+	}
+	for i, p := range bad {
+		if err := p.Validate(); err == nil {
+			t.Errorf("case %d accepted", i)
+		}
+	}
+}
+
+func TestScheduleNext(t *testing.T) {
+	at := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	if got := (*repo.CleanupSchedule)(nil).Next(at); !got.Equal(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)) {
+		t.Errorf("default next = %v", got)
+	}
+	s := &repo.CleanupSchedule{At: "00:30", Every: repo.Period(6 * time.Hour)}
+	if got := s.Next(at); !got.Equal(time.Date(2026, 12, 1, 6, 30, 0, 0, time.UTC)) {
+		t.Errorf("6h next = %v", got)
+	}
+	if got := s.Next(time.Date(2026, 12, 1, 6, 30, 0, 0, time.UTC)); !got.Equal(time.Date(2026, 12, 1, 12, 30, 0, 0, time.UTC)) {
+		t.Errorf("next at a run time = %v", got)
+	}
+	if s.Spec() != "00:30/6h0m0s" || (*repo.CleanupSchedule)(nil).Spec() != "02:00/1d" {
+		t.Errorf("spec = %s %s", s.Spec(), (*repo.CleanupSchedule)(nil).Spec())
+	}
+}

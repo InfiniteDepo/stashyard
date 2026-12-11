@@ -74,6 +74,22 @@ func (p *Policy) Allowed(sub Subject, repo, path string, action Action) bool {
 	return false
 }
 
+// AllowedEverywhere reports whether the subject may perform action on every path in repo: some target that applies
+// to the repository without path patterns grants it. Listings use it to skip per-path checks.
+func (p *Policy) AllowedEverywhere(sub Subject, repo string, action Action) bool {
+	for _, t := range p.targets {
+		if !MatchRepo(t.Repositories, repo) || len(t.Paths) > 0 {
+			continue
+		}
+		for _, g := range t.Grants {
+			if g.matches(sub) && implies(g.Actions, action) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (g Grant) matches(sub Subject) bool {
 	if g.userID != 0 {
 		return g.userID == sub.UserID

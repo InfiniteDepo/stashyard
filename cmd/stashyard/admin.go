@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +47,13 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln exceptions get <id> | delete <id>
   vuln report <repository> [-failed] [-format json|csv]
   vuln sbom <repository> [-format cyclonedx|spdx]
+  cleanup preview <repository> [-f draft-policy.json] [-limit N]   Dry run: what the next run deletes
+  cleanup run <repository>        Run the repository's cleanup policy now
+  cleanup runs <repository>       Recent runs
+  cleanup trash list <repository> [-prefix p]
+  cleanup trash restore <repository> (-ids 1,2 | -prefix p | -all)
+  cleanup trash purge <repository> [-ids 1]   Delete trash entries now (all without -ids)
+  cleanup hold <repository> <path> | release <repository> <path>   Legal hold
 
 Break-glass (directly against the database, using the node configuration):
   reset-password <user>           Set a local user's password (read from stdin), enable it and make it an admin
@@ -67,6 +76,9 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 	}
 	if resource == "vuln" && len(rest) > 1 && rest[0] == "exceptions" {
 		rest = append([]string{"exceptions " + rest[1]}, rest[2:]...)
+	}
+	if resource == "cleanup" && len(rest) > 1 && rest[0] == "trash" {
+		rest = append([]string{"trash " + rest[1]}, rest[2:]...)
 	}
 	verb := ""
 	if resource != "audit" {
@@ -108,6 +120,10 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted")
 		expires       = fs.String("expires", "30d", "vuln exceptions create: lifetime, e.g. 30d")
 		failedOnly    = fs.Bool("failed", false, "vuln report: only artifacts failing the policy")
+		limit         = fs.Int("limit", 0, "cleanup preview: list at most this many artifacts")
+		prefix        = fs.String("prefix", "", "cleanup trash: only paths under this prefix")
+		ids           = fs.String("ids", "", "cleanup trash: comma-separated trash entry ids")
+		all           = fs.Bool("all", false, "cleanup trash restore: restore every entry")
 	)
 	// Accept flags after positional arguments too, as in "vuln report libs -format csv".
 	var positional []string
@@ -321,6 +337,66 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return c.do(ctx, "GET", path+"?"+q.Encode(), nil, nil, stdout)
 		}
 		return show("GET", path+"?"+q.Encode(), nil)
+	case "cleanup preview", "cleanup run", "cleanup runs", "cleanup trash list", "cleanup trash restore", "cleanup trash purge":
+		if fs.NArg() != 1 {
+			return fmt.Errorf("stashyard admin cleanup %s needs a repository", verb)
+		}
+		base := "/api/v1/repositories/" + url.PathEscape(fs.Arg(0))
+		var idList []int64
+		for _, s := range split(*ids) {
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return fmt.Errorf("-ids: %q is not a trash entry id", s)
+			}
+			idList = append(idList, n)
+		}
+		switch verb {
+		case "preview":
+			q := ""
+			if *limit > 0 {
+				q = "?limit=" + strconv.Itoa(*limit)
+			}
+			if *file == "" {
+				return show("GET", base+"/cleanup/preview"+q, nil)
+			}
+			data, err := os.ReadFile(*file) //nolint:gosec // G304: the user names the file.
+			if err != nil {
+				return err
+			}
+			var draft any
+			if err := json.Unmarshal(data, &draft); err != nil {
+				return fmt.Errorf("%s: %w", *file, err)
+			}
+			return show("POST", base+"/cleanup/preview"+q, draft)
+		case "run":
+			return show("POST", base+"/cleanup/run", nil)
+		case "runs":
+			return show("GET", base+"/cleanup/runs", nil)
+		case "trash list":
+			return show("GET", base+"/trash?"+url.Values{"prefix": {*prefix}}.Encode(), nil)
+		case "trash restore":
+			return show("POST", base+"/trash/restore", map[string]any{"ids": idList, "prefix": *prefix, "all": *all})
+		default: // trash purge
+			if len(idList) == 0 {
+				return show("DELETE", base+"/trash", nil)
+			}
+			for _, id := range idList {
+				if err := show("DELETE", base+"/trash/"+strconv.FormatInt(id, 10), nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	case "cleanup hold", "cleanup release":
+		if fs.NArg() != 2 {
+			return fmt.Errorf("stashyard admin cleanup %s needs a repository and a path", verb)
+		}
+		method := "PUT"
+		if verb == "release" {
+			method = "DELETE"
+		}
+		return show(method, "/api/v1/repositories/"+url.PathEscape(fs.Arg(0))+"/legal-hold?"+
+			url.Values{"path": {fs.Arg(1)}}.Encode(), nil)
 	case "vuln sbom":
 		if fs.NArg() != 1 {
 			return errors.New("vuln sbom needs a repository")

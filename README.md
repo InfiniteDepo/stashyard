@@ -8,7 +8,8 @@ cleanup policies included. There is no paid tier.
 > **Status:** early development. The core platform (generic files with local, remote and virtual repositories,
 > HA across nodes) and sign-in and access (local, OIDC and SAML login, groups, permission targets, expiring API
 > keys, keyless CI, audit log) and the vulnerability gate (OSV advisories, block or report policies, exceptions,
-> reports and SBOMs) work; package formats, cleanup and the portal are next.
+> reports and SBOMs) and cleanup and retention (path rules, previews, trash and restore, legal holds) work;
+> package formats and the portal are next.
 
 ## Quick start
 
@@ -39,7 +40,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 - Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs (OSV gate done; Trivy with container images)
 - OIDC, SAML, LDAP and local login; groups; permission targets; self-service expiring API keys; keyless CI
 - Stateless nodes on PostgreSQL plus Azure Blob, S3-compatible or filesystem storage
-- Per-path cleanup and retention with dry-run and restore
+- Per-path cleanup and retention with dry-run and restore (done for files; image tags with container images)
 - Helm chart, container image, docker compose and systemd deployments
 
 ## Development
@@ -64,6 +65,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
+- [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)
 - [Architecture decision records](docs/adr/README.md)
 
