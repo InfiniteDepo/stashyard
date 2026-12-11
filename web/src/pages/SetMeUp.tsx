@@ -322,6 +322,33 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "composer": {
+      const host = origin.replace(/^https?:\/\//, "");
+      const out: Snippet[] = [
+        {
+          title:
+            "Use the repository in composer.json (and turn Packagist off, so every package comes through it)",
+          code: `{\n  "repositories": [\n    {"type": "composer", "url": "${url}"},\n    {"packagist.org": false}\n  ]\n}`,
+        },
+      ];
+      if (!rp.anonymousRead) {
+        out.push({
+          title: "Log in (write your user name and API key in place of $USER and $API_KEY)",
+          code: `composer config --global http-basic.${host} "$USER" "$API_KEY"`,
+        });
+      }
+      out.push(
+        { title: "Install a package", code: "composer require vendor/my-package" },
+        { title: "Check installed packages for advisories", code: "composer audit" },
+      );
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a package (a zip with its composer.json; give ?version= if composer.json has none)",
+          code: `curl -f -u "$USER:$API_KEY" -T my-package-1.0.0.zip ${url}/my-package-1.0.0.zip`,
+        });
+      }
+      return out;
+    }
     case "conda": {
       // conda takes credentials from the channel URL.
       const channel = rp.anonymousRead ? url : url.replace("://", "://$USER:$API_KEY@");

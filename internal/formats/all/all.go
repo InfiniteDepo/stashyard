@@ -10,6 +10,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
+	"github.com/infinitedepo/stashyard/internal/formats/composer"
 	"github.com/infinitedepo/stashyard/internal/formats/conda"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
@@ -42,5 +43,6 @@ func Register() {
 		format.Register(apk.Format{})
 		format.Register(rpm.Format{})
 		format.Register(conda.Format{})
+		format.Register(composer.Format{})
 	})
 }

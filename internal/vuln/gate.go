@@ -113,6 +113,28 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 	return match(cands, pkg.Version), nil
 }
 
+// PackageAdvisories returns every advisory naming a package in an ecosystem, whatever its version, each with the
+// one affected entry that names the package (in Affected), for clients that match versions themselves (composer
+// audit).
+func (g *Gate) PackageAdvisories(ctx context.Context, eco, name string) ([]Advisory, error) {
+	key := eco + "\x00" + name
+	cands, ok := g.cands.Get(key)
+	if !ok {
+		var err error
+		if cands, err = g.store.candidates(ctx, eco, name); err != nil {
+			return nil, err
+		}
+		g.cands.Set(key, cands)
+	}
+	out := make([]Advisory, 0, len(cands))
+	for _, c := range cands {
+		a := c.adv
+		a.Affected = []Affected{c.aff}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
 	if e, ok := g.excs.Get(""); ok {
 		return e, nil

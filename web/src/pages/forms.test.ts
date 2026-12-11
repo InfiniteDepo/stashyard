@@ -181,6 +181,24 @@ describe("helpers", () => {
     expect(remote).toContain("gpgcheck=1");
   });
 
+  it("configures composer", () => {
+    const virt: Repository = { name: "php", format: "composer", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain('{"type": "composer", "url": "https://registry.example.org/composer/php"}');
+    expect(all).toContain('{"packagist.org": false}');
+    expect(all).toContain("composer config --global http-basic.registry.example.org");
+    expect(all).toContain("composer audit");
+    expect(all).toContain("https://registry.example.org/composer/php/my-package-1.0.0.zip");
+    const cache: Repository = { name: "packagist", format: "composer", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("http-basic");
+    expect(remote).not.toContain("my-package-1.0.0.zip");
+  });
+
   it("configures conda", () => {
     const virt: Repository = { name: "condas", format: "conda", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

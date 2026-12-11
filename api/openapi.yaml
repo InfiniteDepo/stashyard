@@ -26,8 +26,9 @@ info:
     repositories at `/helm/<repository>/` (docs/formats/helm.md), Debian packages through apt
     repositories at `/apt/<repository>/` (docs/formats/apt.md), Alpine packages through apk repositories at
     `/apk/<repository>/` (docs/formats/apk.md), RPM packages through dnf and yum repositories at
-    `/rpm/<repository>/` (docs/formats/rpm.md), and conda packages through channels at `/conda/<repository>/`
-    (docs/formats/conda.md).
+    `/rpm/<repository>/` (docs/formats/rpm.md), conda packages through channels at `/conda/<repository>/`
+    (docs/formats/conda.md), and PHP packages through Composer repositories at `/composer/<repository>/`
+    (docs/formats/composer.md).
 servers:
   - url: http://localhost:8080
 security:

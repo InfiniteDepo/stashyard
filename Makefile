@@ -98,6 +98,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/apk.sh
 	test/clients/rpm.sh
 	test/clients/conda.sh
+	test/clients/composer.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 
