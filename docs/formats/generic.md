@@ -48,6 +48,12 @@ package without its `distro` qualifier) is refused with `400`.
 Downloads carry `ETag` (the sha256 digest) and `X-Checksum-Sha256` headers. Every stored file is verified by sha256
 on the way in, and full downloads are verified again as they stream.
 
+Files are served from the portal's origin, so a browser must never run them there. Every package endpoint sends
+`X-Content-Type-Options: nosniff`, and downloads send `Content-Security-Policy: sandbox`. A file is served with
+its upload's `Content-Type` only if that is a type browsers do not render as a page (archives, JSON, XML, plain
+text, PNG, JPEG, GIF, and vendor types such as OCI manifests); anything else, such as `text/html` or
+`image/svg+xml`, is served as `application/octet-stream` with `Content-Disposition: attachment`.
+
 ## Repository settings
 
 - `local.allowOverwrite` (default `false`): allow an upload to replace an existing path.

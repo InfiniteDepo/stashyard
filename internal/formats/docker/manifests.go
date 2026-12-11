@@ -292,6 +292,7 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 	}
 	if msg, blocked := g.Verdict(r, t.rp, a.Path, a.Digest, d); blocked {
 		w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+		w.Header().Set("X-Stashyard-Blocked-Reason", vuln.ReasonHeader(msg))
 		if r.Method == http.MethodHead {
 			// A HEAD response has no body, so a refusal here would reach the client as a bare "403 Forbidden".
 			// Clients resolve a tag with HEAD and then GET the manifest, which is refused with the message.

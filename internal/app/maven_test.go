@@ -201,7 +201,7 @@ func TestMavenRepository(t *testing.T) {
 	mustDo(t, 201, "PUT", a+"/maven/mvn-releases/org/example/vuln-lib/1.0/vuln-lib-1.0.jar", "vulnerable", admin)
 	mustDo(t, 201, "PUT", a+"/maven/mvn-releases/org/example/vuln-lib/1.1/vuln-lib-1.1.jar", "fixed", admin)
 	if r := do(t, "GET", b+"/maven/mvn/org/example/vuln-lib/1.0/vuln-lib-1.0.jar", nil, nil); r.code != 403 ||
-		!strings.Contains(string(r.body), "CVE-2026-1111") {
+		!strings.Contains(string(r.body), "CVE-2026-1111") || !strings.Contains(r.hdr.Get("X-Stashyard-Blocked-Reason"), "CVE-2026-1111") {
 		t.Errorf("vulnerable jar = %d %s", r.code, r.body)
 	}
 	mustDo(t, 200, "GET", b+"/maven/mvn/org/example/vuln-lib/1.1/vuln-lib-1.1.jar", "", nil)

@@ -197,6 +197,7 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 		return true
 	}
 	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+	w.Header().Set("X-Stashyard-Blocked-Reason", ReasonHeader(msg))
 	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: msg, Decision: d})
 	return false
 }
@@ -343,4 +344,18 @@ func (g *Gate) Reevaluate(ctx context.Context) (evaluated, newlyVulnerable int, 
 			}
 		}
 	}
+}
+
+// ReasonHeader shortens a refusal message to one printable line for the X-Stashyard-Blocked-Reason header, for
+// clients that show headers but not the response body.
+func ReasonHeader(msg string) string {
+	b := make([]byte, 0, min(len(msg), 300))
+	for i := 0; i < len(msg) && len(b) < 300; i++ {
+		c := msg[i]
+		if c < 0x20 || c > 0x7e {
+			c = ' '
+		}
+		b = append(b, c)
+	}
+	return string(b)
 }

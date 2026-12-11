@@ -172,7 +172,7 @@ func All() []Format {
 func Mount(mux *http.ServeMux, svc *Services) {
 	for _, f := range All() {
 		prefix := "/" + f.Name()
-		h := f.Handler(svc)
+		h := nosniff(f.Handler(svc))
 		mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
 		if rm, ok := f.(RootMounter); ok {
 			for _, p := range rm.RootPatterns() {
@@ -180,4 +180,13 @@ func Mount(mux *http.ServeMux, svc *Services) {
 			}
 		}
 	}
+}
+
+// nosniff stops browsers from guessing a content type for package content, so a file is never rendered as
+// something other than what it is served as.
+func nosniff(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h.ServeHTTP(w, r)
+	})
 }

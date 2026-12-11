@@ -59,7 +59,8 @@ cannot reach the advisory database, downloads fail with `503` rather than being 
 
 ### What clients see
 
-A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header and a message
+A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header, the start of
+the reason in `X-Stashyard-Blocked-Reason` (for clients that print headers but not bodies), and a message
 package managers print, naming the package, the advisories, a link to the details and a link to a pre-filled
 [exception request](#requesting-an-exception) (both links need `server.publicURL`):
 
