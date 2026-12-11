@@ -114,6 +114,9 @@ func (h *handler) remoteMetadata(ctx context.Context, rp *repo.Repository, b box
 			if err != nil {
 				return err
 			}
+			if len(body) > maxMetadata {
+				return fmt.Errorf("%w: %s's metadata is larger than %d MiB", remote.ErrUpstream, b, maxMetadata>>20)
+			}
 			u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(body), blob.Expect{Size: int64(len(body))})
 			if err != nil {
 				return err
@@ -181,24 +184,31 @@ func (h *handler) fetchMetadata(ctx context.Context, rp *repo.Repository, up rem
 	}
 	m := &remoteMeta{Description: nonEmpty(ub.Description, ub.Short), Versions: []listedVersion{}}
 	seen := map[string]bool{}
+	skipped := 0
+	var lastSkip error
 	for _, v := range ub.Versions {
 		if (v.Status != "" && v.Status != "active") || !versionRE.MatchString(v.Version) || seen[v.Version] {
 			continue
 		}
 		seen[v.Version] = true
 		lv := listedVersion{Version: v.Version, Description: v.Description}
+		have := map[string]bool{}
 		for _, p := range v.Providers {
 			arch := nonEmpty(p.Architecture, "unknown")
 			ct, sum := strings.ToLower(p.ChecksumType), strings.ToLower(p.Checksum)
-			if !providerRE.MatchString(p.Name) || !archRE.MatchString(arch) || !validChecksum(ct, sum) ||
-				slices.ContainsFunc(lv.Providers, func(x listedProvider) bool { return x.Name == p.Name && x.Architecture == arch }) {
+			if !providerRE.MatchString(p.Name) || !archRE.MatchString(arch) || have[p.Name+"\x00"+arch] {
+				continue
+			}
+			if !validChecksum(ct, sum) {
+				skipped++
 				continue
 			}
 			link, err := boxLocation(rp, p.URL)
 			if err != nil {
-				h.svc.Log.Warn("box file skipped", "repo", rp.Name, "box", b.String(), "version", v.Version, "provider", p.Name, "err", err)
+				skipped, lastSkip = skipped+1, err
 				continue
 			}
+			have[p.Name+"\x00"+arch] = true
 			def := p.DefaultArchitecture == nil || *p.DefaultArchitecture
 			lv.Providers = append(lv.Providers, listedProvider{Name: p.Name, Architecture: arch, DefaultArchitecture: def,
 				Checksum: sum, ChecksumType: ct, URL: link, Proxied: true})
@@ -206,6 +216,14 @@ func (h *handler) fetchMetadata(ctx context.Context, rp *repo.Repository, up rem
 		if len(lv.Providers) > 0 {
 			m.Versions = append(m.Versions, lv)
 		}
+	}
+	if skipped > 0 {
+		h.svc.Log.Warn("box files skipped: no checksum this server can check, or not on the upstream's host or remote.fileHosts",
+			"repo", rp.Name, "box", b.String(), "skipped", skipped, "err", lastSkip)
+	}
+	if len(m.Versions) == 0 {
+		// Never replace a cached copy with nothing the server can serve.
+		return nil, fmt.Errorf("%w: %s: no usable version", remote.ErrUpstream, b)
 	}
 	return m, nil
 }

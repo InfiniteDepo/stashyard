@@ -32,7 +32,7 @@ fail() {
 	echo "$msg" >&2
 	exit 1
 }
-apk add -q git git-lfs >/tmp/apk.log 2>&1 || { fail "apk add" /tmp/apk.log; }
+apk add -q git git-lfs curl >/tmp/apk.log 2>&1 || { fail "apk add" /tmp/apk.log; }
 git config --global user.name tester
 git config --global user.email owner@example.com
 git config --global init.defaultBranch main
@@ -54,7 +54,7 @@ git push -q origin main >/tmp/push.log 2>&1 || { fail "git push" /tmp/push.log; 
 # The objects are in the deploy target of the virtual repository (git push -q prints no progress to check).
 for f in a.bin b.bin; do
 	oid=$(sha256sum "$f" | cut -d" " -f1)
-	wget -q -O /tmp/object --header "Authorization: Bearer $TOKEN" "$API/gitlfs/lfs-local/objects/$oid" ||
+	curl -fsS -o /tmp/object -H "Authorization: Bearer $TOKEN" "$API/gitlfs/lfs-local/objects/$oid" ||
 		fail "$f is not in lfs-local" /tmp/push.log
 	test "$(sha256sum /tmp/object | cut -d" " -f1)" = "$oid" || fail "$f differs in lfs-local"
 done

@@ -294,14 +294,16 @@ func TestCocoaPodsVersionsOrderByVersion(t *testing.T) {
 	check(t, "keep 1", Compute(keep1, items, nil, now), "Lib/1.9.0/Lib-1.9.0.tar.gz")
 }
 
-// TestVagrantBoxVersionsOrderByVersion checks that a box's versions rank by version across their per-version,
-// per-provider folders: keeping one version keeps every provider of 1.10.0.
-func TestVagrantBoxVersionsOrderByVersion(t *testing.T) {
+// TestVagrantBoxVersionsKeptPerProviderAndArch checks that a box's versions rank by version across their
+// per-version folders, per provider and architecture: keeping one version deletes virtualbox/amd64 1.9.0, but
+// keeps the only libvirt and arm64 boxes, though 1.10.0 is newer.
+func TestVagrantBoxVersionsKeptPerProviderAndArch(t *testing.T) {
 	items := []Item{
 		item(1, "corp/web/1.10.0/virtualbox/amd64.box", 1, "pkg:vagrant/corp/web@1.10.0"),
-		item(2, "corp/web/1.10.0/libvirt/amd64.box", 2, "pkg:vagrant/corp/web@1.10.0"),
-		item(3, "corp/web/1.9.0/virtualbox/amd64.box", 3, "pkg:vagrant/corp/web@1.9.0"),
-		item(4, "corp/db/0.1.0/virtualbox/amd64.box", 4, "pkg:vagrant/corp/db@0.1.0"),
+		item(2, "corp/web/1.9.0/virtualbox/amd64.box", 2, "pkg:vagrant/corp/web@1.9.0"),
+		item(3, "corp/web/1.9.0/libvirt/amd64.box", 3, "pkg:vagrant/corp/web@1.9.0"),
+		item(4, "corp/web/1.9.0/virtualbox/arm64.box", 4, "pkg:vagrant/corp/web@1.9.0"),
+		item(5, "corp/db/0.1.0/virtualbox/amd64.box", 5, "pkg:vagrant/corp/db@0.1.0"),
 	}
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "corp/web/1.9.0/virtualbox/amd64.box")

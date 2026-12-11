@@ -38,6 +38,10 @@ func TestVagrantRepository(t *testing.T) {
 		case "/files/base.box":
 			hits.Add(1)
 			_, _ = w.Write(upBox)
+		case "/api/v2/vagrant/acme/unusable":
+			// Nothing this server can serve: never cached in the place of a good copy.
+			_, _ = fmt.Fprintf(w, `{"name":"acme/unusable","versions":[{"version":"1.0.0","providers":[%s]}]}`,
+				provider("docker", "https://cdn.example.org/base.box", sum(upBox), "sha256"))
 		case "/api/v2/vagrant/acme/evil":
 			_, _ = fmt.Fprint(w, `{"name":"other/evil","versions":[]}`)
 		case "/api/v2/vagrant/corp/web":
@@ -79,6 +83,8 @@ func TestVagrantRepository(t *testing.T) {
 		t.Errorf("created box = %+v", created)
 	}
 	mustDo(t, 409, "POST", api+"/boxes", `{"box":{"username":"corp","name":"web"}}`, admin)
+	mustDo(t, 409, "POST", api+"/boxes", `{"box":{"username":"Corp","name":"WEB"}}`, admin) // names are case-insensitive
+	mustDo(t, 401, "POST", api+"/box/corp/web/versions", "not json", nil)                   // refused before the body is read
 	mustDo(t, 400, "POST", api+"/boxes", `{"box":{"username":"corp","name":"../x"}}`, admin)
 	var org struct {
 		Boxes []struct{ Name string } `json:"boxes"`
@@ -161,6 +167,7 @@ func TestVagrantRepository(t *testing.T) {
 	mustDo(t, 404, "GET", u+"/vagrant/vag-remote/boxes/acme/base/2.0.0/parallels/amd64.box", "", admin)  // no checksum
 	mustDo(t, 404, "GET", u+"/vagrant/vag-remote/boxes/acme/base/1.0.0/virtualbox/amd64.box", "", admin) // revoked
 	mustDo(t, 502, "GET", u+"/vagrant/vag-remote/api/v2/vagrant/acme/evil", "", admin)
+	mustDo(t, 502, "GET", u+"/vagrant/vag-remote/api/v2/vagrant/acme/unusable", "", admin)
 	mustDo(t, 404, "GET", api+"/vagrant/acme/none", "", admin)
 	mustDo(t, 404, "GET", u+"/vagrant/vag-remote/api/v2/box/acme/base", "", admin)
 
@@ -171,6 +178,11 @@ func TestVagrantRepository(t *testing.T) {
 		t.Errorf("versions of the hosted box = %+v", m)
 	}
 	mustDo(t, 404, "GET", base+"/boxes/corp/web/9.9.9/virtualbox/amd64.box", "", admin)
+	m = metadata{}
+	mustDo(t, 200, "GET", api+"/vagrant/CORP/Web", "", admin).json(t, &m) // in any case
+	if m.Name != "corp/web" || len(m.Versions) != 1 {
+		t.Errorf("versions of the hosted box, named in another case = %+v", m)
+	}
 
 	// A path-limited reader sees only what it may read.
 	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"vagdev","password":"`+userPW+`"}`, admin)

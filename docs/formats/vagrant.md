@@ -4,7 +4,8 @@ A Vagrant repository serves the Vagrant Cloud API (version 2), so `vagrant box a
 `vagrant cloud publish` publishes boxes to it. It is tested with Vagrant 2.4.9.
 
 Each repository is a Vagrant Cloud server at `/vagrant/<repository>`. Point vagrant at it with
-`VAGRANT_SERVER_URL`, and give an API key as `VAGRANT_CLOUD_TOKEN`. vagrant sends the key to that host only:
+`VAGRANT_SERVER_URL`, and give an API key as `VAGRANT_CLOUD_TOKEN`. vagrant sends the key to that host only. Box
+names are case-insensitive, as Vagrant Cloud's are:
 
 ```sh
 export VAGRANT_SERVER_URL=https://registry.example.org/vagrant/vagrants
@@ -83,8 +84,9 @@ _vagrant/remote/<org>/<name>.json                      a remote's cached metadat
 ```
 
 A box file's package URL is `pkg:vagrant/<org>/<name>@<version>`. Cleanup rules never delete box documents or a
-remote's cached metadata, and `keepLatest` keeps a box's newest versions (ordered as RubyGems versions, as vagrant
-orders them), with all their providers. A provider whose box file cleanup deleted is no longer offered.
+remote's cached metadata, and `keepLatest` keeps a box's newest versions for each provider and architecture
+(ordered as RubyGems versions, as vagrant orders them), so a newer version for one never deletes the only box for
+another. A provider whose box file cleanup deleted is no longer offered.
 
 ## Compatibility notes
 

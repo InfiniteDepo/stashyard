@@ -179,6 +179,20 @@ func (h *handler) change(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	writeJSON(w, http.StatusOK, out)
 }
 
+// decodeFor authorizes a write before reading its body: anonymous callers, and callers without action on the
+// repository anywhere, are refused before their body is parsed. change then checks the box's folder.
+func (h *handler) decodeFor(w http.ResponseWriter, r *http.Request, rp *repo.Repository, action auth.Action, v any) bool {
+	_, err := h.apiTarget(r, rp, "", action)
+	if err == nil {
+		err = decode(r, v)
+	}
+	if err != nil {
+		h.fail(w, err)
+		return false
+	}
+	return true
+}
+
 func decode(r *http.Request, v any) error {
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: %v", httpx.ErrBadRequest, err) //nolint:errorlint // a 400
@@ -301,11 +315,10 @@ func (q *boxBody) apply(d *boxDoc) {
 
 func (h *handler) createBox(w http.ResponseWriter, r *http.Request, rp *repo.Repository) {
 	var q boxBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
-	b := box{q.Box.Username, q.Box.Name}
+	b := newBox(q.Box.Username, q.Box.Name)
 	if !validBox(b.org, b.name) {
 		h.fail(w, fmt.Errorf("%w: a box needs a username and a name (letters, digits, '.', '_' and '-')", httpx.ErrBadRequest))
 		return
@@ -335,8 +348,7 @@ func (h *handler) getBox(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 
 func (h *handler) updateBox(w http.ResponseWriter, r *http.Request, rp *repo.Repository, b box) {
 	var q boxBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
 	h.change(w, r, rp, b, auth.Deploy, false, func(_ *repo.Repository, d *boxDoc) (*boxDoc, any, error) {
@@ -391,8 +403,7 @@ type versionBody struct {
 
 func (h *handler) createVersion(w http.ResponseWriter, r *http.Request, rp *repo.Repository, b box) {
 	var q versionBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
 	v := q.Version.Version
@@ -447,8 +458,7 @@ func (h *handler) getVersion(w http.ResponseWriter, r *http.Request, rp *repo.Re
 
 func (h *handler) updateVersion(w http.ResponseWriter, r *http.Request, rp *repo.Repository, b box, v string) {
 	var q versionBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
 	h.withVersion(w, r, rp, b, v, auth.Deploy, func(_ *repo.Repository, d *boxDoc, vd *versionDoc) (*boxDoc, any, error) {
@@ -540,8 +550,7 @@ func archOf(q *providerBody, def string) (string, error) {
 
 func (h *handler) createProvider(w http.ResponseWriter, r *http.Request, rp *repo.Repository, b box, v string) {
 	var q providerBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
 	arch, err := archOf(&q, "unknown")
@@ -606,8 +615,7 @@ func (h *handler) withProvider(w http.ResponseWriter, r *http.Request, rp *repo.
 func (h *handler) updateProvider(w http.ResponseWriter, r *http.Request, rp *repo.Repository, b box, v, name, arch string) {
 	ctx := r.Context()
 	var q providerBody
-	if err := decode(r, &q); err != nil {
-		h.fail(w, err)
+	if !h.decodeFor(w, r, rp, auth.Deploy, &q) {
 		return
 	}
 	newArch, err := archOf(&q, arch)
@@ -749,7 +757,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, err)
 		return
 	}
-	b := box{t.Org, t.Name}
+	b := newBox(t.Org, t.Name)
 	p := b.filePath(t.Version, t.Provider, t.Arch)
 	u, err := h.svc.Blobs.Ingest(ctx, r.Body, blob.Expect{Size: -1, MaxSize: target.Local.MaxUploadSize})
 	if err != nil {

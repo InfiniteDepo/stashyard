@@ -96,9 +96,9 @@ type pkgVersion struct {
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
 	"cocoapods": "RubyGems", "ansible": "crates.io", "vagrant": "RubyGems"}
 
-// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/, a box's
-// <org>/<name>/<version>/<provider>/), so it cannot scope versions.
-var unscopedTypes = map[string]bool{"cocoapods": true, "vagrant": true}
+// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
+// cannot scope versions.
+var unscopedTypes = map[string]bool{"cocoapods": true}
 
 // folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
 // a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest
@@ -120,6 +120,11 @@ func distroScope(it *Item, p packageurl.PackageURL) string {
 	}
 	if folderScopedTypes[p.Type] {
 		return "\x00" + path.Dir(it.Path)
+	}
+	if p.Type == "vagrant" {
+		// <org>/<name>/<version>/<provider>/<architecture>.box: a box's versions are kept per provider and
+		// architecture, so a newer version for one never deletes the only box for another.
+		return "\x00" + path.Base(path.Dir(it.Path)) + "\x00" + path.Base(it.Path)
 	}
 	if _, ok := fallbackEcosystems[p.Type]; !ok || unscopedTypes[p.Type] {
 		return ""

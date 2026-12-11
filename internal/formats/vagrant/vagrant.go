@@ -77,8 +77,11 @@ type handler struct {
 	svc *format.Services
 }
 
-// box names a box.
+// box names a box. Names are case-insensitive, as Vagrant Cloud's are: newBox lower-cases them, so Acme/Base and
+// acme/base are one box (and a local one hides a remote's of either case).
 type box struct{ org, name string }
+
+func newBox(org, name string) box { return box{strings.ToLower(org), strings.ToLower(name)} }
 
 func (b box) String() string { return b.org + "/" + b.name }
 
@@ -119,7 +122,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.upload(w, r, rp, segs[1])
 	case len(segs) == 6 && segs[0] == "boxes" && strings.HasSuffix(segs[5], ".box"):
-		b, v, p, a := box{segs[1], segs[2]}, segs[3], segs[4], strings.TrimSuffix(segs[5], ".box")
+		b, v, p, a := newBox(segs[1], segs[2]), segs[3], segs[4], strings.TrimSuffix(segs[5], ".box")
 		switch {
 		case !validBox(b.org, b.name) || !versionRE.MatchString(v) || !providerRE.MatchString(p) || !archRE.MatchString(a):
 			h.fail(w, notFound)
@@ -155,19 +158,19 @@ func (h *handler) api(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 		h.authenticate(w, r)
 		return
 	case len(segs) == 2 && segs[0] == "user" && nameRE.MatchString(segs[1]) && get:
-		h.organization(w, r, rp, segs[1])
+		h.organization(w, r, rp, strings.ToLower(segs[1]))
 		return
 	case len(segs) == 1 && segs[0] == "boxes" && r.Method == http.MethodPost:
 		h.createBox(w, r, rp)
 		return
 	case len(segs) == 3 && segs[0] == "vagrant" && validBox(segs[1], segs[2]) && get:
-		h.metadata(w, r, rp, box{segs[1], segs[2]})
+		h.metadata(w, r, rp, newBox(segs[1], segs[2]))
 		return
 	case len(segs) < 3 || segs[0] != "box" || !validBox(segs[1], segs[2]):
 		h.fail(w, notFound)
 		return
 	}
-	b, rest := box{segs[1], segs[2]}, segs[3:]
+	b, rest := newBox(segs[1], segs[2]), segs[3:]
 	switch {
 	case len(rest) == 0:
 		method(map[string]func(){
