@@ -228,6 +228,23 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "nuget": {
+      const out: Snippet[] = [
+        {
+          title: "Add it as a package source (nuget.config is written for you)",
+          code:
+            `dotnet nuget add source ${url}/v3/index.json --name stashyard \\\n` +
+            `  --username "$USER" --password "$API_KEY" --store-password-in-clear-text`,
+        },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Push a package (the API key goes in X-NuGet-ApiKey)",
+          code: `dotnet nuget push MyLib.1.0.0.nupkg --source stashyard --api-key "$API_KEY"`,
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

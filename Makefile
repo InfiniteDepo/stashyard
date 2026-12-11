@@ -91,6 +91,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/pypi.sh
 	test/clients/rubygems.sh
 	test/clients/go.sh
+	test/clients/nuget.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

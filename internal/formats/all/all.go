@@ -12,6 +12,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
 	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
+	"github.com/infinitedepo/stashyard/internal/formats/nuget"
 	"github.com/infinitedepo/stashyard/internal/formats/pypi"
 	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
 )
@@ -28,5 +29,6 @@ func Register() {
 		format.Register(pypi.Format{})
 		format.Register(rubygems.Format{})
 		format.Register(goproxy.Format{})
+		format.Register(nuget.Format{})
 	})
 }

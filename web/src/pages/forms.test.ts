@@ -148,6 +148,20 @@ describe("helpers", () => {
       "-T module.zip https://registry.example.org/go/go-local/example.org/private/mod/@v/v1.0.0.zip",
     );
   });
+  it("configures dotnet", () => {
+    const virt: Repository = { name: "nugets", format: "nuget", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("dotnet nuget add source https://registry.example.org/nuget/nugets/v3/index.json");
+    expect(all).toContain("dotnet nuget push MyLib.1.0.0.nupkg --source stashyard");
+    const cache: Repository = { name: "nuget-org", format: "nuget", kind: "remote", anonymousRead: true };
+    expect(
+      snippets(cache, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("push");
+  });
   it("configures Bundler and gem", () => {
     const virt: Repository = { name: "gems", format: "rubygems", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")
