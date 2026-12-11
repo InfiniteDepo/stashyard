@@ -116,6 +116,21 @@ describe("helpers", () => {
     expect(s[0]?.code).toContain("https://registry.example.org/generic/libs/");
     expect(snippets({ ...local, kind: "remote" }, "https://registry.example.org")).toHaveLength(1);
   });
+  it("configures pip, uv and twine", () => {
+    const virt: Repository = { name: "python", format: "pypi", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org:8443")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("index-url = https://registry.example.org:8443/pypi/python/simple/");
+    expect(all).toContain("machine registry.example.org login");
+    expect(all).toContain("twine upload --repository-url https://registry.example.org:8443/pypi/python/");
+    const cache: Repository = { name: "pypi-org", format: "pypi", kind: "remote", anonymousRead: true };
+    expect(
+      snippets(cache, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("twine");
+  });
   it("configures Maven and Gradle", () => {
     const virt: Repository = { name: "maven", format: "maven", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

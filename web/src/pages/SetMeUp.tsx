@@ -161,6 +161,30 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "pypi": {
+      const index = `${url}/simple/`;
+      const out: Snippet[] = [
+        {
+          title: "pip: use it as the index (pip.conf, or PIP_INDEX_URL)",
+          code: ["[global]", `index-url = ${index}`].join("\n"),
+        },
+        {
+          title: "uv: use it as the default index (pyproject.toml or uv.toml)",
+          code: ["[[tool.uv.index]]", `url = "${index}"`, "default = true"].join("\n"),
+        },
+        {
+          title: "Credentials for pip and uv (~/.netrc)",
+          code: `machine ${origin.replace(/^https?:\/\//, "").replace(/[:/].*$/, "")} login $USER password $API_KEY`,
+        },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload with twine",
+          code: `twine upload --repository-url ${url}/ -u __token__ -p "$API_KEY" dist/*`,
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

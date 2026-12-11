@@ -11,6 +11,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
 	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
+	"github.com/infinitedepo/stashyard/internal/formats/pypi"
 )
 
 var once sync.Once
@@ -22,5 +23,6 @@ func Register() {
 		format.Register(generic.Format{})
 		format.Register(maven.Format{})
 		format.Register(npm.Format{})
+		format.Register(pypi.Format{})
 	})
 }

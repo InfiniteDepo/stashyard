@@ -31,7 +31,7 @@ This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and A
 <http://localhost:8080/> for the [web portal](docs/portal.md).
 Repositories are private unless `anonymousRead` is set; grant access with groups and permission targets. See
 [generic files](docs/formats/generic.md), [Docker/OCI images](docs/formats/docker.md), [npm](docs/formats/npm.md),
-[Maven and Gradle](docs/formats/maven.md),
+[Maven and Gradle](docs/formats/maven.md), [PyPI](docs/formats/pypi.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -58,7 +58,7 @@ make test              # unit tests with the race detector (integration tests sk
 make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test
 make compose-up        # two-node stack on :8080, then:
 make test-ha           # multi-node tests (read-after-write, single-flight, node killed mid-upload)
-make test-registry     # OCI conformance, docker, npm, Maven and Gradle clients against the compose stack
+make test-registry     # OCI conformance and every package client against the compose stack
 make e2e               # Playwright browser tests on the compose stack with Keycloak; make e2e-down to stop it
 make check             # vet, lint, license headers, Go tests and portal checks, as CI runs them
 ```
@@ -75,6 +75,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Docker and OCI images](docs/formats/docker.md)
 - [npm packages](docs/formats/npm.md)
 - [Maven and Gradle](docs/formats/maven.md)
+- [Python packages (PyPI)](docs/formats/pypi.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)
