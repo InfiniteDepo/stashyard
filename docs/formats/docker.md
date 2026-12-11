@@ -41,8 +41,43 @@ client id and secret as username and password. `remote.include` and `remote.excl
 (`library/**`). The credentials go only to a token service on the upstream's host, on a host in
 `remote.fileHosts`, or to the known token services of Docker Hub (`auth.docker.io`) and GitLab (`gitlab.com` for
 `registry.gitlab.com`); a token service elsewhere is asked anonymously, and only if it, and every host it redirects
-to, is a public address (not loopback, private, link-local, shared or NAT64). Amazon ECR, whose passwords are short-lived tokens, and Azure workload identity need a credential
-that refreshes itself; they are not supported yet (known gap).
+to, is a public address (not loopback, private, link-local, shared or NAT64).
+
+### Amazon ECR and Azure Container Registry
+
+`remote.cloudAuth` gets registry credentials from a cloud identity and renews them before they expire, so no
+long-lived registry password is stored.
+
+**Amazon ECR.** Stashyard asks ECR for an authorization token (`GetAuthorizationToken`, valid for 12 hours) and
+renews it half an hour before it expires. `remote.username` and `remote.password` are an IAM access key ID and
+secret access key; leave them empty to use the AWS default chain (environment variables, IRSA or EKS Pod Identity
+on Kubernetes, an EC2 instance role). With `roleARN`, that identity first assumes the role through STS (with
+`externalID` if the role's trust policy needs one). The identity needs `ecr:GetAuthorizationToken`,
+`ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer`.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"ecr","format":"docker","kind":"remote",
+  "remote":{"url":"https://123456789012.dkr.ecr.eu-west-1.amazonaws.com",
+  "cloudAuth":{"type":"ecr","roleARN":"arn:aws:iam::123456789012:role/registry-pull"}}}'
+```
+
+The region comes from the registry host unless `cloudAuth.region` sets it. `AWS_ENDPOINT_URL_ECR` and
+`AWS_ENDPOINT_URL_STS` point the API calls at VPC endpoints.
+
+**Azure Container Registry.** Stashyard gets a Microsoft Entra ID access token for ACR and exchanges it at the
+registry (`/oauth2/exchange`) for an ACR refresh token, which it renews before it expires (3 hours).
+`remote.username` and `remote.password` are a service principal's client ID and secret, with `cloudAuth.tenantID`;
+leave them empty for workload identity on Kubernetes (the `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_FEDERATED_TOKEN_FILE` the workload identity webhook sets; see the Helm chart's `workloadIdentity.azure`), or
+else a managed identity. The identity needs the `AcrPull` role on the registry.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"acr","format":"docker","kind":"remote",
+  "remote":{"url":"https://example.azurecr.io","cloudAuth":{"type":"acr"}}}'
+```
+
+An ACR admin user still works without `cloudAuth`, as a plain username and password. `AZURE_AUTHORITY_HOST` selects
+a sovereign cloud's Entra ID.
 
 ## Use it
 

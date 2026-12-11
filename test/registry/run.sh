@@ -3,7 +3,9 @@
 #
 # Real-client registry tests against the compose stack (make compose-up): the OCI distribution-spec conformance
 # suite, then the docker CLI pushing and pulling through the load balancer, with the bundled Trivy scanning each
-# image before its manifest is first served, and pulling anonymously from a repository that allows it.
+# image before its manifest is first served, pulling through remote repositories of Docker Hub (official images
+# under library/, token auth), MCR (no auth) and ghcr.io (anonymous bearer tokens) and through a virtual repository
+# of them, and pulling anonymously from a repository that allows it.
 #
 #   test/registry/run.sh
 set -eu
@@ -22,6 +24,10 @@ repo() {
 repo '{"name":"conformance","format":"docker","kind":"local","local":{"allowOverwrite":true}}'
 repo '{"name":"images","format":"docker","kind":"local"}'
 repo '{"name":"public","format":"docker","kind":"local","anonymousRead":true}'
+repo '{"name":"hub","format":"docker","kind":"remote","remote":{"url":"https://docker.io"}}'
+repo '{"name":"mcr","format":"docker","kind":"remote","remote":{"url":"https://mcr.microsoft.com"}}'
+repo '{"name":"ghcr","format":"docker","kind":"remote","remote":{"url":"https://ghcr.io"}}'
+repo '{"name":"pulls","format":"docker","kind":"virtual","virtual":{"members":["images","hub","mcr","ghcr"]}}'
 
 echo "== OCI distribution-spec conformance"
 results=$(mktemp -d)
@@ -55,6 +61,21 @@ case $out in
 *) echo "unexpected pull failure: $out" >&2; exit 1 ;;
 esac
 push busybox:1.36 public
+
+echo "== pulls through remote and virtual repositories"
+pull() { # pull <image through this server>: pulled, run where it has a shell, and removed
+	docker pull -q "$HOST/$1" >/dev/null || { echo "pull $1 failed" >&2; exit 1; }
+	docker image inspect "$HOST/$1" >/dev/null
+	docker rmi -f "$HOST/$1" >/dev/null
+}
+pull hub/busybox:1.36                 # Docker Hub's library/busybox
+pull mcr/oss/kubernetes/pause:3.9     # MCR, anonymous
+pull ghcr/containerd/busybox:1.36     # ghcr.io, an anonymous bearer token
+pull pulls/busybox:1.36               # the local member's copy
+pull pulls/oss/kubernetes/pause:3.9   # through the virtual repository's MCR member
+pull pulls/containerd/busybox:1.36    # and its ghcr.io member
+docker pull -q "$HOST/hub/busybox:1.36" >/dev/null && docker run --rm "$HOST/hub/busybox:1.36" true
+docker rmi -f "$HOST/hub/busybox:1.36" >/dev/null
 docker logout "$HOST"
 
 echo "== anonymous pulls"
