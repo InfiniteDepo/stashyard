@@ -23,6 +23,7 @@ const proxied = [
   "/pypi",
   "/rpm",
   "/rubygems",
+  "/swift",
   "/terraform",
   "/v2",
   "/healthz",

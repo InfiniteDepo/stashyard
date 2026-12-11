@@ -451,6 +451,27 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "swift": {
+      const out: Snippet[] = [];
+      if (!rp.anonymousRead || rp.kind !== "remote") {
+        out.push({
+          title:
+            "Log in with an API key (SwiftPM keeps it in ~/.netrc; the registry must be reached over https)",
+          code: `swift package-registry login ${url} --token "$API_KEY"`,
+        });
+      }
+      out.push({
+        title: "Use the repository as the registry, and depend on packages by their identifier",
+        code: `swift package-registry set ${url}\n\n.package(id: "apple.swift-collections", from: "1.1.0")`,
+      });
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Publish a release from the package's directory",
+          code: `swift package-registry publish mona.LinkedList 1.0.0 --url ${url}`,
+        });
+      }
+      return out;
+    }
     case "pub": {
       const out: Snippet[] = [];
       if (!rp.anonymousRead || rp.kind !== "remote") {

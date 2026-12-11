@@ -215,6 +215,26 @@ describe("helpers", () => {
     expect(remote).not.toContain("conan upload");
   });
 
+  it("configures swift", () => {
+    const virt: Repository = { name: "swifts", format: "swift", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain(
+      'swift package-registry login https://registry.example.org/swift/swifts --token "$API_KEY"',
+    );
+    expect(all).toContain("swift package-registry set https://registry.example.org/swift/swifts");
+    expect(all).toContain(
+      "swift package-registry publish mona.LinkedList 1.0.0 --url https://registry.example.org/swift/swifts",
+    );
+    const cache: Repository = { name: "github", format: "swift", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("login");
+    expect(remote).not.toContain("publish");
+  });
+
   it("configures pub", () => {
     const virt: Repository = { name: "pubs", format: "pub", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

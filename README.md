@@ -36,7 +36,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [Cargo](docs/formats/cargo.md), [Helm charts](docs/formats/helm.md), [apt](docs/formats/apt.md),
 [apk](docs/formats/apk.md), [RPM](docs/formats/rpm.md), [Conda](docs/formats/conda.md),
 [Composer](docs/formats/composer.md), [Terraform](docs/formats/terraform.md), [Conan](docs/formats/conan.md),
-[CocoaPods](docs/formats/cocoapods.md), [Pub](docs/formats/pub.md),
+[CocoaPods](docs/formats/cocoapods.md), [Pub](docs/formats/pub.md), [Swift](docs/formats/swift.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -95,6 +95,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [C and C++ packages (Conan 2)](docs/formats/conan.md)
 - [Swift and Objective-C pods (CocoaPods)](docs/formats/cocoapods.md)
 - [Dart and Flutter packages (Pub)](docs/formats/pub.md)
+- [Swift packages (Swift package registry)](docs/formats/swift.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

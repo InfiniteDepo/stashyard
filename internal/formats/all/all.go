@@ -25,6 +25,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/pypi"
 	"github.com/infinitedepo/stashyard/internal/formats/rpm"
 	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
+	"github.com/infinitedepo/stashyard/internal/formats/swift"
 	"github.com/infinitedepo/stashyard/internal/formats/terraform"
 )
 
@@ -52,5 +53,6 @@ func Register() {
 		format.Register(conan.Format{})
 		format.Register(cocoapods.Format{})
 		format.Register(pub.Format{})
+		format.Register(swift.Format{})
 	})
 }

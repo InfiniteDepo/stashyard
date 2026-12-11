@@ -31,8 +31,9 @@ info:
     (docs/formats/composer.md), Terraform modules (the module registry protocol at `/terraform/v1/modules/`)
     and providers (a network mirror at `/terraform/<repository>/providers/`) (docs/formats/terraform.md), C and
     C++ packages through Conan 2 remotes at `/conan/<repository>/` (docs/formats/conan.md), pods through
-    CocoaPods CDN sources at `/cocoapods/<repository>/` (docs/formats/cocoapods.md), and Dart and Flutter
-    packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md).
+    CocoaPods CDN sources at `/cocoapods/<repository>/` (docs/formats/cocoapods.md), Dart and Flutter
+    packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md), and Swift packages
+    through Swift package registries at `/swift/<repository>` (docs/formats/swift.md).
 servers:
   - url: http://localhost:8080
 security:
