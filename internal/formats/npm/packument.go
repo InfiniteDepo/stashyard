@@ -4,6 +4,8 @@ package npm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,23 +48,29 @@ var topFields = []string{"description", "readme", "license", "homepage", "reposi
 // packumentOf returns the packument of name in rp: built from stored tarballs, from the upstream's (remote), or
 // merged from the members the caller may read (virtual).
 func (h *handler) packumentOf(r *http.Request, rp *repo.Repository, name string, depth int) (*packument, error) {
+	return h.packumentIn(r, rp, name, depth, false)
+}
+
+// packumentIn is packumentOf; localOnly leaves out remote repositories, for a package a local member of an
+// enclosing virtual repository hosts.
+func (h *handler) packumentIn(r *http.Request, rp *repo.Repository, name string, depth int, localOnly bool) (*packument, error) {
 	switch rp.Kind {
 	case repo.Local:
 		return h.localPackument(r.Context(), rp, name)
 	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: package %s is hosted locally", artifact.ErrNotFound, name)
+		}
 		return h.remotePackument(r.Context(), rp, name)
 	case repo.Virtual:
-		if depth >= maxVirtualDepth {
-			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+		members, localOnly, err := h.virtualMembers(r, rp, name, depth, localOnly)
+		if err != nil {
+			return nil, err
 		}
 		var merged *packument
 		var firstErr error
-		for _, m := range rp.Virtual.Members {
-			member, err := h.svc.Repos.Get(r.Context(), m)
-			if err != nil || member.Format != Name || h.authorize(r, member, name, auth.Read) != nil {
-				continue
-			}
-			pk, err := h.packumentOf(r, member, name, depth+1)
+		for _, member := range members {
+			pk, err := h.packumentIn(r, member, name, depth+1, localOnly)
 			if err != nil {
 				if !isNotFound(err) && firstErr == nil {
 					firstErr = err
@@ -98,6 +106,59 @@ func (h *handler) packumentOf(r *http.Request, rp *repo.Repository, name string,
 		return merged, nil
 	}
 	return nil, fmt.Errorf("unknown repository kind %q", rp.Kind)
+}
+
+// virtualMembers returns the members of a virtual repository the caller may read for name, and whether only
+// local repositories may serve it: when a local member hosts the package, versions of the same name from remote
+// members are left out, so a public package cannot shadow or extend a private one (dependency confusion).
+func (h *handler) virtualMembers(r *http.Request, rp *repo.Repository, name string, depth int, localOnly bool) ([]*repo.Repository, bool, error) {
+	if depth >= maxVirtualDepth {
+		return nil, false, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+	}
+	var members []*repo.Repository
+	for _, m := range rp.Virtual.Members {
+		member, err := h.svc.Repos.Get(r.Context(), m)
+		if err != nil || member.Format != Name || h.authorize(r, member, name, auth.Read) != nil {
+			continue
+		}
+		members = append(members, member)
+	}
+	if !localOnly {
+		hosted, err := h.hostedLocally(r, members, name, depth)
+		if err != nil {
+			return nil, false, err
+		}
+		localOnly = hosted
+	}
+	return members, localOnly, nil
+}
+
+// hostedLocally reports whether a local repository among members (or their members) holds a version of name.
+func (h *handler) hostedLocally(r *http.Request, members []*repo.Repository, name string, depth int) (bool, error) {
+	for _, m := range members {
+		switch m.Kind {
+		case repo.Local:
+			page, err := h.svc.Artifacts.List(r.Context(), m.ID, name+"/-/", "", 1)
+			if err != nil {
+				return false, err
+			}
+			if len(page) > 0 {
+				return true, nil
+			}
+		case repo.Virtual:
+			if depth+1 >= maxVirtualDepth {
+				continue
+			}
+			nested, _, err := h.virtualMembers(r, m, name, depth+1, true)
+			if err != nil {
+				return false, err
+			}
+			if ok, err := h.hostedLocally(r, nested, name, depth+1); err != nil || ok {
+				return ok, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // localPackument builds a hosted package's packument from its tarballs and dist-tags.
@@ -215,8 +276,18 @@ func (pk *packument) render(base string) (map[string]any, error) {
 	doc["dist-tags"] = pk.DistTags
 	doc["versions"] = versions
 	doc["time"] = pk.Times
-	doc["_rev"] = "1-" + strings.ReplaceAll(pk.Times["modified"], ":", "")
+	doc["_rev"] = pk.rev()
 	return doc, nil
+}
+
+// rev is the packument's revision: it changes when versions are published or unpublished, so a client writing
+// back a document it read cannot remove a version published in between.
+func (pk *packument) rev() string {
+	h := sha256.New()
+	for _, v := range pk.sortedVersions() {
+		h.Write([]byte(v + "\x00"))
+	}
+	return "1-" + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
 // withTarball returns a version document whose dist.tarball is url.
@@ -274,8 +345,10 @@ func (h *handler) getVersion(w http.ResponseWriter, r *http.Request, rp *repo.Re
 		return
 	}
 	v := ref
-	if t, ok := pk.DistTags[ref]; ok {
-		v = t
+	if _, exact := pk.Versions[ref]; !exact {
+		if t, ok := pk.DistTags[ref]; ok {
+			v = t
+		}
 	}
 	doc, ok := pk.Versions[v]
 	if !ok {

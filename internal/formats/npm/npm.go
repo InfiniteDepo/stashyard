@@ -136,8 +136,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(tail) == 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		h.getPackument(w, r, rp, name)
-	case (len(tail) == 0 || (len(tail) == 2 && tail[0] == "-rev")) && r.Method == http.MethodPut:
-		h.put(w, r, rp, name)
+	case len(tail) == 0 && r.Method == http.MethodPut:
+		h.put(w, r, rp, name, "")
+	case len(tail) == 2 && tail[0] == "-rev" && r.Method == http.MethodPut:
+		h.put(w, r, rp, name, tail[1])
 	case len(tail) == 2 && tail[0] == "-rev" && r.Method == http.MethodDelete:
 		h.unpublishAll(w, r, rp, name)
 	case len(tail) == 1 && (r.Method == http.MethodGet || r.Method == http.MethodHead):

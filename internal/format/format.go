@@ -7,10 +7,12 @@ package format
 import (
 	"context"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -44,12 +46,26 @@ type Services struct {
 }
 
 // Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
-// dist-tags). Without a pool (tests), fn runs unlocked.
+// dist-tags). Waiting holds no database connection (it polls a try-lock), so however many requests queue for one
+// lock, the holder can still get the connections fn needs. Without a pool (tests), fn runs unlocked.
 func (s *Services) Lock(ctx context.Context, fn func() error, parts ...string) error {
 	if s.Pool == nil {
 		return fn()
 	}
-	return db.WithLock(ctx, s.Pool, db.LockKey(parts...), func(*pgxpool.Conn) error { return fn() })
+	key := db.LockKey(parts...)
+	wait := 10 * time.Millisecond
+	for {
+		acquired, err := db.TryLock(ctx, s.Pool, key, func(*pgxpool.Conn) error { return fn() })
+		if err != nil || acquired {
+			return err
+		}
+		select {
+		case <-time.After(wait + rand.N(wait)): // #nosec G404 -- jitter, not security
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		wait = min(2*wait, 250*time.Millisecond)
+	}
 }
 
 // BaseURL returns the URL clients reach the server at, without a trailing slash.

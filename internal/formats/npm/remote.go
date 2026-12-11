@@ -181,23 +181,28 @@ func (h *handler) getTarball(w http.ResponseWriter, r *http.Request, rp *repo.Re
 }
 
 func (h *handler) findTarball(r *http.Request, rp *repo.Repository, name, file string, depth int) (*artifact.Artifact, error) {
+	return h.tarballIn(r, rp, name, file, depth, false)
+}
+
+// tarballIn is findTarball; localOnly leaves out remote repositories (see virtualMembers).
+func (h *handler) tarballIn(r *http.Request, rp *repo.Repository, name, file string, depth int, localOnly bool) (*artifact.Artifact, error) {
 	p := name + "/-/" + file
 	switch rp.Kind {
 	case repo.Local:
 		return h.svc.Artifacts.Get(r.Context(), rp.ID, p)
 	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: package %s is hosted locally", artifact.ErrNotFound, name)
+		}
 		return h.remoteTarball(r.Context(), rp, name, file)
 	case repo.Virtual:
-		if depth >= maxVirtualDepth {
-			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+		members, localOnly, err := h.virtualMembers(r, rp, name, depth, localOnly)
+		if err != nil {
+			return nil, err
 		}
 		var firstErr error
-		for _, m := range rp.Virtual.Members {
-			member, err := h.svc.Repos.Get(r.Context(), m)
-			if err != nil || member.Format != Name || h.authorize(r, member, name, auth.Read) != nil {
-				continue
-			}
-			a, err := h.findTarball(r, member, name, file, depth+1)
+		for _, member := range members {
+			a, err := h.tarballIn(r, member, name, file, depth+1, localOnly)
 			if err == nil {
 				return a, nil
 			}
@@ -305,11 +310,12 @@ func tarballURL(base, tarball string) (string, error) {
 	if t.Host != b.Host {
 		// Registries such as npmjs list tarballs on their own host; mirrors may list the original registry's.
 		// Fetch the same path from the configured upstream instead.
-		t.Scheme, t.Host, t.User = b.Scheme, b.Host, b.User
-		if !strings.HasPrefix(t.Path, b.Path) {
-			t.Path = strings.TrimSuffix(b.Path, "/") + t.Path
+		if prefix := strings.TrimSuffix(b.Path, "/"); prefix != "" && !strings.HasPrefix(t.Path, prefix+"/") {
+			t.Path = prefix + t.Path
 		}
 	}
+	// Always the upstream's scheme and credentials: never send them over http to an https upstream's host.
+	t.Scheme, t.Host, t.User = b.Scheme, b.Host, b.User
 	return t.String(), nil
 }
 

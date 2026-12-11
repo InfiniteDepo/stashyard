@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1" // #nosec G505 -- npm's shasum, as clients send it
 	"crypto/sha512"
 	"encoding/base64"
@@ -11,9 +12,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // npmDist computes the dist fields npm sends for a tarball.
@@ -276,4 +280,104 @@ func TestNpmLatestAndHousekeeping(t *testing.T) {
 			t.Errorf("cleanup plans %s", c.Path)
 		}
 	}
+}
+
+// TestNpmWriteSafety covers concurrent writes to one package, revisions, request limits, tag validation, local
+// packages shadowing remote ones in a virtual repository, and deprecation keeping the upload time.
+func TestNpmWriteSafety(t *testing.T) {
+	remoteTgz := []byte("public private-lib 9.0.0")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/private-lib":
+			d := npmDist(remoteTgz)
+			d["tarball"] = "http://" + r.Host + "/private-lib/-/private-lib-9.0.0.tgz"
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "private-lib", "dist-tags": map[string]string{"latest": "9.0.0"},
+				"versions": map[string]any{"9.0.0": map[string]any{"name": "private-lib", "version": "9.0.0", "dist": d}}})
+		case "/private-lib/-/private-lib-9.0.0.tgz":
+			_, _ = w.Write(remoteTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	n := cluster(t, 1)[0]
+	u := n.url
+	createRepo(t, u, `{"name":"own","format":"npm","kind":"local","local":{"maxUploadSize":1024}}`)
+	createRepo(t, u, `{"name":"pub","format":"npm","kind":"remote","remote":{"url":"`+upstream.URL+`"}}`)
+	createRepo(t, u, `{"name":"all","format":"npm","kind":"virtual","virtual":{"members":["pub","own"],"defaultDeploy":"own"}}`)
+	mustDo(t, 201, "PUT", u+"/npm/own/private-lib", npmPublish("private-lib", "1.0.0", []byte("v1"), map[string]string{"latest": "1.0.0"}), admin)
+
+	// Many writers on one package, more than the pool has connections: all finish.
+	var wg sync.WaitGroup
+	codes := make(chan int, 30)
+	for i := range 30 {
+		wg.Go(func() {
+			codes <- do(t, "PUT", u+"/npm/own/-/package/private-lib/dist-tags/t"+strconv.Itoa(i), strings.NewReader(`"1.0.0"`), admin).code
+		})
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != 200 {
+			t.Fatalf("concurrent dist-tag = %d", c)
+		}
+	}
+
+	// A local package hides the remote's versions of the same name in the virtual repository.
+	var doc npmDoc
+	mustDo(t, 200, "GET", u+"/npm/all/private-lib", "", admin).json(t, reset(&doc))
+	if len(doc.Versions) != 1 || doc.DistTags["latest"] != "1.0.0" {
+		t.Errorf("virtual merged a public package into a private one: %+v", doc.DistTags)
+	}
+	mustDo(t, 404, "GET", u+"/npm/all/private-lib/-/private-lib-9.0.0.tgz", "", admin)
+	mustDo(t, 200, "GET", u+"/npm/pub/private-lib/-/private-lib-9.0.0.tgz", "", admin) // the remote itself still serves it
+
+	// A document read before a publish cannot unpublish the new version.
+	mustDo(t, 200, "GET", u+"/npm/own/private-lib", "", admin).json(t, reset(&doc))
+	stale := doc.Rev
+	var full map[string]any
+	mustDo(t, 200, "GET", u+"/npm/own/private-lib", "", admin).json(t, &full)
+	mustDo(t, 201, "PUT", u+"/npm/own/private-lib", npmPublish("private-lib", "1.1.0", []byte("v1.1"), nil), admin)
+	full["versions"].(map[string]any)["1.0.0"].(map[string]any)["deprecated"] = "old"
+	body, _ := json.Marshal(full)
+	mustDo(t, 409, "PUT", u+"/npm/own/private-lib/-rev/"+stale, string(body), admin)
+	mustDo(t, 200, "GET", u+"/npm/own/private-lib", "", admin).json(t, reset(&doc))
+	if len(doc.Versions) != 2 || doc.Rev == stale {
+		t.Fatalf("after a stale write: %d versions, rev %s", len(doc.Versions), doc.Rev)
+	}
+
+	// Through the virtual repository a write never unpublishes; deprecation keeps the upload time.
+	var before time.Time
+	if err := n.app.Pool.QueryRow(context.Background(), `SELECT updated_at FROM artifacts WHERE path = 'private-lib/-/private-lib-1.0.0.tgz'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	full = nil
+	mustDo(t, 200, "GET", u+"/npm/all/private-lib", "", admin).json(t, &full)
+	mustDo(t, 200, "GET", u+"/npm/all/private-lib", "", admin).json(t, reset(&doc))
+	delete(full["versions"].(map[string]any), "1.1.0")
+	full["versions"].(map[string]any)["1.0.0"].(map[string]any)["deprecated"] = "use 1.1.0"
+	body, _ = json.Marshal(full)
+	mustDo(t, 201, "PUT", u+"/npm/all/private-lib/-rev/"+doc.Rev, string(body), admin)
+	mustDo(t, 200, "GET", u+"/npm/own/private-lib", "", admin).json(t, reset(&doc))
+	if len(doc.Versions) != 2 || doc.Versions["1.0.0"].Deprecated != "use 1.1.0" {
+		t.Errorf("through the virtual repository: %+v", doc.Versions)
+	}
+	var after time.Time
+	if err := n.app.Pool.QueryRow(context.Background(), `SELECT updated_at FROM artifacts WHERE path = 'private-lib/-/private-lib-1.0.0.tgz'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(before) {
+		t.Errorf("deprecation moved updated_at from %v to %v", before, after)
+	}
+
+	// Tags that read as versions or ranges are refused; exact versions win over tags.
+	mustDo(t, 400, "PUT", u+"/npm/own/-/package/private-lib/dist-tags/v2", `"1.0.0"`, admin)
+	mustDo(t, 400, "PUT", u+"/npm/own/-/package/private-lib/dist-tags/1.1.0", `"1.0.0"`, admin)
+	mustDo(t, 400, "PUT", u+"/npm/own/private-lib", npmPublish("private-lib", "1.2.0", []byte("v1.2"), map[string]string{"^1": "1.2.0"}), admin)
+
+	// Limits: tarballs over the repository's upload limit, corrupt base64.
+	mustDo(t, 413, "PUT", u+"/npm/own/big", npmPublish("big", "1.0.0", bytes.Repeat([]byte("x"), 4096), nil), admin)
+	corrupt := strings.Replace(npmPublish("bad", "1.0.0", []byte("abc"), nil), base64.StdEncoding.EncodeToString([]byte("abc")), "!!!!", 1)
+	mustDo(t, 400, "PUT", u+"/npm/own/bad", corrupt, admin)
+	mustDo(t, 400, "PUT", u+"/npm/own/bad", `{"name":"bad","_attachments":{"bad-1.0.0.tgz":{"data":42}}}`, admin)
 }

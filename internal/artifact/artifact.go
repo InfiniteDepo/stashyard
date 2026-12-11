@@ -260,6 +260,21 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, path) // released and deleted by someone else in between
 }
 
+// SetMetadata replaces the metadata of the artifact at path, if it still holds digest, without touching its
+// content or timestamps (age-based cleanup still sees the upload time). A held artifact is not changed.
+func (s *Store) SetMetadata(ctx context.Context, repoID int64, path, digest string, meta json.RawMessage) (*Artifact, error) {
+	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET metadata = $4
+		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 AND NOT legal_hold RETURNING `+columns,
+		repoID, path, digest, meta))
+	if errors.Is(err, pgx.ErrNoRows) {
+		if cur, gerr := s.Get(ctx, repoID, path); gerr == nil && cur.Digest == digest {
+			return nil, fmt.Errorf("%w: %s", ErrHeld, path)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
+	return a, err
+}
+
 // SetLegalHold places or releases a legal hold on the artifact at path.
 func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
 	var a *Artifact

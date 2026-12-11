@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,19 +24,25 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-// defaultMaxPublish bounds a publish request (the tarball travels base64-encoded inside JSON) when the repository
-// sets no upload limit.
-const defaultMaxPublish = 512 << 20
+// defaultMaxTarball bounds a published tarball when the repository sets no upload limit.
+const defaultMaxTarball = 128 << 20
 
-// publishBody is what npm publish, deprecate and unpublish send.
+// maxAttachments bounds the tarballs one publish request may carry.
+const maxAttachments = 16
+
+// publishBody is what npm publish, deprecate and unpublish send, without the tarballs.
 type publishBody struct {
-	Name        string                     `json:"name"`
-	DistTags    map[string]string          `json:"dist-tags"`
-	Versions    map[string]json.RawMessage `json:"versions"`
-	Attachments map[string]struct {
-		Data   string `json:"data"`
-		Length int64  `json:"length"`
-	} `json:"_attachments"`
+	Name     string                     `json:"name"`
+	Rev      string                     `json:"_rev"`
+	DistTags map[string]string          `json:"dist-tags"`
+	Versions map[string]json.RawMessage `json:"versions"`
+}
+
+// attachment is a tarball of a publish request, ingested while the request was read.
+type attachment struct {
+	upload       *blob.Upload
+	length       int64 // as the request states it, if it does
+	sha1, sha512 []byte
 }
 
 // versionDoc is the part of a version document the registry checks.
@@ -74,40 +81,50 @@ func (h *handler) localTarget(r *http.Request, rp *repo.Repository, name string,
 }
 
 // put handles a PUT of a packument: a publish when it carries tarballs, otherwise an update (deprecations,
-// dist-tags, removed versions).
-func (h *handler) put(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name string) {
+// dist-tags, removed versions). rev is the revision in the URL, if any.
+func (h *handler) put(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, rev string) {
 	target, err := h.localTarget(r, rp, name, auth.Deploy)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	limit := int64(defaultMaxPublish)
+	maxTarball := int64(defaultMaxTarball)
 	if target.Local.MaxUploadSize > 0 {
-		limit = target.Local.MaxUploadSize*4/3 + 1<<20
+		maxTarball = target.Local.MaxUploadSize
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	// Tarballs travel base64-encoded inside the JSON document.
+	body, atts, err := h.parsePublish(r.Context(), http.MaxBytesReader(w, r.Body, maxTarball*4/3+1<<20), maxTarball)
+	defer func() {
+		for _, a := range atts {
+			a.upload.Discard(r.Context()) // a no-op for those committed
+		}
+	}()
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			err = fmt.Errorf("%w: the publish request is larger than %d bytes", blob.ErrTooLarge, tooLarge.Limit)
+		}
 		h.fail(w, err)
-		return
-	}
-	if int64(len(raw)) > limit {
-		h.fail(w, fmt.Errorf("%w: the publish request is larger than %d bytes", blob.ErrTooLarge, limit))
-		return
-	}
-	var body publishBody
-	if err := json.Unmarshal(raw, &body); err != nil {
-		h.fail(w, fmt.Errorf("%w: invalid JSON: %w", httpx.ErrBadRequest, err))
 		return
 	}
 	if body.Name != name {
 		h.fail(w, fmt.Errorf("%w: the document names %q, the URL %q", httpx.ErrBadRequest, body.Name, name))
 		return
 	}
-	err = h.svc.Lock(r.Context(), func() error {
-		if len(body.Attachments) > 0 {
-			return h.publish(r, target, name, &body)
+	for t := range body.DistTags {
+		if !validTag(t) {
+			h.fail(w, fmt.Errorf("%w: invalid dist-tag %q (tags must not look like versions or ranges)", httpx.ErrBadRequest, t))
+			return
 		}
-		return h.update(r, target, name, &body)
+	}
+	if rev == "" {
+		rev = body.Rev
+	}
+	err = h.svc.Lock(r.Context(), func() error {
+		if len(atts) > 0 {
+			return h.publish(r, target, name, body, atts)
+		}
+		return h.update(r, rp, target, name, body, rev)
 	}, "npm", target.Name, name)
 	if err != nil {
 		h.fail(w, err)
@@ -116,8 +133,149 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 	httpx.JSON(w, http.StatusCreated, map[string]any{"ok": true, "id": name})
 }
 
+// parsePublish reads a publish document as a stream, ingesting each attachment's tarball as soon as it is read,
+// so the request is never held whole in memory. The tarballs' hashes are recorded for checking against the
+// version documents, which may come before or after them.
+func (h *handler) parsePublish(ctx context.Context, r io.Reader, maxTarball int64) (*publishBody, map[string]*attachment, error) {
+	body := &publishBody{}
+	atts := map[string]*attachment{}
+	dec := json.NewDecoder(r)
+	bad := func(what string) error {
+		return fmt.Errorf("%w: invalid publish document: %s", httpx.ErrBadRequest, what)
+	}
+	delim := func(want json.Delim) error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); !ok || d != want {
+			return bad(fmt.Sprintf("expected %q", want))
+		}
+		return nil
+	}
+	key := func() (string, error) {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		k, ok := tok.(string)
+		if !ok {
+			return "", bad("expected a key")
+		}
+		return k, nil
+	}
+	skip := func() error { var v json.RawMessage; return dec.Decode(&v) }
+	attachmentOf := func() (*attachment, error) {
+		a := &attachment{}
+		if err := delim('{'); err != nil {
+			return nil, err
+		}
+		for dec.More() {
+			k, err := key()
+			if err != nil {
+				return a, err
+			}
+			switch k {
+			case "length":
+				if err := dec.Decode(&a.length); err != nil {
+					return a, bad("length")
+				}
+			case "data":
+				if a.upload != nil {
+					return a, bad("two data fields")
+				}
+				tok, err := dec.Token()
+				if err != nil {
+					return a, err
+				}
+				data, ok := tok.(string)
+				if !ok {
+					return a, bad("data must be a string")
+				}
+				s1, s512 := sha1.New(), sha512.New() // #nosec G401 -- npm's shasum
+				src := io.TeeReader(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)), io.MultiWriter(s1, s512))
+				u, err := h.svc.Blobs.Ingest(ctx, src, blob.Expect{Size: -1, MaxSize: maxTarball})
+				if err != nil {
+					var corrupt base64.CorruptInputError
+					if errors.As(err, &corrupt) {
+						return a, bad("data is not base64")
+					}
+					return a, err
+				}
+				a.upload, a.sha1, a.sha512 = u, s1.Sum(nil), s512.Sum(nil)
+			default:
+				if err := skip(); err != nil {
+					return a, err
+				}
+			}
+		}
+		if a.upload == nil {
+			return a, bad("an attachment has no data")
+		}
+		return a, delim('}')
+	}
+
+	err := func() error {
+		if err := delim('{'); err != nil {
+			return err
+		}
+		for dec.More() {
+			k, err := key()
+			if err != nil {
+				return err
+			}
+			switch k {
+			case "name":
+				err = dec.Decode(&body.Name)
+			case "_rev":
+				err = dec.Decode(&body.Rev)
+			case "dist-tags":
+				err = dec.Decode(&body.DistTags)
+			case "versions":
+				err = dec.Decode(&body.Versions)
+			case "_attachments":
+				if err := delim('{'); err != nil {
+					return err
+				}
+				for dec.More() {
+					file, err := key()
+					if err != nil {
+						return err
+					}
+					if _, dup := atts[file]; dup || len(atts) >= maxAttachments {
+						return bad("too many or duplicate attachments")
+					}
+					a, err := attachmentOf()
+					if a != nil && a.upload != nil {
+						atts[file] = a
+					}
+					if err != nil {
+						return err
+					}
+				}
+				err = delim('}')
+			default:
+				err = skip()
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return delim('}')
+	}()
+	if err != nil {
+		var syntax *json.SyntaxError
+		var typ *json.UnmarshalTypeError
+		if errors.As(err, &syntax) || errors.As(err, &typ) || errors.Is(err, io.ErrUnexpectedEOF) {
+			err = bad(err.Error())
+		}
+		return body, atts, err
+	}
+	return body, atts, nil
+}
+
 // publish stores the versions a publish request carries, with their tarballs, and applies its dist-tags.
-func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, body *publishBody) error {
+func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, body *publishBody, atts map[string]*attachment) error {
 	ctx := r.Context()
 	if len(body.Versions) == 0 {
 		return fmt.Errorf("%w: no versions to publish", httpx.ErrBadRequest)
@@ -125,7 +283,7 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 	type staged struct {
 		version string
 		doc     json.RawMessage
-		data    []byte
+		att     *attachment
 		meta    versionDoc
 	}
 	var todo []staged
@@ -134,24 +292,20 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		if err := json.Unmarshal(doc, &vd); err != nil || vd.Version != v || vd.Name != name {
 			return fmt.Errorf("%w: version %s must name %s@%s", httpx.ErrBadRequest, v, name, v)
 		}
-		if strings.ContainsAny(v, "/\\") || v == "" || len(v) > 256 {
+		if strings.ContainsAny(v, "/\\") || v == "" || len(v) > 256 || validTag(v) {
 			return fmt.Errorf("%w: invalid version %q", httpx.ErrBadRequest, v)
 		}
-		att, ok := body.Attachments[baseName(name)+"-"+v+".tgz"]
+		att, ok := atts[baseName(name)+"-"+v+".tgz"]
 		if !ok {
-			att, ok = body.Attachments[name+"-"+v+".tgz"]
+			att, ok = atts[name+"-"+v+".tgz"]
 		}
 		if !ok {
 			return fmt.Errorf("%w: no tarball attached for %s", httpx.ErrBadRequest, v)
 		}
-		data, err := base64.StdEncoding.DecodeString(att.Data)
-		if err != nil {
-			return fmt.Errorf("%w: tarball of %s is not base64", httpx.ErrBadRequest, v)
+		if att.length > 0 && att.upload.Size != att.length {
+			return fmt.Errorf("%w: tarball of %s has %d bytes, the request says %d", blob.ErrSizeMismatch, v, att.upload.Size, att.length)
 		}
-		if att.Length > 0 && int64(len(data)) != att.Length {
-			return fmt.Errorf("%w: tarball of %s has %d bytes, the request says %d", blob.ErrSizeMismatch, v, len(data), att.Length)
-		}
-		if err := checkIntegrity(data, vd.Dist.Shasum, vd.Dist.Integrity); err != nil {
+		if err := checkIntegrity(att, vd.Dist.Shasum, vd.Dist.Integrity); err != nil {
 			return fmt.Errorf("tarball of %s: %w", v, err)
 		}
 		if !rp.Local.AllowOverwrite {
@@ -159,20 +313,16 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 				return fmt.Errorf("%w: %s@%s is already published; publish a new version", httpx.ErrConflict, name, v)
 			}
 		}
-		todo = append(todo, staged{v, doc, data, vd})
+		todo = append(todo, staged{v, doc, att, vd})
 	}
 	actor := h.svc.Auth.Actor(r)
 	now := time.Now().UTC()
 	for _, s := range todo {
-		u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(s.data), blob.Expect{Size: int64(len(s.data))})
-		if err != nil {
-			return err
-		}
 		doc, err := withTarball(s.doc, "")
 		if err != nil {
 			return err
 		}
-		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), u, artifact.PutOptions{
+		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
 			ContentType: "application/octet-stream", Overwrite: rp.Local.AllowOverwrite, Metadata: doc,
 			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: &now},
 			UploadedBy: actor,
@@ -181,7 +331,7 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		}
 		h.svc.Log.Info("npm package published", "repo", rp.Name, "package", name, "version", s.version)
 		h.svc.Audit.Audit(r, "artifact.upload", rp.Name+"/"+tarballPath(name, s.version), true,
-			map[string]any{"package": name, "version": s.version, "digest": u.Digest})
+			map[string]any{"package": name, "version": s.version, "digest": s.att.upload.Digest})
 	}
 	if h.svc.Gate != nil {
 		h.svc.Gate.Changed()
@@ -201,24 +351,43 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 	return h.writeDistTags(ctx, rp, name, tags, actor)
 }
 
-// update applies a packument PUT without tarballs: deprecation messages, dist-tags, and versions left out of the
-// document are unpublished (which needs the delete permission).
-func (h *handler) update(r *http.Request, rp *repo.Repository, name string, body *publishBody) error {
+// update applies a packument PUT without tarballs: deprecation messages and dist-tags, and versions left out of
+// the document are unpublished (which needs the delete permission). The document must be based on the current
+// revision of the package, as the client read it (rev); otherwise it could unpublish a version published since.
+// Through a virtual repository, whose document merges several repositories, versions are never unpublished this
+// way (npm then deletes the tarball explicitly); without a revision neither.
+func (h *handler) update(r *http.Request, via, rp *repo.Repository, name string, body *publishBody, rev string) error {
 	ctx := r.Context()
 	pk, err := h.localPackument(ctx, rp, name)
 	if err != nil {
 		return err
 	}
+	if rev != "" {
+		seen := pk
+		if via.ID != rp.ID {
+			if seen, err = h.packumentOf(r, via, name, 0); err != nil {
+				return err
+			}
+		}
+		if rev != seen.rev() {
+			return fmt.Errorf("%w: %s changed since it was read; read it again and retry", httpx.ErrConflict, name)
+		}
+	}
+	unpublish := rev != "" && via.ID == rp.ID
 	actor := h.svc.Auth.Actor(r)
 	for v, stored := range pk.Versions {
 		doc, ok := body.Versions[v]
 		if !ok {
+			if !unpublish {
+				continue
+			}
 			if err := h.authorize(r, rp, name, auth.Delete); err != nil {
 				return err
 			}
 			if err := h.deleteVersion(r, rp, name, v); err != nil {
 				return err
 			}
+			delete(pk.Versions, v)
 			continue
 		}
 		changed, newDoc, err := deprecation(stored, doc)
@@ -232,25 +401,29 @@ func (h *handler) update(r *http.Request, rp *repo.Repository, name string, body
 		if err != nil {
 			return err
 		}
-		if _, err := h.svc.Artifacts.Link(ctx, rp.ID, a.Path, a.Digest, artifact.PutOptions{
-			ContentType: a.ContentType, Overwrite: true, Metadata: newDoc,
-			Package:    &artifact.Package{PURL: a.PURL, Licenses: a.Licenses, PublishedAt: a.PublishedAt},
-			UploadedBy: a.UploadedBy,
-		}); err != nil {
+		// Metadata only: the upload time, which age-based cleanup goes by, stays.
+		if _, err := h.svc.Artifacts.SetMetadata(ctx, rp.ID, a.Path, a.Digest, newDoc); err != nil {
 			return err
 		}
 		h.svc.Audit.Audit(r, "artifact.update", rp.Name+"/"+a.Path, true, map[string]any{"deprecated": string(newDoc) != string(stored)})
 	}
-	if body.DistTags != nil {
-		tags := map[string]string{}
-		for t, v := range body.DistTags {
-			if _, ok := body.Versions[v]; ok {
-				tags[t] = v
+	if body.DistTags == nil {
+		return nil
+	}
+	tags := pk.DistTags
+	if unpublish {
+		for t := range tags {
+			if _, ok := body.DistTags[t]; !ok && t != "latest" {
+				delete(tags, t)
 			}
 		}
-		return h.writeDistTags(ctx, rp, name, tags, actor)
 	}
-	return nil
+	for t, v := range body.DistTags {
+		if _, ok := pk.Versions[v]; ok {
+			tags[t] = v
+		}
+	}
+	return h.writeDistTags(ctx, rp, name, tags, actor)
 }
 
 // deprecation carries a version's "deprecated" message from the new document onto the stored one. Other changes
@@ -355,7 +528,7 @@ func (h *handler) distTags(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		httpx.JSON(w, http.StatusOK, pk.DistTags)
 	case len(rest) == 1 && (r.Method == http.MethodPut || r.Method == http.MethodDelete):
 		tag := rest[0]
-		if tag == "" || strings.ContainsAny(tag, "/\\ ") {
+		if !validTag(tag) {
 			h.fail(w, fmt.Errorf("%w: invalid tag", httpx.ErrBadRequest))
 			return
 		}
@@ -402,6 +575,19 @@ func (h *handler) distTags(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 	}
 }
 
+// validTag reports whether tag can name a dist-tag. Like npm, it refuses anything a client could read as a
+// version or a range (1.0.0, v1, ^1, 1.x, *), which would shadow versions.
+func validTag(tag string) bool {
+	if tag == "" || len(tag) > 128 || strings.ContainsAny(tag, "/\\ <>=^~|*") {
+		return false
+	}
+	c := tag[0]
+	if c >= '0' && c <= '9' || (c == 'v' || c == 'V' || c == '=') && len(tag) > 1 && tag[1] >= '0' && tag[1] <= '9' {
+		return false
+	}
+	return tag != "x" && tag != "X"
+}
+
 // writeDistTags stores a local package's dist-tags.
 func (h *handler) writeDistTags(ctx context.Context, rp *repo.Repository, name string, tags map[string]string, actor string) error {
 	b, err := json.Marshal(tags)
@@ -418,17 +604,19 @@ func (h *handler) writeDistTags(ctx context.Context, rp *repo.Repository, name s
 	return err
 }
 
-// checkIntegrity verifies a tarball against the shasum (sha1 hex) and integrity (SRI, sha512 or sha1) the client
-// computed. At least one must be given.
-func checkIntegrity(data []byte, shasum, integrity string) error {
+// checkIntegrity verifies an ingested tarball against the shasum (sha1 hex) and integrity (SRI, sha512 or sha1)
+// the client computed. At least one must be given.
+func checkIntegrity(a *attachment, shasum, integrity string) error {
 	checks := blobChecksums(shasum, integrity)
 	if len(checks) == 0 {
 		return fmt.Errorf("%w: the version has no dist.shasum or dist.integrity", httpx.ErrBadRequest)
 	}
 	for _, c := range checks {
-		h := c.New()
-		h.Write(data)
-		if !bytes.Equal(h.Sum(nil), c.Sum) {
+		got := a.sha1
+		if strings.Contains(c.Name, "sha512") {
+			got = a.sha512
+		}
+		if !bytes.Equal(got, c.Sum) {
 			return fmt.Errorf("%w: %s does not match", blob.ErrDigestMismatch, c.Name)
 		}
 	}

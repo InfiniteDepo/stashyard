@@ -258,6 +258,7 @@ Configuring access:
 - p99 metadata request on a cache hit < 50 ms on a small node.
 - Handles 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM.
 - Uploads of multi-GB layers work (chunked, resumable).
+- Known gap: an npm remote's cached packument is re-parsed per request (docs/formats/npm.md).
 
 ## 13. Testing and CI (GitHub Actions)
 
