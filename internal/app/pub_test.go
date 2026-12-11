@@ -225,9 +225,33 @@ func TestPubRepository(t *testing.T) {
 	}
 	mustDo(t, 200, "GET", b+"/pub/pub-inner/api/packages/hello", "", admin) // the upstream's own
 
-	// Advisories (the test cluster's gate holds none).
+	// Advisories: none, then one OSV record naming remote_lib in two affected blocks, listed once with the
+	// versions of both.
 	if r := mustDo(t, 200, "GET", b+"/pub/pubs/api/packages/remote_lib/advisories", "", admin); strings.TrimSpace(string(r.body)) != `{"advisories":[]}` {
 		t.Errorf("advisories = %s", r.body)
+	}
+	feed := osvZip(t, `{"id":"GHSA-pub0-0000-0001","aliases":["CVE-2026-0002"],"modified":"2026-11-01T00:00:00Z","summary":"Problem in remote_lib",`+
+		`"affected":[{"package":{"ecosystem":"Pub","name":"remote_lib"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0.9.5"}]}]},`+
+		`{"package":{"ecosystem":"Pub","name":"remote_lib"},"versions":["1.0.0"]}]}`)
+	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=Pub", string(feed), admin)
+	var advs struct {
+		Advisories []struct {
+			ID       string `json:"id"`
+			Affected []struct {
+				Versions []string `json:"versions"`
+			} `json:"affected"`
+		} `json:"advisories"`
+		AdvisoriesUpdated string `json:"advisoriesUpdated"`
+	}
+	mustDo(t, 200, "GET", b+"/pub/pubs/api/packages/remote_lib/advisories", "", admin).json(t, &advs)
+	if len(advs.Advisories) != 1 || advs.Advisories[0].ID != "GHSA-pub0-0000-0001" ||
+		strings.Join(advs.Advisories[0].Affected[0].Versions, ",") != "0.9.0,1.0.0" || advs.AdvisoriesUpdated != "2026-11-01T00:00:00Z" {
+		t.Errorf("advisories = %+v", advs)
+	}
+	l = pubListing{}
+	mustDo(t, 200, "GET", b+"/pub/pubs/api/packages/remote_lib", "", admin).json(t, &l)
+	if l.AdvisoriesUpdated != "2026-11-01T00:00:00Z" {
+		t.Errorf("listing advisoriesUpdated = %q", l.AdvisoriesUpdated)
 	}
 	mustDo(t, 404, "GET", b+"/pub/pubs/api/packages/missing/advisories", "", admin)
 

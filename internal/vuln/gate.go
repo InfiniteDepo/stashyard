@@ -113,9 +113,9 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 	return match(cands, pkg.Version), nil
 }
 
-// PackageAdvisories returns every advisory naming a package in an ecosystem, whatever its version, each with the
-// one affected entry that names the package (in Affected), for clients that match versions themselves (composer
-// audit).
+// PackageAdvisories returns every advisory naming a package in an ecosystem, whatever its version, once each with
+// every affected entry that names the package (in Affected; an OSV record may name a package in several), for
+// clients that match versions themselves (composer audit, dart pub).
 func (g *Gate) PackageAdvisories(ctx context.Context, eco, name string) ([]Advisory, error) {
 	key := eco + "\x00" + name
 	cands, ok := g.cands.Get(key)
@@ -127,9 +127,15 @@ func (g *Gate) PackageAdvisories(ctx context.Context, eco, name string) ([]Advis
 		g.cands.Set(key, cands)
 	}
 	out := make([]Advisory, 0, len(cands))
+	index := map[string]int{}
 	for _, c := range cands {
+		if i, seen := index[c.adv.ID]; seen {
+			out[i].Affected = append(out[i].Affected, c.aff)
+			continue
+		}
 		a := c.adv
 		a.Affected = []Affected{c.aff}
+		index[a.ID] = len(out)
 		out = append(out, a)
 	}
 	return out, nil

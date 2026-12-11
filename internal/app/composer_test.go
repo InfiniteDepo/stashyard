@@ -225,7 +225,9 @@ func TestComposerRepository(t *testing.T) {
 	// composer audit answers from the advisory database.
 	feed := osvZip(t, `{"id":"GHSA-0000-1111-2222","aliases":["CVE-2026-0001"],"modified":"2026-11-01T00:00:00Z","published":"2026-10-01T00:00:00Z",`+
 		`"summary":"Problem in acme/hello","database_specific":{"severity":"HIGH"},"affected":[{"package":{"ecosystem":"Packagist","name":"acme/hello"},`+
-		`"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.0.1"}]}]}]}`)
+		`"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.0.1"}]}]},`+
+		// A second affected block naming the same package: one advisory, both ranges.
+		`{"package":{"ecosystem":"Packagist","name":"acme/hello"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"2.0.0"},{"fixed":"2.0.3"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=Packagist", string(feed), admin)
 	var audit struct {
 		Advisories map[string][]struct {
@@ -239,7 +241,7 @@ func TestComposerRepository(t *testing.T) {
 	mustDo(t, 200, "POST", b+"/composer/php/api/security-advisories/", "packages%5B0%5D=acme%2Fhello&packages%5B1%5D=vendor%2Flib",
 		map[string]string{"Authorization": admin["Authorization"], "Content-Type": "application/x-www-form-urlencoded"}).json(t, &audit)
 	adv := audit.Advisories["acme/hello"]
-	if len(adv) != 1 || adv[0].AdvisoryID != "GHSA-0000-1111-2222" || adv[0].AffectedVersions != "<1.0.1" || adv[0].CVE == nil ||
+	if len(adv) != 1 || adv[0].AdvisoryID != "GHSA-0000-1111-2222" || adv[0].AffectedVersions != "<1.0.1|>=2.0.0,<2.0.3" || adv[0].CVE == nil ||
 		*adv[0].CVE != "CVE-2026-0001" || adv[0].ReportedAt != "2026-10-01 00:00:00" || adv[0].Severity == nil ||
 		*adv[0].Severity != "high" || len(audit.Advisories["vendor/lib"]) != 0 {
 		t.Errorf("audit = %+v", audit)

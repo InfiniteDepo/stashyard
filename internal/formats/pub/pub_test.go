@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"strings"
 	"testing"
 
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -45,11 +46,27 @@ func TestPubspec(t *testing.T) {
 	if _, err := readPubspec(bytes.NewReader(tarGz(t, map[string]string{"pkg/pubspec.yaml": "name: x"}))); err == nil {
 		t.Error("readPubspec found a pubspec.yaml below the root")
 	}
+	two := tarGz(t, map[string]string{"pubspec.yaml": "name: a\nversion: 1.0.0\n", "./pubspec.yaml": "name: b\nversion: 1.0.0\n"})
+	if _, err := readPubspec(bytes.NewReader(two)); err == nil {
+		t.Error("readPubspec accepted two root pubspec.yaml entries")
+	}
+	defer func(n int64) { maxUnpacked = n }(maxUnpacked)
+	maxUnpacked = 1 << 20
+	var big bytes.Buffer
+	zw := gzip.NewWriter(&big)
+	tw := tar.NewWriter(zw)
+	_ = tw.WriteHeader(&tar.Header{Name: "zeros", Mode: 0o644, Size: maxUnpacked + 1, Typeflag: tar.TypeReg})
+	_, _ = tw.Write(make([]byte, maxUnpacked+1))
+	_ = tw.Close()
+	_ = zw.Close()
+	if _, err := readPubspec(bytes.NewReader(big.Bytes())); err == nil || !strings.Contains(err.Error(), "unpacked") {
+		t.Errorf("readPubspec of a huge archive = %v", err)
+	}
 	if _, err := readPubspec(bytes.NewReader([]byte("not gzip"))); err == nil {
 		t.Error("readPubspec read a non-archive")
 	}
 	for _, y := range []string{"name: Hello\nversion: 1.0.0\n", "name: _x\nversion: 1.0.0\n", "name: hello\nversion: 1.0\n",
-		"name: hello\n", "- a list\n"} {
+		"name: hello\n", "- a list\n", "name: class\nversion: 1.0.0\n"} {
 		if _, _, _, err := parsePubspec([]byte(y)); err == nil {
 			t.Errorf("parsePubspec accepted %q", y)
 		}
@@ -71,10 +88,12 @@ func TestLatest(t *testing.T) {
 
 func TestCheckListing(t *testing.T) {
 	check := checkListing("path")
-	if err := check([]byte(`{"name":"path","versions":[]}`)); err != nil {
+	if err := check([]byte(`{"name":"path","versions":[{"version":"1.0.0","archive_url":"https://pub.dev/a.tar.gz","pubspec":{}}]}`)); err != nil {
 		t.Errorf("checkListing = %v", err)
 	}
-	for _, b := range []string{`{"name":"other","versions":[]}`, `{"name":"path"}`, `<html></html>`, `[]`} {
+	for _, b := range []string{`{"name":"other","versions":[]}`, `{"name":"path"}`, `<html></html>`, `[]`, `{"name":"path","versions":[]}`,
+		`{"name":"path","versions":[{"version":"latest","archive_url":"https://pub.dev/a.tar.gz","pubspec":{}}]}`,
+		`{"name":"path","versions":[{"version":"1.0.0","pubspec":{}}]}`} {
 		if check([]byte(b)) == nil {
 			t.Errorf("checkListing accepted %s", b)
 		}

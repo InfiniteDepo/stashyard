@@ -178,32 +178,69 @@ func uploadedPubspec(ctx context.Context, upl *blob.Upload) (json.RawMessage, st
 	return parsePubspec(y)
 }
 
-// readPubspec returns the pubspec.yaml at the root of a .tar.gz.
+// maxUnpacked caps how much of an archive is decompressed while it is read (pub.dev caps packages at 256 MiB
+// unpacked). A variable for tests.
+var maxUnpacked int64 = 256 << 20
+
+// capReader fails once more than n bytes are read through it.
+type capReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.n -= int64(n); c.n < 0 {
+		return n, fmt.Errorf("the archive is larger than %d MiB unpacked", maxUnpacked>>20)
+	}
+	return n, err
+}
+
+// readPubspec returns the pubspec.yaml at the root of a .tar.gz. The whole archive is read (within maxUnpacked), so
+// one with two root pubspec.yaml entries, which tools would read differently, is refused.
 func readPubspec(r io.Reader) ([]byte, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, errors.New("the archive is not a .tar.gz")
 	}
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(&capReader{r: zr, n: maxUnpacked})
+	var spec []byte
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("the archive has no pubspec.yaml at its root")
+			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("the archive is not a .tar.gz: %w", err)
+			return nil, fmt.Errorf("the archive is not a readable .tar.gz: %w", err)
 		}
-		if hdr.Typeflag == tar.TypeReg && path.Clean(strings.TrimPrefix(hdr.Name, "./")) == "pubspec.yaml" {
-			b, err := io.ReadAll(io.LimitReader(tr, maxPubspec+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(b) > maxPubspec {
-				return nil, errors.New("pubspec.yaml is too large")
-			}
-			return b, nil
+		if path.Clean(strings.TrimPrefix(hdr.Name, "./")) != "pubspec.yaml" {
+			continue
 		}
+		if spec != nil || hdr.Typeflag != tar.TypeReg {
+			return nil, errors.New("the archive has more than one pubspec.yaml at its root")
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, maxPubspec+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(b) > maxPubspec {
+			return nil, errors.New("pubspec.yaml is too large")
+		}
+		spec = b
 	}
+	if spec == nil {
+		return nil, errors.New("the archive has no pubspec.yaml at its root")
+	}
+	return spec, nil
+}
+
+// reservedWords are the Dart reserved words, which pub refuses as package names.
+var reservedWords = map[string]bool{
+	"assert": true, "break": true, "case": true, "catch": true, "class": true, "const": true, "continue": true,
+	"default": true, "do": true, "else": true, "enum": true, "extends": true, "false": true, "final": true,
+	"finally": true, "for": true, "if": true, "in": true, "is": true, "new": true, "null": true, "rethrow": true,
+	"return": true, "super": true, "switch": true, "this": true, "throw": true, "true": true, "try": true,
+	"var": true, "void": true, "while": true, "with": true,
 }
 
 // parsePubspec turns a pubspec.yaml into JSON and checks its name and version.
@@ -218,8 +255,8 @@ func parsePubspec(y []byte) (json.RawMessage, string, string, error) {
 	}
 	name, _ := doc["name"].(string)
 	version, _ := doc["version"].(string)
-	if !nameRE.MatchString(name) {
-		return nil, "", "", errors.New("pubspec.yaml has no valid name (a lowercase identifier)")
+	if !nameRE.MatchString(name) || reservedWords[name] {
+		return nil, "", "", errors.New("pubspec.yaml has no valid name (a lowercase identifier, not a Dart reserved word)")
 	}
 	if !versionRE.MatchString(version) {
 		return nil, "", "", errors.New("pubspec.yaml has no valid version (a semantic version, such as 1.2.3)")

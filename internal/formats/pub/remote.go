@@ -169,7 +169,7 @@ func (h *handler) readUpload(ctx context.Context, u *blob.Upload) ([]byte, error
 	return io.ReadAll(io.LimitReader(rc, maxMetadata))
 }
 
-// checkListing accepts an upstream's listing of the package name.
+// checkListing accepts an upstream's listing of the package name with at least one version the server can serve.
 func checkListing(name string) func([]byte) error {
 	return func(b []byte) error {
 		var d upstreamDoc
@@ -179,8 +179,22 @@ func checkListing(name string) func([]byte) error {
 		if d.Name != name {
 			return fmt.Errorf("a listing of %q, not %q", d.Name, name)
 		}
+		if len(usable(d.Versions)) == 0 {
+			return errors.New("a listing without a usable version")
+		}
 		return nil
 	}
+}
+
+// usable returns the versions of a listing the server can serve: a semantic version with an archive and a pubspec.
+func usable(vs []upstreamVersion) []upstreamVersion {
+	var out []upstreamVersion
+	for _, v := range vs {
+		if versionRE.MatchString(v.Version) && v.ArchiveURL != "" && len(v.Pubspec) > 0 && string(v.Pubspec) != "null" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // remoteListing returns an upstream's listing of a package, with only the versions the server can serve.
@@ -197,13 +211,7 @@ func (h *handler) remoteListing(ctx context.Context, rp *repo.Repository, name s
 	if err := json.Unmarshal(b, &d); err != nil {
 		return nil, err
 	}
-	vs := d.Versions[:0]
-	for _, v := range d.Versions {
-		if versionRE.MatchString(v.Version) && v.ArchiveURL != "" && len(v.Pubspec) > 0 {
-			vs = append(vs, v)
-		}
-	}
-	d.Versions = vs
+	d.Versions = usable(d.Versions)
 	return &d, nil
 }
 

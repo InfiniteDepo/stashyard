@@ -86,10 +86,16 @@ func (h *handler) advisories(w http.ResponseWriter, r *http.Request, rp *repo.Re
 		}
 		list := []advisory{}
 		for _, a := range advs {
-			c := constraint(a.Affected[0])
-			if c == "" {
+			var parts []string
+			for _, aff := range a.Affected {
+				if c := constraint(aff); c != "" {
+					parts = append(parts, c)
+				}
+			}
+			if len(parts) == 0 {
 				continue
 			}
+			c := strings.Join(parts, "|")
 			e := advisory{AdvisoryID: a.ID, PackageName: name, RemoteID: a.ID, Title: a.Summary, Link: link(a),
 				AffectedVersions: c, Source: "OSV", ReportedAt: a.Modified.UTC().Format("2006-01-02 15:04:05"),
 				ComposerRepo: h.repoURL(r, rp), Sources: []source{{Name: "OSV", RemoteID: a.ID}}}

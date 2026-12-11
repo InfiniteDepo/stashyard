@@ -25,7 +25,7 @@ dependencies:
 | Kind | Behaviour |
 | --- | --- |
 | local | Publish, delete and download of package versions. A version is immutable unless `local.allowOverwrite` is `true`: publishing a different archive for the same version is refused with `409`, while the same archive again succeeds, so a retried publish works. `local.maxUploadSize` caps an archive. |
-| remote | A cache of an upstream Pub repository (`https://pub.dev`, or another hosted repository). Package listings are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a listing that does not parse, or lists another package, never replaces the cached copy. A version's archive is fetched once, checked against the listing's SHA-256 and kept. |
+| remote | A cache of an upstream Pub repository (`https://pub.dev`, or another hosted repository). Package listings are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a listing that does not parse, lists another package or has no usable version never replaces the cached copy. A version's archive is fetched once, checked against the listing's SHA-256 and kept. |
 | virtual | Merges the members' versions of a package. A package that a local member hosts is served from local members only (see below). Publishes go to the default deploy target. |
 
 ## Create repositories
@@ -64,8 +64,8 @@ publish_to: https://registry.example.org/pub/pubs
 dart pub publish
 ```
 
-The archive must have `pubspec.yaml` at its root, naming the package (a lowercase identifier) and a semantic
-version. The listing serves the pubspec as JSON, with the archive's SHA-256. Publishing needs the deploy permission
+The archive must have one `pubspec.yaml` at its root, naming the package (a lowercase identifier, not a Dart
+reserved word) and a semantic version, and be at most 256 MiB unpacked. The listing serves the pubspec as JSON, with the archive's SHA-256. Publishing needs the deploy permission
 on the repository and its default deploy target. To remove a version:
 
 ```sh
