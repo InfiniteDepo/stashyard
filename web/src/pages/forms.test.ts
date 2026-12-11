@@ -162,6 +162,25 @@ describe("helpers", () => {
         .join("\n"),
     ).not.toContain("api/charts");
   });
+  it("configures rpm", () => {
+    const virt: Repository = { name: "rpms", format: "rpm", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("https://registry.example.org/rpm/rpms/repodata/repomd.xml.key");
+    expect(all).toContain("baseurl=https://registry.example.org/rpm/rpms/");
+    expect(all).toContain("username=$USER");
+    expect(all).toContain("repo_gpgcheck=1");
+    expect(all).toContain("https://registry.example.org/rpm/rpms/el9/my-package-1.0-1.x86_64.rpm");
+    const cache: Repository = { name: "rocky", format: "rpm", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("repomd.xml.key");
+    expect(remote).not.toContain("username=");
+    expect(remote).toContain("gpgcheck=1");
+  });
+
   it("configures apk", () => {
     const virt: Repository = { name: "alpine", format: "apk", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

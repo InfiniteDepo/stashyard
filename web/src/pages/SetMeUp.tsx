@@ -289,6 +289,39 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "rpm": {
+      const out: Snippet[] = [];
+      // A remote passes the upstream's signature through: use the upstream's key (Rocky Linux's here).
+      const gpgkey =
+        rp.kind === "remote"
+          ? "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9"
+          : "file:///etc/pki/rpm-gpg/stashyard.asc";
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Trust the repository's signing key",
+          code: `sudo curl -fsSL${auth} -o /etc/pki/rpm-gpg/stashyard.asc ${url}/repodata/repomd.xml.key`,
+        });
+      }
+      const lines = ["[stashyard]", "name=Stashyard", `baseurl=${url}/`];
+      if (!rp.anonymousRead) {
+        lines.push("username=$USER", "password=$API_KEY");
+      }
+      lines.push(rp.kind === "remote" ? "gpgcheck=1" : "gpgcheck=0", "repo_gpgcheck=1", `gpgkey=${gpgkey}`);
+      out.push(
+        {
+          title: "Add the repository (write your user name and API key in place of $USER and $API_KEY)",
+          code: `sudo tee /etc/yum.repos.d/stashyard.repo <<'EOF'\n${lines.join("\n")}\nEOF`,
+        },
+        { title: "Install a package", code: "sudo dnf install my-package" },
+      );
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a package (into a directory, here el9)",
+          code: `curl -f -u "$USER:$API_KEY" -T my-package-1.0-1.x86_64.rpm ${url}/el9/my-package-1.0-1.x86_64.rpm`,
+        });
+      }
+      return out;
+    }
     case "apk": {
       const out: Snippet[] = [];
       if (rp.kind !== "remote") {

@@ -24,8 +24,9 @@ info:
     `/nuget/<repository>/v3/index.json` (docs/formats/nuget.md), Rust crates through the Cargo sparse
     registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), Helm charts through classic chart
     repositories at `/helm/<repository>/` (docs/formats/helm.md), Debian packages through apt
-    repositories at `/apt/<repository>/` (docs/formats/apt.md), and Alpine packages through apk repositories at
-    `/apk/<repository>/` (docs/formats/apk.md).
+    repositories at `/apt/<repository>/` (docs/formats/apt.md), Alpine packages through apk repositories at
+    `/apk/<repository>/` (docs/formats/apk.md), and RPM packages through dnf and yum repositories at
+    `/rpm/<repository>/` (docs/formats/rpm.md).
 servers:
   - url: http://localhost:8080
 security:

@@ -34,7 +34,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [Maven and Gradle](docs/formats/maven.md), [PyPI](docs/formats/pypi.md),
 [RubyGems](docs/formats/rubygems.md), [Go modules](docs/formats/go.md), [NuGet](docs/formats/nuget.md),
 [Cargo](docs/formats/cargo.md), [Helm charts](docs/formats/helm.md), [apt](docs/formats/apt.md),
-[apk](docs/formats/apk.md),
+[apk](docs/formats/apk.md), [RPM](docs/formats/rpm.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -86,6 +86,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Helm charts (classic chart repositories)](docs/formats/helm.md)
 - [Debian and Ubuntu packages (apt)](docs/formats/apt.md)
 - [Alpine packages (apk)](docs/formats/apk.md)
+- [RPM packages (dnf and yum)](docs/formats/rpm.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

@@ -18,6 +18,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
 	"github.com/infinitedepo/stashyard/internal/formats/nuget"
 	"github.com/infinitedepo/stashyard/internal/formats/pypi"
+	"github.com/infinitedepo/stashyard/internal/formats/rpm"
 	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
 )
 
@@ -38,5 +39,6 @@ func Register() {
 		format.Register(helm.Format{})
 		format.Register(apt.Format{})
 		format.Register(apk.Format{})
+		format.Register(rpm.Format{})
 	})
 }

@@ -99,7 +99,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -129,6 +129,8 @@ jobs:
         run: test/clients/apt.sh
       - name: apk client tests (apk, abuild)
         run: test/clients/apk.sh
+      - name: RPM client tests (dnf, rpmbuild)
+        run: test/clients/rpm.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color
