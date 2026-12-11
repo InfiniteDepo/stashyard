@@ -129,31 +129,64 @@ func parseManifest(body []byte, contentType string) (*manifest, manifestMeta, er
 	return &m, meta, nil
 }
 
-// withoutForeignLayers returns the manifest without its foreign layers (layers with URLs, such as Windows base
-// layers), which the registry does not hold and the scanner cannot read.
-func withoutForeignLayers(raw []byte, man *manifest) ([]byte, error) {
-	if !slices.ContainsFunc(man.Layers, func(l descriptor) bool { return len(l.URLs) > 0 }) {
-		return raw, nil
-	}
-	var doc map[string]json.RawMessage
-	var layers []json.RawMessage
+// hasForeignLayers reports whether the manifest has foreign layers (layers with URLs, such as Windows base layers),
+// which the registry does not hold and the scanner cannot read.
+func hasForeignLayers(man *manifest) bool {
+	return slices.ContainsFunc(man.Layers, func(l descriptor) bool { return len(l.URLs) > 0 })
+}
+
+// withoutForeignLayers returns copies of the manifest and its config without the foreign layers and their
+// rootfs.diff_ids, for the scanner, which refuses an image whose config and layers disagree. The copies are the
+// scanner's own: their digests differ from the stored image's.
+func withoutForeignLayers(raw []byte, man *manifest, config []byte) (newRaw, newConfig []byte, err error) {
+	var doc, cfgDesc, cfg, rootfs map[string]json.RawMessage
+	var layers, diffIDs []json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := json.Unmarshal(doc["layers"], &layers); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	kept := layers[:0]
-	for i, l := range layers {
+	if err := json.Unmarshal(config, &cfg); err != nil {
+		return nil, nil, fmt.Errorf("image config: %w", err)
+	}
+	if err := json.Unmarshal(cfg["rootfs"], &rootfs); err != nil {
+		return nil, nil, fmt.Errorf("image config rootfs: %w", err)
+	}
+	if err := json.Unmarshal(rootfs["diff_ids"], &diffIDs); err != nil {
+		return nil, nil, fmt.Errorf("image config diff_ids: %w", err)
+	}
+	if len(diffIDs) != len(layers) || len(layers) != len(man.Layers) {
+		return nil, nil, fmt.Errorf("image config lists %d layers, the manifest %d", len(diffIDs), len(layers))
+	}
+	keptLayers, keptIDs := layers[:0], diffIDs[:0]
+	for i := range layers {
 		if len(man.Layers[i].URLs) == 0 {
-			kept = append(kept, l)
+			keptLayers, keptIDs = append(keptLayers, layers[i]), append(keptIDs, diffIDs[i])
 		}
 	}
-	var err error
-	if doc["layers"], err = json.Marshal(kept); err != nil {
-		return nil, err
+	if rootfs["diff_ids"], err = json.Marshal(keptIDs); err != nil {
+		return nil, nil, err
 	}
-	return json.Marshal(doc)
+	if cfg["rootfs"], err = json.Marshal(rootfs); err != nil {
+		return nil, nil, err
+	}
+	if newConfig, err = json.Marshal(cfg); err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(doc["config"], &cfgDesc); err != nil {
+		return nil, nil, err
+	}
+	cfgDesc["digest"], _ = json.Marshal(digestOf(newConfig))
+	cfgDesc["size"], _ = json.Marshal(len(newConfig))
+	if doc["config"], err = json.Marshal(cfgDesc); err != nil {
+		return nil, nil, err
+	}
+	if doc["layers"], err = json.Marshal(keptLayers); err != nil {
+		return nil, nil, err
+	}
+	newRaw, err = json.Marshal(doc)
+	return newRaw, newConfig, err
 }
 
 func digestOf(b []byte) string {
@@ -205,20 +238,41 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 		if man.Config != nil {
 			cfgType = man.Config.MediaType
 		}
-		digest := a.Digest
-		if raw, err = withoutForeignLayers(raw, man); err != nil {
-			return nil, err
-		} else if d := digestOf(raw); d != a.Digest {
-			digest = d // the scanner sees a manifest without the layers stored elsewhere
+		open := func(ctx context.Context, digest string) (io.ReadCloser, error) {
+			b, err := h.findBlob(r.WithContext(ctx), t.rp, t.image, digest, 0)
+			if err != nil {
+				return nil, err
+			}
+			return h.svc.Blobs.Open(ctx, b.Digest, b.Size, 0, b.Size)
 		}
-		return &vuln.Image{Digest: digest, MediaType: a.ContentType, ConfigMediaType: cfgType, Manifest: raw, Blobs: m.Blobs,
-			Open: func(ctx context.Context, digest string) (io.ReadCloser, error) {
-				b, err := h.findBlob(r.WithContext(ctx), t.rp, t.image, digest, 0)
-				if err != nil {
-					return nil, err
+		img := &vuln.Image{Digest: a.Digest, MediaType: a.ContentType, ConfigMediaType: cfgType, Manifest: raw,
+			Blobs: m.Blobs, Open: open}
+		if man.Config != nil && hasForeignLayers(man) {
+			rc, err := open(ctx, man.Config.Digest)
+			if err != nil {
+				return nil, err
+			}
+			config, err := io.ReadAll(io.LimitReader(rc, maxManifestSize))
+			_ = rc.Close()
+			if err != nil {
+				return nil, err
+			}
+			newRaw, newConfig, err := withoutForeignLayers(raw, man, config)
+			if err != nil {
+				return nil, err
+			}
+			cfgDigest := digestOf(newConfig)
+			img.Digest, img.Manifest = digestOf(newRaw), newRaw
+			img.Blobs = slices.Clone(m.Blobs)
+			img.Blobs[slices.Index(img.Blobs, man.Config.Digest)] = cfgDigest
+			img.Open = func(ctx context.Context, digest string) (io.ReadCloser, error) {
+				if digest == cfgDigest {
+					return io.NopCloser(bytes.NewReader(newConfig)), nil
 				}
-				return h.svc.Blobs.Open(ctx, b.Digest, b.Size, 0, b.Size)
-			}}, nil
+				return open(ctx, digest)
+			}
+		}
+		return img, nil
 	})
 	if err == nil && d == nil {
 		d, err = g.Check(ctx, t.rp, a)
@@ -280,7 +334,11 @@ func (h *handler) inMembers(r *http.Request, rp *repo.Repository, path string, d
 		if err == nil {
 			return a, nil
 		}
-		if !isNotFound(err) && !errors.Is(err, remote.ErrAuth) && firstErr == nil { // a member we cannot reach is skipped
+		if errors.Is(err, remote.ErrAuth) { // skipped, so the other members still serve
+			h.warnAuth(rp, m, err)
+			continue
+		}
+		if !isNotFound(err) && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -423,14 +481,14 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 }
 
 // adopt links into the deploy target the parts of a push through a virtual repository that the client found in
-// another member (a blob it was told exists, so did not upload), with whatever those parts reference in turn.
-// It returns the paths still missing.
+// another member (a blob it was told exists, so did not upload), with whatever those parts reference in turn. A
+// remote member fetches the part into its cache first. It returns the paths still missing.
 func (h *handler) adopt(r *http.Request, virt, target *repo.Repository, missing []string) ([]string, error) {
 	ctx := r.Context()
 	var members []*repo.Repository
 	for _, name := range virt.Virtual.Members {
 		m, err := h.svc.Repos.Get(ctx, name)
-		if err == nil && m.Format == Name && m.Kind == repo.Local && m.ID != target.ID {
+		if err == nil && m.Format == Name && m.Kind != repo.Virtual && m.ID != target.ID {
 			members = append(members, m)
 		}
 	}
@@ -444,14 +502,34 @@ func (h *handler) adopt(r *http.Request, virt, target *repo.Repository, missing 
 			continue
 		}
 		seen[p] = true
+		image, dir, name, ok := splitStored(p)
+		if !ok {
+			still = append(still, p)
+			continue
+		}
+		if err := h.authorize(r, target, p, auth.Deploy); err != nil {
+			return nil, err
+		}
 		var found *artifact.Artifact
 		for _, m := range members {
 			if h.authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			if a, err := h.svc.Artifacts.Get(ctx, m.ID, p); err == nil {
+			var a *artifact.Artifact
+			var err error
+			if dir == dirBlobs {
+				a, err = h.findBlob(r, m, image, name, 1)
+			} else {
+				a, err = h.findManifest(r, m, image, name, 1)
+			}
+			if err == nil {
 				found = a
 				break
+			}
+			if errors.Is(err, remote.ErrAuth) {
+				h.warnAuth(virt, m, err)
+			} else if !isNotFound(err) {
+				return nil, err
 			}
 		}
 		if found == nil {
@@ -463,7 +541,6 @@ func (h *handler) adopt(r *http.Request, virt, target *repo.Repository, missing 
 		}); err != nil {
 			return nil, err
 		}
-		image, dir, _, _ := splitStored(p)
 		var m manifestMeta
 		if dir != dirManifests || json.Unmarshal(found.Metadata, &m) != nil {
 			continue
@@ -518,12 +595,20 @@ func (h *handler) deleteManifest(w http.ResponseWriter, r *http.Request, t *targ
 			h.fail(w, r, err)
 			return
 		}
+		var pointing []*artifact.Artifact
 		for _, a := range tags {
 			if a.Digest == t.ref {
-				if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, a.Path); err != nil && !isNotFound(err) {
-					h.fail(w, r, err)
+				if err := h.authorize(r, t.rp, a.Path, auth.Delete); err != nil {
+					h.fail(w, r, err) // the delete would remove a tag the caller may not delete
 					return
 				}
+				pointing = append(pointing, a)
+			}
+		}
+		for _, a := range pointing {
+			if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, a.Path); err != nil && !isNotFound(err) {
+				h.fail(w, r, err)
+				return
 			}
 		}
 		if err := h.svc.Artifacts.Delete(ctx, t.rp.ID, t.path(dirManifests, t.ref)); err != nil {

@@ -69,7 +69,7 @@ func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
 		}
 		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, timeout: opts.ScanTimeout,
 			log: opts.Logger.Info, now: func() time.Time { return g.now() }, pending: map[string]bool{},
-			flights: map[string]*scanFlight{}}
+			flights: map[string]*scanFlight{}, slots: make(chan struct{}, maxScansPerNode)}
 	}
 	if bus != nil {
 		bus.Subscribe(Topic, func(string) { g.reset() })

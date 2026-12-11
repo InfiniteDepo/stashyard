@@ -3,7 +3,12 @@
 package docker
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,8 +21,9 @@ import (
 // Docker clients only pull anonymously from registries that answer with a Bearer challenge: a Basic challenge makes
 // them ask for credentials. So the registry runs a minimal token service. A token wraps the credentials the client
 // presented to it (none, for anonymous pulls), sealed with the server's secrets key, and every request carrying it
-// is authenticated as if it had sent those credentials, so permissions are checked as usual. Without a secrets key
-// the registry falls back to Basic challenges.
+// is authenticated as if it had sent those credentials, so permissions are checked as usual. Tokens are encrypted
+// with a key derived from the secrets key for this purpose alone. Without a secrets key the registry falls back to
+// Basic challenges.
 
 const (
 	tokenPrefix = "sydk."
@@ -41,8 +47,46 @@ func (h *handler) challenge(r *http.Request) string {
 	if !h.bearerEnabled() {
 		return `Basic realm="stashyard"`
 	}
-	// The public URL, not the request's Host: a reverse proxy may have rewritten that to an internal address.
-	return fmt.Sprintf(`Bearer realm="%s/v2/%s",service="stashyard"`, h.svc.BaseURL(r), tokenPath)
+	return fmt.Sprintf(`Bearer realm="%s",service="stashyard"`, h.realm(r))
+}
+
+// realm is the token service's URL: on the public URL when one is set (with its path prefix, if any), never the
+// request's address, which a reverse proxy may have rewritten to an internal one or to plain http.
+func (h *handler) realm(r *http.Request) string {
+	return h.svc.BaseURL(r) + "/v2/" + tokenPath
+}
+
+// tokenAEAD returns the cipher tokens are sealed with.
+func (h *handler) tokenAEAD() (cipher.AEAD, error) {
+	block, err := aes.NewCipher(h.svc.Repos.Box().DeriveKey("docker-token"))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (h *handler) sealToken(plain []byte) (string, error) {
+	aead, err := h.tokenAEAD()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(tokenPrefix))), nil
+}
+
+func (h *handler) openToken(sealed string) ([]byte, error) {
+	aead, err := h.tokenAEAD()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	if err != nil || len(raw) < aead.NonceSize() {
+		return nil, errors.New("malformed token")
+	}
+	return aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(tokenPrefix))
 }
 
 // fail writes err as a registry error, with the challenge if it is a 401.
@@ -67,7 +111,7 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	sealed, err := h.svc.Repos.Box().Seal(string(raw))
+	sealed, err := h.sealToken(raw)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -88,12 +132,12 @@ func (h *handler) useToken(r *http.Request) bool {
 	if !h.bearerEnabled() {
 		return false
 	}
-	raw, err := h.svc.Repos.Box().Open(strings.TrimSpace(sealed))
+	raw, err := h.openToken(strings.TrimSpace(sealed))
 	if err != nil {
 		return false
 	}
 	var c tokenClaims
-	if json.Unmarshal([]byte(raw), &c) != nil || time.Now().Unix() >= c.Expires {
+	if json.Unmarshal(raw, &c) != nil || time.Now().Unix() >= c.Expires {
 		return false
 	}
 	if c.Header == "" {

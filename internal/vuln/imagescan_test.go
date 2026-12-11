@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseTrivy(t *testing.T) {
@@ -68,5 +69,60 @@ func TestWriteLayout(t *testing.T) {
 	img.Blobs = []string{"sha256:../../etc"}
 	if err := writeLayout(context.Background(), t.TempDir(), img); err == nil {
 		t.Error("invalid digest written")
+	}
+}
+
+func TestTrivyRefreshDB(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	script := filepath.Join(dir, "trivy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n"), 0o700); err != nil { // #nosec G306 -- test executable
+		t.Fatal(err)
+	}
+	calls := func() string { b, _ := os.ReadFile(log); return string(b) } // #nosec G304 -- test file
+
+	tv := &Trivy{Path: script, CacheDir: dir}
+	for range 3 {
+		if err := tv.RefreshDB(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := calls(); strings.Count(c, "--download-db-only") != 1 || strings.Count(c, "--download-java-db-only") != 1 {
+		t.Errorf("refreshes ran %q, want each database once until it is due", c)
+	}
+	tv.stateMu.Lock()
+	tv.refreshed = time.Now().Add(-dbMaxAge)
+	tv.stateMu.Unlock()
+	_ = tv.RefreshDB(context.Background())
+	if c := calls(); strings.Count(c, "--download-db-only") != 2 {
+		t.Errorf("a due refresh did not run: %q", c)
+	}
+
+	// A Trivy server and offline installs keep their own databases.
+	_ = os.Remove(log)
+	for _, other := range []*Trivy{{Path: script, Server: "http://192.0.2.10:4954"}, {Path: script, Offline: true}} {
+		_ = other.RefreshDB(context.Background())
+	}
+	if c := calls(); c != "" {
+		t.Errorf("server or offline mode downloaded: %q", c)
+	}
+
+	// A failed refresh with no database is an error; with one, scans go on with it and it is retried later.
+	failing := filepath.Join(dir, "failing")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { // #nosec G306 -- test executable
+		t.Fatal(err)
+	}
+	empty := t.TempDir()
+	if err := (&Trivy{Path: failing, CacheDir: empty}).RefreshDB(context.Background()); err == nil {
+		t.Error("a failed first download was not reported")
+	}
+	if err := os.MkdirAll(filepath.Join(empty, "db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(empty, "db", "trivy.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Trivy{Path: failing, CacheDir: empty}).RefreshDB(context.Background()); err != nil {
+		t.Errorf("a failed refresh with a database present: %v", err)
 	}
 }

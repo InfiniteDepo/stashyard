@@ -430,7 +430,7 @@ func fakeTrivy(t *testing.T) (path, count string) {
 	path, count = filepath.Join(dir, "trivy"), filepath.Join(dir, "count")
 	script := `#!/bin/sh
 dir=""
-for a in "$@"; do [ "$a" = "--download-db-only" ] && exit 0; done
+for a in "$@"; do case "$a" in --download-db-only|--download-java-db-only) exit 0 ;; esac; done
 while [ $# -gt 0 ]; do [ "$1" = "--input" ] && dir="$2"; shift; done
 [ -f "$dir/index.json" ] && [ -f "$dir/oci-layout" ] || { echo "no OCI layout at $dir" >&2; exit 2; }
 echo run >> ` + count + `
@@ -559,25 +559,53 @@ func TestDockerPathPermissions(t *testing.T) {
 	if r := do(t, "POST", u+"/v2/perm/app/blobs/uploads/?digest="+l, bytes.NewReader(layer), dev); r.code != 403 {
 		t.Errorf("blob push = %d %s", r.code, r.body)
 	}
+
+	// Deleting the manifest by digest would also delete prod, which dev may not delete.
+	mustDo(t, 201, "PUT", u+"/v2/perm/app/manifests/prod", string(man), with(admin, "Content-Type", ociManifest))
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dev-delete","repositories":["perm"],
+		"paths":["app/_manifests/**","app/_tags/dev-*"],"grants":[{"user":"dev","actions":["delete"]}]}`, admin)
+	mustDo(t, 403, "DELETE", u+"/v2/perm/app/manifests/sha256:"+sum(man), "", dev)
+	mustDo(t, 200, "GET", u+"/v2/perm/app/manifests/prod", "", admin)
+	mustDo(t, 200, "GET", u+"/v2/perm/app/manifests/dev-1", "", admin)
+	mustDo(t, 202, "DELETE", u+"/v2/perm/app/manifests/sha256:"+sum(man), "", admin)
 }
 
 func TestDockerPushThroughVirtual(t *testing.T) {
+	// An upstream holding a base layer, as Docker Hub holds the layers of base images.
+	upLayer := []byte("upstream base layer")
+	ul := "sha256:" + sum(upLayer)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+		case "/v2/app/blobs/" + ul:
+			w.Header().Set("Docker-Content-Digest", ul)
+			_, _ = w.Write(upLayer)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
 	u := cluster(t, 1)[0].url
 	createRepo(t, u, `{"name":"base","format":"docker","kind":"local"}`)
 	createRepo(t, u, `{"name":"apps","format":"docker","kind":"local"}`)
-	createRepo(t, u, `{"name":"all","format":"docker","kind":"virtual","virtual":{"members":["apps","base"],"defaultDeploy":"apps"}}`)
+	createRepo(t, u, `{"name":"up","format":"docker","kind":"remote","remote":{"url":"`+upstream.URL+`"}}`)
+	createRepo(t, u, `{"name":"all","format":"docker","kind":"virtual","virtual":{"members":["apps","base","up"],"defaultDeploy":"apps"}}`)
 	config := []byte(`{"os":"linux"}`)
 	cfg := pushBlob(t, u, "all/app", config, admin) // lands in apps
 	shared := []byte("base layer")
 	l := pushBlob(t, u, "base/app", shared, admin)
-	// The client sees the base layer through the virtual repository, so does not upload it.
+	// The client sees the base layers through the virtual repository (one local, one upstream), so does not upload
+	// them.
 	mustDo(t, 200, "HEAD", u+"/v2/all/app/blobs/"+l, "", admin)
-	man := imageManifest(cfg, len(config), map[string]int{l: len(shared)}, nil)
+	man := imageManifest(cfg, len(config), map[string]int{l: len(shared), ul: len(upLayer)}, nil)
 	if r := do(t, "PUT", u+"/v2/all/app/manifests/v1", bytes.NewReader(man), with(admin, "Content-Type", ociManifest)); r.code != 201 {
 		t.Fatalf("push through virtual = %d %s", r.code, r.body)
 	}
 	if r := mustDo(t, 200, "GET", u+"/v2/apps/app/blobs/"+l, "", admin); !bytes.Equal(r.body, shared) {
 		t.Error("the layer was not linked into the deploy target")
+	}
+	if r := mustDo(t, 200, "GET", u+"/v2/apps/app/blobs/"+ul, "", admin); !bytes.Equal(r.body, upLayer) {
+		t.Error("the upstream layer was not linked into the deploy target")
 	}
 	mustDo(t, 200, "GET", u+"/v2/apps/app/manifests/v1", "", admin)
 	missing := imageManifest(cfg, len(config), map[string]int{"sha256:" + sum([]byte("nowhere")): 7}, nil)

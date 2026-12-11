@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -81,6 +83,23 @@ func (Format) Handler(svc *format.Services) http.Handler {
 type handler struct {
 	svc    *format.Services
 	tokens *tokenCache
+	// authWarned holds when a warning about a member rejecting its credentials was last logged, by repository.
+	authWarned sync.Map
+}
+
+// authWarnEvery limits warnings about an upstream rejecting a repository's credentials.
+const authWarnEvery = 10 * time.Minute
+
+// warnAuth logs, at most every authWarnEvery per repository, that a virtual repository skipped a member whose
+// upstream rejected its credentials.
+func (h *handler) warnAuth(virt, member *repo.Repository, err error) {
+	now := time.Now()
+	if last, ok := h.authWarned.Load(member.Name); ok && now.Sub(last.(time.Time)) < authWarnEvery {
+		return
+	}
+	h.authWarned.Store(member.Name, now)
+	h.svc.Log.Warn("virtual repository skipped a member whose upstream rejected its credentials; check them",
+		"repository", virt.Name, "member", member.Name, "err", err)
 }
 
 // target is a parsed registry request.

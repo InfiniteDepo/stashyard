@@ -57,8 +57,9 @@ helm pull oci://registry.example.org/containers/charts/mychart --version 0.1.0
 Anonymous pulls work on repositories with `anonymousRead`, without `docker login`. As registries do, `GET /v2/`
 answers anonymous clients with a Bearer challenge naming the registry's token service, `GET /v2/token`. The service
 gives anonymous clients a token that pulls what anonymous users may, and clients that send credentials a token
-that acts as them. A token is the credentials sealed with the server's secrets key (`STASHYARD_SECRETS_KEY`), valid
-for an hour on every node; nothing is stored. Without a secrets key the registry asks for HTTP basic auth instead,
+that acts as them. A token is the credentials encrypted with a key derived from the server's secrets key
+(`STASHYARD_SECRETS_KEY`), valid for an hour on every node; nothing is stored. The token service's address is on the
+public URL (`server.publicURL`), so set it to the HTTPS address clients use. Without a secrets key the registry asks for HTTP basic auth instead,
 and only logged-in clients can pull. The portal's **Set me up** tab shows these commands for each repository.
 
 Without TLS, Docker accepts only `localhost`; for any other plain-HTTP address add it to `insecure-registries` in
@@ -82,9 +83,11 @@ next chunk can land on any node.
 
 The portal's browser and search show images and their `_tags`; manifests and layers stay out of the listings.
 Permission targets see these paths, and each request is checked on the path it names: `team/**` grants an image
-folder and everything below it, and `team/app/_tags/dev-*` lets a user push and pull only the `dev-*` tags (pulls
-by digest check `_manifests/<digest>`, layers `_blobs/<digest>`). Deleting a manifest by digest also deletes its
-tags; deleting a tag deletes only the tag.
+folder and everything below it. Requests by tag check `_tags/<tag>`, by digest `_manifests/<digest>`, and layers
+`_blobs/<digest>`, so a grant can narrow tags: `team/app/_tags/dev-*` with `team/app/_blobs/**` lets a user push and
+pull the `dev-*` tags but no others (pulling an image also reads its layers, so they need `_blobs` access too).
+Deleting a manifest by digest also deletes its tags, and needs delete permission on each of them; deleting a tag
+deletes only the tag.
 
 Manifests must be one of the OCI image manifest and index or Docker v2 manifest and manifest list types; Docker's
 older schema 1 manifests are refused.

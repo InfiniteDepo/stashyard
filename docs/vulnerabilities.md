@@ -76,7 +76,8 @@ served, and the findings go through the same policy and exceptions (an exception
 client pulls it. A scan is kept by digest, shared by every repository holding the image, and redone in the
 background on a pull after `vulnerabilities.trivy.rescanAfter` (default 24h), so an image becomes blocked when
 Trivy learns of a new vulnerability; until the rescan finishes, the previous scan applies, and a failed rescan is
-retried an hour later. One node scans an image at a time; pulls of it elsewhere wait for that scan. If an image was
+retried an hour later. One node scans an image at a time; pulls of it elsewhere wait for that scan. Each node runs
+at most four scans at once. If an image was
 never scanned and the scan fails, the pull fails with `503` (fail closed). `docker pull` prints the gate's message:
 
 ```text
@@ -85,8 +86,9 @@ repository containers: CVE-2019-14697 (critical, fixed in musl 1.1.22-r3); ... U
 exception: https://registry.example.org/ui/security/requests?...
 ```
 
-The container image bundles Trivy and scans out of the box: it downloads Trivy's vulnerability database on the
-first scan, into `vulnerabilities.trivy.cacheDir`, and refreshes it every 12 hours, never while a scan reads it. Set `vulnerabilities.trivy.server` to use a
+The container image bundles Trivy and scans out of the box: each node downloads Trivy's vulnerability database at
+start, into `vulnerabilities.trivy.cacheDir`, with the Java index, and refreshes both every 12 hours, never while a
+scan reads them (scans run in parallel and never download). Set `vulnerabilities.trivy.server` to use a
 [Trivy server](https://trivy.dev/latest/docs/references/modes/client-server/) that holds the database for every
 node instead. When running the binary yourself, install Trivy and set `vulnerabilities.trivy.path`; without it,
 images are served unscanned and each node logs a warning at startup.

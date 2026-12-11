@@ -80,6 +80,8 @@ const (
 	scanPoll = 500 * time.Millisecond
 	// rescanBackoff spaces out background rescans of an image after one failed.
 	rescanBackoff = time.Hour
+	// maxScansPerNode caps concurrent scans on a node, each holding a database connection for its lock.
+	maxScansPerNode = 4
 )
 
 // imageScans keeps scan results in Postgres, by manifest digest.
@@ -92,9 +94,22 @@ type imageScans struct {
 	log     func(msg string, args ...any)
 	now     func() time.Time
 
+	// slots caps the scans running on this node, each holding a pool connection for its lock.
+	slots chan struct{}
+
 	mu      sync.Mutex
 	pending map[string]bool
 	flights map[string]*scanFlight
+}
+
+// acquire takes a scan slot, returning its release.
+func (s *imageScans) acquire(ctx context.Context) (func(), error) {
+	select {
+	case s.slots <- struct{}{}:
+		return func() { <-s.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // scanFlight is a first scan in progress on this node, shared by every request for the image.
@@ -212,6 +227,10 @@ func (s *imageScans) scanOnce(ctx context.Context, digest string, load ImageLoad
 		if err != nil || ok {
 			return f, err
 		}
+		release, err := s.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
 		acquired, err := db.TryLock(ctx, s.pool, key, func(conn *pgxpool.Conn) error {
 			var ok bool
 			if f, _, ok, err = s.stored(ctx, conn, digest); err != nil || ok {
@@ -220,6 +239,7 @@ func (s *imageScans) scanOnce(ctx context.Context, digest string, load ImageLoad
 			f, err = s.scan(ctx, conn, digest, load)
 			return err
 		})
+		release()
 		if err != nil || acquired {
 			return f, err
 		}
@@ -249,6 +269,11 @@ func (s *imageScans) refresh(digest string, load ImageLoader) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 		defer cancel()
+		release, err := s.acquire(ctx)
+		if err != nil {
+			return
+		}
+		defer release()
 		if _, err := db.TryLock(ctx, s.pool, db.LockKey("imagescan", digest), func(conn *pgxpool.Conn) error {
 			if _, stale, ok, err := s.stored(ctx, conn, digest); err != nil || (ok && !stale) {
 				return err
@@ -294,10 +319,9 @@ func (g *Gate) storedImageFindings(ctx context.Context, digest, mediaType string
 // Trivy scans images with the Trivy command line, in standalone mode with its own database (optionally offline)
 // or as a client of a Trivy server that holds the database.
 //
-// Scans run in parallel and never update a database themselves (--skip-db-update): Trivy's databases are files
-// that one process at a time may replace. Updates run on their own while no scan runs, when the vulnerability
-// database is missing or older than dbMaxAge. The Java index, needed only for images with Java archives, is
-// fetched by the first scan that runs while no other does, and refreshed the same way.
+// Scans run in parallel and never update a database themselves (--skip-db-update, --skip-java-db-update): Trivy's
+// databases are files that one process at a time may replace. RefreshDB downloads both while no scan runs, at the
+// first scan and every dbMaxAge after (the node also calls it on a timer).
 type Trivy struct {
 	// Path is the trivy executable.
 	Path string
@@ -310,11 +334,19 @@ type Trivy struct {
 	// Timeout bounds one scan.
 	Timeout time.Duration
 
+	// dbMu is held exclusively while the databases are downloaded, and shared by scans.
 	dbMu sync.RWMutex
+	// stateMu guards when the databases were last refreshed, and last tried.
+	stateMu              sync.Mutex
+	refreshed, attempted time.Time
 }
 
-// dbMaxAge is how old Trivy's databases may get before they are updated (Trivy publishes them every 6 hours).
-const dbMaxAge = 12 * time.Hour
+const (
+	// dbMaxAge is how often Trivy's databases are refreshed (Trivy publishes them every 6 hours).
+	dbMaxAge = 12 * time.Hour
+	// dbRetry spaces out refreshes after one failed; scans meanwhile use the databases already there.
+	dbRetry = 10 * time.Minute
+)
 
 // Name implements ImageScanner.
 func (t *Trivy) Name() string { return "trivy" }
@@ -327,12 +359,6 @@ func (t *Trivy) cacheDir() string {
 		return filepath.Join(d, "trivy")
 	}
 	return ""
-}
-
-// fresh reports whether a database file exists and is younger than dbMaxAge.
-func fresh(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && time.Since(st.ModTime()) < dbMaxAge
 }
 
 func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -353,24 +379,42 @@ func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// updateDB downloads the vulnerability database when it is missing or old, while no scan runs.
-func (t *Trivy) updateDB(ctx context.Context) error {
-	if t.Offline || t.Server != "" {
-		return nil
-	}
-	dbFile := filepath.Join(t.cacheDir(), "db", "trivy.db")
-	t.dbMu.RLock()
-	ok := fresh(dbFile)
-	t.dbMu.RUnlock()
-	if ok {
+// refreshDue reports whether the databases should be refreshed now.
+func (t *Trivy) refreshDue() bool {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	now := time.Now()
+	return now.Sub(t.refreshed) >= dbMaxAge && now.Sub(t.attempted) >= dbRetry
+}
+
+// RefreshDB downloads the vulnerability and Java databases when they are due (at start, then every dbMaxAge),
+// while no scan runs, so scans themselves never download and can share the cache. A Trivy server and offline
+// installs keep their own databases.
+func (t *Trivy) RefreshDB(ctx context.Context) error {
+	if t.Offline || t.Server != "" || !t.refreshDue() {
 		return nil
 	}
 	t.dbMu.Lock()
 	defer t.dbMu.Unlock()
-	if fresh(dbFile) {
+	if !t.refreshDue() {
 		return nil
 	}
 	_, err := t.run(ctx, "image", "--download-db-only")
+	if err == nil {
+		_, err = t.run(ctx, "image", "--download-java-db-only")
+	}
+	t.stateMu.Lock()
+	if err == nil {
+		t.refreshed = time.Now()
+	} else {
+		t.attempted = time.Now()
+	}
+	t.stateMu.Unlock()
+	if err != nil {
+		if _, serr := os.Stat(filepath.Join(t.cacheDir(), "db", "trivy.db")); serr == nil {
+			return nil // scan with the databases already there; the refresh is retried after dbRetry
+		}
+	}
 	return err
 }
 
@@ -381,7 +425,7 @@ func (t *Trivy) Scan(ctx context.Context, img *Image) ([]Finding, error) {
 		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
 		defer cancel()
 	}
-	if err := t.updateDB(ctx); err != nil {
+	if err := t.RefreshDB(ctx); err != nil {
 		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "stashyard-scan-")
@@ -395,21 +439,15 @@ func (t *Trivy) Scan(ctx context.Context, img *Image) ([]Finding, error) {
 	args := []string{"image", "--input", dir, "--format", "json", "--scanners", "vuln", "--skip-db-update",
 		"--cache-backend", "memory"}
 	if t.Server != "" {
+		// The server holds the databases: nothing to share or protect here.
 		args = append(args, "--server", t.Server)
-	}
-	if t.Offline {
-		args = append(args, "--skip-java-db-update", "--offline-scan")
-	}
-	// A scan that may fetch the Java index runs alone; the others share the databases.
-	if t.Offline || fresh(filepath.Join(t.cacheDir(), "java-db", "trivy-java.db")) {
-		if !t.Offline {
-			args = append(args, "--skip-java-db-update")
+	} else {
+		args = append(args, "--skip-java-db-update")
+		if t.Offline {
+			args = append(args, "--offline-scan")
 		}
 		t.dbMu.RLock()
 		defer t.dbMu.RUnlock()
-	} else {
-		t.dbMu.Lock()
-		defer t.dbMu.Unlock()
 	}
 	out, err := t.run(ctx, args...)
 	if err != nil {
