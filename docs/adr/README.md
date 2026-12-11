@@ -16,3 +16,6 @@ ADRs record *how* and *why*.
 | [0005](0005-content-addressed-blob-storage.md) | Content-addressed blob storage and the upload commit protocol | accepted |
 | [0006](0006-postgres-job-queue-and-locks.md) | Postgres job queue, advisory locks and cluster single-flight | accepted |
 | [0007](0007-format-module-interface.md) | Each package format is a self-contained module | accepted |
+| [0008](0008-own-migration-runner.md) | A small built-in migration runner | accepted |
+| [0009](0009-s3-tests-against-garage.md) | Test the S3 driver against Garage | accepted |
+| [0010](0010-bootstrap-authorization.md) | Bootstrap token authorization until users and permissions exist | accepted |

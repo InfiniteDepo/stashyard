@@ -6,6 +6,7 @@
 #
 #   eval "$(test/services/up.sh)"         # publish ports on localhost
 #   NETWORK=name test/services/up.sh      # attach to a docker network instead (containers reachable by name)
+#   test/services/up.sh --plain >> "$GITHUB_ENV"   # KEY=VALUE lines without export or quotes
 #
 # All credentials here are dummy values for throwaway test containers.
 set -euo pipefail
@@ -64,7 +65,7 @@ garage bucket allow --read --write --owner "$BUCKET" --key test >/dev/null
 
 azurite_key="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 
-cat <<VARS
+vars=$(cat <<VARS
 export STASHYARD_TEST_DATABASE_URL='postgres://stashyard:stashyard@$pg_host/stashyard?sslmode=disable'
 export STASHYARD_TEST_S3_ENDPOINT='http://$s3_host'
 export STASHYARD_TEST_S3_REGION='garage'
@@ -73,3 +74,9 @@ export STASHYARD_TEST_S3_ACCESS_KEY_ID='$S3_KEY_ID'
 export STASHYARD_TEST_S3_SECRET_ACCESS_KEY='$S3_SECRET'
 export STASHYARD_TEST_AZURE_CONNECTION_STRING='DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$azurite_key;BlobEndpoint=http://$az_host/devstoreaccount1;'
 VARS
+)
+if [ "${1:-}" = "--plain" ]; then
+	printf '%s\n' "$vars" | sed -e 's/^export //' -e "s/='\(.*\)'\$/=\1/"
+else
+	printf '%s\n' "$vars"
+fi

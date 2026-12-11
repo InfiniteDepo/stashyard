@@ -11,10 +11,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/app"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
@@ -30,6 +32,7 @@ Commands:
   migrate [up]          Apply pending database migrations
   migrate down <ver>    Revert migrations down to version <ver>
   migrate status        Print the database schema version
+  health [-url <url>]   Exit 0 if the node at <url> is ready (for container health checks)
   version               Print version information
   help                  Show this help
 
@@ -55,6 +58,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup co
 		err = serve(ctx, args[1:], stderr, lookup)
 	case "migrate":
 		err = migrate(ctx, args[1:], stdout, stderr, lookup)
+	case "health":
+		err = health(ctx, args[1:], stderr)
 	case "version", "--version":
 		_, _ = fmt.Fprintln(stdout, buildinfo.String())
 		return 0
@@ -154,4 +159,29 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 		return nil
 	}
 	return fmt.Errorf("usage: stashyard migrate [up | down <version> | status]")
+}
+
+// health checks a node's readiness endpoint. The container image has no shell or curl, so health checks use this.
+func health(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	url := fs.String("url", "http://127.0.0.1:8080/readyz", "readiness URL to check")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s returned %d", *url, resp.StatusCode)
+	}
+	return nil
 }

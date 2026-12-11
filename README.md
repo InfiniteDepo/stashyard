@@ -5,7 +5,24 @@ your own packages, scans everything, blocks and reports vulnerable artifacts, an
 to many. Every feature is in the open source build: high availability, SSO, RBAC, vulnerability blocking and
 cleanup policies included. There is no paid tier.
 
-> **Status:** early development. Nothing is usable yet.
+> **Status:** early development. The core platform works (generic files with local, remote and virtual
+> repositories, HA across nodes); package formats, users and permissions, scanning and the portal are next.
+
+## Quick start
+
+```sh
+docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
+TOKEN=local-dev-token   # the compose stack's bootstrap token; change it for anything but local evaluation
+
+curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/v1/repositories \
+  -d '{"name":"files","format":"generic","kind":"local"}'
+echo hello > hello.txt
+curl -u admin:$TOKEN -T hello.txt localhost:8080/generic/files/hello.txt
+curl localhost:8080/generic/files/hello.txt
+```
+
+This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and Azurite (Azure Blob emulator).
+See [generic files](docs/formats/generic.md) and [configuration](docs/configuration.md).
 
 ## Planned features
 
@@ -23,29 +40,22 @@ cleanup policies included. There is no paid tier.
 Requires Go (the version in `go.mod`) and, for `make lint`, [golangci-lint](https://golangci-lint.run/) v2.
 
 ```sh
-make build     # bin/stashyard
-make test      # unit tests with the race detector
-make check     # vet, lint, license headers and tests, as CI runs them
-make run       # start a node on :8080
-curl localhost:8080/healthz
+make build             # bin/stashyard
+make test              # unit tests with the race detector (integration tests skip without services)
+make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test
+make compose-up        # two-node stack on :8080, then:
+make test-ha           # multi-node tests (read-after-write, single-flight, node killed mid-upload)
+make check             # vet, lint, license headers and tests, as CI runs them
 ```
 
-A node reads an optional YAML file (`stashyard serve -config stashyard.yaml` or `STASHYARD_CONFIG`) and
-environment variables, which take precedence:
-
-```yaml
-server:
-  listen: ":8080"            # STASHYARD_LISTEN
-  shutdownTimeout: 30s       # STASHYARD_SHUTDOWN_TIMEOUT
-  readHeaderTimeout: 10s     # STASHYARD_READ_HEADER_TIMEOUT
-log:
-  level: info                # STASHYARD_LOG_LEVEL: debug, info, warn, error
-  format: json               # STASHYARD_LOG_FORMAT: json, text
-```
+All settings are in [docs/configuration.md](docs/configuration.md).
 
 ## Documentation
 
 - [Requirements](docs/requirements.md): scope and the source of truth for phase 1
+- [Configuration](docs/configuration.md)
+- [Generic files](docs/formats/generic.md)
+- [REST API (OpenAPI)](api/openapi.yaml)
 - [Architecture decision records](docs/adr/README.md)
 
 ## License

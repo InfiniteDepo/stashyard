@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: Apache-2.0
+openapi: 3.1.0
+info:
+  title: Stashyard API
+  version: v1
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  description: |
+    The REST API of Stashyard. The portal and the CLI use only this API. Until users and API keys exist,
+    write and admin operations need the bootstrap token as a bearer token (or the password of HTTP basic auth).
+servers:
+  - url: http://localhost:8080
+security:
+  - bearer: []
+  - basic: []
+paths:
+  /api/v1/repositories:
+    get:
+      summary: List repositories visible to the caller
+      security: [{}, {bearer: []}, {basic: []}]
+      responses:
+        "200":
+          description: Repositories
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repositories: {type: array, items: {$ref: "#/components/schemas/Repository"}}
+    post:
+      summary: Create a repository (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Repository"}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Repository"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a repository
+      security: [{}, {bearer: []}, {basic: []}]
+      responses:
+        "200": {description: Repository, content: {application/json: {schema: {$ref: "#/components/schemas/Repository"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Update a repository (admin). Name, format and kind cannot change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Repository"}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/Repository"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a repository and its artifacts (admin)
+      responses:
+        "204": {description: Deleted}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {description: The repository is a member of a virtual repository, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /api/v1/repositories/{name}/artifacts:
+    get:
+      summary: List artifacts by path prefix, in path order
+      security: [{}, {bearer: []}, {basic: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: prefix, in: query, schema: {type: string}}
+        - {name: after, in: query, description: Return paths after this one (use `next` from the previous page), schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 100}}
+      responses:
+        "200":
+          description: Artifacts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artifacts: {type: array, items: {$ref: "#/components/schemas/Artifact"}}
+                  next: {type: string}
+  /api/v1/system/info:
+    get:
+      summary: Version, node and schema information
+      security: [{}]
+      responses:
+        "200":
+          description: Info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: {type: string}
+                  commit: {type: string}
+                  node: {type: string}
+                  schemaVersion: {type: integer}
+                  formats: {type: array, items: {type: string}}
+  /api/v1/system/gc:
+    post:
+      summary: Queue a garbage collection run (admin)
+      responses:
+        "202":
+          description: Queued (or already queued)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued: {type: boolean}
+                  jobId: {type: integer}
+  /generic/{repo}/{path}:
+    parameters:
+      - {name: repo, in: path, required: true, schema: {type: string}}
+      - {name: path, in: path, required: true, description: Artifact path (may contain slashes), schema: {type: string}}
+    get:
+      summary: Download a file (supports Range, If-None-Match)
+      security: [{}, {bearer: []}, {basic: []}]
+      responses:
+        "200": {description: File content}
+        "206": {description: Partial content}
+        "304": {description: Not modified}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {description: Upstream unavailable (remote repositories)}
+    put:
+      summary: Upload a file
+      parameters:
+        - {name: X-Checksum-Sha256, in: header, description: Expected sha256 of the content (hex), schema: {type: string}}
+      requestBody:
+        content:
+          application/octet-stream: {schema: {type: string, format: binary}}
+      responses:
+        "201": {description: Stored, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "405": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a file (local repositories)
+      responses:
+        "204": {description: Deleted}
+        "404": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+    basic: {type: http, scheme: basic}
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+    Repository:
+      type: object
+      required: [name, format, kind]
+      properties:
+        name: {type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"}
+        format: {type: string, example: generic}
+        kind: {type: string, enum: [local, remote, virtual]}
+        description: {type: string}
+        local:
+          type: object
+          properties:
+            allowOverwrite: {type: boolean}
+            maxUploadSize: {type: integer, format: int64}
+        remote:
+          type: object
+          required: [url]
+          properties:
+            url: {type: string, format: uri}
+            username: {type: string}
+            password: {type: string, writeOnly: true, description: Omit on update to keep; empty string clears.}
+            passwordSet: {type: boolean, readOnly: true}
+            offline: {type: boolean}
+            metadataTTL: {type: string, example: 10m}
+            timeout: {type: string, example: 30s}
+            include: {type: array, items: {type: string}}
+            exclude: {type: array, items: {type: string}}
+        virtual:
+          type: object
+          properties:
+            members: {type: array, items: {type: string}}
+            defaultDeploy: {type: string}
+        createdAt: {type: string, format: date-time, readOnly: true}
+        updatedAt: {type: string, format: date-time, readOnly: true}
+    Artifact:
+      type: object
+      properties:
+        path: {type: string}
+        digest: {type: string, example: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+        size: {type: integer, format: int64}
+        contentType: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        lastDownloadedAt: {type: string, format: date-time}
+        downloadCount: {type: integer, format: int64}

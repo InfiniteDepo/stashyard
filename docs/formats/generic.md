@@ -1,0 +1,54 @@
+# Generic files
+
+Any file at any path. Use it for build outputs, installers, archives and anything without a dedicated format.
+
+| Kind | Behaviour |
+| --- | --- |
+| local | Upload with `PUT`, download with `GET`, delete with `DELETE`. |
+| remote | `GET` fetches from the upstream on first request, verifies and stores it, then serves it from cache. |
+| virtual | `GET` searches the members in order; `PUT` goes to the default deploy target. |
+
+## Create repositories
+
+```sh
+TOKEN=...   # the bootstrap token, until users and API keys exist
+curl -H "Authorization: Bearer $TOKEN" -X POST http://localhost:8080/api/v1/repositories \
+  -d '{"name":"files-local","format":"generic","kind":"local"}'
+
+curl -H "Authorization: Bearer $TOKEN" -X POST http://localhost:8080/api/v1/repositories \
+  -d '{"name":"files-remote","format":"generic","kind":"remote",
+       "remote":{"url":"https://downloads.example.org","exclude":["**/*.exe"]}}'
+
+curl -H "Authorization: Bearer $TOKEN" -X POST http://localhost:8080/api/v1/repositories \
+  -d '{"name":"files","format":"generic","kind":"virtual",
+       "virtual":{"members":["files-local","files-remote"],"defaultDeploy":"files-local"}}'
+```
+
+## Upload and download
+
+```sh
+# Upload, with optional verification of the content's sha256:
+curl -u admin:$TOKEN -T app-1.0.tar.gz \
+  -H "X-Checksum-Sha256: $(sha256sum app-1.0.tar.gz | cut -d' ' -f1)" \
+  http://localhost:8080/generic/files/app/1.0/app-1.0.tar.gz
+
+# Download (resumable: Range requests are supported):
+curl -fLO http://localhost:8080/generic/files/app/1.0/app-1.0.tar.gz
+
+# List:
+curl "http://localhost:8080/api/v1/repositories/files-local/artifacts?prefix=app/"
+```
+
+Downloads carry `ETag` (the sha256 digest) and `X-Checksum-Sha256` headers. Every stored file is verified by sha256
+on the way in, and full downloads are verified again as they stream.
+
+## Repository settings
+
+- `local.allowOverwrite` (default `false`): allow an upload to replace an existing path.
+- `local.maxUploadSize`: maximum upload size in bytes.
+- `remote.url`: upstream base URL; the artifact path is appended.
+- `remote.username` / `remote.password`: upstream credentials (basic auth; a password alone is sent as a bearer
+  token). The password is stored encrypted and never returned by the API. Requires `secrets.key`.
+- `remote.offline`: serve only what is cached.
+- `remote.include` / `remote.exclude`: path patterns (`*`, `**`, `?`) limiting what is fetched.
+- `remote.timeout`: connect and response-header timeout for this upstream.

@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,6 +108,23 @@ func TestServeStartsAndStops(t *testing.T) {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("logs missing %s:\n%s", want, stderr.String())
 		}
+	}
+}
+
+func TestHealth(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer ok.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer bad.Close()
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), []string{"health", "-url", ok.URL}, &out, &errb, noEnv); code != 0 {
+		t.Errorf("healthy = %d %s", code, errb.String())
+	}
+	if code := run(context.Background(), []string{"health", "-url", bad.URL}, &out, &errb, noEnv); code != 1 {
+		t.Errorf("unhealthy = %d", code)
+	}
+	if code := run(context.Background(), []string{"health", "-url", "http://192.0.2.1:1/readyz"}, &out, &errb, noEnv); code != 1 {
+		t.Errorf("unreachable = %d", code)
 	}
 }
 

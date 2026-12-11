@@ -54,6 +54,57 @@ jobs:
           name: coverage
           path: coverage.out
 
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL, Garage (S3) and Azurite
+        run: test/services/up.sh --plain >> "$GITHUB_ENV"
+      - name: go test -race (unit + integration)
+        run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+      - name: Coverage gate (80%)
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}')
+          echo "Total coverage with integration tests: ${total}%" | tee -a "$GITHUB_STEP_SUMMARY"
+          awk -v t="$total" 'BEGIN { exit (t >= 80) ? 0 : 1 }' || { echo "coverage below 80%"; exit 1; }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: coverage-integration
+          path: coverage.out
+
+  ha:
+    name: HA tests (two nodes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Start the compose stack
+        run: docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait
+      - name: go test -tags ha
+        run: go test -tags ha -count=1 -v ./test/ha/...
+      - name: Compose logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml --profile test logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: docker build
+        run: docker build -t stashyard:ci .
+      - name: Smoke test
+        run: docker run --rm stashyard:ci version
+
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
