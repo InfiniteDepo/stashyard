@@ -148,6 +148,20 @@ describe("helpers", () => {
       "-T module.zip https://registry.example.org/go/go-local/example.org/private/mod/@v/v1.0.0.zip",
     );
   });
+  it("configures helm", () => {
+    const virt: Repository = { name: "charts", format: "helm", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain("helm repo add stashyard https://registry.example.org/helm/charts");
+    expect(all).toContain("https://registry.example.org/helm/charts/api/charts");
+    const cache: Repository = { name: "jetstack", format: "helm", kind: "remote", anonymousRead: true };
+    expect(
+      snippets(cache, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("api/charts");
+  });
   it("configures cargo", () => {
     const virt: Repository = { name: "crates", format: "cargo", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

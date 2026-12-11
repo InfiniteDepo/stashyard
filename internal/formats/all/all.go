@@ -11,6 +11,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
+	"github.com/infinitedepo/stashyard/internal/formats/helm"
 	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
 	"github.com/infinitedepo/stashyard/internal/formats/nuget"
@@ -32,5 +33,6 @@ func Register() {
 		format.Register(goproxy.Format{})
 		format.Register(nuget.Format{})
 		format.Register(cargo.Format{})
+		format.Register(helm.Format{})
 	})
 }

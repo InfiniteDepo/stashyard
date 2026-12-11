@@ -273,6 +273,22 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "helm": {
+      const out: Snippet[] = [
+        {
+          title: "Add the chart repository",
+          code: `helm repo add stashyard ${url} --username "$USER" --password "$API_KEY"\nhelm repo update`,
+        },
+        { title: "Install a chart", code: "helm install my-release stashyard/my-chart" },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Upload a packaged chart (ChartMuseum API, also used by helm cm-push)",
+          code: `curl -f -u "$USER:$API_KEY" --data-binary @my-chart-1.0.0.tgz ${url}/api/charts`,
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

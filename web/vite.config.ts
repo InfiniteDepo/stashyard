@@ -9,6 +9,7 @@ const proxied = [
   "/cargo",
   "/generic",
   "/go",
+  "/helm",
   "/maven",
   "/npm",
   "/nuget",

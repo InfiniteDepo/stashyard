@@ -21,8 +21,9 @@ info:
     upload APIs at `/pypi/<repository>/` (docs/formats/pypi.md), Ruby gems through the RubyGems API and compact
     index at `/rubygems/<repository>/` (docs/formats/rubygems.md), Go modules through the GOPROXY protocol at
     `/go/<repository>/` (docs/formats/go.md), NuGet packages through the NuGet v3 API at
-    `/nuget/<repository>/v3/index.json` (docs/formats/nuget.md), and Rust crates through the Cargo sparse
-    registry at `/cargo/<repository>/index/` (docs/formats/cargo.md).
+    `/nuget/<repository>/v3/index.json` (docs/formats/nuget.md), Rust crates through the Cargo sparse
+    registry at `/cargo/<repository>/index/` (docs/formats/cargo.md), and Helm charts through classic chart
+    repositories at `/helm/<repository>/` (docs/formats/helm.md).
 servers:
   - url: http://localhost:8080
 security:
