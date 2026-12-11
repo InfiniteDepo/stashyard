@@ -5,24 +5,30 @@ your own packages, scans everything, blocks and reports vulnerable artifacts, an
 to many. Every feature is in the open source build: high availability, SSO, RBAC, vulnerability blocking and
 cleanup policies included. There is no paid tier.
 
-> **Status:** early development. The core platform works (generic files with local, remote and virtual
-> repositories, HA across nodes); package formats, users and permissions, scanning and the portal are next.
+> **Status:** early development. The core platform (generic files with local, remote and virtual repositories,
+> HA across nodes) and sign-in and access (local, OIDC and SAML login, groups, permission targets, expiring API
+> keys, keyless CI, audit log) work; package formats, scanning and the portal are next.
 
 ## Quick start
 
 ```sh
 docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
-TOKEN=local-dev-token   # the compose stack's bootstrap token; change it for anything but local evaluation
+ADMIN=admin:local-dev-password   # the compose stack's initial admin; change it for anything but local evaluation
 
-curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8080/api/v1/repositories \
-  -d '{"name":"files","format":"generic","kind":"local"}'
+curl -u $ADMIN -X POST localhost:8080/api/v1/repositories \
+  -d '{"name":"files","format":"generic","kind":"local","anonymousRead":true}'
 echo hello > hello.txt
-curl -u admin:$TOKEN -T hello.txt localhost:8080/generic/files/hello.txt
-curl localhost:8080/generic/files/hello.txt
+curl -u $ADMIN -T hello.txt localhost:8080/generic/files/hello.txt
+curl localhost:8080/generic/files/hello.txt   # anonymous read, enabled for this repository
+
+# Create an API key for scripts and package clients (shown once; expires in 30 days)
+curl -u $ADMIN -X POST localhost:8080/api/v1/tokens -d '{"name":"laptop","expiresIn":"30d"}'
 ```
 
 This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and Azurite (Azure Blob emulator).
-See [generic files](docs/formats/generic.md) and [configuration](docs/configuration.md).
+Repositories are private unless `anonymousRead` is set; grant access with groups and permission targets. See
+[generic files](docs/formats/generic.md), [configuration](docs/configuration.md) and
+[config as code](docs/config-as-code.md).
 
 ## Planned features
 
@@ -54,6 +60,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 
 - [Requirements](docs/requirements.md): scope and the source of truth for phase 1
 - [Configuration](docs/configuration.md)
+- [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
 - [REST API (OpenAPI)](api/openapi.yaml)
 - [Architecture decision records](docs/adr/README.md)

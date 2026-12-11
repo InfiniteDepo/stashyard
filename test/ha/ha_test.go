@@ -99,7 +99,7 @@ func waitReady(t *testing.T, url string) {
 
 func TestReadAfterWriteAcrossNodes(t *testing.T) {
 	repo := unique("raw")
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local"}`, repo))
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true}`, repo))
 	for i := range 25 {
 		content := fmt.Appendf(nil, "content %d of %s", i, repo)
 		path := fmt.Sprintf("/generic/%s/f/%d", repo, i)
@@ -125,7 +125,7 @@ func TestSingleFlightThroughTwoNodes(t *testing.T) {
 		t.Fatalf("seed upstream: %d %s", code, b)
 	}
 	repo := unique("sf")
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"remote","remote":{"url":%q}}`, repo, upstreamInternal+"/files"))
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"remote","anonymousRead":true,"remote":{"url":%q}}`, repo, upstreamInternal+"/files"))
 
 	var wg sync.WaitGroup
 	for i := range 10 {
@@ -150,7 +150,7 @@ func TestSingleFlightThroughTwoNodes(t *testing.T) {
 // node keeps serving.
 func TestNodeKilledMidUpload(t *testing.T) {
 	repo := unique("kill")
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local"}`, repo))
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true}`, repo))
 	path := fmt.Sprintf("/generic/%s/half.bin", repo)
 
 	pr, pw := io.Pipe()

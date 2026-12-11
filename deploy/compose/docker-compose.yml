@@ -33,6 +33,10 @@ x-node: &node
     STASHYARD_AZURE_CREATE_CONTAINER: "true"
     # Azurite's published development account key, not a secret.
     STASHYARD_AZURE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+    STASHYARD_PUBLIC_URL: http://localhost:8080
+    # Local-only initial admin (created on first start). Use your own password for anything but evaluation.
+    STASHYARD_ADMIN_PASSWORD: ${STASHYARD_ADMIN_PASSWORD:-local-dev-password}
+    # Break-glass admin token, used by the HA tests. Leave it unset in real deployments.
     STASHYARD_BOOTSTRAP_TOKEN: ${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
     # Local-only key. Generate your own with: openssl rand -base64 32
     STASHYARD_SECRETS_KEY: ${STASHYARD_SECRETS_KEY:-bG9jYWwtb25seS1kZXYta2V5LWRvLW5vdC11c2UhISE=}

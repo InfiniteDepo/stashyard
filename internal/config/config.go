@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
 )
@@ -37,6 +40,14 @@ type Config struct {
 	GC       GC        `yaml:"gc"`
 	Jobs     Jobs      `yaml:"jobs"`
 	Remote   Remote    `yaml:"remote"`
+	Apply    Apply     `yaml:"apply"`
+}
+
+// Apply configures configuration as code applied at startup.
+type Apply struct {
+	// File is a declarative YAML file (repositories, groups, permission targets) applied at startup; see
+	// docs/config-as-code.md. Empty means none.
+	File string `yaml:"file"`
 }
 
 // Node identifies this process in the cluster.
@@ -53,6 +64,11 @@ type Server struct {
 	ShutdownTimeout time.Duration `yaml:"shutdownTimeout"`
 	// ReadHeaderTimeout bounds how long a client may take to send request headers.
 	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout"`
+	// PublicURL is the externally visible base URL, e.g. "https://registry.example.org". Single sign-on needs it.
+	PublicURL string `yaml:"publicURL"`
+	// TrustProxyHeaders takes the client address from the last X-Forwarded-For entry. Enable only behind a load
+	// balancer that appends it.
+	TrustProxyHeaders bool `yaml:"trustProxyHeaders"`
 }
 
 // Log configures structured logging.
@@ -79,9 +95,22 @@ type Filesystem struct {
 
 // Auth configures authentication.
 type Auth struct {
-	// BootstrapToken grants admin access (writes, repository management) until users and permissions exist.
-	// Without it the node is read-only.
+	// BootstrapToken is a break-glass admin credential for automation and recovery. Leave it empty in production
+	// once an admin user exists.
 	BootstrapToken string `yaml:"bootstrapToken"`
+	// InitialAdmin creates a local admin user at startup if there is no enabled admin yet.
+	InitialAdmin InitialAdmin `yaml:"initialAdmin"`
+	// SessionTTL is how long a portal session lasts.
+	SessionTTL time.Duration    `yaml:"sessionTTL"`
+	Tokens     iam.TokenPolicy  `yaml:"tokens"`
+	OIDC       []sso.OIDCConfig `yaml:"oidc"`
+	SAML       []sso.SAMLConfig `yaml:"saml"`
+}
+
+// InitialAdmin is the first admin account.
+type InitialAdmin struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
 }
 
 // Secrets configures encryption of secrets stored in the database.
@@ -121,8 +150,13 @@ func Default() Config {
 		Database: db.Config{AutoMigrate: true, MaxConns: 32},
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
-		Jobs:     Jobs{Workers: 4},
-		Remote:   Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4},
+		Auth: Auth{
+			InitialAdmin: InitialAdmin{Username: "admin"},
+			SessionTTL:   12 * time.Hour,
+			Tokens:       iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour},
+		},
+		Jobs:   Jobs{Workers: 4},
+		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4},
 	}
 }
 
@@ -149,6 +183,19 @@ func Load(path string, lookup LookupEnv) (Config, error) {
 
 	if err := applyEnv(&cfg, lookup); err != nil {
 		return Config{}, err
+	}
+	for i := range cfg.Auth.OIDC {
+		o := &cfg.Auth.OIDC[i]
+		if o.ClientSecretFile != "" {
+			if o.ClientSecret != "" {
+				return Config{}, fmt.Errorf("auth.oidc %s: set clientSecret or clientSecretFile, not both", o.Name)
+			}
+			b, err := os.ReadFile(o.ClientSecretFile)
+			if err != nil {
+				return Config{}, fmt.Errorf("auth.oidc %s: %w", o.Name, err)
+			}
+			o.ClientSecret = strings.TrimRight(string(b), "\r\n")
+		}
 	}
 	if cfg.Node.ID == "" {
 		host, _ := os.Hostname()
@@ -190,6 +237,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_CONTAINER":         &cfg.Storage.Azure.Container,
 		"AZURE_PREFIX":            &cfg.Storage.Azure.Prefix,
 		"BOOTSTRAP_TOKEN":         &cfg.Auth.BootstrapToken,
+		"ADMIN_USERNAME":          &cfg.Auth.InitialAdmin.Username,
+		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
+		"PUBLIC_URL":              &cfg.Server.PublicURL,
+		"APPLY_FILE":              &cfg.Apply.File,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
 	}
 	for key, dst := range strs {
@@ -203,9 +254,11 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	bools := map[string]*bool{
-		"DATABASE_AUTO_MIGRATE":  &cfg.Database.AutoMigrate,
-		"S3_USE_PATH_STYLE":      &cfg.Storage.S3.UsePathStyle,
-		"AZURE_CREATE_CONTAINER": &cfg.Storage.Azure.CreateContainer,
+		"DATABASE_AUTO_MIGRATE":    &cfg.Database.AutoMigrate,
+		"S3_USE_PATH_STYLE":        &cfg.Storage.S3.UsePathStyle,
+		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
+		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
+		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -238,17 +291,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	durations := map[string]*time.Duration{
-		"SHUTDOWN_TIMEOUT":     &cfg.Server.ShutdownTimeout,
-		"READ_HEADER_TIMEOUT":  &cfg.Server.ReadHeaderTimeout,
-		"GC_INTERVAL":          &cfg.GC.Interval,
-		"GC_GRACE":             &cfg.GC.Grace,
-		"GC_UPLOAD_GRACE":      &cfg.GC.UploadGrace,
-		"REMOTE_TIMEOUT":       &cfg.Remote.Timeout,
-		"REMOTE_STALL_TIMEOUT": &cfg.Remote.StallTimeout,
+		"SHUTDOWN_TIMEOUT":       &cfg.Server.ShutdownTimeout,
+		"READ_HEADER_TIMEOUT":    &cfg.Server.ReadHeaderTimeout,
+		"GC_INTERVAL":            &cfg.GC.Interval,
+		"GC_GRACE":               &cfg.GC.Grace,
+		"GC_UPLOAD_GRACE":        &cfg.GC.UploadGrace,
+		"REMOTE_TIMEOUT":         &cfg.Remote.Timeout,
+		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
+		"SESSION_TTL":            &cfg.Auth.SessionTTL,
+		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
+		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
-			d, err := time.ParseDuration(v)
+			d, err := iam.ParseDuration(v)
 			if err != nil {
 				return fmt.Errorf("%s%s: %w", EnvPrefix, key, err)
 			}
@@ -327,6 +383,23 @@ func (c Config) Validate() error {
 	}
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {
 		errs = append(errs, errors.New("remote.timeout and remote.stallTimeout must be positive and remote.attempts at least 1"))
+	}
+	a := c.Auth
+	if a.SessionTTL < 5*time.Minute {
+		errs = append(errs, errors.New("auth.sessionTTL must be at least 5m"))
+	}
+	if a.Tokens.MaxLifetime <= 0 || a.Tokens.DefaultLifetime <= 0 {
+		errs = append(errs, errors.New("auth.tokens.maxLifetime and auth.tokens.defaultLifetime must be positive"))
+	}
+	if a.InitialAdmin.Password != "" {
+		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {
+			errs = append(errs, fmt.Errorf("auth.initialAdmin.password: %w", err))
+		}
+	}
+	if c.Server.PublicURL != "" {
+		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("server.publicURL %q must be an absolute http or https URL", c.Server.PublicURL))
+		}
 	}
 	return errors.Join(errs...)
 }

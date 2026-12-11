@@ -5,6 +5,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,13 +15,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/sso"
 )
 
 // GCJobKind is the job that runs blob garbage collection.
@@ -34,10 +38,18 @@ type Deps struct {
 	Pool      *pgxpool.Pool
 	Repos     *repo.Store
 	Artifacts *artifact.Store
-	Auth      auth.Authorizer
-	Kick      func()
-	NodeID    string
-	Log       *slog.Logger
+	Auth      *auth.Service
+	IAM       *iam.Store
+	Audit     *audit.Log
+	SSO       *sso.SSO
+	CI        *sso.CIExchange
+	// Apply applies a declarative configuration document (config as code).
+	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
+	// Tokens is the API key lifetime policy.
+	Tokens iam.TokenPolicy
+	Kick   func()
+	NodeID string
+	Log    *slog.Logger
 }
 
 type api struct{ Deps }
@@ -53,12 +65,31 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/repositories/{name}/artifacts", a.listArtifacts)
 	mux.HandleFunc("GET /api/v1/system/info", a.info)
 	mux.HandleFunc("POST /api/v1/system/gc", a.gc)
+	mux.HandleFunc("POST /api/v1/system/apply", a.apply)
+	a.registerAuth(mux)
+	a.registerIdentity(mux)
+	a.registerTokens(mux)
+	a.registerAudit(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such API endpoint"})
 	})
 }
 
 func (a *api) fail(w http.ResponseWriter, err error) { httpx.Error(w, a.Log, err) }
+
+// audit records a successful action by the request's caller.
+func (a *api) audit(r *http.Request, action, target string, details map[string]any) {
+	a.Auth.Audit(r, action, target, true, details)
+}
+
+// admin checks admin rights and writes the error if missing.
+func (a *api) admin(w http.ResponseWriter, r *http.Request) bool {
+	if err := a.Auth.Admin(r); err != nil {
+		a.fail(w, err)
+		return false
+	}
+	return true
+}
 
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
@@ -81,7 +112,7 @@ func (a *api) listRepos(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := make([]*repo.Repository, 0, len(all))
 	for _, rp := range all {
-		if a.Auth.Authorize(r, rp, auth.Read) == nil {
+		if a.Auth.Authorize(r, rp, "", auth.Read) == nil {
 			visible = append(visible, rp)
 		}
 	}
@@ -104,6 +135,7 @@ func (a *api) createRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Log.Info("repository created", "repo", out.Name, "format", out.Format, "kind", out.Kind)
+	a.audit(r, "repository.create", out.Name, map[string]any{"format": out.Format, "kind": out.Kind})
 	w.Header().Set("Location", "/api/v1/repositories/"+out.Name)
 	httpx.JSON(w, http.StatusCreated, out)
 }
@@ -111,7 +143,7 @@ func (a *api) createRepo(w http.ResponseWriter, r *http.Request) {
 func (a *api) getRepo(w http.ResponseWriter, r *http.Request) {
 	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
 	if err == nil {
-		err = a.Auth.Authorize(r, rp, auth.Read)
+		err = a.Auth.Authorize(r, rp, "", auth.Read)
 	}
 	if err != nil {
 		a.fail(w, err)
@@ -141,6 +173,7 @@ func (a *api) updateRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Log.Info("repository updated", "repo", name)
+	a.audit(r, "repository.update", name, nil)
 	httpx.JSON(w, http.StatusOK, out)
 }
 
@@ -155,6 +188,7 @@ func (a *api) deleteRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Log.Info("repository deleted", "repo", name)
+	a.audit(r, "repository.delete", name, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -167,8 +201,13 @@ type artifactList struct {
 func (a *api) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
 	if err == nil {
-		err = a.Auth.Authorize(r, rp, auth.Read)
+		err = a.Auth.Authorize(r, rp, "", auth.Read)
 	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	p, err := a.Auth.Principal(r)
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -188,13 +227,21 @@ func (a *api) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	out := artifactList{Artifacts: list}
-	if out.Artifacts == nil {
-		out.Artifacts = []*artifact.Artifact{}
-	}
+	out := artifactList{Artifacts: []*artifact.Artifact{}}
 	if len(list) > limit {
-		out.Artifacts = list[:limit]
 		out.Next = list[limit-1].Path
+		list = list[:limit]
+	}
+	// Path-limited permission targets hide the paths the caller may not read.
+	for _, art := range list {
+		ok, err := a.Auth.Allowed(r.Context(), p, rp, art.Path, auth.Read)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		if ok {
+			out.Artifacts = append(out.Artifacts, art)
+		}
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -240,5 +287,6 @@ func (a *api) gc(w http.ResponseWriter, r *http.Request) {
 	if a.Kick != nil {
 		a.Kick()
 	}
+	a.audit(r, "system.gc", "", nil)
 	httpx.JSON(w, http.StatusAccepted, gcResponse{Queued: queued, JobID: id})
 }

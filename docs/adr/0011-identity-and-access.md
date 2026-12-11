@@ -1,0 +1,53 @@
+# 0011. Identity and access: users, groups, permission targets and API keys in Postgres
+
+- Status: accepted
+- Date: 2026-12-10
+- Supersedes: [0010](0010-bootstrap-authorization.md)
+
+## Context
+
+Requirements §7, §7.1 and §7.2 call for local, OIDC and SAML sign-in, groups mapped from identity providers,
+permission targets, self-service expiring API keys, service accounts, keyless CI and an exportable audit log. Nodes
+are stateless (ADR 0004): any node must accept any session or key, and disabling a user must take effect on every
+node at once.
+
+## Decision
+
+- **One store, `internal/iam`, in Postgres.** Users (people and group-owned service accounts), groups, permission
+  targets with grants, API keys, portal sessions and CI trust rules. Secrets are random, prefixed (`sy_` for keys)
+  and stored only as SHA-256 hashes; passwords use bcrypt with a lockout after repeated failures.
+- **Sessions are opaque random tokens checked against Postgres on every request**, not self-contained signed
+  tokens. Revocation (logout, disable, password change) is immediate on every node, with no shared signing key to
+  rotate, at the cost of one indexed lookup per request.
+- **The permission policy is a snapshot** of targets, grants and memberships cached on each node and invalidated
+  through LISTEN/NOTIFY (topic `iam`), so permission checks do not query the database. Manage implies every action
+  and every action implies read. A key's scope (repositories, read-only) intersects its owner's current
+  permissions, so a key never does more than its owner and loses access when the owner does.
+- **Every request is checked against the owner**: a key or session of a disabled or deleted user is rejected.
+  Invalid credentials get 401 and never fall back to anonymous access.
+- **Anonymous read is a per-repository flag**, off by default.
+- **`internal/auth.Service` implements the existing `Authorizer` interface**, now with the artifact path so
+  path-limited targets work. Handlers are unchanged apart from passing the path. The bootstrap token from ADR 0010
+  stays as an optional break-glass admin credential.
+- **SSO** (`internal/sso`): OIDC with PKCE and nonce (coreos/go-oidc), SAML 2.0 (crewjam/saml) with an
+  assertion-replay table in Postgres so a replay is caught on any node. Login state lives in a signed, short-lived
+  cookie keyed from the secrets key, so the callback can land on any node. Group claims map to Stashyard groups
+  through each group's `externalNames` and are re-synced at every login.
+- **Keyless CI** exchanges a CI system's OIDC token for a short-lived key (at most 12 hours) for a service account,
+  when a trust rule matching the issuer, audience and claim patterns exists.
+- **Config as code** (`internal/declarative`): one YAML document of groups, service accounts, repositories,
+  permission targets and CI trust rules, applied idempotently at startup or with `stashyard apply`.
+- **Audit log** in Postgres (`audit_log`), written for sign-ins, key and identity changes, uploads, deletes and
+  configuration changes, exported as JSON, JSON Lines or CSV.
+
+## Consequences
+
+- Every request with credentials costs one indexed query for the session or key and its owner. Key "last used"
+  updates are throttled to once a minute per key.
+- Not yet implemented, tracked against §7: LDAP/Active Directory sign-in, the expiry reminder emails and portal
+  banners (they need the portal and mail settings), the "set me up" page (portal and formats areas), and SCIM
+  (phase 2). A user removed in the identity provider keeps working keys until an admin disables them, because OIDC
+  and SAML only tell Stashyard about users when they sign in; SCIM or LDAP sync will close that gap.
+- Follow-up: a group's `externalNames` are not bound to an identity provider, so with several providers a group
+  name asserted by one provider also maps for the others. Bind mappings to a provider before supporting
+  identity providers that different organizations control.

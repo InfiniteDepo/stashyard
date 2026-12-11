@@ -64,11 +64,11 @@ func (h *handler) target(r *http.Request, action auth.Action) (*repo.Repository,
 	if rp.Format != Name {
 		return nil, "", fmt.Errorf("%w: %s", repo.ErrNotFound, rp.Name)
 	}
-	if err := h.svc.Auth.Authorize(r, rp, action); err != nil {
-		return nil, "", err
-	}
 	path := r.PathValue("path")
 	if err := artifact.ValidatePath(path); err != nil {
+		return nil, "", err
+	}
+	if err := h.svc.Auth.Authorize(r, rp, path, action); err != nil {
 		return nil, "", err
 	}
 	return rp, path, nil
@@ -80,7 +80,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, err)
 		return
 	}
-	a, err := h.resolve(r.Context(), rp, path, 0)
+	a, err := h.resolve(r, rp, path, 0)
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
 		return
@@ -89,7 +89,9 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolve finds the artifact at path, fetching it from the upstream for remote repositories.
-func (h *handler) resolve(ctx context.Context, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+// Members of a virtual repository that the caller may not read are skipped, as if the file were not there.
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
 		return h.svc.Artifacts.Get(ctx, rp.ID, path)
@@ -105,7 +107,10 @@ func (h *handler) resolve(ctx context.Context, rp *repo.Repository, path string,
 			if err != nil {
 				continue
 			}
-			a, err := h.resolve(ctx, member, path, depth+1)
+			if h.svc.Auth.Authorize(r, member, path, auth.Read) != nil {
+				continue
+			}
+			a, err := h.resolve(r, member, path, depth+1)
 			if err == nil {
 				return a, nil
 			}
@@ -193,7 +198,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, h.svc.Log, err)
 			return
 		}
-		if err := h.svc.Auth.Authorize(r, rp, auth.Deploy); err != nil {
+		if err := h.svc.Auth.Authorize(r, rp, path, auth.Deploy); err != nil {
 			httpx.Error(w, h.svc.Log, err)
 			return
 		}
@@ -231,6 +236,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.svc.Log.Info("artifact uploaded", "repo", rp.Name, "path", path, "digest", a.Digest, "size", a.Size)
+	h.svc.Audit.Audit(r, "artifact.upload", rp.Name+"/"+path, true, map[string]any{"digest": a.Digest, "size": a.Size})
 	httpx.JSON(w, http.StatusCreated, a)
 }
 
@@ -249,5 +255,6 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.svc.Log.Info("artifact deleted", "repo", rp.Name, "path", path)
+	h.svc.Audit.Audit(r, "artifact.delete", rp.Name+"/"+path, true, nil)
 	w.WriteHeader(http.StatusNoContent)
 }

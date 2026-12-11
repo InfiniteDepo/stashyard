@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,18 +19,22 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/api"
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/declarative"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/all"
+	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
+	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
@@ -47,6 +53,9 @@ type App struct {
 	Bus       *notify.Bus
 	Queue     *jobs.Queue
 	Fetcher   *remote.Fetcher
+	IAM       *iam.Store
+	Audit     *audit.Log
+	Auth      *auth.Service
 	Server    *server.Server
 }
 
@@ -88,39 +97,142 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)
+	a.IAM = iam.NewStore(pool, a.Bus)
+	a.Audit = audit.New(pool, log)
 	a.Queue.Register(pruneJobKind, func(ctx context.Context, _ jobs.Job) error {
 		n, err := jobs.Prune(ctx, pool, 7*24*time.Hour)
 		if n > 0 {
 			log.Info("pruned finished jobs", "count", n)
 		}
+		if err != nil {
+			return err
+		}
+		n, err = a.IAM.Prune(ctx, 30*24*time.Hour)
+		if n > 0 {
+			log.Info("pruned expired sessions and keys", "count", n)
+		}
 		return err
 	})
 
-	authz := auth.Bootstrap{Token: cfg.Auth.BootstrapToken}
-	if cfg.Auth.BootstrapToken == "" {
-		log.Warn("no bootstrap token configured: the node is read-only (set STASHYARD_BOOTSTRAP_TOKEN)")
-	}
+	a.Auth = auth.NewService(a.IAM, auth.Options{
+		BootstrapToken:    cfg.Auth.BootstrapToken,
+		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
+		Audit:             a.Audit,
+		SessionTTL:        cfg.Auth.SessionTTL,
+		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:            log,
+	})
 	if !box.Enabled() {
-		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials (set STASHYARD_SECRETS_KEY)")
+		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
 	}
+	if err := a.bootstrapAdmin(ctx); err != nil {
+		return nil, err
+	}
+	sign, err := sso.New(sso.Options{
+		PublicURL:    cfg.Server.PublicURL,
+		Key:          box.DeriveKey("sso-state"),
+		Store:        a.IAM,
+		StartSession: a.Auth.StartSession,
+		Audit: func(r *http.Request, actor, action, target string, success bool, details map[string]any) {
+			a.Audit.Record(r.Context(), audit.Entry{Actor: actor, Action: action, Target: target, IP: a.Auth.ClientIP(r),
+				Success: success, Details: details})
+		},
+		Logger: log,
+	}, cfg.Auth.OIDC, cfg.Auth.SAML)
+	if err != nil {
+		return nil, err
+	}
+	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
 
 	a.Server = server.New(server.Options{
 		Logger:            log,
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		Checkers:          []server.Checker{db.Checker{Pool: pool}, storageChecker{driver}},
+		Middleware:        a.Auth.Middleware,
 	})
 	api.Register(a.Server.Mux(), api.Deps{
-		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: authz, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
+		CI: sso.NewCIExchange(a.IAM, nil), Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
+			d, err := declarative.Parse(doc)
+			if err != nil {
+				return nil, err
+			}
+			return applier.Apply(ctx, d)
+		},
 	})
 	format.Mount(a.Server.Mux(), &format.Services{
-		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: authz, Log: log,
+		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth, Log: log,
 	})
+	if cfg.Apply.File != "" {
+		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
+			return nil, err
+		}
+	}
 	ok = true
 	return a, nil
 }
 
 const pruneJobKind = "jobs.prune"
+
+// bootstrapAdmin creates the configured initial admin if no enabled admin exists, once across the cluster.
+func (a *App) bootstrapAdmin(ctx context.Context) error {
+	ia := a.Config.Auth.InitialAdmin
+	return db.WithLock(ctx, a.Pool, db.LockKey("bootstrap-admin"), func(*pgxpool.Conn) error {
+		n, err := a.IAM.CountAdmins(ctx)
+		if err != nil || n > 0 {
+			return err
+		}
+		if ia.Password == "" {
+			if a.Config.Auth.BootstrapToken == "" {
+				a.Log.Warn("no admin user exists: set STASHYARD_ADMIN_PASSWORD to create one, or STASHYARD_BOOTSTRAP_TOKEN for break-glass access")
+			}
+			return nil
+		}
+		u, err := a.IAM.GetUser(ctx, ia.Username)
+		switch {
+		case errors.Is(err, iam.ErrNotFound):
+			_, err = a.IAM.CreateUser(ctx, iam.NewUser{Username: ia.Username, Password: ia.Password, Admin: true})
+		case err == nil:
+			// The account exists but is not an enabled admin: restore it, with the configured password.
+			t := true
+			f := false
+			if _, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{Admin: &t, Disabled: &f}); err == nil && u.Source == iam.SourceLocal {
+				err = a.IAM.SetPassword(ctx, u.Username, ia.Password)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("create initial admin %s: %w", ia.Username, err)
+		}
+		a.Log.Info("created initial admin user", "user", ia.Username)
+		a.Audit.Record(ctx, audit.Entry{Actor: "system", Action: "user.create", Target: ia.Username,
+			Success: true, Details: map[string]any{"admin": true, "initial": true}})
+		return nil
+	})
+}
+
+// applyFile applies the configuration-as-code file at startup, once at a time across the cluster.
+func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the operator chooses the file.
+	if err != nil {
+		return fmt.Errorf("apply: %w", err)
+	}
+	d, err := declarative.Parse(data)
+	if err != nil {
+		return fmt.Errorf("apply %s: %w", path, err)
+	}
+	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(*pgxpool.Conn) error {
+		res, err := ap.Apply(ctx, d)
+		if err != nil {
+			return fmt.Errorf("apply %s: %w", path, err)
+		}
+		a.Log.Info("applied configuration file", "file", path, "created", len(res.Created), "updated", len(res.Updated))
+		a.Audit.Record(ctx, audit.Entry{Actor: "system", Action: "system.apply", Target: path, Success: true,
+			Details: map[string]any{"result": res}})
+		return nil
+	})
+}
 
 // OpenStorage opens the configured storage driver.
 func OpenStorage(ctx context.Context, c config.Storage) (storage.Driver, error) {

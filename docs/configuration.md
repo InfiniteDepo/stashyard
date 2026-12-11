@@ -14,6 +14,8 @@ server:
   listen: ":8080"                 # STASHYARD_LISTEN
   shutdownTimeout: 30s            # STASHYARD_SHUTDOWN_TIMEOUT: time to drain requests on shutdown
   readHeaderTimeout: 10s          # STASHYARD_READ_HEADER_TIMEOUT
+  publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
+  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
@@ -40,7 +42,19 @@ storage:
     connectionString: ""          # STASHYARD_AZURE_CONNECTION_STRING (alternative to accountURL)
     createContainer: false        # STASHYARD_AZURE_CREATE_CONTAINER
 auth:
-  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: admin token; without it the node is read-only
+  initialAdmin:                   # created at startup when no enabled admin exists
+    username: admin               # STASHYARD_ADMIN_USERNAME
+    password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
+  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
+  sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
+  tokens:                         # API key policy (groups can raise maxLifetime with tokenMaxLifetime)
+    maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
+    defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
+    allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
+  oidc: []                        # OpenID Connect providers, see "Single sign-on" below
+  saml: []                        # SAML 2.0 providers
+apply:
+  file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
   key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials
 gc:
@@ -59,7 +73,77 @@ With S3, add a lifecycle rule to the bucket that aborts incomplete multipart upl
 (`AbortIncompleteMultipartUpload`): parts of an upload interrupted by a node crash are not cleaned up otherwise.
 
 Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upstream credentials cannot be decrypted
-without it.
+without it. Single sign-on also needs it (login state is signed with a key derived from it), and every node must use
+the same key.
+
+Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
+
+## Users, API keys and permissions
+
+On first start, set `STASHYARD_ADMIN_PASSWORD` to create the `admin` user. If every admin is later disabled or
+deleted, the next start re-creates or re-enables it with that password. To recover without it, run
+`stashyard admin reset-password <user>` on a machine with the node configuration; it works directly against the
+database.
+
+Credentials, in every API and package client:
+
+- API keys (`sy_...`) as a bearer token, or as the password of HTTP basic auth with any username. Users create
+  their own with `POST /api/v1/tokens` or `stashyard login`; keys never exceed their owner's permissions and can be
+  narrowed to repositories and to read-only.
+- Local username and password over HTTP basic auth. Ten failed attempts lock the account for 15 minutes.
+- Portal sessions (`POST /api/v1/auth/login` or single sign-on). Requests that change state with a session cookie
+  must send the `X-Stashyard-Request: 1` header.
+
+Wrong or expired credentials get `401`; they are never treated as anonymous. Anonymous read is off unless a
+repository sets `anonymousRead: true`. Grant access with permission targets (`/api/v1/permissions`,
+`stashyard admin permissions put`, or [config as code](config-as-code.md)). Actions are `read`, `annotate`,
+`deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`.
+
+## Single sign-on
+
+Set `server.publicURL` and `secrets.key`, then add providers. Users are created at their first sign-in; their SSO
+groups map to Stashyard groups whose `externalNames` contain the group name or id, re-synced at every sign-in.
+
+```yaml
+auth:
+  oidc:
+    - name: corp                          # URL-safe; callback is <publicURL>/api/v1/auth/oidc/corp/callback
+      displayName: Corporate login
+      issuer: https://login.example.org/tenant-id/v2.0
+      clientID: 00000000-0000-0000-0000-000000000000
+      clientSecretFile: /run/secrets/oidc-client-secret   # or clientSecret
+      scopes: [openid, profile, email]    # default; add what your provider needs for group claims
+      usernameClaim: preferred_username   # default; falls back to email
+      groupsClaim: groups                 # default
+  saml:
+    - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata
+      displayName: ADFS
+      idpMetadataURL: https://idp.example.org/FederationMetadata/2007-06/FederationMetadata.xml  # or idpMetadataFile
+      certificateFile: /run/secrets/saml.crt   # service provider signing certificate and key
+      keyFile: /run/secrets/saml.key
+      usernameAttribute: ""               # default: the NameID
+      emailAttribute: email
+      nameAttribute: displayName
+      groupsAttribute: groups
+```
+
+## Keyless CI
+
+A CI job can exchange its OIDC token for a short-lived key of a service account, so pipelines store no secret.
+Create a trust rule (`PUT /api/v1/ci-trust/<name>` or `ciTrust` in config as code) naming the issuer, audience,
+claim patterns that must all match, the service account and an optional scope. The job then calls
+`POST /api/v1/auth/ci/token` with `{"token": "<OIDC token>"}`. For GitHub Actions:
+
+```yaml
+ciTrust:
+  - name: example-repo-main
+    issuer: https://token.actions.githubusercontent.com
+    audience: https://registry.example.org
+    claims: {repository: example-org/example-repo, ref: refs/heads/main}
+    serviceAccount: ci-publisher
+    repositories: [libs-release]
+    tokenLifetime: 1h
+```
 
 ## High availability
 

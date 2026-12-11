@@ -7,13 +7,18 @@ info:
     name: Apache-2.0
     identifier: Apache-2.0
   description: |
-    The REST API of Stashyard. The portal and the CLI use only this API. Until users and API keys exist,
-    write and admin operations need the bootstrap token as a bearer token (or the password of HTTP basic auth).
+    The REST API of Stashyard. The portal and the CLI use only this API.
+
+    Authenticate with an API key (`sy_...`) as a bearer token or as the password of HTTP basic auth, with a local
+    username and password over basic auth, or with the portal session cookie. Requests that change state with the
+    session cookie must also send `X-Stashyard-Request: 1`. Wrong or expired credentials get 401 and are never
+    treated as anonymous; anonymous read is allowed only on repositories with `anonymousRead`.
 servers:
   - url: http://localhost:8080
 security:
   - bearer: []
   - basic: []
+  - session: []
 paths:
   /api/v1/repositories:
     get:
@@ -103,6 +108,453 @@ paths:
                   node: {type: string}
                   schemaVersion: {type: integer}
                   formats: {type: array, items: {type: string}}
+  /api/v1/system/apply:
+    post:
+      summary: Apply a configuration-as-code document (admin); see docs/config-as-code.md
+      requestBody:
+        required: true
+        content:
+          application/yaml: {schema: {type: string}}
+          application/json: {schema: {type: object}}
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created: {type: array, items: {type: string, example: group/developers}}
+                  updated: {type: array, items: {type: string}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/auth/providers:
+    get:
+      summary: Sign-in methods available on the login page
+      security: [{}]
+      responses:
+        "200":
+          description: Providers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  local: {type: boolean}
+                  providers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        displayName: {type: string}
+                        type: {type: string, enum: [oidc, saml]}
+                        loginURL: {type: string}
+  /api/v1/auth/login:
+    post:
+      summary: Sign in with a local username and password; sets the session cookie
+      security: [{}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password}
+      responses:
+        "200": {description: Signed in, content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+  /api/v1/auth/logout:
+    post:
+      summary: End the current session
+      security: [{}, {session: []}]
+      responses:
+        "204": {description: Signed out}
+  /api/v1/auth/me:
+    get:
+      summary: The signed-in user, how this request authenticated, and the API key used if any
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/User"}
+                  - type: object
+                    properties:
+                      method: {type: string, enum: [token, session, password, bootstrap]}
+                      token: {$ref: "#/components/schemas/Token"}
+        "401": {$ref: "#/components/responses/Error"}
+  /api/v1/auth/password:
+    post:
+      summary: Change your own local password (session or password, not an API key); ends all your sessions
+      security: [{session: []}, {basic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, new]
+              properties:
+                current: {type: string, format: password}
+                new: {type: string, format: password, minLength: 12}
+      responses:
+        "204": {description: Changed}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/auth/ci/token:
+    post:
+      summary: Exchange a CI system's OIDC token for a short-lived API key (keyless CI)
+      security: [{}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string, description: The CI job's OIDC token}
+      responses:
+        "200":
+          description: Issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+                  expiresAt: {type: string, format: date-time}
+                  username: {type: string}
+        "401": {$ref: "#/components/responses/Error"}
+  /api/v1/auth/oidc/{name}/login:
+    get:
+      summary: Start OpenID Connect sign-in (browser redirect)
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: returnTo, in: query, description: Local path to return to, schema: {type: string}}
+      responses:
+        "302": {description: Redirect to the identity provider}
+  /api/v1/auth/oidc/{name}/callback:
+    get:
+      summary: OpenID Connect redirect URI
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "302": {description: Signed in; redirect to returnTo}
+  /api/v1/auth/saml/{name}/metadata:
+    get:
+      summary: SAML service provider metadata, to register with the identity provider
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Metadata, content: {application/samlmetadata+xml: {schema: {type: string}}}}
+  /api/v1/auth/saml/{name}/login:
+    get:
+      summary: Start SAML sign-in (browser redirect)
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: returnTo, in: query, schema: {type: string}}
+      responses:
+        "302": {description: Redirect to the identity provider}
+  /api/v1/auth/saml/{name}/acs:
+    post:
+      summary: SAML assertion consumer service
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "302": {description: Signed in; redirect to returnTo}
+  /api/v1/tokens:
+    get:
+      summary: List your API keys, or a service account's that you manage
+      parameters:
+        - {name: serviceAccount, in: query, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Tokens"}
+    post:
+      summary: Create an API key; the secret is returned only once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                repositories: {type: array, items: {type: string}, description: Limit the key to these repositories or patterns}
+                readOnly: {type: boolean}
+                expiresAt: {type: string, format: date-time}
+                expiresIn: {type: string, example: 90d}
+                neverExpires: {type: boolean, description: Only if the server allows non-expiring keys}
+                serviceAccount: {type: string, description: "Create the key for a service account owned by one of your groups (or any, for admins)"}
+      responses:
+        "201": {$ref: "#/components/responses/CreatedToken"}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/tokens/{id}/rotate:
+    post:
+      summary: Replace a key with a new secret, same name, scope and lifetime; the old secret stops working
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200": {$ref: "#/components/responses/CreatedToken"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/tokens/{id}:
+    delete:
+      summary: Revoke a key (yours, a service account's you manage, or any key for admins)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "204": {description: Revoked}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/admin/tokens:
+    get:
+      summary: List every API key in the system (admin)
+      parameters:
+        - {name: owner, in: query, schema: {type: string}}
+        - {name: origin, in: query, schema: {type: string, enum: [api, ci]}}
+        - {name: expiringWithin, in: query, schema: {type: string, example: 30d}}
+        - {name: q, in: query, description: Name contains, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer}}
+      responses:
+        "200": {$ref: "#/components/responses/Tokens"}
+  /api/v1/users:
+    get:
+      summary: List users and service accounts (admin)
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users: {type: array, items: {$ref: "#/components/schemas/User"}}
+    post:
+      summary: Create a local user or a service account (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: {type: string}
+                displayName: {type: string}
+                email: {type: string, format: email}
+                password: {type: string, format: password, minLength: 12}
+                admin: {type: boolean}
+                kind: {type: string, enum: [user, service]}
+                ownerGroup: {type: string, description: Required for service accounts}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/users/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a user (admin)
+      responses:
+        "200": {description: User, content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+    patch:
+      summary: Update a user (admin). Disabling ends their sessions and stops their keys on every node.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: {type: string}
+                email: {type: string}
+                admin: {type: boolean}
+                disabled: {type: boolean}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {description: "Invalid, or would remove the last enabled admin", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    delete:
+      summary: Delete a user and their keys (admin); refused for the last enabled admin
+      responses:
+        "204": {description: Deleted}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/users/{name}/password:
+    put:
+      summary: Set a local user's password and unlock the account (admin)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: {type: string, format: password, minLength: 12}
+      responses:
+        "204": {description: Set}
+  /api/v1/users/{name}/permissions:
+    get:
+      summary: What a user can do on each repository, and which target and group grants it (admin)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Effective permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: {type: string}
+                  admin: {type: boolean}
+                  disabled: {type: boolean}
+                  repositories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        repository: {type: string}
+                        actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+                        anonymousRead: {type: boolean}
+                        admin: {type: boolean}
+                        reasons:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              target: {type: string}
+                              paths: {type: array, items: {type: string}}
+                              via: {type: string, description: '"user" for a direct grant, else the group name'}
+                              actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+  /api/v1/groups:
+    get:
+      summary: List groups (admin)
+      responses:
+        "200":
+          description: Groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  groups: {type: array, items: {$ref: "#/components/schemas/Group"}}
+    post:
+      summary: Create a group (admin)
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+  /api/v1/groups/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a group (admin)
+      responses:
+        "200": {description: Group, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+    put:
+      summary: Replace a group's description, external names, members and key lifetime (admin)
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+    delete:
+      summary: Delete a group (admin); refused while it owns service accounts
+      responses:
+        "204": {description: Deleted}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/permissions:
+    get:
+      summary: List permission targets (admin)
+      responses:
+        "200":
+          description: Permission targets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  permissions: {type: array, items: {$ref: "#/components/schemas/PermissionTarget"}}
+    post:
+      summary: Create a permission target (admin)
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/PermissionTarget"}}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/PermissionTarget"}}}}
+  /api/v1/permissions/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a permission target (admin)
+      responses:
+        "200": {description: Target, content: {application/json: {schema: {$ref: "#/components/schemas/PermissionTarget"}}}}
+    put:
+      summary: Replace a permission target (admin)
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/PermissionTarget"}}}}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/PermissionTarget"}}}}
+    delete:
+      summary: Delete a permission target (admin)
+      responses:
+        "204": {description: Deleted}
+  /api/v1/ci-trust:
+    get:
+      summary: List keyless CI trust rules (admin)
+      responses:
+        "200":
+          description: Rules
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rules: {type: array, items: {$ref: "#/components/schemas/TrustRule"}}
+  /api/v1/ci-trust/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a trust rule (admin)
+      responses:
+        "200": {description: Rule, content: {application/json: {schema: {$ref: "#/components/schemas/TrustRule"}}}}
+    put:
+      summary: Create or replace a trust rule (admin)
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/TrustRule"}}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/TrustRule"}}}}
+    delete:
+      summary: Delete a trust rule (admin)
+      responses:
+        "204": {description: Deleted}
+  /api/v1/audit:
+    get:
+      summary: Query or export the audit log, newest first (admin)
+      parameters:
+        - {name: actor, in: query, schema: {type: string}}
+        - {name: action, in: query, schema: {type: string, example: token.create}}
+        - {name: target, in: query, description: Target prefix, schema: {type: string}}
+        - {name: since, in: query, schema: {type: string, format: date-time}}
+        - {name: until, in: query, schema: {type: string, format: date-time}}
+        - {name: before, in: query, description: Page with `next` from the previous page, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, default: 100}}
+        - {name: format, in: query, schema: {type: string, enum: [json, csv, jsonl], default: json}}
+      responses:
+        "200":
+          description: Entries (JSON), or an export (CSV or JSON Lines)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries: {type: array, items: {$ref: "#/components/schemas/AuditEntry"}}
+                  next: {type: integer}
+            text/csv: {schema: {type: string}}
+            application/x-ndjson: {schema: {type: string}}
   /api/v1/system/gc:
     post:
       summary: Queue a garbage collection run (admin)
@@ -151,12 +603,31 @@ components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
     basic: {type: http, scheme: basic}
+    session: {type: apiKey, in: cookie, name: stashyard_session}
   responses:
     Error:
       description: Error
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
+    Tokens:
+      description: API keys (never the secrets)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              tokens: {type: array, items: {$ref: "#/components/schemas/Token"}}
+    CreatedToken:
+      description: The key and its secret, shown only now
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: "#/components/schemas/Token"}
+              - type: object
+                properties:
+                  secret: {type: string, example: sy_EXAMPLEONLY}
   schemas:
     Error:
       type: object
@@ -170,6 +641,7 @@ components:
         format: {type: string, example: generic}
         kind: {type: string, enum: [local, remote, virtual]}
         description: {type: string}
+        anonymousRead: {type: boolean, default: false, description: Allow reads without credentials}
         local:
           type: object
           properties:
@@ -206,3 +678,89 @@ components:
         updatedAt: {type: string, format: date-time}
         lastDownloadedAt: {type: string, format: date-time}
         downloadCount: {type: integer, format: int64}
+    Action:
+      type: string
+      enum: [read, annotate, deploy, delete, manage, scan-exception]
+    User:
+      type: object
+      properties:
+        username: {type: string}
+        displayName: {type: string}
+        email: {type: string}
+        kind: {type: string, enum: [user, service]}
+        source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>)"}
+        admin: {type: boolean}
+        disabled: {type: boolean}
+        passwordSet: {type: boolean}
+        ownerGroup: {type: string}
+        groups: {type: array, items: {type: string}}
+        lastLoginAt: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    Group:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        externalNames: {type: array, items: {type: string}, description: SSO group names or ids mapped to this group}
+        members: {type: array, items: {type: string}}
+        ssoMembers: {type: array, items: {type: string}, readOnly: true}
+        tokenMaxLifetime: {type: string, example: 30d}
+        createdAt: {type: string, format: date-time, readOnly: true}
+        updatedAt: {type: string, format: date-time, readOnly: true}
+    PermissionTarget:
+      type: object
+      required: [name, repositories]
+      properties:
+        name: {type: string}
+        repositories: {type: array, items: {type: string}, description: Names or patterns}
+        paths: {type: array, items: {type: string}, description: Optional artifact path patterns}
+        grants:
+          type: array
+          items:
+            type: object
+            required: [actions]
+            properties:
+              user: {type: string}
+              group: {type: string}
+              actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+        createdAt: {type: string, format: date-time, readOnly: true}
+        updatedAt: {type: string, format: date-time, readOnly: true}
+    Token:
+      type: object
+      properties:
+        id: {type: integer}
+        owner: {type: string}
+        name: {type: string}
+        hint: {type: string, description: First characters of the secret}
+        repositories: {type: array, items: {type: string}}
+        readOnly: {type: boolean}
+        origin: {type: string, enum: [api, ci]}
+        expiresAt: {type: [string, "null"], format: date-time}
+        createdAt: {type: string, format: date-time}
+        lastUsedAt: {type: string, format: date-time}
+        lastUsedIP: {type: string}
+    TrustRule:
+      type: object
+      required: [issuer, audience, claims, serviceAccount]
+      properties:
+        name: {type: string}
+        issuer: {type: string, format: uri}
+        audience: {type: string}
+        claims: {type: object, additionalProperties: {type: string}, description: Claim glob patterns; all must match}
+        serviceAccount: {type: string}
+        repositories: {type: array, items: {type: string}}
+        readOnly: {type: boolean}
+        tokenLifetime: {type: string, example: 1h}
+    AuditEntry:
+      type: object
+      properties:
+        id: {type: integer}
+        at: {type: string, format: date-time}
+        actor: {type: string}
+        action: {type: string}
+        target: {type: string}
+        ip: {type: string}
+        success: {type: boolean}
+        details: {type: object}

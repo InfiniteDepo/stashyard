@@ -24,6 +24,7 @@ type Services struct {
 	Blobs     *blob.Store
 	Fetcher   *remote.Fetcher
 	Auth      auth.Authorizer
+	Audit     auth.Auditor
 	Log       *slog.Logger
 }
 
