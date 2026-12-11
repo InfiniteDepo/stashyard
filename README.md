@@ -18,6 +18,31 @@ cleanup policies included. There is no paid tier.
 - Per-path cleanup and retention with dry-run and restore
 - Helm chart, container image, docker compose and systemd deployments
 
+## Development
+
+Requires Go (the version in `go.mod`) and, for `make lint`, [golangci-lint](https://golangci-lint.run/) v2.
+
+```sh
+make build     # bin/stashyard
+make test      # unit tests with the race detector
+make check     # vet, lint, license headers and tests, as CI runs them
+make run       # start a node on :8080
+curl localhost:8080/healthz
+```
+
+A node reads an optional YAML file (`stashyard serve -config stashyard.yaml` or `STASHYARD_CONFIG`) and
+environment variables, which take precedence:
+
+```yaml
+server:
+  listen: ":8080"            # STASHYARD_LISTEN
+  shutdownTimeout: 30s       # STASHYARD_SHUTDOWN_TIMEOUT
+  readHeaderTimeout: 10s     # STASHYARD_READ_HEADER_TIMEOUT
+log:
+  level: info                # STASHYARD_LOG_LEVEL: debug, info, warn, error
+  format: json               # STASHYARD_LOG_FORMAT: json, text
+```
+
 ## Documentation
 
 - [Requirements](docs/requirements.md): scope and the source of truth for phase 1
