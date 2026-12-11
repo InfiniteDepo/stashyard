@@ -1275,6 +1275,20 @@ components:
                 Hosts besides the upstream's that files may be fetched from, for formats whose index links files
                 elsewhere (PyPI; pypi.org defaults to files.pythonhosted.org). Such files need a digest in the index.
                 Go remotes also proxy the checksum databases named here, besides sum.golang.org.
+            cloudAuth:
+              type: object
+              required: [type]
+              description: >-
+                Docker remotes only: get registry credentials from a cloud identity. For ecr, username and password
+                are an AWS access key ID and secret access key (empty: the AWS default chain, such as IRSA or an
+                instance role); for acr, a service principal's client ID and secret (empty: workload identity or
+                managed identity). See docs/formats/docker.md.
+              properties:
+                type: {type: string, enum: [ecr, acr]}
+                region: {type: string, description: "ecr: the AWS region (default: from the registry host)"}
+                roleARN: {type: string, description: "ecr: an IAM role to assume with STS"}
+                externalID: {type: string, description: "ecr: the role's external ID"}
+                tenantID: {type: string, description: "acr: the Entra ID tenant (default: AZURE_TENANT_ID)"}
         virtual:
           type: object
           properties:

@@ -77,12 +77,14 @@ func (Format) RootPatterns() []string { return []string{"/v2/", "/v2"} }
 
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
-	return &handler{svc: svc, tokens: newTokenCache()}
+	return &handler{svc: svc, tokens: newTokenCache(), cloud: newCloudCreds()}
 }
 
 type handler struct {
 	svc    *format.Services
 	tokens *tokenCache
+	// cloud holds registry credentials obtained from cloud identities (remote.cloudAuth).
+	cloud *cloudCreds
 	// authWarned holds when a warning about a member rejecting its credentials was last logged, by repository.
 	authWarned sync.Map
 }
