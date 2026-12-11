@@ -148,6 +148,21 @@ describe("helpers", () => {
       "-T module.zip https://registry.example.org/go/go-local/example.org/private/mod/@v/v1.0.0.zip",
     );
   });
+  it("configures cargo", () => {
+    const virt: Repository = { name: "crates", format: "cargo", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain('index = "sparse+https://registry.example.org/cargo/crates/index/"');
+    expect(all).toContain('replace-with = "stashyard"');
+    expect(all).toContain("cargo publish --registry stashyard");
+    const cache: Repository = { name: "crates-io", format: "cargo", kind: "remote", anonymousRead: true };
+    expect(
+      snippets(cache, "https://registry.example.org")
+        .map((x) => x.code)
+        .join("\n"),
+    ).not.toContain("publish");
+  });
   it("configures dotnet", () => {
     const virt: Repository = { name: "nugets", format: "nuget", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

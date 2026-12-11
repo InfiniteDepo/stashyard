@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/formats/cargo"
 	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
@@ -30,5 +31,6 @@ func Register() {
 		format.Register(rubygems.Format{})
 		format.Register(goproxy.Format{})
 		format.Register(nuget.Format{})
+		format.Register(cargo.Format{})
 	})
 }

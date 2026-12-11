@@ -245,6 +245,34 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "cargo": {
+      const out: Snippet[] = [
+        {
+          title: "~/.cargo/config.toml (the replacement sends crates.io dependencies through it too)",
+          code: [
+            "[registries.stashyard]",
+            `index = "sparse+${url}/index/"`,
+            "",
+            "[registry]",
+            'global-credential-providers = ["cargo:token"]',
+            "",
+            "[source.crates-io]",
+            'replace-with = "stashyard"',
+          ].join("\n"),
+        },
+        {
+          title: "Log in (an API key is the token)",
+          code: 'echo "$API_KEY" | cargo login --registry stashyard',
+        },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: 'Publish (with publish = ["stashyard"] in Cargo.toml)',
+          code: "cargo publish --registry stashyard",
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {
