@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -89,8 +90,32 @@ type RemoteConfig struct {
 	// files elsewhere (PyPI: pypi.org links files.pythonhosted.org, the default for it). Files from them must have
 	// a digest in the index. Go remotes also proxy the checksum databases named here, besides sum.golang.org.
 	FileHosts []string `json:"fileHosts,omitempty"`
+	// CloudAuth gets the upstream's credentials from a cloud identity (docker remotes of Amazon ECR or Azure
+	// Container Registry). Username and Password then hold that identity's static credentials, if any.
+	CloudAuth *CloudAuth `json:"cloudAuth,omitempty"`
 
 	sealedPassword string
+}
+
+// Cloud identity types for CloudAuth.
+const (
+	CloudECR = "ecr"
+	CloudACR = "acr"
+)
+
+// CloudAuth configures how a remote gets registry credentials from a cloud identity.
+type CloudAuth struct {
+	// Type is "ecr" (Amazon ECR: username and password are an access key ID and secret access key, or empty for
+	// the AWS default chain) or "acr" (Azure Container Registry: username and password are a service principal's
+	// client ID and secret, or empty for workload identity or managed identity).
+	Type string `json:"type"`
+	// Region is the ECR registry's AWS region; empty takes it from the registry host.
+	Region string `json:"region,omitempty"`
+	// RoleARN is an IAM role to assume with STS before asking ECR for a token, and ExternalID its external ID.
+	RoleARN    string `json:"roleARN,omitempty"`
+	ExternalID string `json:"externalID,omitempty"`
+	// TenantID is the Entra ID tenant of an ACR service principal or workload identity; empty uses AZURE_TENANT_ID.
+	TenantID string `json:"tenantID,omitempty"`
 }
 
 // SealedPassword returns the stored, encrypted password ("" if none).
@@ -264,6 +289,24 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 				return invalid("remote.fileHosts entry %q must be a host name, optionally with a port", h)
 			}
 		}
+		if ca := r.Remote.CloudAuth; ca != nil {
+			switch {
+			case r.Format != "docker":
+				return invalid("remote.cloudAuth applies to docker repositories only")
+			case ca.Type != CloudECR && ca.Type != CloudACR:
+				return invalid("remote.cloudAuth.type must be %q or %q", CloudECR, CloudACR)
+			case ca.Type == CloudACR && (ca.Region != "" || ca.RoleARN != "" || ca.ExternalID != ""):
+				return invalid("remote.cloudAuth region, roleARN and externalID apply to ecr only")
+			case ca.Type == CloudECR && ca.TenantID != "":
+				return invalid("remote.cloudAuth.tenantID applies to acr only")
+			case ca.RoleARN != "" && !strings.HasPrefix(ca.RoleARN, "arn:"):
+				return invalid("remote.cloudAuth.roleARN must be an ARN (arn:aws:iam::<account>:role/<name>)")
+			case ca.ExternalID != "" && ca.RoleARN == "":
+				return invalid("remote.cloudAuth.externalID needs a roleARN")
+			case u.Scheme != "https" && !loopback(u.Hostname()):
+				return invalid("remote.cloudAuth needs an https:// URL: registry credentials are not sent in clear text")
+			}
+		}
 	case Virtual:
 		if r.Virtual == nil {
 			return invalid("virtual repositories need a virtual block with members")
@@ -299,15 +342,16 @@ type storedConfig struct {
 }
 
 type storedRemote struct {
-	URL            string   `json:"url"`
-	Username       string   `json:"username,omitempty"`
-	SealedPassword string   `json:"sealedPassword,omitempty"`
-	Offline        bool     `json:"offline,omitempty"`
-	MetadataTTL    Duration `json:"metadataTTL,omitempty"`
-	Timeout        Duration `json:"timeout,omitempty"`
-	Include        []string `json:"include,omitempty"`
-	Exclude        []string `json:"exclude,omitempty"`
-	FileHosts      []string `json:"fileHosts,omitempty"`
+	URL            string     `json:"url"`
+	Username       string     `json:"username,omitempty"`
+	SealedPassword string     `json:"sealedPassword,omitempty"`
+	Offline        bool       `json:"offline,omitempty"`
+	MetadataTTL    Duration   `json:"metadataTTL,omitempty"`
+	Timeout        Duration   `json:"timeout,omitempty"`
+	Include        []string   `json:"include,omitempty"`
+	Exclude        []string   `json:"exclude,omitempty"`
+	FileHosts      []string   `json:"fileHosts,omitempty"`
+	CloudAuth      *CloudAuth `json:"cloudAuth,omitempty"`
 }
 
 func (r *Repository) toStored() storedConfig {
@@ -318,6 +362,7 @@ func (r *Repository) toStored() storedConfig {
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
 			Offline: r.Remote.Offline, MetadataTTL: r.Remote.MetadataTTL, Timeout: r.Remote.Timeout,
 			Include: r.Remote.Include, Exclude: r.Remote.Exclude, FileHosts: r.Remote.FileHosts,
+			CloudAuth: r.Remote.CloudAuth,
 		}
 	}
 	if r.Virtual != nil {
@@ -343,6 +388,7 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 				PasswordSet: sc.Remote.SealedPassword != "", Offline: sc.Remote.Offline,
 				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout,
 				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude, FileHosts: sc.Remote.FileHosts,
+				CloudAuth: sc.Remote.CloudAuth,
 			}
 		}
 	case Virtual:
@@ -365,6 +411,10 @@ func (r *Repository) Clone() *Repository {
 		rc.Include = append([]string(nil), r.Remote.Include...)
 		rc.Exclude = append([]string(nil), r.Remote.Exclude...)
 		rc.FileHosts = append([]string(nil), r.Remote.FileHosts...)
+		if r.Remote.CloudAuth != nil {
+			ca := *r.Remote.CloudAuth
+			rc.CloudAuth = &ca
+		}
 		rc.Password = nil
 		c.Remote = &rc
 	}
@@ -401,4 +451,13 @@ func (p *VulnPolicy) Clone() *VulnPolicy {
 			Deny: append([]string(nil), p.Licenses.Deny...)}
 	}
 	return &c
+}
+
+// loopback reports whether host names this machine (for tests against a local registry).
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

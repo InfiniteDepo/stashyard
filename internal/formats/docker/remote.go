@@ -38,31 +38,42 @@ type upstream struct {
 var dockerHubHosts = map[string]bool{"docker.io": true, "index.docker.io": true, "registry-1.docker.io": true}
 
 // upstreamFor builds the upstream of image in rp, with registry token authentication.
-func (h *handler) upstreamFor(rp *repo.Repository, image string) (*upstream, error) {
+func (h *handler) upstreamFor(ctx context.Context, rp *repo.Repository, image string) (*upstream, error) {
 	cfg := rp.Remote
 	u, err := url.Parse(strings.TrimSuffix(strings.TrimSuffix(cfg.URL, "/"), "/v2"))
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("%w: repository %s has an invalid upstream URL", remote.ErrUpstream, rp.Name)
 	}
-	upImage := image
-	if dockerHubHosts[u.Host] {
-		u.Host = "registry-1.docker.io"
-		if !strings.Contains(image, "/") {
-			upImage = "library/" + image
-		}
-	}
+	var upImage string
+	u.Host, upImage = registryImage(u.Host, image)
 	password := ""
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		if password, err = h.svc.Repos.Box().Open(sealed); err != nil {
 			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
 		}
 	}
+	username := cfg.Username
+	if username, password, err = h.registryCreds(ctx, rp, u.Host, u.Scheme, username, password); err != nil {
+		return nil, err
+	}
 	auth := &tokenAuth{cache: h.tokens, client: h.svc.Fetcher.HTTPClient(), key: rp.Name + "\x00" + upImage,
-		username: cfg.Username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std(),
+		username: username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std(),
 		host: u.Host, fileHosts: cfg.FileHosts}
 	return &upstream{base: u.String(), image: upImage, conn: remote.Upstream{
 		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}}, RedirectHosts: cfg.FileHosts,
 	}}, nil
+}
+
+// registryImage maps an upstream host and image to where the image is: Docker Hub's names (docker.io) are served by
+// registry-1.docker.io, and its single-component official images live under library/.
+func registryImage(host, image string) (string, string) {
+	if !dockerHubHosts[host] {
+		return host, image
+	}
+	if !strings.Contains(image, "/") {
+		image = "library/" + image
+	}
+	return "registry-1.docker.io", image
 }
 
 func (u *upstream) url(kind, ref string) string {
@@ -95,7 +106,7 @@ func (h *handler) remoteManifest(ctx context.Context, rp *repo.Repository, image
 		}
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
 	}
-	up, err := h.upstreamFor(rp, image)
+	up, err := h.upstreamFor(ctx, rp, image)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +190,7 @@ func (h *handler) remoteBlob(ctx context.Context, rp *repo.Repository, image, di
 	if err == nil || !errors.Is(err, artifact.ErrNotFound) || rp.Remote.Offline || !allowed(rp.Remote, path) {
 		return a, err
 	}
-	up, err := h.upstreamFor(rp, image)
+	up, err := h.upstreamFor(ctx, rp, image)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +225,7 @@ func (h *handler) remoteTags(ctx context.Context, rp *repo.Repository, image str
 	if rp.Remote.Offline {
 		return nil, nil
 	}
-	up, err := h.upstreamFor(rp, image)
+	up, err := h.upstreamFor(ctx, rp, image)
 	if err != nil {
 		return nil, err
 	}
