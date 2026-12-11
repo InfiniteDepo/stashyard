@@ -99,7 +99,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod, dart pub)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -141,6 +141,8 @@ jobs:
         run: test/clients/conan.sh
       - name: CocoaPods client tests (pod install)
         run: test/clients/cocoapods.sh
+      - name: Pub client tests (dart pub)
+        run: test/clients/pub.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

@@ -19,6 +19,7 @@ const proxied = [
   "/maven",
   "/npm",
   "/nuget",
+  "/pub",
   "/pypi",
   "/rpm",
   "/rubygems",

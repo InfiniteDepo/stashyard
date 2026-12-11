@@ -451,6 +451,26 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "pub": {
+      const out: Snippet[] = [];
+      if (!rp.anonymousRead || rp.kind !== "remote") {
+        out.push({
+          title: "Add an API key for the repository (dart pub reads it from standard input)",
+          code: `echo "$API_KEY" | dart pub token add ${url}`,
+        });
+      }
+      out.push({
+        title: "Resolve every hosted package through the repository (in place of pub.dev)",
+        code: `export PUB_HOSTED_URL=${url}\ndart pub get`,
+      });
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Publish a package: name the repository in its pubspec.yaml, then publish",
+          code: `publish_to: ${url}\n\ndart pub publish`,
+        });
+      }
+      return out;
+    }
     case "cocoapods": {
       const host = origin.replace(/^https?:\/\//, "").replace(/:\d+$/, "");
       const out: Snippet[] = [];

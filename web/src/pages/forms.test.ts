@@ -215,6 +215,22 @@ describe("helpers", () => {
     expect(remote).not.toContain("conan upload");
   });
 
+  it("configures pub", () => {
+    const virt: Repository = { name: "pubs", format: "pub", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain('echo "$API_KEY" | dart pub token add https://registry.example.org/pub/pubs');
+    expect(all).toContain("export PUB_HOSTED_URL=https://registry.example.org/pub/pubs");
+    expect(all).toContain("publish_to: https://registry.example.org/pub/pubs");
+    const cache: Repository = { name: "pubdev", format: "pub", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("token add");
+    expect(remote).not.toContain("publish_to");
+  });
+
   it("configures cocoapods", () => {
     const virt: Repository = { name: "pods", format: "cocoapods", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")
