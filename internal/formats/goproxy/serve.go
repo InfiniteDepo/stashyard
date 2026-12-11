@@ -162,7 +162,8 @@ func (h *handler) versions(r *http.Request, rp *repo.Repository, m mod, depth in
 				return nil, false, err
 			}
 			for _, a := range page {
-				ev, ok := strings.CutSuffix(a.Path[len(m.esc)+len("/@v/"):], ".info")
+				// A version is listed by its .zip: cleanup deletes the .info and .mod with it, never before.
+				ev, ok := strings.CutSuffix(a.Path[len(m.esc)+len("/@v/"):], ".zip")
 				if v, err := module.UnescapeVersion(ev); ok && err == nil {
 					vs = append(vs, v)
 				}

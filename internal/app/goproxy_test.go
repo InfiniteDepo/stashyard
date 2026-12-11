@@ -144,6 +144,17 @@ func TestGoRepository(t *testing.T) {
 	}
 	mustDo(t, 404, "GET", a+"/go/gomods"+sumdb+"/lookup/../../etc", "", nil)
 
+	// Checksum database data is public: any read grant in the virtual repository, even path-limited and with no
+	// grant on the remote member, reaches it; anonymous callers need anonymous read.
+	createRepo(t, a, `{"name":"go-proxy-priv","format":"go","kind":"remote","remote":{"url":"`+up.URL+`"}}`)
+	createRepo(t, a, `{"name":"go-priv","format":"go","kind":"virtual","virtual":{"members":["go-proxy-priv"]}}`)
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"gus","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"gus-go","repositories":["go-priv"],"paths":["example.org/team/**"],
+		"grants":[{"user":"gus","actions":["read"]}]}`, admin)
+	gus := map[string]string{"Authorization": "Basic " + basic("gus", userPW)}
+	mustDo(t, 200, "GET", b+"/go/go-priv/sumdb/sum.golang.org/supported", "", gus)
+	mustDo(t, 401, "GET", b+"/go/go-priv/sumdb/sum.golang.org/supported", "", nil)
+
 	// The vulnerability gate blocks zips, not the .mod files module graphs need.
 	feed := osvZip(t, `{"id":"GO-2026-0001","aliases":["CVE-2026-4444"],"modified":"2026-11-01T00:00:00Z",`+
 		`"summary":"Problem in mine","database_specific":{"severity":"HIGH"},"affected":[{"package":`+

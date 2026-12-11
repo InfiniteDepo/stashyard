@@ -51,6 +51,10 @@ database. Full tiles are cached for good, other responses for the metadata TTL, 
 the database is unreachable, for what was verified before. A private checksum database is proxied when its name is
 listed in the remote's `remote.fileHosts` (fetched with the scheme of the remote's own URL).
 
+Checksum database responses are public and reveal nothing of a repository's contents, so any read permission in
+the repository asked, even one limited to some paths, reaches them through every remote member; anonymous callers
+need `anonymousRead`.
+
 The go command checks every `.mod` and `.zip` it downloads against `go.sum` or the checksum database, which also
 covers what a remote's cache serves.
 
@@ -89,3 +93,8 @@ never removed by cleanup rules. A version's files carry its package URL (`pkg:go
 cleanup by version and the [vulnerability gate](../vulnerabilities.md), which applies to zips: the go command
 reads the `.mod` of every version in a module graph, including versions it never builds, so those are never
 blocked.
+
+Cleanup treats a version's three files as one: rules see each file (a `.zip` is downloaded far less often than its
+`.info`), but a selected `.info` or `.mod` stays while its `.zip` does, and a selected `.zip` takes the `.info` and
+`.mod` with it, after it, unless either is on legal hold. Version lists and `@latest` of a local repository come
+from its zips, so a listed version can always be downloaded.

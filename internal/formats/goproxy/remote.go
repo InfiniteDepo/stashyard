@@ -192,6 +192,8 @@ const defaultSumdb = "sum.golang.org"
 // without the upstream's credentials: module proxies such as proxy.golang.org do not proxy it. Full tiles are
 // cached for good, other responses for the metadata TTL.
 func (h *handler) sumdb(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, p string) {
+	// Any read grant in rp, path-limited or not, suffices (path "" asks for read somewhere); anonymous callers
+	// need anonymous read.
 	if err := h.svc.Auth.Authorize(r, rp, "", auth.Read); err != nil {
 		h.fail(w, err)
 		return
@@ -238,12 +240,13 @@ func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string
 		return h.cachedFrom(r.Context(), rp, up, dirSumdb+"/"+name+"/"+p, scheme+"://"+name+"/"+p, ttl, maxMeta,
 			artifact.PutOptions{ContentType: "application/octet-stream"})
 	case repo.Virtual:
-		members, err := h.members(r, rp, nil, depth)
-		if err != nil {
-			return nil, err
+		// Every member, whatever the caller may read in it: checksum database responses are public, and reveal
+		// nothing of the members' contents. Reading somewhere in rp (checked in sumdb) suffices.
+		if depth >= maxVirtualDepth {
+			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
 		}
 		var firstErr error
-		for _, mr := range members {
+		for _, mr := range h.allMembers(r.Context(), rp) {
 			a, err := h.sumdbFrom(r, mr, name, p, depth+1)
 			if err == nil {
 				return a, nil
