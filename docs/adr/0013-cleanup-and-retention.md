@@ -20,7 +20,8 @@ background work runs on the Postgres job queue (ADR 0006).
 - **Versions come from package coordinates.** "Keep the newest N" and newest-version protection use the artifact's
   package URL, ordered by the ecosystem's version rules (the comparers of the vulnerability gate). Without
   coordinates, files are grouped by folder and ordered by upload time, so generic repositories still get
-  "keep the newest N builds".
+  "keep the newest N builds" and keep the newest file of each folder. Versions that do not parse sort after those
+  that do, so one odd version string cannot reorder a whole package by upload time.
 - **Deletes are conditional and batched.** Each batch deletes only rows unchanged since planning (same update time
   and digest, not held), moves them to the trash and writes one audit entry per artifact, all in one statement and
   transaction.

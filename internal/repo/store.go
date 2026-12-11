@@ -208,15 +208,24 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 // Delete removes a repository and its artifacts. Blobs are reclaimed later by garbage collection.
 func (s *Store) Delete(ctx context.Context, name string) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Lock the row first: setting a hold share-locks it, so no hold can appear between the check and the delete.
+		var id int64
+		err := tx.QueryRow(ctx, "SELECT id FROM repositories WHERE name = $1 FOR UPDATE", name).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrNotFound, name)
+		}
+		if err != nil {
+			return err
+		}
 		var held bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM artifacts a JOIN repositories r
-			ON r.id = a.repository_id WHERE r.name = $1 AND a.legal_hold)`, name).Scan(&held); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM artifacts WHERE repository_id = $1 AND legal_hold)",
+			id).Scan(&held); err != nil {
 			return err
 		}
 		if held {
 			return fmt.Errorf("%w: release the holds before deleting %s", ErrHeld, name)
 		}
-		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE name = $1", name)
+		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE id = $1", id)
 		if isForeignKeyViolation(err) {
 			return fmt.Errorf("%w: %s", ErrInUse, name)
 		}

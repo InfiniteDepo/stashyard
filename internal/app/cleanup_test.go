@@ -59,7 +59,7 @@ func TestCleanup(t *testing.T) {
 	// A draft policy is previewed without saving it.
 	mustDo(t, 200, "POST", a+"/api/v1/repositories/libs/cleanup/preview",
 		`{"default":{"action":"cleanup","olderThan":"1h"}}`, admin).json(t, &pv)
-	if pv.Artifacts != 2 {
+	if pv.Artifacts != 1 || pv.Protected["newestVersion"] != 1 { // releases/1.0.tgz is the newest of its folder
 		t.Errorf("draft preview = %+v", pv)
 	}
 	mustDo(t, 400, "POST", a+"/api/v1/repositories/libs/cleanup/preview", `{"default":{"action":"cleanup"}}`, admin)
@@ -73,6 +73,19 @@ func TestCleanup(t *testing.T) {
 		{"PUT", "/legal-hold?path=snapshots/new.tgz"}} {
 		mustDo(t, 403, c[0], a+"/api/v1/repositories/libs"+c[1], "", dev)
 	}
+
+	// Manage limited to some paths covers holds on those paths, but not cleanup or the trash, which span the
+	// whole repository.
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"lead","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"libs-snapshots","repositories":["libs"],
+		"paths":["snapshots/**"],"grants":[{"user":"lead","actions":["manage"]}]}`, admin)
+	lead := map[string]string{"Authorization": "Basic " + basic("lead", userPW)}
+	for _, c := range [][2]string{{"GET", "/cleanup/preview"}, {"POST", "/cleanup/run"}, {"GET", "/cleanup/runs"},
+		{"GET", "/trash"}, {"DELETE", "/trash"}, {"PUT", "/legal-hold?path=releases/1.0.tgz"}} {
+		mustDo(t, 403, c[0], a+"/api/v1/repositories/libs"+c[1], "", lead)
+	}
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/libs/legal-hold?path=snapshots/new.tgz", "", lead)
+	mustDo(t, 200, "DELETE", a+"/api/v1/repositories/libs/legal-hold?path=snapshots/new.tgz", "", lead)
 
 	// A manual run goes through the job queue on whichever node picks it up.
 	var q struct{ Queued bool }

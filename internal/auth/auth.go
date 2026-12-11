@@ -291,8 +291,44 @@ func (s *Service) Authorize(r *http.Request, rp *repo.Repository, path string, a
 	return fmt.Errorf("%w: %s on %s", ErrForbidden, action, rp.Name)
 }
 
+// AuthorizeEverywhere is Authorize for an action on the repository as a whole: a grant limited to some paths does
+// not suffice. Settings that affect every path, such as cleanup and trash, need it.
+func (s *Service) AuthorizeEverywhere(r *http.Request, rp *repo.Repository, action Action) error {
+	p, err := s.Principal(r)
+	if err != nil {
+		return err
+	}
+	ok, err := s.AllowedEverywhere(r.Context(), p, rp, action)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if p.Anonymous() {
+			return ErrUnauthenticated
+		}
+		return fmt.Errorf("%w: %s on all of %s", ErrForbidden, action, rp.Name)
+	}
+	return nil
+}
+
+// AllowedEverywhere reports whether p may perform action on every path in rp, so a listing needs no per-path checks.
+// False does not mean p may do nothing: path-limited grants still need Allowed.
+func (s *Service) AllowedEverywhere(ctx context.Context, p *Principal, rp *repo.Repository, action Action) (bool, error) {
+	return s.decide(ctx, p, rp, action, func(pol *iam.Policy, sub iam.Subject) bool {
+		return pol.AllowedEverywhere(sub, rp.Name, action)
+	})
+}
+
 // Allowed reports whether p may perform action on path in rp.
 func (s *Service) Allowed(ctx context.Context, p *Principal, rp *repo.Repository, path string, action Action) (bool, error) {
+	return s.decide(ctx, p, rp, action, func(pol *iam.Policy, sub iam.Subject) bool {
+		return pol.Allowed(sub, rp.Name, path, action)
+	})
+}
+
+// decide applies the token scope, anonymous read and admin rules, then asks the permission policy.
+func (s *Service) decide(ctx context.Context, p *Principal, rp *repo.Repository, action Action,
+	policy func(*iam.Policy, iam.Subject) bool) (bool, error) {
 	if t := p.Token; t != nil {
 		if len(t.Repositories) > 0 && !iam.MatchRepo(t.Repositories, rp.Name) {
 			return false, nil
@@ -315,7 +351,7 @@ func (s *Service) Allowed(ctx context.Context, p *Principal, rp *repo.Repository
 	if err != nil {
 		return false, err
 	}
-	return pol.Allowed(iam.Subject{UserID: p.User.ID, GroupIDs: p.Groups}, rp.Name, path, action), nil
+	return policy(pol, iam.Subject{UserID: p.User.ID, GroupIDs: p.Groups}), nil
 }
 
 // ClientIP returns the client address of r.

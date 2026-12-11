@@ -10,7 +10,10 @@
 // Everything else matches itself.
 package pathmatch
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Match reports whether path matches pattern.
 func Match(pattern, path string) bool {
@@ -25,6 +28,17 @@ func Any(patterns []string, path string) bool {
 		}
 	}
 	return false
+}
+
+// Validate checks that every "**" in pattern is a whole segment: "a/**/b" and "**" are fine, but "**.jar" and
+// "releases/**-final.zip" match nothing, so a rule written that way would silently never apply.
+func Validate(pattern string) error {
+	for _, seg := range strings.Split(pattern, "/") {
+		if strings.Contains(seg, "**") && seg != "**" {
+			return fmt.Errorf("pattern %q: ** must be a whole path segment (write \"**/*.jar\", not \"**.jar\")", pattern)
+		}
+	}
+	return nil
 }
 
 func match(p, s string) bool {

@@ -117,6 +117,9 @@ func (r *CleanupRule) validate(where string, needPaths bool) error {
 		if p == "" || strings.HasPrefix(p, "/") {
 			return invalid("%s: path pattern %q must be non-empty and relative", where, p)
 		}
+		if err := pathmatch.Validate(p); err != nil {
+			return invalid("%s: %v", where, err)
+		}
 	}
 	if r.OlderThan < 0 || r.NotDownloadedFor < 0 || r.KeepLatest < 0 || r.MaxSize < 0 {
 		return invalid("%s: criteria must not be negative", where)
@@ -170,23 +173,9 @@ func (p *CleanupPolicy) TrashFor(k Kind) (bool, time.Duration) {
 	return p.Trash.Enabled, ret.Std()
 }
 
-// Spec is a stable text form of the schedule, to notice when it changes.
-func (s *CleanupSchedule) Spec() string {
-	at, every := DefaultCleanupAt, Period(24*time.Hour)
-	if s != nil {
-		if s.At != "" {
-			at = s.At
-		}
-		if s.Every != 0 {
-			every = s.Every
-		}
-	}
-	return at + "/" + every.String()
-}
-
-// Next returns the first run time after now: At (UTC) plus a whole multiple of Every, counted from 1970-01-01.
-func (s *CleanupSchedule) Next(now time.Time) time.Time {
-	at, every := DefaultCleanupAt, 24*time.Hour
+// values returns the schedule's clock time and period with the defaults applied.
+func (s *CleanupSchedule) values() (at string, every time.Duration) {
+	at, every = DefaultCleanupAt, 24*time.Hour
 	if s != nil {
 		if s.At != "" {
 			at = s.At
@@ -195,6 +184,24 @@ func (s *CleanupSchedule) Next(now time.Time) time.Time {
 			every = s.Every.Std()
 		}
 	}
+	return at, every
+}
+
+// Spec is a stable text form of the schedule, to notice when it changes.
+func (s *CleanupSchedule) Spec() string {
+	at, every := s.values()
+	return at + "/" + Period(every).String()
+}
+
+// Period is the time between runs.
+func (s *CleanupSchedule) Period() time.Duration {
+	_, every := s.values()
+	return every
+}
+
+// Next returns the first run time after now: At (UTC) plus a whole multiple of Every, counted from 1970-01-01.
+func (s *CleanupSchedule) Next(now time.Time) time.Time {
+	at, every := s.values()
 	offset, _ := parseClock(at)
 	base := time.Unix(0, 0).UTC().Add(offset)
 	k := now.Sub(base)/every + 1

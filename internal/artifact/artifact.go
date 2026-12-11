@@ -207,10 +207,18 @@ func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, 
 // Delete removes the artifact at path, unless it is under legal hold. Its blob is reclaimed by garbage collection
 // once nothing references it.
 func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
+	// The hold is checked by the DELETE itself, which re-reads a row a concurrent hold just changed.
+	tag, err := s.q.Exec(ctx, "DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold",
+		repoID, path)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
 	var held bool
-	err := s.q.QueryRow(ctx, `WITH t AS (SELECT id, legal_hold FROM artifacts WHERE repository_id = $1 AND path = $2),
-		d AS (DELETE FROM artifacts WHERE id IN (SELECT id FROM t WHERE NOT legal_hold))
-		SELECT legal_hold FROM t`, repoID, path).Scan(&held)
+	err = s.q.QueryRow(ctx, "SELECT legal_hold FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path).
+		Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
@@ -220,13 +228,24 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	if held {
 		return fmt.Errorf("%w: %s", ErrHeld, path)
 	}
-	return nil
+	return fmt.Errorf("%w: %s", ErrNotFound, path) // released and deleted by someone else in between
 }
 
 // SetLegalHold places or releases a legal hold on the artifact at path.
 func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
-	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
-		RETURNING `+columns, repoID, path, hold))
+	var a *Artifact
+	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
+		// Share-lock the repository row so a concurrent repository delete, which checks for holds under an
+		// exclusive lock, either sees this hold or runs first.
+		var one int
+		if err := tx.QueryRow(ctx, "SELECT 1 FROM repositories WHERE id = $1 FOR SHARE", repoID).Scan(&one); err != nil {
+			return err
+		}
+		var err error
+		a, err = scan(tx.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
+			RETURNING `+columns, repoID, path, hold))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}

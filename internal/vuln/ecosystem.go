@@ -236,10 +236,13 @@ func CompareVersions(ecosystem, a, b string) (c int, ok bool) { return comparerF
 var (
 	preSemver = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)*-`)
 	prePEP440 = regexp.MustCompile(`(?i)([0-9]|[._-])(a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]*($|[._+-])`)
-	preMaven  = regexp.MustCompile(`(?i)snapshot|(^|[0-9.-])(alpha|beta|milestone|rc|cr|preview|ea|m[0-9]+)([0-9]*)([.-]|$)`)
-	preAlpine = regexp.MustCompile(`_(alpha|beta|pre|rc)[0-9]*`)
-	preOther  = regexp.MustCompile(`(?i)snapshot|alpha|beta|preview|nightly|(^|[^a-z])(rc|pre|dev)([^a-z]|$)`)
-	hasLetter = regexp.MustCompile(`[a-zA-Z]`)
+	// Maven: SNAPSHOT, qualifiers, and timestamped snapshots as deployed (1.0-20260101.120000-3).
+	preMaven = regexp.MustCompile(`(?i)snapshot|(^|[0-9.-])(alpha|beta|milestone|rc|cr|preview|ea|m[0-9]+)([0-9]*)([.-]|$)|-\d{8}\.\d{6}-\d+$`)
+	// Composer stability suffixes (patch releases such as -p1 are handled before this).
+	prePackagist = regexp.MustCompile(`(?i)[-.]?(alpha|beta|a|b|rc|dev)\d*$|^dev-|-dev$`)
+	preAlpine    = regexp.MustCompile(`_(alpha|beta|pre|rc)[0-9]*`)
+	preOther     = regexp.MustCompile(`(?i)snapshot|alpha|beta|preview|nightly|(^|[^a-z])(rc|pre|dev)([^a-z]|$)`)
+	hasLetter    = regexp.MustCompile(`[a-zA-Z]`)
 )
 
 // IsPrerelease reports whether version is a pre-release, development or SNAPSHOT version in the ecosystem's
@@ -259,7 +262,14 @@ func IsPrerelease(ecosystem, version string) bool {
 		return strings.Contains(v, "~")
 	case "Alpine":
 		return preAlpine.MatchString(v)
+	case "Packagist":
+		// 2.4.3-p2 is a patch release, not a pre-release.
+		return prePackagist.MatchString(composerPatch(v))
+	case "CRAN":
+		// CRAN versions are numeric; 1.2-3 is a release.
+		return false
 	default:
-		return preOther.MatchString(v) || preSemver.MatchString(v)
+		// A "-" alone means nothing here (ConanCenter 1.2.3-1 is a revision), so only words count.
+		return preOther.MatchString(v)
 	}
 }

@@ -421,6 +421,10 @@ func TestIsPrerelease(t *testing.T) {
 		{"Debian:12", "1.0~rc1-1", true}, {"Debian:12", "1.0-1", false},
 		{"Alpine:v3.20", "1.0_rc1-r0", true}, {"Alpine:v3.20", "1.0-r0", false},
 		{"NuGet", "6.0.0-preview.1", true}, {"Packagist", "2.0.0-RC1", true}, {"Packagist", "2.0.0", false},
+		{"Packagist", "2.4.3-p1", false}, {"Packagist", "2.4.3-patch2", false}, {"Packagist", "2.0.0-beta2", true},
+		{"Packagist", "dev-main", true}, {"Packagist", "1.0.x-dev", true},
+		{"CRAN", "1.2-3", false}, {"ConanCenter", "1.2.3-1", false}, {"ConanCenter", "1.2.3-rc1", true},
+		{"Maven", "1.0-20260101.120000-3", true},
 	} {
 		if got := IsPrerelease(c.eco, c.v); got != c.want {
 			t.Errorf("IsPrerelease(%s, %s) = %v", c.eco, c.v, got)

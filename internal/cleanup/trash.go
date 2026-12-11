@@ -134,14 +134,32 @@ func (s *Service) PurgeTrash(ctx context.Context, rp *repo.Repository, ids []int
 	return tag.RowsAffected(), nil
 }
 
-// PurgeExpired deletes trash entries past their retention, across repositories.
+// PurgeExpired deletes trash entries past their retention, across repositories, with an audit entry per
+// repository.
 func (s *Service) PurgeExpired(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM trash WHERE expires_at <= now()`)
+	rows, err := s.pool.Query(ctx, `WITH d AS (DELETE FROM trash WHERE expires_at <= now() RETURNING repository_id)
+		SELECT r.name, count(*) FROM d JOIN repositories r ON r.id = d.repository_id GROUP BY r.name ORDER BY r.name`)
 	if err != nil {
 		return 0, err
 	}
-	if tag.RowsAffected() > 0 {
-		s.log.Info("purged expired trash", "entries", tag.RowsAffected())
+	type purged struct {
+		Repository string
+		Entries    int64
 	}
-	return tag.RowsAffected(), nil
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[purged])
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, p := range list {
+		total += p.Entries
+		if s.audit != nil {
+			s.audit.Record(ctx, audit.Entry{Actor: SystemActor, Action: "cleanup.purge", Target: p.Repository,
+				Success: true, Details: map[string]any{"entries": p.Entries, "expired": true}})
+		}
+	}
+	if total > 0 {
+		s.log.Info("purged expired trash", "entries", total)
+	}
+	return total, nil
 }

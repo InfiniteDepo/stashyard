@@ -399,10 +399,23 @@ func (s *Service) Dispatch(ctx context.Context) error {
 				WHERE cleanup_schedules.spec <> excluded.spec`, rp.ID, spec, next); err != nil {
 				return err
 			}
-			tag, err := tx.Exec(ctx, `UPDATE cleanup_schedules SET next_run_at = $2
-				WHERE repository_id = $1 AND next_run_at <= $3`, rp.ID, next, now)
-			if err != nil || tag.RowsAffected() == 0 {
+			var due time.Time
+			if err := tx.QueryRow(ctx, "SELECT next_run_at FROM cleanup_schedules WHERE repository_id = $1 FOR UPDATE",
+				rp.ID).Scan(&due); err != nil {
 				return err
+			}
+			if due.After(now) {
+				return nil
+			}
+			if _, err := tx.Exec(ctx, "UPDATE cleanup_schedules SET next_run_at = $2 WHERE repository_id = $1",
+				rp.ID, next); err != nil {
+				return err
+			}
+			if now.Sub(due) > rp.Cleanup.Schedule.Period() {
+				// Missed by more than a period (the cluster was down or dispatch disabled): wait for the next
+				// slot rather than running every overdue repository at once, off schedule.
+				s.log.Info("skipped missed cleanup run", "repo", rp.Name, "due", due, "next", next)
+				return nil
 			}
 			_, _, err = jobs.Enqueue(ctx, tx, RunJobKind, RunPayload{Repository: rp.Name, Trigger: TriggerSchedule,
 				Actor: SystemActor}, jobs.EnqueueOptions{UniqueKey: UniqueKey(rp.ID)})

@@ -59,7 +59,8 @@ func TestFirstMatchingRuleWins(t *testing.T) {
 		{Paths: []string{"a/keep/**"}, Action: repo.CleanupKeep},
 		{Paths: []string{"a/**"}, Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)},
 	}, Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(100 * 24 * time.Hour)}}
-	items := []Item{item(1, "a/keep/x", 50, ""), item(2, "a/y", 50, ""), item(3, "b/old", 200, ""), item(4, "b/new", 50, "")}
+	items := []Item{item(1, "a/keep/x", 50, ""), item(2, "a/y", 50, ""), item(3, "b/old", 200, ""), item(4, "b/new", 50, ""),
+		item(5, "a/z", 1, "")} // a/z and b/new are the newest files of their folders, so they stay
 	check(t, "first match", Compute(pol, items, nil, now), "a/y", "b/old")
 }
 
@@ -104,6 +105,18 @@ func TestKeepLatestWithoutPackageCoordinatesCountsFilesPerFolder(t *testing.T) {
 	check(t, "per folder", Compute(pol, items, nil, now), "builds/a.zip")
 }
 
+func TestNewestFileOfAFolderIsProtected(t *testing.T) {
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(time.Hour)}}
+	items := []Item{item(1, "builds/1.zip", 30, ""), item(2, "builds/2.zip", 20, ""), item(3, "builds/3.zip", 10, "")}
+	p := Compute(pol, items, nil, now)
+	check(t, "folder newest", p, "builds/1.zip", "builds/2.zip")
+	if p.Protected[ProtectNewest] != 1 {
+		t.Errorf("protected = %v", p.Protected)
+	}
+	pol.Default.AllowDeleteLatest = true
+	check(t, "folder newest allowed", Compute(pol, items, nil, now), "builds/1.zip", "builds/2.zip", "builds/3.zip")
+}
+
 func TestMaxSizeDeletesLeastRecentlyUsed(t *testing.T) {
 	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, MaxSize: 250}}
 	used := ago(1)
@@ -112,7 +125,8 @@ func TestMaxSizeDeletesLeastRecentlyUsed(t *testing.T) {
 	p := Compute(pol, []Item{a, b, c}, nil, now)
 	check(t, "max size", p, "b")
 	pol.Default.MaxSize = 100
-	check(t, "max size 100", Compute(pol, []Item{a, b, c}, nil, now), "b", "c")
+	// c is the newest file of the folder, so a goes instead.
+	check(t, "max size 100", Compute(pol, []Item{a, b, c}, nil, now), "a", "b")
 }
 
 func TestProtections(t *testing.T) {
@@ -129,10 +143,14 @@ func TestProtections(t *testing.T) {
 	}
 }
 
-func TestVersionsThatDoNotParseAreOrderedByUploadTime(t *testing.T) {
+func TestVersionsThatDoNotParseSortAfterThoseThatDo(t *testing.T) {
 	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	items := []Item{item(1, "a", 5, "pkg:npm/x@not-a-version"), item(2, "b", 1, "pkg:npm/x@1.0.0")}
 	check(t, "unparseable", Compute(pol, items, nil, now), "a")
+	// The newest version was uploaded first and an odd version string last: 2.0.0 is still the one kept.
+	items = []Item{item(1, "a", 1, "pkg:npm/x@not-a-version"), item(2, "b", 5, "pkg:npm/x@1.0.0"),
+		item(3, "c", 10, "pkg:npm/x@2.0.0")}
+	check(t, "newest version kept", Compute(pol, items, nil, now), "a", "b")
 	// Package types the gate does not know still group by package URL.
 	items = []Item{item(1, "a", 5, "pkg:generic/tool@1"), item(2, "b", 1, "pkg:generic/tool@2")}
 	check(t, "generic purl", Compute(pol, items, nil, now), "a")
@@ -149,6 +167,7 @@ func TestPolicyValidation(t *testing.T) {
 		{Schedule: &repo.CleanupSchedule{Every: repo.Period(time.Minute)}},                                          // too often
 		{Rules: []repo.CleanupRule{{Paths: []string{"/abs"}, Action: repo.CleanupKeep}}},                            // absolute
 		{Rules: []repo.CleanupRule{{Paths: []string{"x"}, Action: repo.CleanupDelete, OlderThan: repo.Period(-1)}}}, // negative
+		{Rules: []repo.CleanupRule{{Paths: []string{"releases/**.jar"}, Action: repo.CleanupKeep}}},                 // ** not a segment
 	}
 	for i, p := range bad {
 		if err := p.Validate(); err == nil {

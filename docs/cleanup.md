@@ -35,7 +35,8 @@ repositories:
         notDownloadedFor: 180d
 ```
 
-Paths are patterns: `*` matches within a path segment, `**` across segments, `?` one character.
+Paths are patterns: `*` matches within a path segment, `**` across segments, `?` one character. `**` must be a
+whole segment: write `releases/**/*.jar`, not `releases/**.jar` (which is refused, since it would match nothing).
 
 ### Criteria
 
@@ -63,7 +64,9 @@ Whatever the rules say, a run never deletes:
 - artifacts under a `keep` rule (or a `keep` default);
 - artifacts under **legal hold** (`stashyard admin cleanup hold <repo> <path>`), which also cannot be deleted,
   overwritten, or have their repository deleted until released;
-- the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`;
+- the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`. Without package
+  coordinates, the newest file of each folder counts as its newest version, so a rule cannot empty a folder of
+  builds;
 - artifacts a format protects, such as image layers still used by a kept tag (with the container image format).
 
 An artifact that changed after the run planned its deletion (overwritten, or put under hold) is skipped.
@@ -86,14 +89,17 @@ hourly) and the garbage collector reclaims the content. A restored artifact coun
 restore, so the age rule that deleted it does not delete it again at the next run. Restoring a path that exists
 again is reported as a conflict and leaves the trash entry in place.
 
-Previews, runs, the trash and legal holds need the `manage` permission on the repository; changing the policy is
+Previews, runs and the trash need the `manage` permission on the whole repository (a permission target without
+path patterns), since they span every path; a legal hold needs `manage` on the artifact's path. Changing the policy is
 part of the repository definition (admins). Run history is kept for 90 days; every delete stays in the audit log.
 
 ## Scheduling and clusters
 
 Any node runs a due policy through the job queue, and only one run per repository happens at a time across the
 cluster. Set `cleanup.enabled: false` (`STASHYARD_CLEANUP_ENABLED=false`) in the [configuration](configuration.md)
-to pause every scheduled run, for example during maintenance; manual runs and trash expiry continue.
+to pause every scheduled run, for example during maintenance; manual runs and trash expiry continue. A run missed
+by more than one period (the cluster was down, or scheduling paused) is skipped, and the next one happens at its
+usual time. Expired trash is purged hourly, with an audit entry per repository.
 
 Remote repositories use the same rules for their cache, for example evicting files not downloaded for 90 days.
 Their trash is off by default (evicted files are fetched again on demand); turn it on with `trash.enabled`.

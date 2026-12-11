@@ -133,7 +133,7 @@ func TestRunTrashRestoreAndHolds(t *testing.T) {
 	}
 	// An unsaved policy can be previewed too.
 	if pv, err := e.svc.Preview(e.ctx, libs, &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete,
-		OlderThan: repo.Period(time.Hour)}}, 0); err != nil || pv.Artifacts != 4 {
+		OlderThan: repo.Period(time.Hour), AllowDeleteLatest: true}}, 0); err != nil || pv.Artifacts != 4 {
 		t.Errorf("draft preview = %+v, %v", pv, err)
 	}
 
@@ -194,10 +194,17 @@ func TestRunTrashRestoreAndHolds(t *testing.T) {
 	if n, err := e.svc.PurgeExpired(e.ctx); err != nil || n != 1 {
 		t.Errorf("purge = %d, %v", n, err)
 	}
+	var purgeAudit string
+	if err := e.pool.QueryRow(e.ctx, `SELECT target || ' ' || (details->>'entries') FROM audit_log
+		WHERE action = 'cleanup.purge' AND actor = $1`, cleanup.SystemActor).Scan(&purgeAudit); err != nil ||
+		purgeAudit != "libs 1" {
+		t.Errorf("purge audit = %q, %v", purgeAudit, err)
+	}
 
 	// With the trash off, deletes are final.
 	pol.Trash = &repo.TrashConfig{Enabled: false}
 	pol.Default.OlderThan = repo.Period(time.Hour)
+	pol.Default.AllowDeleteLatest = true // tmp/x and new/b.tgz are alone in their folders
 	libs.Cleanup = pol
 	e.put(libs, "tmp/x", "x", 2*time.Hour)
 	if rec, err := e.svc.Run(e.ctx, libs, cleanup.TriggerManual, "alice"); err != nil || rec.Deleted != 2 || rec.Trashed != 0 { // tmp/x and the day-old new/b.tgz
@@ -223,7 +230,8 @@ func TestRunTrashRestoreAndHolds(t *testing.T) {
 
 func TestOneRunAtATimeAndScheduling(t *testing.T) {
 	e := setup(t)
-	pol := &repo.CleanupPolicy{Enabled: true, Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(day)}}
+	pol := &repo.CleanupPolicy{Enabled: true, Default: &repo.CleanupRule{Action: repo.CleanupDelete, OlderThan: repo.Period(day),
+		AllowDeleteLatest: true}}
 	rp := e.repo(&repo.Repository{Name: "cache", Format: "generic", Kind: repo.Remote,
 		Remote: &repo.RemoteConfig{URL: "https://files.example.org/"}, Cleanup: pol})
 	for _, p := range []string{"a", "b", "c", "d"} {
@@ -286,6 +294,19 @@ func TestOneRunAtATimeAndScheduling(t *testing.T) {
 	if n := jobs(); n != 1 {
 		t.Errorf("queued %d runs", n)
 	}
+	// A run missed by more than a period (the cluster was down) is skipped: the schedule moves to the next slot.
+	if _, err := e.pool.Exec(e.ctx, `DELETE FROM jobs; UPDATE cleanup_schedules SET next_run_at = now() - interval '2 days'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Dispatch(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(e.ctx, `SELECT next_run_at FROM cleanup_schedules`).Scan(&next); err != nil || !next.After(time.Now()) {
+		t.Errorf("missed schedule = %v, %v", next, err)
+	}
+	if n := jobs(); n != 0 {
+		t.Errorf("missed run queued %d runs", n)
+	}
 	// Disabling the policy drops the schedule.
 	rp.Cleanup.Enabled = false
 	if _, err := e.repos.Update(e.ctx, "cache", rp); err != nil {
@@ -298,5 +319,67 @@ func TestOneRunAtATimeAndScheduling(t *testing.T) {
 	_ = e.pool.QueryRow(e.ctx, `SELECT count(*) FROM cleanup_schedules`).Scan(&left)
 	if left != 0 {
 		t.Errorf("schedules left = %d", left)
+	}
+}
+
+// waitBlocked waits until some other session waits on a lock, so the test knows the racing call reached it.
+func (e *env) waitBlocked() {
+	e.t.Helper()
+	for range 500 {
+		var n int
+		if err := e.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND datname = current_database() AND pid <> pg_backend_pid()`).Scan(&n); err != nil {
+			e.t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	e.t.Fatal("the racing call never blocked")
+}
+
+// TestHoldSetConcurrentlyBlocksDeletes sets a hold in a transaction that commits while an artifact delete and a
+// repository delete wait on it: both must see the hold.
+func TestHoldSetConcurrentlyBlocksDeletes(t *testing.T) {
+	e := setup(t)
+	rp := e.repo(&repo.Repository{Name: "racy", Format: "generic", Kind: repo.Local})
+	e.put(rp, "a.tgz", "a", time.Hour)
+
+	hold := func() (commit func()) {
+		tx, err := e.pool.Begin(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// What SetLegalHold does, left open.
+		if _, err := tx.Exec(e.ctx, "SELECT 1 FROM repositories WHERE id = $1 FOR SHARE", rp.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(e.ctx, "UPDATE artifacts SET legal_hold = true WHERE repository_id = $1", rp.ID); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := tx.Commit(e.ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	race := func(name string, del func() error) {
+		commit := hold()
+		done := make(chan error, 1)
+		go func() { done <- del() }()
+		e.waitBlocked()
+		commit()
+		if err := <-done; !errors.Is(err, artifact.ErrHeld) && !errors.Is(err, repo.ErrHeld) {
+			t.Errorf("%s during a hold: %v", name, err)
+		}
+		if _, err := e.artifacts.SetLegalHold(e.ctx, rp.ID, "a.tgz", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	race("artifact delete", func() error { return e.artifacts.Delete(e.ctx, rp.ID, "a.tgz") })
+	race("repository delete", func() error { return e.repos.Delete(e.ctx, "racy") })
+	if got := e.paths(rp); len(got) != 1 {
+		t.Errorf("artifacts = %v", got)
 	}
 }

@@ -78,29 +78,27 @@ type Plan struct {
 // pkgVersion identifies an artifact's package and version for "keep the newest N" and newest-version protection.
 type pkgVersion struct {
 	key, version, ecosystem string
-	// coordinates is true when the version comes from a package URL. Artifacts without one are grouped by folder,
-	// each file a version ordered by upload time.
-	coordinates bool
-	prerelease  bool
+	prerelease              bool
 }
 
 func versionOf(it *Item) pkgVersion {
 	if it.PURL != "" {
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
 			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name, version: p.Version, ecosystem: p.Ecosystem,
-				coordinates: true, prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
+				prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
 		}
 		if p, err := packageurl.FromString(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version, coordinates: true,
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name, version: p.Version,
 				prerelease: vuln.IsPrerelease("", p.Version)}
 		}
 	}
+	// Without coordinates, each file in a folder is a version of the folder, ordered by upload time.
 	return pkgVersion{key: "dir\x00" + path.Dir(it.Path), version: it.Path}
 }
 
 // rank returns, for each of the given items, the position of its version among the versions of its package
-// present in the set, 0 being the newest. Versions are ordered by the ecosystem's version ordering when every
-// version of the package parses, and by their latest upload otherwise.
+// present in the set, 0 being the newest. Versions that parse in the ecosystem's scheme are ordered by version and
+// come first; the others follow by their latest upload. Artifacts without coordinates are grouped by folder.
 func rank(items []*Item, vers map[*Item]pkgVersion) map[*Item]int {
 	type ver struct {
 		name   string
@@ -131,18 +129,24 @@ func rank(items []*Item, vers map[*Item]pkgVersion) map[*Item]int {
 		for _, v := range m {
 			list = append(list, v)
 		}
-		byVersion := eco[key] != ""
-		if byVersion {
-			for _, v := range list[1:] {
-				if _, ok := vuln.CompareVersions(eco[key], list[0].name, v.name); !ok {
-					byVersion = false
-					break
-				}
+		e := eco[key]
+		parses := make(map[*ver]bool, len(list))
+		if e != "" {
+			for _, v := range list {
+				_, parses[v] = vuln.CompareVersions(e, v.name, v.name)
 			}
 		}
+		// Versions that parse come first, newest version first; the rest follow, newest upload first. One odd
+		// version string must not reorder the whole package by upload time.
 		slices.SortFunc(list, func(a, b *ver) int {
-			if byVersion {
-				if c, _ := vuln.CompareVersions(eco[key], b.name, a.name); c != 0 {
+			if parses[a] != parses[b] {
+				if parses[a] {
+					return -1
+				}
+				return 1
+			}
+			if parses[a] {
+				if c, _ := vuln.CompareVersions(e, b.name, a.name); c != 0 {
 					return c
 				}
 			}
@@ -180,9 +184,7 @@ func Compute(p *repo.CleanupPolicy, items []Item, external map[int64]string, now
 	for i := range items {
 		it := &items[i]
 		vers[it] = versionOf(it)
-		if vers[it].coordinates {
-			all = append(all, it)
-		}
+		all = append(all, it)
 		matched := false
 		for r := range rules {
 			if rules[r].Matches(it.Path) {
@@ -260,7 +262,7 @@ func Compute(p *repo.CleanupPolicy, items []Item, external map[int64]string, now
 				reason = ProtectLegalHold
 			case external[it.ID] != "":
 				reason = external[it.ID]
-			case vers[it].coordinates && newest[it] == 0 && !rule.AllowDeleteLatest:
+			case newest[it] == 0 && !rule.AllowDeleteLatest:
 				reason = ProtectNewest
 			}
 			if reason != "" {

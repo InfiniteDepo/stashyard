@@ -30,11 +30,12 @@ func (a *api) registerCleanup(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/repositories/{name}/legal-hold", a.legalHold)
 }
 
-// managedRepo returns the repository in the path if the caller may manage it.
+// managedRepo returns the repository in the path if the caller may manage all of it: cleanup and the trash span
+// every path, so a manage grant limited to some paths does not suffice.
 func (a *api) managedRepo(w http.ResponseWriter, r *http.Request) (*repo.Repository, *auth.Principal, bool) {
 	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
 	if err == nil {
-		err = a.Auth.Authorize(r, rp, "", auth.Manage)
+		err = a.Auth.AuthorizeEverywhere(r, rp, auth.Manage)
 	}
 	var p *auth.Principal
 	if err == nil {
@@ -228,13 +229,18 @@ func (a *api) purgeTrash(w http.ResponseWriter, r *http.Request) {
 }
 
 // legalHold places (PUT) or releases (DELETE) a legal hold on the artifact at ?path=.
+// legalHold sets or releases the hold on one artifact; manage on that artifact's path is enough.
 func (a *api) legalHold(w http.ResponseWriter, r *http.Request) {
-	rp, _, ok := a.managedRepo(w, r)
-	if !ok {
-		return
-	}
 	path := r.URL.Query().Get("path")
 	if err := artifact.ValidatePath(path); err != nil {
+		a.fail(w, err)
+		return
+	}
+	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
+	if err == nil {
+		err = a.Auth.Authorize(r, rp, path, auth.Manage)
+	}
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
