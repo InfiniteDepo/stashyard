@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Live upstream tests (requirements §13, layer 6): the compose stack with a recording proxy between the nodes and
+# the internet. The proxy intercepts HTTPS with its own certificate authority, which the nodes trust, counts every
+# upstream request and can cut hosts off. Local test values only.
+#
+#   docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
+#   go test -tags live -count=1 -v ./test/live/...
+#
+# Relative paths below resolve from the first compose file's directory, deploy/compose.
+
+x-live-node: &live-node
+  HTTPS_PROXY: http://liveproxy:3128
+  NO_PROXY: postgres,azurite,stashyard-1,stashyard-2,lb,fakeupstream,localhost,127.0.0.1
+  # Added to the system roots (Go reads every certificate in these directories).
+  SSL_CERT_DIR: /etc/ssl/certs:/live-ca
+  # A short metadata TTL is set per repository by the tests; nothing else differs from the evaluation stack.
+
+services:
+  liveproxy:
+    build:
+      context: ../..
+      dockerfile: test/live/proxy/Dockerfile
+    # Root, to write the CA certificate into the fresh shared volume.
+    user: "0"
+    environment:
+      CA_DIR: /live-ca
+    volumes:
+      - live-ca:/live-ca
+    healthcheck:
+      test: ["CMD", "/proxy", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    ports:
+      - "127.0.0.1:8091:8080"
+
+  stashyard-1:
+    depends_on:
+      liveproxy:
+        condition: service_healthy
+    environment:
+      <<: *live-node
+    volumes:
+      - live-ca:/live-ca:ro
+
+  stashyard-2:
+    depends_on:
+      liveproxy:
+        condition: service_healthy
+    environment:
+      <<: *live-node
+    volumes:
+      - live-ca:/live-ca:ro
+
+volumes:
+  live-ca:
