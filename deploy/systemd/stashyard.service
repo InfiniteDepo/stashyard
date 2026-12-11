@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Stashyard as a systemd service on a VM (docs/install/vm.md). Install the binary at /usr/local/bin/stashyard,
+# put settings in /etc/stashyard/stashyard.yaml and secrets in /etc/stashyard/stashyard.env (mode 0600), then:
+#
+#   sudo useradd --system --home-dir /var/lib/stashyard --shell /usr/sbin/nologin stashyard
+#   sudo systemctl daemon-reload && sudo systemctl enable --now stashyard
+[Unit]
+Description=Stashyard artifact repository
+Documentation=https://github.com/infinitedepo/stashyard
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=stashyard
+Group=stashyard
+Environment=STASHYARD_CONFIG=/etc/stashyard/stashyard.yaml
+Environment=STASHYARD_LOG_FORMAT=json
+Environment=STASHYARD_TRIVY_CACHE_DIR=/var/cache/stashyard/trivy
+EnvironmentFile=-/etc/stashyard/stashyard.env
+ExecStart=/usr/local/bin/stashyard serve
+Restart=on-failure
+RestartSec=5s
+# Stashyard drains requests for server.shutdownTimeout (default 30s) on SIGTERM.
+TimeoutStopSec=45s
+LimitNOFILE=65536
+
+# Directories systemd creates and owns for the service: filesystem storage and the Trivy database.
+StateDirectory=stashyard
+CacheDirectory=stashyard
+WorkingDirectory=/var/lib/stashyard
+
+# Hardening: Stashyard needs the network, its state and cache directories, and nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

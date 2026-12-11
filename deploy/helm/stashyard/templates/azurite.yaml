@@ -1,0 +1,69 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* Azurite, the Azure Blob emulator, as the object store for evaluation and CI (azurite.enabled). */}}
+{{- if .Values.azurite.enabled }}
+{{- $name := include "stashyard.azuriteName" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+spec:
+  ports:
+    - name: blob
+      port: 10000
+  selector:
+    {{- include "stashyard.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "stashyard.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: azurite
+  template:
+    metadata:
+      labels:
+        {{- include "stashyard.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: azurite
+    spec:
+      containers:
+        - name: azurite
+          image: {{ .Values.azurite.image }}
+          command: ["azurite-blob", "--blobHost", "0.0.0.0", "--skipApiVersionCheck", "--loose", "--location", "/data"]
+          ports:
+            - name: blob
+              containerPort: 10000
+          readinessProbe:
+            tcpSocket:
+              port: blob
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            {{- toYaml .Values.azurite.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.azurite.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.azurite.persistence.size }}
+{{- end }}

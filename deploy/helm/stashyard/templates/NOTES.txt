@@ -1,0 +1,24 @@
+Stashyard {{ .Chart.AppVersion }} is installed as {{ include "stashyard.fullname" . }}.
+
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  URL: http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+  Reach it locally:
+    kubectl port-forward svc/{{ include "stashyard.fullname" . }} 8080:{{ .Values.service.port }}
+    curl http://localhost:8080/readyz
+{{- end }}
+
+{{- if not .Values.secrets.existingSecret }}
+
+The admin password (user "admin"):
+  kubectl get secret {{ include "stashyard.fullname" . }} -o jsonpath='{.data.admin-password}' | base64 -d
+
+Back up the secrets key: stored upstream credentials cannot be read without it.
+  kubectl get secret {{ include "stashyard.fullname" . }} -o jsonpath='{.data.secrets-key}' | base64 -d
+{{- end }}
+{{- if or .Values.postgresql.enabled .Values.azurite.enabled }}
+
+The bundled {{ if .Values.postgresql.enabled }}PostgreSQL{{ end }}{{ if and .Values.postgresql.enabled .Values.azurite.enabled }} and {{ end }}{{ if .Values.azurite.enabled }}Azurite{{ end }} are for evaluation only.
+{{- end }}

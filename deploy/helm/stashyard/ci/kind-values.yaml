@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values for the CI install on kind (.github/workflows/ci.yml): the locally built image, the bundled PostgreSQL
+# and Azurite, and no network access for advisories or Trivy.
+image:
+  repository: stashyard
+  tag: ci
+  pullPolicy: Never
+replicaCount: 2
+publicURL: http://localhost:8080
+postgresql:
+  enabled: true
+  persistence:
+    size: 1Gi
+azurite:
+  enabled: true
+  persistence:
+    size: 1Gi
+secrets:
+  bootstrapToken: ci-token
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+env:
+  STASHYARD_OSV_URL: ""
+  STASHYARD_TRIVY_PATH: ""
