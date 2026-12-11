@@ -568,6 +568,211 @@ paths:
                 properties:
                   queued: {type: boolean}
                   jobId: {type: integer}
+  /api/v1/vulnerabilities/status:
+    get:
+      summary: Advisory feeds, database generation and the global policy
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  generation: {type: integer, format: int64, description: Bumped on every advisory or exception change}
+                  feeds: {type: array, items: {$ref: "#/components/schemas/VulnFeed"}}
+                  policy: {$ref: "#/components/schemas/VulnEffectivePolicy"}
+                  minAge: {type: string, example: 72h}
+                  severityLevels: {type: array, items: {$ref: "#/components/schemas/Severity"}}
+  /api/v1/vulnerabilities/refresh:
+    post:
+      summary: Refresh the advisory feeds now (admin)
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued: {type: boolean}
+                  jobId: {type: integer, format: int64}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/import:
+    post:
+      summary: Import an OSV export zip (admin; for air-gapped installs)
+      parameters:
+        - {name: feed, in: query, required: true, description: OSV ecosystem of the export, schema: {type: string, example: npm}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {schema: {type: string, format: binary}}
+      responses:
+        "200":
+          description: Imported
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  feed: {type: string}
+                  advisories: {type: integer}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/advisories/{id}:
+    get:
+      summary: An advisory, by id or alias
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, example: CVE-2021-23337}}
+      responses:
+        "200": {description: Advisory, content: {application/json: {schema: {$ref: "#/components/schemas/VulnAdvisory"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/packages:
+    get:
+      summary: Known vulnerabilities of a package version, stored or not
+      parameters:
+        - {name: purl, in: query, required: true, schema: {type: string, example: "pkg:npm/lodash@4.17.20"}}
+      responses:
+        "200":
+          description: Findings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  package: {$ref: "#/components/schemas/VulnPackage"}
+                  findings: {type: array, items: {$ref: "#/components/schemas/VulnFinding"}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/exceptions:
+    get:
+      summary: Exceptions of repositories you can read, and global ones
+      parameters:
+        - {name: expired, in: query, schema: {type: boolean}, description: Include expired exceptions}
+      responses:
+        "200":
+          description: Exceptions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exceptions: {type: array, items: {$ref: "#/components/schemas/VulnException"}}
+    post:
+      summary: Create an exception (scan-exception on the repository; admin for "*")
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/VulnException"}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/VulnException"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/exceptions/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    get:
+      summary: An exception
+      responses:
+        "200": {description: Exception, content: {application/json: {schema: {$ref: "#/components/schemas/VulnException"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete an exception (scan-exception on the repository; admin for "*")
+      responses:
+        "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/events:
+    get:
+      summary: Blocked and reported downloads, newest first (admin, or read on the given repository)
+      parameters:
+        - {name: repository, in: query, schema: {type: string}}
+        - {name: outcome, in: query, schema: {type: string, enum: [blocked, reported]}}
+        - {name: since, in: query, description: RFC 3339 time (default 30 days ago), schema: {type: string}}
+        - {name: before, in: query, description: Page cursor (the previous page's next), schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events: {type: array, items: {$ref: "#/components/schemas/VulnEvent"}}
+                  next: {type: integer, format: int64}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/vulnerabilities/events/summary:
+    get:
+      summary: Counts of blocked and reported downloads per hour or day
+      parameters:
+        - {name: repository, in: query, schema: {type: string}}
+        - {name: interval, in: query, schema: {type: string, enum: [hour, day], default: day}}
+        - {name: since, in: query, description: RFC 3339 time (default 30 days ago), schema: {type: string, format: date-time}}
+      responses:
+        "200":
+          description: Buckets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  interval: {type: string}
+                  buckets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        start: {type: string, format: date-time}
+                        blocked: {type: integer}
+                        reported: {type: integer}
+  /api/v1/repositories/{name}/vulnerabilities:
+    get:
+      summary: The repository's artifacts with their last evaluation
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [failed]}, description: Only artifacts failing the policy}
+        - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}, description: csv returns every row}
+        - {name: after, in: query, description: Page cursor (the previous page's next), schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repository: {type: string}
+                  policy: {$ref: "#/components/schemas/VulnEffectivePolicy"}
+                  artifacts: {type: array, items: {$ref: "#/components/schemas/VulnReportRow"}}
+                  next: {type: string}
+            text/csv: {schema: {type: string}}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/vulnerabilities/check:
+    get:
+      summary: Evaluate a stored artifact or a package version against the repository's policy, whatever its mode
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: path, in: query, schema: {type: string}}
+        - {name: purl, in: query, schema: {type: string}}
+      responses:
+        "200": {description: Decision, content: {application/json: {schema: {$ref: "#/components/schemas/VulnDecision"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/sbom:
+    get:
+      summary: SBOM of the repository's packages, with their vulnerabilities
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: format, in: query, schema: {type: string, enum: [cyclonedx, spdx], default: cyclonedx}}
+      responses:
+        "200":
+          description: CycloneDX 1.6 or SPDX 2.3 JSON
+          content:
+            application/vnd.cyclonedx+json: {schema: {type: object}}
+            application/spdx+json: {schema: {type: object}}
+        "404": {$ref: "#/components/responses/Error"}
   /generic/{repo}/{path}:
     parameters:
       - {name: repo, in: path, required: true, schema: {type: string}}
@@ -579,12 +784,27 @@ paths:
         "200": {description: File content}
         "206": {description: Partial content}
         "304": {description: Not modified}
+        "403":
+          description: Blocked by the vulnerability policy (header X-Stashyard-Blocked) or not permitted
+          headers:
+            X-Stashyard-Blocked: {schema: {type: string, enum: [vulnerability-policy]}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  vulnerabilities: {$ref: "#/components/schemas/VulnDecision"}
         "404": {$ref: "#/components/responses/Error"}
         "502": {description: Upstream unavailable (remote repositories)}
+        "503": {description: The vulnerability gate could not decide; the download is refused}
     put:
       summary: Upload a file
       parameters:
         - {name: X-Checksum-Sha256, in: header, description: Expected sha256 of the content (hex), schema: {type: string}}
+        - {name: X-Stashyard-Package, in: header, description: "Package URL with version, for the vulnerability gate", schema: {type: string, example: "pkg:npm/lodash@4.17.20"}}
+        - {name: X-Stashyard-Package-Licenses, in: header, description: Comma-separated SPDX license ids, schema: {type: string}}
+        - {name: X-Stashyard-Package-Published, in: header, description: "Publish time (RFC 3339), for the minimum-age rule", schema: {type: string, format: date-time}}
       requestBody:
         content:
           application/octet-stream: {schema: {type: string, format: binary}}
@@ -665,6 +885,7 @@ components:
           properties:
             members: {type: array, items: {type: string}}
             defaultDeploy: {type: string}
+        vulnerabilities: {$ref: "#/components/schemas/VulnPolicy"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
     Artifact:
@@ -678,6 +899,136 @@ components:
         updatedAt: {type: string, format: date-time}
         lastDownloadedAt: {type: string, format: date-time}
         downloadCount: {type: integer, format: int64}
+        purl: {type: string, example: "pkg:npm/lodash@4.17.20"}
+        licenses: {type: array, items: {type: string}}
+        publishedAt: {type: string, format: date-time}
+    Severity:
+      type: string
+      enum: [critical, high, medium, low, unknown]
+    VulnPolicy:
+      type: object
+      description: Overrides of the global vulnerability policy; omitted fields inherit it
+      properties:
+        mode: {type: string, enum: [block, report-only, "off"]}
+        severities: {type: array, items: {$ref: "#/components/schemas/Severity"}}
+        fixedOnly: {type: boolean, description: Count only vulnerabilities with a fixed version (default true for remote repositories)}
+        licenses:
+          type: object
+          properties:
+            allow: {type: array, items: {type: string}}
+            deny: {type: array, items: {type: string}}
+        minAge: {type: string, example: 72h}
+    VulnEffectivePolicy:
+      type: object
+      properties:
+        mode: {type: string}
+        severities: {type: array, items: {$ref: "#/components/schemas/Severity"}}
+        fixedOnly: {type: boolean}
+        allowLicenses: {type: array, items: {type: string}}
+        denyLicenses: {type: array, items: {type: string}}
+    VulnFeed:
+      type: object
+      properties:
+        name: {type: string}
+        advisories: {type: integer}
+        refreshedAt: {type: string, format: date-time}
+        checkedAt: {type: string, format: date-time}
+        error: {type: string}
+    VulnPackage:
+      type: object
+      properties:
+        purl: {type: string}
+        ecosystem: {type: string}
+        name: {type: string}
+        version: {type: string}
+    VulnAdvisory:
+      type: object
+      properties:
+        id: {type: string}
+        aliases: {type: array, items: {type: string}}
+        summary: {type: string}
+        severity: {$ref: "#/components/schemas/Severity"}
+        score: {type: number}
+        published: {type: string, format: date-time}
+        modified: {type: string, format: date-time}
+        references: {type: array, items: {type: string}}
+        affected: {type: array, items: {type: object}}
+    VulnFinding:
+      type: object
+      properties:
+        id: {type: string, description: The CVE id when there is one}
+        aliases: {type: array, items: {type: string}}
+        summary: {type: string}
+        severity: {$ref: "#/components/schemas/Severity"}
+        score: {type: number}
+        fixed: {type: array, items: {type: string}}
+        references: {type: array, items: {type: string}}
+    VulnEvaluated:
+      allOf:
+        - {$ref: "#/components/schemas/VulnFinding"}
+        - type: object
+          properties:
+            counted: {type: boolean, description: Counts against the policy}
+            exception: {type: integer, format: int64, description: The exception that accepts it}
+    VulnViolation:
+      type: object
+      properties:
+        rule: {type: string, enum: [license, min-age]}
+        message: {type: string}
+        exception: {type: integer, format: int64}
+    VulnDecision:
+      type: object
+      properties:
+        repository: {type: string}
+        path: {type: string}
+        package: {$ref: "#/components/schemas/VulnPackage"}
+        mode: {type: string}
+        findings: {type: array, items: {$ref: "#/components/schemas/VulnEvaluated"}}
+        violations: {type: array, items: {$ref: "#/components/schemas/VulnViolation"}}
+        failed: {type: boolean}
+        blocked: {type: boolean}
+    VulnException:
+      type: object
+      required: [repository, reason, expiresAt]
+      properties:
+        id: {type: integer, format: int64, readOnly: true}
+        repository: {type: string, description: 'A repository, or "*" for all (admin)'}
+        package: {type: string, description: "Package URL without a version", example: "pkg:npm/lodash"}
+        ecosystem: {type: string, readOnly: true}
+        name: {type: string, readOnly: true}
+        versions: {type: string, example: "<4.17.21"}
+        digest: {type: string, description: "An artifact digest, instead of a package"}
+        advisories: {type: array, items: {type: string}, description: 'Advisory ids or aliases, or "*"'}
+        rules: {type: array, items: {type: string, enum: [license, min-age]}}
+        reason: {type: string}
+        approver: {type: string, readOnly: true}
+        expiresAt: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time, readOnly: true}
+    VulnReportRow:
+      type: object
+      properties:
+        path: {type: string}
+        purl: {type: string}
+        digest: {type: string}
+        status: {type: string, enum: [clean, failed, excepted, pending]}
+        maxSeverity: {$ref: "#/components/schemas/Severity"}
+        findings: {type: array, items: {$ref: "#/components/schemas/VulnEvaluated"}}
+        violations: {type: array, items: {$ref: "#/components/schemas/VulnViolation"}}
+        evaluatedAt: {type: string, format: date-time}
+    VulnEvent:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        at: {type: string, format: date-time}
+        repository: {type: string}
+        path: {type: string}
+        purl: {type: string}
+        outcome: {type: string, enum: [blocked, reported]}
+        severity: {type: string}
+        advisories: {type: array, items: {type: string}}
+        rules: {type: array, items: {type: string}}
+        actor: {type: string, description: Only for admins and managers of the repository}
+        ip: {type: string, description: Only for admins and managers of the repository}
     Action:
       type: string
       enum: [read, annotate, deploy, delete, manage, scan-exception]

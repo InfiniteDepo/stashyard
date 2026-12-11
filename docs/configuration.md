@@ -67,6 +67,19 @@ remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
+vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities.md)
+  policy:                         # global policy; repositories override parts of it
+    mode: block                   # STASHYARD_VULN_MODE: block, report-only, off
+    severities: [critical, high]  # STASHYARD_VULN_SEVERITIES (comma-separated)
+    fixedOnly: null               # null: true for remote repositories, false otherwise
+    licenses: {allow: [], deny: []}
+    minAge: null                  # e.g. 72h
+  exceptionMaxLifetime: 365d      # STASHYARD_VULN_EXCEPTION_MAX_LIFETIME
+  osv:
+    url: https://osv-vulnerabilities.storage.googleapis.com   # STASHYARD_OSV_URL: OSV export base, a mirror,
+                                  # file:///dir for air-gapped installs, or empty to only import through the API
+    feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: all supported)
+    refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day

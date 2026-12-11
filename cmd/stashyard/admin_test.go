@@ -27,6 +27,7 @@ func startNode(t *testing.T) (string, string) {
 	cfg.Database.URL = dbURL
 	cfg.Storage.Filesystem.Path = t.TempDir()
 	cfg.Auth.InitialAdmin.Password = "initial admin password"
+	cfg.Vulnerabilities.OSV.URL = ""
 	a, err := app.New(context.Background(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

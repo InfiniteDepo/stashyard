@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // EnvPrefix is the prefix of every environment variable Stashyard reads.
@@ -41,6 +44,28 @@ type Config struct {
 	Jobs     Jobs      `yaml:"jobs"`
 	Remote   Remote    `yaml:"remote"`
 	Apply    Apply     `yaml:"apply"`
+	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
+	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
+}
+
+// Vulnerabilities configures the vulnerability gate.
+type Vulnerabilities struct {
+	// Policy is the global policy; repositories can override parts of it.
+	Policy repo.VulnPolicy `yaml:"policy"`
+	// ExceptionMaxLifetime caps how far ahead an exception may expire.
+	ExceptionMaxLifetime iam.Duration `yaml:"exceptionMaxLifetime"`
+	OSV                  OSV          `yaml:"osv"`
+}
+
+// OSV configures the OSV advisory feeds.
+type OSV struct {
+	// URL is the export base (<url>/<ecosystem>/all.zip): the public OSV bucket, a mirror, or file:///dir for an
+	// air-gapped directory. Empty disables refreshing; exports can still be imported with the API.
+	URL string `yaml:"url"`
+	// Feeds are the OSV ecosystems to import.
+	Feeds []string `yaml:"feeds"`
+	// RefreshInterval is how often feeds are checked for changes.
+	RefreshInterval time.Duration `yaml:"refreshInterval"`
 }
 
 // Apply configures configuration as code applied at startup.
@@ -157,6 +182,11 @@ func Default() Config {
 		},
 		Jobs:   Jobs{Workers: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4},
+		Vulnerabilities: Vulnerabilities{
+			Policy:               vuln.DefaultPolicy(),
+			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
+			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
+		},
 	}
 }
 
@@ -241,6 +271,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
 		"PUBLIC_URL":              &cfg.Server.PublicURL,
 		"APPLY_FILE":              &cfg.Apply.File,
+		"OSV_URL":                 &cfg.Vulnerabilities.OSV.URL,
+		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
 	}
 	for key, dst := range strs {
@@ -290,6 +322,28 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 
+	lists := map[string]*[]string{
+		"OSV_FEEDS":       &cfg.Vulnerabilities.OSV.Feeds,
+		"VULN_SEVERITIES": &cfg.Vulnerabilities.Policy.Severities,
+	}
+	for key, dst := range lists {
+		if v, ok := lookup(EnvPrefix + key); ok {
+			*dst = []string{}
+			for item := range strings.SplitSeq(v, ",") {
+				if item = strings.TrimSpace(item); item != "" {
+					*dst = append(*dst, item)
+				}
+			}
+		}
+	}
+	if v, ok := lookup(EnvPrefix + "VULN_EXCEPTION_MAX_LIFETIME"); ok {
+		d, err := iam.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("%sVULN_EXCEPTION_MAX_LIFETIME: %w", EnvPrefix, err)
+		}
+		cfg.Vulnerabilities.ExceptionMaxLifetime = iam.Duration(d)
+	}
+
 	durations := map[string]*time.Duration{
 		"SHUTDOWN_TIMEOUT":       &cfg.Server.ShutdownTimeout,
 		"READ_HEADER_TIMEOUT":    &cfg.Server.ReadHeaderTimeout,
@@ -299,6 +353,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"REMOTE_TIMEOUT":         &cfg.Remote.Timeout,
 		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
 		"SESSION_TTL":            &cfg.Auth.SessionTTL,
+		"OSV_REFRESH_INTERVAL":   &cfg.Vulnerabilities.OSV.RefreshInterval,
 		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
 		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
 	}
@@ -395,6 +450,26 @@ func (c Config) Validate() error {
 		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {
 			errs = append(errs, fmt.Errorf("auth.initialAdmin.password: %w", err))
 		}
+	}
+	v := c.Vulnerabilities
+	if err := v.Policy.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("vulnerabilities.policy: %w", err))
+	}
+	if v.ExceptionMaxLifetime <= 0 {
+		errs = append(errs, errors.New("vulnerabilities.exceptionMaxLifetime must be positive"))
+	}
+	if v.OSV.URL != "" {
+		if u, err := url.Parse(v.OSV.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "file") {
+			errs = append(errs, fmt.Errorf("vulnerabilities.osv.url %q must be an https://, http:// or file:// URL", v.OSV.URL))
+		}
+	}
+	for _, f := range v.OSV.Feeds {
+		if !vuln.ValidFeed(f) {
+			errs = append(errs, fmt.Errorf("vulnerabilities.osv.feeds: %q is not an OSV ecosystem name", f))
+		}
+	}
+	if v.OSV.RefreshInterval < 5*time.Minute {
+		errs = append(errs, errors.New("vulnerabilities.osv.refreshInterval must be at least 5m"))
 	}
 	if c.Server.PublicURL != "" {
 		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

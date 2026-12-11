@@ -39,6 +39,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // App is one running node.
@@ -56,6 +57,7 @@ type App struct {
 	IAM       *iam.Store
 	Audit     *audit.Log
 	Auth      *auth.Service
+	Vuln      *vuln.Gate
 	Server    *server.Server
 }
 
@@ -111,6 +113,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		if n > 0 {
 			log.Info("pruned expired sessions and keys", "count", n)
 		}
+		if err != nil {
+			return err
+		}
+		n, err = a.Vuln.Store().PruneEvents(ctx, vulnEventRetention)
+		if n > 0 {
+			log.Info("pruned vulnerability events", "count", n)
+		}
 		return err
 	})
 
@@ -142,6 +151,40 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
+		Policy:               cfg.Vulnerabilities.Policy,
+		ExceptionMaxLifetime: time.Duration(cfg.Vulnerabilities.ExceptionMaxLifetime),
+		PublicURL:            strings.TrimSuffix(cfg.Server.PublicURL, "/"),
+		Actor: func(r *http.Request) (string, string) {
+			name := "anonymous"
+			if p, err := a.Auth.Principal(r); err == nil {
+				name = p.Name()
+			}
+			return name, a.Auth.ClientIP(r)
+		},
+		Changed: func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Logger:  log,
+	})
+	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
+		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
+			URL: cfg.Vulnerabilities.OSV.URL, Feeds: cfg.Vulnerabilities.OSV.Feeds,
+		})
+		if changed {
+			a.enqueue(vuln.ReevaluateJobKind)
+		}
+		if err != nil {
+			// Feed errors are recorded per feed and retried at the next refresh; do not retry the whole job.
+			log.Warn("vulnerability feed refresh", "err", err)
+		}
+		return nil
+	})
+	a.Queue.Register(vuln.ReevaluateJobKind, func(ctx context.Context, _ jobs.Job) error {
+		n, newly, err := a.Vuln.Reevaluate(ctx)
+		if n > 0 {
+			log.Info("re-evaluated artifacts against vulnerability advisories", "count", n, "vulnerable", newly)
+		}
+		return err
+	})
 	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
 
 	a.Server = server.New(server.Options{
@@ -153,7 +196,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
-		CI: sso.NewCIExchange(a.IAM, nil), Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
@@ -163,7 +206,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		},
 	})
 	format.Mount(a.Server.Mux(), &format.Services{
-		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth, Log: log,
+		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
+		Gate: a.Vuln, Log: log,
 	})
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
@@ -175,6 +219,20 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 }
 
 const pruneJobKind = "jobs.prune"
+
+// vulnEventRetention is how long blocked and reported download events are kept.
+const vulnEventRetention = 90 * 24 * time.Hour
+
+// enqueue queues a job of kind unless one is already queued or running, and wakes a worker.
+func (a *App) enqueue(kind string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, ok, err := jobs.Enqueue(ctx, a.Pool, kind, struct{}{}, jobs.EnqueueOptions{UniqueKey: kind}); err != nil {
+		a.Log.Warn("enqueue job", "kind", kind, "err", err)
+	} else if ok {
+		a.Queue.Kick()
+	}
+}
 
 // bootstrapAdmin creates the configured initial admin if no enabled admin exists, once across the cluster.
 func (a *App) bootstrapAdmin(ctx context.Context) error {
@@ -271,6 +329,12 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	wg.Go(func() { a.Queue.Run(bgCtx) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
+	if a.Config.Vulnerabilities.OSV.URL != "" {
+		wg.Go(func() {
+			a.Queue.Schedule(bgCtx, "vuln-refresh", a.Config.Vulnerabilities.OSV.RefreshInterval, vuln.RefreshJobKind, struct{}{})
+		})
+	}
+	wg.Go(func() { a.Queue.Schedule(bgCtx, "vuln-reevaluate", 15*time.Minute, vuln.ReevaluateJobKind, struct{}{}) })
 
 	err := a.Server.Serve(ctx, ln)
 	stopBG()

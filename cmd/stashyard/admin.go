@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -32,6 +33,18 @@ Commands (through the REST API, as the signed-in user or -token):
   tokens list [-owner <user>] [-expiring-within 30d] [-q <name>]
   tokens revoke <id>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
+  vuln status                     Advisory feeds, database generation and the global policy
+  vuln refresh                    Refresh the advisory feeds now
+  vuln import -feed <ecosystem> -f <all.zip>   Import an OSV export (air-gapped installs)
+  vuln advisory <id>              An advisory by id or alias
+  vuln package <purl>             Known vulnerabilities of a package version
+  vuln check <repository> <path>  Evaluate a stored artifact against the repository's policy
+  vuln exceptions list [-expired]
+  vuln exceptions create -repository <r|*> (-package <purl> [-versions <constraint>] | -digest <sha256:...>)
+                         -advisories <id,...|*> [-rules license,min-age] -reason <text> -expires <30d>
+  vuln exceptions get <id> | delete <id>
+  vuln report <repository> [-failed] [-format json|csv]
+  vuln sbom <repository> [-format cyclonedx|spdx]
 
 Break-glass (directly against the database, using the node configuration):
   reset-password <user>           Set a local user's password (read from stdin), enable it and make it an admin
@@ -51,6 +64,9 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return nil
 	case "reset-password":
 		return resetPassword(ctx, rest, stdout, stderr, lookup)
+	}
+	if resource == "vuln" && len(rest) > 1 && rest[0] == "exceptions" {
+		rest = append([]string{"exceptions " + rest[1]}, rest[2:]...)
 	}
 	verb := ""
 	if resource != "audit" {
@@ -73,16 +89,39 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		externalNames = fs.String("external-names", "", "groups put: comma-separated SSO group names or ids")
 		description   = fs.String("description", "", "groups put: description")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
-		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target")
+		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
 		expiring      = fs.String("expiring-within", "", "tokens list: only keys expiring within this duration, e.g. 30d")
 		query         = fs.String("q", "", "tokens list: name contains")
 		actor         = fs.String("actor", "", "audit: only this actor")
 		action        = fs.String("action", "", "audit: only this action or action prefix, e.g. token")
 		since         = fs.String("since", "", "audit: entries at or after this RFC 3339 time")
-		format        = fs.String("format", "json", "audit: json, csv or jsonl")
+		format        = fs.String("format", "", "audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx")
+		feed          = fs.String("feed", "", "vuln import: the ecosystem of the export, e.g. npm")
+		expired       = fs.Bool("expired", false, "vuln exceptions list: include expired exceptions")
+		repository    = fs.String("repository", "", "vuln exceptions create: the repository, or * for all (admin)")
+		pkg           = fs.String("package", "", "vuln exceptions create: package URL without a version")
+		versions      = fs.String("versions", "", "vuln exceptions create: version constraint, e.g. \"<4.17.21\"")
+		digest        = fs.String("digest", "", "vuln exceptions create: artifact digest instead of a package")
+		advisories    = fs.String("advisories", "", "vuln exceptions create: comma-separated advisory ids, or *")
+		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age)")
+		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted")
+		expires       = fs.String("expires", "30d", "vuln exceptions create: lifetime, e.g. 30d")
+		failedOnly    = fs.Bool("failed", false, "vuln report: only artifacts failing the policy")
 	)
-	if err := fs.Parse(rest); err != nil {
+	// Accept flags after positional arguments too, as in "vuln report libs -format csv".
+	var positional []string
+	for {
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		rest = fs.Args()[1:]
+	}
+	if err := fs.Parse(append([]string{"--"}, positional...)); err != nil {
 		return err
 	}
 	c, err := cf.client(lookup)
@@ -213,7 +252,88 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return err
 		}
 		return show("DELETE", "/api/v1/tokens/"+id, nil)
+	case "vuln status":
+		return show("GET", "/api/v1/vulnerabilities/status", nil)
+	case "vuln refresh":
+		return show("POST", "/api/v1/vulnerabilities/refresh", nil)
+	case "vuln import":
+		if *feed == "" || *file == "" {
+			return errors.New("vuln import needs -feed <ecosystem> and -f <all.zip>")
+		}
+		f, err := os.Open(*file) //nolint:gosec // G304: the user names the file.
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		return show("POST", "/api/v1/vulnerabilities/import?"+url.Values{"feed": {*feed}}.Encode(), upload{f})
+	case "vuln advisory":
+		id, err := arg()
+		if err != nil {
+			return err
+		}
+		return show("GET", "/api/v1/vulnerabilities/advisories/"+id, nil)
+	case "vuln package":
+		if fs.NArg() != 1 {
+			return errors.New("vuln package needs a package URL, e.g. pkg:npm/lodash@4.17.20")
+		}
+		return show("GET", "/api/v1/vulnerabilities/packages?"+url.Values{"purl": {fs.Arg(0)}}.Encode(), nil)
+	case "vuln check":
+		if fs.NArg() != 2 {
+			return errors.New("vuln check needs a repository and a path")
+		}
+		return show("GET", "/api/v1/repositories/"+url.PathEscape(fs.Arg(0))+"/vulnerabilities/check?"+
+			url.Values{"path": {fs.Arg(1)}}.Encode(), nil)
+	case "vuln exceptions list":
+		q := ""
+		if *expired {
+			q = "?expired=true"
+		}
+		return show("GET", "/api/v1/vulnerabilities/exceptions"+q, nil)
+	case "vuln exceptions get", "vuln exceptions delete":
+		id, err := arg()
+		if err != nil {
+			return err
+		}
+		if verb == "exceptions get" {
+			return show("GET", "/api/v1/vulnerabilities/exceptions/"+id, nil)
+		}
+		return show("DELETE", "/api/v1/vulnerabilities/exceptions/"+id, nil)
+	case "vuln exceptions create":
+		life, err := iam.ParseDuration(*expires)
+		if err != nil {
+			return fmt.Errorf("-expires: %w", err)
+		}
+		in := map[string]any{"repository": *repository, "package": *pkg, "versions": *versions, "digest": *digest,
+			"advisories": split(*advisories), "rules": split(*rules), "reason": *reason,
+			"expiresAt": time.Now().Add(life).UTC().Format(time.RFC3339)}
+		return show("POST", "/api/v1/vulnerabilities/exceptions", in)
+	case "vuln report":
+		if fs.NArg() != 1 {
+			return errors.New("vuln report needs a repository")
+		}
+		q := url.Values{}
+		if *failedOnly {
+			q.Set("status", "failed")
+		}
+		path := "/api/v1/repositories/" + url.PathEscape(fs.Arg(0)) + "/vulnerabilities"
+		if *format == "csv" {
+			q.Set("format", "csv")
+			return c.do(ctx, "GET", path+"?"+q.Encode(), nil, nil, stdout)
+		}
+		return show("GET", path+"?"+q.Encode(), nil)
+	case "vuln sbom":
+		if fs.NArg() != 1 {
+			return errors.New("vuln sbom needs a repository")
+		}
+		q := url.Values{}
+		if *format != "" {
+			q.Set("format", *format)
+		}
+		return c.do(ctx, "GET", "/api/v1/repositories/"+url.PathEscape(fs.Arg(0))+"/sbom?"+q.Encode(), nil, nil, stdout)
 	case "audit ":
+		if *format == "" {
+			*format = "json"
+		}
 		q := url.Values{"format": {*format}}
 		for k, v := range map[string]string{"actor": *actor, "action": *action, "since": *since} {
 			if v != "" {

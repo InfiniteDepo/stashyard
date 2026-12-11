@@ -218,3 +218,17 @@ func TestDurationJSON(t *testing.T) {
 		t.Errorf("marshal = %s", b)
 	}
 }
+
+// An empty severities list means "count none" and must survive JSON and copies; null inherits the global list.
+func TestVulnSeveritiesEmptyIsKept(t *testing.T) {
+	var p repo.VulnPolicy
+	if err := json.Unmarshal([]byte(`{"severities":[]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Clone(); c.Severities == nil {
+		t.Error("Clone dropped the empty list")
+	}
+	if b, _ := json.Marshal(p); !strings.Contains(string(b), `"severities":[]`) {
+		t.Errorf("marshal = %s", b)
+	}
+}

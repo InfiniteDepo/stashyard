@@ -11,11 +11,17 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-// ServeArtifact streams an artifact to the client with constant memory. It supports HEAD, conditional requests
-// on the digest ETag, and single byte ranges.
-func ServeArtifact(w http.ResponseWriter, r *http.Request, svc *Services, a *artifact.Artifact) {
+// ServeArtifact streams an artifact to the client with constant memory, after the vulnerability gate allows it.
+// It supports HEAD, conditional requests on the digest ETag, and single byte ranges.
+// rp is the repository the client asked for (for a virtual repository, not the member holding the file): its
+// vulnerability policy decides whether the download is allowed.
+func ServeArtifact(w http.ResponseWriter, r *http.Request, svc *Services, rp *repo.Repository, a *artifact.Artifact) {
+	if svc.Gate != nil && !svc.Gate.Guard(w, r, rp, a) {
+		return
+	}
 	etag := `"` + a.Digest + `"`
 	h := w.Header()
 	h.Set("ETag", etag)

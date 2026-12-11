@@ -15,6 +15,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // Services is everything the core offers a format. Formats never use SQL or the storage driver directly.
@@ -25,7 +26,9 @@ type Services struct {
 	Fetcher   *remote.Fetcher
 	Auth      auth.Authorizer
 	Audit     auth.Auditor
-	Log       *slog.Logger
+	// Gate is the vulnerability gate; ServeArtifact consults it. Nil disables it (tests).
+	Gate *vuln.Gate
+	Log  *slog.Logger
 }
 
 // Format is a package format.

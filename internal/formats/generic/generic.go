@@ -6,7 +6,9 @@
 //	PUT      /generic/<repo>/<path>   upload (local, or virtual with a default deploy target)
 //	DELETE   /generic/<repo>/<path>   delete (local)
 //
-// Uploads may send X-Checksum-Sha256 (hex) to have the content verified before it is stored.
+// Uploads may send X-Checksum-Sha256 (hex) to have the content verified before it is stored, and
+// X-Stashyard-Package (a package URL) with optional X-Stashyard-Package-Licenses and X-Stashyard-Package-Published
+// so the vulnerability gate checks downloads of the file.
 package generic
 
 import (
@@ -16,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -26,6 +29,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // Name is the format identifier.
@@ -85,7 +89,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, err)
 		return
 	}
-	format.ServeArtifact(w, r, h.svc, a)
+	format.ServeArtifact(w, r, h.svc, rp, a)
 }
 
 // resolve finds the artifact at path, fetching it from the upstream for remote repositories.
@@ -222,6 +226,11 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	pkg, err := packageFromHeaders(r.Header)
+	if err != nil {
+		httpx.Error(w, h.svc.Log, err)
+		return
+	}
 	u, err := h.svc.Blobs.Ingest(r.Context(), r.Body, exp)
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
@@ -230,10 +239,14 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{
 		ContentType: r.Header.Get("Content-Type"),
 		Overwrite:   rp.Local.AllowOverwrite,
+		Package:     pkg,
 	})
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
 		return
+	}
+	if pkg != nil && h.svc.Gate != nil {
+		h.svc.Gate.Changed()
 	}
 	h.svc.Log.Info("artifact uploaded", "repo", rp.Name, "path", path, "digest", a.Digest, "size", a.Size)
 	h.svc.Audit.Audit(r, "artifact.upload", rp.Name+"/"+path, true, map[string]any{"digest": a.Digest, "size": a.Size})
@@ -257,4 +270,47 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request) {
 	h.svc.Log.Info("artifact deleted", "repo", rp.Name, "path", path)
 	h.svc.Audit.Audit(r, "artifact.delete", rp.Name+"/"+path, true, nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Package headers let a generic upload declare what package version the file is, so the vulnerability gate can
+// check it: X-Stashyard-Package is a package URL with a version (pkg:npm/lodash@4.17.21), and the optional
+// X-Stashyard-Package-Licenses (comma-separated SPDX ids) and X-Stashyard-Package-Published (RFC 3339) feed the
+// license and minimum-age rules.
+const (
+	headerPackage   = "X-Stashyard-Package"
+	headerLicenses  = "X-Stashyard-Package-Licenses"
+	headerPublished = "X-Stashyard-Package-Published"
+)
+
+func packageFromHeaders(h http.Header) (*artifact.Package, error) {
+	raw, lic, pub := h.Get(headerPackage), h.Get(headerLicenses), h.Get(headerPublished)
+	if raw == "" && lic == "" && pub == "" {
+		return nil, nil
+	}
+	pkg := &artifact.Package{}
+	if raw != "" {
+		// Only coordinates the gate can check are accepted, so nothing is stored that would be served unchecked.
+		p, err := vuln.ParsePURL(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w (expected a package URL with a version, e.g. pkg:npm/lodash@4.17.21)",
+				httpx.ErrBadRequest, headerPackage, err)
+		}
+		pkg.PURL = p.PURL
+	}
+	for l := range strings.SplitSeq(lic, ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			if len(l) > 64 || strings.ContainsAny(l, " \t\r\n") {
+				return nil, fmt.Errorf("%w: %s: %q is not an SPDX license id", httpx.ErrBadRequest, headerLicenses, l)
+			}
+			pkg.Licenses = append(pkg.Licenses, l)
+		}
+	}
+	if pub != "" {
+		t, err := time.Parse(time.RFC3339, pub)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s must be an RFC 3339 time", httpx.ErrBadRequest, headerPublished)
+		}
+		pkg.PublishedAt = &t
+	}
+	return pkg, nil
 }

@@ -1,0 +1,133 @@
+# Vulnerability gate
+
+Stashyard checks every download against vulnerability advisories and a policy. A download that breaks the policy
+is refused (or only reported, in report-only mode), on every node at once, as soon as an advisory arrives.
+
+## How it works
+
+- **Advisories** come from [OSV](https://osv.dev): each configured ecosystem's `all.zip` export is downloaded,
+  imported into PostgreSQL and refreshed every hour (only when the export changed). The default feeds cover npm,
+  PyPI, Maven, Go, crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu,
+  Alpine, AlmaLinux and Rocky Linux.
+- **Packages** are identified by a [package URL](https://github.com/package-url/purl-spec) stored with the
+  artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
+  record it automatically; for generic files, send it with the upload (see below).
+- **Matching** follows OSV range semantics with each ecosystem's own version ordering (semver, npm, PEP 440, Maven,
+  RubyGems, Debian, Alpine, RPM). Advisories describing the same issue (a GHSA and its CVE) are merged into one
+  finding, named by the CVE when there is one.
+- **Severity** is the advisory's own rating, otherwise computed from its CVSS v3 or v4 vector, otherwise the
+  distribution's priority; findings with no rating are `unknown`. Advisories scored only with CVSS v2 count as
+  `unknown` too. Many Debian and Alpine advisories carry no severity, so the default policy
+  (`[critical, high]`) lets them pass: add `unknown` to `severities` to block them.
+
+Blocking is checked live at download time, so a version that becomes vulnerable is blocked as soon as the advisory
+is imported. A background job also re-evaluates stored artifacts after each change, for the reports.
+
+## Policy
+
+The global policy is in the [configuration](configuration.md); each repository can override any part of it with
+its `vulnerabilities` field (API or [config as code](config-as-code.md)):
+
+```yaml
+repositories:
+  - name: npm-remote
+    format: npm
+    kind: remote
+    vulnerabilities:
+      mode: block                  # block, report-only or off
+      severities: [critical, high] # severities that fail the policy: critical, high, medium, low, unknown
+      fixedOnly: true              # count only vulnerabilities that have a fixed version
+      licenses:                    # SPDX ids, case-insensitive
+        deny: [AGPL-3.0-only]
+        allow: []                  # when set, any other license fails
+      minAge: 72h                  # refuse versions published less than this long ago
+```
+
+| Setting | Default |
+| --- | --- |
+| `mode` | `block` |
+| `severities` | `[critical, high]` |
+| `fixedOnly` | `true` for remote repositories, `false` otherwise |
+| `licenses` | none |
+| `minAge` | none |
+
+With `fixedOnly` (the default for remote repositories), a vulnerability with no fixed version does not count. That
+includes advisories that list affected versions one by one, without a range that names a fix.
+
+A virtual repository applies its own policy to what it serves, whichever member holds the artifact. When the gate
+cannot reach the advisory database, downloads fail with `503` rather than being let through.
+
+### What clients see
+
+A blocked download gets `403 Forbidden` with the `X-Stashyard-Blocked: vulnerability-policy` header and a message
+package managers print, naming the package, the advisories and a link to the details:
+
+```json
+{"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or ask someone with the scan-exception permission on npm-remote to add an exception.",
+ "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
+```
+
+## Exceptions
+
+An exception accepts a known risk for a while. It names:
+
+- a repository, or `*` for all (admins only);
+- a package URL without a version (`pkg:npm/lodash`) with an optional version constraint
+  (`<4.17.21`, `>=1.2, <1.3`, `=1.2.3`), or an artifact digest (`sha256:...`);
+- the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`). When a
+  finding carries several CVE ids, every one of them must be listed: accepting one never waives another;
+- a reason, and an expiry no more than `vulnerabilities.exceptionMaxLifetime` ahead (365 days by default).
+
+Exceptions apply to downloads through the repository they name: for content served through a virtual repository,
+create the exception on the virtual repository (or `*`). Creating or deleting one needs the `scan-exception`
+permission on the repository. Every change is in the audit log
+with the approver.
+
+```sh
+stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/lodash -versions "<4.17.21" \
+  -advisories CVE-2021-23337 -reason "template() is not used with untrusted input" -expires 30d
+```
+
+## Uploading generic files with package coordinates
+
+```sh
+curl -u admin:$TOKEN -T lodash-4.17.20.tgz \
+  -H "X-Stashyard-Package: pkg:npm/lodash@4.17.20" \
+  -H "X-Stashyard-Package-Licenses: MIT" \
+  -H "X-Stashyard-Package-Published: 2020-08-13T00:00:00Z" \
+  http://localhost:8080/generic/files/lodash-4.17.20.tgz
+```
+
+Files without coordinates are not checked. The coordinates are trusted as given: anyone who can deploy to the
+repository decides what package a file is, so a wrong or missing package URL hides a vulnerable file from the gate.
+Uploads with package URLs the gate cannot check (an unsupported type, a missing version or distro) are refused
+with `400`.
+
+## Reports and SBOMs
+
+```sh
+stashyard admin vuln check npm-remote lodash/-/lodash-4.17.20.tgz   # one artifact, with the policy decision
+stashyard admin vuln package pkg:npm/lodash@4.17.20                 # any package version, stored or not
+stashyard admin vuln report npm-remote -failed -format csv          # every artifact failing the policy
+stashyard admin vuln sbom npm-remote -format cyclonedx              # CycloneDX 1.6 (or spdx: SPDX 2.3)
+```
+
+The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
+([OpenAPI](../api/openapi.yaml)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
+report beyond that. Blocked and reported downloads (not `HEAD` requests) are recorded as events
+(`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
+of a repository see its events without the user and IP address; admins and the repository's managers see those
+too. Deleting a repository deletes its exceptions. A virtual repository's report
+and SBOM cover the artifacts it stores itself (cached remote content), not its members'.
+
+## Air-gapped installs
+
+Copy the OSV exports (`<ecosystem>/all.zip`) to a directory on every node and set
+`vulnerabilities.osv.url: file:///var/lib/stashyard/osv`, or set the URL to empty and upload exports through the API:
+
+```sh
+stashyard admin vuln import -feed npm -f npm-all.zip
+stashyard admin vuln status    # feeds, advisory counts, last refresh and errors
+```
+
+A mirror of the OSV bucket over HTTPS works too: set `vulnerabilities.osv.url` to its base URL.

@@ -41,6 +41,11 @@ x-node: &node
     # Local-only key. Generate your own with: openssl rand -base64 32
     STASHYARD_SECRETS_KEY: ${STASHYARD_SECRETS_KEY:-bG9jYWwtb25seS1kZXYta2V5LWRvLW5vdC11c2UhISE=}
     STASHYARD_SHUTDOWN_TIMEOUT: 10s
+    # Only a few advisory feeds, to keep local evaluation light; the default without this is every supported
+    # ecosystem (docs/vulnerabilities.md).
+    STASHYARD_OSV_FEEDS: ${STASHYARD_OSV_FEEDS:-npm,PyPI,Maven}
+    # Set to an empty value to skip downloading advisories (CI does, to stay off the network).
+    STASHYARD_OSV_URL: ${STASHYARD_OSV_URL-https://osv-vulnerabilities.storage.googleapis.com}
 
 services:
   postgres:

@@ -40,6 +40,20 @@ type Artifact struct {
 	UpdatedAt        time.Time       `json:"updatedAt"`
 	LastDownloadedAt *time.Time      `json:"lastDownloadedAt,omitempty"`
 	DownloadCount    int64           `json:"downloadCount"`
+	// PURL is the package URL of the artifact's package version, if the format knows it. The vulnerability gate
+	// checks artifacts that have one.
+	PURL string `json:"purl,omitempty"`
+	// Licenses are SPDX identifiers of the package, if known.
+	Licenses []string `json:"licenses,omitempty"`
+	// PublishedAt is when the package version was published upstream, if known.
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+}
+
+// Package describes the package version an artifact holds.
+type Package struct {
+	PURL        string
+	Licenses    []string
+	PublishedAt *time.Time
 }
 
 // ValidatePath checks an artifact path: relative, slash-separated, no empty, "." or ".." segments, no control
@@ -90,6 +104,8 @@ type PutOptions struct {
 	ContentType string
 	Overwrite   bool
 	Metadata    json.RawMessage
+	// Package, if set, records the package coordinates for the vulnerability gate.
+	Package *Package
 }
 
 // Put commits an ingested upload as the artifact at path, in one transaction: when Put returns, the artifact is
@@ -105,19 +121,33 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 	if opts.Metadata == nil {
 		opts.Metadata = json.RawMessage("{}")
 	}
+	pkg := opts.Package
+	if pkg == nil {
+		pkg = &Package{}
+	}
+	var purl *string
+	if pkg.PURL != "" {
+		purl = &pkg.PURL
+	}
+	licenses := pkg.Licenses
+	if licenses == nil {
+		licenses = []string{}
+	}
 	var a *Artifact
 	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
 		if err := s.blobs.Commit(ctx, tx, u); err != nil {
 			return err
 		}
-		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata)
-			VALUES ($1, $2, $3, $4, $5, $6)`
+		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
+			published_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 		if opts.Overwrite {
 			q += ` ON CONFLICT (repository_id, path) DO UPDATE SET blob_digest = excluded.blob_digest,
 				size = excluded.size, content_type = excluded.content_type, metadata = excluded.metadata,
+				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
 				updated_at = now()`
 		}
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata)
+		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata,
+			purl, licenses, pkg.PublishedAt)
 		got, err := scan(row)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
@@ -131,18 +161,33 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 	return a, nil
 }
 
-const columns = `id, repository_id, path, blob_digest, size, content_type, metadata, created_at, updated_at,
-	last_downloaded_at, download_count`
+var columns = ColumnsOf("")
 
-func scan(row pgx.Row) (*Artifact, error) {
+// ColumnsOf returns the column list Scan expects, qualified by a table alias such as "a." (or "" for none), for
+// queries in other packages that join artifacts.
+func ColumnsOf(alias string) string {
+	return alias + "id, " + alias + "repository_id, " + alias + "path, " + alias + "blob_digest, " + alias + "size, " +
+		alias + "content_type, " + alias + "metadata, " + alias + "created_at, " + alias + "updated_at, " +
+		alias + "last_downloaded_at, " + alias + "download_count, coalesce(" + alias + "purl, ''), " +
+		alias + "licenses, " + alias + "published_at"
+}
+
+func scan(row pgx.Row, extra ...any) (*Artifact, error) {
 	var a Artifact
-	err := row.Scan(&a.ID, &a.RepositoryID, &a.Path, &a.Digest, &a.Size, &a.ContentType, &a.Metadata,
-		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount)
+	err := row.Scan(append([]any{&a.ID, &a.RepositoryID, &a.Path, &a.Digest, &a.Size, &a.ContentType, &a.Metadata,
+		&a.CreatedAt, &a.UpdatedAt, &a.LastDownloadedAt, &a.DownloadCount, &a.PURL, &a.Licenses, &a.PublishedAt},
+		extra...)...)
 	if err != nil {
 		return nil, err
 	}
+	if len(a.Licenses) == 0 {
+		a.Licenses = nil
+	}
 	return &a, nil
 }
+
+// ScanWith reads a row selected with ColumnsOf followed by extra columns, which are scanned into extra.
+func ScanWith(row pgx.Row, extra ...any) (*Artifact, error) { return scan(row, extra...) }
 
 // Get returns the artifact at path.
 func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, error) {

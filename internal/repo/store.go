@@ -21,6 +21,9 @@ import (
 // Topic is the notification topic for repository changes.
 const Topic = "repo"
 
+// vulnTopic is vuln.Topic (which imports this package), published when deleting a repository removes exceptions.
+const vulnTopic = "vuln"
+
 // cacheTTL bounds how stale a node's view of a repository can be if a notification is missed.
 const cacheTTL = 30 * time.Second
 
@@ -214,6 +217,16 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		}
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("%w: %s", ErrNotFound, name)
+		}
+		// Vulnerability exceptions name repositories; they must not carry over to a new repository of the same name.
+		tag, err = tx.Exec(ctx, "DELETE FROM vuln_exceptions WHERE repository = $1", name)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			if err := notify.Publish(ctx, tx, vulnTopic, name); err != nil {
+				return err
+			}
 		}
 		return notify.Publish(ctx, tx, Topic, name)
 	})

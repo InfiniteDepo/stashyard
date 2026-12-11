@@ -25,6 +25,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/sso"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // GCJobKind is the job that runs blob garbage collection.
@@ -43,6 +44,8 @@ type Deps struct {
 	Audit     *audit.Log
 	SSO       *sso.SSO
 	CI        *sso.CIExchange
+	// Vuln is the vulnerability gate; nil leaves out its endpoints.
+	Vuln *vuln.Gate
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens is the API key lifetime policy.
@@ -70,6 +73,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerIdentity(mux)
 	a.registerTokens(mux)
 	a.registerAudit(mux)
+	a.registerVuln(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such API endpoint"})
 	})

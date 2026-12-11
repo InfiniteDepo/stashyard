@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func osvZip(t *testing.T, records ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i, r := range records {
+		w, err := zw.Create(fmt.Sprintf("r%d.json", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func osvRecord(id, alias, name, severity, fixed string) string {
+	events := `[{"introduced":"0"}]`
+	if fixed != "" {
+		events = `[{"introduced":"0"},{"fixed":"` + fixed + `"}]`
+	}
+	return `{"id":"` + id + `","aliases":["` + alias + `"],"modified":"2026-11-01T00:00:00Z","summary":"Problem in ` + name +
+		`","database_specific":{"severity":"` + severity + `"},"affected":[{"package":{"ecosystem":"npm","name":"` + name +
+		`"},"ranges":[{"type":"SEMVER","events":` + events + `}]}]}`
+}
+
+func uploadPkg(t *testing.T, base, repo, path, purl string, extra map[string]string) {
+	t.Helper()
+	h := map[string]string{"Authorization": "Bearer " + token, "X-Stashyard-Package": purl}
+	for k, v := range extra {
+		h[k] = v
+	}
+	mustDo(t, 201, "PUT", base+"/generic/"+repo+"/"+path, "content of "+purl, h)
+}
+
+// TestVulnerabilityGate covers advisories import, blocking across nodes, exceptions with their permission, report-only
+// mode, rules, events, reports, SBOMs and blocking of newly vulnerable versions.
+func TestVulnerabilityGate(t *testing.T) {
+	nodes := cluster(t, 2)
+	a, b := nodes[0].url, nodes[1].url
+	feed := osvZip(t, osvRecord("GHSA-35jh-r3h4-6jhm", "CVE-2021-23337", "lodash", "HIGH", "4.17.21"),
+		osvRecord("GHSA-low0-0000-0000", "CVE-2020-0001", "lodash", "LOW", "4.17.19"))
+	var imp struct{ Advisories int }
+	r := do(t, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", bytes.NewReader(feed), admin)
+	if r.code != 200 {
+		t.Fatalf("import: %d %s", r.code, r.body)
+	}
+	r.json(t, &imp)
+	if imp.Advisories != 2 {
+		t.Fatalf("imported %d", imp.Advisories)
+	}
+	createRepo(t, a, `{"name":"js","format":"generic","kind":"local","anonymousRead":true}`)
+	uploadPkg(t, a, "js", "lodash/4.17.20/lodash.tgz", "pkg:npm/lodash@4.17.20", nil)
+	uploadPkg(t, a, "js", "lodash/4.17.21/lodash.tgz", "pkg:npm/lodash@4.17.21", nil)
+	mustDo(t, 201, "PUT", a+"/generic/js/readme.txt", "no package", admin)
+	mustDo(t, 400, "PUT", a+"/generic/js/bad.tgz", "x", map[string]string{"Authorization": "Bearer " + token,
+		"X-Stashyard-Package": "lodash 1.0"})
+	// Coordinates the gate cannot check are refused rather than stored and served unchecked.
+	if r := mustDo(t, 400, "PUT", a+"/generic/js/thing.bin", "x", map[string]string{"Authorization": "Bearer " + token,
+		"X-Stashyard-Package": "pkg:generic/thing@1.0"}); !strings.Contains(string(r.body), "unsupported package type") {
+		t.Errorf("unsupported purl = %s", r.body)
+	}
+
+	// Blocked on both nodes, with a message clients can show; HEAD too.
+	for _, base := range []string{a, b} {
+		r := mustDo(t, 403, "GET", base+"/generic/js/lodash/4.17.20/lodash.tgz", "", nil)
+		var body struct {
+			Error           string
+			Vulnerabilities struct {
+				Blocked  bool
+				Findings []struct {
+					ID      string
+					Counted bool
+				}
+			}
+		}
+		r.json(t, &body)
+		if !strings.Contains(body.Error, "CVE-2021-23337 (high, fixed in 4.17.21)") || !body.Vulnerabilities.Blocked ||
+			r.hdr.Get("X-Stashyard-Blocked") != "vulnerability-policy" || len(body.Vulnerabilities.Findings) != 1 {
+			t.Fatalf("blocked body = %s", r.body)
+		}
+	}
+	mustDo(t, 403, "HEAD", a+"/generic/js/lodash/4.17.20/lodash.tgz", "", nil)
+	mustDo(t, 200, "GET", a+"/generic/js/lodash/4.17.21/lodash.tgz", "", nil)
+	mustDo(t, 200, "GET", a+"/generic/js/readme.txt", "", nil)
+
+	// Package lookups and the check endpoint.
+	var pf struct{ Findings []struct{ ID string } }
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/packages?purl=pkg:npm/lodash@4.17.18", "", admin).json(t, &pf)
+	if len(pf.Findings) != 2 || pf.Findings[0].ID != "CVE-2021-23337" {
+		t.Errorf("package findings = %+v", pf)
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/advisories/CVE-2021-23337", "", admin)
+	mustDo(t, 401, "GET", a+"/api/v1/vulnerabilities/advisories/CVE-2021-23337", "", nil)
+	var dec struct{ Blocked bool }
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities/check?path=lodash/4.17.20/lodash.tgz", "", nil).json(t, &dec)
+	if !dec.Blocked {
+		t.Error("check endpoint does not report the block")
+	}
+
+	// Exceptions need the scan-exception permission on the repository.
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"dev","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"sec","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"js-sec","repositories":["js"],
+		"grants":[{"user":"sec","actions":["scan-exception"]},{"user":"dev","actions":["read"]}]}`, admin)
+	exp := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	excBody := `{"repository":"js","package":"pkg:npm/lodash","versions":"<4.17.21","advisories":["GHSA-35jh-r3h4-6jhm"],
+		"reason":"only used in tests","expiresAt":"` + exp + `"}`
+	devAuth := map[string]string{"Authorization": "Basic " + basic("dev", userPW)}
+	secAuth := map[string]string{"Authorization": "Basic " + basic("sec", userPW)}
+	mustDo(t, 403, "POST", a+"/api/v1/vulnerabilities/exceptions", excBody, devAuth)
+	mustDo(t, 403, "POST", a+"/api/v1/vulnerabilities/exceptions", strings.Replace(excBody, `"js"`, `"*"`, 1), secAuth)
+	var exc struct {
+		ID       int64
+		Approver string
+	}
+	mustDo(t, 201, "POST", a+"/api/v1/vulnerabilities/exceptions", excBody, secAuth).json(t, &exc)
+	if exc.Approver != "sec" {
+		t.Errorf("approver = %q", exc.Approver)
+	}
+	eventually(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz") // the other node sees it after NOTIFY
+	var el struct{ Exceptions []struct{ ID int64 } }
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/exceptions", "", devAuth).json(t, &el)
+	if len(el.Exceptions) != 1 {
+		t.Errorf("dev sees %+v", el)
+	}
+	mustDo(t, 200, "GET", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", devAuth)
+	mustDo(t, 403, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", devAuth)
+	mustDo(t, 204, "DELETE", fmt.Sprintf("%s/api/v1/vulnerabilities/exceptions/%d", a, exc.ID), "", secAuth)
+	eventually(t, 403, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz")
+
+	// Report-only serves the download and records it.
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true,
+		"vulnerabilities":{"mode":"report-only"}}`, admin)
+	eventually(t, 200, "GET", b+"/generic/js/lodash/4.17.20/lodash.tgz") // config reaches b through NOTIFY
+	mustDo(t, 400, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local",
+		"vulnerabilities":{"mode":"sometimes"}}`, admin)
+
+	// License and minimum-age rules.
+	createRepo(t, a, `{"name":"strict","format":"generic","kind":"local","anonymousRead":true,
+		"vulnerabilities":{"licenses":{"deny":["AGPL-3.0-only"]},"minAge":"48h"}}`)
+	uploadPkg(t, a, "strict", "a.tgz", "pkg:npm/left-pad@1.3.0", map[string]string{"X-Stashyard-Package-Licenses": "AGPL-3.0-only"})
+	uploadPkg(t, a, "strict", "b.tgz", "pkg:npm/left-pad@1.3.1", map[string]string{
+		"X-Stashyard-Package-Published": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	uploadPkg(t, a, "strict", "c.tgz", "pkg:npm/left-pad@1.3.2", map[string]string{"X-Stashyard-Package-Licenses": "MIT",
+		"X-Stashyard-Package-Published": time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)})
+	if r := mustDo(t, 403, "GET", a+"/generic/strict/a.tgz", "", nil); !strings.Contains(string(r.body), "AGPL-3.0-only is denied") {
+		t.Errorf("license block = %s", r.body)
+	}
+	if r := mustDo(t, 403, "GET", a+"/generic/strict/b.tgz", "", nil); !strings.Contains(string(r.body), "minimum age") {
+		t.Errorf("min-age block = %s", r.body)
+	}
+	mustDo(t, 200, "GET", a+"/generic/strict/c.tgz", "", nil)
+	mustDo(t, 400, "PUT", a+"/generic/strict/d.tgz", "x", map[string]string{"Authorization": "Bearer " + token,
+		"X-Stashyard-Package-Published": "yesterday"})
+
+	// Events: admins see all, readers see their repository's.
+	var evs struct {
+		Events []struct{ Outcome, Repository, Actor, IP string }
+	}
+	waitFor(t, func() bool {
+		mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events", "", admin).json(t, &evs)
+		return len(evs.Events) >= 6
+	})
+	outcomes := map[string]int{}
+	for _, e := range evs.Events {
+		outcomes[e.Outcome]++
+	}
+	if outcomes["reported"] != 1 || outcomes["blocked"] < 5 || evs.Events[0].IP == "" {
+		t.Errorf("events = %+v", evs.Events)
+	}
+	mustDo(t, 403, "GET", a+"/api/v1/vulnerabilities/events", "", devAuth)
+	// Readers see their repository's events, but not who downloaded or from where.
+	evs.Events = nil
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events?repository=js", "", devAuth).json(t, &evs)
+	if len(evs.Events) == 0 || evs.Events[0].IP != "" || evs.Events[0].Actor != "" {
+		t.Errorf("reader events = %+v", evs.Events)
+	}
+	var sum struct {
+		Buckets []struct{ Blocked, Reported int }
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/events/summary?interval=hour", "", admin).json(t, &sum)
+	if len(sum.Buckets) == 0 || sum.Buckets[len(sum.Buckets)-1].Reported != 1 {
+		t.Errorf("summary = %+v", sum)
+	}
+	mustDo(t, 400, "GET", a+"/api/v1/vulnerabilities/events/summary?interval=week", "", admin)
+
+	// Reports, once uploads have been evaluated in the background.
+	type row struct {
+		Path, Status, MaxSeverity string
+	}
+	var rep struct{ Artifacts []row }
+	waitFor(t, func() bool {
+		mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities", "", devAuth).json(t, &rep)
+		return len(rep.Artifacts) == 2 && rep.Artifacts[0].Status != "pending" && rep.Artifacts[1].Status != "pending"
+	})
+	if rep.Artifacts[0].Status != "failed" || rep.Artifacts[0].MaxSeverity != "high" || rep.Artifacts[1].Status != "clean" {
+		t.Errorf("report = %+v", rep.Artifacts)
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities?status=failed", "", devAuth).json(t, &rep)
+	if len(rep.Artifacts) != 1 {
+		t.Errorf("failed only = %+v", rep.Artifacts)
+	}
+	csvBody := mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities?format=csv", "", devAuth).body
+	if !bytes.Contains(csvBody, []byte("CVE-2021-23337")) || !bytes.HasPrefix(csvBody, []byte("path,purl,status")) {
+		t.Errorf("csv = %s", csvBody)
+	}
+	var bom struct {
+		BOMFormat       string `json:"bomFormat"`
+		Components      []struct{ PURL string }
+		Vulnerabilities []struct {
+			ID      string
+			Affects []struct{ Ref string }
+		}
+	}
+	r = mustDo(t, 200, "GET", a+"/api/v1/repositories/js/sbom", "", devAuth)
+	if err := json.Unmarshal(r.body, &bom); err != nil || bom.BOMFormat != "CycloneDX" || len(bom.Components) != 2 ||
+		len(bom.Vulnerabilities) != 1 || bom.Vulnerabilities[0].Affects[0].Ref != "pkg:npm/lodash@4.17.20" {
+		t.Errorf("cyclonedx = %s", r.body)
+	}
+	if r := mustDo(t, 200, "GET", a+"/api/v1/repositories/js/sbom?format=spdx", "", devAuth); !bytes.Contains(r.body, []byte(`"SPDX-2.3"`)) ||
+		!bytes.Contains(r.body, []byte("pkg:npm/lodash@4.17.21")) || r.hdr.Get("Content-Type") != "application/spdx+json" {
+		t.Errorf("spdx = %s", r.body)
+	}
+	mustDo(t, 400, "GET", a+"/api/v1/repositories/js/sbom?format=xml", "", devAuth)
+
+	// A new advisory blocks an already stored version at once, and re-evaluation updates the report.
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true}`, admin)
+	next := osvZip(t, osvRecord("GHSA-35jh-r3h4-6jhm", "CVE-2021-23337", "lodash", "HIGH", "4.17.21"),
+		osvRecord("GHSA-newe-r000-0000", "CVE-2026-0002", "lodash", "CRITICAL", ""))
+	mustDo(t, 200, "POST", b+"/api/v1/vulnerabilities/import?feed=npm", string(next), admin)
+	mustDo(t, 403, "GET", a+"/generic/js/lodash/4.17.21/lodash.tgz", "", nil)
+	waitFor(t, func() bool {
+		mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities?status=failed", "", devAuth).json(t, &rep)
+		return len(rep.Artifacts) == 2
+	})
+	var st struct {
+		Generation int64
+		Feeds      []struct {
+			Name       string
+			Advisories int
+		}
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/status", "", devAuth).json(t, &st)
+	if st.Generation < 2 || len(st.Feeds) != 1 || st.Feeds[0].Advisories != 2 {
+		t.Errorf("status = %+v", st)
+	}
+	// An empty severities list counts none, rather than inheriting the default.
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true,
+		"vulnerabilities":{"severities":[]}}`, admin)
+	eventually(t, 200, "GET", a+"/generic/js/lodash/4.17.21/lodash.tgz")
+
+	// Deleting a repository deletes its exceptions, so they never apply to a new repository of the same name.
+	mustDo(t, 201, "POST", a+"/api/v1/vulnerabilities/exceptions", strings.Replace(excBody, `"js"`, `"strict"`, 1), admin)
+	mustDo(t, 204, "DELETE", a+"/api/v1/repositories/strict", "", admin)
+	var left struct{ Exceptions []struct{ Repository string } }
+	mustDo(t, 200, "GET", a+"/api/v1/vulnerabilities/exceptions", "", admin).json(t, &left)
+	for _, e := range left.Exceptions {
+		if e.Repository == "strict" {
+			t.Errorf("exception survived its repository: %+v", left)
+		}
+	}
+
+	mustDo(t, 403, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", string(next), devAuth)
+	mustDo(t, 400, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", "not a zip", admin)
+	mustDo(t, 202, "POST", a+"/api/v1/vulnerabilities/refresh", "", admin)
+}
+
+// eventually retries an anonymous request for up to 5 seconds until it returns code, for changes that reach other
+// nodes asynchronously through LISTEN/NOTIFY.
+func eventually(t *testing.T, code int, method, url string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := do(t, method, url, nil, nil)
+		if r.code == code {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s %s = %d %s, want %d", method, url, r.code, r.body, code)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

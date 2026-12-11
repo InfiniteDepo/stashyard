@@ -31,6 +31,7 @@ repositories:                            # same fields as the repositories API
     format: generic
     kind: local
     local: {allowOverwrite: false}
+    vulnerabilities: {mode: block, severities: [critical, high]}   # overrides the global policy (docs/vulnerabilities.md)
   - name: upstream-files
     format: generic
     kind: remote

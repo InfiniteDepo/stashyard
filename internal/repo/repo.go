@@ -44,8 +44,11 @@ type Repository struct {
 	Local         *LocalConfig   `json:"local,omitempty"`
 	Remote        *RemoteConfig  `json:"remote,omitempty"`
 	Virtual       *VirtualConfig `json:"virtual,omitempty"`
-	CreatedAt     time.Time      `json:"createdAt"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
+	// Vulnerabilities overrides the global vulnerability policy for downloads through this repository; unset
+	// fields inherit the global value.
+	Vulnerabilities *VulnPolicy `json:"vulnerabilities,omitempty"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	UpdatedAt       time.Time   `json:"updatedAt"`
 }
 
 // LocalConfig configures a hosted repository.
@@ -91,6 +94,57 @@ type VirtualConfig struct {
 	DefaultDeploy string `json:"defaultDeploy,omitempty"`
 }
 
+// Vulnerability policy modes.
+const (
+	VulnBlock      = "block"
+	VulnReportOnly = "report-only"
+	VulnOff        = "off"
+)
+
+// VulnPolicy configures the vulnerability gate (requirements §6). In a repository, unset fields inherit the
+// global policy.
+type VulnPolicy struct {
+	// Mode is block, report-only or off.
+	Mode string `json:"mode,omitempty" yaml:"mode"`
+	// Severities that count: any of critical, high, medium, low, unknown. Unset (null) inherits; an empty list
+	// counts none.
+	Severities []string `json:"severities" yaml:"severities"`
+	// FixedOnly counts only vulnerabilities that have a fixed version. Unset means true for remote repositories
+	// and false otherwise.
+	FixedOnly *bool `json:"fixedOnly,omitempty" yaml:"fixedOnly"`
+	// Licenses allows or denies SPDX license identifiers. An artifact with a denied license, or none of the
+	// allowed ones (when Allow is set), is blocked. Artifacts whose license is unknown are not checked.
+	Licenses *LicensePolicy `json:"licenses,omitempty" yaml:"licenses"`
+	// MinAge blocks package versions published upstream less than this long ago; 0 turns the rule off.
+	MinAge *Duration `json:"minAge,omitempty" yaml:"minAge"`
+}
+
+// LicensePolicy lists SPDX license identifiers.
+type LicensePolicy struct {
+	Allow []string `json:"allow,omitempty" yaml:"allow"`
+	Deny  []string `json:"deny,omitempty" yaml:"deny"`
+}
+
+var vulnSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true, "unknown": true}
+
+// Validate checks the policy's values.
+func (p *VulnPolicy) Validate() error {
+	switch p.Mode {
+	case "", VulnBlock, VulnReportOnly, VulnOff:
+	default:
+		return invalid("vulnerabilities.mode %q must be block, report-only or off", p.Mode)
+	}
+	for _, s := range p.Severities {
+		if !vulnSeverities[s] {
+			return invalid("vulnerabilities.severities: %q must be critical, high, medium, low or unknown", s)
+		}
+	}
+	if p.MinAge != nil && *p.MinAge < 0 {
+		return invalid("vulnerabilities.minAge must not be negative")
+	}
+	return nil
+}
+
 // Duration is a time.Duration that encodes as a Go duration string ("30s", "1h").
 type Duration time.Duration
 
@@ -104,6 +158,16 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 		return fmt.Errorf("duration must be a string like \"30s\": %w", err)
 	}
 	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler, for YAML configuration.
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
 	if err != nil {
 		return err
 	}
@@ -125,6 +189,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 	}
 	if formatKnown != nil && !formatKnown(r.Format) {
 		return invalid("unknown format %q", r.Format)
+	}
+	if r.Vulnerabilities != nil {
+		if err := r.Vulnerabilities.Validate(); err != nil {
+			return err
+		}
 	}
 	set := 0
 	for _, ok := range []bool{r.Local != nil, r.Remote != nil, r.Virtual != nil} {
@@ -182,9 +251,10 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 
 // storedConfig is what goes in the repositories.config column.
 type storedConfig struct {
-	AnonymousRead bool          `json:"anonymousRead,omitempty"`
-	Local         *LocalConfig  `json:"local,omitempty"`
-	Remote        *storedRemote `json:"remote,omitempty"`
+	AnonymousRead   bool          `json:"anonymousRead,omitempty"`
+	Vulnerabilities *VulnPolicy   `json:"vulnerabilities,omitempty"`
+	Local           *LocalConfig  `json:"local,omitempty"`
+	Remote          *storedRemote `json:"remote,omitempty"`
 	// DefaultDeploy for virtual repositories; members live in virtual_members.
 	DefaultDeploy string `json:"defaultDeploy,omitempty"`
 }
@@ -201,7 +271,7 @@ type storedRemote struct {
 }
 
 func (r *Repository) toStored() storedConfig {
-	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead}
+	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead, Vulnerabilities: r.Vulnerabilities}
 	if r.Remote != nil {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
@@ -217,6 +287,7 @@ func (r *Repository) toStored() storedConfig {
 
 func (r *Repository) fromStored(sc storedConfig, members []string) {
 	r.AnonymousRead = sc.AnonymousRead
+	r.Vulnerabilities = sc.Vulnerabilities
 	switch r.Kind {
 	case Local:
 		r.Local = sc.Local
@@ -258,6 +329,30 @@ func (r *Repository) Clone() *Repository {
 		v := *r.Virtual
 		v.Members = append([]string(nil), r.Virtual.Members...)
 		c.Virtual = &v
+	}
+	if r.Vulnerabilities != nil {
+		c.Vulnerabilities = r.Vulnerabilities.Clone()
+	}
+	return &c
+}
+
+// Clone returns a deep copy.
+func (p *VulnPolicy) Clone() *VulnPolicy {
+	c := *p
+	if p.Severities != nil {
+		c.Severities = append([]string{}, p.Severities...) // an empty list (count none) must stay non-nil
+	}
+	if p.FixedOnly != nil {
+		v := *p.FixedOnly
+		c.FixedOnly = &v
+	}
+	if p.MinAge != nil {
+		v := *p.MinAge
+		c.MinAge = &v
+	}
+	if p.Licenses != nil {
+		c.Licenses = &LicensePolicy{Allow: append([]string(nil), p.Licenses.Allow...),
+			Deny: append([]string(nil), p.Licenses.Deny...)}
 	}
 	return &c
 }
