@@ -87,15 +87,15 @@ type pkgVersion struct {
 	prerelease              bool
 }
 
-// fallbackEcosystems are the version schemes of package URL types that need a distribution release to name an
-// ecosystem (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier).
-var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat"}
+// fallbackEcosystems are the version schemes of package URL types the vulnerability gate cannot place (pkg:deb,
+// pkg:apk, pkg:rpm without a distro qualifier, and pkg:conda). Their versions are kept per folder and arch.
+var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda"}
 
 // distroScope is what else tells versions of a distribution or conda package apart: its folder (the distribution or branch
 // and component) and architecture, so that keeping the newest versions keeps them in each, and never deletes the
 // only copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
-	if _, ok := fallbackEcosystems[p.Type]; !ok && p.Type != "conda" { // conda: per subdir (platform)
+	if _, ok := fallbackEcosystems[p.Type]; !ok {
 		return ""
 	}
 	return "\x00" + path.Dir(it.Path) + "\x00" + p.Qualifiers.Map()["arch"]

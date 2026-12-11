@@ -82,3 +82,39 @@ func TestEachRecord(t *testing.T) {
 		t.Errorf("eachRecord(null packages) = %v", err)
 	}
 }
+
+func TestEachRecordBounds(t *testing.T) {
+	huge := `{"packages":{"a-1-0.tar.bz2":{"name":"` + strings.Repeat("x", maxRecord+8192) + `"}}}`
+	if err := eachRecord(strings.NewReader(huge), func(string, string, json.RawMessage) error { return nil }); err == nil {
+		t.Error("eachRecord accepted a record larger than maxRecord")
+	}
+	skipped := `{"info":"` + strings.Repeat("x", maxRecord+8192) + `","packages":{}}`
+	if err := eachRecord(strings.NewReader(skipped), func(string, string, json.RawMessage) error { return nil }); err == nil {
+		t.Error("eachRecord accepted a skipped value larger than maxRecord")
+	}
+	// Many small values add up to more than maxRecord: fine.
+	var b strings.Builder
+	b.WriteString(`{"removed":[`)
+	for i := range 100000 {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`"some-package-1.0-0.tar.bz2"`)
+	}
+	b.WriteString(`],"packages":{"a-1-0.tar.bz2":{"name":"a"}}}`)
+	n := 0
+	if err := eachRecord(strings.NewReader(b.String()), func(string, string, json.RawMessage) error { n++; return nil }); err != nil || n != 1 {
+		t.Errorf("eachRecord over a large removed list = %d, %v", n, err)
+	}
+}
+
+func TestMatches(t *testing.T) {
+	if n, ok := matches("a-1.0-0.conda", json.RawMessage(`{"name":"a","version":"1.0","build":"0"}`)); !ok || n != "a" {
+		t.Error("a matching record does not match")
+	}
+	for _, rec := range []string{`{"name":"b","version":"1.0","build":"0"}`, `{"name":"a","version":"2.0","build":"0"}`, `[]`} {
+		if _, ok := matches("a-1.0-0.conda", json.RawMessage(rec)); ok {
+			t.Errorf("%s matches a-1.0-0.conda", rec)
+		}
+	}
+}

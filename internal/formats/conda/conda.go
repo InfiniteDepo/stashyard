@@ -58,7 +58,8 @@ func (Format) Name() string { return Name }
 
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
-	return &handler{svc: svc, gens: map[string]*genIndex{}, pkgIdx: map[string]*pkgIndex{}}
+	return &handler{svc: svc, gens: map[string]*genIndex{}, views: map[string]*genIndex{}, pkgIdx: map[string]*pkgIndex{},
+		hosted: map[int64]hostedSet{}}
 }
 
 func init() {
@@ -70,7 +71,9 @@ type handler struct {
 	svc *format.Services
 
 	mu       sync.Mutex
-	gens     map[string]*genIndex // generated repodata, by inputs (and caller, if filtered)
+	gens     map[string]*genIndex // generated repodata, by inputs
+	views    map[string]*genIndex // filtered views of generated repodata, by inputs and caller
+	hosted   map[int64]hostedSet  // names local members of a virtual repository host, by virtual repository
 	pkgIdx   map[string]*pkgIndex // remotes' package checksums, by repository and subdir
 	seq      int
 	building singleflight.Group
@@ -126,20 +129,6 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 func isNotFound(err error) bool {
 	return errors.Is(err, artifact.ErrNotFound) || errors.Is(err, remote.ErrNotFound) ||
 		httpx.Status(err) == http.StatusNotFound
-}
-
-// members returns the conda members of a virtual repository the caller may read somewhere in.
-func (h *handler) members(r *http.Request, rp *repo.Repository, depth int) ([]*repo.Repository, error) {
-	if depth >= maxVirtualDepth {
-		return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
-	}
-	var out []*repo.Repository
-	for _, m := range h.allMembers(r.Context(), rp) {
-		if h.svc.Auth.Authorize(r, m, "", auth.Read) == nil {
-			out = append(out, m)
-		}
-	}
-	return out, nil
 }
 
 // allMembers returns the conda members of a virtual repository, without regard to the caller's permissions.

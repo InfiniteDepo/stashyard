@@ -477,3 +477,25 @@ func TestMavenSnapshotBuildOrder(t *testing.T) {
 		t.Error("1.0 is affected")
 	}
 }
+
+// TestCondaVersionOrder checks conda's VersionOrder on the examples of conda's own documentation.
+func TestCondaVersionOrder(t *testing.T) {
+	ordered := []string{"0.4", "0.4.0", "0.4.1.rc", "0.4.1.RC", "0.4.1", "0.5a1", "0.5b3", "0.5C1", "0.5", "0.9.6",
+		"0.960923", "1.0", "1.1dev1", "1.1_", "1.1a1", "1.1.0dev1", "1.1.a1", "1.1.0rc1", "1.1.0", "1.1.0post1",
+		"1.1post1", "1996.07.12", "1!0.4.1", "1!3.1.1.6", "2!0.4.1"}
+	for i := 1; i < len(ordered); i++ {
+		a, b := ordered[i-1], ordered[i]
+		c, ok := CompareVersions("conda", a, b)
+		if !ok || (c > 0) {
+			t.Errorf("CompareVersions(conda, %s, %s) = %d, %v; want <= 0", a, b, c, ok)
+		}
+	}
+	for _, eq := range [][2]string{{"0.4", "0.4.0"}, {"0.4.1.rc", "0.4.1.RC"}, {"1.1.0dev1", "1.1.dev1"}, {"1.1.0", "1.1.0.0"}} {
+		if c, ok := CompareVersions("conda", eq[0], eq[1]); !ok || c != 0 {
+			t.Errorf("CompareVersions(conda, %s, %s) = %d, %v; want 0", eq[0], eq[1], c, ok)
+		}
+	}
+	if _, ok := CompareVersions("conda", "1.0 beta", "1.0"); ok {
+		t.Error("a version with a space parses")
+	}
+}

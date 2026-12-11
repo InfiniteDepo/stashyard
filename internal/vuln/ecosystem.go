@@ -197,6 +197,8 @@ func comparerFor(ecosystem string) comparer {
 		return wrap(apk.NewVersion, func(a, b apk.Version) int { return a.Compare(b) })
 	case "AlmaLinux", "Rocky Linux", "Red Hat":
 		return func(a, b string) (int, bool) { return rpm.NewVersion(a).Compare(rpm.NewVersion(b)), true }
+	case "conda":
+		return wrap(parseCondaVersion, func(a, b condaVersion) int { return a.Compare(b) })
 	case "Packagist":
 		c := wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
 		return func(a, b string) (int, bool) { return c(composerPatch(a), composerPatch(b)) }
@@ -294,7 +296,7 @@ func IsPrerelease(ecosystem, version string) bool {
 	switch baseEcosystem(ecosystem) {
 	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet":
 		return preSemver.MatchString(v)
-	case "PyPI":
+	case "PyPI", "conda":
 		return prePEP440.MatchString(v)
 	case "Maven":
 		return preMaven.MatchString(v)

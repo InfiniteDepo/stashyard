@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -36,6 +37,8 @@ func TestCondaRepository(t *testing.T) {
 			"uppkg-1.0-0.conda": condaRecord("uppkg", "1.0", "0", "linux-64", upPkg),
 			"hello-9.0-0.conda": condaRecord("hello", "9.0", "0", "linux-64", upHello),
 			"bad-1.0-0.conda":   condaRecord("bad", "1.0", "0", "linux-64", upPkg), // the wrong checksum
+			// A record whose name is not its file's: conda would solve it as hello.
+			"sneaky-1.0-0.conda": condaRecord("hello", "1.0", "0", "linux-64", upHello),
 		},
 		"packages": map[string]any{},
 	}
@@ -45,6 +48,7 @@ func TestCondaRepository(t *testing.T) {
 	_, _ = zw.Write(plain)
 	_ = zw.Close()
 	var plainHits atomic.Int32
+	var broken atomic.Bool
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ch/linux-64/repodata.json.zst":
@@ -54,6 +58,12 @@ func TestCondaRepository(t *testing.T) {
 			_, _ = w.Write(plain)
 		case "/ch/noarch/repodata.json": // no zstd form
 			_, _ = w.Write([]byte(`{"info":{"subdir":"noarch"},"packages":{},"packages.conda":{}}`))
+		case "/ch2/linux-64/repodata.json":
+			if broken.Load() {
+				_, _ = w.Write([]byte(`{"packages": not json`))
+				return
+			}
+			_, _ = w.Write(plain)
 		case "/ch/channeldata.json":
 			_, _ = w.Write([]byte(`{"channeldata_version":1,"packages":{}}`))
 		case "/ch/linux-64/uppkg-1.0-0.conda":
@@ -134,8 +144,30 @@ func TestCondaRepository(t *testing.T) {
 	vbody := mustDo(t, 200, "GET", b+"/conda/condas/linux-64/repodata.json", "", admin).body
 	rd.PackagesConda = nil
 	if err := json.Unmarshal(vbody, &rd); err != nil || rd.PackagesConda["hello-1.0-py_0.conda"] == nil ||
-		rd.PackagesConda["uppkg-1.0-0.conda"] == nil || rd.PackagesConda["hello-9.0-0.conda"] != nil {
-		t.Errorf("virtual repodata.json (the upstream's hello must not appear) = %s", vbody)
+		rd.PackagesConda["uppkg-1.0-0.conda"] == nil || rd.PackagesConda["hello-9.0-0.conda"] != nil ||
+		rd.PackagesConda["sneaky-1.0-0.conda"] != nil {
+		t.Errorf("virtual repodata.json (the upstream's hello, and a record named hello, must not appear) = %s", vbody)
+	}
+
+	// A caller limited to some paths gets a view filtered by path.
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"condadev","password":"`+userPW+`"}`, admin)
+	dev := map[string]string{"Authorization": "Basic " + basic("condadev", userPW)}
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"conda-dev","repositories":["condas","conda-local","conda-remote"],
+		"paths":["linux-64/uppkg-**","linux-64/hello-**"],"grants":[{"user":"condadev","actions":["read"]}]}`, admin)
+	fbody := mustDo(t, 200, "GET", b+"/conda/condas/linux-64/repodata.json", "", dev).body
+	rd.PackagesConda = nil
+	if err := json.Unmarshal(fbody, &rd); err != nil || rd.PackagesConda["hello-1.0-py_0.conda"] == nil ||
+		rd.PackagesConda["uppkg-1.0-0.conda"] == nil || rd.PackagesConda["bad-1.0-0.conda"] != nil {
+		t.Errorf("filtered virtual repodata.json = %s", fbody)
+	}
+
+	// An upstream index that does not decode never replaces the cached one.
+	createRepo(t, a, `{"name":"conda-remote2","format":"conda","kind":"remote","remote":{"url":"`+up.URL+`/ch2","metadataTTL":"1s"}}`)
+	mustDo(t, 200, "GET", a+"/conda/conda-remote2/linux-64/repodata.json", "", admin)
+	broken.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	if r := mustDo(t, 200, "GET", b+"/conda/conda-remote2/linux-64/repodata.json", "", admin); !bytes.Equal(r.body, plain) {
+		t.Errorf("remote repodata.json after a broken upstream = %s", r.body)
 	}
 	if !bytes.Equal(vbody, mustDo(t, 200, "GET", a+"/conda/condas/linux-64/repodata.json", "", admin).body) {
 		t.Error("virtual repodata.json differs between nodes")

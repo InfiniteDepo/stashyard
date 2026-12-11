@@ -3,6 +3,7 @@
 package conda
 
 import (
+	"compress/bzip2"
 	"context"
 	"crypto/md5" // #nosec G501 -- conda records name older packages by MD5; checked, not trusted for anything else
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -34,11 +36,11 @@ const (
 	// permanent marks cached files that never change (packages checked against their record).
 	permanent time.Duration = -1
 
-	maxRepodata = 2 << 30   // a repodata.json as stored
-	maxUnpacked = 8 << 30   // a repodata.json unpacked
-	maxPackage  = 16 << 30  // a package
-	keptIndexes = 8         // remotes' package checksum indexes kept in memory
-	maxRecord   = 256 << 10 // one package record of a repodata.json
+	maxRepodata = 2 << 30  // a repodata.json as stored
+	maxUnpacked = 8 << 30  // a repodata.json unpacked
+	maxPackage  = 16 << 30 // a package
+	keptIndexes = 8        // remotes' package checksum indexes kept in memory
+	maxRecord   = 1 << 20  // one token or package record of a repodata.json
 )
 
 // errStale means an upstream file is not what its record says.
@@ -122,7 +124,7 @@ func (c checksum) matches(ctx context.Context, u *blob.Upload) error {
 // before it replaces the cached copy. A stale copy is served when the upstream is unreachable, but never one that
 // does not match want.
 func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl time.Duration, exp blob.Expect,
-	opts artifact.PutOptions, want *checksum) (*artifact.Artifact, error) {
+	opts artifact.PutOptions, want *checksum, check func(context.Context, *blob.Upload) error) (*artifact.Artifact, error) {
 	if !allowed(rp.Remote, p) {
 		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, p)
 	}
@@ -177,6 +179,11 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl
 				return fmt.Errorf("%w: %w: %s: %v", remote.ErrUpstream, errStale, p, err) //nolint:errorlint // reported, not matched
 			}
 		}
+		if check != nil {
+			if err := check(ctx, u); err != nil {
+				return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
+			}
+		}
 		opts.Overwrite = true
 		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, opts); err != nil {
 			return err
@@ -201,7 +208,7 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl
 // remoteIndexServe passes an upstream index file through, cached for the metadata TTL.
 func (h *handler) remoteIndexServe(w http.ResponseWriter, r *http.Request, rp *repo.Repository, p string) {
 	a, err := h.cached(r.Context(), rp, p, metadataTTL(rp), blob.Expect{Size: -1, MaxSize: maxRepodata},
-		artifact.PutOptions{ContentType: contentType(p)}, nil)
+		artifact.PutOptions{ContentType: contentType(p)}, nil, checkIndex(p))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -235,37 +242,89 @@ func (h *handler) channeldata(w http.ResponseWriter, r *http.Request, rp *repo.R
 	h.remoteIndexServe(w, r, rp, "channeldata.json")
 }
 
-// upstreamRepodata opens a remote subdir's repodata.json, unpacked: the cached repodata.json.zst (fetched for the
-// metadata TTL), or repodata.json if the upstream has no zstd form. It returns the cached file's digest.
-func (h *handler) upstreamRepodata(ctx context.Context, rp *repo.Repository, subdir string) (io.ReadCloser, string, error) {
+// upstreamRepodata returns a remote subdir's cached repodata: repodata.json.zst (fetched for the metadata TTL), or
+// repodata.json if the upstream has no zstd form; zst tells which.
+func (h *handler) upstreamRepodata(ctx context.Context, rp *repo.Repository, subdir string) (*artifact.Artifact, bool, error) {
 	exp := blob.Expect{Size: -1, MaxSize: maxRepodata}
-	a, err := h.cached(ctx, rp, subdir+"/repodata.json.zst", metadataTTL(rp), exp, artifact.PutOptions{ContentType: "application/zstd"}, nil)
-	zst := err == nil
-	if isNotFound(err) {
-		a, err = h.cached(ctx, rp, subdir+"/repodata.json", metadataTTL(rp), exp, artifact.PutOptions{ContentType: "application/json"}, nil)
+	p := subdir + "/repodata.json.zst"
+	a, err := h.cached(ctx, rp, p, metadataTTL(rp), exp, artifact.PutOptions{ContentType: "application/zstd"}, nil, checkIndex(p))
+	if !isNotFound(err) {
+		return a, true, err
 	}
+	p = subdir + "/repodata.json"
+	a, err = h.cached(ctx, rp, p, metadataTTL(rp), exp, artifact.PutOptions{ContentType: "application/json"}, nil, checkIndex(p))
+	return a, false, err
+}
+
+// openRepodata opens a cached repodata blob, unpacked.
+func (h *handler) openRepodata(ctx context.Context, digest string, size int64, zst bool) (io.ReadCloser, error) {
+	rc, err := h.svc.Blobs.Open(ctx, digest, size, 0, size)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
-	if err != nil {
-		return nil, "", err
-	}
-	if !zst {
-		return struct {
-			io.Reader
-			io.Closer
-		}{&capReader{r: rc, n: maxUnpacked}, rc}, a.Digest, nil
-	}
-	d, err := zstd.NewReader(rc, zstd.WithDecoderMaxMemory(1<<30))
+	r, closeFn, err := unpacked(rc, zst)
 	if err != nil {
 		_ = rc.Close()
-		return nil, "", err
+		return nil, err
 	}
 	return struct {
 		io.Reader
 		io.Closer
-	}{&capReader{r: d, n: maxUnpacked}, closeFunc(func() error { d.Close(); return rc.Close() })}, a.Digest, nil
+	}{r, closeFunc(func() error { closeFn(); return rc.Close() })}, nil
+}
+
+// unpacked returns a reader of r's unpacked content, capped.
+func unpacked(r io.Reader, zst bool) (io.Reader, func(), error) {
+	if !zst {
+		return &capReader{r: r, n: maxUnpacked}, func() {}, nil
+	}
+	d, err := zstd.NewReader(r, zstd.WithDecoderMaxMemory(1<<30))
+	if err != nil {
+		return nil, nil, err
+	}
+	return &capReader{r: d, n: maxUnpacked}, d.Close, nil
+}
+
+// checkIndex returns the check an upstream index file passes before it replaces the cached copy: repodata decodes
+// as repodata (from its compressed form), and channeldata.json as JSON. A file that fails keeps the last good copy
+// in use.
+func checkIndex(p string) func(context.Context, *blob.Upload) error {
+	return func(ctx context.Context, u *blob.Upload) error {
+		rc, err := u.Open(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rc.Close() }()
+		var r io.Reader
+		closeFn := func() {}
+		switch {
+		case strings.HasSuffix(p, ".zst"):
+			if r, closeFn, err = unpacked(rc, true); err != nil {
+				return err
+			}
+		case strings.HasSuffix(p, ".bz2"):
+			r = &capReader{r: bzip2.NewReader(rc), n: maxUnpacked}
+		default:
+			r, _, _ = unpacked(rc, false)
+		}
+		defer closeFn()
+		if strings.HasPrefix(path.Base(p), "channeldata.json") {
+			lr := &boundedReader{r: r}
+			d := json.NewDecoder(lr)
+			bound := func() { lr.max = max(lr.n, d.InputOffset()+maxRecord+4096) }
+			bound()
+			if t, err := d.Token(); err != nil || t != json.Delim('{') {
+				return errors.New("channeldata.json is not a JSON object")
+			}
+			for d.More() {
+				if err := skipValue(func() (json.Token, error) { bound(); return d.Token() }); err != nil {
+					return fmt.Errorf("invalid channeldata.json: %w", err)
+				}
+			}
+			return nil
+		}
+		return eachRecord(r, func(string, string, json.RawMessage) error { return nil })
+	}
 }
 
 type closeFunc func() error
@@ -275,51 +334,95 @@ func (f closeFunc) Close() error { return f() }
 // eachRecord reads a repodata.json's package records in order: the section ("packages" or "packages.conda"), the
 // file name and the raw record.
 func eachRecord(r io.Reader, fn func(section, file string, rec json.RawMessage) error) error {
-	d := json.NewDecoder(r)
+	// Every token and value is bounded as it is read, so one huge value (a record, or a skipped field such as
+	// "removed") cannot make the decoder buffer it whole.
+	lr := &boundedReader{r: r}
+	d := json.NewDecoder(lr)
+	bound := func() { lr.max = max(lr.n, d.InputOffset()+maxRecord+4096) }
+	token := func() (json.Token, error) { bound(); return d.Token() }
+	bound()
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return errors.New("repodata.json is not a JSON object")
 	}
 	for d.More() {
-		t, err := d.Token()
+		t, err := token()
 		if err != nil {
 			return fmt.Errorf("invalid repodata.json: %w", err)
 		}
 		key, _ := t.(string)
 		if key != "packages" && key != "packages.conda" {
-			var skip json.RawMessage
-			if err := d.Decode(&skip); err != nil {
+			if err := skipValue(token); err != nil {
 				return fmt.Errorf("invalid repodata.json: %w", err)
 			}
 			continue
 		}
-		if t, err := d.Token(); err != nil || t != json.Delim('{') {
-			if t == nil && err == nil { // "packages": null
-				continue
-			}
+		t, err = token()
+		if err == nil && t == nil { // "packages": null
+			continue
+		}
+		if err != nil || t != json.Delim('{') {
 			return fmt.Errorf("invalid repodata.json: %s is not an object", key)
 		}
 		for d.More() {
-			t, err := d.Token()
+			t, err := token()
 			if err != nil {
 				return fmt.Errorf("invalid repodata.json: %w", err)
 			}
 			file, _ := t.(string)
 			var rec json.RawMessage
+			bound()
 			if err := d.Decode(&rec); err != nil {
 				return fmt.Errorf("invalid repodata.json: %w", err)
-			}
-			if len(rec) > maxRecord {
-				continue
 			}
 			if err := fn(key, file, rec); err != nil {
 				return err
 			}
 		}
-		if _, err := d.Token(); err != nil {
+		if _, err := token(); err != nil {
 			return fmt.Errorf("invalid repodata.json: %w", err)
 		}
 	}
 	return nil
+}
+
+// skipValue reads past one JSON value token by token, without buffering it.
+func skipValue(token func() (json.Token, error)) error {
+	depth := 0
+	for {
+		t, err := token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
+}
+
+// boundedReader fails a read past max bytes into the stream.
+type boundedReader struct {
+	r      io.Reader
+	n, max int64
+}
+
+var errTooLarge = errors.New("a value is too large")
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.n >= b.max {
+		return 0, errTooLarge
+	}
+	if int64(len(p)) > b.max-b.n {
+		p = p[:b.max-b.n]
+	}
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	return n, err
 }
 
 // record is what the server needs of a repodata record.
@@ -380,7 +483,12 @@ func (h *handler) packages(ctx context.Context, rp *repo.Repository, subdir, fil
 	}
 	v, err, _ := h.building.Do("packages\x00"+key, func() (any, error) {
 		ctx := context.WithoutCancel(ctx)
-		rc, digest, err := h.upstreamRepodata(ctx, rp, subdir)
+		a, zst, err := h.upstreamRepodata(ctx, rp, subdir)
+		if err != nil {
+			return nil, err
+		}
+		digest := a.Digest
+		rc, err := h.openRepodata(ctx, a.Digest, a.Size, zst)
 		if err != nil {
 			return nil, err
 		}
@@ -396,6 +504,9 @@ func (h *handler) packages(ctx context.Context, rp *repo.Repository, subdir, fil
 			var rec record
 			if json.Unmarshal(raw, &rec) != nil {
 				return nil
+			}
+			if n, v, b, _, ok := splitFile(file); !ok || n != rec.Name || v != rec.Version || b != rec.Build {
+				return nil // a record that does not match its file name is not listed
 			}
 			s := pkgSum{size: rec.Size}
 			if b, err := hex.DecodeString(rec.SHA256); err == nil && len(b) == 32 {
@@ -440,6 +551,9 @@ func (h *handler) packages(ctx context.Context, rp *repo.Repository, subdir, fil
 // metadata TTL only, marked unverified, and checked once a repodata.json lists it.
 func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, subdir, file string) (*artifact.Artifact, error) {
 	p := subdir + "/" + file
+	if !allowed(rp.Remote, p) {
+		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, p)
+	}
 	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil && metaOfArtifact(a).Want != "" {
 		return a, nil
 	}
@@ -454,12 +568,12 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, subdir
 	exp := blob.Expect{Size: -1, MaxSize: maxPackage}
 	if !ok {
 		opts.Metadata, _ = json.Marshal(cacheMeta{Unverified: true})
-		return h.cached(ctx, rp, p, metadataTTL(rp), exp, opts, nil)
+		return h.cached(ctx, rp, p, metadataTTL(rp), exp, opts, nil, nil)
 	}
 	if size > 0 {
 		exp.Size = size
 	}
-	a, err := h.cached(ctx, rp, p, permanent, exp, opts, want)
+	a, err := h.cached(ctx, rp, p, permanent, exp, opts, want, nil)
 	if err == nil && h.svc.Gate != nil {
 		h.svc.Gate.Changed()
 	}

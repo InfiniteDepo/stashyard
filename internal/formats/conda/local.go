@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/package-url/packageurl-go"
 
@@ -114,6 +115,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, err)
 		return
 	}
+	h.forgetHosted()
 	if h.svc.Gate != nil {
 		h.svc.Gate.Changed()
 	}
@@ -167,6 +169,7 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		h.fail(w, err)
 		return
 	}
+	h.forgetHosted()
 	h.svc.Log.Info("package deleted", "repo", target.Name, "path", p)
 	h.svc.Audit.Audit(r, "artifact.delete", target.Name+"/"+p, true, nil)
 	w.WriteHeader(http.StatusNoContent)
@@ -206,6 +209,50 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 	return nil
 }
 
+// hostedTTL is how long a virtual repository's hosted names are kept; uploads and deletes on this node drop them
+// at once.
+const hostedTTL = 10 * time.Second
+
+type hostedSet struct {
+	names   map[string]bool
+	expires time.Time
+}
+
+// hostedNames returns the names local members of a virtual repository host (see localNames), kept for a few
+// seconds so downloads and index requests do not each list every local package.
+func (h *handler) hostedNames(ctx context.Context, rp *repo.Repository) (map[string]bool, error) {
+	h.mu.Lock()
+	e, ok := h.hosted[rp.ID]
+	h.mu.Unlock()
+	if ok && time.Now().Before(e.expires) {
+		return e.names, nil
+	}
+	v, err, _ := h.building.Do(fmt.Sprintf("hosted\x00%d", rp.ID), func() (any, error) {
+		names := map[string]bool{}
+		if err := h.localNames(ctx, h.allMembers(ctx, rp), names, 1); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.hosted) > 1024 {
+			clear(h.hosted)
+		}
+		h.hosted[rp.ID] = hostedSet{names: names, expires: time.Now().Add(hostedTTL)}
+		return names, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(map[string]bool), nil
+}
+
+// forgetHosted drops the kept hosted names after a change to a local repository.
+func (h *handler) forgetHosted() {
+	h.mu.Lock()
+	clear(h.hosted)
+	h.mu.Unlock()
+}
+
 // resolve finds a package in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
 // repository, a remote member never serves a package whose name a local member hosts (dependency confusion).
 func (h *handler) resolve(r *http.Request, rp *repo.Repository, subdir, file string, depth int, localOnly bool) (*artifact.Artifact, error) {
@@ -228,8 +275,8 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, subdir, file str
 			if !ok {
 				return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 			}
-			hosted := map[string]bool{}
-			if err := h.localNames(ctx, h.allMembers(ctx, rp), hosted, depth+1); err != nil {
+			hosted, err := h.hostedNames(ctx, rp)
+			if err != nil {
 				return nil, err
 			}
 			localOnly = hosted[name]

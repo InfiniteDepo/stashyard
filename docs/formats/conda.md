@@ -62,8 +62,8 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/conda/condas/
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged `repodata.json` leaves out remote members' packages of that name, and packages of it are not fetched from
-remotes. This holds whatever the caller may read, so a caller who cannot see the local package does not get an
+merged `repodata.json` leaves out remote members' packages of that name (by the name in each record, and records
+whose name, version or build differ from their file name), and packages of it are not fetched from remotes. This holds whatever the caller may read, so a caller who cannot see the local package does not get an
 upstream one in its place.
 
 ## Repository layout
@@ -76,7 +76,7 @@ channeldata.json                             a remote's cached channel data
 
 A package's `repodata.json` record (its `info/index.json` with its MD5, SHA-256 and size) is its metadata. Its
 package URL is `pkg:conda/<name>@<version>?build=<build>&subdir=<subdir>&type=<conda|tar.bz2>`; the vulnerability
-gate has no conda advisories, and cleanup orders its versions per subdir. A remote's packages that no cached
+gate has no conda advisories, and cleanup orders its versions by conda's version order, per subdir. A remote's packages that no cached
 `repodata.json` lists cannot be checked: they are cached for `remote.metadataTTL` only, and checked once a cached
 `repodata.json` lists them. Cleanup rules never delete a remote's cached repodata (packages are checked against it).
 
@@ -90,8 +90,11 @@ gate has no conda advisories, and cleanup orders its versions per subdir. A remo
   its merged document, so a channel the size of conda-forge never sits in memory unpacked; the first merge after a
   change takes a while (about two minutes over conda-forge's `linux-64` and `noarch`).
 - Generated documents are kept in memory zstd-compressed by their inputs (the last eight); a change to a package,
-  or to a remote member's `repodata.json`, regenerates them. When the caller may not read everything, its view is
-  filtered by path and kept for one minute.
+  or to a remote member's `repodata.json`, regenerates them. They are built once for every caller; when the caller
+  may not read everything, its view is filtered by path from that document and kept for one minute.
+- A remote's upstream index files must decode (repodata as repodata, from its compressed form, and
+  `channeldata.json` as JSON) before they replace the cached copy; one that does not keeps the last good copy in
+  use.
 - `repodata.json` sharding (CEP 16) and patch instructions are not generated; remote records already carry the
   upstream's patches.
 - The `.conda` format is read as conda-package-handling writes it (stored zip members with sizes in their local
