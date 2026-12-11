@@ -27,8 +27,9 @@ info:
     repositories at `/apt/<repository>/` (docs/formats/apt.md), Alpine packages through apk repositories at
     `/apk/<repository>/` (docs/formats/apk.md), RPM packages through dnf and yum repositories at
     `/rpm/<repository>/` (docs/formats/rpm.md), conda packages through channels at `/conda/<repository>/`
-    (docs/formats/conda.md), and PHP packages through Composer repositories at `/composer/<repository>/`
-    (docs/formats/composer.md).
+    (docs/formats/conda.md), PHP packages through Composer repositories at `/composer/<repository>/`
+    (docs/formats/composer.md), and Terraform modules (the module registry protocol at `/terraform/v1/modules/`)
+    and providers (a network mirror at `/terraform/<repository>/providers/`) (docs/formats/terraform.md).
 servers:
   - url: http://localhost:8080
 security:

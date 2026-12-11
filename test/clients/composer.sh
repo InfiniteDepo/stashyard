@@ -26,8 +26,10 @@ repo '{"name":"php","format":"composer","kind":"virtual","virtual":{"members":["
 
 VERSION=1.0.$(date +%s)
 WORK=$(mktemp -d)
-# Composer writes $WORK/app as the container's user (root on a rootful Docker), so remove it from a container too.
-trap 'docker run --rm -v "$WORK:/work" "$COMPOSER" rm -rf /work/app >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+# Composer writes $WORK/app as the container's user (root on a rootful Docker), so remove it from a container too
+# (with rm as the entrypoint: the image's own entrypoint takes "rm" for Composer's alias of "remove"). Running
+# Composer as the calling user instead would fail on a rootless Docker, where that user cannot write the mount.
+trap 'docker run --rm --entrypoint rm -v "$WORK:/work" "$COMPOSER" -rf /work/app; rm -rf "$WORK"' EXIT
 
 # A package archive: composer.json and a class.
 archive() {

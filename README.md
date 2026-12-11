@@ -35,7 +35,7 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [RubyGems](docs/formats/rubygems.md), [Go modules](docs/formats/go.md), [NuGet](docs/formats/nuget.md),
 [Cargo](docs/formats/cargo.md), [Helm charts](docs/formats/helm.md), [apt](docs/formats/apt.md),
 [apk](docs/formats/apk.md), [RPM](docs/formats/rpm.md), [Conda](docs/formats/conda.md),
-[Composer](docs/formats/composer.md),
+[Composer](docs/formats/composer.md), [Terraform](docs/formats/terraform.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
@@ -90,6 +90,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [RPM packages (dnf and yum)](docs/formats/rpm.md)
 - [Conda packages (conda, mamba)](docs/formats/conda.md)
 - [PHP packages (Composer)](docs/formats/composer.md)
+- [Terraform modules and providers](docs/formats/terraform.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

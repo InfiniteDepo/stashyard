@@ -199,6 +199,29 @@ describe("helpers", () => {
     expect(remote).not.toContain("my-package-1.0.0.zip");
   });
 
+  it("configures terraform", () => {
+    const virt: Repository = { name: "tf", format: "terraform", kind: "virtual", anonymousRead: false };
+    const all = snippets(virt, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(all).toContain('credentials "registry.example.org"');
+    expect(all).toContain("machine registry.example.org login $USER");
+    expect(all).toContain('source  = "registry.example.org/tf__example-org/app/aws"');
+    expect(all).toContain('url = "https://registry.example.org/terraform/tf/providers/"');
+    expect(all).toContain(
+      "https://registry.example.org/terraform/tf/modules/example-org/app/aws/1.0.0.tar.gz",
+    );
+    expect(all).toContain(
+      "https://registry.example.org/terraform/tf/providers/registry.example.org/example-org/widget/terraform-provider-widget_1.0.0_linux_amd64.zip",
+    );
+    const cache: Repository = { name: "hashicorp", format: "terraform", kind: "remote", anonymousRead: true };
+    const remote = snippets(cache, "https://registry.example.org")
+      .map((x) => x.code)
+      .join("\n");
+    expect(remote).not.toContain("credentials");
+    expect(remote).not.toContain("1.0.0.tar.gz");
+  });
+
   it("configures conda", () => {
     const virt: Repository = { name: "condas", format: "conda", kind: "virtual", anonymousRead: false };
     const all = snippets(virt, "https://registry.example.org")

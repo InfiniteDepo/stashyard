@@ -431,6 +431,49 @@ export function snippets(rp: Repository, origin: string): Snippet[] {
       }
       return out;
     }
+    case "terraform": {
+      // Terraform reaches registries and mirrors over https only, by host name: the module address names the host.
+      const host = origin.replace(/^https?:\/\//, "");
+      const out: Snippet[] = [];
+      if (!rp.anonymousRead) {
+        out.push(
+          {
+            title:
+              "Log in for registry and mirror requests: in ~/.terraformrc (write your API key in place of $API_KEY)",
+            code: `credentials "${host}" {\n  token = "$API_KEY"\n}`,
+          },
+          {
+            title: "Module archives are downloaded with ~/.netrc",
+            code: `machine ${host.replace(/:\d+$/, "")} login $USER password $API_KEY`,
+          },
+        );
+      }
+      out.push(
+        {
+          title: "Use a module (its address is <host>/<repository>__<namespace>/<name>/<system>)",
+          code: `module "app" {\n  source  = "${host}/${rp.name}__example-org/app/aws"\n  version = "1.0.0"\n}`,
+        },
+        {
+          title: "Install every provider through the repository: in ~/.terraformrc (Terraform 1.17 or later)",
+          code: `provider_installation {\n  network_mirror {\n    url = "${url}/providers/"\n  }\n}`,
+        },
+      );
+      if (rp.kind !== "remote") {
+        out.push(
+          {
+            title: "Upload a module (a .tar.gz or .zip of its files)",
+            code: `curl -f -u "$USER:$API_KEY" -T app.tar.gz ${url}/modules/example-org/app/aws/1.0.0.tar.gz`,
+          },
+          {
+            title: "Upload a provider build (named as Terraform names its archives)",
+            code:
+              `curl -f -u "$USER:$API_KEY" -T terraform-provider-widget_1.0.0_linux_amd64.zip \\\n` +
+              `  ${url}/providers/${host.replace(/:\d+$/, "")}/example-org/widget/terraform-provider-widget_1.0.0_linux_amd64.zip`,
+          },
+        );
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {

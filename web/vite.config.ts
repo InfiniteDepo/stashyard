@@ -20,8 +20,10 @@ const proxied = [
   "/pypi",
   "/rpm",
   "/rubygems",
+  "/terraform",
   "/v2",
   "/healthz",
+  "/.well-known",
 ];
 
 export default defineConfig({

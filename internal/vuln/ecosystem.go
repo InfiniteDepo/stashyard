@@ -180,7 +180,7 @@ func comparerFor(ecosystem string) comparer {
 	switch baseEcosystem(ecosystem) {
 	case "npm":
 		return wrap(npm.NewVersion, func(a, b npm.Version) int { return a.Compare(b) })
-	case "crates.io", "Pub", "SwiftURL", "Hex":
+	case "crates.io", "Pub", "SwiftURL", "Hex", "Terraform":
 		return wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
 	case "Go":
 		c := wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
@@ -294,7 +294,7 @@ var (
 func IsPrerelease(ecosystem, version string) bool {
 	v, _, _ := strings.Cut(version, "+") // build metadata and PEP 440 local versions do not count
 	switch baseEcosystem(ecosystem) {
-	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet":
+	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet", "Terraform":
 		return preSemver.MatchString(v)
 	case "PyPI", "conda":
 		return prePEP440.MatchString(v)

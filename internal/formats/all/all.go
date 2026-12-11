@@ -22,6 +22,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/pypi"
 	"github.com/infinitedepo/stashyard/internal/formats/rpm"
 	"github.com/infinitedepo/stashyard/internal/formats/rubygems"
+	"github.com/infinitedepo/stashyard/internal/formats/terraform"
 )
 
 var once sync.Once
@@ -44,5 +45,6 @@ func Register() {
 		format.Register(rpm.Format{})
 		format.Register(conda.Format{})
 		format.Register(composer.Format{})
+		format.Register(terraform.Format{})
 	})
 }

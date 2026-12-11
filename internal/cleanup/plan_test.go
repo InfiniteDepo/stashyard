@@ -250,3 +250,17 @@ func TestRpmEpochOrders(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "el9/tool-2.0-1.x86_64.rpm")
 }
+
+// TestTerraformVersionsOrderPerFolder checks that Terraform modules and providers order by semver within their
+// folder: a module for another system, or a provider from another registry, keeps its own newest version.
+func TestTerraformVersionsOrderPerFolder(t *testing.T) {
+	items := []Item{
+		item(1, "modules/acme/app/aws/1.10.0.tar.gz", 1, "pkg:terraform/acme/app@1.10.0?system=aws"),
+		item(2, "modules/acme/app/aws/1.9.0.tar.gz", 2, "pkg:terraform/acme/app@1.9.0?system=aws"),
+		item(3, "modules/acme/app/azurerm/1.0.0.tar.gz", 3, "pkg:terraform/acme/app@1.0.0?system=azurerm"),
+		item(4, "providers/registry.example.org/acme/app/terraform-provider-app_1.0.0_linux_amd64.zip", 4,
+			"pkg:terraform/acme/app@1.0.0?registry=registry.example.org&os=linux&arch=amd64"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "modules/acme/app/aws/1.9.0.tar.gz")
+}

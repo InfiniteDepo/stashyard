@@ -99,7 +99,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -135,6 +135,8 @@ jobs:
         run: test/clients/conda.sh
       - name: Composer client tests (composer, composer audit)
         run: test/clients/composer.sh
+      - name: Terraform client tests (terraform modules and provider mirror)
+        run: test/clients/terraform.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

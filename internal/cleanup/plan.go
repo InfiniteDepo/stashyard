@@ -88,8 +88,9 @@ type pkgVersion struct {
 }
 
 // fallbackEcosystems are the version schemes of package URL types the vulnerability gate cannot place (pkg:deb,
-// pkg:apk, pkg:rpm without a distro qualifier, and pkg:conda). Their versions are kept per folder and arch.
-var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda"}
+// pkg:apk, pkg:rpm without a distro qualifier, pkg:conda and pkg:terraform, which OSV has no ecosystem for). Their
+// versions are kept per folder and arch: a Terraform module's folder names its system, a provider's its registry.
+var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform"}
 
 // distroScope is what else tells versions of a distribution or conda package apart: its folder (the distribution or branch
 // and component) and architecture, so that keeping the newest versions keeps them in each, and never deletes the
