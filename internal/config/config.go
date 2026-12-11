@@ -57,6 +57,24 @@ type Vulnerabilities struct {
 	// ExceptionMaxLifetime caps how far ahead an exception may expire.
 	ExceptionMaxLifetime iam.Duration `yaml:"exceptionMaxLifetime"`
 	OSV                  OSV          `yaml:"osv"`
+	// Trivy scans container images before their manifests are first served.
+	Trivy Trivy `yaml:"trivy"`
+}
+
+// Trivy configures container image content scans with the Trivy command line.
+type Trivy struct {
+	// Path is the trivy executable. Empty disables image content scans.
+	Path string `yaml:"path"`
+	// Server is the URL of a Trivy server holding the database; empty scans standalone.
+	Server string `yaml:"server"`
+	// CacheDir holds the database and cache in standalone mode.
+	CacheDir string `yaml:"cacheDir"`
+	// Offline never downloads the database: import it into CacheDir (air-gapped installs).
+	Offline bool `yaml:"offline"`
+	// Timeout bounds one scan.
+	Timeout time.Duration `yaml:"timeout"`
+	// RescanAfter is how long a scan stands before a pull rescans the image in the background.
+	RescanAfter time.Duration `yaml:"rescanAfter"`
 }
 
 // OSV configures the OSV advisory feeds.
@@ -196,6 +214,7 @@ func Default() Config {
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
 			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
+			Trivy:                Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL},
 		},
 	}
 }
@@ -282,6 +301,9 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"PUBLIC_URL":              &cfg.Server.PublicURL,
 		"APPLY_FILE":              &cfg.Apply.File,
 		"OSV_URL":                 &cfg.Vulnerabilities.OSV.URL,
+		"TRIVY_PATH":              &cfg.Vulnerabilities.Trivy.Path,
+		"TRIVY_SERVER":            &cfg.Vulnerabilities.Trivy.Server,
+		"TRIVY_CACHE_DIR":         &cfg.Vulnerabilities.Trivy.CacheDir,
 		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
 	}
@@ -298,6 +320,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	bools := map[string]*bool{
 		"DATABASE_AUTO_MIGRATE":    &cfg.Database.AutoMigrate,
 		"S3_USE_PATH_STYLE":        &cfg.Storage.S3.UsePathStyle,
+		"TRIVY_OFFLINE":            &cfg.Vulnerabilities.Trivy.Offline,
 		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
@@ -365,6 +388,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
 		"SESSION_TTL":            &cfg.Auth.SessionTTL,
 		"OSV_REFRESH_INTERVAL":   &cfg.Vulnerabilities.OSV.RefreshInterval,
+		"TRIVY_TIMEOUT":          &cfg.Vulnerabilities.Trivy.Timeout,
+		"TRIVY_RESCAN_AFTER":     &cfg.Vulnerabilities.Trivy.RescanAfter,
 		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
 		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
 	}
@@ -481,6 +506,16 @@ func (c Config) Validate() error {
 	}
 	if v.OSV.RefreshInterval < 5*time.Minute {
 		errs = append(errs, errors.New("vulnerabilities.osv.refreshInterval must be at least 5m"))
+	}
+	if t := v.Trivy; t.Path != "" {
+		if t.Timeout <= 0 || t.RescanAfter < time.Minute {
+			errs = append(errs, errors.New("vulnerabilities.trivy: timeout must be positive and rescanAfter at least 1m"))
+		}
+		if t.Server != "" {
+			if u, err := url.Parse(t.Server); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, fmt.Errorf("vulnerabilities.trivy.server %q must be an absolute http or https URL", t.Server))
+			}
+		}
 	}
 	if c.Server.PublicURL != "" {
 		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

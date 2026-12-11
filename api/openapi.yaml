@@ -13,6 +13,9 @@ info:
     username and password over basic auth, or with the portal session cookie. Requests that change state with the
     session cookie must also send `X-Stashyard-Request: 1`. Wrong or expired credentials get 401 and are never
     treated as anonymous; anonymous read is allowed only on repositories with `anonymousRead`.
+
+    Package clients use their own protocols, outside this API: generic files under `/generic/`, and container
+    images through the OCI distribution API at `/v2/` (docs/formats/docker.md).
 servers:
   - url: http://localhost:8080
 security:
@@ -1440,6 +1443,7 @@ components:
       properties:
         repository: {type: string}
         path: {type: string}
+        name: {type: string, description: "How the client refers to the artifact when that is not the path, such as an image reference"}
         package: {$ref: "#/components/schemas/VulnPackage"}
         mode: {type: string}
         findings: {type: array, items: {$ref: "#/components/schemas/VulnEvaluated"}}

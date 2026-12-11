@@ -31,6 +31,10 @@ type Options struct {
 	Actor func(r *http.Request) (name, ip string)
 	// Changed is called when artifacts with package coordinates were added, to schedule re-evaluation.
 	Changed func()
+	// Scanner scans container images before their manifests are first served; nil disables content scans.
+	Scanner ImageScanner
+	// ScanTTL is how long an image scan stands before a pull rescans in the background (default 24h).
+	ScanTTL time.Duration
 	Logger  *slog.Logger
 }
 
@@ -40,6 +44,7 @@ type Gate struct {
 	opts  Options
 	cands *cache.Cache[[]candidate]
 	excs  *cache.Cache[[]*Exception]
+	scans *imageScans
 	now   func() time.Time
 }
 
@@ -53,6 +58,13 @@ func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
 	}
 	g := &Gate{store: store, opts: opts, cands: cache.New[[]candidate](10 * time.Minute),
 		excs: cache.New[[]*Exception](time.Minute), now: time.Now}
+	if opts.Scanner != nil {
+		if opts.ScanTTL <= 0 {
+			opts.ScanTTL = DefaultScanTTL
+		}
+		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, log: opts.Logger.Info,
+			now: func() time.Time { return g.now() }, pending: map[string]bool{}}
+	}
 	if bus != nil {
 		bus.Subscribe(Topic, func(string) { g.reset() })
 		bus.OnReset(g.reset)
@@ -110,6 +122,9 @@ func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
 // SubjectOf describes artifact a in repository rp for evaluation.
 func SubjectOf(rp *repo.Repository, a *artifact.Artifact) Subject {
 	s := Subject{Repository: rp.Name, Path: a.Path, Digest: a.Digest, Licenses: a.Licenses, PublishedAt: a.PublishedAt}
+	if IsScannedImage(a.ContentType) {
+		s.MediaType = a.ContentType
+	}
 	if a.PURL != "" {
 		if pkg, err := ParsePURL(a.PURL); err == nil {
 			s.Package = &pkg
@@ -127,6 +142,13 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 			return nil, err
 		}
 	}
+	if s.MediaType != "" {
+		scanned, _, err := g.storedImageFindings(ctx, s.Digest, s.MediaType)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, scanned...)
+	}
 	excs, err := g.exceptions(ctx)
 	if err != nil {
 		return nil, err
@@ -135,9 +157,11 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 }
 
 // Check evaluates a download of artifact a requested through repository rp. It returns nil when the gate does not
-// apply: the policy is off, or the artifact has no package coordinates, license or publish time.
+// apply: the policy is off, or the artifact has no package coordinates, license, publish time or image scan.
+// Image manifests are checked against their stored scan; the registry scans them with CheckImage first.
 func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*Decision, error) {
-	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil) {
+	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil &&
+		(g.scans == nil || !IsScannedImage(a.ContentType))) {
 		return nil, nil
 	}
 	return g.Evaluate(ctx, rp, SubjectOf(rp, a))
@@ -162,21 +186,35 @@ func (g *Gate) Guard(w http.ResponseWriter, r *http.Request, rp *repo.Repository
 	if d == nil || !d.Failed {
 		return true
 	}
+	msg, blocked := g.Verdict(r, rp, a.Path, a.Digest, d)
+	if !blocked {
+		return true
+	}
+	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
+	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: msg, Decision: d})
+	return false
+}
+
+// Verdict records a failed decision in the event log and reports whether the download is refused, with the
+// message to show the client: the findings, a link to the details and how to request an exception. Formats with
+// their own error bodies (the registry API) use it in place of Guard.
+func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string, d *Decision) (string, bool) {
+	if d == nil || !d.Failed {
+		return "", false
+	}
 	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
 		g.record(r, d)
 	}
 	if !d.Blocked {
-		return true
+		return "", false
 	}
 	details, request := "", ""
 	if g.opts.PublicURL != "" {
 		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
-			url.QueryEscape(a.Path)
-		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(a.Digest).Encode()
+			url.QueryEscape(path)
+		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(digest).Encode()
 	}
-	w.Header().Set("X-Stashyard-Blocked", "vulnerability-policy")
-	httpx.JSON(w, http.StatusForbidden, blockedBody{Error: d.Message(details, request), Decision: d})
-	return false
+	return d.Message(details, request), true
 }
 
 // record logs a failed check in vuln_events, in the background.

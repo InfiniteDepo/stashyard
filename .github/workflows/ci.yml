@@ -88,6 +88,7 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait
         env:
           STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
       - name: go test -tags ha
         run: go test -tags ha -count=1 -v ./test/ha/...
       - name: Compose logs
@@ -96,6 +97,24 @@ jobs:
       - name: Stop the compose stack
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
+
+  registry:
+    name: Registry clients (OCI conformance, docker CLI, Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start the compose stack
+        run: docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
+        env:
+          STASHYARD_OSV_URL: ""
+      - name: Registry tests
+        run: test/registry/run.sh
+      - name: Compose logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml down -v
 
   portal:
     name: Portal checks
@@ -143,6 +162,7 @@ jobs:
         run: $COMPOSE up -d --build --wait lb keycloak
         env:
           STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
       - name: Playwright
         run: $COMPOSE run --rm playwright
       - name: Compose logs

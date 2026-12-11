@@ -141,6 +141,18 @@ func (s *Store) Commit(ctx context.Context, tx pgx.Tx, u *Upload) error {
 	return nil
 }
 
+// Reference records in tx a new reference to a blob that is already stored, such as an image layer mounted from
+// another repository, and returns its size. Like Commit it refreshes touched_at under the row lock, so a
+// concurrent collection either finishes first (and Reference returns ErrNotFound) or skips the blob.
+func (s *Store) Reference(ctx context.Context, tx pgx.Tx, digest string) (int64, error) {
+	var size int64
+	err := tx.QueryRow(ctx, "UPDATE blobs SET touched_at = now() WHERE digest = $1 RETURNING size", digest).Scan(&size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: %s", ErrNotFound, digest)
+	}
+	return size, err
+}
+
 // Exists reports whether a blob row exists.
 func (s *Store) Exists(ctx context.Context, digest string) (bool, error) {
 	var ok bool

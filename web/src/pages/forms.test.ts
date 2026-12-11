@@ -103,6 +103,21 @@ describe("helpers", () => {
     expect(s[0]?.code).toContain("https://registry.example.org/generic/libs/");
     expect(snippets({ ...local, kind: "remote" }, "https://registry.example.org")).toHaveLength(1);
   });
+  it("uses registry names for container images", () => {
+    const images: Repository = { name: "containers", format: "docker", kind: "local", anonymousRead: false };
+    const s = snippets(images, "https://registry.example.org");
+    expect(s[0]?.code).toBe("docker login registry.example.org");
+    expect(s.map((x) => x.code).join("\n")).toContain(
+      "docker push registry.example.org/containers/team/app:1.0",
+    );
+    expect(s.map((x) => x.title)).not.toContain("Allow this plain-HTTP registry (Docker daemon.json)");
+    const remote = snippets({ ...images, kind: "remote" }, "http://192.0.2.10:8080");
+    expect(remote.map((x) => x.code).join("\n")).not.toContain("docker push");
+    expect(remote.at(-1)?.code).toContain('"192.0.2.10:8080"');
+    expect(snippets(images, "http://localhost:8080").map((x) => x.title)).not.toContain(
+      "Allow this plain-HTTP registry (Docker daemon.json)",
+    );
+  });
 });
 
 describe("exception request form", () => {

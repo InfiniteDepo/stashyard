@@ -67,7 +67,7 @@ Whatever the rules say, a run never deletes:
 - the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`. Without package
   coordinates, the newest file of each folder counts as its newest version, so a rule cannot empty a folder of
   builds;
-- artifacts a format protects, such as image layers still used by a kept tag (with the container image format).
+- artifacts a format protects, such as image layers still used by a kept tag (see [container images](#container-images)).
 
 An artifact that changed after the run planned its deletion (overwritten, or put under hold) is skipped.
 
@@ -92,6 +92,30 @@ again is reported as a conflict and leaves the trash entry in place.
 Previews, runs and the trash need the `manage` permission on the whole repository (a permission target without
 path patterns), since they span every path; a legal hold needs `manage` on the artifact's path. Changing the policy is
 part of the repository definition (admins). Run history is kept for 90 days; every delete stays in the audit log.
+
+## Container images
+
+In [Docker/OCI repositories](formats/docker.md) rules apply to **tags**, never to layers directly. A rule sees each
+tag as `<image>/<tag>`, so image names act as folders: `team/**` covers every tag of every image under `team/`,
+`keepLatest: 5` keeps the five newest tags of each image (by push time), and the newest tag of each image is
+protected unless the rule sets `allowDeleteLatest`. Untagged manifests that nothing points at (pushed by digest, or
+left behind when a tag moved) are seen as `<image>/_untagged/<digest>`, so a rule such as
+`{paths: ["**/_untagged/*"], action: cleanup, olderThan: 7d, allowDeleteLatest: true}` removes them.
+
+What a run deletes follows from the tags it deletes:
+
+- a **manifest** goes when no remaining tag, index or kept referrer points at it; an index takes its platform
+  manifests with it unless another kept index or tag uses them;
+- **referrers** (signatures, SBOMs, attestations) go with their subject, and a kept referrer (a tagged signature)
+  keeps its subject;
+- a **layer** or config goes only when no remaining manifest of the image references it; layers no manifest
+  references at all (an abandoned push) go after a day, when a cleanup rule covers the image;
+- a `keep` tag protects everything it reaches, and so does a legal hold on a tag, manifest or layer.
+
+The preview lists the tags, manifests and layers a run deletes; each tag's reason says how many manifests and blobs
+go with it, and the space reported counts only the layers unique to the deleted tags (content another image or
+repository still uses frees nothing). Restore an image from the trash with its folder (`-prefix team/app/`), so its
+tags come back with their manifests and layers.
 
 ## Scheduling and clusters
 

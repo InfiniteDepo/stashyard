@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/formats/docker"
 	"github.com/infinitedepo/stashyard/internal/formats/generic"
 )
 
@@ -15,6 +16,7 @@ var once sync.Once
 // Register registers all formats. It is safe to call more than once.
 func Register() {
 	once.Do(func() {
+		format.Register(docker.Format{})
 		format.Register(generic.Format{})
 	})
 }

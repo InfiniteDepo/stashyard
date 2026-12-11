@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,7 +147,7 @@ func TestHealthAndInfo(t *testing.T) {
 		Formats       []string
 	}
 	do(t, "GET", n.url+"/api/v1/system/info", nil, nil).json(t, &info)
-	if info.Node != "node-a" || info.SchemaVersion < 1 || len(info.Formats) == 0 || info.Formats[0] != "generic" {
+	if info.Node != "node-a" || info.SchemaVersion < 1 || !slices.Contains(info.Formats, "generic") || !slices.Contains(info.Formats, "docker") {
 		t.Errorf("info = %+v", info)
 	}
 	if r := do(t, "GET", n.url+"/api/v1/nope", nil, nil); r.code != 404 {

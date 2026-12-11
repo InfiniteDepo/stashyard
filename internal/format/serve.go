@@ -22,6 +22,12 @@ func ServeArtifact(w http.ResponseWriter, r *http.Request, svc *Services, rp *re
 	if svc.Gate != nil && !svc.Gate.Guard(w, r, rp, a) {
 		return
 	}
+	StreamArtifact(w, r, svc, a)
+}
+
+// StreamArtifact serves an artifact like ServeArtifact, for formats that have consulted the vulnerability gate
+// themselves.
+func StreamArtifact(w http.ResponseWriter, r *http.Request, svc *Services, a *artifact.Artifact) {
 	etag := `"` + a.Digest + `"`
 	h := w.Header()
 	h.Set("ETag", etag)

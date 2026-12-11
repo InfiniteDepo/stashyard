@@ -40,6 +40,20 @@ type Upstream struct {
 	Password string
 	// Timeout bounds connecting and waiting for response headers. Zero means the fetcher default.
 	Timeout time.Duration
+	// Header is added to every request (for example Accept for registry manifests).
+	Header http.Header
+	// Auth, if set, authorizes requests instead of Username and Password, and may answer an authentication
+	// challenge (such as a registry's bearer token flow) so the request is retried once.
+	Auth Authenticator
+}
+
+// Authenticator authorizes upstream requests that need more than static credentials.
+type Authenticator interface {
+	// Authorize sets the request's credentials.
+	Authorize(req *http.Request)
+	// Challenge is called after a 401 with the WWW-Authenticate header; it returns true when it obtained new
+	// credentials and the request should be retried.
+	Challenge(ctx context.Context, wwwAuthenticate string) (bool, error)
 }
 
 // Options configures a Fetcher.
@@ -133,6 +147,71 @@ type Response struct {
 	ContentType  string
 	ETag         string
 	LastModified string
+	// Digest is the Docker-Content-Digest header of registries.
+	Digest string
+	// Size is the Content-Length, or -1.
+	Size int64
+	// Link is the Link header (registries page tag lists with it).
+	Link string
+}
+
+func responseOf(resp *http.Response) Response {
+	return Response{
+		ContentType:  resp.Header.Get("Content-Type"),
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+		Digest:       resp.Header.Get("Docker-Content-Digest"),
+		Size:         resp.ContentLength,
+		Link:         resp.Header.Get("Link"),
+	}
+}
+
+// HTTPClient returns the fetcher's client (its transport honours proxies), for formats that talk to upstream APIs
+// beyond downloads, such as a registry's token endpoint.
+func (f *Fetcher) HTTPClient() *http.Client { return f.client }
+
+// Fetch downloads a small document such as a registry manifest or tag list into memory, retrying transient
+// failures. Bodies over maxSize fail with blob.ErrTooLarge.
+func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize int64) ([]byte, Response, error) {
+	var lastErr error
+	for attempt := 1; attempt <= f.opts.Attempts; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return nil, Response{}, ctx.Err()
+			case <-time.After(backoff(attempt-1, lastErr)):
+			}
+		}
+		resp, err := f.do(ctx, http.MethodGet, up, url, 0, "")
+		if err != nil {
+			lastErr = err
+			if retryable(err) {
+				continue
+			}
+			return nil, Response{}, err
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if int64(len(body)) > maxSize {
+			return nil, Response{}, fmt.Errorf("%w: %s is over %d bytes", blob.ErrTooLarge, redact(url), maxSize)
+		}
+		return body, responseOf(resp), nil
+	}
+	return nil, Response{}, fmt.Errorf("%w: giving up after %d attempts: %w", ErrUpstream, f.opts.Attempts, lastErr)
+}
+
+// Head asks for url's headers without downloading it, for checking whether cached mutable metadata is current.
+func (f *Fetcher) Head(ctx context.Context, up Upstream, url string) (Response, error) {
+	resp, err := f.do(ctx, http.MethodHead, up, url, 0, "")
+	if err != nil {
+		return Response{}, err
+	}
+	_ = resp.Body.Close()
+	return responseOf(resp), nil
 }
 
 // Download fetches url into an ingested blob upload, retrying transient failures and resuming interrupted bodies
@@ -157,11 +236,7 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 			}
 			return nil, Response{}, err
 		}
-		meta := Response{
-			ContentType:  resp.Header.Get("Content-Type"),
-			ETag:         resp.Header.Get("ETag"),
-			LastModified: resp.Header.Get("Last-Modified"),
-		}
+		meta := responseOf(resp)
 		e := exp
 		if e.Size < 0 && resp.ContentLength >= 0 {
 			e.Size = resp.ContentLength
@@ -217,18 +292,51 @@ func backoff(retry int, err error) time.Duration {
 // get issues one GET, from offset if > 0, and returns the response once headers arrived. The header phase is
 // bounded by the upstream timeout; the body by the stall timeout (see stallReader).
 func (f *Fetcher) get(ctx context.Context, up Upstream, url string, offset int64, ifRange string) (*http.Response, error) {
+	return f.do(ctx, http.MethodGet, up, url, offset, ifRange)
+}
+
+// do sends one request, answering one authentication challenge if up.Auth handles it.
+func (f *Fetcher) do(ctx context.Context, method string, up Upstream, url string, offset int64, ifRange string) (*http.Response, error) {
+	resp, err := f.send(ctx, method, up, url, offset, ifRange)
+	var ce *challengeError
+	if up.Auth != nil && errors.As(err, &ce) {
+		retry, cerr := up.Auth.Challenge(ctx, ce.header)
+		if cerr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAuth, cerr)
+		}
+		if retry {
+			resp, err = f.send(ctx, method, up, url, offset, ifRange)
+		}
+	}
+	if errors.As(err, &ce) {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrAuth, http.StatusUnauthorized)
+	}
+	return resp, err
+}
+
+// challengeError is a 401, carrying the challenge for an Authenticator.
+type challengeError struct{ header string }
+
+func (e *challengeError) Error() string { return "upstream asked for authentication" }
+
+func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url string, offset int64, ifRange string) (*http.Response, error) {
 	timeout := up.Timeout
 	if timeout <= 0 {
 		timeout = f.opts.Timeout
 	}
 	reqCtx, cancel := context.WithCancelCause(ctx)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(reqCtx, method, url, nil)
 	if err != nil {
 		cancel(nil)
 		return nil, err
 	}
+	for k, v := range up.Header {
+		req.Header[k] = v
+	}
 	req.Header.Set("User-Agent", "stashyard/"+buildinfo.Version)
 	switch {
+	case up.Auth != nil:
+		up.Auth.Authorize(req)
 	case up.Username != "":
 		req.SetBasicAuth(up.Username, up.Password)
 	case up.Password != "":
@@ -265,7 +373,12 @@ func (f *Fetcher) get(ctx context.Context, up Upstream, url string, offset int64
 		switch resp.StatusCode {
 		case http.StatusNotFound, http.StatusGone:
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, redact(url))
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
+			if c := resp.Header.Get("WWW-Authenticate"); c != "" && up.Auth != nil {
+				return nil, &challengeError{header: c}
+			}
+			return nil, fmt.Errorf("%w (HTTP %d)", ErrAuth, resp.StatusCode)
+		case http.StatusForbidden:
 			return nil, fmt.Errorf("%w (HTTP %d)", ErrAuth, resp.StatusCode)
 		}
 		se := &statusError{code: resp.StatusCode}

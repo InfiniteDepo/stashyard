@@ -46,6 +46,9 @@ x-node: &node
     STASHYARD_OSV_FEEDS: ${STASHYARD_OSV_FEEDS:-npm,PyPI,Maven}
     # Set to an empty value to skip downloading advisories (CI does, to stay off the network).
     STASHYARD_OSV_URL: ${STASHYARD_OSV_URL-https://osv-vulnerabilities.storage.googleapis.com}
+    # Container images are scanned with the bundled Trivy, which downloads its database on first use. Set to an
+    # empty value to turn image scans off (CI does, to stay off the network).
+    STASHYARD_TRIVY_PATH: ${STASHYARD_TRIVY_PATH-/usr/local/bin/trivy}
 
 services:
   postgres:

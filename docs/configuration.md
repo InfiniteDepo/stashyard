@@ -82,6 +82,14 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
                                   # file:///dir for air-gapped installs, or empty to only import through the API
     feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: all supported)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
+  trivy:                          # container image scans (docs/vulnerabilities.md#container-images)
+    path: ""                      # STASHYARD_TRIVY_PATH: the trivy executable; empty turns image scans off
+                                  # (the container image sets /usr/local/bin/trivy)
+    server: ""                    # STASHYARD_TRIVY_SERVER: a Trivy server URL holding the database
+    cacheDir: ""                  # STASHYARD_TRIVY_CACHE_DIR: database and cache without a server
+    offline: false                # STASHYARD_TRIVY_OFFLINE: never download the database (air-gapped)
+    timeout: 10m                  # STASHYARD_TRIVY_TIMEOUT: one scan
+    rescanAfter: 24h              # STASHYARD_TRIVY_RESCAN_AFTER: a pull after this rescans in the background
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day

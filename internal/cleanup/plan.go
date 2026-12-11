@@ -7,6 +7,7 @@ package cleanup
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"path"
 	"slices"
@@ -35,6 +36,8 @@ type Item struct {
 	LastDownloaded *time.Time `json:"lastDownloadedAt,omitempty"`
 	PURL           string     `json:"purl,omitempty"`
 	Hold           bool       `json:"-"`
+	// Meta is the artifact's metadata, for format planners.
+	Meta json.RawMessage `json:"-"`
 }
 
 func (it *Item) lastUsed() time.Time {

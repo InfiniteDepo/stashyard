@@ -119,6 +119,21 @@ type PutOptions struct {
 // visible on every node. The upload is discarded if the commit fails.
 func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Upload, opts PutOptions) (*Artifact, error) {
 	defer u.Discard(ctx)
+	return s.insert(ctx, repoID, path, u.Digest, opts, func(tx pgx.Tx) (int64, error) {
+		return u.Size, s.blobs.Commit(ctx, tx, u)
+	})
+}
+
+// Link creates the artifact at path for a blob that is already stored (blob.ErrNotFound if it is not), without
+// copying content: a cross-repository mount, or a second name for the same bytes.
+func (s *Store) Link(ctx context.Context, repoID int64, path, digest string, opts PutOptions) (*Artifact, error) {
+	return s.insert(ctx, repoID, path, digest, opts, func(tx pgx.Tx) (int64, error) {
+		return s.blobs.Reference(ctx, tx, digest)
+	})
+}
+
+// insert writes the artifact row in one transaction with ref, which records the blob and returns its size.
+func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, opts PutOptions, ref func(pgx.Tx) (int64, error)) (*Artifact, error) {
 	if err := ValidatePath(path); err != nil {
 		return nil, err
 	}
@@ -142,7 +157,8 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 	}
 	var a *Artifact
 	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
-		if err := s.blobs.Commit(ctx, tx, u); err != nil {
+		size, err := ref(tx)
+		if err != nil {
 			return err
 		}
 		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
@@ -153,7 +169,7 @@ func (s *Store) Put(ctx context.Context, repoID int64, path string, u *blob.Uplo
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
 				uploaded_by = excluded.uploaded_by, updated_at = now() WHERE NOT artifacts.legal_hold`
 		}
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, u.Digest, u.Size, opts.ContentType, opts.Metadata,
+		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, digest, size, opts.ContentType, opts.Metadata,
 			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
 		got, err := scan(row)
 		if isUniqueViolation(err) {
@@ -278,6 +294,47 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Touch marks the artifacts at paths as updated now and returns the paths that do not exist. A format calls it
+// when new content comes to depend on stored artifacts (an image manifest on its layers), so that a cleanup
+// planned before the touch skips them; a cleanup that already ran shows as a missing path.
+func (s *Store) Touch(ctx context.Context, repoID int64, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.Query(ctx, `UPDATE artifacts SET updated_at = now() WHERE repository_id = $1 AND path = ANY($2)
+		RETURNING path`, repoID, paths)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(found))
+	for _, p := range found {
+		have[p] = true
+	}
+	var missing []string
+	for _, p := range paths {
+		if !have[p] {
+			missing = append(missing, p)
+		}
+	}
+	return missing, nil
+}
+
+// BySubject lists the artifacts under prefix whose metadata names subject (metadata.subject), such as the
+// signatures and SBOMs of an image manifest, in path order, at most limit.
+func (s *Store) BySubject(ctx context.Context, repoID int64, prefix, subject string, limit int) ([]*Artifact, error) {
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts
+		WHERE repository_id = $1 AND metadata ? 'subject' AND metadata->>'subject' = $3 AND starts_with(path, $2)
+		ORDER BY path LIMIT $4`, repoID, prefix, subject, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Artifact, error) { return scan(r) })
 }
 
 // RecordDownload bumps the download counters. It runs in the background and never fails the download.

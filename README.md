@@ -9,7 +9,7 @@ cleanup policies included. There is no paid tier.
 > HA across nodes) and sign-in and access (local, OIDC and SAML login, groups, permission targets, expiring API
 > keys, keyless CI, audit log) and the vulnerability gate (OSV advisories, block or report policies, exceptions,
 > reports and SBOMs), cleanup and retention (path rules, previews, trash and restore, legal holds) and the web
-> portal work; package formats are next.
+> portal work. Package formats are in progress: Docker/OCI images (with Trivy scans and tag-based cleanup) work.
 
 ## Quick start
 
@@ -30,7 +30,8 @@ curl -u $ADMIN -X POST localhost:8080/api/v1/tokens -d '{"name":"laptop","expire
 This starts two Stashyard nodes behind nginx on port 8080, with PostgreSQL and Azurite (Azure Blob emulator). Open
 <http://localhost:8080/> for the [web portal](docs/portal.md).
 Repositories are private unless `anonymousRead` is set; grant access with groups and permission targets. See
-[generic files](docs/formats/generic.md), [configuration](docs/configuration.md) and
+[generic files](docs/formats/generic.md), [Docker/OCI images](docs/formats/docker.md),
+[configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
 ## Planned features
@@ -38,10 +39,10 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 - Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for every format
 - Docker/OCI, npm, Maven, Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer,
   Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files
-- Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs (OSV gate done; Trivy with container images)
+- Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs
 - OIDC, SAML, LDAP and local login; groups; permission targets; self-service expiring API keys; keyless CI
 - Stateless nodes on PostgreSQL plus Azure Blob, S3-compatible or filesystem storage
-- Per-path cleanup and retention with dry-run and restore (done for files; image tags with container images)
+- Per-path cleanup and retention with dry-run and restore, tag-based for container images
 - Helm chart, container image, docker compose and systemd deployments
 
 ## Development
@@ -56,6 +57,7 @@ make test              # unit tests with the race detector (integration tests sk
 make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test
 make compose-up        # two-node stack on :8080, then:
 make test-ha           # multi-node tests (read-after-write, single-flight, node killed mid-upload)
+make test-registry     # OCI conformance suite and docker CLI push/pull/scan against the compose stack
 make e2e               # Playwright browser tests on the compose stack with Keycloak; make e2e-down to stop it
 make check             # vet, lint, license headers, Go tests and portal checks, as CI runs them
 ```
@@ -69,6 +71,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Configuration](docs/configuration.md)
 - [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
+- [Docker and OCI images](docs/formats/docker.md)
 - [Vulnerability gate](docs/vulnerabilities.md)
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)

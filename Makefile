@@ -67,7 +67,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha
+.PHONY: services test-integration compose-up compose-down test-ha test-registry
 
 services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
 	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
@@ -84,6 +84,9 @@ compose-down: ## Stop the compose stack and delete its volumes
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
 
+test-registry: ## Run the OCI conformance suite and docker CLI tests against the compose stack
+	test/registry/run.sh
+
 .PHONY: dev e2e e2e-up e2e-down
 
 E2E_COMPOSE := docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e
@@ -92,7 +95,7 @@ dev: web/node_modules ## Portal dev server with hot reload on :5173, against the
 	cd web && npm run dev
 
 e2e-up: web/node_modules ## Start the compose stack with Keycloak for the browser tests
-	STASHYARD_OSV_URL= $(E2E_COMPOSE) up -d --build --wait lb keycloak
+	STASHYARD_OSV_URL= STASHYARD_TRIVY_PATH= $(E2E_COMPOSE) up -d --build --wait lb keycloak
 
 e2e: e2e-up ## Run the Playwright browser tests against the compose stack
 	$(E2E_COMPOSE) run --rm playwright

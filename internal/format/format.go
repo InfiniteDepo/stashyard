@@ -39,6 +39,12 @@ type Format interface {
 	Handler(svc *Services) http.Handler
 }
 
+// RootMounter is implemented by formats whose clients insist on fixed paths at the server root, such as the
+// registry API at /v2/. Each pattern is registered on the server's mux with the handler, without stripping a prefix.
+type RootMounter interface {
+	RootPatterns() []string
+}
+
 var (
 	mu       sync.RWMutex
 	registry = map[string]Format{}
@@ -74,10 +80,16 @@ func All() []Format {
 	return out
 }
 
-// Mount registers every format's handler on mux under /<name>/.
+// Mount registers every format's handler on mux under /<name>/, and at the root patterns of RootMounters.
 func Mount(mux *http.ServeMux, svc *Services) {
 	for _, f := range All() {
 		prefix := "/" + f.Name()
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, f.Handler(svc)))
+		h := f.Handler(svc)
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
+		if rm, ok := f.(RootMounter); ok {
+			for _, p := range rm.RootPatterns() {
+				mux.Handle(p, h)
+			}
+		}
 	}
 }

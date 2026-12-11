@@ -1,0 +1,99 @@
+# Docker and OCI images
+
+A container registry implementing the [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec)
+v1.1: pull, push, chunked and resumable uploads, cross-repository blob mounts, the referrers API (signatures,
+SBOMs, attestations), multi-architecture images (indexes) and tag listing. It passes the distribution-spec
+conformance suite (pull, push, content discovery and content management) and is tested with the Docker CLI and Helm
+(OCI charts); other OCI clients such as Podman, containerd, skopeo, crane, ORAS and cosign use the same API.
+
+The registry API is at `/v2/` on the server's root. Image names start with the repository name:
+`registry.example.org/containers/team/app:1.0` is image `team/app`, tag `1.0`, in repository `containers`.
+
+| Kind | Behaviour |
+| --- | --- |
+| local | Push and pull. Tags can be moved unless `local.allowOverwrite` is `false` (then a tag, once pushed, always names the same manifest). |
+| remote | Pull through a cache of an upstream registry. Manifests by digest and layers are fetched once; tags are re-checked after `remote.metadataTTL` (default 10 minutes) with a `HEAD`, and served from cache if the upstream is down. |
+| virtual | Pull searches the members in order; tag lists are the union. Push goes to the default deploy target. |
+
+## Create repositories
+
+```sh
+TOKEN=...   # an admin API key, or the bootstrap token
+API=https://registry.example.org/api/v1/repositories
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"containers","format":"docker","kind":"local"}'
+
+# Docker Hub: official images work by their short name (alpine is library/alpine upstream).
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"hub","format":"docker","kind":"remote",
+  "remote":{"url":"https://registry-1.docker.io","username":"example-user","password":"<access token>"}}'
+
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"mcr","format":"docker","kind":"remote",
+  "remote":{"url":"https://mcr.microsoft.com"}}'
+
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"images","format":"docker","kind":"virtual",
+  "virtual":{"members":["containers","hub","mcr"],"defaultDeploy":"containers"}}'
+```
+
+Remote upstreams authenticate with the registry token flow (`WWW-Authenticate: Bearer realm=...`), using
+`remote.username` and `remote.password` when set, or with HTTP basic auth. This covers Docker Hub, the GitHub
+container registry (`https://ghcr.io`, a personal access token as password), Quay (`https://quay.io`, a robot
+account), Microsoft Container Registry and Azure Container Registry with an admin user or a service principal's
+client id and secret as username and password. `remote.include` and `remote.exclude` match image names
+(`library/**`). Amazon ECR, whose passwords are short-lived tokens, and Azure workload identity need a credential
+that refreshes itself; they are not supported yet.
+
+## Use it
+
+```sh
+docker login registry.example.org          # your username and an API key (or password)
+docker pull registry.example.org/hub/alpine:3
+docker tag app:1.0 registry.example.org/containers/team/app:1.0
+docker push registry.example.org/containers/team/app:1.0
+
+helm registry login registry.example.org
+helm push mychart-0.1.0.tgz oci://registry.example.org/containers/charts
+helm pull oci://registry.example.org/containers/charts/mychart --version 0.1.0
+```
+
+Anonymous pulls work on repositories with `anonymousRead`; `GET /v2/` still asks anonymous clients to log in, as
+registries do, and clients that get no credentials carry on anonymously. The portal's **Set me up** tab shows these
+commands for each repository.
+
+Without TLS, Docker accepts only `localhost`; for any other plain-HTTP address add it to `insecure-registries` in
+the Docker daemon's `daemon.json`. Run production registries behind HTTPS.
+
+## How images are stored
+
+Each image is a folder in the repository:
+
+| Path | What |
+| --- | --- |
+| `<image>/_manifests/<digest>` | every manifest and index pushed or fetched |
+| `<image>/_tags/<tag>` | a tag: the same content as the manifest it points at |
+| `<image>/_blobs/<digest>` | layers and configs |
+
+Content is stored once (by digest) however many images and repositories share it. A manifest is accepted only
+when every blob and child manifest it references is already in the image, so a pull never finds a part missing;
+mount layers from another image with `POST /v2/<name>/blobs/uploads/?mount=<digest>&from=<other>` instead of
+uploading them again. Chunked uploads keep each chunk in the shared store and their progress in PostgreSQL, so the
+next chunk can land on any node.
+
+Permission targets see these paths: `team/**` grants an image folder and everything below it. Deleting a manifest
+by digest also deletes its tags; deleting a tag deletes only the tag.
+
+## Vulnerability scans
+
+Every single-platform image is scanned with [Trivy](https://trivy.dev) before its manifest is first served
+(multi-architecture indexes are not scanned themselves; each platform is, when a client pulls it). OCI artifacts
+that are not images, such as Helm charts and signatures, are not scanned. The result is
+checked against the repository's [vulnerability policy](../vulnerabilities.md#container-images) like any package:
+a blocked image fails `docker pull` with the findings and the link to request an exception, such as
+
+```text
+Error response from daemon: error from registry: containers/team/app:1.0 is blocked by the vulnerability policy of
+repository containers: CVE-2019-14697 (critical, fixed in musl 1.1.22-r3); ...
+```
+
+## Cleanup
+
+[Cleanup rules](../cleanup.md#container-images) apply to tags, with image names as folders; manifests and layers go
+with the last tag that used them.

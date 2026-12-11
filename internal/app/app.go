@@ -174,6 +174,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			return name, a.Auth.ClientIP(r)
 		},
 		Changed: func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner: imageScanner(cfg.Vulnerabilities.Trivy, log),
+		ScanTTL: cfg.Vulnerabilities.Trivy.RescanAfter,
 		Logger:  log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
@@ -378,3 +380,12 @@ type storageChecker struct{ d storage.Driver }
 
 func (storageChecker) Name() string                      { return "storage" }
 func (s storageChecker) Check(ctx context.Context) error { return s.d.Ping(ctx) }
+
+// imageScanner returns the configured container image scanner, or nil (with a warning) when there is none.
+func imageScanner(t config.Trivy, log *slog.Logger) vuln.ImageScanner {
+	if t.Path == "" {
+		log.Warn("container images are not content-scanned: set vulnerabilities.trivy.path to enable Trivy scans")
+		return nil
+	}
+	return &vuln.Trivy{Path: t.Path, Server: t.Server, CacheDir: t.CacheDir, Offline: t.Offline, Timeout: t.Timeout}
+}

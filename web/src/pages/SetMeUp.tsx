@@ -8,11 +8,46 @@ export interface Snippet {
   code: string;
 }
 
+/** Returns the address clients use for a repository: a URL, or for container images a registry name. */
+export function clientURL(rp: Repository, origin: string): string {
+  if (rp.format === "docker") return `${origin.replace(/^https?:\/\//, "")}/${rp.name}`;
+  return `${origin}/${rp.format}/${rp.name}`;
+}
+
 /** Returns the client snippets for a repository; origin is the server URL users reach. */
 export function snippets(rp: Repository, origin: string): Snippet[] {
-  const url = `${origin}/${rp.format}/${rp.name}`;
+  const url = clientURL(rp, origin);
   const auth = rp.anonymousRead ? "" : ` -u "$USER:$API_KEY"`;
   switch (rp.format) {
+    case "docker": {
+      const host = origin.replace(/^https?:\/\//, "");
+      // Docker Hub's official images live under library/ upstream; a remote of it maps short names too.
+      const image = rp.kind === "remote" ? "library/alpine:3" : "team/app:1.0";
+      const out: Snippet[] = [
+        { title: "Log in with your username and an API key", code: `docker login ${host}` },
+        { title: "Pull an image", code: `docker pull ${url}/${image}` },
+      ];
+      if (rp.kind !== "remote") {
+        out.push({
+          title: "Push an image",
+          code: `docker tag app:1.0 ${url}/team/app:1.0\ndocker push ${url}/team/app:1.0`,
+        });
+        out.push({
+          title: "Push and pull a Helm chart",
+          code:
+            `helm registry login ${host}\n` +
+            `helm push mychart-0.1.0.tgz oci://${url}/charts\n` +
+            `helm pull oci://${url}/charts/mychart --version 0.1.0`,
+        });
+      }
+      if (origin.startsWith("http://") && !/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(origin)) {
+        out.push({
+          title: "Allow this plain-HTTP registry (Docker daemon.json)",
+          code: JSON.stringify({ "insecure-registries": [host] }, null, 2),
+        });
+      }
+      return out;
+    }
     case "generic": {
       const out: Snippet[] = [{ title: "Download a file", code: `curl -fLO${auth} ${url}/path/to/file.tgz` }];
       if (rp.kind !== "remote") {
@@ -40,7 +75,7 @@ export function SetMeUp({ rp }: { rp: Repository }) {
   return (
     <>
       <p>
-        Point your client at <code>{`${window.location.origin}/${rp.format}/${rp.name}`}</code>.
+        Point your client at <code>{clientURL(rp, window.location.origin)}</code>.
         {!rp.anonymousRead && (
           <>
             {" "}
