@@ -220,7 +220,7 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 			if !nameRE.MatchString(n) || !versionRE.MatchString(v) || seen[n+"\x00"+v] {
 				return nil
 			}
-			for _, name := range names(e) {
+			for _, name := range claimedNames(e) {
 				if hosted[name] {
 					return nil
 				}

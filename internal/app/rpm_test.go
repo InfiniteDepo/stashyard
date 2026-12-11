@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,15 +32,32 @@ func gz(s string) []byte {
 	return b.Bytes()
 }
 
-// upstreamPrimary is a primary.xml entry of an upstream package.
+// upstreamPrimary is a primary.xml entry of an upstream package; a provide starting with "!" is an obsolete.
 func upstreamPrimary(name, ver string, pkgid string, size int, provides ...string) string {
-	var p strings.Builder
+	var p, o strings.Builder
 	for _, n := range provides {
+		if n, ok := strings.CutPrefix(n, "!"); ok {
+			o.WriteString(`<rpm:entry name="` + n + `"/>`)
+			continue
+		}
 		p.WriteString(`<rpm:entry name="` + n + `"/>`)
 	}
 	return fmt.Sprintf(`<package type="rpm"><name>%s</name><arch>x86_64</arch><version epoch="0" ver="%s" rel="1"/>`+
 		`<checksum type="sha256" pkgid="YES">%s</checksum><summary>up</summary><size package="%d" installed="1" archive="1"/>`+
-		`<location href="Packages/%s-%s-1.x86_64.rpm"/><format><rpm:provides>%s</rpm:provides></format></package>`, name, ver, pkgid, size, name, ver, p.String())
+		`<location href="Packages/%s-%s-1.x86_64.rpm"/><format><rpm:provides>%s</rpm:provides><rpm:obsoletes>%s</rpm:obsoletes></format></package>`,
+		name, ver, pkgid, size, name, ver, p.String(), o.String())
+}
+
+// generatedDoc returns a generated metadata document (filelists, other) listed in repomd.
+func generatedDoc(t *testing.T, base, repomd, typ string) string {
+	t.Helper()
+	h := regexp.MustCompile(`repodata/[0-9a-f]+-` + typ + `\.xml\.gz`).FindString(repomd)
+	zr, err := gzip.NewReader(bytes.NewReader(mustDo(t, 200, "GET", base+"/"+h, "", admin).body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(zr)
+	return string(b)
 }
 
 // buildRPMRepo writes an upstream's metadata for primary entries, signed with key.
@@ -139,7 +157,10 @@ func TestRpmRepository(t *testing.T) {
 		upstreamPrimary("hello", "9.0", sha256hex(upHello), len(upHello)),
 		upstreamPrimary("bad", "1.0", sha256hex(upPkg), len(badPkg)), // the wrong checksum
 		upstreamPrimary("evil", "1.0", strings.Repeat("a", 64), 1, "hello"),
-		upstreamPrimary("libfake", "1.0", strings.Repeat("b", 64), 1, "libtool.so.1()(64bit)"))
+		upstreamPrimary("dup", "1.0", sha256hex(upPkg), len(upPkg), "hello"), // hidden, with a kept package's id
+		upstreamPrimary("libfake", "1.0", strings.Repeat("b", 64), 1, "faketool"),
+		upstreamPrimary("oldie", "1.0", strings.Repeat("c", 64), 1, "!hello"),
+		upstreamPrimary("libother", "1.0", strings.Repeat("d", 64), 1, "libtool.so.1()(64bit)"))
 	var pkgHits atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if name, ok := strings.CutPrefix(r.URL.Path, "/os/repodata/"); ok && upstream[name] != nil {
@@ -177,7 +198,7 @@ func TestRpmRepository(t *testing.T) {
 	mustDo(t, 409, "PUT", upload, string(rpmtest.Package("hello", "1.0", "1", "x86_64", "changed")), admin)
 	mustDo(t, 400, "PUT", upload, "not a package", admin)
 	mustDo(t, 404, "PUT", a+"/rpm/rpms/repodata/x.rpm", string(hello), admin)
-	tool := rpmtest.Package("tool", "2.0", "1", "noarch", "tool", "libtool.so.1()(64bit)")
+	tool := rpmtest.Package("tool", "2.0", "1", "noarch", "tool", "faketool", "libtool.so.1()(64bit)")
 	mustDo(t, 201, "PUT", a+"/rpm/rpm-local/el8/tool.rpm", string(tool), admin)
 	mustDo(t, 405, "PUT", a+"/rpm/rpm-remote/x.rpm", string(hello), admin)
 
@@ -236,8 +257,13 @@ func TestRpmRepository(t *testing.T) {
 	vmd, vprimary := generated(t, b+"/rpm/rpms")
 	if !strings.Contains(vprimary, "<name>hello</name>") || !strings.Contains(vprimary, "<name>uppkg</name>") ||
 		strings.Contains(vprimary, `ver="9.0"`) || strings.Contains(vprimary, "<name>evil</name>") || strings.Contains(vprimary, "<name>libfake</name>") ||
-		!strings.Contains(vprimary, `packages="4"`) {
-		t.Errorf("virtual primary (the upstream's hello, and what provides hello or libtool.so.1, must not appear) = %s", vprimary)
+		strings.Contains(vprimary, "<name>dup</name>") || strings.Contains(vprimary, "<name>oldie</name>") ||
+		!strings.Contains(vprimary, "<name>libother</name>") || !strings.Contains(vprimary, `packages="5"`) {
+		t.Errorf("virtual primary (the upstream's hello, and what provides or obsoletes hello or faketool, must not appear; "+
+			"a generated provide hides nothing) = %s", vprimary)
+	}
+	if fl := generatedDoc(t, b+"/rpm/rpms", vmd, "filelists"); strings.Count(fl, sha256hex(upPkg)) != 1 || strings.Contains(fl, `name="dup"`) {
+		t.Errorf("virtual filelists (one entry per kept package id) = %s", fl)
 	}
 	if string(mustDo(t, 200, "GET", a+"/rpm/rpms/repodata/repomd.xml", "", admin).body) != vmd {
 		t.Error("virtual repomd.xml differs between nodes")
@@ -248,11 +274,20 @@ func TestRpmRepository(t *testing.T) {
 	mustDo(t, 404, "GET", a+"/rpm/rpms/Packages/hello-9.0-1.x86_64.rpm", "", admin) // hosted locally
 	mustDo(t, 200, "GET", a+"/rpm/rpm-remote/Packages/hello-9.0-1.x86_64.rpm", "", admin)
 
-	// Delete.
+	// Delete; the revision never goes back.
+	revision := func(md string) int64 {
+		n, _ := strconv.ParseInt(regexp.MustCompile(`<revision>(\d+)</revision>`).FindStringSubmatch(md)[1], 10, 64)
+		return n
+	}
+	before := revision(md)
 	mustDo(t, 401, "DELETE", a+"/rpm/rpms/el9/hello-1.0-1.x86_64.rpm", "", nil)
 	mustDo(t, 204, "DELETE", a+"/rpm/rpms/el9/hello-1.0-1.x86_64.rpm", "", admin)
 	mustDo(t, 404, "GET", b+"/rpm/rpm-local/el9/hello-1.0-1.x86_64.rpm", "", admin)
-	if _, p := generated(t, b+"/rpm/rpm-local"); strings.Contains(p, "<name>hello</name>") {
+	md2, p := generated(t, b+"/rpm/rpm-local")
+	if strings.Contains(p, "<name>hello</name>") {
 		t.Errorf("primary after delete = %s", p)
+	}
+	if revision(md2) < before {
+		t.Errorf("revision went back from %d to %d", before, revision(md2))
 	}
 }

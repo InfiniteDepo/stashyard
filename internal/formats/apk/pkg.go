@@ -298,3 +298,26 @@ func names(e entry) []string {
 	}
 	return out
 }
+
+// hostedNames returns the names a local package claims for dependency-confusion hiding: its own name and its plain
+// provides. Generated provides (so:, cmd:, pc:) name shared libraries, commands and pkg-config modules that many
+// packages carry, so they would hide unrelated upstream packages.
+func hostedNames(e entry) []string {
+	var out []string
+	for _, n := range names(e) {
+		if n != "" && !strings.HasPrefix(n, "so:") && !strings.HasPrefix(n, "cmd:") && !strings.HasPrefix(n, "pc:") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// claimedNames returns the names an upstream entry could stand in for: its name, provides and replaces (r:).
+func claimedNames(e entry) []string {
+	out := names(e)
+	for _, r := range strings.Fields(e.get("r")) {
+		n, _, _ := strings.Cut(r, "=")
+		out = append(out, n)
+	}
+	return out
+}

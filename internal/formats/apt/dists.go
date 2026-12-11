@@ -128,6 +128,15 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, na
 			}
 			for _, x := range ms {
 				names[x.Control.get("Package")] = true
+				// Plain Provides of a local package are names apt resolves to it too (virtual packages).
+				for _, alt := range strings.FieldsFunc(x.Control.get("Provides"), func(r rune) bool { return r == ',' || r == '|' }) {
+					n, _, _ := strings.Cut(strings.TrimSpace(alt), " ")
+					n, _, _ = strings.Cut(n, "(")
+					n, _, _ = strings.Cut(n, ":")
+					if n != "" {
+						names[n] = true
+					}
+				}
 			}
 		case repo.Virtual:
 			if depth < maxVirtualDepth {

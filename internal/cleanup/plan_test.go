@@ -240,3 +240,13 @@ func TestDistroVersionsKeptPerFolderAndArch(t *testing.T) {
 	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
 	check(t, "keep 1", Compute(keep1, items, nil, now), "v3.20/main/x86_64/hello-1.1-r0.apk", "pool/main/h/hello/hello_1.0_amd64.deb")
 }
+
+// TestRpmEpochOrders checks that an RPM's epoch qualifier orders before its version.
+func TestRpmEpochOrders(t *testing.T) {
+	items := []Item{
+		item(1, "el9/tool-2.0-1.x86_64.rpm", 1, "pkg:rpm/tool@2.0-1?arch=x86_64"),
+		item(2, "el9/tool-1.0-1.x86_64.rpm", 2, "pkg:rpm/tool@1.0-1?arch=x86_64&epoch=1"),
+	}
+	keep1 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 1}}
+	check(t, "keep 1", Compute(keep1, items, nil, now), "el9/tool-2.0-1.x86_64.rpm")
+}

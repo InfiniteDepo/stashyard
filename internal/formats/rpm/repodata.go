@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -22,7 +23,9 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -56,6 +59,7 @@ type plan struct {
 	remotes  []remoteSrc
 	inputs   hash.Hash
 	filtered bool
+	newest   int64 // the newest input's time (package upload, upstream metadata)
 }
 
 // collect adds rp's part of a directory's metadata to the plan: stored packages below the directory the caller
@@ -93,6 +97,7 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, dir string, dept
 						continue pkgs
 					}
 				}
+				p.newest = max(p.newest, a.UpdatedAt.Unix())
 				p.locals = append(p.locals, &local{meta: &m, pkgid: strings.TrimPrefix(a.Digest, "sha256:"), size: a.Size,
 					href: strings.TrimPrefix(a.Path, prefix), mtime: a.UpdatedAt.Unix(), digest: a.Digest})
 				fmt.Fprintf(p.inputs, "%s %s %d\n", a.Path, a.Digest, a.UpdatedAt.Unix())
@@ -114,6 +119,9 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, dir string, dept
 			return err
 		}
 		p.remotes = append(p.remotes, remoteSrc{rp: rp, up: up, chain: chain})
+		for _, d := range up.md.Data {
+			p.newest = max(p.newest, d.Timestamp)
+		}
 		fmt.Fprintf(p.inputs, "repomd %s\n", up.repomd.Digest)
 	case repo.Virtual:
 		members, err := h.members(r, rp, depth)
@@ -150,7 +158,12 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dir string) (*g
 		fmt.Fprintf(p.inputs, "hosted %s\n", strings.Join(slices.Sorted(maps.Keys(hosted)), " "))
 	}
 	scope := strconv.FormatInt(rp.ID, 10) + "\x00" + dir
-	key := hex.EncodeToString(p.inputs.Sum(nil))
+	inputs := hex.EncodeToString(p.inputs.Sum(nil))
+	ts, err := h.repoDate(ctx, rp, dir, p.filtered, inputs, p.newest)
+	if err != nil {
+		return nil, err
+	}
+	key := inputs + "\x00" + strconv.FormatInt(ts, 10)
 	if p.filtered {
 		scope += "\x00" + h.svc.Auth.Actor(r)
 		key += "\x00" + h.svc.Auth.Actor(r)
@@ -166,7 +179,7 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dir string) (*g
 		return g, nil
 	}
 	v, err, _ := h.building.Do("gen\x00"+key, func() (any, error) {
-		files, err := h.build(r, rp, dir, p, hosted, e)
+		files, err := h.build(r, dir, p, hosted, e, ts)
 		if err != nil {
 			return nil, err
 		}
@@ -204,13 +217,17 @@ func nevra(name, epoch, ver, rel, arch string) string {
 	return name + "\x00" + epoch + "\x00" + ver + "\x00" + rel + "\x00" + arch
 }
 
-// keptSet is, per remote source, the package ids its merged metadata keeps.
-type keptSet []map[string]bool
+// keptSet is, per remote source, the positions of the primary.xml entries its merged metadata keeps, and their
+// package ids (whose filelists.xml and other.xml entries are copied once each).
+type keptSet []struct {
+	pos map[int]bool
+	ids map[string]bool
+}
 
 // build writes a directory's primary, filelists and other metadata (stored packages first, then remote members'
 // packages, the first of each name, epoch, version, release and architecture winning, without remote packages
 // named, or providing, a locally hosted name), a remote member's module metadata, and the signed repomd.xml.
-func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *plan, hosted map[string]bool, e *openpgp.Entity) (map[string][]byte, error) {
+func (h *handler) build(r *http.Request, dir string, p *plan, hosted map[string]bool, e *openpgp.Entity, ts int64) (map[string][]byte, error) {
 	ctx := context.WithoutCancel(r.Context())
 	slices.SortStableFunc(p.locals, func(a, b *local) int {
 		return cmp.Or(cmp.Compare(a.meta.Name, b.meta.Name), cmp.Compare(a.meta.Version, b.meta.Version),
@@ -218,7 +235,6 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 	})
 	seen := map[string]bool{}
 	var locals []*local
-	newest := int64(0)
 	for _, l := range p.locals {
 		m := l.meta
 		k := nevra(m.Name, m.Epoch, m.Version, m.Release, m.Arch)
@@ -227,19 +243,17 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 		}
 		seen[k] = true
 		locals = append(locals, l)
-		newest = max(newest, l.mtime)
 	}
 
 	// First pass over the remote members' primary metadata: which packages to keep.
 	kept := make(keptSet, len(p.remotes))
 	count := len(locals)
 	for i, s := range p.remotes {
-		kept[i] = map[string]bool{}
-		for _, d := range s.up.md.Data {
-			newest = max(newest, d.Timestamp)
-		}
+		kept[i].pos, kept[i].ids = map[int]bool{}, map[string]bool{}
+		pos := -1
 		err := h.eachUpstream(ctx, s, dir, "primary", func(rc io.Reader) error {
 			return eachPackage(rc, func(u *upstreamPkg) error {
+				pos++
 				k := nevra(u.Name, u.Version.Epoch, u.Version.Ver, u.Version.Rel, u.Arch)
 				href := u.Location.Href
 				if seen[k] || u.Location.Base != "" || href == "" || strings.HasPrefix(href, "/") || strings.Contains(href, "..") ||
@@ -257,7 +271,8 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 					}
 				}
 				seen[k] = true
-				kept[i][strings.TrimSpace(u.Checksum.Value)] = true
+				kept[i].pos[pos] = true
+				kept[i].ids[strings.TrimSpace(u.Checksum.Value)] = true
 				count++
 				return nil
 			})
@@ -265,9 +280,6 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 		if err != nil {
 			return nil, fmt.Errorf("the primary metadata of %s: %w", s.rp.Name, err)
 		}
-	}
-	if newest == 0 {
-		newest = rp.CreatedAt.Unix()
 	}
 
 	files := map[string][]byte{}
@@ -282,7 +294,7 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 		b.WriteString(`    <checksum type="sha256">` + hexSum + "</checksum>\n")
 		b.WriteString(`    <open-checksum type="sha256">` + openSum + "</open-checksum>\n")
 		b.WriteString(`    <location href="repodata/` + file + `"/>` + "\n")
-		b.WriteString("    <timestamp>" + strconv.FormatInt(newest, 10) + "</timestamp>\n")
+		b.WriteString("    <timestamp>" + strconv.FormatInt(ts, 10) + "</timestamp>\n")
 		b.WriteString("    <size>" + strconv.Itoa(len(body)) + "</size>\n")
 		b.WriteString("    <open-size>" + strconv.FormatInt(openSize, 10) + "</open-size>\n  </data>\n")
 		data = append(data, b.String())
@@ -296,8 +308,9 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 	docs := []doc{
 		{"primary", "primary.xml.gz", primaryRoot(count), "</metadata>\n", (*local).writePrimary,
 			func(i int, rc io.Reader, w io.Writer) error {
+				pos := -1
 				return eachPackage(rc, func(u *upstreamPkg) error {
-					if !kept[i][strings.TrimSpace(u.Checksum.Value)] {
+					if pos++; !kept[i].pos[pos] {
 						return nil
 					}
 					_, err := fmt.Fprintf(w, "<package type=\"rpm\">%s</package>\n", u.Inner)
@@ -356,9 +369,9 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 	}
 
 	repomdDoc := xmlHeader + `<repomd xmlns="` + nsRepo + `" xmlns:rpm="` + nsRPM + `">` + "\n" +
-		"  <revision>" + strconv.FormatInt(newest, 10) + "</revision>\n" + strings.Join(data, "") + "</repomd>\n"
+		"  <revision>" + strconv.FormatInt(ts, 10) + "</revision>\n" + strings.Join(data, "") + "</repomd>\n"
 	// Signed at the metadata's time, but never before the key exists (upstream metadata may be older).
-	sig, err := signRepomd(e, []byte(repomdDoc), time.Unix(max(newest, e.PrimaryKey.CreationTime.Unix()), 0))
+	sig, err := signRepomd(e, []byte(repomdDoc), time.Unix(max(ts, e.PrimaryKey.CreationTime.Unix()), 0))
 	if err != nil {
 		return nil, err
 	}
@@ -370,10 +383,12 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 // refCopier copies the kept packages' filelists.xml or other.xml entries of a remote source.
 func refCopier(kept keptSet) func(int, io.Reader, io.Writer) error {
 	return func(i int, rc io.Reader, w io.Writer) error {
+		copied := map[string]bool{}
 		return eachPackage(rc, func(p *pkgRef) error {
-			if !kept[i][p.Pkgid] {
+			if !kept[i].ids[p.Pkgid] || copied[p.Pkgid] {
 				return nil
 			}
+			copied[p.Pkgid] = true
 			_, err := fmt.Fprintf(w, "<package%s%s%s>%s</package>\n", attr("pkgid", p.Pkgid), attr("name", p.Name), attr("arch", p.Arch), p.Inner)
 			return err
 		})
@@ -467,4 +482,84 @@ func serveDoc(w http.ResponseWriter, r *http.Request, b []byte, ct string) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(b) // #nosec G705 -- metadata and keys served with their own types and nosniff
 	}
+}
+
+// dateState is a directory's stored metadata date and the inputs it was given for.
+type dateState struct {
+	Inputs string `json:"inputs"`
+	Date   int64  `json:"date"`
+}
+
+// repoDate returns the revision and timestamps of a directory's repomd.xml, which never go back (dnf and mirrors
+// prefer the newer metadata) and never pass the current time:
+//
+//   - the full view (a caller who reads everything) keeps the stored date while its inputs stay the same, and
+//     otherwise takes the current time, or the stored date if that is not earlier;
+//   - a filtered view takes the stored date, or its newest input if later (up to the current time), which then
+//     becomes the stored date. Filtered views store nothing of their own.
+//
+// The date is stored in the database, so every node produces the same bytes.
+func (h *handler) repoDate(ctx context.Context, rp *repo.Repository, dir string, filtered bool, inputs string, newest int64) (int64, error) {
+	p := dirMeta + "/dates/root.json"
+	if dir != "" {
+		p = dirMeta + "/dates/d/" + dir + ".json"
+	}
+	read := func() (dateState, bool, error) {
+		var st dateState
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if errors.Is(err, artifact.ErrNotFound) {
+			return st, false, nil
+		}
+		if err != nil {
+			return st, false, err
+		}
+		b, err := h.readArtifact(ctx, a, 1<<16)
+		if err != nil {
+			return st, false, err
+		}
+		return st, json.Unmarshal(b, &st) == nil, nil
+	}
+	created := rp.CreatedAt.Unix()
+	want := func(st dateState, ok bool) (int64, dateState, bool) {
+		now := time.Now().Unix()
+		if !filtered {
+			if ok && st.Inputs == inputs {
+				return st.Date, st, false
+			}
+			d := max(now, st.Date, created)
+			return d, dateState{Inputs: inputs, Date: d}, true
+		}
+		d := max(st.Date, min(newest, now), created)
+		return d, dateState{Inputs: st.Inputs, Date: d}, !ok || d > st.Date
+	}
+	st, ok, err := read()
+	if err != nil {
+		return 0, err
+	}
+	d, _, write := want(st, ok)
+	if !write {
+		return d, nil
+	}
+	err = h.svc.Lock(ctx, func() error {
+		st, ok, err := read()
+		if err != nil {
+			return err
+		}
+		var next dateState
+		if d, next, write = want(st, ok); !write {
+			return nil
+		}
+		b, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		upl, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(b), blob.Expect{Size: int64(len(b))})
+		if err != nil {
+			return err
+		}
+		defer upl.Discard(ctx)
+		_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
+		return err
+	}, Name, "date", rp.Name, dir)
+	return d, err
 }

@@ -177,7 +177,7 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 					}
 					var pm pkgMeta
 					if json.Unmarshal(a.Metadata, &pm) == nil && pm.Name != "" {
-						for _, n := range pm.names() {
+						for _, n := range pm.hostedNames() {
 							hosted[n] = true
 						}
 					} else if n, _, _, _, ok := splitFile(a.Path[strings.LastIndex(a.Path, "/")+1:]); ok {

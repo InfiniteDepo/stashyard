@@ -24,7 +24,7 @@ import (
 )
 
 // makeDeb builds a Debian package as dpkg-deb does: an ar archive of debian-binary, control.tar.gz and data.tar.gz.
-func makeDeb(t *testing.T, pkg, version, arch, extra string) []byte {
+func makeDeb(t *testing.T, pkg, version, arch, extra string, fields ...string) []byte {
 	t.Helper()
 	tgzOf := func(name, body string) string {
 		var buf bytes.Buffer
@@ -37,7 +37,7 @@ func makeDeb(t *testing.T, pkg, version, arch, extra string) []byte {
 		return buf.String()
 	}
 	control := "Package: " + pkg + "\nVersion: " + version + "\nArchitecture: " + arch +
-		"\nMaintainer: Owner <owner@example.com>\nDescription: the " + pkg + " package\n"
+		"\nMaintainer: Owner <owner@example.com>\nDescription: the " + pkg + " package\n" + strings.Join(fields, "")
 	var b bytes.Buffer
 	b.WriteString("!<arch>\n")
 	for _, m := range [][2]string{{"debian-binary", "2.0\n"}, {"control.tar.gz", tgzOf("./control", control)},
@@ -119,6 +119,9 @@ func TestAptRepository(t *testing.T) {
 		// A package that provides a locally hosted name must not reach the virtual repository's index either.
 		fmt.Fprintf(&b, "Package: evil\nVersion: 1.0\nArchitecture: amd64\nProvides: hello (= 99)\nFilename: pool/main/e/evil/evil_1.0_amd64.deb\nSize: 1\nSHA256: %s\n\n",
 			sha256Hex([]byte("x")))
+		// Nor one that provides what a local package provides (a plain virtual package name).
+		fmt.Fprintf(&b, "Package: fakeprov\nVersion: 1.0\nArchitecture: amd64\nProvides: faketool\nFilename: pool/main/f/fakeprov/fakeprov_1.0_amd64.deb\nSize: 1\nSHA256: %s\n\n",
+			sha256Hex([]byte("x")))
 		var z bytes.Buffer
 		zw := gzip.NewWriter(&z)
 		_, _ = zw.Write(b.Bytes())
@@ -173,7 +176,7 @@ func TestAptRepository(t *testing.T) {
 	mustDo(t, 409, "PUT", upload, string(makeDeb(t, "hello", "1.0", "amd64", "changed")), admin)
 	mustDo(t, 400, "PUT", upload, "not a package", admin)
 	mustDo(t, 201, "PUT", a+"/apt/apt-local/upload/testing/main/hello.deb", string(hello), admin) // another distribution
-	mustDo(t, 201, "PUT", a+"/apt/apt-local/upload/stable/contrib/tool.deb", string(makeDeb(t, "tool", "2:0.5", "all", "")), admin)
+	mustDo(t, 201, "PUT", a+"/apt/apt-local/upload/stable/contrib/tool.deb", string(makeDeb(t, "tool", "2:0.5", "all", "", "Provides: faketool\n")), admin)
 	mustDo(t, 405, "PUT", a+"/apt/apt-remote/upload/stable/main/x.deb", string(hello), admin)
 
 	// The signing key and the generated files are the same on both nodes, and verify.
@@ -281,7 +284,7 @@ func TestAptRepository(t *testing.T) {
 	}
 	vText := gunzipString(t, vpk)
 	if !strings.Contains(vText, "Package: hello\nVersion: 1.0\n") || !strings.Contains(vText, "Package: updeb\n") || strings.Contains(vText, "Version: 9.0") ||
-		strings.Contains(vText, "Package: evil") {
+		strings.Contains(vText, "Package: evil") || strings.Contains(vText, "Package: fakeprov") {
 		t.Errorf("virtual Packages (the upstream's hello 9.0 must not appear) = %s", vText)
 	}
 	if r := mustDo(t, 200, "GET", a+"/apt/apt/pool/main/u/updeb/updeb_1.0_amd64.deb", "", nil); !bytes.Equal(r.body, upDeb) {

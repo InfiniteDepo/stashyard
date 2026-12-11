@@ -91,11 +91,11 @@ type pkgVersion struct {
 // ecosystem (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier).
 var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat"}
 
-// distroScope is what else tells versions of a distribution package apart: its folder (the distribution or branch
+// distroScope is what else tells versions of a distribution or conda package apart: its folder (the distribution or branch
 // and component) and architecture, so that keeping the newest versions keeps them in each, and never deletes the
 // only copy in one because another has newer ones.
 func distroScope(it *Item, p packageurl.PackageURL) string {
-	if _, ok := fallbackEcosystems[p.Type]; !ok {
+	if _, ok := fallbackEcosystems[p.Type]; !ok && p.Type != "conda" { // conda: per subdir (platform)
 		return ""
 	}
 	return "\x00" + path.Dir(it.Path) + "\x00" + p.Qualifiers.Map()["arch"]
@@ -116,8 +116,13 @@ func versionOf(it *Item) pkgVersion {
 			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
 			// their own version scheme.
 			eco := fallbackEcosystems[p.Type]
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: p.Version, ecosystem: eco,
-				prerelease: vuln.IsPrerelease(eco, p.Version)}
+			v := p.Version
+			// RPM carries the epoch as a qualifier; it orders before the version (1:1.0 is newer than 2.0).
+			if e := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && e != "" && e != "0" && !strings.Contains(v, ":") {
+				v = e + ":" + v
+			}
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: v, ecosystem: eco,
+				prerelease: vuln.IsPrerelease(eco, v)}
 		}
 	}
 	// Without coordinates, each file in a folder is a version of the folder, ordered by upload time.

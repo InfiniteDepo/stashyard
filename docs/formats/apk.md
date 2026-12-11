@@ -90,8 +90,9 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/apk/alpine/v3
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged indexes leave out remote members' packages of that name, and those that provide it or anything a local
-package provides (`p:`, including `so:`, `cmd:` and `pc:` names), and packages of it are not fetched from remotes. This holds whatever the caller may read, so a caller who cannot see the local
+merged indexes leave out remote members' packages of that name, and those that provide or replace (`p:`, `r:`) it
+or a plain name a local package provides, and packages of it are not fetched from remotes. Generated provides
+(`so:`, `cmd:` and `pc:` names) are shared by many packages and hide nothing. This holds whatever the caller may read, so a caller who cannot see the local
 package does not get an upstream one in its place.
 
 ## Repository layout

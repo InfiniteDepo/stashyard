@@ -252,7 +252,7 @@ func (h *header) strings(tag uint32) []string {
 	if !ok || (e.typ != typeString && e.typ != typeStringArray && e.typ != typeI18NString) {
 		return nil
 	}
-	count := int(e.count)
+	count := min(int(e.count), maxFiles)
 	if e.typ == typeString {
 		count = 1
 	}
@@ -269,9 +269,15 @@ func (h *header) strings(tag uint32) []string {
 	return out
 }
 
+// str returns a string tag's (first) value.
 func (h *header) str(tag uint32) string {
-	if s := h.strings(tag); len(s) > 0 {
-		return s[0]
+	e, ok := h.entries[tag]
+	if !ok || (e.typ != typeString && e.typ != typeStringArray && e.typ != typeI18NString) || e.count == 0 {
+		return ""
+	}
+	d := h.data[e.offset:]
+	if j := bytes.IndexByte(d, 0); j >= 0 {
+		return string(d[:j])
 	}
 	return ""
 }
@@ -407,6 +413,11 @@ func metaOf(h *header) (*pkgMeta, error) {
 	m.Supplements = deps(h, tagSupplementName, tagSupplementFlags, tagSupplementVer, false)
 	m.Enhances = deps(h, tagEnhanceName, tagEnhanceFlags, tagEnhanceVersion, false)
 
+	for _, t := range []uint32{tagBaseNames, tagOldFilenames} {
+		if e, ok := h.entries[t]; ok && e.count > maxFiles {
+			return nil, errors.New("the package has too many files")
+		}
+	}
 	var paths []string
 	if base := h.strings(tagBaseNames); len(base) > 0 {
 		dirs, idx := h.strings(tagDirNames), h.ints(tagDirIndexes)
@@ -487,11 +498,15 @@ func primaryFile(p string) bool {
 	return strings.HasPrefix(p, "/etc/") || strings.Contains(p, "bin/") || p == "/usr/lib/sendmail"
 }
 
-// names returns the names a package has or provides.
-func (m *pkgMeta) names() []string {
+// hostedNames returns the names a local package claims against remote packages (dependency confusion): its name
+// and its plain provides. Generated provides (libfoo.so.1()(64bit), application(...), file paths) are left out:
+// they would hide distribution packages that provide the same library or file.
+func (m *pkgMeta) hostedNames() []string {
 	out := []string{m.Name}
 	for _, d := range m.Provides {
-		out = append(out, d.Name)
+		if !strings.Contains(d.Name, "(") && !strings.HasPrefix(d.Name, "/") {
+			out = append(out, d.Name)
+		}
 	}
 	return out
 }

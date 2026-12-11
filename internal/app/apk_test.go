@@ -126,7 +126,9 @@ func TestApkRepository(t *testing.T) {
 		fmt.Sprintf("C:%s\nP:hello\nV:9.0-r0\nA:x86_64\nS:%d\nI:10\nT:upstream hello\n\n", helloSum, len(upHello)) +
 		fmt.Sprintf("C:%s\nP:bad\nV:1.0-r0\nA:x86_64\nS:%d\nI:10\nT:bad\n\n", upSum, len(badPkg)) + // the wrong checksum
 		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:evil\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:evil\np:hello=99\n\n" +
-		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:libfake\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:fake\np:so:libtool.so.1=1\n\n"
+		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:libfake\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:fake\np:faketool=1\n\n" +
+		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:oldie\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:old\nr:hello\n\n" +
+		"C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:libother\nV:1.0-r0\nA:x86_64\nS:1\nI:1\nT:other\np:so:libtool.so.1=1\n\n"
 	body := apkMember([][2]string{{"DESCRIPTION", "upstream"}, {"APKINDEX", index}}, true)
 	sum := sha1.Sum(body) // #nosec G401 -- Alpine signs indexes with SHA-1
 	sig, _ := rsa.SignPKCS1v15(nil, upKey, crypto.SHA1, sum[:])
@@ -167,7 +169,7 @@ func TestApkRepository(t *testing.T) {
 	changed, _ := makeAPK("hello", "1.0-r0", "x86_64", "changed")
 	mustDo(t, 409, "PUT", upload, string(changed), admin)
 	mustDo(t, 400, "PUT", upload, "not a package", admin)
-	tool, _ := makeAPK("tool", "2.0-r1", "noarch", "", "provides = so:libtool.so.1=1\n")
+	tool, _ := makeAPK("tool", "2.0-r1", "noarch", "", "provides = so:libtool.so.1=1\n", "provides = faketool=1\n")
 	mustDo(t, 201, "PUT", a+"/apk/apk-local/v3.20/main/tool.apk", string(tool), admin)
 	mustDo(t, 405, "PUT", a+"/apk/apk-remote/v3.20/main/x.apk", string(hello), admin)
 
@@ -249,8 +251,10 @@ func TestApkRepository(t *testing.T) {
 	}
 	vidx := verify("stashyard-alpine.rsa.pub", vb, vpub.(*rsa.PublicKey))
 	if !strings.Contains(vidx, "P:hello\nV:1.0-r0\n") || !strings.Contains(vidx, "P:uppkg\n") ||
-		strings.Contains(vidx, "V:9.0-r0") || strings.Contains(vidx, "P:evil") || strings.Contains(vidx, "P:libfake") {
-		t.Errorf("virtual index (the upstream's hello, and what provides hello or so:libtool.so.1, must not appear) = %s", vidx)
+		strings.Contains(vidx, "V:9.0-r0") || strings.Contains(vidx, "P:evil") || strings.Contains(vidx, "P:libfake") ||
+		strings.Contains(vidx, "P:oldie") || !strings.Contains(vidx, "P:libother") {
+		t.Errorf("virtual index (the upstream's hello, and what provides or replaces hello or faketool, must not appear; "+
+			"a so: provide hides nothing) = %s", vidx)
 	}
 	if r := mustDo(t, 200, "GET", a+"/apk/alpine/v3.20/main/x86_64/uppkg-1.0-r0.apk", "", nil); !bytes.Equal(r.body, upPkg) {
 		t.Error("virtual package from the remote differs")

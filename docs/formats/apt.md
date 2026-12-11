@@ -88,8 +88,8 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/apt/debian/po
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged indexes leave out remote members' versions of it, and remote packages that provide or replace it
-(`Provides`, `Replaces`), and pool files of it are not fetched from remotes. This
+merged indexes leave out remote members' versions of it, and remote packages that provide or replace it or a name
+a local package provides (`Provides`, `Replaces`), and pool files of it are not fetched from remotes. This
 holds whatever the caller may read, so a caller who cannot see the local package does not get an upstream one in
 its place.
 

@@ -164,12 +164,20 @@ type upstreamPkg struct {
 	Provides []struct {
 		Name string `xml:"name,attr"`
 	} `xml:"format>provides>entry"`
+	Obsoletes []struct {
+		Name string `xml:"name,attr"`
+	} `xml:"format>obsoletes>entry"`
 	Inner []byte `xml:",innerxml"`
 }
 
+// names returns the names dnf could pick an upstream package for: its name, what it provides and what it
+// obsoletes (dependency confusion: any of them hosted locally hides it).
 func (p *upstreamPkg) names() []string {
 	out := []string{p.Name}
 	for _, d := range p.Provides {
+		out = append(out, d.Name)
+	}
+	for _, d := range p.Obsoletes {
 		out = append(out, d.Name)
 	}
 	return out
@@ -183,9 +191,30 @@ type pkgRef struct {
 	Inner []byte `xml:",innerxml"`
 }
 
+// maxElement caps one <package> element of upstream metadata.
+const maxElement = 64 << 20
+
+// elementLimit fails a read once more than maxElement bytes have been read since the last mark.
+type elementLimit struct {
+	r    io.Reader
+	n    int64
+	mark bool
+}
+
+func (l *elementLimit) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if l.mark {
+		if l.n += int64(n); l.n > maxElement {
+			return n, errors.New("a package entry is too large")
+		}
+	}
+	return n, err
+}
+
 // eachPackage decodes the <package> elements directly below a metadata document's root, in order.
 func eachPackage[T any](r io.Reader, fn func(*T) error) error {
-	d := xml.NewDecoder(r)
+	lim := &elementLimit{r: r}
+	d := xml.NewDecoder(lim)
 	depth := 0
 	for {
 		tok, err := d.Token()
@@ -202,7 +231,10 @@ func eachPackage[T any](r io.Reader, fn func(*T) error) error {
 		case xml.StartElement:
 			if depth == 1 && t.Name.Local == "package" {
 				v := new(T)
-				if err := d.DecodeElement(v, &t); err != nil {
+				lim.n, lim.mark = 0, true
+				err := d.DecodeElement(v, &t)
+				lim.mark = false
+				if err != nil {
 					return fmt.Errorf("invalid metadata: %w", err)
 				}
 				if err := fn(v); err != nil {

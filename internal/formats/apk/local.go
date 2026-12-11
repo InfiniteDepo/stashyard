@@ -179,10 +179,8 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 					}
 					var m meta
 					if json.Unmarshal(a.Metadata, &m) == nil {
-						for _, n := range names(m.Entry) {
-							if n != "" {
-								hosted[n] = true
-							}
+						for _, n := range hostedNames(m.Entry) {
+							hosted[n] = true
 						}
 					}
 				}

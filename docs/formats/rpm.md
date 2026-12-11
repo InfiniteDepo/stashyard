@@ -111,9 +111,9 @@ curl -f -u "$USER:$API_KEY" -X DELETE https://registry.example.org/rpm/rpms/el9/
 ## Dependency confusion
 
 Through a virtual repository, a package name that any local member hosts is served from local members only: the
-merged metadata leaves out remote members' packages of that name, and those that provide it or anything a local
-package provides (libraries such as `libfoo.so.1()(64bit)` included), and packages of it are not fetched from
-remotes. This holds whatever the caller may read, so a caller who cannot see the local package does not get an
+merged metadata leaves out remote members' packages of that name, and those that provide or obsolete it or a
+plain name a local package provides, and packages of it are not fetched from remotes. Generated provides (libraries
+such as `libfoo.so.1()(64bit)` and file paths) are shared by many packages and hide nothing. This holds whatever the caller may read, so a caller who cannot see the local package does not get an
 upstream one in its place.
 
 ## Repository layout
@@ -143,7 +143,9 @@ cached `primary.xml` lists them. Cleanup rules never delete a remote's cached me
   regenerate. When the caller may not read everything, its view is filtered by path and kept for one minute.
   Files of an earlier set stay available while it is in memory, for clients that read `repomd.xml` before a
   change.
-- `repomd.xml`'s revision and timestamps are the newest input's (package upload, or upstream metadata), so every
-  node produces the same bytes.
+- `repomd.xml`'s revision and timestamps never go back, so dnf and mirrors always take new metadata as newer:
+  the full view takes the current time when its inputs change, and a filtered view the newest input's time
+  (package upload, or upstream metadata), never earlier than the last one. The date is stored with the repository
+  (under `_rpm/dates/`), so every node produces the same bytes.
 - Upstream packages whose location has an `xml:base` (pointing elsewhere) are left out of a virtual repository's
   metadata and are not checked by a remote.

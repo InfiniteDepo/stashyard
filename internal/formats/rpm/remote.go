@@ -45,7 +45,7 @@ const (
 
 	maxRepomd   = 4 << 20  // repomd.xml and its signature
 	maxMetadata = 1 << 30  // a metadata file as stored
-	maxUnpacked = 8 << 30  // a metadata file unpacked
+	maxUnpacked = 2 << 30  // a metadata file unpacked
 	maxPackage  = 16 << 30 // a package
 	maxKeyring  = 1 << 20  // a trusted keyring
 	keptIndexes = 8        // parsed upstream package lists kept in memory
@@ -272,50 +272,26 @@ type upstreamRepo struct {
 	asc    *artifact.Artifact // nil without a trusted keyring
 }
 
-// remoteRepomd returns a remote's repomd.xml for a directory, cached for the metadata TTL. With a trusted keyring,
-// repomd.xml.asc is fetched too and repomd.xml must verify against it, before it replaces the cached copy and
-// again on use (the keyring may have changed). If the two do not verify together (the upstream published in
-// between), both are fetched again once.
+// remoteRepomd returns a remote's repomd.xml for a directory, cached for the metadata TTL and served from cache
+// when the upstream is unreachable. A fetched repomd.xml must parse and, with a trusted keyring, verify against the
+// upstream's repomd.xml.asc, fetched with it, before both replace the cached copies; the files the old repomd.xml
+// listed and the new one does not are then deleted. The cached pair is checked again on use (the keyring may have
+// changed since).
 func (h *handler) remoteRepomd(ctx context.Context, rp *repo.Repository, dir string) (*upstreamRepo, error) {
 	keys, err := h.trustedKeys(ctx, rp)
 	if err != nil {
 		return nil, err
 	}
 	base := join(dir, repodataDir) + "/"
-	exp := blob.Expect{Size: -1, MaxSize: maxRepomd}
-	for attempt := 0; ; attempt++ {
-		ttl := metadataTTL(rp)
-		if attempt > 0 {
-			ttl = 0
-		}
+	mdPath, ascPath := base+"repomd.xml", base+"repomd.xml.asc"
+	if !allowed(rp.Remote, mdPath) {
+		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, mdPath)
+	}
+	ttl := metadataTTL(rp)
+	load := func() (*upstreamRepo, error) {
 		out := &upstreamRepo{}
-		var sig []byte
-		var check func(context.Context, *blob.Upload) error
-		if keys != nil {
-			if out.asc, err = h.cached(ctx, rp, base+"repomd.xml.asc", ttl, exp, artifact.PutOptions{ContentType: "application/pgp-signature"}, nil, nil); err != nil {
-				return nil, err
-			}
-			if sig, err = h.readArtifact(ctx, out.asc, maxRepomd); err != nil {
-				return nil, err
-			}
-			check = func(ctx context.Context, u *blob.Upload) error {
-				rc, err := u.Open(ctx)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = rc.Close() }()
-				doc, err := io.ReadAll(io.LimitReader(rc, maxRepomd))
-				if err != nil {
-					return err
-				}
-				return checkSignature(keys, doc, sig)
-			}
-		}
-		out.repomd, err = h.cached(ctx, rp, base+"repomd.xml", ttl, exp, artifact.PutOptions{ContentType: "application/xml"}, nil, check)
-		if errors.Is(err, errStale) && attempt == 0 {
-			continue
-		}
-		if err != nil {
+		var err error
+		if out.repomd, err = h.svc.Artifacts.Get(ctx, rp.ID, mdPath); err != nil {
 			return nil, err
 		}
 		doc, err := h.readArtifact(ctx, out.repomd, maxRepomd)
@@ -323,18 +299,123 @@ func (h *handler) remoteRepomd(ctx context.Context, rp *repo.Repository, dir str
 			return nil, err
 		}
 		if keys != nil {
+			if out.asc, err = h.svc.Artifacts.Get(ctx, rp.ID, ascPath); err != nil {
+				return nil, fmt.Errorf("%w: %s: no cached signature", remote.ErrUpstream, mdPath)
+			}
+			sig, err := h.readArtifact(ctx, out.asc, maxRepomd)
+			if err != nil {
+				return nil, err
+			}
 			if err := checkSignature(keys, doc, sig); err != nil {
-				if attempt == 0 {
-					continue
-				}
-				return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, base+"repomd.xml", err) //nolint:errorlint // upstream data
+				return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, mdPath, err) //nolint:errorlint // upstream data
 			}
 		}
 		if out.md, err = parseRepomd(doc); err != nil {
-			return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, base+"repomd.xml", err) //nolint:errorlint // upstream data
+			return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, mdPath, err) //nolint:errorlint // upstream data
 		}
 		return out, nil
 	}
+	fresh := func(a *artifact.Artifact) bool { return time.Since(a.UpdatedAt) < ttl }
+	cachedMd, err := h.svc.Artifacts.Get(ctx, rp.ID, mdPath)
+	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
+		return nil, err
+	}
+	if cachedMd != nil && (fresh(cachedMd) || rp.Remote.Offline) {
+		if out, err := load(); err == nil || rp.Remote.Offline {
+			return out, err
+		}
+	}
+	if rp.Remote.Offline {
+		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, mdPath)
+	}
+	up, err := h.upstream(rp)
+	if err != nil {
+		return nil, err
+	}
+	done := func(ctx context.Context, conn db.Conn) (bool, error) {
+		a, err := h.svc.Artifacts.With(conn).Get(ctx, rp.ID, mdPath)
+		if errors.Is(err, artifact.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil && fresh(a), err
+	}
+	fetch := func(ctx context.Context, conn db.Conn) error {
+		arts := h.svc.Artifacts.With(conn)
+		exp := blob.Expect{Size: -1, MaxSize: maxRepomd}
+		read := func(u *blob.Upload) ([]byte, error) {
+			rc, err := u.Open(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = rc.Close() }()
+			return io.ReadAll(io.LimitReader(rc, maxRepomd))
+		}
+		var ascU *blob.Upload
+		var sig []byte
+		if keys != nil {
+			if ascU, _, err = h.svc.Fetcher.Download(ctx, up, repoBase(rp)+escapePath(ascPath), exp); err != nil {
+				return err
+			}
+			defer ascU.Discard(ctx)
+			if sig, err = read(ascU); err != nil {
+				return err
+			}
+		}
+		mdU, _, err := h.svc.Fetcher.Download(ctx, up, repoBase(rp)+escapePath(mdPath), exp)
+		if err != nil {
+			return err
+		}
+		defer mdU.Discard(ctx)
+		doc, err := read(mdU)
+		if err != nil {
+			return err
+		}
+		md, err := parseRepomd(doc)
+		if err != nil {
+			return fmt.Errorf("%w: %w: %s: %v", remote.ErrUpstream, errStale, mdPath, err) //nolint:errorlint // upstream data
+		}
+		if keys != nil {
+			if err := checkSignature(keys, doc, sig); err != nil {
+				return fmt.Errorf("%w: %w: %s: %v", remote.ErrUpstream, errStale, mdPath, err) //nolint:errorlint // upstream data
+			}
+			if _, err := arts.Put(ctx, rp.ID, ascPath, ascU, artifact.PutOptions{ContentType: "application/pgp-signature", Overwrite: true}); err != nil {
+				return err
+			}
+		}
+		if _, err := arts.Put(ctx, rp.ID, mdPath, mdU, artifact.PutOptions{ContentType: "application/xml", Overwrite: true}); err != nil {
+			return err
+		}
+		h.svc.Log.Info("cached from upstream", "repo", rp.Name, "path", mdPath, "digest", mdU.Digest)
+		// Files the new repomd.xml no longer lists are superseded: delete them.
+		listed := map[string]bool{}
+		for _, d := range md.Data {
+			listed[d.Location.Href] = true
+		}
+		page, err := arts.List(ctx, rp.ID, base, "", 1000)
+		if err != nil {
+			return err
+		}
+		for _, a := range page {
+			name := strings.TrimPrefix(a.Path, base)
+			if strings.Contains(name, "/") || strings.HasPrefix(name, "repomd.xml") || listed[repodataDir+"/"+name] {
+				continue
+			}
+			if err := arts.Delete(ctx, rp.ID, a.Path); err != nil && !errors.Is(err, artifact.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+mdPath, done, fetch); err != nil {
+		if cachedMd != nil && !errors.Is(err, remote.ErrNotFound) {
+			if out, lerr := load(); lerr == nil {
+				h.svc.Log.Warn("upstream unavailable or invalid; serving the cached repomd.xml", "repo", rp.Name, "path", mdPath, "err", err)
+				return out, nil
+			}
+		}
+		return nil, err
+	}
+	return load()
 }
 
 // metadataFile returns a file a remote's repomd.xml lists, checked against the checksum and size it lists there.
