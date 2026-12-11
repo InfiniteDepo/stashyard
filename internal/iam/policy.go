@@ -14,17 +14,30 @@ type Policy struct {
 	targets []*Target
 }
 
+// policyLoaded is a test hook.
+var policyLoaded func()
+
 // Policy returns the current permission snapshot.
 func (s *Store) Policy(ctx context.Context) (*Policy, error) {
 	if p, ok := s.policy.Get(""); ok {
 		return p, nil
 	}
+	s.policyMu.Lock()
+	gen := s.policyGen
+	s.policyMu.Unlock()
 	targets, err := s.ListTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
 	p := &Policy{targets: targets}
-	s.policy.Set("", p)
+	if policyLoaded != nil {
+		policyLoaded()
+	}
+	s.policyMu.Lock()
+	if s.policyGen == gen {
+		s.policy.Set("", p)
+	}
+	s.policyMu.Unlock()
 	return p, nil
 }
 

@@ -223,7 +223,8 @@ func TestStateAndReturnTo(t *testing.T) {
 		t.Error("expired state accepted")
 	}
 	for in, want := range map[string]string{"/ui": "/ui", "": "/", "//evil.example.org": "/", "https://evil.example.org": "/",
-		"/\\evil.example.org": "/", "/ok?x=1": "/ok?x=1"} {
+		"/\\evil.example.org": "/", "/ok?x=1": "/ok?x=1", "/\t/evil.example.org": "/", "/\n/evil.example.org": "/",
+		"/%2F/evil.example.org": "/", "/x\\y": "/", "/a b": "/a%20b", "javascript:alert(1)": "/", "/\x7f/x": "/"} {
 		r := httptest.NewRequest(http.MethodGet, "/?returnTo="+url.QueryEscape(in), nil)
 		if got := returnTo(r); got != want {
 			t.Errorf("returnTo(%q) = %q, want %q", in, got, want)

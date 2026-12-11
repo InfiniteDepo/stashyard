@@ -48,3 +48,6 @@ node at once.
   banners (they need the portal and mail settings), the "set me up" page (portal and formats areas), and SCIM
   (phase 2). A user removed in the identity provider keeps working keys until an admin disables them, because OIDC
   and SAML only tell Stashyard about users when they sign in; SCIM or LDAP sync will close that gap.
+- Follow-up: a group's `externalNames` are not bound to an identity provider, so with several providers a group
+  name asserted by one provider also maps for the others. Bind mappings to a provider before supporting
+  identity providers that different organizations control.

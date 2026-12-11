@@ -17,13 +17,15 @@ import (
 
 const userPW = "correct horse battery"
 
+var jsonCT = map[string]string{"Content-Type": "application/json"}
+
 func bearerOf(secret string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + secret}
 }
 
 func login(t *testing.T, base, user, pass string) *http.Cookie {
 	t.Helper()
-	r := do(t, "POST", base+"/api/v1/auth/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, user, pass)), nil)
+	r := do(t, "POST", base+"/api/v1/auth/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, user, pass)), jsonCT)
 	if r.code != 200 {
 		t.Fatalf("login %s: %d %s", user, r.code, r.body)
 	}
@@ -67,9 +69,13 @@ func TestSessionsKeysAndDisableAcrossNodes(t *testing.T) {
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"libs-deploy","repositories":["libs"],
 		"grants":[{"user":"dana","actions":["deploy"]}]}`, admin)
 
-	if r := do(t, "POST", a+"/api/v1/auth/login", strings.NewReader(`{"username":"dana","password":"wrong password"}`), nil); r.code != 401 {
+	if r := do(t, "POST", a+"/api/v1/auth/login", strings.NewReader(`{"username":"dana","password":"wrong password"}`), jsonCT); r.code != 401 {
 		t.Errorf("wrong password = %d", r.code)
 	}
+	// A cross-site form (text/plain, no custom header) cannot sign a browser in or out.
+	formCT := map[string]string{"Content-Type": "text/plain"}
+	mustDo(t, 403, "POST", a+"/api/v1/auth/login", `{"username":"dana","password":"`+userPW+`"}`, formCT)
+	mustDo(t, 403, "POST", a+"/api/v1/auth/logout", "", formCT)
 	sess := login(t, a, "dana", userPW)
 	// The session works on the other node; state changes need the CSRF header.
 	var me struct {
@@ -364,4 +370,58 @@ permissions:
 	if !providers.Local || len(providers.Providers) != 0 {
 		t.Errorf("providers = %+v", providers)
 	}
+}
+
+// TestVirtualRespectsMemberPermissions: a virtual repository never serves files from members the caller cannot read.
+func TestVirtualRespectsMemberPermissions(t *testing.T) {
+	a := cluster(t, 1)[0].url
+	createRepo(t, a, `{"name":"private","format":"generic","kind":"local"}`)
+	createRepo(t, a, `{"name":"open","format":"generic","kind":"local","anonymousRead":true}`)
+	createRepo(t, a, `{"name":"pub","format":"generic","kind":"virtual","anonymousRead":true,
+		"virtual":{"members":["private","open"]}}`)
+	mustDo(t, 201, "PUT", a+"/generic/private/secret.txt", "secret", admin)
+	mustDo(t, 201, "PUT", a+"/generic/open/shared.txt", "shared", admin)
+	mustDo(t, 201, "PUT", a+"/generic/private/shared.txt", "private copy", admin)
+
+	mustDo(t, 404, "GET", a+"/generic/pub/secret.txt", "", nil)
+	if r := mustDo(t, 200, "GET", a+"/generic/pub/shared.txt", "", nil); string(r.body) != "shared" {
+		t.Errorf("anonymous got %q, want the open member's copy", r.body)
+	}
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	mustDo(t, 404, "GET", a+"/generic/pub/secret.txt", "", map[string]string{"Authorization": "Basic " + basic("erin", userPW)})
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"private-read","repositories":["private"],
+		"grants":[{"user":"erin","actions":["read"]}]}`, admin)
+	mustDo(t, 200, "GET", a+"/generic/pub/secret.txt", "", map[string]string{"Authorization": "Basic " + basic("erin", userPW)})
+}
+
+// TestRestrictedKeysCannotManageOtherKeys: a scoped or read-only key can neither rotate nor revoke its owner's
+// other keys (rotating a broader key would hand out its new secret).
+func TestRestrictedKeysCannotManageOtherKeys(t *testing.T) {
+	a := cluster(t, 1)[0].url
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"fred","password":"`+userPW+`"}`, admin)
+	sess := login(t, a, "fred", userPW)
+	type key struct {
+		ID     int64
+		Secret string
+	}
+	mk := func(body string) key {
+		var k key
+		mustDo(t, 201, "POST", a+"/api/v1/tokens", body, cookieHdr(sess, true)).json(t, &k)
+		return k
+	}
+	full, scoped, ro := mk(`{"name":"full"}`), mk(`{"name":"scoped","repositories":["libs"]}`), mk(`{"name":"ro","readOnly":true}`)
+	rotate := func(id int64) string { return fmt.Sprintf("%s/api/v1/tokens/%d/rotate", a, id) }
+	revoke := func(id int64) string { return fmt.Sprintf("%s/api/v1/tokens/%d", a, id) }
+
+	mustDo(t, 403, "POST", rotate(full.ID), "", bearerOf(scoped.Secret))
+	mustDo(t, 403, "POST", rotate(full.ID), "", bearerOf(ro.Secret))
+	mustDo(t, 403, "DELETE", revoke(full.ID), "", bearerOf(scoped.Secret))
+	mustDo(t, 403, "DELETE", revoke(full.ID), "", bearerOf(ro.Secret))
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", bearerOf(full.Secret))
+
+	// A scoped key may rotate itself (same scope); any key may revoke itself; an unrestricted key manages others.
+	var again key
+	mustDo(t, 200, "POST", rotate(scoped.ID), "", bearerOf(scoped.Secret)).json(t, &again)
+	mustDo(t, 204, "DELETE", revoke(ro.ID), "", bearerOf(ro.Secret))
+	mustDo(t, 204, "DELETE", revoke(again.ID), "", bearerOf(full.Secret))
 }

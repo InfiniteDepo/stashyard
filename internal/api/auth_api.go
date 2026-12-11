@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"time"
 
@@ -45,7 +46,24 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+// notCrossSiteForm refuses requests a cross-site HTML form can send (text/plain, urlencoded or multipart bodies
+// without custom headers), so another site cannot sign a browser in or out (login CSRF). Browsers send neither a
+// JSON content type nor a custom header cross-site without a CORS preflight, which Stashyard never grants.
+func notCrossSiteForm(r *http.Request) error {
+	if r.Header.Get(auth.CSRFHeader) != "" {
+		return nil
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && mt == "application/json" {
+		return nil
+	}
+	return fmt.Errorf("%w: send Content-Type: application/json or the %s header", auth.ErrForbidden, auth.CSRFHeader)
+}
+
 func (a *api) login(w http.ResponseWriter, r *http.Request) {
+	if err := notCrossSiteForm(r); err != nil {
+		a.fail(w, err)
+		return
+	}
 	var in loginRequest
 	if err := decode(r, &in); err != nil {
 		a.fail(w, err)
@@ -71,6 +89,10 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) logout(w http.ResponseWriter, r *http.Request) {
+	if err := notCrossSiteForm(r); err != nil {
+		a.fail(w, err)
+		return
+	}
 	if c, err := r.Cookie(auth.SessionCookie); err == nil && c.Value != "" {
 		if p, err := a.Auth.Principal(r); err == nil && p.Method == auth.MethodSession {
 			a.audit(r, "logout", p.Name(), nil)

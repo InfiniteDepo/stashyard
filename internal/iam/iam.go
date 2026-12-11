@@ -175,6 +175,13 @@ func ParseDuration(s string) (time.Duration, error) {
 	return v, nil
 }
 
+// Token origins: keys made through the API (by users, for themselves or service accounts) and short-lived keys
+// issued to CI jobs by keyless exchange.
+const (
+	OriginAPI = "api"
+	OriginCI  = "ci"
+)
+
 // TokenPrefix starts every API key secret, so a credential can be recognised as an API key.
 const TokenPrefix = "sy_"
 

@@ -211,6 +211,10 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	}
 	u, err := s.store.CheckPassword(ctx, username, secret)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
+		if s.opts.Audit != nil {
+			s.opts.Audit.Record(ctx, audit.Entry{Actor: username, Action: "login", Target: username, IP: s.ClientIP(r),
+				Success: false, Details: map[string]any{"method": "basic", "error": err.Error()}})
+		}
 		return nil, unauthenticated(err.Error())
 	}
 	if err != nil {
@@ -317,9 +321,11 @@ func (s *Service) Allowed(ctx context.Context, p *Principal, rp *repo.Repository
 // ClientIP returns the client address of r.
 func (s *Service) ClientIP(r *http.Request) string {
 	if s.opts.TrustProxyHeaders {
+		// The rightmost entry is the one the trusted load balancer appended; anything left of it came from the
+		// client and can be forged.
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+			last := xff[strings.LastIndex(xff, ",")+1:]
+			if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
 				return ip.String()
 			}
 		}

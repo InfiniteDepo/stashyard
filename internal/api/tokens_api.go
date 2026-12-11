@@ -172,6 +172,12 @@ func (a *api) tokenFromPath(w http.ResponseWriter, r *http.Request) (*auth.Princ
 	return p, t, true
 }
 
+// mayManageOtherKeys reports whether a request authenticated with key k may rotate or revoke other keys. Only an
+// unrestricted, self-service key may: otherwise a scoped, read-only or CI key could swap itself for a broader one.
+func mayManageOtherKeys(k *iam.Token) bool {
+	return k.Origin == iam.OriginAPI && !k.ReadOnly && len(k.Repositories) == 0
+}
+
 func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 	p, t, ok := a.tokenFromPath(w, r)
 	if !ok {
@@ -179,6 +185,10 @@ func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Token != nil && p.Token.ReadOnly {
 		a.fail(w, fmt.Errorf("%w: a read-only key cannot rotate keys", auth.ErrForbidden))
+		return
+	}
+	if p.Token != nil && p.Token.ID != t.ID && !mayManageOtherKeys(p.Token) {
+		a.fail(w, fmt.Errorf("%w: a scoped or CI key can rotate only itself; sign in or use an unrestricted key", auth.ErrForbidden))
 		return
 	}
 	secret, nt, err := a.IAM.RotateToken(r.Context(), t.ID, a.Tokens)
@@ -191,8 +201,12 @@ func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) revokeToken(w http.ResponseWriter, r *http.Request) {
-	_, t, ok := a.tokenFromPath(w, r)
+	p, t, ok := a.tokenFromPath(w, r)
 	if !ok {
+		return
+	}
+	if p.Token != nil && p.Token.ID != t.ID && !mayManageOtherKeys(p.Token) {
+		a.fail(w, fmt.Errorf("%w: a scoped, read-only or CI key can revoke only itself; sign in or use an unrestricted key", auth.ErrForbidden))
 		return
 	}
 	if err := a.IAM.RevokeToken(r.Context(), t.ID); err != nil {

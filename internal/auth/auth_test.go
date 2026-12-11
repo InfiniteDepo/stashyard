@@ -68,6 +68,14 @@ func TestAuthorize(t *testing.T) {
 	scopedAdmin, _, _ := s.CreateToken(ctx, admin.ID, iam.NewToken{Name: "s", Repositories: []string{"public"}}, pol, "api")
 
 	basic := func(u, p string) *http.Request { r := req("PUT"); r.SetBasicAuth(u, p); return r }
+	// A failed basic-auth password is audited.
+	if err := f.svc.Authorize(basic("dev", "wrong password"), libs, "", auth.Read); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Errorf("wrong password: %v", err)
+	}
+	if es, err := f.log.List(ctx, audit.Filter{Actor: "dev", Action: "login"}); err != nil || len(es) != 1 || es[0].Success ||
+		es[0].Details["method"] != "basic" {
+		t.Errorf("failed basic login audit = %+v, %v", es, err)
+	}
 	cases := []struct {
 		name   string
 		r      *http.Request
@@ -138,7 +146,8 @@ func TestSessionsAndCSRF(t *testing.T) {
 	u, _ := f.store.CreateUser(ctx, iam.NewUser{Username: "web", Password: pw, Admin: true})
 
 	w := httptest.NewRecorder()
-	login := req("POST", "X-Forwarded-For", "192.0.2.7, 10.0.0.1")
+	// The client forged the first entry; the load balancer appended the real address.
+	login := req("POST", "X-Forwarded-For", "203.0.113.66, 192.0.2.7")
 	if err := f.svc.StartSession(w, login, u, "password"); err != nil {
 		t.Fatal(err)
 	}

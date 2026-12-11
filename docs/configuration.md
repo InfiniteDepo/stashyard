@@ -15,7 +15,7 @@ server:
   shutdownTimeout: 30s            # STASHYARD_SHUTDOWN_TIMEOUT: time to drain requests on shutdown
   readHeaderTimeout: 10s          # STASHYARD_READ_HEADER_TIMEOUT
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
-  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: take client IPs from X-Forwarded-For
+  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text

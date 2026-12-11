@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -32,16 +33,27 @@ const (
 type Store struct {
 	pool   *pgxpool.Pool
 	policy *cache.Cache[*Policy]
+	// policyMu and policyGen keep a snapshot loaded before an invalidation from being cached after it.
+	policyMu  sync.Mutex
+	policyGen uint64
 }
 
 // NewStore returns a Store. If bus is non-nil, cached permission data is dropped on changes made on any node.
 func NewStore(pool *pgxpool.Pool, bus *notify.Bus) *Store {
 	s := &Store{pool: pool, policy: cache.New[*Policy](30 * time.Second)}
 	if bus != nil {
-		bus.Subscribe(Topic, func(string) { s.policy.Clear() })
-		bus.OnReset(s.policy.Clear)
+		bus.Subscribe(Topic, func(string) { s.clearPolicy() })
+		bus.OnReset(s.clearPolicy)
 	}
 	return s
+}
+
+// clearPolicy drops the cached permission snapshot and any load already in flight.
+func (s *Store) clearPolicy() {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	s.policyGen++
+	s.policy.Clear()
 }
 
 // Pool returns the database pool.
@@ -49,7 +61,7 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // changed invalidates cached permission data on every node once tx commits.
 func (s *Store) changed(ctx context.Context, tx pgx.Tx) error {
-	s.policy.Clear()
+	s.clearPolicy()
 	return notify.Publish(ctx, tx, Topic, "")
 }
 
@@ -302,23 +314,26 @@ func (s *Store) CheckPassword(ctx context.Context, username, pw string) (*User, 
 	if err != nil {
 		return nil, err
 	}
-	var lockedUntil *time.Time
-	if err := s.pool.QueryRow(ctx, "SELECT locked_until FROM users WHERE id = $1", u.ID).Scan(&lockedUntil); err != nil {
-		return nil, err
-	}
-	if lockedUntil != nil && lockedUntil.After(time.Now()) {
+	// Reserve the attempt before checking the password, atomically, so concurrent guesses cannot all slip in before
+	// the lock is set. An expired lock starts a new count. The attempt that reaches the limit sets the lock; a
+	// correct password clears it again below.
+	var attempts int
+	err = s.pool.QueryRow(ctx, `UPDATE users
+		SET failed_logins = CASE WHEN locked_until IS NOT NULL THEN 1 ELSE failed_logins + 1 END,
+			locked_until = CASE WHEN (CASE WHEN locked_until IS NOT NULL THEN 1 ELSE failed_logins + 1 END) >= $2
+				THEN now() + make_interval(secs => $3) END
+		WHERE id = $1 AND (locked_until IS NULL OR locked_until <= now())
+		RETURNING failed_logins`, u.ID, maxFailedLogins, lockoutPeriod.Seconds()).Scan(&attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrLocked
 	}
+	if err != nil {
+		return nil, err
+	}
 	if bcrypt.CompareHashAndPassword([]byte(u.passwordHash), []byte(pw)) != nil {
-		_, err := s.pool.Exec(ctx, `UPDATE users SET failed_logins = failed_logins + 1,
-			locked_until = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(secs => $3) END
-			WHERE id = $1`, u.ID, maxFailedLogins, lockoutPeriod.Seconds())
-		if err != nil {
-			return nil, err
-		}
 		return nil, ErrBadPassword
 	}
-	if _, err := s.pool.Exec(ctx, "UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1 AND failed_logins > 0", u.ID); err != nil {
+	if _, err := s.pool.Exec(ctx, "UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1", u.ID); err != nil {
 		return nil, err
 	}
 	return u, nil

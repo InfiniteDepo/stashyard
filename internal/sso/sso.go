@@ -204,11 +204,17 @@ func (s *SSO) takeState(w http.ResponseWriter, r *http.Request, provider string)
 // returnTo accepts only local paths, so a login link cannot redirect users to another site.
 func returnTo(r *http.Request) string {
 	p := r.URL.Query().Get("returnTo")
-	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") ||
-		strings.ContainsAny(p, "\r\n") {
+	// Browsers drop tabs and newlines and read backslashes as slashes, so "/\t/host" or "/\\host" would leave the
+	// site: refuse control characters and backslashes outright, then require a plain absolute path.
+	if p == "" || strings.ContainsFunc(p, func(c rune) bool { return c < 0x20 || c == 0x7f || c == '\\' }) {
 		return "/"
 	}
-	return p
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") ||
+		strings.HasPrefix(u.Path, "//") || strings.HasPrefix(u.EscapedPath(), "//") {
+		return "/"
+	}
+	return u.RequestURI()
 }
 
 // finish creates or refreshes the user and starts a session, or reports the failure.

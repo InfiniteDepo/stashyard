@@ -66,7 +66,8 @@ type Server struct {
 	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout"`
 	// PublicURL is the externally visible base URL, e.g. "https://registry.example.org". Single sign-on needs it.
 	PublicURL string `yaml:"publicURL"`
-	// TrustProxyHeaders takes client addresses from X-Forwarded-For. Enable only behind a load balancer that sets it.
+	// TrustProxyHeaders takes the client address from the last X-Forwarded-For entry. Enable only behind a load
+	// balancer that appends it.
 	TrustProxyHeaders bool `yaml:"trustProxyHeaders"`
 }
 

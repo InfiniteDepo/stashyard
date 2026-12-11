@@ -80,7 +80,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, err)
 		return
 	}
-	a, err := h.resolve(r.Context(), rp, path, 0)
+	a, err := h.resolve(r, rp, path, 0)
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
 		return
@@ -89,7 +89,9 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolve finds the artifact at path, fetching it from the upstream for remote repositories.
-func (h *handler) resolve(ctx context.Context, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+// Members of a virtual repository that the caller may not read are skipped, as if the file were not there.
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
 		return h.svc.Artifacts.Get(ctx, rp.ID, path)
@@ -105,7 +107,10 @@ func (h *handler) resolve(ctx context.Context, rp *repo.Repository, path string,
 			if err != nil {
 				continue
 			}
-			a, err := h.resolve(ctx, member, path, depth+1)
+			if h.svc.Auth.Authorize(r, member, path, auth.Read) != nil {
+				continue
+			}
+			a, err := h.resolve(r, member, path, depth+1)
 			if err == nil {
 				return a, nil
 			}

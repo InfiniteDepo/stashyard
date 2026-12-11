@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,31 @@ func mustUser(t *testing.T, s *iam.Store, in iam.NewUser) *iam.User {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// TestLockoutUnderConcurrentGuesses: parallel wrong passwords cannot get more than the allowed attempts.
+func TestLockoutUnderConcurrentGuesses(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	mustUser(t, s, iam.NewUser{Username: "target", Password: pw})
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	counts := map[error]int{}
+	for range 60 {
+		wg.Go(func() {
+			_, err := s.CheckPassword(ctx, "target", "wrong password guess")
+			mu.Lock()
+			counts[err]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if counts[iam.ErrBadPassword] != 10 || counts[iam.ErrLocked] != 50 {
+		t.Errorf("results = %v, want exactly 10 checked guesses and 50 refused", counts)
+	}
+	if _, err := s.CheckPassword(ctx, "target", pw); !errors.Is(err, iam.ErrLocked) {
+		t.Errorf("correct password while locked: %v", err)
+	}
 }
 
 func TestUsersAndPasswords(t *testing.T) {
@@ -455,5 +481,29 @@ func TestParseDuration(t *testing.T) {
 		if _, err := iam.ParseDuration(bad); err == nil {
 			t.Errorf("ParseDuration(%q) accepted", bad)
 		}
+	}
+}
+
+// TestPolicyNotCachedAcrossInvalidation: a snapshot loaded before an invalidation is not cached after it.
+func TestPolicyNotCachedAcrossInvalidation(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	mustUser(t, s, iam.NewUser{Username: "gina", Password: pw})
+	iam.SetPolicyHook(func() {
+		// An admin change lands while the snapshot is being built.
+		iam.SetPolicyHook(nil)
+		if _, err := s.CreateTarget(ctx, &iam.Target{Name: "late", Repositories: []string{"libs"},
+			Grants: []iam.Grant{{User: "gina", Actions: []iam.Action{iam.Read}}}}); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(func() { iam.SetPolicyHook(nil) })
+	if _, err := s.Policy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := s.GetUser(ctx, "gina")
+	p, err := s.Policy(ctx)
+	if err != nil || !p.Allowed(iam.Subject{UserID: u.ID}, "libs", "", iam.Read) {
+		t.Error("stale permission snapshot was cached across an invalidation")
 	}
 }

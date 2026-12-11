@@ -272,7 +272,7 @@ func (s *Store) RotateToken(ctx context.Context, id int64, pol TokenPolicy) (str
 	if err != nil {
 		return "", nil, err
 	}
-	if t.Origin != "api" {
+	if t.Origin != OriginAPI {
 		return "", nil, invalid("only API keys can be rotated")
 	}
 	in := NewToken{Name: t.Name, NeverExpires: t.ExpiresAt == nil}
