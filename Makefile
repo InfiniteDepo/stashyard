@@ -67,7 +67,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha test-registry
+.PHONY: services test-integration compose-up compose-down test-ha test-registry test-k8s
 
 services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
 	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
@@ -83,6 +83,9 @@ compose-down: ## Stop the compose stack and delete its volumes
 
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
+
+test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs kind, kubectl and helm)
+	test/k8s/smoke.sh
 
 test-registry: ## Run the OCI conformance suite and every package client test against the compose stack
 	test/registry/run.sh

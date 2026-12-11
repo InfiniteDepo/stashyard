@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Stashyard Helm chart. Every setting not listed here can be passed as an environment variable with `env`
+# (docs/configuration.md lists them all).
+
+image:
+  repository: ghcr.io/infinitedepo/stashyard
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Nodes are stateless: run two or more for high availability (all share PostgreSQL and the object store).
+replicaCount: 2
+
+# The URL clients reach Stashyard at (STASHYARD_PUBLIC_URL): set it when behind an ingress or load balancer.
+publicURL: ""
+# Honour X-Forwarded-* headers from the ingress controller (STASHYARD_TRUST_PROXY_HEADERS).
+trustProxyHeaders: true
+logLevel: info
+
+# Extra environment variables, as a map (STASHYARD_OSV_FEEDS: npm,PyPI) ...
+env: {}
+# ... or as a list of EnvVar objects (for valueFrom).
+extraEnv: []
+# Environment variables from existing ConfigMaps or Secrets (envFrom).
+envFrom: []
+
+# Secrets Stashyard needs. With existingSecret, the chart creates none and reads every secret from it, ignoring
+# none: the secret values below, database.url, storage.azure.connectionString, storage.s3 keys and
+# postgresql.password must then be empty (the chart refuses to render otherwise). Its keys:
+#   secrets-key            required
+#   database-url           required
+#   postgres-password      required with postgresql.enabled (and database-url must use it)
+#   azure-connection-string  required with azurite.enabled; otherwise optional (Entra ID is used without it)
+#   admin-password, bootstrap-token, s3-access-key-id, s3-secret-access-key   optional
+secrets:
+  existingSecret: ""
+  # Base64 of 32 random bytes (openssl rand -base64 32), encrypting stored upstream credentials. Generated on
+  # first install if empty, and kept on upgrades. Back it up: without it, stored credentials cannot be read.
+  secretsKey: ""
+  # The initial admin's password, set on first start only. Generated on first install if empty: read it with
+  #   kubectl get secret <release>-stashyard -o jsonpath='{.data.admin-password}' | base64 -d
+  adminPassword: ""
+  # A break-glass admin token. Leave empty in production.
+  bootstrapToken: ""
+
+database:
+  # An external PostgreSQL (14 or newer): postgres://user:password@host:5432/stashyard?sslmode=require.
+  # Ignored when postgresql.enabled is true. Must be empty with secrets.existingSecret (put database-url there).
+  url: ""
+  maxConns: 0
+
+# A bundled single-instance PostgreSQL, for evaluation. Use a managed or operator-run PostgreSQL in production.
+postgresql:
+  enabled: false
+  image: postgres:16-alpine
+  username: stashyard
+  database: stashyard
+  # Generated on first install if empty, and kept on upgrades.
+  password: ""
+  persistence:
+    size: 8Gi
+    storageClass: ""
+  resources: {}
+
+storage:
+  # azure, s3 or filesystem. filesystem needs a volume all replicas share (ReadWriteMany), or a single replica.
+  type: azure
+  azure:
+    # https://<account>.blob.core.windows.net. Authenticates with Entra ID (workload identity, managed identity)
+    # when no connection string is given.
+    accountURL: ""
+    container: stashyard
+    prefix: ""
+    createContainer: false
+    connectionString: ""
+  s3:
+    bucket: ""
+    prefix: ""
+    region: ""
+    # For S3-compatible stores; empty for AWS.
+    endpoint: ""
+    usePathStyle: false
+    # Empty: the AWS default chain (IRSA, EKS Pod Identity, instance role).
+    accessKeyID: ""
+    secretAccessKey: ""
+  filesystem:
+    path: /data
+    persistence:
+      size: 50Gi
+      storageClass: ""
+      accessModes: [ReadWriteMany]
+      existingClaim: ""
+
+# A bundled Azurite (the Azure Blob emulator), for evaluation and CI. Sets storage to it.
+azurite:
+  enabled: false
+  image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+  persistence:
+    size: 8Gi
+    storageClass: ""
+  resources: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Workload identity, so Stashyard reaches cloud storage and registries without stored keys.
+workloadIdentity:
+  azure:
+    # Labels pods azure.workload.identity/use and annotates the service account with the client ID.
+    enabled: false
+    clientID: ""
+    tenantID: ""
+  aws:
+    # IRSA: annotates the service account with eks.amazonaws.com/role-arn.
+    roleARN: ""
+  gcp:
+    # Annotates the service account with iam.gke.io/gcp-service-account.
+    serviceAccount: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # Large uploads (container layers, models) need a generous body size, e.g. for ingress-nginx:
+    # nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    # nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+  hosts:
+    - host: registry.example.org
+      paths: [/]
+  tls: []
+  #  - secretName: registry-tls
+  #    hosts: [registry.example.org]
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+probes:
+  startup:
+    httpGet: {path: /healthz, port: http}
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    httpGet: {path: /healthz, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    httpGet: {path: /readyz, port: http}
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# Seconds to drain requests on shutdown (STASHYARD_SHUTDOWN_TIMEOUT). Pods first wait 10 seconds in preStop for
+# traffic to stop arriving (Kubernetes 1.30 or newer), and their grace period is 25 seconds longer than this.
+shutdownTimeoutSeconds: 30
+
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Defaults to spreading replicas across nodes.
+topologySpreadConstraints: []
+priorityClassName: ""

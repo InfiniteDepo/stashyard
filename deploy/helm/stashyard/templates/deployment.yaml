@@ -1,0 +1,248 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- $secret := include "stashyard.secretName" . }}
+{{- $fs := eq .Values.storage.type "filesystem" }}
+{{- if not (or .Values.secrets.existingSecret .Values.postgresql.enabled .Values.database.url) }}
+{{- fail "set database.url (an external PostgreSQL), postgresql.enabled=true (bundled, for evaluation) or secrets.existingSecret" }}
+{{- end }}
+{{- $az := .Values.storage.azure }}
+{{- $s3 := .Values.storage.s3 }}
+{{- $sec := .Values.secrets }}
+{{- if and $sec.existingSecret (or .Values.database.url $az.connectionString $s3.accessKeyID $s3.secretAccessKey .Values.postgresql.password $sec.secretsKey $sec.adminPassword $sec.bootstrapToken) }}
+{{- fail "with secrets.existingSecret, put secrets in that Secret (database-url, azure-connection-string, s3-access-key-id, s3-secret-access-key, postgres-password, secrets-key, admin-password, bootstrap-token), not in values" }}
+{{- end }}
+{{- if and (eq .Values.storage.type "azure") (not .Values.azurite.enabled) (not (or $az.accountURL $az.connectionString .Values.secrets.existingSecret)) }}
+{{- fail "set storage.azure.accountURL or storage.azure.connectionString, another storage.type, or azurite.enabled=true (bundled, for evaluation)" }}
+{{- end }}
+{{- if and $fs (not .Values.azurite.enabled) (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
+{{- fail "storage.type filesystem with more than one replica (or autoscaling) needs a ReadWriteMany volume" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "stashyard.fullname" . }}
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "stashyard.serverSelectorLabels" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "stashyard.serverSelectorLabels" . | nindent 8 }}
+        {{- if .Values.workloadIdentity.azure.enabled }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "stashyard.serviceAccountName" . }}
+      automountServiceAccountToken: {{ or .Values.workloadIdentity.azure.enabled (ne .Values.workloadIdentity.aws.roleARN "") (ne .Values.workloadIdentity.gcp.serviceAccount "") }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # The preStop sleep, then draining for shutdownTimeoutSeconds, then 15 seconds to spare.
+      terminationGracePeriodSeconds: {{ add (int .Values.shutdownTimeoutSeconds) 25 }}
+      {{- if .Values.postgresql.enabled }}
+      initContainers:
+        - name: wait-for-postgresql
+          image: {{ .Values.postgresql.image }}
+          command: ["sh", "-c", "until pg_isready -h {{ include "stashyard.postgresName" . }} -p 5432 -U {{ .Values.postgresql.username }}; do sleep 2; done"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: stashyard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: STASHYARD_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: STASHYARD_LISTEN
+              value: ":8080"
+            - name: STASHYARD_LOG_FORMAT
+              value: json
+            - name: STASHYARD_LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: STASHYARD_SHUTDOWN_TIMEOUT
+              value: {{ printf "%ds" (int .Values.shutdownTimeoutSeconds) | quote }}
+            - name: STASHYARD_TRUST_PROXY_HEADERS
+              value: {{ .Values.trustProxyHeaders | quote }}
+            {{- with .Values.publicURL }}
+            - name: STASHYARD_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: STASHYARD_SECRETS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: secrets-key}
+            - name: STASHYARD_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: admin-password, optional: true}
+            - name: STASHYARD_BOOTSTRAP_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: bootstrap-token, optional: true}
+            - name: STASHYARD_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: database-url}
+            {{- with .Values.database.maxConns }}
+            - name: STASHYARD_DATABASE_MAX_CONNS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.azurite.enabled }}
+            - name: STASHYARD_STORAGE_TYPE
+              value: azure
+            - name: STASHYARD_AZURE_CONTAINER
+              value: stashyard
+            - name: STASHYARD_AZURE_CREATE_CONTAINER
+              value: "true"
+            - name: STASHYARD_AZURE_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: azure-connection-string}
+            {{- else }}
+            - name: STASHYARD_STORAGE_TYPE
+              value: {{ .Values.storage.type | quote }}
+            {{- if eq .Values.storage.type "azure" }}
+            {{- with .Values.storage.azure }}
+            - name: STASHYARD_AZURE_CONTAINER
+              value: {{ .container | quote }}
+            - name: STASHYARD_AZURE_CREATE_CONTAINER
+              value: {{ .createContainer | quote }}
+            {{- with .accountURL }}
+            - name: STASHYARD_AZURE_ACCOUNT_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .prefix }}
+            - name: STASHYARD_AZURE_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            - name: STASHYARD_AZURE_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: azure-connection-string, optional: true}
+            {{- else if eq .Values.storage.type "s3" }}
+            {{- with .Values.storage.s3 }}
+            - name: STASHYARD_S3_BUCKET
+              value: {{ required "storage.s3.bucket is required" .bucket | quote }}
+            - name: STASHYARD_S3_USE_PATH_STYLE
+              value: {{ .usePathStyle | quote }}
+            {{- with .prefix }}
+            - name: STASHYARD_S3_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .region }}
+            - name: STASHYARD_S3_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .endpoint }}
+            - name: STASHYARD_S3_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            - name: STASHYARD_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: s3-access-key-id, optional: true}
+            - name: STASHYARD_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: s3-secret-access-key, optional: true}
+            {{- else if $fs }}
+            - name: STASHYARD_STORAGE_PATH
+              value: {{ .Values.storage.filesystem.path | quote }}
+            {{- else }}
+            {{- fail "storage.type must be azure, s3 or filesystem" }}
+            {{- end }}
+            {{- end }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          lifecycle:
+            # Keep serving while endpoints and ingress controllers stop routing to the pod, before SIGTERM.
+            # The native sleep action needs Kubernetes 1.30 or newer.
+            preStop:
+              sleep:
+                seconds: 10
+          startupProbe:
+            {{- toYaml .Values.probes.startup | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /home/nonroot/.cache
+            {{- if and $fs (not .Values.azurite.enabled) }}
+            - name: data
+              mountPath: {{ .Values.storage.filesystem.path }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+        {{- if and $fs (not .Values.azurite.enabled) }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.filesystem.persistence.existingClaim | default (printf "%s-data" (include "stashyard.fullname" .)) }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- if .Values.topologySpreadConstraints }}
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+        {{- else }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "stashyard.serverSelectorLabels" . | nindent 14 }}
+        {{- end }}

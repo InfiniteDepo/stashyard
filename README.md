@@ -76,6 +76,9 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 
 - [Requirements](docs/requirements.md): scope and the source of truth for phase 1
 - [Web portal](docs/portal.md)
+- [Install on Kubernetes (AKS, Helm chart)](docs/install/kubernetes-aks.md)
+- [Install on a VM (systemd)](docs/install/vm.md)
+- [Install on Proxmox VE](docs/install/proxmox.md)
 - [Configuration](docs/configuration.md)
 - [Configuration as code](docs/config-as-code.md)
 - [Generic files](docs/formats/generic.md)
