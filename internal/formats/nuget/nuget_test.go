@@ -7,6 +7,10 @@ import (
 	"bytes"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/cleanup"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 func TestNormalizeVersion(t *testing.T) {
@@ -55,5 +59,35 @@ func TestReadNupkg(t *testing.T) {
 	}
 	if _, _, err := readNupkg(bytes.NewReader([]byte("nope")), 4); err == nil {
 		t.Error("a non-zip was accepted")
+	}
+}
+
+// TestPlanCleanupKeepsVersionsWhole checks that a version's .nuspec goes with its .nupkg, and only with it.
+func TestPlanCleanupKeepsVersionsWhole(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	old, recent := now.AddDate(0, -3, 0), now.AddDate(0, 0, -1)
+	var items []cleanup.Item
+	add := func(p string, used time.Time, hold bool) {
+		items = append(items, cleanup.Item{ID: int64(len(items) + 1), Path: p, Size: 10, Updated: old, LastDownloaded: &used, Hold: hold})
+	}
+	add("lib/1.0.0/lib.1.0.0.nupkg", old, false) // unused: goes, with its .nuspec
+	add("lib/1.0.0/lib.nuspec", recent, false)
+	add("lib/2.0.0/lib.2.0.0.nupkg", recent, false) // in use: the .nuspec stays
+	add("lib/2.0.0/lib.nuspec", old, false)
+	add("lib/3.0.0/lib.3.0.0.nupkg", old, false) // a held .nuspec keeps the version
+	add("lib/3.0.0/lib.nuspec", old, true)
+	add("lib/_nuget/index.json", old, false)
+	p := &repo.CleanupPolicy{Rules: []repo.CleanupRule{{Paths: []string{"**"}, Action: repo.CleanupDelete,
+		NotDownloadedFor: repo.Period(30 * 24 * time.Hour), AllowDeleteLatest: true}}}
+	plan := planCleanup(p, items, map[int64]string{7: "registryMetadata"}, now)
+	var got []string
+	for _, c := range plan.Delete {
+		got = append(got, c.Path)
+		if c.Path == "lib/1.0.0/lib.nuspec" && !slices.Equal(c.DependsOn, []int64{1}) {
+			t.Errorf("the .nuspec must be deleted after the .nupkg: %v", c.DependsOn)
+		}
+	}
+	if want := []string{"lib/1.0.0/lib.1.0.0.nupkg", "lib/1.0.0/lib.nuspec"}; !slices.Equal(got, want) {
+		t.Errorf("delete = %v, want %v", got, want)
 	}
 }

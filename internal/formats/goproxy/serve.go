@@ -382,41 +382,60 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	zipPath := m.file(version, ".zip")
 	pkg := &artifact.Package{PURL: m.purl(version)}
 	digest := upl.Digest
-	a, err := h.svc.Artifacts.Put(ctx, rp.ID, zipPath, upl, artifact.PutOptions{ContentType: "application/zip",
-		Overwrite: rp.Local.AllowOverwrite, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
-	if errors.Is(err, artifact.ErrExists) {
-		if old, gerr := h.svc.Artifacts.Get(ctx, rp.ID, zipPath); gerr == nil && old.Digest == digest {
-			if _, ierr := h.svc.Artifacts.Get(ctx, rp.ID, m.file(version, ".info")); ierr == nil {
-				w.WriteHeader(http.StatusCreated) // the same zip again: a retried upload
-				return
-			}
-			a, err = old, nil // an earlier upload stopped before writing .mod and .info: finish it
-		} else {
-			err = fmt.Errorf("%w: %s@%s already exists", artifact.ErrExists, m.path, version)
-		}
-	}
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	infoDoc, err := json.Marshal(info{Version: version, Time: time.Now().UTC().Truncate(time.Second)})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	for _, f := range []struct {
-		ext  string
-		body []byte
-	}{{".mod", gomod}, {".info", infoDoc}} {
-		u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(f.body), blob.Expect{Size: int64(len(f.body))})
-		if err == nil {
-			_, err = h.svc.Artifacts.Put(ctx, rp.ID, m.file(version, f.ext), u, artifact.PutOptions{
-				ContentType: contentTypes[f.ext], Overwrite: true, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+	// The .mod and .info first, the .zip last: versions are listed by their .zip, so an interrupted upload is not
+	// listed, and the next one finishes it. Uploads of a version run one at a time across the cluster.
+	retried := false
+	var a *artifact.Artifact
+	err = h.svc.Lock(ctx, func() error {
+		old, err := h.svc.Artifacts.Get(ctx, rp.ID, zipPath)
+		switch {
+		case err == nil && old.Digest == digest:
+			a, retried = old, true // the same zip again: a retried upload (writing a missing .mod or .info)
+			for _, ext := range []string{".mod", ".info"} {
+				if _, err := h.svc.Artifacts.Get(ctx, rp.ID, m.file(version, ext)); err != nil {
+					retried = false
+				}
+			}
+			if retried {
+				return nil
+			}
+		case err == nil && !rp.Local.AllowOverwrite:
+			return fmt.Errorf("%w: %s@%s already exists", artifact.ErrExists, m.path, version)
+		case err != nil && !errors.Is(err, artifact.ErrNotFound):
+			return err
 		}
-		if err != nil {
-			h.fail(w, err)
-			return
+		for _, f := range []struct {
+			ext  string
+			body []byte
+		}{{".mod", gomod}, {".info", infoDoc}} {
+			u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(f.body), blob.Expect{Size: int64(len(f.body))})
+			if err == nil {
+				_, err = h.svc.Artifacts.Put(ctx, rp.ID, m.file(version, f.ext), u, artifact.PutOptions{
+					ContentType: contentTypes[f.ext], Overwrite: true, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+			}
+			if err != nil {
+				return err
+			}
 		}
+		if a != nil { // the zip was there: only its .mod or .info was missing
+			return nil
+		}
+		a, err = h.svc.Artifacts.Put(ctx, rp.ID, zipPath, upl, artifact.PutOptions{ContentType: "application/zip",
+			Overwrite: rp.Local.AllowOverwrite, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+		return err
+	}, Name, "upload", rp.Name, zipPath)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if retried {
+		w.WriteHeader(http.StatusCreated)
+		return
 	}
 	if h.svc.Gate != nil {
 		h.svc.Gate.Changed()

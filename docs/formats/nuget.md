@@ -89,6 +89,11 @@ The `_nuget` folders are hidden in listings and never removed by cleanup rules. 
 (`pkg:nuget/<id>@<version>`) for the [vulnerability gate](../vulnerabilities.md) and cleanup by version; the gate
 blocks `.nupkg` downloads, not manifests.
 
+A version's `.nupkg` and `.nuspec` are one unit: a push writes the `.nuspec` first and the `.nupkg` last (versions
+are listed by their `.nupkg`, so an interrupted push is not listed), and cleanup keeps a selected `.nuspec` while
+its `.nupkg` stays, deletes it after a selected `.nupkg`, and keeps the `.nupkg` while its `.nuspec` is on legal
+hold.
+
 ## Compatibility notes
 
 - Registrations are generated, with every version inlined in one page. Versions Stashyard stores carry their

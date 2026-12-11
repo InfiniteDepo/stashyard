@@ -97,4 +97,5 @@ blocked.
 Cleanup treats a version's three files as one: rules see each file (a `.zip` is downloaded far less often than its
 `.info`), but a selected `.info` or `.mod` stays while its `.zip` does, and a selected `.zip` takes the `.info` and
 `.mod` with it, after it, unless either is on legal hold. Version lists and `@latest` of a local repository come
-from its zips, so a listed version can always be downloaded.
+from its zips, so a listed version can always be downloaded; an upload writes the `.mod` and `.info` before the
+`.zip`, so an interrupted upload is not listed, and the next upload of the version finishes it.

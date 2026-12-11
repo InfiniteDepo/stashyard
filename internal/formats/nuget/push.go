@@ -96,25 +96,31 @@ func (h *handler) push(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 	pkg := &artifact.Package{PURL: purlOf(m.ID, m.Version), Licenses: licenses}
 	p := nupkgPath(m.ID, m.Version)
 	digest := upl.Digest
-	a, err := h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/octet-stream",
-		Overwrite: target.Local.AllowOverwrite, Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
-	if errors.Is(err, artifact.ErrExists) {
-		old, gerr := h.svc.Artifacts.Get(ctx, target.ID, p)
-		if gerr != nil || old.Digest != digest {
-			h.fail(w, fmt.Errorf("%w: %s %s already exists", artifact.ErrExists, m.ID, m.Version))
-			return
+	// The .nuspec first, the .nupkg last: versions are listed by their .nupkg, so an interrupted push is not
+	// listed, and the next one finishes it. Pushes of a version run one at a time across the cluster.
+	var a *artifact.Artifact
+	err = h.svc.Lock(ctx, func() error {
+		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
+		switch {
+		case err == nil && old.Digest == digest:
+			a = old // the same package again: a retried push (rewriting its .nuspec)
+		case err == nil && !target.Local.AllowOverwrite:
+			return fmt.Errorf("%w: %s %s already exists", artifact.ErrExists, m.ID, m.Version)
+		case err != nil && !errors.Is(err, artifact.ErrNotFound):
+			return err
 		}
-		a, err = old, nil // the same package again: a retried push (its .nuspec is rewritten below)
-	}
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(nuspec), blob.Expect{Size: int64(len(nuspec))})
-	if err == nil {
-		_, err = h.svc.Artifacts.Put(ctx, target.ID, nuspecPath(m.ID, m.Version), u, artifact.PutOptions{
-			ContentType: "application/xml", Overwrite: true, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
-	}
+		u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(nuspec), blob.Expect{Size: int64(len(nuspec))})
+		if err == nil {
+			_, err = h.svc.Artifacts.Put(ctx, target.ID, nuspecPath(m.ID, m.Version), u, artifact.PutOptions{
+				ContentType: "application/xml", Overwrite: true, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+		}
+		if err != nil || a != nil {
+			return err
+		}
+		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/octet-stream",
+			Overwrite: target.Local.AllowOverwrite, Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+		return err
+	}, Name, "push", target.Name, p)
 	if err != nil {
 		h.fail(w, err)
 		return

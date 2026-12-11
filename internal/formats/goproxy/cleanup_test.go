@@ -49,7 +49,7 @@ func TestPlanCleanupKeepsVersionsWhole(t *testing.T) {
 	if plan.Artifacts != 4 || plan.Bytes != 40 || plan.Rules[0].Artifacts != 4 {
 		t.Errorf("counts: %d artifacts, %d bytes, rule %+v", plan.Artifacts, plan.Bytes, plan.Rules[0])
 	}
-	if plan.Protected[protectVersionFiles] != 2 || plan.Protected[cleanup.ProtectLegalHold] < 1 {
+	if plan.Protected[cleanup.ProtectVersionUnit] != 2 || plan.Protected[cleanup.ProtectLegalHold] < 1 {
 		t.Errorf("protected = %v", plan.Protected)
 	}
 }
