@@ -1,0 +1,817 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build live
+
+// Package live downloads real packages from the real public registries through the compose stack, with the real
+// clients, and proves they are cached correctly (requirements §13, layer 6). A recording proxy sits between the
+// nodes and the internet (test/live/proxy): it counts upstream requests and cuts upstreams off.
+//
+//	docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
+//	go test -tags live -count=1 -timeout 60m -v ./test/live/...
+//
+// STASHYARD_LIVE_SET=full runs every package in packages.json (nightly); the default runs those marked "pr".
+// STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker).
+package live
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+var (
+	lb      = env("STASHYARD_LIVE_LB", "http://localhost:8080")
+	nodes   = []string{env("STASHYARD_LIVE_NODE1", "http://127.0.0.1:8081"), env("STASHYARD_LIVE_NODE2", "http://127.0.0.1:8082")}
+	proxy   = env("STASHYARD_LIVE_PROXY", "http://127.0.0.1:8091")
+	token   = env("STASHYARD_BOOTSTRAP_TOKEN", "local-dev-token")
+	set     = env("STASHYARD_LIVE_SET", "pr")
+	formats = env("STASHYARD_LIVE_FORMATS", "npm,pypi,maven,docker")
+	run     = func() string { b := make([]byte, 3); _, _ = rand.Read(b); return hex.EncodeToString(b) }()
+	admin   = map[string]string{"Authorization": "Bearer " + token}
+	client  = &http.Client{Timeout: 10 * time.Minute}
+)
+
+const (
+	nodeImage   = "node:22-bookworm-slim"
+	pythonImage = "python:3.13-slim"
+	mavenImage  = "maven:3-eclipse-temurin-21"
+	// advisoryWait bounds the wait for the advisory feeds' first import, which starts with the stack.
+	advisoryWait = 20 * time.Minute
+	// cacheTTL is the metadata TTL of the remotes the packages are installed through.
+	cacheTTL = 3 * time.Second
+)
+
+type pkg struct {
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Classifier string `json:"classifier"`
+	PR         bool   `json:"pr"`
+}
+
+type vulnerable struct {
+	Name    string `json:"name"`
+	Blocked string `json:"blocked"`
+	CVE     string `json:"cve"`
+	Fixed   string `json:"fixed"`
+}
+
+type packageList struct {
+	Npm        []pkg                 `json:"npm"`
+	PyPI       []pkg                 `json:"pypi"`
+	Maven      []pkg                 `json:"maven"`
+	Docker     []pkg                 `json:"docker"`
+	Vulnerable map[string]vulnerable `json:"vulnerable"`
+}
+
+// file is one downloaded file, as the client saw it.
+type file struct {
+	name                 string
+	sha1, sha256, sha512 string
+}
+
+// format is what the shared checks need to know about one package format.
+type format struct {
+	name string
+	// cut lists the upstream hosts (and their subdomains) cut off to prove a download comes from cache.
+	cut []string
+	// setup creates the run's remote repository for a package (docker has one per registry) and returns its name.
+	remoteFor func(t *testing.T, p pkg) string
+	// virtual is the run's virtual repository over every remote setup created.
+	virtual func(t *testing.T) string
+	// install installs p with the real client from a clean state through repository repo, and returns the files of p
+	// itself that it downloaded.
+	install func(t *testing.T, repo string, p pkg) []file
+	// verify checks the files against the checksums the upstream publishes, fetched directly.
+	verify func(t *testing.T, p pkg, files []file)
+	// fileURL returns the URL of p's main file in repo and the suffix of its upstream path, for single-flight.
+	fileURL func(t *testing.T, repo string, p pkg) (string, string)
+	// metadataURL returns the URL of p's mutable metadata in repo and the suffix of its upstream path.
+	metadataURL func(t *testing.T, repo string, p pkg) (string, string)
+	// remoteJSON is the remote block for a new remote repository for p.
+	remoteJSON func(p pkg) string
+}
+
+func loadPackages(t *testing.T) packageList {
+	t.Helper()
+	b, err := os.ReadFile("packages.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l packageList
+	if err := json.Unmarshal(b, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func selected(list []pkg) []pkg {
+	if set == "full" {
+		return list
+	}
+	var out []pkg
+	for _, p := range list {
+		if p.PR {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func do(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (int, http.Header, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, u, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	return res.StatusCode, res.Header, b
+}
+
+func getJSON(t *testing.T, u string, hdr map[string]string, v any) {
+	t.Helper()
+	code, _, b := do(t, "GET", u, nil, hdr)
+	if code != 200 {
+		t.Fatalf("GET %s: %d %.300s", u, code, b)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("GET %s: %v", u, err)
+	}
+}
+
+func createRepo(t *testing.T, body string) {
+	t.Helper()
+	if code, _, b := do(t, "POST", lb+"/api/v1/repositories", strings.NewReader(body), admin); code != 201 {
+		t.Fatalf("create repository %s: %d %s", body, code, b)
+	}
+}
+
+// docker runs a container (or the docker CLI) and returns its standard output.
+func docker(t *testing.T, args ...string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("docker", args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("docker %s: %v\n%s\n%s", strings.Join(args[:min(len(args), 6)], " "), err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
+// sums is the shell snippet that prints "FILE <sha1> <sha256> <sha512> <name>" for each path given.
+const sums = `sums() { for f in "$@"; do echo "FILE $(sha1sum "$f" | cut -d" " -f1) $(sha256sum "$f" | cut -d" " -f1) $(sha512sum "$f" | cut -d" " -f1) $(basename "$f")"; done; }
+`
+
+func parseFiles(t *testing.T, out string) []file {
+	t.Helper()
+	var files []file
+	for line := range strings.SplitSeq(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 5 && f[0] == "FILE" {
+			files = append(files, file{sha1: f[1], sha256: f[2], sha512: f[3], name: f[4]})
+		}
+	}
+	if len(files) == 0 {
+		t.Fatalf("the client reported no files:\n%s", out)
+	}
+	return files
+}
+
+// proxy log
+
+type logEntry struct {
+	Seq    int64  `json:"seq"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+	Cut    bool   `json:"cut"`
+}
+
+func proxyLog(t *testing.T, since int64) []logEntry {
+	t.Helper()
+	var out []logEntry
+	getJSON(t, fmt.Sprintf("%s/log?since=%d", proxy, since), nil, &out)
+	return out
+}
+
+func proxySeq(t *testing.T) int64 {
+	t.Helper()
+	l := proxyLog(t, 0)
+	if len(l) == 0 {
+		return 0
+	}
+	return l[len(l)-1].Seq
+}
+
+// upstreamHits counts the requests forwarded upstream since seq whose path ends with suffix (HEAD too: registries
+// revalidate tags with it).
+func upstreamHits(t *testing.T, since int64, suffix string) int {
+	t.Helper()
+	n := 0
+	for _, e := range proxyLog(t, since) {
+		if (e.Method == http.MethodGet || e.Method == http.MethodHead) && !e.Cut && strings.HasSuffix(e.Path, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+func cut(t *testing.T, hosts []string) {
+	t.Helper()
+	if code, _, b := do(t, "POST", proxy+"/cut?hosts="+url.QueryEscape(strings.Join(hosts, ",")), nil, nil); code != 204 {
+		t.Fatalf("cut: %d %s", code, b)
+	}
+}
+
+// TestLive runs every check for each format.
+func TestLive(t *testing.T) {
+	if code, _, _ := do(t, "GET", proxy+"/healthz", nil, nil); code != 200 {
+		t.Fatal("the recording proxy is not running: start the stack with test/live/docker-compose.live.yml")
+	}
+	l := loadPackages(t)
+	all := map[string]struct {
+		f    *format
+		pkgs []pkg
+	}{
+		"npm":    {npmFormat(), l.Npm},
+		"pypi":   {pypiFormat(), l.PyPI},
+		"maven":  {mavenFormat(), l.Maven},
+		"docker": {dockerFormat(), l.Docker},
+	}
+	for name := range strings.SplitSeq(formats, ",") {
+		e, ok := all[name]
+		if !ok {
+			t.Fatalf("unknown format %q", name)
+		}
+		t.Run(name, func(t *testing.T) {
+			pkgs := selected(e.pkgs)
+			if len(pkgs) == 0 {
+				t.Skip("no packages in this set")
+			}
+			// Single-flight first, while the first package is in no cache.
+			t.Run("single-flight", func(t *testing.T) { singleFlight(t, e.f, pkgs[0]) })
+			for _, p := range pkgs {
+				t.Run(p.Name+"@"+p.Version, func(t *testing.T) { installAndCache(t, e.f, p) })
+			}
+			t.Run("metadata-refresh", func(t *testing.T) { metadataRefresh(t, e.f, pkgs[0]) })
+			if v, ok := l.Vulnerable[name]; ok {
+				t.Run("vulnerable", func(t *testing.T) { vulnerableBlocked(t, e.f, v) })
+			}
+		})
+	}
+}
+
+// installAndCache installs p through a remote and a virtual repository, checks the files against the upstream's
+// checksums and the stored artifacts, then installs again from a clean client with the upstream cut off.
+func installAndCache(t *testing.T, f *format, p pkg) {
+	remote := f.remoteFor(t, p)
+	virtual := f.virtual(t)
+	files := f.install(t, remote, p)
+	f.verify(t, p, files)
+	stored := artifacts(t, remote)
+	for _, fl := range files {
+		if !stored[fl.sha256] {
+			t.Errorf("%s (sha256 %s) is not stored as an artifact of %s", fl.name, fl.sha256, remote)
+		}
+	}
+	vfiles := f.install(t, virtual, p)
+	f.verify(t, p, vfiles)
+
+	// The package's mutable metadata is cached too (pinned Maven installs never ask for maven-metadata.xml).
+	for _, repo := range []string{remote, virtual} {
+		u, _ := f.metadataURL(t, repo, p)
+		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+			t.Fatalf("metadata %s: %d %.200s", u, code, body)
+		}
+	}
+	// Past the remotes' metadata TTL, so the nodes try the upstream and must fall back to their cache.
+	time.Sleep(cacheTTL + time.Second)
+	since := proxySeq(t)
+	cut(t, f.cut)
+	defer cut(t, nil)
+	for _, repo := range []string{remote, virtual} {
+		again := f.install(t, repo, p)
+		f.verify(t, p, again)
+		u, _ := f.metadataURL(t, repo, p)
+		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+			t.Errorf("metadata %s with the upstream cut off: %d %.200s", u, code, body)
+		}
+	}
+	refused := map[string]int{}
+	for _, e := range proxyLog(t, since) {
+		if e.Cut {
+			refused[e.Host]++
+		}
+	}
+	// The remotes tried to revalidate expired metadata, and the cache answered instead.
+	t.Logf("upstream requests refused while cut off: %v", refused)
+	if len(refused) == 0 {
+		t.Errorf("no upstream request was refused while cut off: the stale-cache fallback was not exercised")
+	}
+}
+
+// acceptFor is the Accept header for f's metadata requests (image manifests need theirs).
+func acceptFor(f *format) map[string]string {
+	if f.name == "docker" {
+		return map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
+	}
+	return nil
+}
+
+// artifacts returns the sha256 digests of every artifact stored in repo.
+func artifacts(t *testing.T, repo string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	after := ""
+	for {
+		var page struct {
+			Artifacts []struct {
+				Path   string `json:"path"`
+				Digest string `json:"digest"`
+			} `json:"artifacts"`
+			Next string `json:"next"`
+		}
+		getJSON(t, lb+"/api/v1/repositories/"+repo+"/artifacts?limit=1000&after="+url.QueryEscape(after), admin, &page)
+		for _, a := range page.Artifacts {
+			out[strings.TrimPrefix(a.Digest, "sha256:")] = true
+		}
+		if page.Next == "" {
+			return out
+		}
+		after = page.Next
+	}
+}
+
+// singleFlight: 10 clients ask two nodes at once for a file no node has cached; the upstream is asked once.
+func singleFlight(t *testing.T, f *format, p pkg) {
+	repo := "sf-" + f.name + "-" + run
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
+		"vulnerabilities":{"mode":"report-only"}}`, repo, f.name, f.remoteJSON(p)))
+	u, suffix := f.fileURL(t, repo, p)
+	since := proxySeq(t)
+	var wg sync.WaitGroup
+	sums := make([][32]byte, 10)
+	for i := range 10 {
+		wg.Go(func() {
+			code, _, b := do(t, "GET", nodes[i%2]+u, nil, nil)
+			if code != 200 {
+				t.Errorf("client %d: %d %.200s", i, code, b)
+			}
+			sums[i] = sha256.Sum256(b)
+		})
+	}
+	wg.Wait()
+	for i := range sums {
+		if sums[i] != sums[0] {
+			t.Errorf("client %d got different bytes", i)
+		}
+	}
+	if n := upstreamHits(t, since, suffix); n != 1 {
+		t.Errorf("upstream asked %d times for %s, want 1", n, suffix)
+	}
+}
+
+// metadataRefresh: within the metadata TTL the upstream is not asked again; after it, it is.
+func metadataRefresh(t *testing.T, f *format, p pkg) {
+	repo := "ttl-" + f.name + "-" + run
+	remote := strings.TrimSuffix(f.remoteJSON(p), "}") + `,"metadataTTL":"3s"}`
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
+		"vulnerabilities":{"mode":"report-only"}}`, repo, f.name, remote))
+	u, suffix := f.metadataURL(t, repo, p)
+	hdr := acceptFor(f)
+	since := proxySeq(t)
+	for range 2 {
+		if code, _, b := do(t, "GET", lb+u, nil, hdr); code != 200 {
+			t.Fatalf("metadata: %d %.200s", code, b)
+		}
+	}
+	if n := upstreamHits(t, since, suffix); n != 1 {
+		t.Fatalf("upstream asked %d times for %s within the TTL, want 1", n, suffix)
+	}
+	time.Sleep(4 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if code, _, b := do(t, "GET", lb+u, nil, hdr); code != 200 {
+			t.Fatalf("metadata after the TTL: %d %.200s", code, b)
+		}
+		if upstreamHits(t, since, suffix) >= 2 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metadata %s was not refreshed from the upstream after its TTL", suffix)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// vulnerableBlocked: a known-vulnerable version is refused with a 403 naming the CVE, once the advisory feeds are
+// imported; the fixed version is served.
+func vulnerableBlocked(t *testing.T, f *format, v vulnerable) {
+	repo := "gate-" + f.name + "-" + run
+	p := pkg{Name: v.Name, Version: v.Blocked}
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s}`,
+		repo, f.name, f.remoteJSON(p)))
+	u, _ := f.fileURL(t, repo, p)
+	deadline := time.Now().Add(advisoryWait)
+	for {
+		code, _, b := do(t, "GET", lb+u, nil, nil)
+		if code == 403 {
+			if !strings.Contains(string(b), v.CVE) {
+				t.Errorf("403 does not name %s: %s", v.CVE, b)
+			}
+			break
+		}
+		if code != 200 && code != 503 {
+			t.Fatalf("%s@%s: %d %.300s", v.Name, v.Blocked, code, b)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s@%s still served after %v: are the advisory feeds importing?", v.Name, v.Blocked, advisoryWait)
+		}
+		time.Sleep(15 * time.Second)
+	}
+	fixed, _ := f.fileURL(t, repo, pkg{Name: v.Name, Version: v.Fixed})
+	if code, _, b := do(t, "GET", lb+fixed, nil, nil); code != 200 {
+		t.Errorf("fixed version %s@%s: %d %.300s (a new advisory? pick a newer fixed version in packages.json)", v.Name, v.Fixed, code, b)
+	}
+}
+
+// remotes and virtual repositories, one set per format and run
+
+type repos struct {
+	mu      sync.Mutex
+	remotes []string
+	virtual string
+}
+
+func (r *repos) add(t *testing.T, name, format, remoteJSON string) string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Contains(r.remotes, name) {
+		return name
+	}
+	// The client installs bring dependencies with advisories of their own: report them, the gate is checked
+	// separately.
+	// A short metadata TTL, so the cut-off reinstall needs the stale-cache fallback.
+	remoteJSON = strings.TrimSuffix(remoteJSON, "}") + fmt.Sprintf(`,"metadataTTL":%q}`, cacheTTL.String())
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
+		"vulnerabilities":{"mode":"report-only"}}`, name, format, remoteJSON))
+	r.remotes = append(r.remotes, name)
+	if r.virtual != "" {
+		b, _ := json.Marshal(r.remotes)
+		body := fmt.Sprintf(`{"name":%q,"format":%q,"kind":"virtual","anonymousRead":true,"virtual":{"members":%s},
+			"vulnerabilities":{"mode":"report-only"}}`, r.virtual, format, b)
+		if code, _, rb := do(t, "PUT", lb+"/api/v1/repositories/"+r.virtual, strings.NewReader(body), admin); code != 200 {
+			t.Fatalf("update virtual repository: %d %s", code, rb)
+		}
+	}
+	return name
+}
+
+func (r *repos) virtualRepo(t *testing.T, name, format string) string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.virtual == "" {
+		b, _ := json.Marshal(r.remotes)
+		createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"virtual","anonymousRead":true,"virtual":{"members":%s},
+			"vulnerabilities":{"mode":"report-only"}}`, name, format, b))
+		r.virtual = name
+	}
+	return r.virtual
+}
+
+// npm
+
+func npmFormat() *format {
+	rs := &repos{}
+	f := &format{name: "npm", cut: []string{"registry.npmjs.org"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"https://registry.npmjs.org"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "npm-remote-"+run, "npm", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "npm-"+run, "npm") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		reg := lb + "/npm/" + repo + "/"
+		spec := p.Name + "@" + p.Version
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "REG="+reg, "-e", "SPEC="+spec, nodeImage, "sh", "-euc", sums+`
+export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false npm_config_registry="$REG"
+mkdir -p /tmp/app && cd /tmp/app && npm init -y >/dev/null
+npm install "$SPEC" >&2
+if grep '"resolved"' package-lock.json | grep -v "\"$REG"; then echo "a package resolved elsewhere" >&2; exit 1; fi
+mkdir /tmp/pack && cd /tmp/pack && npm pack -q "$SPEC" >&2
+sums /tmp/pack/*.tgz`)
+		return parseFiles(t, out)
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		var doc struct {
+			Dist struct {
+				Integrity string `json:"integrity"`
+			} `json:"dist"`
+		}
+		getJSON(t, "https://registry.npmjs.org/"+p.Name+"/"+p.Version, nil, &doc)
+		want, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(doc.Dist.Integrity, "sha512-"))
+		if err != nil || len(files) != 1 || files[0].sha512 != hex.EncodeToString(want) {
+			t.Errorf("%s@%s: tarball sha512 %v, upstream integrity %s", p.Name, p.Version, files, doc.Dist.Integrity)
+		}
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		var doc struct {
+			Versions map[string]struct {
+				Dist struct {
+					Tarball string `json:"tarball"`
+				} `json:"dist"`
+			} `json:"versions"`
+		}
+		getJSON(t, lb+"/npm/"+repo+"/"+p.Name, nil, &doc)
+		tb := doc.Versions[p.Version].Dist.Tarball
+		u, err := url.Parse(tb)
+		if err != nil || tb == "" {
+			t.Fatalf("no tarball for %s@%s: %q", p.Name, p.Version, tb)
+		}
+		return u.Path, "/-/" + path.Base(u.Path)
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		return "/npm/" + repo + "/" + p.Name, "/" + p.Name
+	}
+	return f
+}
+
+// PyPI
+
+var pypiNorm = regexp.MustCompile(`[-_.]+`)
+
+func pypiFormat() *format {
+	rs := &repos{}
+	f := &format{name: "pypi", cut: []string{"pypi.org", "files.pythonhosted.org"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"https://pypi.org"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "pypi-remote-"+run, "pypi", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "pypi-"+run, "pypi") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		index := lb + "/pypi/" + repo + "/simple/"
+		spec := p.Name + "==" + p.Version
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "PIP_INDEX_URL="+index, "-e", "SPEC="+spec,
+			"-e", "PIP_TRUSTED_HOST=localhost", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1", "-e", "PIP_ROOT_USER_ACTION=ignore",
+			pythonImage, "sh", "-euc", sums+`
+pip install -q "$SPEC" >&2
+pip download -q --no-deps -d /tmp/dl "$SPEC" >&2
+sums /tmp/dl/*`)
+		return parseFiles(t, out)
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		want := map[string]string{}
+		for _, u := range pypiFiles(t, p) {
+			want[u.Filename] = u.Digests.SHA256
+		}
+		for _, fl := range files {
+			if want[fl.name] == "" || want[fl.name] != fl.sha256 {
+				t.Errorf("%s: sha256 %s, upstream %q", fl.name, fl.sha256, want[fl.name])
+			}
+		}
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		files := pypiFiles(t, p)
+		if len(files) == 0 {
+			t.Fatalf("no upstream files for %s %s", p.Name, p.Version)
+		}
+		want := files[0].Filename
+		page := lb + "/pypi/" + repo + "/simple/" + pypiNorm.ReplaceAllString(strings.ToLower(p.Name), "-") + "/"
+		code, _, b := do(t, "GET", page, nil, map[string]string{"Accept": "text/html"})
+		if code != 200 {
+			t.Fatalf("simple page: %d %.200s", code, b)
+		}
+		for _, m := range regexp.MustCompile(`href="([^"#]+)`).FindAllStringSubmatch(string(b), -1) {
+			if path.Base(m[1]) == want {
+				base, _ := url.Parse(page)
+				ref, _ := url.Parse(m[1])
+				return base.ResolveReference(ref).Path, "/" + want
+			}
+		}
+		t.Fatalf("%s is not on %s", want, page)
+		return "", ""
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		n := pypiNorm.ReplaceAllString(strings.ToLower(p.Name), "-")
+		return "/pypi/" + repo + "/simple/" + n + "/", "/simple/" + n + "/"
+	}
+	return f
+}
+
+type pypiFile struct {
+	Filename string `json:"filename"`
+	Digests  struct {
+		SHA256 string `json:"sha256"`
+	} `json:"digests"`
+}
+
+func pypiFiles(t *testing.T, p pkg) []pypiFile {
+	t.Helper()
+	var doc struct {
+		URLs []pypiFile `json:"urls"`
+	}
+	getJSON(t, "https://pypi.org/pypi/"+p.Name+"/"+p.Version+"/json", nil, &doc)
+	return doc.URLs
+}
+
+// Maven
+
+func mavenPath(p pkg) (dir, file string) {
+	group, artifact, _ := strings.Cut(p.Name, ":")
+	file = artifact + "-" + p.Version
+	if p.Classifier != "" {
+		file += "-" + p.Classifier
+	}
+	return strings.ReplaceAll(group, ".", "/") + "/" + artifact + "/" + p.Version, file + ".jar"
+}
+
+func mavenFormat() *format {
+	rs := &repos{}
+	f := &format{name: "maven", cut: []string{"repo.maven.apache.org"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"https://repo.maven.apache.org/maven2"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "maven-remote-"+run, "maven", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "maven-"+run, "maven") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		coords := p.Name + ":" + p.Version
+		if p.Classifier != "" {
+			coords += ":jar:" + p.Classifier
+		}
+		dir, name := mavenPath(p)
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "REPO="+lb+"/maven/"+repo+"/", "-e", "COORDS="+coords,
+			"-e", "JAR="+dir+"/"+name, mavenImage, "sh", "-euc", sums+`
+mkdir -p ~/.m2
+cat > ~/.m2/settings.xml <<EOF
+<settings><mirrors><mirror><id>stashyard</id><mirrorOf>*</mirrorOf><url>$REPO</url></mirror></mirrors></settings>
+EOF
+mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact="$COORDS" >&2
+sums ~/.m2/repository/"$JAR"`)
+		return parseFiles(t, out)
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		dir, name := mavenPath(p)
+		code, _, b := do(t, "GET", "https://repo.maven.apache.org/maven2/"+dir+"/"+name+".sha1", nil, nil)
+		want := strings.Fields(string(b) + " ")[0]
+		if code != 200 || len(files) != 1 || files[0].sha1 != want {
+			t.Errorf("%s: sha1 %v, upstream %d %q", name, files, code, want)
+		}
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		dir, name := mavenPath(p)
+		return "/maven/" + repo + "/" + dir + "/" + name, "/" + name
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		group, artifact, _ := strings.Cut(p.Name, ":")
+		rel := strings.ReplaceAll(group, ".", "/") + "/" + artifact + "/maven-metadata.xml"
+		return "/maven/" + repo + "/" + rel, "/" + rel
+	}
+	return f
+}
+
+// Docker
+
+var manifestTypes = []string{
+	"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
+	"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json",
+}
+
+// splitImage splits "host/path" into the registry host and the image path.
+func splitImage(name string) (host, image string) {
+	host, image, _ = strings.Cut(name, "/")
+	return host, image
+}
+
+func dockerFormat() *format {
+	rs := &repos{}
+	f := &format{name: "docker", cut: []string{"mcr.microsoft.com", "ghcr.io", "pkg-containers.githubusercontent.com",
+		"docker.io", "cloudflare.docker.com", "docker.com"}}
+	f.remoteJSON = func(p pkg) string {
+		host, _ := splitImage(p.Name)
+		return fmt.Sprintf(`{"url":"https://%s"}`, host)
+	}
+	f.remoteFor = func(t *testing.T, p pkg) string {
+		host, _ := splitImage(p.Name)
+		slug := strings.ReplaceAll(strings.Split(host, ".")[0], "_", "-")
+		return rs.add(t, "dk-"+slug+"-"+run, "docker", f.remoteJSON(p))
+	}
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "dk-"+run, "docker") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		_, image := splitImage(p.Name)
+		ref := strings.TrimPrefix(lb, "http://") + "/" + repo + "/" + image + ":" + p.Version
+		_ = exec.Command("docker", "rmi", "-f", ref).Run()
+		docker(t, "pull", "-q", ref)
+		digests := docker(t, "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", ref)
+		_ = exec.Command("docker", "rmi", "-f", ref).Run()
+		for d := range strings.SplitSeq(digests, "\n") {
+			if name, dg, ok := strings.Cut(strings.TrimSpace(d), "@sha256:"); ok && strings.HasSuffix(name, "/"+repo+"/"+image) {
+				return []file{{name: image + ":" + p.Version, sha256: dg}}
+			}
+		}
+		t.Fatalf("no digest for %s in %q", ref, digests)
+		return nil
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		host, image := splitImage(p.Name)
+		want := upstreamDigest(t, host, image, p.Version)
+		if len(files) != 1 || "sha256:"+files[0].sha256 != want {
+			t.Errorf("%s:%s: digest %v, upstream %s", p.Name, p.Version, files, want)
+		}
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		_, image := splitImage(p.Name)
+		base := "/v2/" + repo + "/" + image
+		hdr := map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
+		var m struct {
+			Manifests []struct {
+				Digest   string `json:"digest"`
+				Platform struct {
+					OS, Architecture string
+				} `json:"platform"`
+			} `json:"manifests"`
+			Layers []struct {
+				Digest string `json:"digest"`
+			} `json:"layers"`
+		}
+		getJSON(t, lb+base+"/manifests/"+p.Version, hdr, &m)
+		for _, c := range m.Manifests {
+			if c.Platform.OS == "linux" && c.Platform.Architecture == "amd64" {
+				getJSON(t, lb+base+"/manifests/"+c.Digest, hdr, &m)
+				break
+			}
+		}
+		if len(m.Layers) == 0 {
+			t.Fatalf("no layers in %s:%s", p.Name, p.Version)
+		}
+		d := m.Layers[0].Digest
+		return base + "/blobs/" + d, "/blobs/" + d
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		_, image := splitImage(p.Name)
+		return "/v2/" + repo + "/" + image + "/manifests/" + p.Version, "/manifests/" + p.Version
+	}
+	return f
+}
+
+var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
+
+// upstreamDigest asks the registry itself (with an anonymous token if it wants one) for the tag's digest.
+func upstreamDigest(t *testing.T, host, image, tag string) string {
+	t.Helper()
+	if host == "docker.io" {
+		host = "registry-1.docker.io"
+	}
+	u := "https://" + host + "/v2/" + image + "/manifests/" + tag
+	hdr := map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
+	code, h, _ := do(t, "HEAD", u, nil, hdr)
+	if code == 401 {
+		params := map[string]string{}
+		for _, m := range challengeParam.FindAllStringSubmatch(h.Get("Www-Authenticate"), -1) {
+			params[m[1]] = m[2]
+		}
+		var tok struct {
+			Token       string `json:"token"`
+			AccessToken string `json:"access_token"`
+		}
+		q := url.Values{"service": {params["service"]}, "scope": {params["scope"]}}
+		getJSON(t, params["realm"]+"?"+q.Encode(), nil, &tok)
+		hdr["Authorization"] = "Bearer " + tok.Token + tok.AccessToken
+		if tok.Token != "" && tok.AccessToken != "" {
+			hdr["Authorization"] = "Bearer " + tok.Token
+		}
+		code, h, _ = do(t, "HEAD", u, nil, hdr)
+	}
+	if code != 200 {
+		t.Fatalf("upstream manifest %s: %d", u, code)
+	}
+	return h.Get("Docker-Content-Digest")
+}

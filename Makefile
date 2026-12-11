@@ -67,7 +67,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha test-registry test-k8s
+.PHONY: services test-integration compose-up compose-down test-ha test-registry test-k8s live-up test-live
 
 services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
 	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
@@ -86,6 +86,12 @@ test-ha: ## Run multi-node HA tests against the compose stack
 
 test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs kind, kubectl and helm)
 	test/k8s/smoke.sh
+
+live-up: ## Start the compose stack with the recording proxy for the live upstream tests
+	STASHYARD_TRIVY_PATH= docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
+
+test-live: ## Run the live upstream tests against the stack from live-up (LIVE_SET=full for every package)
+	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) $(GO) test -tags live -count=1 -timeout 60m -v ./test/live/...
 
 test-registry: ## Run the OCI conformance suite and every package client test against the compose stack
 	test/registry/run.sh
