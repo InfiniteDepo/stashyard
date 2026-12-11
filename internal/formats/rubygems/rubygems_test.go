@@ -48,6 +48,10 @@ func TestParseSpec(t *testing.T) {
 	if err != nil || s.Version != "1" || s.Platform != "ruby" || len(s.Email) != 0 || fmt.Sprint(s.Authors) != "[A]" {
 		t.Errorf("parseSpec = %+v, %v", s, err)
 	}
+	s, err = parseSpec([]byte("name: x\nversion:\n  version: 1.0-beta\nspecification_version: 99999999999\n"))
+	if err != nil || s.Version != "1.0.pre.beta" || s.SpecificationVersion != 4 || s.fullName() != "x-1.0.pre.beta" {
+		t.Errorf("hyphenated version = %+v, %v", s, err)
+	}
 	for _, bad := range []string{"name: ../x\nversion:\n  version: '1'\n", "name: x\nversion:\n  version: 1 2\n",
 		"name: x\nversion:\n  version: '1'\nplatform: a/b\n",
 		"name: x\nversion:\n  version: '1'\nrequired_ruby_version:\n  requirements:\n  - - '=~'\n    - version: '1'\n"} {

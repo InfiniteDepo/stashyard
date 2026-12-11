@@ -87,4 +87,8 @@ and cleanup by version.
   Bundler then replaces its copy instead of appending to it. `ETag` and `If-None-Match` still avoid transfers.
 - The legacy index of a local or virtual repository lists what the versions file lists; a remote's is its
   upstream's.
+- `versions`, `names` and the legacy index of a local or virtual repository are built per request from every gem's
+  stored specification and each remote's versions file, which costs time and memory proportional to their size
+  (tens of MiB with a rubygems.org remote). The versions file's `ETag` is its MD5, as Bundler expects; a
+  revalidation with an unchanged file is answered `304` without rebuilding it.
 - The dependency API (`/api/v1/dependencies`) is not served: Bundler and gem use the compact index.

@@ -29,6 +29,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/package-url/packageurl-go"
 
@@ -52,15 +53,20 @@ const dirMeta = "_rubygems"
 const maxVirtualDepth = 5
 
 var (
-	nameRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	versionRE  = regexp.MustCompile(`^[0-9]+(\.[0-9A-Za-z]+)*(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	// versionRE accepts canonical versions: RubyGems turns a hyphen into ".pre." (see canonicalVersion).
+	versionRE  = regexp.MustCompile(`^[0-9]+(\.[0-9A-Za-z]+)*$`)
 	platformRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 	letterRE   = regexp.MustCompile(`[A-Za-z]`)
 )
 
-func validName(s string) bool     { return len(s) <= 128 && nameRE.MatchString(s) }
-func validVersion(s string) bool  { return len(s) <= 128 && versionRE.MatchString(s) }
-func validPlatform(s string) bool { return len(s) <= 64 && platformRE.MatchString(s) }
+func validName(s string) bool { return len(s) <= 128 && nameRE.MatchString(s) }
+
+// canonicalVersion writes a version as Gem::Version does: 1.0-beta is 1.0.pre.beta. A hyphen would otherwise
+// make 1.0-x86_64-linux of platform ruby the same file as 1.0 of platform x86_64-linux.
+func canonicalVersion(v string) string { return strings.ReplaceAll(strings.TrimSpace(v), "-", ".pre.") }
+func validVersion(s string) bool       { return len(s) <= 128 && versionRE.MatchString(s) }
+func validPlatform(s string) bool      { return len(s) <= 64 && platformRE.MatchString(s) }
 
 // prerelease reports whether a gem version is a prerelease: it has a letter (1.0.0.rc1, 2.0.0.pre).
 func prerelease(v string) bool { return letterRE.MatchString(v) }
@@ -84,6 +90,9 @@ func init() {
 
 type handler struct {
 	svc *format.Services
+	mu  sync.Mutex
+	// md5s remembers the MD5 of versions files by their inputs (see listing.inputs).
+	md5s map[string]string
 }
 
 // purlOf is the package URL of a gem version.

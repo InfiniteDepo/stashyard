@@ -255,8 +255,12 @@ type listing struct {
 	// hosted holds every gem a local repository hosts, readable or not.
 	hosted  map[string]bool
 	remotes []remoteLeaf
-	etag    string
-	updated time.Time
+	// inputs identifies what the documents are built from (gem files and remote versions files, as filtered for
+	// the caller). Nothing about the caller goes into it.
+	inputs string
+	// memoizable is true when inputs alone determine the documents: no remote's lines are filtered per gem.
+	memoizable bool
+	updated    time.Time
 }
 
 type remoteLeaf struct {
@@ -300,7 +304,8 @@ func (h *handler) newListing(r *http.Request, rp *repo.Repository) (*listing, er
 		readableIDs[leaf.ID] = true
 	}
 	tag := sha256.New()
-	fmt.Fprintf(tag, "%s\x00%d\x00", h.svc.Auth.Actor(r), rp.ID)
+	fmt.Fprintf(tag, "%d\x00", rp.ID)
+	l.memoizable = true
 	topAll := h.readsEverything(r, rp)
 	for _, leaf := range all {
 		if leaf.Kind != repo.Local {
@@ -342,13 +347,15 @@ func (h *handler) newListing(r *http.Request, rp *repo.Repository) (*listing, er
 			h.svc.Log.Warn("remote versions file unavailable; listing without it", "repo", leaf.Name, "err", err)
 			continue
 		}
-		l.remotes = append(l.remotes, remoteLeaf{rp: leaf, versions: a, everything: topAll && h.readsEverything(r, leaf)})
+		everything := topAll && h.readsEverything(r, leaf)
+		l.memoizable = l.memoizable && everything
+		l.remotes = append(l.remotes, remoteLeaf{rp: leaf, versions: a, everything: everything})
 		fmt.Fprintf(tag, "%d %s\n", leaf.ID, a.Digest)
 		if a.UpdatedAt.After(l.updated) {
 			l.updated = a.UpdatedAt
 		}
 	}
-	l.etag = `"` + hex.EncodeToString(tag.Sum(nil))[:32] + `"`
+	l.inputs = hex.EncodeToString(tag.Sum(nil))
 	return l, nil
 }
 
@@ -427,20 +434,18 @@ func (h *handler) versions(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	w.Header().Set("ETag", l.etag)
-	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
-	w.Header().Set("Accept-Ranges", "none")
-	if etagMatch(r.Header.Get("If-None-Match"), l.etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	// The ETag is the MD5 of the body, which Bundler 2.4 and older check the file against. Building a large
+	// versions file only to answer 304 is avoided by remembering the MD5 for the same inputs.
+	if l.memoizable {
+		if sum, ok := h.versionsMD5(l.inputs); ok && etagMatch(r.Header.Get("If-None-Match"), `"`+sum+`"`) {
+			w.Header().Set("ETag", `"`+sum+`"`)
+			w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if r.Method == http.MethodHead {
-		return
-	}
-	// Streamed: a remote's versions file is large. An error midway truncates the response, which the client
-	// detects (no final newline before the connection ends).
-	bw := bufio.NewWriterSize(w, 64<<10)
+	var buf bytes.Buffer
+	bw := bufio.NewWriterSize(&buf, 64<<10)
 	updated := l.updated
 	if updated.IsZero() {
 		updated = time.Unix(0, 0)
@@ -450,11 +455,34 @@ func (h *handler) versions(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		_, err := fmt.Fprintf(bw, "%s %s %s\n", gem, versions, sum)
 		return err
 	})
+	if err == nil {
+		err = bw.Flush()
+	}
 	if err != nil {
-		h.svc.Log.Warn("versions file truncated", "repo", rp.Name, "err", err)
+		h.fail(w, err)
 		return
 	}
-	_ = bw.Flush()
+	if l.memoizable {
+		h.rememberVersionsMD5(l.inputs, md5Hex(buf.Bytes()))
+	}
+	serveDoc(w, r, buf.Bytes(), "text/plain; charset=utf-8")
+}
+
+// versionsMD5 returns the MD5 of the versions file last built from inputs.
+func (h *handler) versionsMD5(inputs string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sum, ok := h.md5s[inputs]
+	return sum, ok
+}
+
+func (h *handler) rememberVersionsMD5(inputs, sum string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.md5s == nil || len(h.md5s) >= 1024 {
+		h.md5s = map[string]string{}
+	}
+	h.md5s[inputs] = sum
 }
 
 func (h *handler) names(w http.ResponseWriter, r *http.Request, rp *repo.Repository) {

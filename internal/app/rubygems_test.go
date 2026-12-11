@@ -169,7 +169,11 @@ func TestRubygemsRepository(t *testing.T) {
 		strings.Contains(versions, "hello 9.0.0") {
 		t.Errorf("versions = %s", versions)
 	}
+	if r.hdr.Get("ETag") != `"`+md5hex(r.body)+`"` { // Bundler 2.4 and older check the file against it
+		t.Errorf("versions ETag %s is not the body's MD5", r.hdr.Get("ETag"))
+	}
 	mustDo(t, 304, "GET", b+"/rubygems/gems/versions", "", map[string]string{"If-None-Match": r.hdr.Get("ETag")})
+	mustDo(t, 304, "GET", a+"/rubygems/gems/versions", "", map[string]string{"If-None-Match": r.hdr.Get("ETag")})
 	if r := mustDo(t, 200, "GET", a+"/rubygems/gems/info/rack", "", map[string]string{"Range": "bytes=5-"}); string(r.body) != upInfo["rack"] {
 		t.Errorf("remote info through the virtual = %q", r.body)
 	}

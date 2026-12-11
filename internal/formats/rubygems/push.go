@@ -116,7 +116,7 @@ func (h *handler) yank(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 			form[k] = v
 		}
 	}
-	name, version, platform := form.Get("gem_name"), form.Get("version"), form.Get("platform")
+	name, version, platform := form.Get("gem_name"), canonicalVersion(form.Get("version")), form.Get("platform")
 	if platform == "" {
 		platform = "ruby"
 	}

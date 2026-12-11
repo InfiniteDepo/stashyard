@@ -101,7 +101,7 @@ func (c *yamlConstraint) UnmarshalYAML(n *yaml.Node) error {
 	if err := n.Content[1].Decode(&v); err != nil {
 		return err
 	}
-	c[0], c[1] = n.Content[0].Value, v.Version
+	c[0], c[1] = n.Content[0].Value, canonicalVersion(v.Version)
 	return nil
 }
 
@@ -145,13 +145,16 @@ func parseSpec(b []byte) (*gemSpec, error) {
 	if err := yaml.Unmarshal(b, &y); err != nil {
 		return nil, err
 	}
-	s := &gemSpec{Name: y.Name, Version: y.Version.Version, Platform: y.Platform, Summary: y.Summary,
+	s := &gemSpec{Name: y.Name, Version: canonicalVersion(y.Version.Version), Platform: y.Platform, Summary: y.Summary,
 		Description: y.Description, Homepage: y.Homepage, Authors: y.Authors, Email: y.Email, Licenses: y.Licenses,
 		Metadata: y.Metadata, RequiredRuby: constraints(y.RequiredRubyVersion),
 		RequiredRubygems: constraints(y.RequiredRubygemsVersion), SpecificationVersion: y.SpecificationVersion,
 		RubygemsVersion: y.RubygemsVersion}
 	if s.Platform == "" {
 		s.Platform = "ruby"
+	}
+	if s.SpecificationVersion < 0 || s.SpecificationVersion > 100 {
+		s.SpecificationVersion = 4 // the current format; Marshal's integers hold at most 32 bits anyway
 	}
 	if len(y.Date) >= 10 {
 		s.Date = y.Date[:10]
