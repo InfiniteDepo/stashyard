@@ -79,8 +79,9 @@ func TestCargoRepository(t *testing.T) {
 		case "/up/-l/up-lib":
 			_, _ = w.Write([]byte(`{"name":"up-lib","vers":"1.0.0","deps":[],"cksum":"` + sha256hex(upCrate) + `","features":{},"yanked":false}` + "\n" +
 				`{"name":"up-lib","vers":"2.0.0","deps":[],"cksum":"` + sha256hex(upCrate) + `","features":{},"yanked":false}` + "\n"))
-		case "/mi/ne/mine-lib":
-			_, _ = w.Write([]byte(`{"name":"mine-lib","vers":"9.0.0","deps":[],"cksum":"` + sha256hex(upCrate) + `","features":{},"yanked":false}` + "\n"))
+		case "/mi/ne/mine-lib", "/mi/ne/mine_lib":
+			n := strings.TrimPrefix(r.URL.Path, "/mi/ne/")
+			_, _ = w.Write([]byte(`{"name":"` + n + `","vers":"9.0.0","deps":[],"cksum":"` + sha256hex(upCrate) + `","features":{},"yanked":false}` + "\n"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -132,6 +133,10 @@ func TestCargoRepository(t *testing.T) {
 		t.Error("crate differs")
 	}
 	mustDo(t, 404, "GET", b+"/cargo/crates/api/v1/crates/mine-lib/9.0.0/download", "", nil)
+	// Another spelling of a locally hosted name is the same crate: the upstream's mine_lib is not offered either.
+	mustDo(t, 200, "GET", b+"/cargo/crates-remote/index/mi/ne/mine_lib", "", nil)
+	mustDo(t, 404, "GET", b+"/cargo/crates/index/mi/ne/mine_lib", "", nil)
+	mustDo(t, 404, "GET", b+"/cargo/crates/api/v1/crates/mine_lib/9.0.0/download", "", nil)
 
 	// Yank and unyank.
 	mustDo(t, 401, "DELETE", a+"/cargo/crates/api/v1/crates/mine-lib/1.0.0/yank", "", nil)

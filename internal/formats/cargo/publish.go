@@ -232,20 +232,10 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// checkName refuses a crate whose name differs from a stored crate's only in - and _ (crates.io treats them as
-// the same name), or in case from the name its versions were published under.
+// checkName refuses a crate whose name differs from a stored crate's in case or in - and _ only (crates.io
+// treats them as one name): both are kept in the same folder.
 func (h *handler) checkName(ctx context.Context, rp *repo.Repository, name string) error {
-	fold := func(s string) string { return strings.ReplaceAll(strings.ToLower(s), "_", "-") }
-	entries, err := h.svc.Artifacts.Tree(ctx, rp.ID, "", 100000)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.Folder && e.Name != strings.ToLower(name) && fold(e.Name) == fold(name) {
-			return fmt.Errorf("%w: crate %s is published here as %s", artifact.ErrExists, name, e.Name)
-		}
-	}
-	page, err := h.svc.Artifacts.ListAt(ctx, rp.ID, strings.ToLower(name)+"/", 2, "", 1)
+	page, err := h.svc.Artifacts.ListAt(ctx, rp.ID, fold(name)+"/", 2, "", 1)
 	if err != nil || len(page) == 0 {
 		return err
 	}

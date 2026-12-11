@@ -11,10 +11,11 @@
 //	GET    /cargo/<repo>/api/v1/crates/<name>/<version>/download download
 //	GET    /cargo/<repo>/api/v1/crates?q=                        search
 //
-// Crate folders are lower-case names; versions are stored without build metadata:
+// Crate folders are folded names (lower case, "_" as "-": crates.io treats foo_bar and Foo-Bar as one crate);
+// versions are stored without build metadata:
 //
-//	<name>/<version>/<name>-<version>.crate   a version, with its index entry as metadata
-//	<name>/_cargo/index                       a remote's cached index file
+//	<folded>/<version>/<folded>-<version>.crate   a version, with its index entry as metadata
+//	<lower-case name>/_cargo/index                a remote's cached index file
 //	_cargo/config.json                        a remote's cached upstream configuration
 package cargo
 
@@ -78,8 +79,12 @@ func indexPath(name string) string {
 	return n[:2] + "/" + n[2:4] + "/" + n
 }
 
+// fold is a crate's folder: its name in lower case with "_" as "-", which crates.io also treats as one name. Local
+// hosting (dependency confusion), permissions and include and exclude patterns all see folded names.
+func fold(name string) string { return strings.ReplaceAll(strings.ToLower(name), "_", "-") }
+
 func cratePath(name, ver string) string {
-	n := strings.ToLower(name)
+	n := fold(name)
 	return n + "/" + ver + "/" + n + "-" + ver + ".crate"
 }
 
@@ -146,9 +151,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// authorize checks the caller's permission on a crate's folder.
+// authorize checks the caller's permission on a crate's (folded) folder.
 func (h *handler) authorize(r *http.Request, rp *repo.Repository, name string, action auth.Action) error {
-	return h.svc.Auth.Authorize(r, rp, strings.ToLower(name)+"/", action)
+	return h.svc.Auth.Authorize(r, rp, fold(name)+"/", action)
 }
 
 func (h *handler) readsEverything(r *http.Request, rp *repo.Repository) bool {
@@ -215,13 +220,14 @@ func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.R
 }
 
 // hostedLocally reports whether a local repository among the members (or nested in a virtual member) holds a
-// version of the crate. It looks at every member, whatever the caller may read: remote versions of a crate hosted
-// locally must stay hidden from callers who cannot see the local ones too (dependency confusion).
+// version of the crate, under any spelling of its name (foo-bar hosts foo_bar). It looks at every member, whatever
+// the caller may read: remote versions of a crate hosted locally must stay hidden from callers who cannot see the
+// local ones too (dependency confusion).
 func (h *handler) hostedLocally(ctx context.Context, members []*repo.Repository, name string, depth int) (bool, error) {
 	for _, m := range members {
 		switch m.Kind {
 		case repo.Local:
-			page, err := h.svc.Artifacts.ListAt(ctx, m.ID, strings.ToLower(name)+"/", 2, "", 1)
+			page, err := h.svc.Artifacts.ListAt(ctx, m.ID, fold(name)+"/", 2, "", 1)
 			if err != nil {
 				return false, err
 			}

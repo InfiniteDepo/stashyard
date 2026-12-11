@@ -68,18 +68,20 @@ type line struct {
 }
 
 // versions lists a crate's index entries in rp: stored ones, and for remotes the upstream's (only cached crates,
-// without entries or upstream requests, if storedOnly). found is false if rp does not have the crate. Through a
-// virtual repository, remote versions of a crate a local member hosts are left out (dependency confusion).
+// without entries or upstream requests, if storedOnly). Index entries are those of the name as spelled (in any
+// case); with storedOnly, of any spelling. found is false if rp does not have the crate. Through a virtual
+// repository, remote versions of a crate a local member hosts under any spelling are left out (dependency
+// confusion).
 func (h *handler) versions(r *http.Request, rp *repo.Repository, name string, depth int, localOnly, storedOnly bool) (ls []line, found bool, err error) {
 	ctx := r.Context()
-	folder := strings.ToLower(name)
+	folder := fold(name)
 	switch rp.Kind {
 	case repo.Local, repo.Remote:
-		if rp.Kind == repo.Remote && (localOnly || !allowed(rp.Remote, folder)) {
+		if rp.Kind == repo.Remote && (localOnly || !allowed(rp.Remote, name)) {
 			return nil, false, nil
 		}
 		if rp.Kind == repo.Remote && !storedOnly {
-			return h.remoteIndex(ctx, rp, folder)
+			return h.remoteIndex(ctx, rp, strings.ToLower(name))
 		}
 		after := ""
 		for {
@@ -95,6 +97,9 @@ func (h *handler) versions(r *http.Request, rp *repo.Repository, name string, de
 				l := line{vers: ver, full: ver}
 				var m meta
 				if json.Unmarshal(a.Metadata, &m) == nil && m.Entry.Name != "" {
+					if !storedOnly && !strings.EqualFold(m.Entry.Name, name) {
+						continue // another spelling: cargo looks that one up by its own name
+					}
 					raw, err := json.Marshal(m.Entry)
 					if err != nil {
 						return nil, false, err
@@ -109,19 +114,19 @@ func (h *handler) versions(r *http.Request, rp *repo.Repository, name string, de
 			after = page[len(page)-1].Path
 		}
 	case repo.Virtual:
-		members, err := h.members(r, rp, folder, depth)
+		members, err := h.members(r, rp, name, depth)
 		if err != nil {
 			return nil, false, err
 		}
 		if !localOnly {
-			if localOnly, err = h.hostedLocally(ctx, h.allMembers(ctx, rp), folder, depth+1); err != nil {
+			if localOnly, err = h.hostedLocally(ctx, h.allMembers(ctx, rp), name, depth+1); err != nil {
 				return nil, false, err
 			}
 		}
 		seen := map[string]bool{}
 		var firstErr error
 		for _, m := range members {
-			mls, ok, err := h.versions(r, m, folder, depth+1, localOnly, storedOnly)
+			mls, ok, err := h.versions(r, m, name, depth+1, localOnly, storedOnly)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -185,7 +190,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, name, ver string
 	case repo.Local:
 		return h.svc.Artifacts.Get(ctx, rp.ID, cratePath(name, ver))
 	case repo.Remote:
-		if localOnly || !allowed(rp.Remote, strings.ToLower(name)) {
+		if localOnly || !allowed(rp.Remote, name) {
 			return nil, fmt.Errorf("%w: crate %s@%s", artifact.ErrNotFound, name, ver)
 		}
 		return h.remoteCrate(ctx, rp, name, ver)
@@ -249,7 +254,7 @@ func (h *handler) crateNames(r *http.Request, rp *repo.Repository, names map[str
 		}
 		for _, e := range entries {
 			if e.Folder && validName(e.Name) {
-				found[e.Name] = true
+				found[fold(e.Name)] = true // a remote's cached index is in the folder of the name as spelled
 			}
 		}
 	case repo.Virtual:

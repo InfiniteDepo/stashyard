@@ -25,7 +25,7 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"crates","format
 
 A remote's URL is the upstream's sparse index root, without `sparse+`. A private registry authenticates with
 `remote.username` and `remote.password` (HTTP basic auth). `remote.include` and `remote.exclude` match crate
-folders, which are lower-case names (`example-*/**`).
+folders, which are folded names: lower case, with `_` written as `-` (`example-*/**` also matches `Example_Tool`).
 
 The upstream's `config.json` names where crates are downloaded (its `dl` template). That address must be on the
 index's own host or on a host listed in `remote.fileHosts` (default for `index.crates.io`: `static.crates.io`);
@@ -58,29 +58,30 @@ A repository without `anonymousRead` tells cargo in its `config.json` that every
 (`auth-required`), so cargo sends it when building too; that needs a credential provider, such as `cargo:token`
 above. Cargo sends the API key as is in `Authorization`, which Stashyard accepts.
 
-Publishing needs the deploy permission on the crate's folder (`my-crate/`) in the repository published to and in
-the virtual repository's deploy target, and is refused with `401` before the crate is read when no token is sent;
-yanking needs delete. A yanked version stays in the index, marked yanked, and can still be downloaded, so existing
-lockfiles keep building.
+Permissions name folded folders too. Publishing needs the deploy permission on the crate's folder (`my-crate/`) in
+the repository published to and in the virtual repository's deploy target, and is refused with `401` before the
+crate is read when no token is sent; yanking needs delete. A yanked version stays in the index, marked yanked, and
+can still be downloaded, so existing lockfiles keep building.
 
 ## Dependency confusion
 
 A virtual repository that has both a local and a remote member serves a locally hosted crate from local members
 only: if `crates-local` hosts `my-crate`, a `my-crate` published on crates.io, at any version, is not offered by
-`crates`. This holds whatever the caller may read.
+`crates`, and neither is `my_crate` or `My-Crate`, which crates.io treats as the same name. This holds whatever the
+caller may read.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `<name>/<version>/<name>-<version>.crate` | A version, with its index entry (and description) as metadata |
-| `<name>/_cargo/index` | A remote's cached index file |
+| `<folded>/<version>/<folded>-<version>.crate` | A version, with its index entry (and description) as metadata |
+| `<name>/_cargo/index` | A remote's cached index file (the name in lower case, as cargo asked for it) |
 | `_cargo/config.json` | A remote's cached upstream configuration |
 
-Names are lower case in paths; versions are stored without build metadata. A version is one file, its index entry
-kept with it, so cleanup never splits it. The `_cargo` folders are hidden in listings and never removed by cleanup
-rules. Crates carry a package URL (`pkg:cargo/<name>@<version>`) for the [vulnerability gate](../vulnerabilities.md)
-and cleanup by version.
+Crate folders are folded names (`my_crate` is in `my-crate/`); versions are stored without build metadata. A
+version is one file, its index entry kept with it, so cleanup never splits it. The `_cargo` folders are hidden in
+listings and never removed by cleanup rules. Crates carry a package URL (`pkg:cargo/<name>@<version>`) for the
+[vulnerability gate](../vulnerabilities.md) and cleanup by version.
 
 ## Compatibility notes
 

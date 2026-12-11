@@ -49,9 +49,9 @@ func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	return up, nil
 }
 
-// allowed applies the remote's include and exclude patterns to the crate's folder.
-func allowed(cfg *repo.RemoteConfig, folder string) bool {
-	p := folder + "/"
+// allowed applies the remote's include and exclude patterns to the crate's folded folder.
+func allowed(cfg *repo.RemoteConfig, name string) bool {
+	p := fold(name) + "/"
 	return (len(cfg.Include) == 0 || pathmatch.Any(cfg.Include, p)) && !pathmatch.Any(cfg.Exclude, p)
 }
 
