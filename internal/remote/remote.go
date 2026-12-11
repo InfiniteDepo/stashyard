@@ -115,7 +115,8 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 		opts: opts}
 }
 
-// checkRedirect refuses redirects from https to plain http, and sends the upstream's credentials only to the host
+// checkRedirect refuses redirects from https to plain http and, to another host, to addresses that are not public
+// (an upstream must not point the server at its own network), and sends the upstream's credentials only to the host
 // the request was made to: a redirect elsewhere loses them, even to a subdomain (which Go would keep them for).
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
@@ -127,7 +128,7 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Host != via[0].URL.Host {
 		req.Header.Del("Authorization")
 	}
-	return nil
+	return CheckRedirectHop(req, via)
 }
 
 // Once runs fetch at most once at a time per key across the whole cluster, and skips it if done reports the work

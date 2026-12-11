@@ -147,6 +147,8 @@ func TestAptRepository(t *testing.T) {
 			_, _ = w.Write(upDeb)
 		case "/debian/pool/main/h/hello/hello_9.0_amd64.deb":
 			_, _ = w.Write(upHello)
+		case "/debian/pool/main/x/extra/extra_1.0_amd64.deb":
+			_, _ = w.Write(upDeb)
 		case "/debian/pool/main/b/bad/bad_1.0_amd64.deb":
 			_, _ = w.Write([]byte("not what the Packages file lists"))
 		default:
@@ -237,6 +239,12 @@ func TestAptRepository(t *testing.T) {
 	// A pool file that does not match the Packages file is refused, and not kept.
 	mustDo(t, 502, "GET", a+"/apt/apt-remote/pool/main/b/bad/bad_1.0_amd64.deb", "", nil)
 	mustDo(t, 502, "GET", b+"/apt/apt-remote/pool/main/b/bad/bad_1.0_amd64.deb", "", nil)
+	// A pool file no Packages file lists is served (cached for the metadata TTL only, unverified).
+	for _, n := range []string{a, b} {
+		if r := mustDo(t, 200, "GET", n+"/apt/apt-remote/pool/main/x/extra/extra_1.0_amd64.deb", "", nil); !bytes.Equal(r.body, upDeb) {
+			t.Error("unlisted pool file differs")
+		}
+	}
 	for _, n := range []string{a, b} {
 		if r := mustDo(t, 200, "GET", n+"/apt/apt-remote/pool/main/u/updeb/updeb_1.0_amd64.deb", "", nil); !bytes.Equal(r.body, upDeb) {
 			t.Error("remote package differs")
@@ -282,7 +290,7 @@ func TestAptRepository(t *testing.T) {
 	mustDo(t, 404, "GET", a+"/apt/apt/pool/main/h/hello/hello_9.0_amd64.deb", "", nil) // hosted locally
 	mustDo(t, 200, "GET", a+"/apt/apt-remote/pool/main/h/hello/hello_9.0_amd64.deb", "", nil)
 
-	// Delete removes the package from every distribution, and the Release date moves forward, never back.
+	// Delete removes the package from every distribution; the Release date never goes back, nor past the current time.
 	releaseDate := func() time.Time {
 		t.Helper()
 		rel := string(mustDo(t, 200, "GET", b+"/apt/apt-local/dists/stable/Release", "", nil).body)
@@ -304,7 +312,7 @@ func TestAptRepository(t *testing.T) {
 		}
 	}
 	mustDo(t, 404, "DELETE", a+"/apt/apt-local/pool/main/h/hello/hello_1.0_amd64.deb", "", admin)
-	if after := releaseDate(); !after.After(before) {
-		t.Errorf("Release date went from %v to %v after a delete", before, after)
+	if after := releaseDate(); after.Before(before) || after.After(time.Now()) {
+		t.Errorf("Release date went from %v to %v after a delete (now %v)", before, after, time.Now())
 	}
 }

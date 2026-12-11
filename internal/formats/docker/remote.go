@@ -311,7 +311,7 @@ type tokenAuth struct {
 }
 
 // tokenHosts are the token services of public registries, by registry host.
-var tokenHosts = map[string]string{"registry-1.docker.io": "auth.docker.io"}
+var tokenHosts = map[string]string{"registry-1.docker.io": "auth.docker.io", "registry.gitlab.com": "gitlab.com"}
 
 var (
 	// realmRE, serviceRE and scopeRE accept a challenge's token realm, service and scope; anything else is refused
@@ -375,7 +375,23 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	if creds {
 		req.SetBasicAuth(a.username, a.password)
 	}
-	resp, err := a.client.Do(req)
+	client := a.client
+	if !trusted {
+		// An untrusted realm must not redirect to the server's own network either.
+		c := *a.client
+		next := a.client.CheckRedirect
+		c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+			if err := remote.CheckPublicHost(r.Context(), r.URL.Hostname()); err != nil {
+				return err
+			}
+			if next != nil {
+				return next(r, via)
+			}
+			return nil
+		}
+		client = &c
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}

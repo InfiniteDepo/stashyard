@@ -164,13 +164,15 @@ func (h *handler) allMembers(ctx context.Context, rp *repo.Repository) []*repo.R
 }
 
 // protectMetadata keeps a remote's cached release files and keyring whatever the cleanup rules say: they are not
-// packages. Cached index files may go: they are fetched again, by the digest the Release lists, when needed.
+// packages. Other cached index files may go: they are fetched again, by the digest the Release lists, when needed.
 func protectMetadata(_ context.Context, _ db.Conn, _ *repo.Repository, items []cleanup.Item) (map[int64]string, error) {
 	out := map[int64]string{}
 	for _, it := range items {
 		base := it.Path[strings.LastIndex(it.Path, "/")+1:]
 		release := strings.HasPrefix(it.Path, "dists/") && (base == "InRelease" || base == "Release" || base == "Release.gpg")
-		if release || strings.HasPrefix(it.Path, dirMeta+"/") {
+		// Packages files stay too: they are what pool files are checked against (one copy per path, replaced when
+		// the Release changes).
+		if release || packagesPathRE.MatchString(it.Path) || strings.HasPrefix(it.Path, dirMeta+"/") {
 			out[it.ID] = "registryMetadata"
 		}
 	}

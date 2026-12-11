@@ -106,9 +106,11 @@ _apt/dates/<dist>[-<view>].json                                a generated distr
 control file, distributions and MD5 and SHA-1 sums are its metadata. Its package URL is
 `pkg:deb/debian/<package>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has
 no advisories for it; cleanup orders its versions by Debian version rules. A remote's pool files fetched without a
-listing Packages file have no version in their package URL (file names drop the epoch). Listings show the pool.
-Cleanup rules never delete a remote's release files (`InRelease`, `Release`, `Release.gpg`), its keyring or the
-stored dates; cached index files may be deleted, and are fetched again by the digest the Release lists.
+listing Packages file (directly, not through an index the server has cached) cannot be checked: they are cached
+for `remote.metadataTTL` only, and have no version in their package URL (file names drop the epoch). Listings show the pool.
+Cleanup rules never delete a remote's release files (`InRelease`, `Release`, `Release.gpg`), its cached `Packages`
+files (pool files are checked against them), its keyring or the stored dates; other cached index files may be
+deleted, and are fetched again by the digest the Release lists.
 
 ## Compatibility notes
 
@@ -122,9 +124,11 @@ stored dates; cached index files may be deleted, and are fetched again by the di
   remote member's Release, regenerates them. A virtual repository over a full Debian archive takes a few seconds
   and a few hundred MiB to regenerate. When the caller may not read everything, its view is filtered by pool
   path and kept for one minute.
-- The Release `Date` is the newest input's time, but always later than the last one served for the distribution
-  (stored in the database, so every node produces the same bytes): it never goes back after a delete or a member
-  removed from a virtual repository, which would make apt keep a stale index.
+- The Release `Date` changes to the current time when the distribution's contents change, and is stored in the
+  database, so every node produces the same bytes. It never goes back (after a delete, or a member removed from a
+  virtual repository), which would make apt keep a stale index, and never passes the current time, which apt
+  refuses. Views filtered for callers who may not read everything take the stored date, or their newest package's
+  time if later.
 - A remote serves only the index files its upstream's Release lists. A by-hash file is served only while the
   current Release lists a file with that SHA-256 (`404` otherwise; apt fetches the Release again on its next
   update).

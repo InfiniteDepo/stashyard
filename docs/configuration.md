@@ -99,6 +99,12 @@ Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upst
 without it. Single sign-on also needs it (login state is signed with a key derived from it), as do anonymous Docker
 pulls (registry tokens are sealed with it), and every node must use the same key.
 
+Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
+credentials to another host, and never to another host that is not a public address (loopback, private,
+link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
+at its own network. Redirects to the upstream's own host are followed whatever its address, so an upstream on an
+internal network still works.
+
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
 ## Users, API keys and permissions

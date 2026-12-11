@@ -39,8 +39,9 @@ container registry (`https://ghcr.io`, a personal access token as password), Qua
 account), Microsoft Container Registry and Azure Container Registry with an admin user or a service principal's
 client id and secret as username and password. `remote.include` and `remote.exclude` match image names
 (`library/**`). The credentials go only to a token service on the upstream's host, on a host in
-`remote.fileHosts`, or to Docker Hub's `auth.docker.io`; a token service elsewhere is asked anonymously, and only
-if it is a public address (not loopback, private or link-local). Amazon ECR, whose passwords are short-lived tokens, and Azure workload identity need a credential
+`remote.fileHosts`, or to the known token services of Docker Hub (`auth.docker.io`) and GitLab (`gitlab.com` for
+`registry.gitlab.com`); a token service elsewhere is asked anonymously, and only if it, and every host it redirects
+to, is a public address (not loopback, private, link-local, shared or NAT64). Amazon ECR, whose passwords are short-lived tokens, and Azure workload identity need a credential
 that refreshes itself; they are not supported yet (known gap).
 
 ## Use it

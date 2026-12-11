@@ -399,14 +399,18 @@ func contentType(file string) string {
 	return "text/plain; charset=utf-8"
 }
 
-// remotePool returns a pool file from the upstream, cached for good. A file a cached upstream Packages file lists
-// is checked against its SHA-256 and size there, so a bad download is never kept.
+// remotePool returns a pool file from the upstream. A file a cached upstream Packages file lists is checked
+// against its SHA-256 and size there, so a bad download is never kept, and cached for good. One that no cached
+// Packages file lists (fetched directly) cannot be checked: it is cached for the metadata TTL only, marked
+// unverified, and checked once a Packages file lists it.
 func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string) (*artifact.Artifact, error) {
-	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil {
+	a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+	if err == nil && !bytes.Contains(a.Metadata, []byte(`"unverified":true`)) {
 		return a, nil
 	}
 	opts := artifact.PutOptions{ContentType: contentType(p)}
 	exp := blob.Expect{Size: -1, MaxSize: maxPool}
+	ttl := permanent
 	idx, err := h.poolIndex(ctx, rp)
 	if err != nil {
 		return nil, err
@@ -416,11 +420,14 @@ func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string)
 		if e.name != "" {
 			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", e.name}, {"Version", e.version}, {"Architecture", e.arch}})}
 		}
-	} else if pkg, _, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
-		// Not listed in a cached index (fetched directly): the file name has no epoch, so the purl names no version.
-		opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}})}
+	} else {
+		ttl, opts.Metadata = metadataTTL(rp), []byte(`{"unverified":true}`)
+		if pkg, _, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
+			// The file name has no epoch, so the purl names no version.
+			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}})}
+		}
 	}
-	a, err := h.cached(ctx, rp, p, permanent, exp, opts)
+	a, err = h.cached(ctx, rp, p, ttl, exp, opts)
 	if err == nil && opts.Package != nil && h.svc.Gate != nil {
 		h.svc.Gate.Changed()
 	}
@@ -472,6 +479,7 @@ func (h *handler) poolIndex(ctx context.Context, rp *repo.Repository) (*poolIdx,
 	if idx != nil && idx.key == key {
 		return idx, nil
 	}
+	ctx = context.WithoutCancel(ctx) // the build is shared: one caller giving up must not fail the others
 	v, err, _ := h.building.Do("pool\x00"+strconv.FormatInt(rp.ID, 10)+"\x00"+key, func() (any, error) {
 		idx := &poolIdx{key: key, files: map[string]poolEntry{}}
 		for _, a := range files {

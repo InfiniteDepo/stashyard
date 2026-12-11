@@ -246,13 +246,12 @@ func (h *handler) generateOnce(r *http.Request, rp *repo.Repository, dist string
 	}
 	inputs, view := hex.EncodeToString(p.inputs.Sum(nil)), ""
 	if p.filtered {
-		sum := sha256.Sum256([]byte(h.svc.Auth.Actor(r)))
-		view = "-" + hex.EncodeToString(sum[:8])
+		view = "\x00" + h.svc.Auth.Actor(r)
 	}
-	if p.date, err = h.distDate(ctx, rp, dist, view, inputs, p.date); err != nil {
+	if p.date, err = h.distDate(ctx, rp, dist, p.filtered, inputs, p.date); err != nil {
 		return nil, err
 	}
-	key := inputs + view + p.date.Format(time.RFC3339)
+	key := inputs + view + "\x00" + p.date.Format(time.RFC3339)
 	h.mu.Lock()
 	df := h.dists[key]
 	if df != nil && !df.expires.IsZero() && time.Now().After(df.expires) {
@@ -294,18 +293,22 @@ func (h *handler) generateOnce(r *http.Request, rp *repo.Repository, dist string
 	return v.(*distFiles), nil
 }
 
-// distState is a generated distribution's last inputs and Release date, stored at _apt/dates/<dist>[-<view>].json.
+// distState is a distribution's last unfiltered inputs and Release date, stored at _apt/dates/<dist>.json.
 type distState struct {
 	Inputs string    `json:"inputs"`
 	Date   time.Time `json:"date"`
 }
 
-// distDate returns the Release date of a distribution's view: the stored one while the inputs stay the same, and
-// otherwise the newest input's time but always later than the last date, so that the date never goes back (after
-// a delete, or a member removed from a virtual repository) and apt never keeps a stale index. It is stored in the
-// database, so every node uses the same date.
-func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist, view, inputs string, newest time.Time) (time.Time, error) {
-	p := dirMeta + "/dates/" + dist + view + ".json"
+// distDate returns a distribution's Release date. It never goes back (after a delete, or a member removed from a
+// virtual repository), which would make apt keep a stale index, and never passes the current time, which apt
+// refuses ("not valid yet"). It is stored in the database, so every node uses the same date:
+//
+//   - the full view (a caller who reads everything) keeps the stored date while its inputs stay the same, and
+//     otherwise takes the current time, or the stored date if that is not earlier;
+//   - a filtered view takes the stored date, or its newest input if later (up to the current time), which then
+//     becomes the stored date, so that no view's date goes back. Filtered views store nothing of their own.
+func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist string, filtered bool, inputs string, newest time.Time) (time.Time, error) {
+	p := dirMeta + "/dates/" + dist + ".json"
 	read := func() (distState, bool, error) {
 		var st distState
 		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
@@ -321,25 +324,41 @@ func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist, view,
 		}
 		return st, json.Unmarshal(b, &st) == nil, nil
 	}
-	st, ok, err := read()
-	if err != nil || (ok && st.Inputs == inputs) {
-		return st.Date, err
+	created := rp.CreatedAt.UTC().Truncate(time.Second) // a signature cannot predate its key
+	// want is the date this view should have, given the stored state; write reports whether to store it.
+	want := func(st distState, ok bool) (time.Time, distState, bool) {
+		now := time.Now().UTC().Truncate(time.Second)
+		if !filtered {
+			if ok && st.Inputs == inputs {
+				return st.Date, st, false
+			}
+			d := now
+			if ok && st.Date.After(d) {
+				d = st.Date
+			}
+			return maxTime(d, created), distState{Inputs: inputs, Date: maxTime(d, created)}, true
+		}
+		d := maxTime(st.Date, minTime(newest.UTC().Truncate(time.Second), now), created)
+		return d, distState{Inputs: st.Inputs, Date: d}, !ok || d.After(st.Date)
 	}
-	var out time.Time
+	st, ok, err := read()
+	if err != nil {
+		return time.Time{}, err
+	}
+	d, _, write := want(st, ok)
+	if !write {
+		return d, nil
+	}
 	err = h.svc.Lock(ctx, func() error {
 		st, ok, err := read()
-		if err != nil || (ok && st.Inputs == inputs) {
-			out = st.Date
+		if err != nil {
 			return err
 		}
-		d := newest.UTC().Truncate(time.Second)
-		if created := rp.CreatedAt.UTC().Truncate(time.Second); d.Before(created) {
-			d = created // a signature cannot predate its key
+		var next distState
+		if d, next, write = want(st, ok); !write {
+			return nil
 		}
-		if ok && !d.After(st.Date) {
-			d = st.Date.Add(time.Second)
-		}
-		b, err := json.Marshal(distState{Inputs: inputs, Date: d})
+		b, err := json.Marshal(next)
 		if err != nil {
 			return err
 		}
@@ -348,13 +367,27 @@ func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist, view,
 			return err
 		}
 		defer upl.Discard(ctx)
-		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true}); err != nil {
-			return err
+		_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
+		return err
+	}, Name, "date", rp.Name, dist)
+	return d, err
+}
+
+func maxTime(ts ...time.Time) time.Time {
+	out := ts[0]
+	for _, t := range ts[1:] {
+		if t.After(out) {
+			out = t
 		}
-		out = d
-		return nil
-	}, Name, "date", rp.Name, dist, view)
-	return out, err
+	}
+	return out
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func fieldList(p paragraph, name string) []string {
