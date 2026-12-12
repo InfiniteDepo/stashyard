@@ -182,8 +182,9 @@ func NewRegistry(extra ...prometheus.Collector) *prometheus.Registry {
 }
 
 // Handler serves reg in the Prometheus exposition format. A scrape is allowed when it sends token as a bearer
-// token, or when allow accepts it; with neither a token nor allow, everyone may scrape.
-func Handler(reg *prometheus.Registry, token string, allow func(*http.Request) bool, log *slog.Logger) http.Handler {
+// token, or when allow accepts it; with neither a token nor allow, everyone may scrape. allow also reports whether
+// the caller signed in, so a signed-in caller it refuses gets 403 rather than a request to sign in.
+func Handler(reg *prometheus.Registry, token string, allow func(*http.Request) (ok, signedIn bool), log *slog.Logger) http.Handler {
 	h := promhttp.HandlerFor(reg, promhttp.HandlerOpts{
 		ErrorLog:      slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		ErrorHandling: promhttp.ContinueOnError,
@@ -194,7 +195,18 @@ func Handler(reg *prometheus.Registry, token string, allow func(*http.Request) b
 	want := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := []byte(strings.TrimSpace(r.Header.Get("Authorization")))
-		ok := (token != "" && subtle.ConstantTimeCompare(got, want) == 1) || (allow != nil && allow(r))
+		if token != "" && subtle.ConstantTimeCompare(got, want) == 1 {
+			h.ServeHTTP(w, r)
+			return
+		}
+		ok, signedIn := false, false
+		if allow != nil {
+			ok, signedIn = allow(r)
+		}
+		if !ok && signedIn {
+			http.Error(w, "scraping metrics needs the metrics token or an admin's credentials", http.StatusForbidden)
+			return
+		}
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
 			http.Error(w, "scraping metrics needs the metrics token or an admin's credentials", http.StatusUnauthorized)

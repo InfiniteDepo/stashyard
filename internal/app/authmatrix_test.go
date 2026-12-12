@@ -96,6 +96,7 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/repositories/{name}":                    {class: repoManage, adminPath: "/api/v1/repositories/scratch"},
 
 	"POST /api/v1/repositories":                                    {class: adminOnly},
+	"GET /metrics":                                                 {class: adminOnly, note: "on the main port: the metrics token or an administrator"},
 	"GET /api/v1/admin/tokens":                                     {class: adminOnly},
 	"GET /api/v1/audit":                                            {class: adminOnly},
 	"GET /api/v1/ci-trust":                                         {class: adminOnly},
@@ -147,7 +148,7 @@ var routeMatrix = map[string]matrixRoute{
 func registeredRoutes(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, dir := range []string{"../api", "../sso", "../server", "../portal", "../formats/generic"} {
+	for _, dir := range []string{".", "../api", "../sso", "../server", "../portal", "../formats/generic"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
