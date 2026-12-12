@@ -5,6 +5,7 @@ import { api, ApiError, setUnauthenticatedHandler } from "./api";
 import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
+import { LogoMark } from "./icons/Icon";
 import { Link, match, navigate, useLocation } from "./router";
 import { useTheme, type Theme } from "./theme";
 import type { Me } from "./types";
@@ -138,6 +139,7 @@ function Layout() {
       </a>
       <header className="top">
         <Link to="/" className="brand">
+          <LogoMark />
           Stashyard
         </Link>
         <button
