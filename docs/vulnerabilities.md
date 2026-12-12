@@ -143,6 +143,33 @@ scan reads them (scans run in parallel and never download). Set `vulnerabilities
 node instead. When running the binary yourself, install Trivy and set `vulnerabilities.trivy.path`; without it,
 images are served unscanned and each node logs a warning at startup.
 
+## Package archives
+
+Optionally, package archives are content-scanned too, for vulnerable code they vendor or binaries they bundle,
+which the package's own coordinates do not reveal: a fat jar's libraries, an npm package's bundled dependencies, a
+wheel's or gem's compiled extensions. Turn it on with `vulnerabilities.trivy.archives.enabled` (it needs Trivy, as
+for images). Files with package coordinates whose names end in `.tgz`, `.tar.gz`, `.tar`, `.gem`, `.crate`, `.jar`,
+`.war`, `.ear`, `.aar`, `.whl`, `.egg`, `.zip` or `.nupkg` are scanned before they are first served, then kept,
+shared and rescanned by digest exactly like images (one scan per archive across the cluster). Their findings are
+added to those of the package's coordinates and go through the same policy and exceptions.
+
+Each archive is copied to a temporary directory and extracted there safely, then scanned with `trivy rootfs`:
+
+- zip archives (jars, wheels, NuGet packages), tar archives and gzipped tars (npm, Cargo, gems, sdists) are
+  extracted; tars inside them, such as a gem's `data.tar.gz`, are extracted too, two levels deep. Jars inside a jar
+  are left whole: Trivy reads them itself.
+- An entry whose path would land outside the directory (`../`, an absolute path) makes the archive unsafe. Links,
+  devices and other special files are not extracted.
+- The archive may be at most `maxSize` (default 512MiB), may hold at most `maxFiles` entries (default 100,000), and
+  its files may add up to at most `maxExtractedSize` (default 2GiB), counted as bytes are written whatever the
+  archive's headers claim, so zip and gzip bombs stop early.
+
+An archive that cannot be scanned (over a limit, unsafe, or not a readable archive) is never served as if it were
+clean: it fails the `content-scan` rule, so `block` mode refuses it with the reason, and `report-only` records it.
+An exception can waive the rule for a package or digest once someone has checked the file. If the scan itself
+fails (Trivy errors or times out), a download of an archive never scanned is refused with `503` in `block` mode
+(fail closed) and served in `report-only` mode, with a warning in the log.
+
 ## Exceptions
 
 An exception accepts a known risk for a while. It names:
@@ -150,7 +177,8 @@ An exception accepts a known risk for a while. It names:
 - a repository, or `*` for all (admins only);
 - a package URL without a version (`pkg:npm/lodash`) with an optional version constraint
   (`<4.17.21`, `>=1.2, <1.3`, `=1.2.3`), or an artifact digest (`sha256:...`);
-- the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`). When a
+- the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`,
+  `content-scan`). When a
   finding carries several CVE ids, every one of them must be listed: accepting one never waives another;
 - a reason, and an expiry no more than `vulnerabilities.exceptionMaxLifetime` ahead (365 days by default).
 

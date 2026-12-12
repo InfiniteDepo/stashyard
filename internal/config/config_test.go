@@ -145,6 +145,9 @@ func TestLoadErrors(t *testing.T) {
 		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},
 		{name: "zero LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "0"}, wantErr: "remote.maxLFSObjectSize"},
 		{name: "bad LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "big"}, wantErr: "REMOTE_MAX_LFS_OBJECT_SIZE"},
+		{name: "archive scans without trivy", env: map[string]string{"STASHYARD_TRIVY_SCAN_ARCHIVES": "true"}, wantErr: "archives.enabled needs vulnerabilities.trivy.path"},
+		{name: "bad archive size", env: map[string]string{"STASHYARD_TRIVY_ARCHIVE_MAX_SIZE": "huge"}, wantErr: "TRIVY_ARCHIVE_MAX_SIZE"},
+		{name: "zero archive files", env: map[string]string{"STASHYARD_TRIVY_PATH": "/usr/local/bin/trivy", "STASHYARD_TRIVY_SCAN_ARCHIVES": "1", "STASHYARD_TRIVY_ARCHIVE_MAX_FILES": "0"}, wantErr: "archives: maxSize, maxExtractedSize and maxFiles"},
 		{name: "both file and value", env: map[string]string{"STASHYARD_SECRETS_KEY": "a", "STASHYARD_SECRETS_KEY_FILE": "/x"}, wantErr: "not both"},
 		{name: "missing secret file", env: map[string]string{"STASHYARD_SECRETS_KEY_FILE": "/nonexistent/key"}, wantErr: "SECRETS_KEY_FILE"},
 	}
@@ -253,5 +256,23 @@ func TestLDAPSMTPAndEntraEnv(t *testing.T) {
 	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "http://ldap.example.org", "STASHYARD_SMTP_HOST": "smtp.example.org"}))
 	if err == nil || !strings.Contains(err.Error(), "auth.ldap.url") || !strings.Contains(err.Error(), "smtp.from") {
 		t.Errorf("invalid ldap and smtp: %v", err)
+	}
+}
+
+func TestTrivyArchives(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar := cfg.Vulnerabilities.Trivy.Archives; ar.Enabled || ar.MaxSize != 512<<20 || ar.MaxExtractedSize != 2<<30 || ar.MaxFiles != 100000 {
+		t.Errorf("defaults = %+v", ar)
+	}
+	cfg, err = Load(writeFile(t, "vulnerabilities:\n  trivy:\n    path: /usr/local/bin/trivy\n    archives:\n      enabled: true\n      maxSize: 1048576\n"),
+		base(map[string]string{"STASHYARD_TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE": "1GiB", "STASHYARD_TRIVY_ARCHIVE_MAX_FILES": "500"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar := cfg.Vulnerabilities.Trivy.Archives; !ar.Enabled || ar.MaxSize != 1<<20 || ar.MaxExtractedSize != 1<<30 || ar.MaxFiles != 500 {
+		t.Errorf("configured = %+v", ar)
 	}
 }

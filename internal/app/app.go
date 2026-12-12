@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -206,11 +207,20 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			}
 			return name, a.Auth.ClientIP(r)
 		},
-		Changed:     func() { a.enqueue(vuln.ReevaluateJobKind) },
-		Scanner:     scanner,
-		ScanTTL:     cfg.Vulnerabilities.Trivy.RescanAfter,
-		ScanTimeout: cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
-		Logger:      log,
+		Changed:        func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner:        scanner,
+		ScanTTL:        cfg.Vulnerabilities.Trivy.RescanAfter,
+		ScanTimeout:    cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
+		ArchiveScanner: archiveScanner(cfg.Vulnerabilities.Trivy, a.trivy),
+		ArchiveLimits: vuln.ArchiveLimits{
+			MaxSize:          cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+			MaxExtractedSize: cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+			MaxFiles:         cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
+		},
+		OpenBlob: func(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
+			return a.Blobs.Open(ctx, digest, size, 0, -1)
+		},
+		Logger: log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
@@ -520,6 +530,14 @@ func (a *App) refreshTrivy(ctx context.Context) {
 }
 
 // imageScanner returns the configured container image scanner, or nil (with a warning) when there is none.
+// archiveScanner returns the scanner for package archives: this node's Trivy, when archive scans are on.
+func archiveScanner(t config.Trivy, trivy *vuln.Trivy) vuln.ArchiveScanner {
+	if !t.Archives.Enabled || trivy == nil {
+		return nil
+	}
+	return trivy
+}
+
 func imageScanner(t config.Trivy, log *slog.Logger) vuln.ImageScanner {
 	if t.Path == "" {
 		log.Warn("container images are not content-scanned: set vulnerabilities.trivy.path to enable Trivy scans")

@@ -127,6 +127,11 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
     offline: false                # STASHYARD_TRIVY_OFFLINE: never download the database (air-gapped)
     timeout: 10m                  # STASHYARD_TRIVY_TIMEOUT: one scan
     rescanAfter: 24h              # STASHYARD_TRIVY_RESCAN_AFTER: a pull after this rescans in the background
+    archives:                     # package archive scans (docs/vulnerabilities.md#package-archives)
+      enabled: false              # STASHYARD_TRIVY_SCAN_ARCHIVES: scan jars, npm tarballs, wheels, gems, ... before first served
+      maxSize: 536870912          # STASHYARD_TRIVY_ARCHIVE_MAX_SIZE: bytes (512 MiB); larger archives fail the content-scan rule
+      maxExtractedSize: 2147483648   # STASHYARD_TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE: bytes (2 GiB) of extracted files
+      maxFiles: 100000            # STASHYARD_TRIVY_ARCHIVE_MAX_FILES: entries in one archive
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day

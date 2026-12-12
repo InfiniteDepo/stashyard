@@ -124,6 +124,12 @@ var (
 		Help:    "Container image scan time by scanner and result (ok, error).",
 		Buckets: []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
 	}, []string{"scanner", "result"})
+	// VulnArchiveScanDuration observes package archive content scans.
+	VulnArchiveScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "vuln_archive_scan_duration_seconds",
+		Help:    "Package archive content scan time by scanner and result (ok, error, skipped: over the limits or unsafe).",
+		Buckets: []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
+	}, []string{"scanner", "result"})
 )
 
 // all is every process-wide metric.
@@ -131,5 +137,5 @@ var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
-	VulnScanDuration,
+	VulnScanDuration, VulnArchiveScanDuration,
 }
