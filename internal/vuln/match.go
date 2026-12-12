@@ -35,7 +35,11 @@ func match(cands []candidate, version string) []Finding {
 	}
 	var hits []hit
 	for _, c := range cands {
-		ok, fixed := c.aff.Match(version)
+		v := version
+		if c.version != "" {
+			v = c.version
+		}
+		ok, fixed := c.aff.Match(v)
 		if !ok {
 			continue
 		}

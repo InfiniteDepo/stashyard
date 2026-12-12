@@ -636,10 +636,8 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	opts := artifact.PutOptions{ContentType: "application/x-rpm"}
 	exp := blob.Expect{Size: -1, MaxSize: maxPackage}
 	if entry == nil {
+		// The file name has no epoch: the package URL is read from the package itself when it is served (place).
 		opts.Metadata, _ = json.Marshal(cacheMeta{Unverified: true})
-		if n, v, rel, arch, ok := splitFile(segs[len(segs)-1]); ok {
-			opts.Package = &artifact.Package{PURL: purlOf(n, "", v, rel, arch, "", distroOf(rp))}
-		}
 		return h.cached(ctx, rp, p, metadataTTL(rp), exp, opts, nil, nil)
 	}
 	if entry.size > 0 {

@@ -110,6 +110,12 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 	var all []candidate
 	for _, name := range pkg.matchNames() {
 		key := pkg.Ecosystem + "\x00" + name
+		// A source package's advisories hold source versions, which may differ from the binary's (gcc 4:12.2.0-3
+		// is built from gcc-defaults 1.203).
+		version := ""
+		if name == pkg.Source && pkg.SourceVersion != "" {
+			version = pkg.SourceVersion
+		}
 		cands, ok := g.cands.Get(key)
 		if !ok {
 			var err error
@@ -118,7 +124,10 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 			}
 			g.cands.Set(key, cands)
 		}
-		all = append(all, cands...) // an advisory naming both the binary and its source merges into one finding
+		for _, c := range cands { // an advisory naming both the binary and its source merges into one finding
+			c.version = version
+			all = append(all, c)
+		}
 	}
 	return match(all, pkg.Version), nil
 }
@@ -231,9 +240,12 @@ func (g *Gate) unplaced(rp *repo.Repository, a *artifact.Artifact) {
 		return
 	}
 	g.unplacedLog.Store(rp.Name, now)
-	g.opts.Logger.Warn("vulnerability gate cannot check a distribution package: its package URL names no "+
-		"distribution release; set the distribution of the repository that holds it (served unchecked; further "+
-		"ones in this repository are only counted, in stashyard_vuln_gate_unplaced_total, for an hour)",
+	why := "its package URL names no distribution release; set the distribution of the repository that holds it"
+	if p.Qualifiers.Map()["distro"] != "" {
+		why = "its package URL names a release, but no version or a release without advisories"
+	}
+	g.opts.Logger.Warn("vulnerability gate cannot check a distribution package: "+why+" (served unchecked; "+
+		"further ones in this repository are only counted, in stashyard_vuln_gate_unplaced_total, for an hour)",
 		"repository", rp.Name, "path", a.Path, "purl", a.PURL)
 }
 

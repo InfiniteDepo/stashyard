@@ -3,6 +3,7 @@
 package apt
 
 import (
+	"context"
 	"crypto/md5"  // #nosec G501 -- Packages files list MD5 sums for old apt versions; SHA-256 is what apt checks
 	"crypto/sha1" // #nosec G505 -- as above
 	"encoding/hex"
@@ -39,7 +40,8 @@ type meta struct {
 // poolPath is where a package goes in the pool: pool/<comp>/<prefix>/<source>/<package>_<version>_<arch>.deb,
 // with the version's epoch left out of the file name as Debian does.
 func poolPath(comp string, c paragraph) string {
-	pkg, src := c.get("Package"), sourceOf(c)
+	pkg := c.get("Package")
+	src, _ := sourceOf(c)
 	prefix := src[:1]
 	if strings.HasPrefix(src, "lib") && len(src) > 3 {
 		prefix = src[:4]
@@ -52,33 +54,68 @@ func poolPath(comp string, c paragraph) string {
 }
 
 // purlOf is a package's package URL: pkg:deb/<distribution>/<package>@<version>?arch=<arch>, with the
-// distribution's release (distro=debian-12) when the repository holding it has one, and the source package
-// (upstream=openssl) when it is not the package itself: Debian and Ubuntu advisories name source packages.
+// distribution's release (distro=debian-12) when the repository holding it has one, and the source package when it
+// is not the package itself (upstream=openssl), with its version when that differs from the package's
+// (upstream=gcc-defaults@1.203): Debian and Ubuntu advisories name source packages, with source versions.
 func purlOf(c paragraph, d repo.Distro) string {
 	ns, q := "debian", map[string]string{"arch": c.get("Architecture")}
 	if d.ID != "" {
 		ns, q["distro"] = d.Namespace(), d.Qualifier()
 	}
-	if src := sourceOf(c); src != c.get("Package") {
+	src, srcVer := sourceOf(c)
+	switch {
+	case srcVer != "" && srcVer != c.get("Version"):
+		q["upstream"] = src + "@" + srcVer
+	case src != c.get("Package"):
 		q["upstream"] = src
 	}
 	return packageurl.NewPackageURL("deb", ns, c.get("Package"), c.get("Version"), packageurl.QualifiersFromMap(q), "").ToString()
 }
 
-// sourceOf is the source package of a package: its Source field without the version ("openssl (3.0.11-1)"), or
-// the package itself.
-func sourceOf(c paragraph) string {
-	src, _, _ := strings.Cut(strings.TrimSpace(c.get("Source")), " ")
+// sourceOf is the source package of a package and its version, from its Source field ("openssl" or
+// "gcc-defaults (1.203)"; the version is "" when the field has none, as it is then the package's), or the package
+// itself.
+func sourceOf(c paragraph) (name, version string) {
+	src, rest, _ := strings.Cut(strings.TrimSpace(c.get("Source")), " ")
 	if !packageRE.MatchString(src) {
-		return c.get("Package")
+		return c.get("Package"), ""
 	}
-	return src
+	if v, ok := strings.CutPrefix(strings.TrimSpace(rest), "("); ok {
+		if v, ok = strings.CutSuffix(v, ")"); ok && versionRE.MatchString(strings.TrimSpace(v)) {
+			version = strings.TrimSpace(v)
+		}
+	}
+	return src, version
 }
 
 // distroOf is the distribution release of the repository holding a package, if it is set.
 func distroOf(rp *repo.Repository) repo.Distro {
 	d, _ := rp.Distribution()
 	return d
+}
+
+// place derives the package URL of a stored .deb again from its control file when it does not fit the repository
+// holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without a
+// Packages file listing it. When the repository has a distribution and the control file cannot be read, the
+// download is refused rather than served unchecked.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*artifact.Artifact, error) {
+	d, hasDist := rp.Distribution()
+	if !strings.HasSuffix(a.Path, ".deb") || !format.PURLStale(a.PURL, d.Qualifier()) {
+		return a, nil
+	}
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err == nil {
+		var c paragraph
+		c, err = readDeb(rc)
+		_ = rc.Close()
+		if err == nil && versionRE.MatchString(c.get("Version")) && packageRE.MatchString(c.get("Package")) {
+			return h.svc.SetPURL(ctx, a, purlOf(c, d)), nil
+		}
+	}
+	if hasDist {
+		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its control file: %v", a.Path, err) //nolint:errorlint // reported, not matched
+	}
+	return a, nil
 }
 
 // upload stores a .deb in a distribution and component. The same package uploaded to another distribution is
@@ -220,12 +257,20 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
-		return h.svc.Artifacts.Get(ctx, rp.ID, p)
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remotePool(ctx, rp, p)
+		a, err := h.remotePool(ctx, rp, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)

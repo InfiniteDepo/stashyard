@@ -68,6 +68,31 @@ func distroOf(rp *repo.Repository, p string) (repo.Distro, bool) {
 	return repo.Distro{}, false
 }
 
+// place derives the package URL of a stored package again from its .PKGINFO when it does not fit the repository
+// holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without an index
+// listing it. When the package has a release and its .PKGINFO cannot be read, the download is refused rather than
+// served unchecked.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*artifact.Artifact, error) {
+	d, placed := distroOf(rp, a.Path)
+	if !strings.HasSuffix(a.Path, ".apk") || !format.PURLStale(a.PURL, d.Qualifier()) {
+		return a, nil
+	}
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err == nil {
+		var info *pkgInfo
+		info, err = readPackage(rc)
+		_ = rc.Close()
+		if err == nil && nameRE.MatchString(info.get("pkgname")) && versionRE.MatchString(info.get("pkgver")) {
+			return h.svc.SetPURL(ctx, a, purlOf(info.get("pkgname"), info.get("pkgver"), info.get("arch"),
+				info.get("origin"), rp, a.Path)), nil
+		}
+	}
+	if placed {
+		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its .PKGINFO: %v", a.Path, err) //nolint:errorlint // reported, not matched
+	}
+	return a, nil
+}
+
 // upload stores a package in a branch and component, under its architecture (noarch packages under "noarch").
 // A different package at the same path is refused unless the repository allows overwrites.
 func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Repository, branch, comp string) {
@@ -247,12 +272,19 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			}
 			a, err = h.svc.Artifacts.Get(ctx, rp.ID, np)
 		}
-		return a, err
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remotePackage(ctx, rp, p)
+		a, err := h.remotePackage(ctx, rp, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)

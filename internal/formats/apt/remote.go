@@ -423,11 +423,8 @@ func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string)
 				{"Architecture", e.arch}, {"Source", e.source}}, distroOf(rp))}
 		}
 	} else {
+		// The file name has no epoch: the package URL is read from the package itself when it is served (place).
 		ttl, opts.Metadata = metadataTTL(rp), []byte(`{"unverified":true}`)
-		if pkg, _, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
-			// The file name has no epoch, so the purl names no version.
-			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}}, distroOf(rp))}
-		}
 	}
 	a, err = h.cached(ctx, rp, p, ttl, exp, opts)
 	if err == nil && opts.Package != nil && h.svc.Gate != nil {

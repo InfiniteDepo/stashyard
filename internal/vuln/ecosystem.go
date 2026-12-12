@@ -33,9 +33,13 @@ type Package struct {
 	// Name is the package name as OSV spells it, normalized (see NormalizeName).
 	Name string `json:"name"`
 	// Source is the source package a distribution package was built from, if the package URL names one (its
-	// upstream qualifier) and it differs from Name. Debian, Ubuntu and Alpine advisories name source packages.
-	Source  string `json:"source,omitempty"`
-	Version string `json:"version"`
+	// upstream qualifier) and it differs from Name or has a version of its own. Debian, Ubuntu and Alpine
+	// advisories name source packages.
+	Source string `json:"source,omitempty"`
+	// SourceVersion is the source package's version when it differs from the binary's (upstream=name@version):
+	// advisories found by Source are matched against it.
+	SourceVersion string `json:"sourceVersion,omitempty"`
+	Version       string `json:"version"`
 }
 
 // Display is "name@version" for messages.
@@ -106,14 +110,17 @@ func ParsePURL(s string) (Package, error) {
 		}
 	}
 	out.Name = NormalizeName(out.Ecosystem, name)
-	if src := sourceName(p.Type, p.Qualifiers.Map()["upstream"]); distroTypes[p.Type] && src != "" && src != out.Name {
-		out.Source = NormalizeName(out.Ecosystem, src)
+	if distroTypes[p.Type] {
+		src, srcVer, _ := strings.Cut(p.Qualifiers.Map()["upstream"], "@")
+		if src = sourceName(p.Type, src); src != "" && (src != out.Name || srcVer != "") {
+			out.Source, out.SourceVersion = NormalizeName(out.Ecosystem, src), srcVer
+		}
 	}
 	return out, nil
 }
 
-// sourceName is the source package name an upstream qualifier names: as written for deb and apk (Debian's
-// Source field without its version, Alpine's origin), and also as a source RPM file name for rpm
+// sourceName is the source package name an upstream qualifier names (before any "@<version>"): as written for
+// deb and apk (Debian's Source field, Alpine's origin), and also as a source RPM file name for rpm
 // (openssl-3.0.7-27.el9.src.rpm), as other tools write it.
 func sourceName(typ, upstream string) string {
 	if typ == "rpm" {
@@ -143,7 +150,7 @@ func (p Package) matchNames() []string {
 			return []string{p.Source}
 		}
 	case "AlmaLinux", "Rocky Linux", "Red Hat":
-		if p.Source != "" {
+		if p.Source != "" && p.Source != p.Name {
 			return []string{p.Name, p.Source}
 		}
 	}

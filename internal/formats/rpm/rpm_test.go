@@ -191,6 +191,11 @@ func TestPURLPlacesPackages(t *testing.T) {
 			t.Errorf("ParsePURL(%s) = %+v, %v", got, pkg, err)
 		}
 	}
+	// A subpackage with a version of its own names no upstream: its source's advisories have the source's versions.
+	d, _ := repo.ParseDistribution("rpm", "rocky:9")
+	if got := purlOf("perl-Carp", "", "1.50", "460.el9", "noarch", "perl-5.32.1-480.el9.src.rpm", d); strings.Contains(got, "upstream") {
+		t.Errorf("subpackage purl = %s", got)
+	}
 	// The source package itself names no upstream; without a distribution the gate cannot place a package.
 	if got := purlOf("openssl", "", "3.0.7", "27.el9", "x86_64", "openssl-3.0.7-27.el9.src.rpm", repo.Distro{}); got != "pkg:rpm/openssl@3.0.7-27.el9?arch=x86_64" {
 		t.Errorf("purl = %s", got)

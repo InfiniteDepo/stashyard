@@ -113,10 +113,12 @@ control file, distributions and MD5 and SHA-1 sums are its metadata. Its package
 `pkg:deb/<debian|ubuntu>/<package>@<version>?arch=<arch>&distro=<debian-12>&upstream=<source>`: the distro
 qualifier comes from the repository's `distribution` (without it, the vulnerability gate has no advisories for
 the package: see [Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)), and
-`upstream` names the source package when it is not the package itself; cleanup orders its versions by Debian version rules, and rules that keep the newest versions
+`upstream` names the source package when it is not the package itself (with `@<version>` when the source's
+version differs); cleanup orders its versions by Debian version rules, and rules that keep the newest versions
 keep them in each pool folder and architecture. A remote's pool files fetched without a
 listing Packages file (directly, not through an index the server has cached) cannot be checked: they are cached
-for `remote.metadataTTL` only, and have no version in their package URL (file names drop the epoch). Listings show the pool.
+for `remote.metadataTTL` only, and their package URL is read from their control file when served (file names
+drop the epoch). Listings show the pool.
 Cleanup rules never delete a remote's release files (`InRelease`, `Release`, `Release.gpg`), its cached `Packages`
 files (pool files are checked against them), its keyring or the stored dates; other cached index files may be
 deleted, and are fetched again by the digest the Release lists.

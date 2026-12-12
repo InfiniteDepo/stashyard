@@ -104,11 +104,14 @@ repositories:
   for it if you want its packages checked against a release's advisories.
 - Debian, Ubuntu and Alpine advisories name **source packages**, so a binary package is matched by its source: the
   `Source` field of its control file (apt) or its `origin` (apk), recorded as the package URL's `upstream`
-  qualifier. Rocky Linux and AlmaLinux advisories name binary packages (older Rocky Linux records only the source
-  package), so an RPM matches on both its name and its source RPM's.
-- The package URL is recorded when the package is stored. Packages stored before the repository had a distribution
-  keep a package URL with no release: delete them from a remote's cache to fetch them again, or upload them
-  again.
+  qualifier, and compared with the source's version when that differs from the binary's
+  (`Source: gcc-defaults (1.203)` for `gcc 4:12.2.0-3` gives `upstream=gcc-defaults@1.203`). Rocky Linux and
+  AlmaLinux advisories name binary packages (older Rocky Linux records only the source package), so an RPM matches
+  on both its name and, when they share a version and release, its source RPM's.
+- The package URL is recorded when the package is stored, and derived again from the package itself (its control
+  file, `.PKGINFO` or header) when it is served and no longer fits: stored before the repository's distribution
+  was set or changed, or fetched from a remote without an index listing it (whose file name lacks the epoch). If
+  that fails in a repository with a distribution, the download is refused.
 - A download of a distribution package the gate cannot place is served, counted in
   `stashyard_vuln_gate_unplaced_total` and logged (see [Observability](observability.md#vulnerability-gate)), so
   a repository missing its distribution shows up.
