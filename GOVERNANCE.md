@@ -8,7 +8,9 @@ says how decisions are made.
 - **Contributors** open issues, review and send pull requests. Anyone can be one; the
   [code of conduct](CODE_OF_CONDUCT.md) applies to everyone.
 - **Maintainers** review and merge pull requests, triage issues, cut releases and handle security reports
-  ([SECURITY.md](SECURITY.md)). They are listed as code owners in `.github/CODEOWNERS`.
+  ([SECURITY.md](SECURITY.md)). They are the members of the repository's maintainers team. The repository has
+  no `.github/CODEOWNERS` yet: one naming that team will be added once the team exists, so that GitHub asks it to
+  review every pull request.
 
 ## Decisions
 
@@ -22,7 +24,7 @@ says how decisions are made.
 ## Becoming a maintainer
 
 A contributor with a record of good reviews and pull requests over a few months can be nominated by a maintainer
-in a pull request that adds them to `.github/CODEOWNERS`; it is accepted with no objection from the other
+in an issue, and joins the maintainers team; the nomination is accepted with no objection from the other
 maintainers within a week. Maintainers who are inactive for six months move to emeritus status and can return by
 asking.
 

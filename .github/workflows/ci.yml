@@ -42,7 +42,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -57,10 +57,10 @@ jobs:
     name: Docs site (mkdocs --strict)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
           cache: pip
@@ -96,6 +96,7 @@ jobs:
         run: make test
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # -o pipefail, so the command and not tee decides
       - uses: actions/upload-artifact@v5
         with:
           name: coverage
@@ -117,6 +118,7 @@ jobs:
         run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
       - name: Coverage gate (80% in total and for every core package)
         run: scripts/coverage-gate.sh coverage.out 80 | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # -o pipefail, so the command and not tee decides
       - uses: actions/upload-artifact@v5
         with:
           name: coverage-integration
@@ -179,6 +181,7 @@ jobs:
           STASHYARD_PERF_SATURATED_P99_MS: "100"
       - name: Benchmarks (this commit)
         run: $BENCH | tee head-bench.txt
+        shell: bash # -o pipefail, so the command and not tee decides
       - name: Benchmarks (target branch)
         if: github.event_name == 'pull_request'
         run: |
@@ -193,6 +196,7 @@ jobs:
           (cd "$RUNNER_TEMP/base" && $BENCH) > base-bench.txt
       - name: Compare (fail on 2x time or 1.5x allocations)
         run: go run ./test/perf/benchcmp base-bench.txt head-bench.txt | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # -o pipefail, so the command and not tee decides
 
   live:
     name: Live upstreams (npm, PyPI, Maven, OCI registries through a recording proxy)
