@@ -215,6 +215,9 @@ type Remote struct {
 	Timeout      time.Duration `yaml:"timeout"`
 	StallTimeout time.Duration `yaml:"stallTimeout"`
 	Attempts     int           `yaml:"attempts"`
+	// MaxLFSObjectSize caps one Git LFS object fetched from an upstream, in bytes (the batch API's sizes come from
+	// the upstream, so they are not trusted as a bound).
+	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
 }
 
 // Default returns the built-in defaults.
@@ -237,7 +240,7 @@ func Default() Config {
 			Tokens:       iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour},
 		},
 		Jobs:   Jobs{Workers: 4},
-		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4},
+		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 1 << 40},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
@@ -409,6 +412,13 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
+	if v, ok := lookup(EnvPrefix + "REMOTE_MAX_LFS_OBJECT_SIZE"); ok {
+		n, err := repo.ParseByteSize(v)
+		if err != nil {
+			return fmt.Errorf("%sREMOTE_MAX_LFS_OBJECT_SIZE: %w", EnvPrefix, err)
+		}
+		cfg.Remote.MaxLFSObjectSize = int64(n)
+	}
 	if v, ok := lookup(EnvPrefix + "DATABASE_MAX_CONNS"); ok {
 		if _, err := fmt.Sscanf(v, "%d", &cfg.Database.MaxConns); err != nil {
 			return fmt.Errorf("%sDATABASE_MAX_CONNS: %q is not an integer", EnvPrefix, v)
@@ -540,6 +550,9 @@ func (c Config) Validate() error {
 	}
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {
 		errs = append(errs, errors.New("remote.timeout and remote.stallTimeout must be positive and remote.attempts at least 1"))
+	}
+	if c.Remote.MaxLFSObjectSize <= 0 {
+		errs = append(errs, errors.New("remote.maxLFSObjectSize must be positive"))
 	}
 	a := c.Auth
 	if a.SessionTTL < 5*time.Minute {

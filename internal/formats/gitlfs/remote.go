@@ -220,14 +220,27 @@ func (h *handler) remoteObject(ctx context.Context, rp *repo.Repository, oid str
 		if u, _ := url.Parse(a.href); u != nil && u.Hostname() == hostOf(rp.Remote.URL) && dl.Header.Get("Authorization") == "" {
 			dl.Username, dl.Password = up.Username, up.Password
 		}
-		// Asked without a size (a direct download), the upstream may answer with the 0 it was sent (Hugging Face
-		// does): the object is then checked against its ID alone.
-		expSize := a.size
-		if size < 0 && expSize == 0 {
-			expSize = -1
+		// The client's size is part of the object's identity: an upstream that names another is not trusted.
+		if size >= 0 && a.size != size {
+			return fmt.Errorf("%w: %s: the upstream gives %d bytes, the client %d", remote.ErrUpstream, p, a.size, size)
 		}
-		u, _, err := h.svc.Fetcher.Download(ctx, dl, a.href, blob.Expect{Size: expSize, Digest: "sha256:" + oid})
-		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
+		// Asked without a size (a direct download), the upstream may answer with the 0 it was sent (Hugging Face
+		// does): the object is then checked against its ID alone, and the body capped at the configured maximum.
+		exp := blob.Expect{Size: a.size, Digest: "sha256:" + oid}
+		if size < 0 && a.size == 0 {
+			exp.Size = -1
+		}
+		limit := h.svc.MaxLFSObjectSize
+		if limit > 0 && exp.Size > limit {
+			return fmt.Errorf("%w: %s: %d bytes is over the %d-byte limit", remote.ErrUpstream, p, exp.Size, limit)
+		}
+		// The body stops at the size it should have (or the limit), not after whatever the upstream streams.
+		exp.MaxSize = limit
+		if exp.Size > 0 {
+			exp.MaxSize = exp.Size
+		}
+		u, _, err := h.svc.Fetcher.Download(ctx, dl, a.href, exp)
+		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) || errors.Is(err, blob.ErrTooLarge) {
 			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
 		}
 		if err != nil {

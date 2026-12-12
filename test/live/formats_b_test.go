@@ -785,9 +785,13 @@ func terraformFormat() *format {
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "tf-"+run, "terraform") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		ns, typ, _ := strings.Cut(p.Name, "/")
+		_, zh := terraformDownload(t, p)
+		// terraform with curl, to fetch the archive the mirror points at: "terraform providers mirror" would not
+		// do (it ignores provider_installation and always downloads from the origin registry).
+		image := clientImage(t, "stashyard-live-terraform:1.17", "FROM "+terraformImage+"\nRUN apk add --no-cache curl jq\n")
 		args := append([]string{"run", "--rm"}, tlsArgs(t)...)
 		out := docker(t, append(args, "-e", "MIRROR="+tlsBase()+"/terraform/"+repo+"/providers/", "-e", "NS="+ns, "-e", "TYPE="+typ,
-			"-e", "VERSION="+p.Version, "--entrypoint", "sh", terraformImage, "-euc", sums+`
+			"-e", "VERSION="+p.Version, "-e", "ZH="+zh, "--entrypoint", "sh", image, "-euc", sums+`
 cat > /tmp/terraformrc <<EOF
 provider_installation {
   network_mirror {
@@ -809,8 +813,32 @@ terraform {
 EOF
 terraform init -no-color -input=false >/tmp/init.log 2>&1 || { cat /tmp/init.log >&2; exit 1; }
 grep -q "registry.terraform.io/$NS/$TYPE" .terraform.lock.hcl || { echo "not in the lock file" >&2; exit 1; }
-terraform providers mirror -platform=linux_amd64 /tmp/mirror >&2
-sums /tmp/mirror/registry.terraform.io/$NS/$TYPE/*.zip`)...)
+# The archive as the mirror serves it: its URL from the version document, relative to that document, which lists
+# the registry's SHA-256 as its zh: hash.
+DOC="${MIRROR}registry.terraform.io/$NS/$TYPE/$VERSION.json"
+curl -fsS --cacert /certs/cert.pem "$DOC" >/tmp/version.json
+jq -e --arg h "zh:$ZH" '.archives.linux_amd64.hashes | index($h)' /tmp/version.json >/dev/null || {
+  echo "the mirror does not list the registry's zh:$ZH" >&2; cat /tmp/version.json >&2; exit 1; }
+URL=$(jq -er '.archives.linux_amd64.url' /tmp/version.json)
+case "$URL" in
+http://*|https://*) ;;
+/*) URL="$(echo "$DOC" | cut -d/ -f1-3)$URL" ;;
+*) URL="${DOC%/*}/$URL" ;;
+esac
+NAME=${URL%%\?*}
+NAME=${NAME##*/}
+mkdir /tmp/dl
+curl -fsS --cacert /certs/cert.pem -o "/tmp/dl/$NAME" "$URL"
+# What terraform init installed is that archive: the lock file's h1: hash (the only one terraform records from a
+# network mirror) is the one terraform computes for it.
+mkdir -p /tmp/fsm/registry.terraform.io/$NS/$TYPE /tmp/check && cp "/tmp/dl/$NAME" /tmp/fsm/registry.terraform.io/$NS/$TYPE/
+cp main.tf /tmp/check/ && cd /tmp/check
+TF_CLI_CONFIG_FILE=/dev/null terraform providers lock -no-color -fs-mirror=/tmp/fsm -platform=linux_amd64 >/tmp/lock.log 2>&1 || {
+  cat /tmp/lock.log >&2; exit 1; }
+h1() { grep -o '"h1:[^"]*"' "$1" | sort; }
+[ -n "$(h1 /tmp/check/.terraform.lock.hcl)" ] && [ "$(h1 /tmp/check/.terraform.lock.hcl)" = "$(h1 /tmp/project/.terraform.lock.hcl)" ] || {
+  echo "the installed provider is not the archive the mirror serves" >&2; cat /tmp/project/.terraform.lock.hcl /tmp/check/.terraform.lock.hcl >&2; exit 1; }
+sums /tmp/dl/*`)...)
 		return parseFiles(t, out)
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
@@ -863,6 +891,8 @@ conan profile detect --force >/dev/null 2>&1
 conan remote remove conancenter >/dev/null
 conan remote add stash "$REMOTE"
 conan install --requires="$REF" $SETTINGS -r stash >/tmp/install.log 2>&1 || { cat /tmp/install.log >&2; exit 1; }
+# Every file of the recipe and the package against their manifests (which are checked against ConanCenter's below).
+conan cache check-integrity "$REF#*:*" >&2
 mkdir /tmp/out
 python3 - <<'EOF'
 import json, os, shutil, subprocess

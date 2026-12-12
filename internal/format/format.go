@@ -44,6 +44,8 @@ type Services struct {
 	TrustProxyHeaders bool
 	// Pool backs Lock.
 	Pool *pgxpool.Pool
+	// MaxLFSObjectSize caps one Git LFS object fetched from an upstream; 0 means no cap (tests).
+	MaxLFSObjectSize int64
 }
 
 // Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
