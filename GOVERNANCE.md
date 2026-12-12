@@ -8,9 +8,9 @@ says how decisions are made.
 - **Contributors** open issues, review and send pull requests. Anyone can be one; the
   [code of conduct](CODE_OF_CONDUCT.md) applies to everyone.
 - **Maintainers** review and merge pull requests, triage issues, cut releases and handle security reports
-  ([SECURITY.md](SECURITY.md)). They are the members of the repository's maintainers team. The repository has
-  no `.github/CODEOWNERS` yet: one naming that team will be added once the team exists, so that GitHub asks it to
-  review every pull request.
+  ([SECURITY.md](SECURITY.md)). [`.github/CODEOWNERS`](.github/CODEOWNERS) lists them, so GitHub asks them to
+  review every pull request. It names the founding maintainer, @lilayam, until a maintainers team exists; it then
+  names that team.
 
 ## Decisions
 
