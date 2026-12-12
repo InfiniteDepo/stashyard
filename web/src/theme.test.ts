@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyTheme, savedTheme, useTheme } from "./theme";
 
 function meta(media: string) {
@@ -12,6 +12,8 @@ function meta(media: string) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   applyTheme("system");
   document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
 });
@@ -50,5 +52,38 @@ describe("theme", () => {
     act(() => a.result.current.setTheme("dark"));
     expect(b.result.current.theme).toBe("dark");
     expect(b.result.current.resolved).toBe("dark");
+  });
+
+  it("follows another tab even when nothing has subscribed", () => {
+    act(() => {
+      localStorage.setItem("stashyard.theme", "dark");
+      window.dispatchEvent(new StorageEvent("storage", { key: "stashyard.theme", newValue: "dark" }));
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(savedTheme()).toBe("dark");
+  });
+
+  it("applies a change from another tab once, however many components use the hook", () => {
+    renderHook(() => useTheme());
+    renderHook(() => useTheme());
+    renderHook(() => useTheme());
+    const add = vi.spyOn(document.documentElement.classList, "add");
+    act(() => {
+      localStorage.setItem("stashyard.theme", "light");
+      window.dispatchEvent(new StorageEvent("storage", { key: "stashyard.theme", newValue: "light" }));
+    });
+    expect(add.mock.calls.filter(([c]) => c === "theme-switching")).toHaveLength(1);
+  });
+
+  it("turns transitions off for the frame in which the theme changes", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    const root = document.documentElement;
+    applyTheme("dark");
+    expect(root).toHaveClass("theme-switching");
+    frames.shift()?.(0); // the frame that paints the new colours
+    expect(root).toHaveClass("theme-switching");
+    frames.shift()?.(0);
+    expect(root).not.toHaveClass("theme-switching");
   });
 });

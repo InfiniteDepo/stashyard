@@ -102,6 +102,8 @@ input[type="file"] {
 textarea {
   min-height: 6rem;
   font-family: var(--font-mono);
+  /* Inter's character variants would swap glyphs in JetBrains Mono. */
+  font-feature-settings: normal;
 }
 
 [aria-invalid="true"] {

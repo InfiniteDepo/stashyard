@@ -71,20 +71,23 @@ export function applyTheme(t: Theme) {
   notify();
 }
 
+/** Follows a choice made in another tab, whether or not anything has subscribed (the sign-in page has not). */
+function onStorage(e: StorageEvent) {
+  if (e.key !== key && e.key !== null) return;
+  const next = read();
+  if (next === current) return;
+  current = next;
+  apply(current);
+  notify();
+}
+window.addEventListener("storage", onStorage);
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== key && e.key !== null) return;
-    current = read();
-    apply(current);
-    notify();
-  };
   const query = darkQuery();
-  window.addEventListener("storage", onStorage);
   query?.addEventListener("change", listener);
   return () => {
     listeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
     query?.removeEventListener("change", listener);
   };
 }
