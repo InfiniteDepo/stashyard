@@ -30,5 +30,7 @@ asking.
 
 ## Releases
 
-Releases follow semantic versioning. A maintainer tags `vX.Y.Z` on `main`; `.github/workflows/release.yml` builds,
-signs and publishes the release, with a changelog from the conventional commit subjects.
+Releases follow semantic versioning. A maintainer either pushes a tag `vX.Y.Z` on a `main` commit, or starts the
+Release workflow from the Actions tab (Run workflow, on `main`) with the version and the commit; the workflow checks
+that the commit is on `main` and creates the tag. `.github/workflows/release.yml` then builds, signs and publishes
+the release, with a changelog from the conventional commit subjects.
