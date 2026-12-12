@@ -79,7 +79,7 @@ jobs:
           path: coverage.out
 
   ha:
-    name: HA tests (two nodes)
+    name: HA tests (two nodes, node kills, database restarts, single-flight)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -101,6 +101,37 @@ jobs:
       - name: Stop the compose stack
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
+
+  ha-upgrade:
+    # A rolling upgrade from the version this change is based on (the PR's target, or the previous commit on
+    # main) to this one, under load (requirements §13 layer 7): scripts/ha-upgrade.sh.
+    name: HA rolling upgrade (from the target branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Upgrade one node at a time
+        run: |
+          base=${BASE_SHA:-}
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=HEAD^1; fi
+          scripts/ha-upgrade.sh "$base"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
+      - name: Compose logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml down -v
 
   perf:
     # Performance smoke (requirements §12, §13 layer 11; docs/performance.md): the load and memory tests with PR
@@ -237,6 +268,8 @@ jobs:
         run: test/clients/gitlfs.sh
       - name: Vagrant client tests (vagrant cloud publish, vagrant box add)
         run: test/clients/vagrant.sh
+      - name: Set me up snippets (every format, run as the portal shows them with the real clients)
+        run: test/clients/snippets.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

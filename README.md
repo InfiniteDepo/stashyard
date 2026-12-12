@@ -65,7 +65,9 @@ make test              # unit tests with the race detector (integration tests sk
 make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test (with the
                        # Gherkin features in test/bdd/features and the authorization matrix over every route)
 make compose-up        # two-node stack on :8080, then:
-make test-ha           # multi-node tests (read-after-write, single-flight, node killed mid-upload)
+make test-ha           # multi-node tests (read-after-write, single-flight, a node killed mid-upload and
+                       # mid-download, PostgreSQL restarted and crashed)
+make test-ha-upgrade   # rolling upgrade under load from origin/main (BASE=<ref>) to this checkout
 make test-registry     # OCI conformance and every package client against the compose stack
 make live-up && make test-live  # real packages from every format's public registry (npmjs, PyPI, Maven
                        # Central, MCR, ghcr.io, Debian, Alpine, Rocky Linux, Terraform, ConanCenter, CocoaPods,
