@@ -448,19 +448,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	durations := map[string]*time.Duration{
-		"SHUTDOWN_TIMEOUT":       &cfg.Server.ShutdownTimeout,
-		"READ_HEADER_TIMEOUT":    &cfg.Server.ReadHeaderTimeout,
-		"GC_INTERVAL":            &cfg.GC.Interval,
-		"GC_GRACE":               &cfg.GC.Grace,
-		"GC_UPLOAD_GRACE":        &cfg.GC.UploadGrace,
-		"REMOTE_TIMEOUT":         &cfg.Remote.Timeout,
-		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
-		"SESSION_TTL":            &cfg.Auth.SessionTTL,
-		"OSV_REFRESH_INTERVAL":   &cfg.Vulnerabilities.OSV.RefreshInterval,
-		"TRIVY_TIMEOUT":          &cfg.Vulnerabilities.Trivy.Timeout,
-		"TRIVY_RESCAN_AFTER":     &cfg.Vulnerabilities.Trivy.RescanAfter,
-		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
-		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
+		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
+		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
+		"GC_INTERVAL":                &cfg.GC.Interval,
+		"GC_GRACE":                   &cfg.GC.Grace,
+		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
+		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
+		"REMOTE_STALL_TIMEOUT":       &cfg.Remote.StallTimeout,
+		"SESSION_TTL":                &cfg.Auth.SessionTTL,
+		"OSV_REFRESH_INTERVAL":       &cfg.Vulnerabilities.OSV.RefreshInterval,
+		"TRIVY_TIMEOUT":              &cfg.Vulnerabilities.Trivy.Timeout,
+		"TRIVY_RESCAN_AFTER":         &cfg.Vulnerabilities.Trivy.RescanAfter,
+		"TOKEN_MAX_LIFETIME":         &cfg.Auth.Tokens.MaxLifetime,
+		"TOKEN_DEFAULT_LIFETIME":     &cfg.Auth.Tokens.DefaultLifetime,
+		"TOKEN_SSO_INACTIVITY_LIMIT": &cfg.Auth.Tokens.SSOInactivityLimit,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -560,6 +561,9 @@ func (c Config) Validate() error {
 	}
 	if a.Tokens.MaxLifetime <= 0 || a.Tokens.DefaultLifetime <= 0 {
 		errs = append(errs, errors.New("auth.tokens.maxLifetime and auth.tokens.defaultLifetime must be positive"))
+	}
+	if l := a.Tokens.SSOInactivityLimit; l != 0 && l < time.Hour {
+		errs = append(errs, errors.New("auth.tokens.ssoInactivityLimit must be 0 (off) or at least 1h"))
 	}
 	if a.InitialAdmin.Password != "" {
 		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {

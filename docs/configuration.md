@@ -60,6 +60,7 @@ auth:
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
+    ssoInactivityLimit: 0         # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: e.g. 30d; see "Users removed at the identity provider"
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
@@ -195,6 +196,7 @@ auth:
       scopes: [openid, profile, email]    # default; add what your provider needs for group claims
       usernameClaim: preferred_username   # default; falls back to email
       groupsClaim: groups                 # default
+      refreshCheck: false                 # keep refresh tokens and check users hourly; see below
   saml:
     - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata
       displayName: ADFS
@@ -206,6 +208,33 @@ auth:
       nameAttribute: displayName
       groupsAttribute: groups
 ```
+
+### Users removed at the identity provider
+
+Stashyard learns that a user was removed (or disabled) at their identity provider only when it asks the provider.
+A removed user cannot sign in again, but API keys do not go through the provider, so Stashyard checks in three ways:
+
+- **OIDC token refresh** (`refreshCheck: true` on an OIDC provider): sign-in asks for `offline_access` and keeps
+  the user's refresh token, encrypted with `secrets.key`. Every hour one node refreshes each stored token and
+  keeps the rotated one. If the provider answers `invalid_grant` (the user is removed or disabled, or the grant was
+  revoked or expired), the user's API keys stop working and their sessions end, until they sign in again. A
+  provider that is down or answers with another error changes nothing. A successful refresh counts as the
+  provider vouching for the user. Providers that issue no refresh token are not checked; a warning is logged at
+  sign-in.
+- **LDAP directory sync**: the hourly sync disables users the directory reports gone or disabled (see below), and
+  vouches for the others.
+- **Inactivity limit** (`auth.tokens.ssoInactivityLimit`, off by default): the API keys of SSO and LDAP users
+  stop working when the provider has not vouched for them, by a sign-in or one of the checks above, for this long.
+  They work again after the user signs in. Local users and service accounts are not affected. For example, `30d`
+  means a removed SAML user's keys work for at most 30 days after their last sign-in.
+
+**Remaining gap until SCIM.** For SAML providers, and OIDC providers without `refreshCheck` or without refresh
+tokens, Stashyard has no way to ask whether a user still exists. A removed user's keys keep working until the
+inactivity limit passes, or forever if no limit is set, unless an admin disables the user. With `refreshCheck`, a
+removal can take up to an hour to be noticed, plus however long the provider keeps refresh tokens valid after a
+removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
+gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it, and disable
+departing users in Stashyard as part of offboarding.
 
 ## LDAP and Active Directory
 

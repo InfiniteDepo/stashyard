@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -33,6 +35,10 @@ type OIDCConfig struct {
 	UsernameClaim string `yaml:"usernameClaim"`
 	// GroupsClaim names the claim holding group names or ids (default groups).
 	GroupsClaim string `yaml:"groupsClaim"`
+	// RefreshCheck keeps each user's refresh token (sealed) and refreshes it every hour, to learn when the provider
+	// no longer knows the user: their API keys then stop working until they sign in again. It adds the
+	// offline_access scope.
+	RefreshCheck bool `yaml:"refreshCheck"`
 }
 
 var providerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -63,6 +69,9 @@ func newOIDC(s *SSO, c OIDCConfig) (*oidcProvider, error) {
 	}
 	if c.GroupsClaim == "" {
 		c.GroupsClaim = "groups"
+	}
+	if c.RefreshCheck && !slices.Contains(c.Scopes, oidc.ScopeOfflineAccess) {
+		c.Scopes = append(slices.Clip(c.Scopes), oidc.ScopeOfflineAccess)
 	}
 	return &oidcProvider{s: s, cfg: c}, nil
 }
@@ -121,50 +130,66 @@ func (s *SSO) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	method := "oidc:" + p.cfg.Name
-	id, dest, err := p.callback(w, r)
+	id, dest, refresh, err := p.callback(w, r)
 	if err != nil {
 		s.fail(w, r, method, id.Username, err)
 		return
 	}
-	s.finish(w, r, method, id, dest)
+	var keep func(context.Context, *iam.User) error
+	if p.cfg.RefreshCheck {
+		keep = func(ctx context.Context, u *iam.User) error {
+			if refresh == "" {
+				s.opts.Logger.Warn("the identity provider issued no refresh token; this user is not checked until their next sign-in",
+					"provider", method, "user", u.Username)
+				return s.opts.Store.DeleteRefreshToken(ctx, u.ID)
+			}
+			sealed, err := s.opts.Secrets.Seal(refresh)
+			if err != nil {
+				return err
+			}
+			return s.opts.Store.PutRefreshToken(ctx, u.ID, method, sealed)
+		}
+	}
+	s.finish(w, r, method, id, dest, keep)
 }
 
-func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, error) {
+// callback completes a sign-in and returns the identity, where to go next, and the refresh token, if any.
+func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, string, error) {
 	var id iam.ExternalIdentity
 	st, err := p.s.takeState(w, r, "oidc:"+p.cfg.Name)
 	if err != nil {
-		return id, "", err
+		return id, "", "", err
 	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		return id, "", fmt.Errorf("identity provider returned %s: %s", e, q.Get("error_description"))
+		return id, "", "", fmt.Errorf("identity provider returned %s: %s", e, q.Get("error_description"))
 	}
 	if q.Get("state") != st.State {
-		return id, "", errors.New("state mismatch")
+		return id, "", "", errors.New("state mismatch")
 	}
 	pr, err := p.discover(r.Context())
 	if err != nil {
-		return id, "", err
+		return id, "", "", err
 	}
 	ctx := p.ctx(r.Context())
 	tok, err := p.oauth(pr).Exchange(ctx, q.Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
-		return id, "", fmt.Errorf("exchange code: %w", err)
+		return id, "", "", fmt.Errorf("exchange code: %w", err)
 	}
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok {
-		return id, "", errors.New("the provider returned no id_token")
+		return id, "", "", errors.New("the provider returned no id_token")
 	}
 	idt, err := pr.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}).Verify(ctx, raw)
 	if err != nil {
-		return id, "", fmt.Errorf("verify id_token: %w", err)
+		return id, "", "", fmt.Errorf("verify id_token: %w", err)
 	}
 	if idt.Nonce != st.Nonce {
-		return id, "", errors.New("nonce mismatch")
+		return id, "", "", errors.New("nonce mismatch")
 	}
 	var claims map[string]any
 	if err := idt.Claims(&claims); err != nil {
-		return id, "", err
+		return id, "", "", err
 	}
 	str := func(k string) string { v, _ := claims[k].(string); return v }
 	id = iam.ExternalIdentity{
@@ -175,5 +200,89 @@ func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.Ext
 		Email:       str("email"),
 		Groups:      claimStrings(claims[p.cfg.GroupsClaim]),
 	}
-	return id, st.ReturnTo, nil
+	return id, st.ReturnTo, tok.RefreshToken, nil
+}
+
+// Rejection is a user whose identity provider refused to refresh their token.
+type Rejection struct {
+	Username, Provider, Reason string
+}
+
+// RefreshCheckEnabled reports whether any OIDC provider has refreshCheck.
+func (s *SSO) RefreshCheckEnabled() bool {
+	for _, p := range s.oidc {
+		if p.cfg.RefreshCheck {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckRefreshTokens refreshes every stored OIDC refresh token (requirements §7.2, users removed at the identity
+// provider). A provider that answers invalid_grant no longer honours the user's sign-in (removed, disabled, or the
+// grant revoked or expired): the user is marked rejected, which stops their API keys and ends their sessions until
+// they sign in again. A successful refresh confirms the user and stores the rotated token. Other failures (the
+// provider down, a network error) change nothing and are returned.
+func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
+	var keep []string
+	for _, p := range s.oidc {
+		if p.cfg.RefreshCheck {
+			keep = append(keep, "oidc:"+p.cfg.Name)
+		}
+	}
+	tokens, err := s.opts.Store.RefreshTokens(ctx, keep)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		rejected  []Rejection
+		confirmed []int64
+		errs      []error
+	)
+	for _, t := range tokens {
+		p := s.oidc[strings.TrimPrefix(t.Provider, "oidc:")]
+		refresh, err := s.opts.Secrets.Open(t.Sealed)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("refresh token of %s: %w", t.Username, err))
+			continue
+		}
+		pr, err := p.discover(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		tok, err := p.oauth(pr).TokenSource(p.ctx(ctx), &oauth2.Token{RefreshToken: refresh}).Token()
+		var re *oauth2.RetrieveError
+		switch {
+		case errors.As(err, &re) && re.ErrorCode == "invalid_grant":
+			if err := s.opts.Store.RejectExternalUser(ctx, t.UserID); err != nil {
+				errs = append(errs, fmt.Errorf("reject %s: %w", t.Username, err))
+				continue
+			}
+			reason := "invalid_grant"
+			if re.ErrorDescription != "" {
+				reason += ": " + re.ErrorDescription
+			}
+			rejected = append(rejected, Rejection{Username: t.Username, Provider: t.Provider, Reason: reason})
+		case err != nil:
+			errs = append(errs, fmt.Errorf("refresh the token of %s: %w", t.Username, err))
+		default:
+			sealed := t.Sealed
+			if tok.RefreshToken != "" && tok.RefreshToken != refresh { // rotated: the old one no longer works
+				if sealed, err = s.opts.Secrets.Seal(tok.RefreshToken); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+			}
+			if err := s.opts.Store.PutRefreshToken(ctx, t.UserID, t.Provider, sealed); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			confirmed = append(confirmed, t.UserID)
+		}
+	}
+	if err := s.opts.Store.ConfirmExternalUsers(ctx, confirmed); err != nil {
+		errs = append(errs, err)
+	}
+	return rejected, errors.Join(errs...)
 }
