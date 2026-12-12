@@ -190,7 +190,7 @@ const defaultSumdb = "sum.golang.org"
 // sumdb proxies a checksum database through a remote member, so clients that reach only this server can verify
 // modules. A database's name is its host (sum.golang.org is https://sum.golang.org/), which is contacted directly,
 // without the upstream's credentials: module proxies such as proxy.golang.org do not proxy it. Full tiles are
-// cached for good, other responses for the metadata TTL.
+// cached for good, other responses for the metadata TTL; lookups and /latest carry the remote's tree head (sumdb.go).
 func (h *handler) sumdb(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, p string) {
 	// Any read grant in rp, path-limited or not, suffices (path "" asks for read somewhere); anonymous callers
 	// need anonymous read.
@@ -202,34 +202,31 @@ func (h *handler) sumdb(w http.ResponseWriter, r *http.Request, rp *repo.Reposit
 		h.fail(w, fmt.Errorf("%w: %s", httpx.ErrNotFound, r.URL.Path))
 		return
 	}
-	a, err := h.sumdbFrom(r, rp, name, p, 0)
+	a, body, err := h.sumdbFrom(r, rp, name, p, 0)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if a == nil { // supported
+	switch {
+	case body != nil: // a lookup or the latest tree, with the remote's tree head
+		writeBody(w, r, "text/plain; charset=utf-8", body)
+	case a == nil: // supported
 		w.WriteHeader(http.StatusOK)
-		return
-	}
-	a.ContentType = "text/plain; charset=utf-8"
-	if strings.HasPrefix(p, "tile/") {
+	default:
 		a.ContentType = "application/octet-stream"
+		format.StreamArtifact(w, r, h.svc, a)
 	}
-	format.StreamArtifact(w, r, h.svc, a)
 }
 
-func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string, depth int) (*artifact.Artifact, error) {
+// sumdbFrom returns the database's tile at p, or the bytes of its other responses (nil for supported).
+func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string, depth int) (*artifact.Artifact, []byte, error) {
 	switch rp.Kind {
 	case repo.Remote:
 		if name != defaultSumdb && !slices.Contains(rp.Remote.FileHosts, name) {
 			break
 		}
 		if p == "supported" {
-			return nil, nil // answered without asking: this remote proxies the database
-		}
-		ttl := metadataTTL(rp)
-		if fullTileRE.MatchString(p) {
-			ttl = permanent
+			return nil, nil, nil // answered without asking: this remote proxies the database
 		}
 		// sum.golang.org over https; a database in remote.fileHosts with the scheme of the remote's own URL.
 		scheme := "https"
@@ -237,27 +234,36 @@ func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string
 			scheme = u.Scheme
 		}
 		up := remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RedirectHosts: rp.Remote.FileHosts}
-		return h.cachedFrom(r.Context(), rp, up, dirSumdb+"/"+name+"/"+p, scheme+"://"+name+"/"+p, ttl, maxMeta,
-			artifact.PutOptions{ContentType: "application/octet-stream"})
+		d := &sumdbRemote{h: h, rp: rp, up: up, name: name, scheme: scheme}
+		switch {
+		case p == "latest":
+			b, err := d.latest(r.Context())
+			return nil, b, err
+		case strings.HasPrefix(p, "lookup/"):
+			b, err := d.lookup(r.Context(), p)
+			return nil, b, err
+		}
+		a, err := d.cached(r.Context(), p)
+		return a, nil, err
 	case repo.Virtual:
 		// Every member, whatever the caller may read in it: checksum database responses are public, and reveal
 		// nothing of the members' contents. Reading somewhere in rp (checked in sumdb) suffices.
 		if depth >= maxVirtualDepth {
-			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+			return nil, nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
 		}
 		var firstErr error
 		for _, mr := range h.allMembers(r.Context(), rp) {
-			a, err := h.sumdbFrom(r, mr, name, p, depth+1)
+			a, b, err := h.sumdbFrom(r, mr, name, p, depth+1)
 			if err == nil {
-				return a, nil
+				return a, b, nil
 			}
 			if !isNotFound(err) && firstErr == nil {
 				firstErr = err
 			}
 		}
 		if firstErr != nil {
-			return nil, firstErr
+			return nil, nil, firstErr
 		}
 	}
-	return nil, fmt.Errorf("%w: checksum database %s is not proxied here", artifact.ErrNotFound, name)
+	return nil, nil, fmt.Errorf("%w: checksum database %s is not proxied here", artifact.ErrNotFound, name)
 }
