@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/config"
 )
 
 type lfsBatch struct {
@@ -42,6 +44,9 @@ func TestGitLFSRepository(t *testing.T) {
 	upObj := bytes.Repeat([]byte("upstream object "), 1000)
 	badObj := []byte("not what the upstream promised")
 	upOID, badOID, farOID := sum(upObj), sum([]byte("the promised content")), strings.Repeat("f", 64)
+	// An object whose upstream answers with the size it was asked for, as Hugging Face's does.
+	echoObj := []byte("an object of a size the upstream echoes")
+	echoOID := sum(echoObj)
 	var hits atomic.Int32
 	var up *httptest.Server
 	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +55,8 @@ func TestGitLFSRepository(t *testing.T) {
 			var q struct {
 				Operation string `json:"operation"`
 				Objects   []struct {
-					OID string `json:"oid"`
+					OID  string `json:"oid"`
+					Size int    `json:"size"`
 				} `json:"objects"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&q)
@@ -63,6 +69,8 @@ func TestGitLFSRepository(t *testing.T) {
 					href, size = up.URL+"/objects/up", len(upObj)
 				case badOID:
 					href, size = up.URL+"/objects/bad", len(badObj)
+				case echoOID:
+					href, size = up.URL+"/objects/echo", o.Size
 				case farOID:
 					href, size = "https://cdn.example.org/far", 10
 				default:
@@ -83,6 +91,8 @@ func TestGitLFSRepository(t *testing.T) {
 			_, _ = w.Write(upObj)
 		case "/objects/bad":
 			_, _ = w.Write(badObj)
+		case "/objects/echo":
+			_, _ = w.Write(echoObj)
 		case "/broken/info/lfs/objects/batch":
 			http.Error(w, "down", http.StatusInternalServerError)
 		default:
@@ -187,6 +197,10 @@ func TestGitLFSRepository(t *testing.T) {
 	mustDo(t, 401, "GET", lfs+"/objects/"+oid, "", nil)
 	if r := mustDo(t, 200, "GET", lfs+"/objects/"+upOID, "", admin); !bytes.Equal(r.body, upObj) {
 		t.Errorf("direct download = %d bytes", len(r.body))
+	}
+	// A direct download names no size: the object is checked against its ID alone, not a size the upstream echoes.
+	if r := mustDo(t, 200, "GET", u+"/gitlfs/lfs-remote/objects/"+echoOID, "", admin); !bytes.Equal(r.body, echoObj) {
+		t.Errorf("direct download without a size = %q", r.body)
 	}
 	// An upstream that fails does not fail the batch: objects others have are served, the rest are 502 each.
 	createRepo(t, u, `{"name":"lfs-broken","format":"gitlfs","kind":"remote","remote":{"url":"`+up.URL+`/broken/info/lfs"}}`)
@@ -302,6 +316,78 @@ func TestGitLFSRepository(t *testing.T) {
 	r = mustDo(t, 200, "GET", u+"/api/v1/repositories/lfs-local/tree?path=", "", admin)
 	if strings.Contains(string(r.body), "_gitlfs") {
 		t.Errorf("the tree shows locks: %s", r.body)
+	}
+}
+
+// TestGitLFSRemoteLimits covers what a remote does not take from its upstream: an object over
+// remote.maxLFSObjectSize, whether the upstream's batch answer says so or only its body shows it, and a batch answer
+// whose size is not the one the client asked for.
+func TestGitLFSRemoteLimits(t *testing.T) {
+	const limit = 4 << 10
+	big := bytes.Repeat([]byte("a body over the limit "), 1000) // > limit
+	small := []byte("an object the upstream sizes otherwise")
+	bigOID, smallOID := sum(big), sum(small)
+	var downloads atomic.Int32
+	var up *httptest.Server
+	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/echo/info/lfs/objects/batch", "/true/info/lfs/objects/batch":
+			var q struct {
+				Objects []struct {
+					OID  string `json:"oid"`
+					Size int64  `json:"size"`
+				} `json:"objects"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			var out []map[string]any
+			for _, o := range q.Objects {
+				body := map[string][]byte{bigOID: big, smallOID: small}[o.OID]
+				size := int64(len(body))
+				if strings.HasPrefix(r.URL.Path, "/echo/") {
+					size = o.Size // as Hugging Face does: the size it was asked for
+				}
+				out = append(out, map[string]any{"oid": o.OID, "size": size, "actions": map[string]any{
+					"download": map[string]any{"href": up.URL + "/objects/" + o.OID}}})
+			}
+			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"transfer": "basic", "objects": out})
+		case "/objects/" + bigOID:
+			downloads.Add(1)
+			// Chunked, so no Content-Length tells the size before the body does.
+			for i := 0; i < len(big); i += 1000 {
+				_, _ = w.Write(big[i:min(i+1000, len(big))])
+				w.(http.Flusher).Flush()
+			}
+		case "/objects/" + smallOID:
+			downloads.Add(1)
+			_, _ = w.Write(small)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	u := clusterWith(t, 1, func(c *config.Config) { c.Remote.MaxLFSObjectSize = limit })[0].url
+	createRepo(t, u, `{"name":"lfs-echo","format":"gitlfs","kind":"remote","remote":{"url":"`+up.URL+`/echo/info/lfs"}}`)
+	createRepo(t, u, `{"name":"lfs-true","format":"gitlfs","kind":"remote","remote":{"url":"`+up.URL+`/true/info/lfs"}}`)
+
+	// Without a size, the body is the only bound: it stops at the limit.
+	mustDo(t, 502, "GET", u+"/gitlfs/lfs-echo/objects/"+bigOID, "", admin)
+	// A size over the limit is refused before the download.
+	before := downloads.Load()
+	mustDo(t, 502, "GET", fmt.Sprintf("%s/gitlfs/lfs-true/objects/%s?size=%d", u, bigOID, len(big)), "", admin)
+	if downloads.Load() != before {
+		t.Error("an object over the limit was downloaded")
+	}
+	// The upstream's size must be the client's.
+	before = downloads.Load()
+	mustDo(t, 502, "GET", fmt.Sprintf("%s/gitlfs/lfs-true/objects/%s?size=%d", u, smallOID, len(small)-1), "", admin)
+	if downloads.Load() != before {
+		t.Error("an object the upstream sizes otherwise was downloaded")
+	}
+	// Under the limit, with the right size, the object is served.
+	if r := mustDo(t, 200, "GET", fmt.Sprintf("%s/gitlfs/lfs-true/objects/%s?size=%d", u, smallOID, len(small)), "", admin); !bytes.Equal(r.body, small) {
+		t.Errorf("object = %q", r.body)
 	}
 }
 

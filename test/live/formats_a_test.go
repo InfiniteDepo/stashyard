@@ -78,15 +78,15 @@ func withExtras(t *testing.T, out string) []file {
 	return files
 }
 
-// memo keeps what the upstreams answered, so each checksum is fetched once per run.
-var memo sync.Map
+// remembered keeps what the upstreams answered, so each checksum is fetched once per run.
+var remembered sync.Map
 
 func remember[T any](key string, get func() T) T {
-	if v, ok := memo.Load(key); ok {
+	if v, ok := remembered.Load(key); ok {
 		return v.(T)
 	}
 	v := get()
-	memo.Store(key, v)
+	remembered.Store(key, v)
 	return v
 }
 

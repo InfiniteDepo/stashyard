@@ -143,6 +143,8 @@ func TestLoadErrors(t *testing.T) {
 		{name: "bad max conns", env: map[string]string{"STASHYARD_DATABASE_MAX_CONNS": "x"}, wantErr: "DATABASE_MAX_CONNS"},
 		{name: "bad bool", env: map[string]string{"STASHYARD_DATABASE_AUTO_MIGRATE": "maybe"}, wantErr: "not a boolean"},
 		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},
+		{name: "zero LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "0"}, wantErr: "remote.maxLFSObjectSize"},
+		{name: "bad LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "big"}, wantErr: "REMOTE_MAX_LFS_OBJECT_SIZE"},
 		{name: "both file and value", env: map[string]string{"STASHYARD_SECRETS_KEY": "a", "STASHYARD_SECRETS_KEY_FILE": "/x"}, wantErr: "not both"},
 		{name: "missing secret file", env: map[string]string{"STASHYARD_SECRETS_KEY_FILE": "/nonexistent/key"}, wantErr: "SECRETS_KEY_FILE"},
 	}

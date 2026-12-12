@@ -108,7 +108,7 @@ live-up: ## Start the compose stack with the recording proxy for the live upstre
 	STASHYARD_TRIVY_PATH= docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
 
 test-live: ## Run the live upstream tests against the stack from live-up (LIVE_SET=full for every package, LIVE_FORMATS=go,cargo to pick formats)
-	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) STASHYARD_LIVE_FORMATS=$(LIVE_FORMATS) $(GO) test -tags live -count=1 -timeout 60m -v ./test/live/...
+	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) STASHYARD_LIVE_FORMATS=$(LIVE_FORMATS) $(GO) test -tags live -count=1 -timeout 120m -v ./test/live/...
 
 test-registry: ## Run the OCI conformance suite, every package client test and the Set me up snippets against the compose stack
 	test/registry/run.sh

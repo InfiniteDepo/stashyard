@@ -76,10 +76,12 @@ make test-ha           # multi-node tests (read-after-write, single-flight, a no
                        # mid-download, PostgreSQL restarted and crashed)
 make test-ha-upgrade   # rolling upgrade under load from origin/main (BASE=<ref>) to this checkout
 make test-registry     # OCI conformance and every package client against the compose stack
-make live-up && make test-live  # real packages from npmjs, PyPI, Maven Central, the Gradle Plugin Portal, MCR,
-                       # ghcr.io, rubygems.org, proxy.golang.org, nuget.org, crates.io, Helm repositories, Packagist,
-                       # conda-forge, CRAN and pub.dev through a recording proxy: checksums, cache with the upstream
-                       # cut off, single-flight, TTL, CVE gate (LIVE_FORMATS=go,cargo picks formats)
+make live-up && make test-live  # real packages from every format's public registry (npmjs, PyPI, Maven
+                       # Central, the Gradle Plugin Portal, MCR, ghcr.io, rubygems.org, proxy.golang.org, nuget.org,
+                       # crates.io, Helm repositories, Packagist, conda-forge, CRAN, pub.dev, Debian, Alpine, Rocky
+                       # Linux, Terraform, ConanCenter, CocoaPods, GitHub, Hugging Face, Galaxy, Vagrant Cloud)
+                       # through a recording proxy: checksums, cache with the upstream cut off, single-flight, TTL,
+                       # CVE gate (LIVE_FORMATS=go,cargo picks formats)
 make fuzz              # every Go fuzz target for FUZZTIME (10s by default; nightly runs 3m each)
 make e2e               # Playwright browser tests on the compose stack with Keycloak; make e2e-down to stop it
 make check             # vet, lint, license headers, Go tests and portal checks, as CI runs them

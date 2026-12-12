@@ -105,6 +105,7 @@ remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
+  maxLFSObjectSize: 107374182400   # STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE: bytes (100 GiB); caps a Git LFS object from an upstream
 vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities.md)
   policy:                         # global policy; repositories override parts of it
     mode: block                   # STASHYARD_VULN_MODE: block, report-only, off
