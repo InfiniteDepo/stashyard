@@ -232,7 +232,7 @@ jobs:
   live:
     name: Live upstreams (npm, PyPI, Maven, OCI registries, Gradle, RubyGems, Go, NuGet, Cargo, Helm, Composer, conda, CRAN, Pub through a recording proxy)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75 # go test has 50m; compose build and image pulls come on top
     env:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml
     steps:

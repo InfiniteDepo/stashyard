@@ -84,7 +84,7 @@ type vulnerable struct {
 	CVE     string `json:"cve"`
 	Fixed   string `json:"fixed"`
 	// Severities, when set, are the severities the repository blocks, for ecosystems whose advisories carry no
-	// severity (CRAN) or no high one (Pub); the default policy blocks critical and high.
+	// severity (CRAN); the default policy blocks critical and high.
 	Severities []string `json:"severities"`
 }
 
