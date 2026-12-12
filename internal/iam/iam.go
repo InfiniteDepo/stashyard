@@ -85,6 +85,9 @@ type User struct {
 	ownerGroupID *int64
 }
 
+// ExternalID is the user's id in their identity provider (Source); empty for local users.
+func (u *User) ExternalID() string { return u.externalID }
+
 // Group is a set of users.
 type Group struct {
 	ID          int64  `json:"-"`

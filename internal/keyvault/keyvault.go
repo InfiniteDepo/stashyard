@@ -4,7 +4,8 @@
 // (requirements §10): "keyvault:https://<vault>.vault.azure.net/secrets/<name>[/<version>]", the secret identifier
 // the Azure portal shows. The node signs in with its Azure identity (workload identity on AKS, a managed identity
 // on a VM, or the other sources of azidentity.DefaultAzureCredential), which needs the "Key Vault Secrets User" role
-// on the vault.
+// on the vault. The vault must be on a Key Vault or Managed HSM domain of an Azure cloud (HostSuffixes), or under
+// one extra suffix the operator configures, so that a reference cannot send the node's Azure token elsewhere.
 package keyvault
 
 import (
@@ -27,6 +28,21 @@ const Prefix = "keyvault:"
 // IsReference reports whether a configuration value is a Key Vault reference.
 func IsReference(v string) bool { return strings.HasPrefix(v, Prefix) }
 
+// HostSuffixes are the vault domains of the Azure public, China and US Government clouds and Managed HSM.
+var HostSuffixes = []string{"vault.azure.net", "vault.azure.cn", "vault.usgovcloudapi.net", "managedhsm.azure.net"}
+
+// allowedHost reports whether host is a subdomain of one of HostSuffixes, or extra or a subdomain of it.
+func allowedHost(host, extra string) bool {
+	host = strings.ToLower(host)
+	for _, s := range HostSuffixes {
+		if strings.HasSuffix(host, "."+s) && len(host) > len(s)+1 {
+			return true
+		}
+	}
+	extra = strings.ToLower(strings.Trim(extra, "."))
+	return extra != "" && (host == extra || strings.HasSuffix(host, "."+extra))
+}
+
 var (
 	secretName    = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
 	secretVersion = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
@@ -40,8 +56,9 @@ type Ref struct {
 	Version string // empty for the current version
 }
 
-// Parse reads a reference.
-func Parse(ref string) (Ref, error) {
+// Parse reads a reference. The vault's host must be under one of HostSuffixes or under extraSuffix (empty for
+// none), e.g. a private cloud's vault domain.
+func Parse(ref, extraSuffix string) (Ref, error) {
 	raw, ok := strings.CutPrefix(ref, Prefix)
 	if !ok {
 		return Ref{}, fmt.Errorf("%q is not a Key Vault reference (%s<secret URL>)", ref, Prefix)
@@ -49,6 +66,10 @@ func Parse(ref string) (Ref, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return Ref{}, fmt.Errorf("key vault reference %q must be %shttps://<vault>.vault.azure.net/secrets/<name>[/<version>]", ref, Prefix)
+	}
+	if !allowedHost(u.Hostname(), extraSuffix) {
+		return Ref{}, fmt.Errorf("key vault reference %q is not on a Key Vault domain (%s); set "+
+			"secrets.keyVaultHostSuffix for another", ref, strings.Join(HostSuffixes, ", "))
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 2 || len(parts) > 3 || parts[0] != "secrets" || !secretName.MatchString(parts[1]) {
@@ -66,17 +87,18 @@ func Parse(ref string) (Ref, error) {
 
 // Resolver reads referenced secrets, with one client per vault.
 type Resolver struct {
-	cred azcore.TokenCredential
-	opts *azsecrets.ClientOptions
+	cred  azcore.TokenCredential
+	opts  *azsecrets.ClientOptions
+	extra string
 
 	mu      sync.Mutex
 	clients map[string]*azsecrets.Client
 }
 
 // New returns a Resolver. A nil credential uses azidentity.DefaultAzureCredential, created at the first
-// reference; opts may be nil.
-func New(cred azcore.TokenCredential, opts *azsecrets.ClientOptions) *Resolver {
-	return &Resolver{cred: cred, opts: opts, clients: map[string]*azsecrets.Client{}}
+// reference; opts may be nil. extraSuffix allows vaults under one more domain (see Parse).
+func New(cred azcore.TokenCredential, opts *azsecrets.ClientOptions, extraSuffix string) *Resolver {
+	return &Resolver{cred: cred, opts: opts, extra: extraSuffix, clients: map[string]*azsecrets.Client{}}
 }
 
 func (r *Resolver) client(vault string) (*azsecrets.Client, error) {
@@ -102,7 +124,7 @@ func (r *Resolver) client(vault string) (*azsecrets.Client, error) {
 
 // Resolve returns the value of the referenced secret.
 func (r *Resolver) Resolve(ctx context.Context, ref string) (string, error) {
-	p, err := Parse(ref)
+	p, err := Parse(ref, r.extra)
 	if err != nil {
 		return "", err
 	}

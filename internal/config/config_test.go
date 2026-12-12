@@ -238,6 +238,16 @@ func TestLDAPSMTPAndEntraEnv(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "SMTP_PORT") {
 		t.Errorf("bad port: %v", err)
 	}
+	// Plain ldap:// needs startTLS or an explicit allowInsecure.
+	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "ldap://ldap.example.org", "STASHYARD_LDAP_USER_BASE_DN": "dc=example,dc=org"}))
+	if err == nil || !strings.Contains(err.Error(), "clear text") {
+		t.Errorf("ldap:// without startTLS: %v", err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "ldap://ldap.example.org",
+		"STASHYARD_LDAP_USER_BASE_DN": "dc=example,dc=org", "STASHYARD_LDAP_ALLOW_INSECURE": "true"}))
+	if err != nil || !cfg.Auth.LDAP.AllowInsecure {
+		t.Errorf("allowInsecure: %v", err)
+	}
 	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "http://ldap.example.org", "STASHYARD_SMTP_HOST": "smtp.example.org"}))
 	if err == nil || !strings.Contains(err.Error(), "auth.ldap.url") || !strings.Contains(err.Error(), "smtp.from") {
 		t.Errorf("invalid ldap and smtp: %v", err)

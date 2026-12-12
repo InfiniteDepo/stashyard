@@ -5,6 +5,7 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -73,6 +74,9 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		pc.MaxConns = cfg.MaxConns
 	}
 	if cfg.EntraAuth {
+		if err := verifiedTLS(&pc.ConnConfig.Config); err != nil {
+			return nil, err
+		}
 		cred := cfg.Credential
 		if cred == nil {
 			if cred, err = azidentity.NewDefaultAzureCredential(nil); err != nil {
@@ -95,6 +99,23 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return pool, nil
+}
+
+// verifiedTLS checks that every way pgx may connect uses TLS with the server's certificate and name verified, as
+// sslmode=verify-full does. With Entra auth the password is a token valid for about an hour: sslmode prefer
+// falls back to plain text, and require and verify-ca accept a server that is not the one named, so anyone able to
+// intercept the connection could take the token.
+func verifiedTLS(cc *pgconn.Config) error {
+	ok := func(tc *tls.Config) bool { return tc != nil && !tc.InsecureSkipVerify }
+	good := ok(cc.TLSConfig)
+	for _, fb := range cc.Fallbacks {
+		good = good && ok(fb.TLSConfig)
+	}
+	if !good {
+		return errors.New("database.entraAuth sends an access token as the password, so database.url must use " +
+			"sslmode=verify-full (certificate and host name verified, no plain-text fallback)")
+	}
+	return nil
 }
 
 // LockKey derives a 64-bit advisory lock key from its parts. Collisions only cause extra waiting, never

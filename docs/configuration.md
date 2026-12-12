@@ -65,6 +65,7 @@ auth:
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
     url: ""                       # STASHYARD_LDAP_URL: ldap://host:389 or ldaps://host:636; empty turns LDAP off
     startTLS: false               # STASHYARD_LDAP_START_TLS
+    allowInsecure: false          # STASHYARD_LDAP_ALLOW_INSECURE: allow ldap:// without startTLS (passwords in clear text)
     caFile: ""                    # STASHYARD_LDAP_CA_FILE: PEM CAs for the directory's certificate (default: system)
     bindDN: ""                    # STASHYARD_LDAP_BIND_DN: service account that searches (empty: anonymous)
     bindPassword: ""              # STASHYARD_LDAP_BIND_PASSWORD
@@ -77,7 +78,7 @@ auth:
     groupBaseDN: ""               # STASHYARD_LDAP_GROUP_BASE_DN: empty skips the group search
     groupFilter: (|(member={dn})(uniqueMember={dn})(memberUid={username}))   # STASHYARD_LDAP_GROUP_FILTER
     groupNameAttribute: cn
-    memberOfAttribute: ""         # e.g. memberOf: read groups from the user entry too
+    memberOfAttribute: ""         # e.g. memberOf: read groups from the user entry too (by name only under groupBaseDN)
     timeout: 10s
 smtp:                             # email for API key expiry reminders; empty host: portal reminders only
   host: ""                        # STASHYARD_SMTP_HOST
@@ -91,6 +92,7 @@ apply:
   file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
   key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials and registry tokens
+  keyVaultHostSuffix: ""          # STASHYARD_KEYVAULT_HOST_SUFFIX: one more domain for Key Vault references
 gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
   grace: 24h                      # STASHYARD_GC_GRACE: minimum age of an unreferenced blob before deletion
@@ -213,8 +215,15 @@ binds as that entry with the password, and reads the user's groups with `groupFi
 profile and groups are refreshed at every sign-in. A local account always signs in with its local password, never
 the directory's.
 
+Passwords travel to the directory, so the connection must be encrypted: use `ldaps://`, or `ldap://` with
+`startTLS: true`. A plain `ldap://` URL is refused unless `allowInsecure: true` is set, which is only for a
+directory on the same host or a test directory.
+
 Directory groups map to Stashyard groups whose `externalNames` contain the group's name (`groupNameAttribute`,
-`cn` by default) or its DN in lower case:
+`cn` by default) or its DN in lower case. Groups read from `memberOfAttribute` carry only a DN: they map by their
+name (the value of the first RDN) only when the DN is under `groupBaseDN`, and otherwise by their full DN only.
+Otherwise anyone able to create a group named, say, `stashyard-admins` anywhere in the directory could join the
+Stashyard group mapped to that name. Without `groupBaseDN`, `memberOf` groups map by DN only.
 
 ```yaml
 groups:                                   # config as code, or the portal's Groups page
@@ -243,6 +252,15 @@ Package clients that send a password on every request (npm, Maven, pip) would bi
 successful sign-in is reused for a minute per node, and a disabled user is refused at once regardless. API keys
 avoid the directory altogether and are the better choice for clients and pipelines.
 
+Because API keys do not go through the directory, an hourly job (one node runs it for the cluster) looks every
+enabled directory user up with the service account. A user whose entry is gone (or now belongs to someone else,
+by `idAttribute`) or, on Active Directory, whose account is disabled (`userAccountControl` bit 2) is disabled in
+Stashyard, which stops their API keys and ends their sessions; the audit log records it as `user.disable` by
+`system`. OpenLDAP has no standard disabled flag, so there a user counts only once their entry is removed. The job
+never enables a user again; an administrator does that in the portal. If the directory cannot be reached or a
+search fails, nobody is disabled, and if more than half of at least four directory users would be disabled at
+once, the job disables none and logs an error, since that usually means `userBaseDN` or `userFilter` changed.
+
 ## Secrets in Azure Key Vault
 
 Any string setting can name a Key Vault secret instead of holding the value, in the file or the environment
@@ -263,6 +281,11 @@ managed identity on an Azure VM, or `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and a s
 that identity the "Key Vault Secrets User" role on the vault. A secret that cannot be read stops the node from
 starting, with the setting it was for in the error.
 
+Since the node sends its Azure token to the vault, a reference must point at a Key Vault domain: a host under
+`vault.azure.net`, `vault.azure.cn`, `vault.usgovcloudapi.net` or `managedhsm.azure.net`. For a vault elsewhere
+(another sovereign or private cloud), set `secrets.keyVaultHostSuffix` (`STASHYARD_KEYVAULT_HOST_SUFFIX`) to its
+domain, e.g. `vault.example.org`.
+
 ## Azure Database for PostgreSQL with Entra ID
 
 With `database.entraAuth: true`, the node signs in to Azure Database for PostgreSQL with a Microsoft Entra token
@@ -271,11 +294,15 @@ database role of the identity and no password:
 
 ```yaml
 database:
-  url: postgres://stashyard-identity@example-pg.postgres.database.azure.com:5432/stashyard?sslmode=require
+  url: postgres://stashyard-identity@example-pg.postgres.database.azure.com:5432/stashyard?sslmode=verify-full
   entraAuth: true
 ```
 
-Each new connection gets a current token; open connections are not affected when a token expires.
+The token is sent as the password and is valid for about an hour, so it must only go to the real server: with
+`entraAuth` the URL must use `sslmode=verify-full`, which checks the server's certificate and host name and never
+falls back to an unencrypted connection; a node with any other `sslmode` (including the default `prefer`) refuses
+to start. Azure's server certificates chain to public roots, so the system's CAs verify them; set `sslrootcert` for
+a private CA. Each new connection gets a current token; open connections are not affected when a token expires.
 [Install on AKS](install/kubernetes-aks.md) shows how to create the role.
 
 ## Keyless CI

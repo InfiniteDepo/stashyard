@@ -69,6 +69,8 @@ type App struct {
 	Server    *server.Server
 	// Mail sends API key expiry reminders; nil without smtp.host.
 	Mail *mail.Sender
+	// directory is the LDAP directory; nil without auth.ldap.url.
+	directory *ldapauth.Directory
 
 	// Metrics reports the database pool and the cluster's job queue and storage use; nil with metrics off.
 	Metrics *metrics.Collector
@@ -150,11 +152,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 
 	var directory auth.Directory
 	if cfg.Auth.LDAP.Enabled() {
-		d, err := ldapauth.New(cfg.Auth.LDAP)
-		if err != nil {
+		if a.directory, err = ldapauth.New(cfg.Auth.LDAP); err != nil {
 			return nil, err
 		}
-		directory = d
+		directory = a.directory
 	}
 	if cfg.SMTP.Enabled() {
 		if a.Mail, err = mail.New(cfg.SMTP); err != nil {
@@ -162,6 +163,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 	}
 	a.registerReminders()
+	a.registerLDAPSync()
 	a.Auth = auth.NewService(a.IAM, auth.Options{
 		Directory:         directory,
 		BootstrapToken:    cfg.Auth.BootstrapToken,
@@ -433,6 +435,9 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
+	if a.directory != nil {
+		wg.Go(func() { a.Queue.Schedule(bgCtx, "ldap-sync", time.Hour, ldapSyncJobKind, struct{}{}) })
+	}
 	if a.Mail != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "token-reminders", remindersInterval, remindersJobKind, struct{}{}) })
 	}

@@ -29,7 +29,7 @@ func TestKeyVaultReferences(t *testing.T) {
 	vault := keyvault.New(auth.Credential(t), &azsecrets.ClientOptions{
 		ClientOptions:                        policy.ClientOptions{Transport: kv.Client()},
 		DisableChallengeResourceVerification: true,
-	})
+	}, "127.0.0.1")
 	resolve := func(ctx context.Context, ref string) (string, error) {
 		calls++
 		return vault.Resolve(ctx, ref)
@@ -92,5 +92,15 @@ smtp:
 	_, err = LoadWith("", base(map[string]string{"STASHYARD_METRICS_TOKEN": "keyvault:vault/secret"}), vault.Resolve)
 	if err == nil || !strings.Contains(err.Error(), "metrics.token") {
 		t.Errorf("malformed reference: %v", err)
+	}
+	// The default resolver only reads from vault domains, or from the configured extra suffix.
+	_, err = LoadWith("", base(map[string]string{"STASHYARD_METRICS_TOKEN": "keyvault:https://registry.example.org/secrets/a"}), nil)
+	if err == nil || !strings.Contains(err.Error(), "metrics.token") || !strings.Contains(err.Error(), "keyVaultHostSuffix") {
+		t.Errorf("reference to another domain: %v", err)
+	}
+	cfg, err = LoadWith("", base(map[string]string{"STASHYARD_METRICS_TOKEN": ref("smtp-password"),
+		"STASHYARD_KEYVAULT_HOST_SUFFIX": "127.0.0.1"}), resolve)
+	if err != nil || cfg.Secrets.KeyVaultHostSuffix != "127.0.0.1" || cfg.Metrics.Token != "smtp-secret" {
+		t.Errorf("extra suffix: %v", err)
 	}
 }

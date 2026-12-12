@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,6 +34,9 @@ type Config struct {
 	URL string `yaml:"url"`
 	// StartTLS upgrades an ldap:// connection to TLS before binding.
 	StartTLS bool `yaml:"startTLS"`
+	// AllowInsecure permits ldap:// without StartTLS, which sends the service account's and every user's password
+	// in clear text. Only for a directory on the same host or a test directory.
+	AllowInsecure bool `yaml:"allowInsecure"`
 	// CAFile is a PEM bundle of the CAs that sign the directory's certificate; empty uses the system roots.
 	CAFile string `yaml:"caFile"`
 	// BindDN and BindPassword are the service account that searches the directory. Empty binds anonymously.
@@ -61,7 +65,9 @@ type Config struct {
 	// GroupNameAttribute is the group name matched against Stashyard groups' external names, as well as the
 	// group's DN (default cn).
 	GroupNameAttribute string `yaml:"groupNameAttribute"`
-	// MemberOfAttribute reads groups (as DNs) from the user entry as well, e.g. memberOf.
+	// MemberOfAttribute reads groups (as DNs) from the user entry as well, e.g. memberOf. Each maps by its DN;
+	// it maps by its bare name too only if it is under GroupBaseDN, since a group with the same name elsewhere
+	// in the directory could be created by someone else.
 	MemberOfAttribute string `yaml:"memberOfAttribute"`
 	// Timeout bounds each sign-in, connection included (default 10s).
 	Timeout time.Duration `yaml:"timeout"`
@@ -81,6 +87,15 @@ func (c Config) Validate() error {
 	}
 	if c.StartTLS && u.Scheme == "ldaps" {
 		return errors.New("auth.ldap.startTLS applies to ldap:// URLs only")
+	}
+	if u.Scheme == "ldap" && !c.StartTLS && !c.AllowInsecure {
+		return errors.New("auth.ldap.url: ldap:// without startTLS sends passwords in clear text; use ldaps://, set " +
+			"startTLS, or set allowInsecure for a directory on the same host")
+	}
+	if c.GroupBaseDN != "" {
+		if _, err := ldap.ParseDN(c.GroupBaseDN); err != nil {
+			return fmt.Errorf("auth.ldap.groupBaseDN: %w", err)
+		}
 	}
 	if c.UserBaseDN == "" {
 		return errors.New("auth.ldap.userBaseDN is required")
@@ -102,6 +117,8 @@ var ErrInvalidCredentials = iam.ErrBadPassword
 type Directory struct {
 	cfg Config
 	tls *tls.Config
+	// groupBase is GroupBaseDN parsed; nil without one.
+	groupBase *ldap.DN
 }
 
 // New returns a Directory. It does not connect: the directory is contacted at each sign-in.
@@ -126,6 +143,9 @@ func New(c Config) (*Directory, error) {
 	}
 	u, _ := url.Parse(c.URL)
 	d := &Directory{cfg: c, tls: &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}}
+	if c.GroupBaseDN != "" {
+		d.groupBase, _ = ldap.ParseDN(c.GroupBaseDN) // checked by Validate
+	}
 	if c.CAFile != "" {
 		pem, err := os.ReadFile(c.CAFile)
 		if err != nil {
@@ -210,21 +230,18 @@ func (d *Directory) Authenticate(ctx context.Context, username, password string)
 
 	id := iam.ExternalIdentity{
 		Source:      Source,
-		ExternalID:  attrString(user, d.cfg.IDAttribute),
+		ExternalID:  d.externalID(user),
 		Username:    strings.ToLower(user.GetAttributeValue(d.cfg.UsernameAttribute)),
 		DisplayName: user.GetAttributeValue(d.cfg.DisplayNameAttribute),
 		Email:       user.GetAttributeValue(d.cfg.EmailAttribute),
 		Groups:      []string{},
-	}
-	if id.ExternalID == "" {
-		id.ExternalID = "dn:" + strings.ToLower(user.DN)
 	}
 	if id.Username == "" {
 		id.Username = strings.ToLower(username)
 	}
 	if d.cfg.MemberOfAttribute != "" {
 		for _, dn := range user.GetAttributeValues(d.cfg.MemberOfAttribute) {
-			id.Groups = appendGroup(id.Groups, dn, "")
+			id.Groups = d.appendMemberOf(id.Groups, dn)
 		}
 	}
 	if d.cfg.GroupBaseDN != "" {
@@ -257,21 +274,114 @@ func (d *Directory) groupFilter(dn, username string) string {
 		Replace(d.cfg.GroupFilter)
 }
 
-// appendGroup adds a group by DN and by name, so Stashyard groups can map either.
+// appendGroup adds a group found by the group search (so under GroupBaseDN) by DN and by name, so Stashyard
+// groups can map either.
 func appendGroup(groups []string, dn, name string) []string {
 	if dn != "" {
 		groups = append(groups, strings.ToLower(dn))
-		if name == "" {
-			// Take the name from the first RDN of a memberOf value: "cn=developers,ou=groups,..." -> "developers".
-			if parsed, err := ldap.ParseDN(dn); err == nil && len(parsed.RDNs) > 0 && len(parsed.RDNs[0].Attributes) > 0 {
-				name = parsed.RDNs[0].Attributes[0].Value
-			}
-		}
 	}
 	if name != "" {
 		groups = append(groups, name)
 	}
 	return groups
+}
+
+// appendMemberOf adds a memberOf value by DN, and by the name in its first RDN ("cn=developers,ou=groups,..." ->
+// "developers") only if the group is under GroupBaseDN: a same-named group elsewhere must not map.
+func (d *Directory) appendMemberOf(groups []string, dn string) []string {
+	if dn == "" {
+		return groups
+	}
+	groups = append(groups, strings.ToLower(dn))
+	parsed, err := ldap.ParseDN(dn)
+	if err != nil || d.groupBase == nil || !d.groupBase.AncestorOfFold(parsed) {
+		return groups
+	}
+	if len(parsed.RDNs) > 0 && len(parsed.RDNs[0].Attributes) > 0 {
+		groups = append(groups, parsed.RDNs[0].Attributes[0].Value)
+	}
+	return groups
+}
+
+// Account is a directory user known to Stashyard.
+type Account struct {
+	Username   string
+	ExternalID string
+}
+
+// Status is what the directory says about an account.
+type Status int
+
+// Statuses.
+const (
+	// Active: the account exists and is not disabled.
+	Active Status = iota
+	// Gone: no entry matches, or the entry that matches is another person (a different id).
+	Gone
+	// Disabled: Active Directory marks the account disabled (userAccountControl bit 2).
+	Disabled
+	// Unknown: several entries match, so the directory cannot say.
+	Unknown
+)
+
+// adAccountDisabled is ACCOUNTDISABLE in Active Directory's userAccountControl.
+const adAccountDisabled = 0x2
+
+// Check looks the accounts up with the service account, over one connection. Any error aborts the check, so
+// that an unreachable directory or a failing search never reads as accounts that are gone.
+func (d *Directory) Check(ctx context.Context, accounts []Account) ([]Status, error) {
+	conn, err := d.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := d.bindService(conn); err != nil {
+		return nil, err
+	}
+	out := make([]Status, len(accounts))
+	for i, a := range accounts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		res, err := conn.Search(ldap.NewSearchRequest(d.cfg.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
+			2, 0, false, d.userFilter(a.Username), []string{d.cfg.IDAttribute, "userAccountControl"}, nil))
+		if err != nil {
+			// Including a missing userBaseDN: a misconfigured base must not read as every user gone.
+			return nil, fmt.Errorf("directory user search: %w", err)
+		}
+		switch {
+		case len(res.Entries) == 0:
+			out[i] = Gone
+		case len(res.Entries) > 1:
+			out[i] = Unknown
+		default:
+			out[i] = d.status(res.Entries[0], a.ExternalID)
+		}
+	}
+	return out, nil
+}
+
+// status is what the one entry matching an account's name says about it.
+func (d *Directory) status(e *ldap.Entry, externalID string) Status {
+	if d.externalID(e) != externalID {
+		return Gone // the name now belongs to another entry
+	}
+	uac := e.GetAttributeValue("userAccountControl")
+	if uac == "" {
+		return Active // not Active Directory: a disabled OpenLDAP account counts only once its entry is gone
+	}
+	if v, err := strconv.ParseInt(uac, 10, 64); err == nil && v&adAccountDisabled != 0 {
+		return Disabled
+	}
+	return Active
+}
+
+// externalID is the stable id of a user entry: the ID attribute, or the DN without one.
+func (d *Directory) externalID(e *ldap.Entry) string {
+	if id := attrString(e, d.cfg.IDAttribute); id != "" {
+		return id
+	}
+	return "dn:" + strings.ToLower(e.DN)
 }
 
 // attrString reads an attribute as text, or hex for binary values such as Active Directory's objectGUID.

@@ -28,7 +28,7 @@ func resolveSecrets(cfg *Config, resolve SecretResolver) error {
 		return nil
 	}
 	if resolve == nil {
-		resolve = keyvault.New(nil, nil).Resolve
+		resolve = keyvault.New(nil, nil, cfg.Secrets.KeyVaultHostSuffix).Resolve
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), secretTimeout)
 	defer cancel()

@@ -37,8 +37,8 @@ func FuzzFilters(f *testing.F) {
 	}
 	var dirs []*Directory
 	for _, c := range []Config{
-		{URL: "ldap://ldap.example.org", UserBaseDN: "dc=example,dc=org"},
-		{URL: "ldap://ldap.example.org", UserBaseDN: "dc=example,dc=org",
+		{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=example,dc=org", GroupBaseDN: "ou=groups,dc=example,dc=org"},
+		{URL: "ldap://ldap.example.org", StartTLS: true, UserBaseDN: "dc=example,dc=org",
 			UserFilter: "(&(objectClass=user)(sAMAccountName={username}))", GroupFilter: "(member:1.2.840.113556.1.4.1941:={dn})"},
 	} {
 		d, err := New(c)
@@ -56,6 +56,8 @@ func FuzzFilters(f *testing.F) {
 				t.Fatalf("group filter for %q, %q has %d parts, want %d", dn, username, got, want)
 			}
 		}
-		_ = appendGroup(nil, dn, "")
+		if got := dirs[0].appendMemberOf(nil, dn); len(got) > 2 || (dn != "" && len(got) == 0) {
+			t.Fatalf("memberOf %q = %v", dn, got)
+		}
 	})
 }

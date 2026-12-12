@@ -186,6 +186,9 @@ type InitialAdmin struct {
 type Secrets struct {
 	// Key is a base64-encoded 32-byte master key. Without it, upstream credentials cannot be stored.
 	Key string `yaml:"key"`
+	// KeyVaultHostSuffix allows Key Vault references to vaults under one more domain than Azure's vault domains
+	// (keyvault.HostSuffixes), e.g. a sovereign or private cloud's.
+	KeyVaultHostSuffix string `yaml:"keyVaultHostSuffix"`
 }
 
 // GC configures blob garbage collection.
@@ -340,6 +343,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRIVY_CACHE_DIR":         &cfg.Vulnerabilities.Trivy.CacheDir,
 		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
+		"KEYVAULT_HOST_SUFFIX":    &cfg.Secrets.KeyVaultHostSuffix,
 		"METRICS_TOKEN":           &cfg.Metrics.Token,
 		"METRICS_ADDR":            &cfg.Metrics.Listen,
 		"LDAP_URL":                &cfg.Auth.LDAP.URL,
@@ -377,6 +381,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
 		"METRICS_PUBLIC":           &cfg.Metrics.Public,
 		"LDAP_START_TLS":           &cfg.Auth.LDAP.StartTLS,
+		"LDAP_ALLOW_INSECURE":      &cfg.Auth.LDAP.AllowInsecure,
 		"DATABASE_ENTRA_AUTH":      &cfg.Database.EntraAuth,
 	}
 	for key, dst := range bools {

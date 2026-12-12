@@ -66,14 +66,17 @@ can reach it, sign in with your own Entra token and create a role for the manage
 
 ```sh
 export PGPASSWORD=$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)
-psql "host=$PG.postgres.database.azure.com user=$ME dbname=postgres sslmode=require" \
+psql "host=$PG.postgres.database.azure.com user=$ME dbname=postgres sslmode=verify-full sslrootcert=system" \
   -c "SELECT * FROM pgaadauth_create_principal('$ID', false, false);"
-psql "host=$PG.postgres.database.azure.com user=$ME dbname=stashyard sslmode=require" \
+psql "host=$PG.postgres.database.azure.com user=$ME dbname=stashyard sslmode=verify-full sslrootcert=system" \
   -c "GRANT CONNECT, CREATE, TEMPORARY ON DATABASE stashyard TO \"$ID\"; GRANT ALL ON SCHEMA public TO \"$ID\";"
 ```
 
 Stashyard connects as that role with a token instead of a password (`database.entraAuth`), so the database URL holds
-no secret: `postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=require`. Artifact search uses the
+no secret: `postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=verify-full`. The token is sent as
+the password, so Stashyard requires `sslmode=verify-full` with `entraAuth` (it checks the server's certificate and
+name, and never falls back to plain text) and refuses to start with any other mode. (`sslrootcert=system` above
+needs psql 16 or newer; Stashyard uses the system's CAs by default.) Artifact search uses the
 `pg_trgm` extension when it is available: allow-list it in the server parameter `azure.extensions` before the first
 start (search still works without it, by scanning).
 
@@ -110,7 +113,7 @@ kubectl create namespace $NS
 kubectl -n $NS create secret generic stashyard-secrets \
   --from-literal=secrets-key="keyvault:https://$KV.vault.azure.net/secrets/stashyard-secrets-key" \
   --from-literal=admin-password="keyvault:https://$KV.vault.azure.net/secrets/stashyard-admin-password" \
-  --from-literal=database-url="postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=require"
+  --from-literal=database-url="postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=verify-full"
 ```
 
 Back up the `stashyard-secrets-key` secret (Key Vault's soft delete and purge protection help): stored upstream

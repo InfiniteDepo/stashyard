@@ -3,10 +3,13 @@
 package app_test
 
 import (
+	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/config"
+	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/ldapauth/ldaptest"
 )
 
@@ -58,4 +61,62 @@ func TestLDAPSignIn(t *testing.T) {
 	mustDo(t, 401, "GET", a+"/generic/team/tool.bin", "", alice)
 	mustDo(t, 401, "GET", b+"/generic/team/tool.bin", "", alice)
 	mustDo(t, 401, "POST", b+"/api/v1/auth/login", `{"username":"alice","password":"`+ldaptest.Password+`"}`, jsonCT)
+}
+
+// TestLDAPSync removes a user from the directory and checks that the scheduled sync disables them, so that their
+// API key stops working, while a user still in the directory keeps theirs.
+func TestLDAPSync(t *testing.T) {
+	f := ldaptest.New(t)
+	nodes := clusterWith(t, 2, func(c *config.Config) { c.Auth.LDAP = f.Config })
+	a, b := nodes[0].url, nodes[1].url
+
+	keyOf := func(user string) map[string]string {
+		t.Helper()
+		var key struct{ Secret string }
+		mustDo(t, 201, "POST", a+"/api/v1/tokens", `{"name":"ci","expiresIn":"30d"}`,
+			cookieHdr(login(t, a, user, ldaptest.Password), true)).json(t, &key)
+		return bearerOf(key.Secret)
+	}
+	alice, carol := keyOf("alice"), keyOf("carol")
+	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", carol)
+
+	sync := func() {
+		t.Helper()
+		if _, _, err := jobs.Enqueue(context.Background(), nodes[1].app.Pool, "ldap.sync", struct{}{}, jobs.EnqueueOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		nodes[1].app.Queue.Kick()
+	}
+	// While carol is in the directory the sync leaves her alone.
+	sync()
+	time.Sleep(time.Second)
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", carol)
+
+	f.Delete(t, "carol")
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", carol) // the key does not go through the directory
+	sync()
+	code := 0
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if code = do(t, "GET", a+"/api/v1/auth/me", nil, carol).code; code == 401 {
+			break
+		}
+	}
+	if code != 401 {
+		t.Fatalf("carol's key after the sync = %d, want 401", code)
+	}
+	mustDo(t, 401, "GET", b+"/api/v1/auth/me", "", carol)
+	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", alice)
+
+	var u struct{ Disabled bool }
+	mustDo(t, 200, "GET", a+"/api/v1/users/carol", "", admin).json(t, &u)
+	if !u.Disabled {
+		t.Error("carol is not disabled")
+	}
+	var log struct {
+		Entries []struct{ Actor, Target string }
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/audit?action=user.disable", "", admin).json(t, &log)
+	if len(log.Entries) != 1 || log.Entries[0].Actor != "system" || log.Entries[0].Target != "carol" {
+		t.Errorf("audit = %+v", log.Entries)
+	}
 }

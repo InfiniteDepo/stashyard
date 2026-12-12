@@ -24,9 +24,13 @@ func TestValidate(t *testing.T) {
 		{"disabled", ldapauth.Config{}, ""},
 		{"ok", ldapauth.Config{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=example,dc=org"}, ""},
 		{"scheme", ldapauth.Config{URL: "https://ldap.example.org", UserBaseDN: "dc=example,dc=org"}, "ldap:// or ldaps://"},
-		{"no base", ldapauth.Config{URL: "ldap://ldap.example.org"}, "userBaseDN"},
+		{"no base", ldapauth.Config{URL: "ldaps://ldap.example.org"}, "userBaseDN"},
 		{"starttls on ldaps", ldapauth.Config{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=x", StartTLS: true}, "startTLS"},
-		{"filter", ldapauth.Config{URL: "ldap://ldap.example.org", UserBaseDN: "dc=x", UserFilter: "(uid=alice)"}, "{username}"},
+		{"filter", ldapauth.Config{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=x", UserFilter: "(uid=alice)"}, "{username}"},
+		{"cleartext", ldapauth.Config{URL: "ldap://ldap.example.org", UserBaseDN: "dc=x"}, "clear text"},
+		{"starttls", ldapauth.Config{URL: "ldap://ldap.example.org", UserBaseDN: "dc=x", StartTLS: true}, ""},
+		{"allow insecure", ldapauth.Config{URL: "ldap://ldap.example.org", UserBaseDN: "dc=x", AllowInsecure: true}, ""},
+		{"group base", ldapauth.Config{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=x", GroupBaseDN: "not a dn"}, "groupBaseDN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.c.Validate()
@@ -35,7 +39,7 @@ func TestValidate(t *testing.T) {
 			}
 		})
 	}
-	if _, err := ldapauth.New(ldapauth.Config{URL: "ldap://ldap.example.org", UserBaseDN: "dc=x", CAFile: "/nonexistent"}); err == nil {
+	if _, err := ldapauth.New(ldapauth.Config{URL: "ldaps://ldap.example.org", UserBaseDN: "dc=x", CAFile: "/nonexistent"}); err == nil {
 		t.Error("New accepted a missing CA file")
 	}
 }
@@ -92,6 +96,29 @@ func TestAuthenticate(t *testing.T) {
 		t.Errorf("without a group search: %v, %v", id.Groups, err)
 	}
 
+	// memberOf (OpenLDAP's overlay keeps it for groupOfUniqueNames): a group under groupBaseDN maps by DN and by
+	// name, a same-named group elsewhere in the directory by its DN only.
+	c = f.Config
+	c.GroupFilter = "(member={dn})" // only developers from the search, so the rest comes from memberOf
+	c.MemberOfAttribute = "memberOf"
+	d5, err := ldapauth.New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err = d5.Authenticate(ctx, "alice", ldaptest.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := "cn=stashyard-admins," + strings.ToLower(f.OtherDN)
+	for _, g := range []string{"readers", "cn=readers," + strings.ToLower(f.GroupsDN), outside} {
+		if !slices.Contains(id.Groups, g) {
+			t.Errorf("memberOf groups %v lack %q", id.Groups, g)
+		}
+	}
+	if slices.Contains(id.Groups, "stashyard-admins") {
+		t.Errorf("memberOf groups %v map a group outside groupBaseDN by its bare name", id.Groups)
+	}
+
 	// The service account must be able to bind: a wrong one is an error, not a bad user password.
 	c = f.Config
 	c.BindPassword = "wrong"
@@ -106,5 +133,57 @@ func TestAuthenticate(t *testing.T) {
 	d4, _ := ldapauth.New(c)
 	if _, err := d4.Authenticate(ctx, "alice", ldaptest.Password); err == nil || errors.Is(err, iam.ErrBadPassword) {
 		t.Errorf("unreachable directory: %v", err)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	f := ldaptest.New(t)
+	d, err := ldapauth.New(f.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	alice, err := d.Authenticate(ctx, "alice", ldaptest.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := d.Authenticate(ctx, "carol", ldaptest.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := []ldapauth.Account{
+		{Username: "alice", ExternalID: alice.ExternalID},
+		{Username: "carol", ExternalID: carol.ExternalID},
+		{Username: "alice", ExternalID: "another-id"}, // a former alice whose name was reused
+		{Username: "nobody", ExternalID: "x"},
+		{Username: "twin", ExternalID: "x"},
+		{Username: "*", ExternalID: "x"}, // escaped, so no match rather than everyone
+	}
+	got, err := d.Check(ctx, accounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ldapauth.Status{ldapauth.Active, ldapauth.Active, ldapauth.Gone, ldapauth.Gone, ldapauth.Unknown, ldapauth.Gone}
+	if !slices.Equal(got, want) {
+		t.Errorf("statuses = %v, want %v", got, want)
+	}
+
+	f.Delete(t, "carol")
+	if got, err := d.Check(ctx, accounts[:2]); err != nil || !slices.Equal(got, []ldapauth.Status{ldapauth.Active, ldapauth.Gone}) {
+		t.Errorf("after deleting carol: %v, %v", got, err)
+	}
+
+	// Errors never read as gone users.
+	c := f.Config
+	c.BindPassword = "wrong"
+	d2, _ := ldapauth.New(c)
+	if got, err := d2.Check(ctx, accounts[:1]); err == nil {
+		t.Errorf("wrong service account password: %v", got)
+	}
+	c = f.Config
+	c.UserBaseDN = "ou=missing," + f.Base
+	d3, _ := ldapauth.New(c)
+	if got, err := d3.Check(ctx, accounts[:1]); err == nil {
+		t.Errorf("a missing userBaseDN must be an error, not every user gone: %v", got)
 	}
 }
