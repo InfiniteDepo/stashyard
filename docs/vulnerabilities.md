@@ -148,7 +148,14 @@ stashyard admin vuln check npm-remote lodash/-/lodash-4.17.20.tgz   # one artifa
 stashyard admin vuln package pkg:npm/lodash@4.17.20                 # any package version, stored or not
 stashyard admin vuln report npm-remote -failed -format csv          # every artifact failing the policy
 stashyard admin vuln sbom npm-remote -format cyclonedx              # CycloneDX 1.6 (or spdx: SPDX 2.3)
+stashyard admin vuln sbom npm-remote -package pkg:npm/lodash          # every stored version of one package
+stashyard admin vuln sbom npm-remote -package pkg:npm/lodash@4.17.21  # one version (any qualifiers, e.g. classifiers)
+stashyard admin vuln sbom npm-remote -path lodash/-/lodash-4.17.21.tgz  # one artifact
 ```
+
+The SBOM endpoint takes the same filters (`?package=` and `?path=`), and the portal's artifact page links to the
+SBOM of the artifact's version and of every version of its package. A package is matched by its whole name, and a
+filter that matches nothing returns 404. `vuln report -package` narrows the report the same way.
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
 ([OpenAPI](../api/openapi.yaml)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON

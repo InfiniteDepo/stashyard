@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -308,6 +309,50 @@ func TestVulnerabilityGate(t *testing.T) {
 		t.Errorf("spdx = %s", r.body)
 	}
 	mustDo(t, 400, "GET", a+"/api/v1/repositories/js/sbom?format=xml", "", devAuth)
+
+	// One package, one version of it, or one artifact.
+	type filtered struct {
+		Metadata struct {
+			Component struct{ Name, Version, PURL string }
+		}
+		Components      []struct{ PURL string }
+		Vulnerabilities []struct{ ID string }
+	}
+	sbomOf := func(query string) filtered {
+		t.Helper()
+		var f filtered
+		mustDo(t, 200, "GET", a+"/api/v1/repositories/js/sbom?"+query, "", devAuth).json(t, &f)
+		return f
+	}
+	if f := sbomOf("package=pkg:npm/lodash"); len(f.Components) != 2 || f.Metadata.Component.Name != "lodash" ||
+		f.Metadata.Component.Version != "" || len(f.Vulnerabilities) != 1 {
+		t.Errorf("package SBOM = %+v", f)
+	}
+	if f := sbomOf("package=" + url.QueryEscape("pkg:npm/lodash@4.17.20")); len(f.Components) != 1 ||
+		f.Components[0].PURL != "pkg:npm/lodash@4.17.20" || f.Metadata.Component.Version != "4.17.20" || len(f.Vulnerabilities) != 1 {
+		t.Errorf("version SBOM = %+v", f)
+	}
+	if f := sbomOf("package=" + url.QueryEscape("pkg:npm/lodash@4.17.21")); len(f.Components) != 1 || len(f.Vulnerabilities) != 0 {
+		t.Errorf("clean version SBOM = %+v", f)
+	}
+	if f := sbomOf("path=" + url.QueryEscape(rep.Artifacts[0].Path)); len(f.Components) != 1 {
+		t.Errorf("artifact SBOM = %+v", f)
+	}
+	r = mustDo(t, 200, "GET", a+"/api/v1/repositories/js/sbom?format=spdx&package="+url.QueryEscape("pkg:npm/lodash@4.17.20"), "", devAuth)
+	if !bytes.Contains(r.body, []byte("pkg:npm/lodash@4.17.20")) || bytes.Contains(r.body, []byte("pkg:npm/lodash@4.17.21")) ||
+		!strings.Contains(r.hdr.Get("Content-Disposition"), `js-pkg_npm_lodash_4.17.20-sbom-spdx.json`) {
+		t.Errorf("version SPDX = %s %v", r.body, r.hdr)
+	}
+	// A name is matched whole (no prefixes, and _ and % are not wildcards); nothing matching is a 404.
+	for _, q := range []string{"pkg:npm/lo", "pkg:npm/lodas_", "pkg:npm/%25", "pkg:npm/lodash@9.9.9", "pkg:pypi/lodash"} {
+		mustDo(t, 404, "GET", a+"/api/v1/repositories/js/sbom?package="+url.QueryEscape(q), "", devAuth)
+	}
+	mustDo(t, 404, "GET", a+"/api/v1/repositories/js/sbom?path=nothing-here.tgz", "", devAuth)
+	var onlyLodash struct{ Artifacts []row }
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities?package=pkg:npm/lodash", "", devAuth).json(t, &onlyLodash)
+	if len(onlyLodash.Artifacts) != 2 {
+		t.Errorf("report for one package = %+v", onlyLodash.Artifacts)
+	}
 
 	// A new advisory blocks an already stored version at once, and re-evaluation updates the report.
 	mustDo(t, 200, "PUT", a+"/api/v1/repositories/js", `{"name":"js","format":"generic","kind":"local","anonymousRead":true}`, admin)

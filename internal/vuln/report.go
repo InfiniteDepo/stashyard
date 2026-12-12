@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,12 +38,39 @@ type ReportRow struct {
 	EvaluatedAt *time.Time  `json:"evaluatedAt,omitempty"`
 }
 
-// Report lists artifacts with package coordinates in rp (path order, after `after`), with their stored findings
-// judged by rp's current policy and exceptions. Only failed artifacts are listed if failedOnly.
-func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, limit int, failedOnly bool) ([]ReportRow, error) {
+// ReportFilter selects the artifacts of a report or SBOM.
+type ReportFilter struct {
+	// FailedOnly lists only artifacts failing the policy.
+	FailedOnly bool
+	// Package is a package URL: without a version, every version of the package; with one, that version (with any
+	// qualifiers, such as a Maven classifier).
+	Package string
+	// Path is one artifact's path.
+	Path string
+}
+
+// packagePatterns returns the exact purl and LIKE pattern that select f.Package ("" and "" for any package).
+func (f ReportFilter) packagePatterns() (exact, like string) {
+	p := strings.TrimSpace(f.Package)
+	if p == "" {
+		return "", ""
+	}
+	// A scoped npm name may be written with a bare @; stored purls encode it.
+	p = strings.ReplaceAll(p, "/@", "/%40")
+	esc := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	if strings.Contains(p[strings.LastIndex(p, "/")+1:], "@") {
+		return p, esc.Replace(p) + "?%"
+	}
+	return "", esc.Replace(p) + "@%"
+}
+
+// Report lists artifacts with package coordinates in rp (path order, after `after`) that f selects, with their
+// stored findings judged by rp's current policy and exceptions.
+func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, limit int, f ReportFilter) ([]ReportRow, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
+	exact, like := f.packagePatterns()
 	excs, err := g.exceptions(ctx)
 	if err != nil {
 		return nil, err
@@ -52,8 +80,10 @@ func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, li
 	for len(out) < limit {
 		rows, err := g.store.pool.Query(ctx, "SELECT "+artifact.ColumnsOf("a.")+`, v.findings, v.evaluated_at
 			FROM artifacts a LEFT JOIN artifact_vulns v ON v.artifact_id = a.id AND v.purl = a.purl
-			WHERE a.repository_id = $1 AND a.purl IS NOT NULL AND a.path > $2 ORDER BY a.path LIMIT $3`,
-			rp.ID, after, limit)
+			WHERE a.repository_id = $1 AND a.purl IS NOT NULL AND a.path > $2
+			AND ($4 = '' OR a.path = $4) AND ($6 = '' OR a.purl = $5 OR a.purl LIKE $6)
+			ORDER BY a.path LIMIT $3`,
+			rp.ID, after, limit, f.Path, exact, like)
 		if err != nil {
 			return nil, err
 		}
@@ -79,7 +109,7 @@ func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, li
 				row.Findings, row.Violations, row.MaxSeverity = d.Findings, d.Violations, maxSeverity(fs)
 				row.Status = statusOf(d)
 			}
-			if failedOnly && row.Status != StatusFailed {
+			if f.FailedOnly && row.Status != StatusFailed {
 				continue
 			}
 			out = append(out, row)
@@ -155,23 +185,39 @@ const (
 	SPDX      = "spdx"
 )
 
-// WriteSBOM writes a software bill of materials of rp's artifacts with package coordinates: CycloneDX 1.6 JSON
-// (with known vulnerabilities) or SPDX 2.3 JSON.
-func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, format string) error {
-	rows, err := g.ReportAll(ctx, rp, false)
+// ErrNoMatch means a filtered SBOM selects no artifact.
+var ErrNoMatch = fmt.Errorf("%w: no artifact with package coordinates matches", ErrNotFound)
+
+// WriteSBOM writes a software bill of materials of rp's artifacts with package coordinates that f selects (a
+// package, one version of it, or one artifact): CycloneDX 1.6 JSON (with known vulnerabilities) or SPDX 2.3 JSON.
+func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, format string, f ReportFilter) error {
+	if format != CycloneDX && format != SPDX {
+		return invalid("format must be cyclonedx or spdx")
+	}
+	f.FailedOnly = false
+	rows, err := g.ReportAll(ctx, rp, f)
 	if err != nil {
 		return err
+	}
+	filtered := f.Package != "" || f.Path != ""
+	if filtered && len(rows) == 0 {
+		return ErrNoMatch
+	}
+	subject := ""
+	if filtered {
+		subject = strings.TrimSpace(f.Package)
+		if f.Path != "" {
+			subject = f.Path
+		}
 	}
 	now := g.now().UTC().Format(time.RFC3339)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	switch format {
 	case CycloneDX:
-		return enc.Encode(cycloneDX(rp, rows, now))
-	case SPDX:
-		return enc.Encode(spdxDoc(rp, rows, now))
+		return enc.Encode(cycloneDX(rp, subject, rows, now))
 	}
-	return invalid("format must be cyclonedx or spdx")
+	return enc.Encode(spdxDoc(rp, subject, rows, now))
 }
 
 // MaxReportRows caps whole-repository reports (CSV and SBOMs), which are built in memory.
@@ -182,11 +228,11 @@ var ErrTooManyRows = fmt.Errorf("%w: too many results for one report (more than 
 	httpx.ErrBadRequest, MaxReportRows)
 
 // ReportAll returns every report row of the repository, or ErrTooManyRows past MaxReportRows.
-func (g *Gate) ReportAll(ctx context.Context, rp *repo.Repository, failedOnly bool) ([]ReportRow, error) {
+func (g *Gate) ReportAll(ctx context.Context, rp *repo.Repository, f ReportFilter) ([]ReportRow, error) {
 	var rows []ReportRow
 	after := ""
 	for {
-		page, err := g.Report(ctx, rp, after, 1000, failedOnly)
+		page, err := g.Report(ctx, rp, after, 1000, f)
 		if err != nil {
 			return nil, err
 		}
@@ -201,7 +247,9 @@ func (g *Gate) ReportAll(ctx context.Context, rp *repo.Repository, failedOnly bo
 	}
 }
 
-func cycloneDX(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
+// cycloneDX builds a CycloneDX document of rows; subject names the package or artifact of a filtered SBOM ("" for
+// the whole repository).
+func cycloneDX(rp *repo.Repository, subject string, rows []ReportRow, now string) map[string]any {
 	type ref struct {
 		Ref string `json:"ref"`
 	}
@@ -247,13 +295,30 @@ func cycloneDX(rp *repo.Repository, rows []ReportRow, now string) map[string]any
 		"metadata": map[string]any{
 			"timestamp": now,
 			"tools":     map[string]any{"components": []map[string]string{{"type": "application", "name": "stashyard", "version": buildinfo.Version}}},
-			"component": map[string]string{"type": "application", "name": rp.Name, "bom-ref": "repository:" + rp.Name},
+			"component": sbomComponent(rp, subject),
 		},
 		"components": components, "vulnerabilities": vs,
 	}
 }
 
-func spdxDoc(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
+// sbomComponent is the CycloneDX metadata component: the repository, or the package or artifact in it.
+func sbomComponent(rp *repo.Repository, subject string) map[string]string {
+	if subject == "" {
+		return map[string]string{"type": "application", "name": rp.Name, "bom-ref": "repository:" + rp.Name}
+	}
+	c := map[string]string{"type": "library", "name": subject, "bom-ref": "repository:" + rp.Name + ":" + subject}
+	if pkg, err := ParsePURL(subject); err == nil {
+		c["name"], c["purl"] = pkg.Name, subject
+		if pkg.Version != "" {
+			c["version"] = pkg.Version
+		}
+	} else if pkg, err := ParsePURL(subject + "@0"); err == nil {
+		c["name"], c["purl"] = pkg.Name, subject // a package without a version: every version of it
+	}
+	return c
+}
+
+func spdxDoc(rp *repo.Repository, subject string, rows []ReportRow, now string) map[string]any {
 	pkgs := []map[string]any{}
 	rels := []map[string]string{}
 	for i, r := range rows {
@@ -268,10 +333,14 @@ func spdxDoc(rp *repo.Repository, rows []ReportRow, now string) map[string]any {
 		pkgs = append(pkgs, p)
 		rels = append(rels, map[string]string{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": id})
 	}
+	name := "stashyard-repository-" + rp.Name
+	if subject != "" {
+		name += "-" + subject
+	}
 	return map[string]any{
 		"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
-		"name":              "stashyard-repository-" + rp.Name,
-		"documentNamespace": "https://stashyard.invalid/spdx/" + rp.Name + "/" + now,
+		"name":              name,
+		"documentNamespace": "https://stashyard.invalid/spdx/" + rp.Name + "/" + url.PathEscape(subject) + "/" + now,
 		"creationInfo":      map[string]any{"created": now, "creators": []string{"Tool: stashyard-" + buildinfo.Version}},
 		"packages":          pkgs, "relationships": rels,
 	}

@@ -58,3 +58,13 @@ export function list(s: string): string[] {
 export function plural(n: number, one: string, many = one + "s"): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
+
+/**
+ * Splits a package URL into the package (without version, qualifiers or subpath) and that package at its version
+ * (without qualifiers): the two SBOM scopes of an artifact.
+ */
+export function purlScopes(purl: string): { pkg: string; version: string | null } {
+  const bare = purl.split(/[?#]/)[0] ?? purl;
+  const at = bare.indexOf("@", bare.lastIndexOf("/") + 1);
+  return at < 0 ? { pkg: bare, version: null } : { pkg: bare.slice(0, at), version: bare };
+}

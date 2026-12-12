@@ -2,7 +2,7 @@
 
 import { apiPath, api, artifactURL, qs, request } from "../api";
 import { Await, Badge, Empty, Notice, Page, Table, confirmed } from "../components";
-import { bytes, date, relative } from "../format";
+import { bytes, date, purlScopes, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { Artifact, Decision, Repository } from "../types";
@@ -108,6 +108,10 @@ export function ArtifactPage({ name }: { name: string }) {
                   <dd>
                     <code>{a.purl}</code>
                   </dd>
+                  <dt>SBOM</dt>
+                  <dd>
+                    <SBOMLinks repo={name} purl={a.purl} />
+                  </dd>
                 </>
               )}
               {a.licenses && (
@@ -204,5 +208,28 @@ export function ArtifactPage({ name }: { name: string }) {
         )}
       </Await>
     </Page>
+  );
+}
+
+/** Links to the SBOM of an artifact's package version and of every version of the package. */
+function SBOMLinks({ repo, purl }: { repo: string; purl: string }) {
+  const { pkg, version } = purlScopes(purl);
+  const href = (p: string, format: string) =>
+    apiPath`/repositories/${repo}/sbom` + qs({ package: p, format });
+  const scopes: [string, string][] = version
+    ? [
+        ["this version", version],
+        ["all versions", pkg],
+      ]
+    : [["this package", pkg]];
+  return (
+    <ul className="inline">
+      {scopes.map(([label, p]) => (
+        <li key={label}>
+          {label}: <a href={"/api/v1" + href(p, "cyclonedx")}>CycloneDX</a> ·{" "}
+          <a href={"/api/v1" + href(p, "spdx")}>SPDX</a>
+        </li>
+      ))}
+    </ul>
   );
 }
