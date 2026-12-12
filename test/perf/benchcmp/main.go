@@ -3,7 +3,9 @@
 // Command benchcmp compares two `go test -bench` outputs, a base and a head run on the same machine, and fails on
 // a large regression (docs/performance.md). For each benchmark it takes the median over the runs (-count) and
 // fails when the head is more than -time times slower than the base, or allocates more than -allocs times as
-// often. Benchmarks missing from the base (new ones, or a base without benchmarks) are reported and pass.
+// often (when both runs report allocations). Benchmarks missing from the base (new ones, or a missing or empty
+// base file, for a target branch without benchmarks) are reported and pass; a base file with output but no
+// benchmark results is a failed run, and an error.
 //
 //	go run ./test/perf/benchcmp base.txt head.txt
 package main
@@ -71,6 +73,8 @@ func median(v []float64) float64 {
 	return (s[len(s)/2-1] + s[len(s)/2]) / 2
 }
 
+// load parses a benchmark output file. A missing or empty file has no benchmarks; a file with output but no
+// benchmark lines is an error, since that is a failed or broken run and not a run without benchmarks.
 func load(path string) (map[string]*result, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: the caller names the files to compare.
 	if os.IsNotExist(err) {
@@ -80,7 +84,24 @@ func load(path string) (map[string]*result, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return parse(f)
+	return loadFrom(f, path)
+}
+
+func loadFrom(r io.Reader, name string) (map[string]*result, error) {
+	var text strings.Builder
+	res, err := parse(io.TeeReader(r, &text))
+	if err == nil && len(res) == 0 && strings.TrimSpace(text.String()) != "" {
+		err = fmt.Errorf("%s has output but no benchmark results", name)
+	}
+	return res, err
+}
+
+// count formats a median allocation count, or nothing when the run did not report allocations.
+func count(v []float64) string {
+	if len(v) == 0 {
+		return ""
+	}
+	return strconv.FormatFloat(median(v), 'f', 0, 64)
 }
 
 // compare writes a Markdown table to w and returns the regressions.
@@ -98,18 +119,20 @@ func compare(w io.Writer, base, head map[string]*result, maxTime, maxAllocs floa
 		hn, ha := median(h.ns), median(h.allocs)
 		b, ok := base[n]
 		if !ok || len(b.ns) == 0 {
-			_, _ = fmt.Fprintf(w, "| %s | | %.0f | | | %.0f | no baseline |\n", n, hn, ha)
+			_, _ = fmt.Fprintf(w, "| %s | | %.0f | | | %s | no baseline |\n", n, hn, count(h.allocs))
 			continue
 		}
 		bn, ba := median(b.ns), median(b.allocs)
 		ratio := hn / bn
 		verdict := "ok"
-		// A few allocations of slack, so a tiny count can grow by one or two without failing.
-		if ratio > maxTime || ha > ba*maxAllocs+5 {
+		// Allocations are compared only when both runs report them (-benchmem or b.ReportAllocs), with a few
+		// allocations of slack, so a tiny count can grow by one or two without failing.
+		allocsUp := len(b.allocs) > 0 && len(h.allocs) > 0 && ha > ba*maxAllocs+5
+		if ratio > maxTime || allocsUp {
 			verdict = "REGRESSION"
 			failed = append(failed, n)
 		}
-		_, _ = fmt.Fprintf(w, "| %s | %.0f | %.0f | %.2fx | %.0f | %.0f | %s |\n", n, bn, hn, ratio, ba, ha, verdict)
+		_, _ = fmt.Fprintf(w, "| %s | %.0f | %.0f | %.2fx | %s | %s | %s |\n", n, bn, hn, ratio, count(b.allocs), count(h.allocs), verdict)
 	}
 	return failed
 }

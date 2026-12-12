@@ -1,13 +1,15 @@
 # Performance
 
-Requirements §12 sets the phase 1 targets; this page says how they are measured. Everything runs against
-in-process nodes (`internal/app`) backed by a real PostgreSQL and filesystem storage, so no compose stack is
-needed, and the client and the node share one machine (and its CPUs).
+Requirements §12 sets the phase 1 targets; this page says how they are measured. Everything runs from
+`go test` in `internal/app` against a real PostgreSQL and filesystem storage, so no compose stack is needed. The
+load test runs its node as a separate process limited to 2 CPUs (`GOMAXPROCS=2`), the node size of §12 ("100+
+concurrent clients pulling images per node with 2 vCPU / 4 GB RAM"); the clients run in the test process on the
+machine's other CPUs.
 
 | Target (§12) | Check | Threshold |
 |---|---|---|
 | p99 of a cache-hit metadata request < 50 ms | `TestPerfConcurrentPulls`, paced phase | p99 < `STASHYARD_PERF_P99_MS` (50) for image manifests and cached npm packuments |
-| 100+ concurrent clients pulling images | `TestPerfConcurrentPulls`, both phases | 100 clients (`STASHYARD_PERF_CLIENTS`), no failed request |
+| 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM | `TestPerfConcurrentPulls`, both phases, node with `GOMAXPROCS=2` (`STASHYARD_PERF_NODE_CPUS`) | 100 clients (`STASHYARD_PERF_CLIENTS`), no failed request, node peak RSS < 4 GiB; saturated metadata p99 < `STASHYARD_PERF_SATURATED_P99_MS` (100) |
 | Blobs stream with constant memory; multi-GB chunked uploads work | `TestPerfLargeBlobMemory` | heap growth < `STASHYARD_PERF_MEM_MB` (64 MiB) during upload and download, digest verified |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
 
@@ -33,16 +35,32 @@ out. Do not run them with `-race`: it slows everything down several times.
 
 ## What is measured
 
-**Concurrent pulls** (`TestPerfConcurrentPulls`). One node holds an image in a local Docker repository and has
+**Concurrent pulls** (`TestPerfConcurrentPulls`). The test starts a node in a child process (the test binary
+re-run as `TestPerfNodeProcess`) with `GOMAXPROCS=2` and a pool of 32 database connections, the default. The node
+holds an image in a local Docker repository and has
 already cached an npm packument and a file from a fake upstream. Each of 100 clients repeats a pull: the image
 manifest, the packument and the 1 MiB layer, each a separate request on keep-alive connections.
 
 - *Paced*: each client pulls 5 times a second (`STASHYARD_PERF_RATE`), 1,500 requests a second in all, for
   `STASHYARD_PERF_REQUESTS` pulls (default 50). The p99 of both metadata requests is gated at 50 ms.
-- *Saturated*: the same clients pull back to back. This measures capacity (requests per second); latency there
-  is queueing (100 clients divided by the throughput), so it is logged but not gated. Every request must succeed.
+- *Saturated*: the same clients pull back to back, so 100 requests are always in flight. This measures capacity
+  (requests per second). The p99 of both metadata requests is gated at `STASHYARD_PERF_SATURATED_P99_MS`, 100 ms
+  by default and in CI, so a contention regression that only shows under full load fails.
 
-The log lists p50, p95, p99 and max per request kind, and the request rate.
+Every request must succeed in both phases, and the node's peak RSS (`VmHWM`, Linux) must stay under 4 GiB. The
+log lists p50, p95, p99 and max per request kind, the request rate and the node's peak RSS.
+
+Why 100 ms for the saturated phase, and not the 50 ms of the paced one: with 100 requests always in flight,
+latency is mostly queueing, and by Little's law the mean is 100 divided by the throughput. A 2-CPU node serves
+about 8,500 requests a second on a developer machine, so the mean is about 12 ms (measured p50 10 ms). The p99 adds
+the tail of that queue, GC pauses and the database, and varied from 20 to 53 ms over ten local runs, with the
+same results under a 4-CPU quota like a GitHub runner's. A 50 ms gate would fail some runs with no change in the
+code. 100 ms is about twice the worst run, headroom for slower shared runners. The gate catches regressions that
+stretch the tail: requests waiting on a lock, an exhausted connection pool, long GC pauses. It does not catch
+every throughput loss. Putting back the per-download `UPDATE` of one hot row, which batched download counters
+replaced, cut throughput to about 2,900 requests a second, raised p50 from 10 to about 30 ms, and left p99 at
+50–60 ms, inside the bound. `BenchmarkHotPaths` is what fails on that change (manifest 8 µs to 560 µs per op,
+70x), so the two checks together cover both kinds of regression.
 
 **Large blobs** (`TestPerfLargeBlobMemory`). A blob of `STASHYARD_PERF_BLOB_MB` (512 MiB on PRs, 4 GiB nightly) is
 generated while it is sent, never stored in the repository or held in memory. It goes to a Docker repository as
@@ -69,7 +87,9 @@ a whole blob. In practice both transfers stay within a few MiB.
   more than 2x the time per op or 1.5x the allocations per op. Both runs share the runner, so the comparison does
   not depend on which machine GitHub assigns, and no baseline file has to be kept up to date; the limits are wide
   because shared runners are noisy, so only large regressions fail. Allocation counts barely vary between runs,
-  which makes them the sharper signal. A target branch without the benchmarks gives no baseline, and the
-  comparison passes. The table is in the job summary.
+  which makes them the sharper signal, and they are compared only when both runs report them. The base run is
+  skipped only when the target branch has no `BenchmarkHotPaths` (`git grep`); then there is no baseline and the
+  comparison passes. Otherwise a failed base run fails the job, and `benchcmp` rejects a base file that has
+  output but no benchmark results. The table is in the job summary.
 - **Nightly** (`Performance, full run` in `nightly.yml`): 300 pulls per client, the 4 GiB blob, and the
   benchmarks with `-count 10` at 2 s each. Results are in the job summary and the `perf-results` artifact.

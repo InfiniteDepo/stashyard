@@ -3,16 +3,22 @@
 package app_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"runtime"
 	"slices"
 	"strconv"
@@ -22,7 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/app"
 	"github.com/infinitedepo/stashyard/internal/config"
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 )
 
 // The performance tests (docs/performance.md) run only with STASHYARD_PERF=1, without the race detector.
@@ -47,10 +55,9 @@ var perfClient = &http.Client{Transport: &http.Transport{
 	MaxIdleConns: 1000, MaxIdleConnsPerHost: 1000, IdleConnTimeout: time.Minute, DisableCompression: true,
 }}
 
-// fixture is one node with a pushed image in a local Docker repository and a remote npm repository and a remote
-// generic repository whose metadata and file are already cached.
+// fixture is a node's test data: a pushed image in a local Docker repository, and a remote npm repository and a
+// remote generic repository whose metadata and file are already cached.
 type fixture struct {
-	node     *node
 	manifest string // URL of the image manifest (by tag)
 	layer    string // URL of the image's 1 MiB layer blob
 	packument,
@@ -59,13 +66,13 @@ type fixture struct {
 	layerSize int
 }
 
-func newFixture(tb testing.TB) *fixture {
+// newFixture sets up the fixture's repositories on the node at base.
+func newFixture(tb testing.TB, base string) *fixture {
 	tb.Helper()
-	nodes := clusterWith(tb, 1, func(c *config.Config) { c.Database.MaxConns = 32 }) // the production default
-	n := nodes[0]
 	// Before the node shuts down: connections that never carried a request would hold up its shutdown.
 	tb.Cleanup(perfClient.CloseIdleConnections)
-	f := &fixture{node: n, layerSize: 1 << 20}
+	n := &node{url: base}
+	f := &fixture{layerSize: 1 << 20}
 
 	createRepo(tb, n.url, `{"name":"perf-images","format":"docker","kind":"local","anonymousRead":true}`)
 	config := []byte(`{"architecture":"amd64","os":"linux"}`)
@@ -209,36 +216,153 @@ func logLatencies(t *testing.T, phase string, lat [][]time.Duration, elapsed tim
 	t.Logf("%s: %d requests in %v, %.0f requests/s", phase, total, elapsed.Round(time.Millisecond), float64(total)/elapsed.Seconds())
 }
 
-// TestPerfConcurrentPulls runs STASHYARD_PERF_CLIENTS concurrent clients (default 100) against one node. Each pull
-// is three requests: an image manifest, a cached npm packument (both cache-hit metadata) and the image's 1 MiB layer.
+// TestPerfConcurrentPulls runs STASHYARD_PERF_CLIENTS concurrent clients (default 100) against one node in its
+// own process, limited like the small node of requirements §12 ("100+ concurrent clients pulling images per node
+// with 2 vCPU / 4 GB RAM"): GOMAXPROCS=STASHYARD_PERF_NODE_CPUS (default 2) and a 4 GiB peak RSS bound. The
+// clients run in this process, on the other CPUs. Each pull is three requests: an image manifest, a cached npm
+// packument (both cache-hit metadata) and the image's 1 MiB layer.
 //
 //   - Paced: every client pulls STASHYARD_PERF_RATE times a second (default 5, so 100 clients make 1500 requests
 //     a second), STASHYARD_PERF_REQUESTS times (default 50). The p99 of each kind of metadata request must be under
 //     STASHYARD_PERF_P99_MS (default 50): the latency target of requirements §12.
-//   - Saturated: the same clients pull back to back, which measures the node's capacity. Latency there is
-//     queueing (clients / throughput), so it is reported, not gated; every request must still succeed.
+//   - Saturated: the same clients pull back to back, so 100 requests are always in flight. The p99 of each kind of
+//     metadata request must be under STASHYARD_PERF_SATURATED_P99_MS (default 100; docs/performance.md explains
+//     the headroom), which catches contention that only shows under full load.
+//
+// Every request must succeed in both phases.
 func TestPerfConcurrentPulls(t *testing.T) {
 	perfEnabled(t)
-	f := newFixture(t)
+	base, pid := perfNode(t)
+	f := newFixture(t, base)
 	clients, rounds := envInt("STASHYARD_PERF_CLIENTS", 100), envInt("STASHYARD_PERF_REQUESTS", 50)
 	rate := envInt("STASHYARD_PERF_RATE", 5)
-	limit := time.Duration(envInt("STASHYARD_PERF_P99_MS", 50)) * time.Millisecond
+	ms := func(name string, def int) time.Duration { return time.Duration(envInt(name, def)) * time.Millisecond }
 
-	lat, failed, elapsed := pullLoad(t, f, clients, rounds, time.Second/time.Duration(rate))
-	logLatencies(t, "paced", lat, elapsed)
-	for i := range 2 {
-		if p99 := percentile(lat[i], .99); p99 > limit {
-			t.Errorf("%s: p99 %v over the %v target", pullKinds[i], p99, limit)
+	for _, phase := range []struct {
+		name     string
+		interval time.Duration
+		limit    time.Duration
+	}{
+		{"paced", time.Second / time.Duration(rate), ms("STASHYARD_PERF_P99_MS", 50)},
+		{"saturated", 0, ms("STASHYARD_PERF_SATURATED_P99_MS", 100)},
+	} {
+		lat, failed, elapsed := pullLoad(t, f, clients, rounds, phase.interval)
+		logLatencies(t, phase.name, lat, elapsed)
+		for i := range 2 {
+			if p99 := percentile(lat[i], .99); p99 > phase.limit {
+				t.Errorf("%s: %s: p99 %v over the %v bound", phase.name, pullKinds[i], p99, phase.limit)
+			}
+		}
+		if failed > 0 {
+			t.Errorf("%s: %d requests failed", phase.name, failed)
 		}
 	}
-	if failed > 0 {
-		t.Errorf("paced: %d requests failed", failed)
-	}
 
-	lat, failed, elapsed = pullLoad(t, f, clients, rounds, 0)
-	logLatencies(t, "saturated", lat, elapsed)
-	if failed > 0 {
-		t.Errorf("saturated: %d requests failed", failed)
+	if rss, ok := peakRSS(pid); ok {
+		t.Logf("node peak RSS %.0f MiB", float64(rss)/(1<<20))
+		if rss > 4<<30 {
+			t.Errorf("node peak RSS %.0f MiB, over the 4 GiB of requirements §12", float64(rss)/(1<<20))
+		}
+	}
+}
+
+// peakRSS reads a process's peak resident set size (Linux only).
+func peakRSS(pid int) (uint64, bool) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, false
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmHWM:"); ok {
+			kb, err := strconv.ParseUint(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "kB")), 10, 64)
+			return kb << 10, err == nil
+		}
+	}
+	return 0, false
+}
+
+const perfNodeURL = "STASHYARD_PERF_NODE_URL="
+
+// perfNode starts a node in a child process (this test binary, running TestPerfNodeProcess) with GOMAXPROCS set to
+// STASHYARD_PERF_NODE_CPUS (default 2), and returns its base URL and process ID. It stops when the test ends.
+func perfNode(t *testing.T) (string, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPerfNodeProcess$", "-test.count=1") //nolint:gosec // G204: this test binary
+	cmd.Env = append(os.Environ(),
+		"STASHYARD_PERF_NODE=1",
+		"STASHYARD_PERF_NODE_DB="+dbtest.URL(t),
+		"STASHYARD_PERF_NODE_DATA="+t.TempDir(),
+		"GOMAXPROCS="+strconv.Itoa(envInt("STASHYARD_PERF_NODE_CPUS", 2)))
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		perfClient.CloseIdleConnections()
+		_ = cmd.Process.Signal(os.Interrupt)
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	urlc := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if u, ok := strings.CutPrefix(sc.Text(), perfNodeURL); ok {
+				urlc <- u
+			}
+		}
+		close(urlc)
+	}()
+	select {
+	case u, ok := <-urlc:
+		if !ok {
+			t.Fatal("the node process exited before it listened")
+		}
+		return u, cmd.Process.Pid
+	case <-time.After(60 * time.Second):
+		t.Fatal("the node process did not start listening within a minute")
+	}
+	return "", 0
+}
+
+// TestPerfNodeProcess is the node process of perfNode, not a test of its own: it serves until interrupted.
+func TestPerfNodeProcess(t *testing.T) {
+	if os.Getenv("STASHYARD_PERF_NODE") != "1" {
+		t.Skip("the node process of TestPerfConcurrentPulls")
+	}
+	cfg := config.Default()
+	cfg.Node.ID = "perf-node"
+	cfg.Database.URL = os.Getenv("STASHYARD_PERF_NODE_DB")
+	cfg.Database.MaxConns = 32 // the production default
+	cfg.Storage.Filesystem.Path = os.Getenv("STASHYARD_PERF_NODE_DATA")
+	cfg.Auth.BootstrapToken = token
+	cfg.Secrets.Key = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	cfg.Server.ShutdownTimeout = 5 * time.Second
+	cfg.Vulnerabilities.OSV.URL = ""
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	a, err := app.New(ctx, cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("%shttp://%s\n", perfNodeURL, ln.Addr()) //nolint:forbidigo // read by perfNode
+	if err := a.Run(ctx, ln); err != nil {
+		t.Error(err)
 	}
 }
 

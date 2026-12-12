@@ -9,12 +9,14 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/config"
 )
 
 // BenchmarkHotPaths measures the request paths clients hit most, through one in-process node (docs/performance.md).
 // The node is set up once; every sub-benchmark runs clients in parallel (GOMAXPROCS goroutines).
 func BenchmarkHotPaths(b *testing.B) {
-	f := newFixture(b)
+	f := newFixture(b, clusterWith(b, 1, func(c *config.Config) { c.Database.MaxConns = 32 })[0].url)
 	get := func(url string, size int64) func(*testing.B) {
 		return func(b *testing.B) {
 			if size > 0 {
