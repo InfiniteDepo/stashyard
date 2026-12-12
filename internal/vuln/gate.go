@@ -224,14 +224,11 @@ func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artif
 	return g.Evaluate(ctx, rp, s)
 }
 
-// distroTypes are the package URL types of distribution packages, whose advisories are per release.
-var distroTypes = map[string]bool{"deb": true, "apk": true, "rpm": true}
-
 // unplaced counts, and logs (once an hour per repository), a download of a distribution package whose package URL
 // names no release: the gate has no advisories for it, so it is served unchecked.
 func (g *Gate) unplaced(rp *repo.Repository, a *artifact.Artifact) {
 	p, err := packageurl.FromString(a.PURL)
-	if err != nil || !distroTypes[p.Type] {
+	if err != nil || !distroType(p.Type) {
 		return
 	}
 	metrics.VulnUnplaced.WithLabelValues(rp.Name, p.Type).Inc()

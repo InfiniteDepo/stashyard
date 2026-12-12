@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	gem "github.com/aquasecurity/go-gem-version"
 	npm "github.com/aquasecurity/go-npm-version/pkg"
@@ -45,28 +46,52 @@ type Package struct {
 // Display is "name@version" for messages.
 func (p Package) Display() string { return p.Name + "@" + p.Version }
 
-// purlTypes maps package URL types to OSV ecosystems that need no distribution qualifier.
-var purlTypes = map[string]string{
-	"npm":      "npm",
-	"pypi":     "PyPI",
-	"maven":    "Maven",
-	"gem":      "RubyGems",
-	"golang":   "Go",
-	"nuget":    "NuGet",
-	"cargo":    "crates.io",
-	"composer": "Packagist",
-	"conan":    "ConanCenter",
-	"pub":      "Pub",
-	"swift":    "SwiftURL",
-	"cran":     "CRAN",
-	"hex":      "Hex",
+// PURLType tells the gate how to check the packages of one package URL type: the OSV ecosystem whose advisories
+// apply, and the names OSV gives them. Each format registers the types of the packages it serves, at init time
+// (RegisterPURLType).
+type PURLType struct {
+	// Type is the package URL type, e.g. "npm".
+	Type string
+	// Ecosystem is the OSV ecosystem of a type that needs no distribution qualifier, e.g. "PyPI".
+	Ecosystem string
+	// Release returns the OSV ecosystem of a distribution package, whose advisories are per release, from its
+	// package URL's namespace and distro qualifier, e.g. "Debian:12". It is set instead of Ecosystem.
+	Release func(namespace, distro string) (string, error)
+	// NamespaceSep joins a package URL's namespace and name into the name OSV gives the package, e.g. ":" for
+	// Maven's group and artifact. Empty means OSV names the package by its name alone.
+	NamespaceSep string
 }
 
-var debianCodenames = map[string]string{
-	"buster": "10", "bullseye": "11", "bookworm": "12", "trixie": "13", "forky": "14",
+var (
+	purlMu sync.RWMutex
+	// purlTypes holds the registered types. Hex has no format; its package URLs come from SBOMs and generic
+	// repositories.
+	purlTypes = map[string]PURLType{"hex": {Type: "hex", Ecosystem: "Hex"}}
+)
+
+// RegisterPURLType adds a package URL type. It panics on duplicates, which are programming errors.
+func RegisterPURLType(t PURLType) {
+	purlMu.Lock()
+	defer purlMu.Unlock()
+	if _, dup := purlTypes[t.Type]; dup {
+		panic("package URL type registered twice: " + t.Type)
+	}
+	purlTypes[t.Type] = t
 }
 
-var distroVersionRE = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
+func purlType(typ string) (PURLType, bool) {
+	purlMu.RLock()
+	defer purlMu.RUnlock()
+	t, ok := purlTypes[typ]
+	return t, ok
+}
+
+// distroType reports whether typ is the package URL type of distribution packages, whose advisories are per
+// release.
+func distroType(typ string) bool {
+	t, ok := purlType(typ)
+	return ok && t.Release != nil
+}
 
 // ParsePURL turns a package URL into a Package. Distribution packages (deb, apk, rpm) need a distro qualifier
 // naming the release, e.g. pkg:deb/debian/openssl@3.0.15-1?distro=debian-12.
@@ -82,35 +107,22 @@ func ParsePURL(s string) (Package, error) {
 	if epoch := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && epoch != "" && epoch != "0" && !strings.Contains(p.Version, ":") {
 		out.Version = epoch + ":" + p.Version // OSV writes RPM versions with their epoch, e.g. 1:3.0.7-24.el9
 	}
-	name := p.Name
-	if p.Namespace != "" {
-		switch p.Type {
-		case "maven":
-			name = p.Namespace + ":" + p.Name
-		case "npm", "golang", "composer", "swift":
-			name = p.Namespace + "/" + p.Name
-		}
+	t, ok := purlType(p.Type)
+	if !ok {
+		return Package{}, fmt.Errorf("%w %q", ErrUnsupported, p.Type)
 	}
-	distro := p.Qualifiers.Map()["distro"]
-	if eco, ok := purlTypes[p.Type]; ok {
-		out.Ecosystem = eco
-	} else {
-		switch p.Type {
-		case "deb":
-			out.Ecosystem, err = debEcosystem(p.Namespace, distro)
-		case "apk":
-			out.Ecosystem, err = apkEcosystem(p.Namespace, distro)
-		case "rpm":
-			out.Ecosystem, err = rpmEcosystem(p.Namespace, distro)
-		default:
-			err = fmt.Errorf("%w %q", ErrUnsupported, p.Type)
-		}
-		if err != nil {
+	name := p.Name
+	if p.Namespace != "" && t.NamespaceSep != "" {
+		name = p.Namespace + t.NamespaceSep + p.Name
+	}
+	out.Ecosystem = t.Ecosystem
+	if t.Release != nil {
+		if out.Ecosystem, err = t.Release(p.Namespace, p.Qualifiers.Map()["distro"]); err != nil {
 			return Package{}, err
 		}
 	}
 	out.Name = NormalizeName(out.Ecosystem, name)
-	if distroTypes[p.Type] {
+	if t.Release != nil {
 		src, srcVer, _ := strings.Cut(p.Qualifiers.Map()["upstream"], "@")
 		if src = sourceName(p.Type, src); src != "" && (src != out.Name || srcVer != "") {
 			out.Source, out.SourceVersion = NormalizeName(out.Ecosystem, src), srcVer
@@ -155,51 +167,6 @@ func (p Package) matchNames() []string {
 		}
 	}
 	return []string{p.Name}
-}
-
-func debEcosystem(ns, distro string) (string, error) {
-	d := strings.TrimPrefix(strings.TrimPrefix(distro, "debian-"), "ubuntu-")
-	switch ns {
-	case "debian":
-		if v, ok := debianCodenames[d]; ok {
-			d = v
-		}
-		if m := distroVersionRE.FindString(d); m != "" {
-			return "Debian:" + strings.Split(m, ".")[0], nil
-		}
-	case "ubuntu":
-		if m := distroVersionRE.FindString(d); m != "" && strings.Contains(m, ".") {
-			return "Ubuntu:" + m, nil
-		}
-	default:
-		return "", fmt.Errorf("%w: deb namespace %q (debian and ubuntu are supported)", ErrUnsupported, ns)
-	}
-	return "", fmt.Errorf("%w: pkg:deb needs a distro qualifier with the release, e.g. distro=debian-12", ErrUnsupported)
-}
-
-func apkEcosystem(ns, distro string) (string, error) {
-	if ns != "alpine" {
-		return "", fmt.Errorf("%w: apk namespace %q (alpine is supported)", ErrUnsupported, ns)
-	}
-	d := strings.TrimPrefix(strings.TrimPrefix(distro, "alpine-"), "v")
-	parts := strings.Split(d, ".")
-	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("%w: pkg:apk needs a distro qualifier with the release, e.g. distro=3.20.3", ErrUnsupported)
-	}
-	return "Alpine:v" + parts[0] + "." + parts[1], nil
-}
-
-func rpmEcosystem(ns, distro string) (string, error) {
-	names := map[string]string{"almalinux": "AlmaLinux", "rocky": "Rocky Linux", "rocky-linux": "Rocky Linux"}
-	eco, ok := names[ns]
-	if !ok {
-		return "", fmt.Errorf("%w: rpm namespace %q (almalinux and rocky are supported)", ErrUnsupported, ns)
-	}
-	m := distroVersionRE.FindString(distro)
-	if m == "" {
-		return "", fmt.Errorf("%w: pkg:rpm needs a distro qualifier with the release, e.g. distro=almalinux-9", ErrUnsupported)
-	}
-	return eco + ":" + strings.Split(m, ".")[0], nil
 }
 
 var pypiSep = regexp.MustCompile(`[-_.]+`)
