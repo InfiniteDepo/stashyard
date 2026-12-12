@@ -14,6 +14,8 @@ x-live-node: &live-node
   NO_PROXY: postgres,azurite,stashyard-1,stashyard-2,lb,fakeupstream,localhost,127.0.0.1
   # Added to the system roots (Go reads every certificate in these directories).
   SSL_CERT_DIR: /etc/ssl/certs:/live-ca
+  # The advisory feeds of the formats with a vulnerable fixture in packages.json (the evaluation stack has three).
+  STASHYARD_OSV_FEEDS: ${STASHYARD_OSV_FEEDS:-npm,PyPI,Maven,Go,crates.io,NuGet,RubyGems,Packagist,Pub,CRAN}
   # A short metadata TTL is set per repository by the tests; nothing else differs from the evaluation stack.
 
 services:

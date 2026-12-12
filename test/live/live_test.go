@@ -10,7 +10,8 @@
 //	go test -tags live -count=1 -timeout 60m -v ./test/live/...
 //
 // STASHYARD_LIVE_SET=full runs every package in packages.json (nightly); the default runs those marked "pr".
-// STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker).
+// STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker, and those the
+// formats_*_test.go files register).
 package live
 
 import (
@@ -48,7 +49,7 @@ var (
 	proxy   = env("STASHYARD_LIVE_PROXY", "http://127.0.0.1:8091")
 	token   = env("STASHYARD_BOOTSTRAP_TOKEN", "local-dev-token")
 	set     = env("STASHYARD_LIVE_SET", "pr")
-	formats = env("STASHYARD_LIVE_FORMATS", "npm,pypi,maven,docker")
+	formats = env("STASHYARD_LIVE_FORMATS", "npm,pypi,maven,docker,gradle,rubygems,go,nuget,cargo,helm,composer,conda,cran,pub")
 	run     = func() string { b := make([]byte, 3); _, _ = rand.Read(b); return hex.EncodeToString(b) }()
 	admin   = map[string]string{"Authorization": "Bearer " + token}
 	client  = &http.Client{Timeout: 10 * time.Minute}
@@ -68,7 +69,13 @@ type pkg struct {
 	Name       string `json:"name"`
 	Version    string `json:"version"`
 	Classifier string `json:"classifier"`
-	PR         bool   `json:"pr"`
+	// Upstream is the package's upstream, for formats whose packages come from more than one (Helm, Gradle).
+	Upstream string `json:"upstream"`
+	// Plugin is a Gradle plugin's ID, when the package is the plugin's implementation.
+	Plugin string `json:"plugin"`
+	// FileHosts are the remote's fileHosts, for upstreams that serve files from another host (Helm charts on GitHub).
+	FileHosts []string `json:"fileHosts"`
+	PR        bool     `json:"pr"`
 }
 
 type vulnerable struct {
@@ -76,6 +83,9 @@ type vulnerable struct {
 	Blocked string `json:"blocked"`
 	CVE     string `json:"cve"`
 	Fixed   string `json:"fixed"`
+	// Severities, when set, are the severities the repository blocks, for ecosystems whose advisories carry no
+	// severity (CRAN); the default policy blocks critical and high.
+	Severities []string `json:"severities"`
 }
 
 type packageList struct {
@@ -84,17 +94,26 @@ type packageList struct {
 	Maven      []pkg                 `json:"maven"`
 	Docker     []pkg                 `json:"docker"`
 	Vulnerable map[string]vulnerable `json:"vulnerable"`
+	// lists holds every format's packages by its key, for the formats registered in moreFormats.
+	lists map[string][]pkg
 }
+
+// moreFormats are the formats defined in the formats_*_test.go files, by their key in packages.json.
+var moreFormats = map[string]func() *format{}
 
 // file is one downloaded file, as the client saw it.
 type file struct {
 	name                 string
 	sha1, sha256, sha512 string
+	// extra is a checksum of the format's own the client reported (Go's h1: hash, CRAN's MD5).
+	extra string
 }
 
 // format is what the shared checks need to know about one package format.
 type format struct {
 	name string
+	// repoFormat is the repository format, when it is not name (Gradle uses Maven repositories).
+	repoFormat string
 	// cut lists the upstream hosts (and their subdomains) cut off to prove a download comes from cache.
 	cut []string
 	// setup creates the run's remote repository for a package (docker has one per registry) and returns its name.
@@ -124,7 +143,29 @@ func loadPackages(t *testing.T) packageList {
 	if err := json.Unmarshal(b, &l); err != nil {
 		t.Fatal(err)
 	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	l.lists = map[string][]pkg{}
+	for name := range moreFormats {
+		var list []pkg
+		if raw[name] != nil {
+			if err := json.Unmarshal(raw[name], &list); err != nil {
+				t.Fatalf("packages.json %s: %v", name, err)
+			}
+		}
+		l.lists[name] = list
+	}
 	return l
+}
+
+// kind is the format of f's repositories.
+func (f *format) kind() string {
+	if f.repoFormat != "" {
+		return f.repoFormat
+	}
+	return f.name
 }
 
 func selected(list []pkg) []pkg {
@@ -272,6 +313,12 @@ func TestLive(t *testing.T) {
 		"maven":  {mavenFormat(), l.Maven},
 		"docker": {dockerFormat(), l.Docker},
 	}
+	for name, mk := range moreFormats {
+		all[name] = struct {
+			f    *format
+			pkgs []pkg
+		}{mk(), l.lists[name]}
+	}
 	for name := range strings.SplitSeq(formats, ",") {
 		e, ok := all[name]
 		if !ok {
@@ -380,7 +427,7 @@ func artifacts(t *testing.T, repo string) map[string]bool {
 func singleFlight(t *testing.T, f *format, p pkg) {
 	repo := "sf-" + f.name + "-" + run
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
-		"vulnerabilities":{"mode":"report-only"}}`, repo, f.name, f.remoteJSON(p)))
+		"vulnerabilities":{"mode":"report-only"}}`, repo, f.kind(), f.remoteJSON(p)))
 	u, suffix := f.fileURL(t, repo, p)
 	since := proxySeq(t)
 	var wg sync.WaitGroup
@@ -410,7 +457,7 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 	repo := "ttl-" + f.name + "-" + run
 	remote := strings.TrimSuffix(f.remoteJSON(p), "}") + `,"metadataTTL":"3s"}`
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
-		"vulnerabilities":{"mode":"report-only"}}`, repo, f.name, remote))
+		"vulnerabilities":{"mode":"report-only"}}`, repo, f.kind(), remote))
 	u, suffix := f.metadataURL(t, repo, p)
 	hdr := acceptFor(f)
 	since := proxySeq(t)
@@ -443,8 +490,13 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 func vulnerableBlocked(t *testing.T, f *format, v vulnerable) {
 	repo := "gate-" + f.name + "-" + run
 	p := pkg{Name: v.Name, Version: v.Blocked}
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s}`,
-		repo, f.name, f.remoteJSON(p)))
+	policy := ""
+	if len(v.Severities) > 0 {
+		b, _ := json.Marshal(v.Severities)
+		policy = fmt.Sprintf(`,"vulnerabilities":{"mode":"block","severities":%s}`, b)
+	}
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s%s}`,
+		repo, f.kind(), f.remoteJSON(p), policy))
 	u, _ := f.fileURL(t, repo, p)
 	deadline := time.Now().Add(advisoryWait)
 	for {

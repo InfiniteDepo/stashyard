@@ -230,9 +230,9 @@ jobs:
         shell: bash # -o pipefail, so the command and not tee decides
 
   live:
-    name: Live upstreams (npm, PyPI, Maven, OCI registries through a recording proxy)
+    name: Live upstreams (npm, PyPI, Maven, OCI registries, Gradle, RubyGems, Go, NuGet, Cargo, Helm, Composer, conda, CRAN, Pub through a recording proxy)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75 # go test has 50m; compose build and image pulls come on top
     env:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml
     steps:
@@ -243,12 +243,12 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Start the compose stack with the recording proxy
-        # Advisory feeds on (npm, PyPI and Maven, the compose default), for the vulnerable fixtures; image scans off.
+        # Advisory feeds on (those test/live/docker-compose.live.yml lists), for the vulnerable fixtures; image scans off.
         run: $COMPOSE up -d --build --wait
         env:
           STASHYARD_TRIVY_PATH: ""
       - name: go test -tags live (the packages marked "pr")
-        run: go test -tags live -count=1 -timeout 40m -v ./test/live/...
+        run: go test -tags live -count=1 -timeout 50m -v ./test/live/...
       - name: Compose logs
         if: failure() || cancelled()
         run: $COMPOSE logs --no-color

@@ -1,5 +1,5 @@
 {
-  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits.",
+  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. \"classifier\" is a Maven classifier, a gem platform or a conda subdir; \"upstream\" names the upstream of formats with more than one (Helm, Gradle), and \"plugin\" a Gradle plugin ID. CRAN entries must be the current versions: install.packages installs nothing else.",
   "npm": [
     { "name": "is-number", "version": "7.0.0", "pr": true, "why": "tiny, popular" },
     { "name": "@types/node", "version": "22.10.2", "pr": true, "why": "scoped" },
@@ -27,9 +27,78 @@
     { "name": "mcr.microsoft.com/azurelinux/base/core", "version": "3.0", "why": "larger image" },
     { "name": "docker.io/library/busybox", "version": "1.36", "why": "Docker Hub" }
   ],
+  "gradle": [
+    { "name": "org.slf4j:slf4j-api", "version": "2.0.16", "pr": true, "why": "a library from Maven Central, resolved by Gradle" },
+    { "name": "com.github.ben-manes:gradle-versions-plugin", "version": "0.52.0", "plugin": "com.github.ben-manes.versions", "upstream": "https://plugins.gradle.org/m2", "pr": true, "why": "a plugin from the Gradle Plugin Portal: its jar on the portal's file host, dependencies redirected to Maven Central" },
+    { "name": "com.squareup.okhttp3:okhttp", "version": "4.12.0", "why": "Gradle module metadata, Kotlin dependencies" },
+    { "name": "com.gradleup.shadow:shadow-gradle-plugin", "version": "8.3.5", "plugin": "com.gradleup.shadow", "upstream": "https://plugins.gradle.org/m2", "why": "a plugin with many dependencies" }
+  ],
+  "rubygems": [
+    { "name": "rainbow", "version": "3.1.1", "pr": true, "why": "tiny, pure Ruby" },
+    { "name": "rake", "version": "13.2.1", "why": "popular" },
+    { "name": "activesupport", "version": "7.2.2.1", "why": "many dependencies, a four-part version" },
+    { "name": "nokogiri", "version": "1.18.1", "classifier": "x86_64-linux-gnu", "why": "a platform gem with native libraries" }
+  ],
+  "go": [
+    { "name": "github.com/google/uuid", "version": "v1.6.0", "pr": true, "why": "small, popular" },
+    { "name": "github.com/BurntSushi/toml", "version": "v1.4.0", "why": "upper case in the path (case-encoded)" },
+    { "name": "golang.org/x/text", "version": "v0.21.0", "why": "vanity path, large" },
+    { "name": "github.com/spf13/cobra", "version": "v1.8.1", "why": "dependencies" },
+    { "name": "github.com/dgrijalva/jwt-go", "version": "v3.2.0+incompatible", "why": "an +incompatible version" }
+  ],
+  "nuget": [
+    { "name": "Newtonsoft.Json", "version": "13.0.3", "pr": true, "why": "popular, mixed-case ID" },
+    { "name": "Humanizer.Core", "version": "2.14.1", "why": "dotted ID" },
+    { "name": "Microsoft.Extensions.Logging", "version": "9.0.0", "why": "dependencies" },
+    { "name": "SQLitePCLRaw.lib.e_sqlite3", "version": "2.1.10", "why": "native runtimes, larger" }
+  ],
+  "cargo": [
+    { "name": "itoa", "version": "1.0.14", "pr": true, "why": "tiny, popular" },
+    { "name": "cc", "version": "1.2.10", "why": "a two-letter name (its own index folder)" },
+    { "name": "syn", "version": "2.0.96", "why": "a three-letter name, dependencies" },
+    { "name": "regex", "version": "1.11.1", "why": "dependencies" },
+    { "name": "libc", "version": "0.2.169", "why": "large" }
+  ],
+  "helm": [
+    { "name": "cert-manager", "version": "v1.16.1", "upstream": "https://charts.jetstack.io", "pr": true, "why": "a chart repository serving its own charts, a v-prefixed version" },
+    { "name": "trust-manager", "version": "v0.14.0", "upstream": "https://charts.jetstack.io", "why": "another chart of the same index" },
+    { "name": "ingress-nginx", "version": "4.11.3", "upstream": "https://kubernetes.github.io/ingress-nginx", "fileHosts": ["github.com"], "why": "index on GitHub Pages, charts on GitHub releases (another host: allowed by fileHosts, checked by digest)" }
+  ],
+  "composer": [
+    { "name": "psr/log", "version": "3.0.2", "pr": true, "why": "tiny, archive from GitHub" },
+    { "name": "monolog/monolog", "version": "3.8.1", "why": "dependencies" },
+    { "name": "symfony/polyfill-mbstring", "version": "v1.31.0", "why": "a v-prefixed version" }
+  ],
+  "conda": [
+    { "name": "tzdata", "version": "2024b", "classifier": "noarch", "pr": true, "why": "noarch, no dependencies; classifier is the subdir" },
+    { "name": "zlib", "version": "1.3.1", "classifier": "linux-64", "why": "a linux-64 package with dependencies" }
+  ],
+  "cran": [
+    { "name": "praise", "version": "1.0.0", "pr": true, "why": "tiny, unchanged since 2015 (install.packages installs the current version only)" },
+    { "name": "assertthat", "version": "0.2.1", "why": "stable" },
+    { "name": "R6", "version": "2.6.1", "why": "mixed-case name" },
+    { "name": "base64enc", "version": "0.1-6", "why": "a dash in the version, compiled code" }
+  ],
+  "pub": [
+    { "name": "path", "version": "1.9.1", "pr": true, "why": "small, popular" },
+    { "name": "collection", "version": "1.19.1", "why": "popular" },
+    { "name": "http", "version": "1.2.2", "why": "dependencies" }
+  ],
   "vulnerable": {
     "npm": { "name": "lodash", "blocked": "4.17.15", "cve": "CVE-2020-8203", "fixed": "4.18.1" },
     "pypi": { "name": "requests", "blocked": "2.19.1", "cve": "CVE-2018-18074", "fixed": "2.34.2" },
-    "maven": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" }
+    "maven": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" },
+    "gradle": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" },
+    "rubygems": { "name": "rexml", "blocked": "3.2.4", "cve": "CVE-2021-28965", "fixed": "3.4.4" },
+    "go": { "name": "gopkg.in/yaml.v2", "blocked": "v2.2.2", "cve": "CVE-2022-3064", "fixed": "v2.4.0" },
+    "nuget": { "name": "Newtonsoft.Json", "blocked": "12.0.3", "cve": "CVE-2024-21907", "fixed": "13.0.3" },
+    "cargo": { "name": "smallvec", "blocked": "1.6.0", "cve": "CVE-2021-25900", "fixed": "1.13.2" },
+    "composer": { "name": "phpmailer/phpmailer", "blocked": "v6.4.0", "cve": "CVE-2021-34551", "fixed": "v6.10.0" },
+    "cran": { "name": "commonmark", "blocked": "1.8.0", "cve": "RSEC-2023-8", "fixed": "2.0.0", "severities": ["critical", "high", "medium", "low", "unknown"], "why": "CRAN advisories (RSEC) carry no severity, so the repository blocks unknown too" },
+    "pub": { "name": "archive", "blocked": "3.3.7", "cve": "CVE-2023-39139", "fixed": "3.6.1" }
+  },
+  "_noVulnerable": {
+    "helm": "Charts have no OSV ecosystem: the vulnerability gate holds no advisories for them (docs/formats/helm.md).",
+    "conda": "conda packages have no OSV ecosystem: the vulnerability gate holds no advisories for them (docs/formats/conda.md)."
   }
 }
