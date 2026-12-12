@@ -116,7 +116,13 @@ textarea {
 }
 
 .field label {
-  font-weight: 600;
+  font-weight: var(--fw-medium);
+}
+
+.hint,
+.field-error {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 
 .field-error {
@@ -144,7 +150,7 @@ fieldset {
 }
 
 legend {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   padding: 0 var(--sp-1);
 }
 
@@ -190,8 +196,9 @@ progress {
 
 .badge {
   display: inline-block;
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-medium);
   padding: 0.05rem 0.45rem;
   border-radius: var(--r-full);
   border: 1px solid var(--border-strong);
@@ -266,7 +273,7 @@ td {
 }
 
 th {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
 
@@ -299,13 +306,16 @@ td.path {
 
 .stat dt {
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 
 .stat dd {
   margin: 0;
-  font-size: 1.3rem;
-  font-weight: 600;
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
@@ -316,7 +326,8 @@ dl.props {
 }
 
 dl.props dt {
-  font-weight: 600;
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
 }
 
 dl.props dd {

@@ -2,3 +2,16 @@ Stashyard
 Copyright 2026 The Stashyard Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The web portal bundles these fonts, unmodified, under the SIL Open Font License, Version 1.1. The licence texts
+are in web/src/assets/fonts next to the font files.
+
+  Inter 4.1 (web/src/assets/fonts/InterVariable.woff2, licence in Inter-OFL.txt)
+  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  From the v4.1 release archive Inter-4.1.zip,
+  sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e
+
+  JetBrains Mono 2.304 (web/src/assets/fonts/JetBrainsMono-*.woff2, licence in JetBrainsMono-OFL.txt)
+  Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+  From the v2.304 release archive JetBrainsMono-2.304.zip,
+  sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf
