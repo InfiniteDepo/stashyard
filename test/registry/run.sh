@@ -5,7 +5,9 @@
 # suite, then the docker CLI pushing and pulling through the load balancer, with the bundled Trivy scanning each
 # image before its manifest is first served, pulling through remote repositories of Docker Hub (official images
 # under library/, token auth), MCR (no auth) and ghcr.io (anonymous bearer tokens) and through a virtual repository
-# of them, and pulling anonymously from a repository that allows it.
+# of them, and pulling anonymously from a repository that allows it. The remotes' upstream is a seeded local
+# repository of the stack (images under oci-upstream/), or the real registries with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/registry/run.sh
 set -eu
@@ -24,9 +26,18 @@ repo() {
 repo '{"name":"conformance","format":"docker","kind":"local","local":{"allowOverwrite":true}}'
 repo '{"name":"images","format":"docker","kind":"local"}'
 repo '{"name":"public","format":"docker","kind":"local","anonymousRead":true}'
-repo '{"name":"hub","format":"docker","kind":"remote","remote":{"url":"https://docker.io"}}'
-repo '{"name":"mcr","format":"docker","kind":"remote","remote":{"url":"https://mcr.microsoft.com"}}'
-repo '{"name":"ghcr","format":"docker","kind":"remote","remote":{"url":"https://ghcr.io"}}'
+. "$(dirname "$0")/../clients/upstream.sh"
+# Hermetic, the three remotes share one upstream: this stack, whose images are under oci-upstream/.
+up() { remote_of docker oci-upstream "$1" ""; }
+repo "{\"name\":\"hub\",\"format\":\"docker\",\"kind\":\"remote\",\"remote\":$(up https://docker.io)}"
+repo "{\"name\":\"mcr\",\"format\":\"docker\",\"kind\":\"remote\",\"remote\":$(up https://mcr.microsoft.com)}"
+repo "{\"name\":\"ghcr\",\"format\":\"docker\",\"kind\":\"remote\",\"remote\":$(up https://ghcr.io)}"
+# The images pulled through each remote, by their path upstream.
+if live; then
+	HUB=busybox:1.36 MCR=oss/kubernetes/pause:3.9 GHCR=containerd/busybox:1.36
+else
+	HUB=oci-upstream/busybox:1.36 MCR=oci-upstream/oss/kubernetes/pause:3.9 GHCR=oci-upstream/containerd/busybox:1.36
+fi
 repo '{"name":"pulls","format":"docker","kind":"virtual","virtual":{"members":["images","hub","mcr","ghcr"]}}'
 
 echo "== OCI distribution-spec conformance"
@@ -61,6 +72,16 @@ case $out in
 *) echo "unexpected pull failure: $out" >&2; exit 1 ;;
 esac
 push busybox:1.36 public
+if ! live; then
+	echo "== seed the upstream (oci-upstream) with the images the remotes pull"
+	push busybox:1.36 oci-upstream
+	for i in oss/kubernetes/pause:3.9 containerd/busybox:1.36; do
+		docker pull -q busybox:1.36 >/dev/null
+		docker tag busybox:1.36 "$HOST/oci-upstream/$i"
+		docker push -q "$HOST/oci-upstream/$i" >/dev/null
+		docker rmi -f "$HOST/oci-upstream/$i" >/dev/null
+	done
+fi
 
 echo "== pulls through remote and virtual repositories"
 pull() { # pull <image through this server>: pulled and removed; retried once, for upstream rate limits
@@ -69,14 +90,14 @@ pull() { # pull <image through this server>: pulled and removed; retried once, f
 	docker image inspect "$HOST/$1" >/dev/null
 	docker rmi -f "$HOST/$1" >/dev/null
 }
-pull hub/busybox:1.36                 # Docker Hub's library/busybox
-pull mcr/oss/kubernetes/pause:3.9     # MCR, anonymous
-pull ghcr/containerd/busybox:1.36     # ghcr.io, an anonymous bearer token
-pull pulls/busybox:1.36               # the local member's copy
-pull pulls/oss/kubernetes/pause:3.9   # through the virtual repository's MCR member
-pull pulls/containerd/busybox:1.36    # and its ghcr.io member
-docker pull -q "$HOST/hub/busybox:1.36" >/dev/null && docker run --rm "$HOST/hub/busybox:1.36" true
-docker rmi -f "$HOST/hub/busybox:1.36" >/dev/null
+pull "hub/$HUB"         # Docker Hub's library/busybox (live)
+pull "mcr/$MCR"         # MCR, anonymous (live)
+pull "ghcr/$GHCR"       # ghcr.io, an anonymous bearer token (live); hermetic, the stack's own token service
+pull pulls/busybox:1.36 # the local member's copy
+pull "pulls/$MCR"       # through the virtual repository's MCR member
+pull "pulls/$GHCR"      # and its ghcr.io member
+docker pull -q "$HOST/hub/$HUB" >/dev/null && docker run --rm "$HOST/hub/$HUB" true
+docker rmi -f "$HOST/hub/$HUB" >/dev/null
 docker logout "$HOST"
 
 echo "== anonymous pulls"

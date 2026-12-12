@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# shellcheck shell=sh
+#
+# Sourced by the client tests (test/clients/*.sh, test/registry/run.sh) after they set API and TOKEN and define
+# repo(). STASHYARD_CLIENT_UPSTREAM picks the upstream of their remote repositories (requirements §13: hermetic
+# tests on every pull request, live upstreams nightly):
+#
+#   hermetic  (default) a local repository of the same stack stands in for the public registry: the test seeds it
+#             with the packages the remote leg installs (same names and versions as the live packages, with small
+#             contents of its own), and the remote fetches them over the format's own protocol, with credentials,
+#             from the stack's public URL. Each node listens on the public URL's port (8080 in the compose stack),
+#             so a node reaches it too. No request leaves the stack.
+#   live      the real public registry, as before (nightly.yml).
+UPSTREAM=${STASHYARD_CLIENT_UPSTREAM:-hermetic}
+case $UPSTREAM in
+hermetic | live) ;;
+*)
+	echo "STASHYARD_CLIENT_UPSTREAM must be hermetic or live, not $UPSTREAM" >&2
+	exit 1
+	;;
+esac
+
+# live: true when the remote repositories use the real public registries.
+live() { [ "$UPSTREAM" = live ]; }
+
+# remote_of <format> <upstream repository> <live URL> [hermetic path]: the "remote" block of a remote repository.
+# Live, the registry's URL. Hermetic, creates the local repository that stands in for it and returns its URL
+# ($API/<format>/<repository>, or $API<hermetic path> for formats whose repositories live elsewhere) with
+# credentials.
+remote_of() {
+	if live; then
+		printf '{"url":"%s"}' "$3"
+		return
+	fi
+	repo "{\"name\":\"$2\",\"format\":\"$1\",\"kind\":\"local\"}"
+	printf '{"url":"%s%s","username":"admin","password":"%s"}' "$API" "${4-/$1/$2}" "$TOKEN"
+}
