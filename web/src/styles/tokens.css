@@ -96,7 +96,8 @@
   --shadow-3: 0 16px 48px light-dark(rgb(15 23 34 / 0.24), rgb(0 0 0 / 0.6));
   --highlight: inset 0 1px 0 light-dark(transparent, rgb(255 255 255 / 0.04));
 
-  /* Controls and layout */
+  /* Controls and layout. --control-h stays at 36px for now, matching the earlier CSS; the 32px dense default
+     comes later, with the density toggle. */
   --control-h: 2.25rem;
   --control-h-sm: 1.75rem;
   --sidebar-w: 240px;

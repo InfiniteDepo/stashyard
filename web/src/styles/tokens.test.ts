@@ -57,12 +57,13 @@ const pairs: [string, string, number][] = [
   ["--accent", "--surface-1", text],
   ["--on-accent", "--accent", text],
   ["--on-accent", "--accent-hover", text],
+  // The current-page indicator: an accent bar on the accent tint.
+  ["--accent", "--accent-tint", ui],
   ...tints.flatMap((t): [string, string, number][] => [
     ["--text", t, text],
     ["--text-muted", t, text],
     ["--link", t, text],
   ]),
-  ["--link", "--accent-tint", text],
   ["--success", "--success-tint", text],
   ["--warning", "--warning-tint", text],
   ["--danger", "--danger-tint", text],
