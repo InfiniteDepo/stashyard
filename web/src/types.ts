@@ -106,6 +106,8 @@ export interface User {
 
 export interface Me extends User {
   method: string;
+  /** Your API keys that expire within 30 days. */
+  expiringTokens?: Token[];
 }
 
 export interface Group {

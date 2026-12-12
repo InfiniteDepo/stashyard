@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { api, ApiError, setUnauthenticatedHandler } from "./api";
 import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
+import { ExpiryBanner } from "./ExpiryBanner";
 import { Link, match, navigate, useLocation } from "./router";
 import { applyTheme, savedTheme, type Theme } from "./theme";
 import type { Me } from "./types";
@@ -180,6 +181,7 @@ function Layout() {
         </nav>
       </header>
       <main id="main" ref={mainRef} tabIndex={-1}>
+        <ExpiryBanner tokens={me.expiringTokens} />
         {page}
       </main>
     </>

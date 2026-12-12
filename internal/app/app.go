@@ -30,6 +30,8 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/ldapauth"
+	"github.com/infinitedepo/stashyard/internal/mail"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
@@ -65,6 +67,8 @@ type App struct {
 	Vuln      *vuln.Gate
 	Cleanup   *cleanup.Service
 	Server    *server.Server
+	// Mail sends API key expiry reminders; nil without smtp.host.
+	Mail *mail.Sender
 
 	// Metrics reports the database pool and the cluster's job queue and storage use; nil with metrics off.
 	Metrics *metrics.Collector
@@ -144,7 +148,22 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		return err
 	})
 
+	var directory auth.Directory
+	if cfg.Auth.LDAP.Enabled() {
+		d, err := ldapauth.New(cfg.Auth.LDAP)
+		if err != nil {
+			return nil, err
+		}
+		directory = d
+	}
+	if cfg.SMTP.Enabled() {
+		if a.Mail, err = mail.New(cfg.SMTP); err != nil {
+			return nil, err
+		}
+	}
+	a.registerReminders()
 	a.Auth = auth.NewService(a.IAM, auth.Options{
+		Directory:         directory,
 		BootstrapToken:    cfg.Auth.BootstrapToken,
 		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
 		Audit:             a.Audit,
@@ -414,6 +433,9 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
+	if a.Mail != nil {
+		wg.Go(func() { a.Queue.Schedule(bgCtx, "token-reminders", remindersInterval, remindersJobKind, struct{}{}) })
+	}
 	if a.Config.Vulnerabilities.OSV.URL != "" {
 		wg.Go(func() {
 			a.Queue.Schedule(bgCtx, "vuln-refresh", a.Config.Vulnerabilities.OSV.RefreshInterval, vuln.RefreshJobKind, struct{}{})

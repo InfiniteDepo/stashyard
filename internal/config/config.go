@@ -2,7 +2,8 @@
 
 // Package config loads node configuration from defaults, an optional YAML file and environment variables, in that
 // order of precedence (environment wins). Every string setting that has an environment variable also accepts
-// <VAR>_FILE, naming a file to read the value from (for Kubernetes secrets and similar).
+// <VAR>_FILE, naming a file to read the value from (for Kubernetes secrets and similar), and any string setting may
+// be an Azure Key Vault reference, "keyvault:https://<vault>.vault.azure.net/secrets/<name>", read at startup.
 package config
 
 import (
@@ -21,6 +22,8 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/ldapauth"
+	"github.com/infinitedepo/stashyard/internal/mail"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
@@ -41,7 +44,9 @@ type Config struct {
 	Storage  Storage   `yaml:"storage"`
 	Auth     Auth      `yaml:"auth"`
 	Secrets  Secrets   `yaml:"secrets"`
-	GC       GC        `yaml:"gc"`
+	// SMTP sends email: API key expiry reminders. Without a host, reminders are only shown in the portal.
+	SMTP mail.Config `yaml:"smtp"`
+	GC   GC          `yaml:"gc"`
 	// Cleanup configures scheduled cleanup and retention runs (docs/cleanup.md).
 	Cleanup Cleanup `yaml:"cleanup"`
 	Jobs    Jobs    `yaml:"jobs"`
@@ -167,6 +172,8 @@ type Auth struct {
 	Tokens     iam.TokenPolicy  `yaml:"tokens"`
 	OIDC       []sso.OIDCConfig `yaml:"oidc"`
 	SAML       []sso.SAMLConfig `yaml:"saml"`
+	// LDAP signs users in with their LDAP or Active Directory password (docs/configuration.md).
+	LDAP ldapauth.Config `yaml:"ldap"`
 }
 
 // InitialAdmin is the first admin account.
@@ -241,8 +248,14 @@ func Default() Config {
 type LookupEnv func(key string) (string, bool)
 
 // Load builds the configuration. path may be empty, in which case no file is read. lookup may be nil, in which case
-// os.LookupEnv is used.
+// os.LookupEnv is used. String settings written as Azure Key Vault references are read from Key Vault.
 func Load(path string, lookup LookupEnv) (Config, error) {
+	return LoadWith(path, lookup, nil)
+}
+
+// LoadWith is Load with a resolver for secret references; nil reads them from Azure Key Vault with the node's
+// Azure identity.
+func LoadWith(path string, lookup LookupEnv, resolve SecretResolver) (Config, error) {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
@@ -273,6 +286,9 @@ func Load(path string, lookup LookupEnv) (Config, error) {
 			}
 			o.ClientSecret = strings.TrimRight(string(b), "\r\n")
 		}
+	}
+	if err := resolveSecrets(&cfg, resolve); err != nil {
+		return Config{}, err
 	}
 	if cfg.Node.ID == "" {
 		host, _ := os.Hostname()
@@ -326,6 +342,19 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"SECRETS_KEY":             &cfg.Secrets.Key,
 		"METRICS_TOKEN":           &cfg.Metrics.Token,
 		"METRICS_ADDR":            &cfg.Metrics.Listen,
+		"LDAP_URL":                &cfg.Auth.LDAP.URL,
+		"LDAP_CA_FILE":            &cfg.Auth.LDAP.CAFile,
+		"LDAP_BIND_DN":            &cfg.Auth.LDAP.BindDN,
+		"LDAP_BIND_PASSWORD":      &cfg.Auth.LDAP.BindPassword,
+		"LDAP_USER_BASE_DN":       &cfg.Auth.LDAP.UserBaseDN,
+		"LDAP_USER_FILTER":        &cfg.Auth.LDAP.UserFilter,
+		"LDAP_GROUP_BASE_DN":      &cfg.Auth.LDAP.GroupBaseDN,
+		"LDAP_GROUP_FILTER":       &cfg.Auth.LDAP.GroupFilter,
+		"SMTP_HOST":               &cfg.SMTP.Host,
+		"SMTP_TLS":                &cfg.SMTP.TLS,
+		"SMTP_USERNAME":           &cfg.SMTP.Username,
+		"SMTP_PASSWORD":           &cfg.SMTP.Password,
+		"SMTP_FROM":               &cfg.SMTP.From,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -347,6 +376,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
 		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
 		"METRICS_PUBLIC":           &cfg.Metrics.Public,
+		"LDAP_START_TLS":           &cfg.Auth.LDAP.StartTLS,
+		"DATABASE_ENTRA_AUTH":      &cfg.Database.EntraAuth,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -364,6 +395,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	ints := map[string]*int{
 		"JOBS_WORKERS":    &cfg.Jobs.Workers,
 		"REMOTE_ATTEMPTS": &cfg.Remote.Attempts,
+		"SMTP_PORT":       &cfg.SMTP.Port,
 	}
 	for key, dst := range ints {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -545,6 +577,12 @@ func (c Config) Validate() error {
 				errs = append(errs, fmt.Errorf("vulnerabilities.trivy.server %q must be an absolute http or https URL", t.Server))
 			}
 		}
+	}
+	if err := a.LDAP.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.SMTP.Validate(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Server.PublicURL != "" {
 		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

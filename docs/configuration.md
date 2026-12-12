@@ -3,7 +3,9 @@
 A node reads defaults, then an optional YAML file (`stashyard serve -config stashyard.yaml` or
 `STASHYARD_CONFIG`), then environment variables, which win. Every string setting below also accepts
 `<VARIABLE>_FILE` naming a file that holds the value, for Kubernetes secrets and similar
-(for example `STASHYARD_BOOTSTRAP_TOKEN_FILE=/run/secrets/token`).
+(for example `STASHYARD_BOOTSTRAP_TOKEN_FILE=/run/secrets/token`). Any string setting, in the file or the
+environment, may also be an Azure Key Vault reference, read at startup: see
+[Secrets in Azure Key Vault](#secrets-in-azure-key-vault).
 
 Unknown YAML keys are rejected, and all invalid settings are reported at once.
 
@@ -28,6 +30,8 @@ database:
   url: postgres://stashyard:secret@db.example.org:5432/stashyard   # STASHYARD_DATABASE_URL (required)
   maxConns: 32                    # STASHYARD_DATABASE_MAX_CONNS
   autoMigrate: true               # STASHYARD_DATABASE_AUTO_MIGRATE
+  entraAuth: false                # STASHYARD_DATABASE_ENTRA_AUTH: sign in to Azure Database for PostgreSQL with a
+                                  # Microsoft Entra token (see "Azure Database for PostgreSQL with Entra ID")
 storage:
   type: filesystem                # STASHYARD_STORAGE_TYPE: filesystem, s3, azure
   filesystem:
@@ -58,6 +62,31 @@ auth:
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
+  ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
+    url: ""                       # STASHYARD_LDAP_URL: ldap://host:389 or ldaps://host:636; empty turns LDAP off
+    startTLS: false               # STASHYARD_LDAP_START_TLS
+    caFile: ""                    # STASHYARD_LDAP_CA_FILE: PEM CAs for the directory's certificate (default: system)
+    bindDN: ""                    # STASHYARD_LDAP_BIND_DN: service account that searches (empty: anonymous)
+    bindPassword: ""              # STASHYARD_LDAP_BIND_PASSWORD
+    userBaseDN: ""                # STASHYARD_LDAP_USER_BASE_DN (required)
+    userFilter: (&(objectClass=person)(uid={username}))   # STASHYARD_LDAP_USER_FILTER
+    usernameAttribute: uid
+    displayNameAttribute: cn
+    emailAttribute: mail
+    idAttribute: entryUUID        # stable id across renames (objectGUID on Active Directory)
+    groupBaseDN: ""               # STASHYARD_LDAP_GROUP_BASE_DN: empty skips the group search
+    groupFilter: (|(member={dn})(uniqueMember={dn})(memberUid={username}))   # STASHYARD_LDAP_GROUP_FILTER
+    groupNameAttribute: cn
+    memberOfAttribute: ""         # e.g. memberOf: read groups from the user entry too
+    timeout: 10s
+smtp:                             # email for API key expiry reminders; empty host: portal reminders only
+  host: ""                        # STASHYARD_SMTP_HOST
+  port: 587                       # STASHYARD_SMTP_PORT (default 587; 465 with tls: tls, 25 with tls: none)
+  tls: starttls                   # STASHYARD_SMTP_TLS: starttls, tls, or none (a relay on the same host only)
+  username: ""                    # STASHYARD_SMTP_USERNAME: AUTH PLAIN, over TLS only
+  password: ""                    # STASHYARD_SMTP_PASSWORD
+  from: ""                        # STASHYARD_SMTP_FROM, e.g. "Stashyard <stashyard@example.org>" (required with a host)
+  timeout: 30s
 apply:
   file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
@@ -130,7 +159,9 @@ Credentials, in every API and package client:
 - API keys (`sy_...`) as a bearer token, or as the password of HTTP basic auth with any username. Users create
   their own with `POST /api/v1/tokens` or `stashyard login`; keys never exceed their owner's permissions and can be
   narrowed to repositories and to read-only.
-- Local username and password over HTTP basic auth. Ten failed attempts lock the account for 15 minutes.
+- Local username and password over HTTP basic auth. Ten failed attempts lock the account for 15 minutes. With LDAP
+  configured, directory users' usernames and passwords work the same way (the directory's own lockout policy
+  applies to them).
 - Portal sessions (`POST /api/v1/auth/login` or single sign-on). Requests that change state with a session cookie
   must send the `X-Stashyard-Request: 1` header.
 
@@ -138,6 +169,12 @@ Wrong or expired credentials get `401`; they are never treated as anonymous. Ano
 repository sets `anonymousRead: true`. Grant access with permission targets (`/api/v1/permissions`,
 `stashyard admin permissions put`, or [config as code](config-as-code.md)). Actions are `read`, `annotate`,
 `deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`.
+
+API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
+and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
+date, whichever node sends it; a key created with a lifetime shorter than a threshold gets no reminder for it, and
+rotating a key renews its expiry and its reminders. Users need an email address (set by an admin, or from single
+sign-on or LDAP) to get email. A node looks for due reminders every hour.
 
 ## Single sign-on
 
@@ -166,6 +203,80 @@ auth:
       nameAttribute: displayName
       groupsAttribute: groups
 ```
+
+## LDAP and Active Directory
+
+With `auth.ldap.url` set, the login form and HTTP basic auth accept directory accounts as well as local ones. A
+sign-in binds with the service account, searches `userBaseDN` with `userFilter` (exactly one entry must match),
+binds as that entry with the password, and reads the user's groups with `groupFilter` under `groupBaseDN` (and
+`memberOfAttribute`, if set). The user is created at their first sign-in, like a single sign-on user, and their
+profile and groups are refreshed at every sign-in. A local account always signs in with its local password, never
+the directory's.
+
+Directory groups map to Stashyard groups whose `externalNames` contain the group's name (`groupNameAttribute`,
+`cn` by default) or its DN in lower case:
+
+```yaml
+groups:                                   # config as code, or the portal's Groups page
+  - name: developers
+    externalNames: [developers, "cn=developers,ou=groups,dc=example,dc=org"]
+```
+
+For Active Directory:
+
+```yaml
+auth:
+  ldap:
+    url: ldaps://dc1.example.org:636
+    bindDN: cn=stashyard,ou=service accounts,dc=example,dc=org
+    bindPassword: keyvault:https://example-vault.vault.azure.net/secrets/ldap-bind-password   # or STASHYARD_LDAP_BIND_PASSWORD_FILE
+    userBaseDN: ou=staff,dc=example,dc=org
+    userFilter: (&(objectClass=user)(sAMAccountName={username}))
+    usernameAttribute: sAMAccountName
+    displayNameAttribute: displayName
+    idAttribute: objectGUID
+    groupBaseDN: ou=groups,dc=example,dc=org
+    groupFilter: (member:1.2.840.113556.1.4.1941:={dn})   # nested groups
+```
+
+Package clients that send a password on every request (npm, Maven, pip) would bind to the directory each time; a
+successful sign-in is reused for a minute per node, and a disabled user is refused at once regardless. API keys
+avoid the directory altogether and are the better choice for clients and pipelines.
+
+## Secrets in Azure Key Vault
+
+Any string setting can name a Key Vault secret instead of holding the value, in the file or the environment
+(including the values in a Kubernetes Secret that the Helm chart passes as environment variables):
+
+```yaml
+secrets:
+  key: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key
+auth:
+  initialAdmin:
+    password: keyvault:https://example-vault.vault.azure.net/secrets/admin-password/0123456789abcdef0123456789abcdef
+```
+
+The reference is `keyvault:` followed by the secret identifier the Azure portal shows, with or without a version
+(without, the current version is read). Secrets are read once, at startup; restart the nodes to pick up a new
+version. The node signs in with its Azure identity through `DefaultAzureCredential`: workload identity on AKS, a
+managed identity on an Azure VM, or `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and a secret or certificate elsewhere. Give
+that identity the "Key Vault Secrets User" role on the vault. A secret that cannot be read stops the node from
+starting, with the setting it was for in the error.
+
+## Azure Database for PostgreSQL with Entra ID
+
+With `database.entraAuth: true`, the node signs in to Azure Database for PostgreSQL with a Microsoft Entra token
+from its Azure identity (the same `DefaultAzureCredential` as above) instead of a password. The URL names the
+database role of the identity and no password:
+
+```yaml
+database:
+  url: postgres://stashyard-identity@example-pg.postgres.database.azure.com:5432/stashyard?sslmode=require
+  entraAuth: true
+```
+
+Each new connection gets a current token; open connections are not affected when a token expires.
+[Install on AKS](install/kubernetes-aks.md) shows how to create the role.
 
 ## Keyless CI
 

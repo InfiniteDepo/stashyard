@@ -31,6 +31,11 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Account | Your details and groups; change your password (local accounts) | everyone signed in |
 | API keys | Create, rotate and revoke your own keys | everyone signed in |
 
+From 30 days before one of your API keys expires, a banner on every page names it and links to the API keys page
+(it turns red in the last 7 days). With email configured you also get reminders by email
+([configuration](configuration.md#users-api-keys-and-permissions)). With LDAP configured, the sign-in form accepts
+directory accounts too.
+
 The Theme button in the menu switches between the system setting, light and dark; the choice is kept in the browser.
 
 ## Accessibility and devices

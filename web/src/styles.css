@@ -448,6 +448,10 @@ form .actions {
 
 /* Notices and badges */
 
+.expiry-banner {
+  margin-bottom: 1rem;
+}
+
 .notice {
   border-radius: var(--radius);
   padding: 0.6rem 0.9rem;

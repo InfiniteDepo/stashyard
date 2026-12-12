@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,7 +71,7 @@ func TestMigrateCommands(t *testing.T) {
 	}{
 		{[]string{"migrate", "status"}, 0, "schema version 0"},
 		{[]string{"migrate", "up"}, 0, ""},
-		{[]string{"migrate", "status"}, 0, "schema version 6"},
+		{[]string{"migrate", "status"}, 0, "schema version 7"},
 		{[]string{"migrate", "down", "1"}, 0, ""},
 		{[]string{"migrate", "status"}, 0, "schema version 1"},
 		{[]string{"migrate", "up"}, 0, ""},
@@ -102,10 +103,20 @@ func TestServeStartsAndStops(t *testing.T) {
 		"STASHYARD_STORAGE_PATH": filepath.Join(dir, "data"),
 		"STASHYARD_OSV_URL":      "",
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Stop the node once it listens. Migrations under a loaded test machine can take a while, so the deadline is
+	// only a backstop.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var stdout, stderr bytes.Buffer
-	if code := run(ctx, []string{"serve"}, &stdout, &stderr, env); code != 0 {
+	var stdout bytes.Buffer
+	stderr := &watchWriter{want: `"msg":"listening"`, seen: make(chan struct{})}
+	go func() {
+		select {
+		case <-stderr.seen:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if code := run(ctx, []string{"serve"}, &stdout, stderr, env); code != 0 {
 		t.Fatalf("serve exit code = %d, stderr %q", code, stderr.String())
 	}
 	for _, want := range []string{`"msg":"applied migration"`, `"msg":"listening"`, `"msg":"stopped"`} {
@@ -113,6 +124,31 @@ func TestServeStartsAndStops(t *testing.T) {
 			t.Errorf("logs missing %s:\n%s", want, stderr.String())
 		}
 	}
+}
+
+// watchWriter collects output and closes seen once it contains want.
+type watchWriter struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	want string
+	seen chan struct{}
+	once sync.Once
+}
+
+func (w *watchWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if strings.Contains(w.buf.String(), w.want) {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return n, err
+}
+
+func (w *watchWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 func TestHealth(t *testing.T) {
