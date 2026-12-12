@@ -788,8 +788,9 @@ func terraformFormat() *format {
 		_, zh := terraformDownload(t, p)
 		// terraform with curl, to fetch the archive the mirror points at: "terraform providers mirror" would not
 		// do (it ignores provider_installation and always downloads from the origin registry).
-		image := clientImage(t, "stashyard-live-terraform:1.17", "FROM "+terraformImage+"\nRUN apk add --no-cache curl jq\n")
-		args := append([]string{"run", "--rm"}, tlsArgs(t)...)
+		// linux/amd64 on any host: the archive checked below is the linux_amd64 one.
+		image := clientImage(t, "stashyard-live-terraform:1.17", "FROM --platform=linux/amd64 "+terraformImage+"\nRUN apk add --no-cache curl jq\n")
+		args := append([]string{"run", "--rm", "--platform", "linux/amd64"}, tlsArgs(t)...)
 		out := docker(t, append(args, "-e", "MIRROR="+tlsBase()+"/terraform/"+repo+"/providers/", "-e", "NS="+ns, "-e", "TYPE="+typ,
 			"-e", "VERSION="+p.Version, "-e", "ZH="+zh, "--entrypoint", "sh", image, "-euc", sums+`
 cat > /tmp/terraformrc <<EOF

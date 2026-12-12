@@ -240,7 +240,7 @@ func Default() Config {
 			Tokens:       iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour},
 		},
 		Jobs:   Jobs{Workers: 4},
-		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 1 << 40},
+		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
