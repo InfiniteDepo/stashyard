@@ -116,7 +116,7 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 // load reads every artifact of the repository, ordered by id.
 func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
 	rows, err := q.Query(ctx, `SELECT id, path, blob_digest, size, updated_at, last_downloaded_at, coalesce(purl, ''),
-		legal_hold, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
+		legal_hold, release_refs > 0, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
 	var items []Item
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold, &it.Meta); err != nil {
+		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold, &it.InRelease, &it.Meta); err != nil {
 			return nil, err
 		}
 		items = append(items, it)
@@ -138,6 +138,11 @@ func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *r
 		return nil, err
 	}
 	external := map[int64]string{}
+	for _, it := range items {
+		if it.InRelease {
+			external[it.ID] = ProtectRelease
+		}
+	}
 	protectorsMu.RLock()
 	ps := protectors[rp.Format]
 	protectorsMu.RUnlock()
@@ -407,7 +412,7 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 			), d AS (
 				DELETE FROM artifacts a USING c
 				WHERE a.id = c.id AND a.repository_id = $5 AND a.updated_at = c.updated AND a.blob_digest = c.digest
-					AND NOT a.legal_hold
+					AND NOT a.legal_hold AND a.release_refs = 0
 				RETURNING a.*, c.rule
 			), t AS (
 				INSERT INTO trash (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,

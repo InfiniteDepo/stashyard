@@ -66,12 +66,46 @@ Whatever the rules say, a run never deletes:
 - artifacts under a `keep` rule (or a `keep` default);
 - artifacts under **legal hold** (`stashyard admin cleanup hold <repo> <path>`), which also cannot be deleted,
   overwritten, or have their repository deleted until released;
+- artifacts referenced by a **virtual repository release** (see [below](#virtual-repository-releases)), which
+  also cannot be deleted, overwritten, or have their repository deleted until every release naming them is deleted;
 - the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`. Without package
   coordinates, the newest file of each folder counts as its newest version, so a rule cannot empty a folder of
   builds;
 - artifacts a format protects, such as image layers still used by a kept tag (see [container images](#container-images)).
 
-An artifact that changed after the run planned its deletion (overwritten, or put under hold) is skipped.
+An artifact that changed after the run planned its deletion (overwritten, put under hold, or added to a release) is
+skipped.
+
+### Virtual repository releases
+
+A **release** is a named, immutable set of artifacts served through a [virtual repository](configuration.md):
+everything one version of a product ships, say, gathered from its local and remote members. Each artifact is pinned
+to the member that stores it and to its content digest when the release is created. While the release exists:
+
+- cleanup never deletes those artifacts (the preview counts them as protected by `virtualRelease`); in container
+  image repositories a released tag or manifest also keeps every manifest and layer it reaches, like a `keep` tag;
+- they cannot be deleted or overwritten with different content (`409 Conflict`); uploading the same content again
+  is fine;
+- neither the member repositories holding them nor the virtual repository can be deleted.
+
+Deleting the release lifts the protection; an artifact in several releases stays protected until the last is
+deleted. Releases are created and deleted through the API:
+
+```sh
+curl -X POST https://registry.example.org/api/v1/repositories/product/releases -H "Authorization: Bearer $KEY" \
+  -d '{"name": "2.4.0", "description": "Product 2.4.0",
+       "artifacts": [{"path": "app/2.4.0/app-2.4.0.jar"},
+                     {"path": "cli/2.4.0/cli-linux-amd64.tgz", "repository": "tools-local"}]}'
+curl https://registry.example.org/api/v1/repositories/product/releases            # list
+curl https://registry.example.org/api/v1/repositories/product/releases/2.4.0      # the pinned artifacts
+curl -X DELETE https://registry.example.org/api/v1/repositories/product/releases/2.4.0
+```
+
+A path is looked up in the members in the virtual repository's order (nested virtual repositories included), like a
+download, unless `repository` names the member. A release holds up to 10,000 artifacts and is named with letters,
+digits and `. _ + -`. Creating one needs `manage` on the whole virtual repository and on each artifact's path in its
+member, as a legal hold does; listing needs `read` on the virtual repository, and deleting `manage` on it. Both are
+in the audit log (`release.create`, `release.delete`).
 
 ## Preview, run, restore
 

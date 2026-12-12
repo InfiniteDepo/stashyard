@@ -28,6 +28,8 @@ var (
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
 	ErrHeld        = errors.New("artifact is under legal hold")
+	// ErrInRelease means the artifact is referenced by a virtual repository release, which pins its content.
+	ErrInRelease = errors.New("artifact is part of a virtual repository release; delete the release first")
 
 	errUnchanged = errors.New("artifact unchanged")
 )
@@ -172,7 +174,8 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 			q += ` ON CONFLICT (repository_id, path) DO UPDATE SET blob_digest = excluded.blob_digest,
 				size = excluded.size, content_type = excluded.content_type, metadata = excluded.metadata,
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
-				uploaded_by = excluded.uploaded_by, updated_at = now() WHERE NOT artifacts.legal_hold`
+				uploaded_by = excluded.uploaded_by, updated_at = now()
+				WHERE NOT artifacts.legal_hold AND artifacts.release_refs = 0`
 		}
 		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, digest, size, opts.ContentType, opts.Metadata,
 			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
@@ -180,12 +183,16 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
-		if errors.Is(err, pgx.ErrNoRows) { // the conflicting row is held, so it was not updated
-			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2",
-				repoID, path))
+		if errors.Is(err, pgx.ErrNoRows) { // the conflicting row is held or in a release, so it was not updated
+			var refs int
+			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+", release_refs FROM artifacts WHERE repository_id = $1 AND path = $2",
+				repoID, path), &refs)
 			if err == nil && held.Digest == digest {
 				a = held
 				return errUnchanged // the same content again: nothing to change, so roll back the new reference
+			}
+			if err == nil && !held.LegalHold && refs > 0 {
+				return fmt.Errorf("%w: %s", ErrInRelease, path)
 			}
 			return fmt.Errorf("%w: %s", ErrHeld, path)
 		}
@@ -236,12 +243,13 @@ func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, 
 	return a, err
 }
 
-// Delete removes the artifact at path, unless it is under legal hold. Its blob is reclaimed by garbage collection
-// once nothing references it.
+// Delete removes the artifact at path, unless it is under legal hold or part of a virtual repository release. Its
+// blob is reclaimed by garbage collection once nothing references it.
 func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
-	// The hold is checked by the DELETE itself, which re-reads a row a concurrent hold just changed.
-	tag, err := s.q.Exec(ctx, "DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold",
-		repoID, path)
+	// The hold and releases are checked by the DELETE itself, which re-reads a row a concurrent hold or release
+	// just changed.
+	tag, err := s.q.Exec(ctx, `DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold
+		AND release_refs = 0`, repoID, path)
 	if err != nil {
 		return err
 	}
@@ -249,8 +257,9 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 		return nil
 	}
 	var held bool
-	err = s.q.QueryRow(ctx, "SELECT legal_hold FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path).
-		Scan(&held)
+	var refs int
+	err = s.q.QueryRow(ctx, "SELECT legal_hold, release_refs FROM artifacts WHERE repository_id = $1 AND path = $2",
+		repoID, path).Scan(&held, &refs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
@@ -259,6 +268,9 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	}
 	if held {
 		return fmt.Errorf("%w: %s", ErrHeld, path)
+	}
+	if refs > 0 {
+		return fmt.Errorf("%w: %s", ErrInRelease, path)
 	}
 	return fmt.Errorf("%w: %s", ErrNotFound, path) // released and deleted by someone else in between
 }
