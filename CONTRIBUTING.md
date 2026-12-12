@@ -43,7 +43,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Live upstreams | `test/live/packages.json`, through a recording proxy | `make live-up test-live` |
 | HA | `test/ha`, two nodes on the compose stack | `make compose-up test-ha` |
 | Browser | Playwright in `web/e2e`, with Keycloak for OIDC and SAML | `make e2e` |
-| Helm | chart lint and an install on kind | `make test-k8s` |
+| Helm | `helm lint`, chart-testing and a smoke test on kind | `make test-k8s`; `ct lint` and `ct install --config deploy/helm/ct.yaml` |
 | Fuzzing | `Fuzz*` functions in `fuzz_test.go` files | `make fuzz` |
 | Performance | load, memory and benchmarks | `make perf`, `make bench` |
 
