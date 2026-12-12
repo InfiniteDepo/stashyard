@@ -136,19 +136,6 @@ func (o *memo[T]) get(t *testing.T, key string, fn func() T) T {
 	return v
 }
 
-// upstreamGet fetches a public upstream file directly (never through the stack) over https.
-func upstreamGet(t *testing.T, u string) []byte {
-	t.Helper()
-	if !strings.HasPrefix(u, "https://") {
-		t.Fatalf("refusing a non-https upstream URL %s", u)
-	}
-	code, _, b := do(t, "GET", u, nil, nil)
-	if code != 200 {
-		t.Fatalf("GET %s: %d %.200s", u, code, b)
-	}
-	return b
-}
-
 func sha256Hex(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
 // writeTemp writes b to a new file in the test's temporary directory, readable by containers.
