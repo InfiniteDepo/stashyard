@@ -324,6 +324,59 @@ ciTrust:
     tokenLifetime: 1h
 ```
 
+### Azure DevOps
+
+Azure Pipelines issues OIDC tokens through workload identity federation, for a service connection. Create an
+Azure Resource Manager service connection that uses workload identity federation, and note its issuer and
+subject, which are shown in the service connection's settings:
+
+| Issuer | Subject | Audience |
+| --- | --- | --- |
+| `https://vstoken.dev.azure.com/<organization id>` (Azure DevOps issuer) | `sc://<organization>/<project>/<service connection>` | `api://AzureADTokenExchange` |
+| `https://login.microsoftonline.com/<tenant id>/v2.0` (Microsoft Entra issuer, newer connections) | `<prefix>/sc/<organization id>/<service connection id>` | `api://AzureADTokenExchange` |
+
+Prefer the Azure DevOps issuer: Microsoft documents that tokens from the Entra issuer are meant to be exchanged
+with Microsoft Entra ID only. Stashyard verifies both kinds the same way, against the issuer's published keys. The
+audience is fixed by Azure DevOps.
+
+The token carries no branch or pipeline claims: it identifies only the service connection. Limit which pipelines
+and branches may use the connection in Azure DevOps (pipeline permissions, and approvals and checks such as branch
+control on the connection), and match the whole subject in the trust rule:
+
+```yaml
+ciTrust:
+  - name: ado-release
+    issuer: https://vstoken.dev.azure.com/00000000-0000-0000-0000-000000000000   # your organization id
+    audience: api://AzureADTokenExchange
+    claims: {sub: sc://example-org/example-project/stashyard-release}
+    serviceAccount: ci-publisher
+    repositories: [libs-release]
+    tokenLifetime: 1h
+  # For a connection with the Entra issuer:
+  #   issuer: https://login.microsoftonline.com/<tenant id>/v2.0
+  #   claims: {sub: "**/sc/<organization id>/<service connection id>"}
+```
+
+In the pipeline, request a token for the service connection from the job's OIDC endpoint, then exchange it:
+
+```yaml
+steps:
+  - bash: |
+      set -euo pipefail
+      oidc=$(curl -sSf -X POST -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" -H "Content-Length: 0" \
+        "$SYSTEM_OIDCREQUESTURI?api-version=7.1-preview.1&serviceConnectionId=$SERVICE_CONNECTION_ID" | jq -r .oidcToken)
+      key=$(jq -n --arg t "$oidc" '{token: $t}' | curl -sSf -H 'Content-Type: application/json' -d @- \
+        https://registry.example.org/api/v1/auth/ci/token | jq -r .token)
+      echo "##vso[task.setvariable variable=STASHYARD_TOKEN;issecret=true]$key"
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SERVICE_CONNECTION_ID: 00000000-0000-0000-0000-000000000000   # the service connection's id
+```
+
+Later steps use `$(STASHYARD_TOKEN)` like any API key, for example as the npm `_authToken` or the password for
+`docker login registry.example.org`. The OIDC token is valid for a few minutes; the Stashyard key lives for the
+rule's `tokenLifetime` (at most 12 hours).
+
 ## High availability
 
 Run any number of nodes with the same `database` and `storage` settings (S3 or Azure Blob, or a filesystem shared
