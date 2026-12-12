@@ -102,6 +102,10 @@ func (r resp) json(t testing.TB, v any) {
 	}
 }
 
+// testClient bounds every request of do: a server that hangs fails the test with the request named, instead of
+// the whole package reaching go test's timeout.
+var testClient = &http.Client{Timeout: 2 * time.Minute}
+
 func do(t testing.TB, method, url string, body io.Reader, hdr map[string]string) resp {
 	t.Helper()
 	req, err := http.NewRequest(method, url, body)
@@ -111,12 +115,15 @@ func do(t testing.TB, method, url string, body io.Reader, hdr map[string]string)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := testClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s %s: %v", method, url, err)
 	}
 	defer func() { _ = res.Body.Close() }()
-	b, _ := io.ReadAll(res.Body)
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("%s %s: reading the response: %v", method, url, err)
+	}
 	return resp{code: res.StatusCode, body: b, hdr: res.Header}
 }
 

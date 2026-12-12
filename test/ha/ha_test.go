@@ -89,7 +89,7 @@ func waitReady(t *testing.T, url string) {
 		res, err := http.Get(url + "/readyz")
 		if err == nil {
 			_ = res.Body.Close()
-			if res.StatusCode == 200 {
+			if res.StatusCode == http.StatusOK {
 				return
 			}
 		}
@@ -159,13 +159,13 @@ func TestNodeKilledMidUpload(t *testing.T) {
 	uploadCtx, cancelUpload := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelUpload()
 	go func() {
-		req, _ := http.NewRequestWithContext(uploadCtx, "PUT", node1+path, pr)
+		req, _ := http.NewRequestWithContext(uploadCtx, http.MethodPut, node1+path, pr)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.ContentLength = 64 << 20
 		res, err := http.DefaultClient.Do(req)
 		if err == nil {
 			_ = res.Body.Close()
-			if res.StatusCode == 201 {
+			if res.StatusCode == http.StatusCreated {
 				err = fmt.Errorf("upload unexpectedly succeeded")
 			}
 		}
