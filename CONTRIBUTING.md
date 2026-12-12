@@ -19,7 +19,7 @@ Or open the repository in a dev container or GitHub Codespaces (`.devcontainer/`
 ```sh
 make build    # bin/stashyard, with the portal built in
 make run      # build and run one node on :8080 (needs PostgreSQL: see docs/configuration.md)
-make dev      # the portal's dev server with hot reload on :5173, against the node on :8080
+make dev      # hot reload: the node on :8080 rebuilt and restarted on Go changes, the portal's dev server on :5173
 make docs-serve        # the documentation site on :8000 (pip install -r requirements-docs.txt)
 make release-snapshot  # dry-run the release with GoReleaser into dist/, without publishing or signing
 make help     # every target

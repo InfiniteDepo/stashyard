@@ -137,11 +137,14 @@ test-registry: ## Run the OCI conformance suite, every package client test and t
 	test/clients/vagrant.sh
 	test/clients/snippets.sh
 
-.PHONY: dev e2e e2e-up e2e-down
+.PHONY: dev dev-web e2e e2e-up e2e-down
 
 E2E_COMPOSE := docker compose -f deploy/compose/docker-compose.yml -f test/e2e/docker-compose.e2e.yml --profile e2e
 
-dev: web/node_modules ## Portal dev server with hot reload on :5173, against the node on :8080 (run make run first)
+dev: web/node_modules ## Node on :8080 and portal on :5173, both with hot reload (configure the node as for make run)
+	GO=$(GO) scripts/dev.sh
+
+dev-web: web/node_modules ## Portal dev server only, with hot reload on :5173, against a node on :8080 (STASHYARD_URL to change)
 	cd web && npm run dev
 
 e2e-up: web/node_modules ## Start the compose stack with Keycloak for the browser tests

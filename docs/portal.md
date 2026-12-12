@@ -84,7 +84,8 @@ picked up on the next page load.
 
 ```sh
 make run      # a node on :8080 (or the compose stack)
-make dev      # Vite dev server with hot reload on :5173, proxying the API to :8080 (STASHYARD_URL to change)
+make dev      # a node on :8080, rebuilt and restarted when Go code changes, and the Vite dev server on :5173
+make dev-web  # the Vite dev server only, proxying the API to a node on :8080 (STASHYARD_URL to change)
 make web-check   # tsc, ESLint, Prettier and Vitest
 make e2e      # Playwright against the compose stack with Keycloak (OIDC and SAML); make e2e-down afterwards
 ```
