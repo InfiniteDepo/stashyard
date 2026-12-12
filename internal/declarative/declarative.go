@@ -44,7 +44,8 @@ type User struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName,omitempty"`
 	Email       string `json:"email,omitempty"`
-	// Source is local (the default), ldap, oidc:<provider> or saml:<provider>; it cannot change.
+	// Source is local (the default), ldap, oidc:<provider>, saml:<provider> or github:<provider>; it cannot
+	// change.
 	Source string `json:"source,omitempty"`
 	// ExternalID is the user's id at the identity provider; required for SSO and LDAP users.
 	ExternalID string `json:"externalId,omitempty"`
@@ -209,7 +210,7 @@ func (a *Applier) applyUser(ctx context.Context, u User) (bool, error) {
 	}
 	switch {
 	case !iam.ValidSource(u.Source):
-		return false, fmt.Errorf("%w: source must be local, ldap, oidc:<provider> or saml:<provider>", iam.ErrInvalid)
+		return false, fmt.Errorf("%w: source must be local, ldap, oidc:<provider>, saml:<provider> or github:<provider>", iam.ErrInvalid)
 	case u.Source == iam.SourceLocal && u.ExternalID != "":
 		return false, fmt.Errorf("%w: local users have no externalId", iam.ErrInvalid)
 	case u.Source != iam.SourceLocal && u.ExternalID == "":

@@ -162,6 +162,7 @@ ciTrust:
 		"service": "users:\n  - {username: ci-publisher}\n",
 		"no id":   "users:\n  - {username: dave, source: oidc:corp}\n",
 		"bad src": "users:\n  - {username: dave, source: kerberos, externalId: x}\n",
+		"no prov": "users:\n  - {username: dave, source: \"github:\", externalId: x}\n",
 		"admin":   "users:\n  - {username: admin, admin: false}\n",
 	} {
 		if code, _, errb := c.run("", "admin", "import", "-f", file("bad.yaml", doc)); code != 1 || !strings.Contains(errb, "400") {

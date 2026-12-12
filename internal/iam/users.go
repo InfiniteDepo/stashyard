@@ -357,13 +357,14 @@ type ExternalIdentity struct {
 	Groups []string
 }
 
-// ValidSource reports whether s names where users come from: local, ldap, oidc:<provider> or saml:<provider>.
+// ValidSource reports whether s names where users come from: local, ldap, oidc:<provider>, saml:<provider> or
+// github:<provider>.
 func ValidSource(s string) bool {
 	if s == SourceLocal || s == "ldap" {
 		return true
 	}
 	kind, provider, ok := strings.Cut(s, ":")
-	return ok && (kind == "oidc" || kind == "saml") && provider != ""
+	return ok && (kind == "oidc" || kind == "saml" || kind == "github") && provider != ""
 }
 
 // CreateExternalUser creates an SSO or LDAP user before their first sign-in here, as configuration as code restores
@@ -371,7 +372,7 @@ func ValidSource(s string) bool {
 // changes an existing user.
 func (s *Store) CreateExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
 	if id.Source == SourceLocal || !ValidSource(id.Source) || id.ExternalID == "" {
-		return nil, invalid("external users need a source (ldap, oidc:<provider> or saml:<provider>) and an externalId")
+		return nil, invalid("external users need a source (ldap, oidc:<provider>, saml:<provider> or github:<provider>) and an externalId")
 	}
 	id.Username = strings.ToLower(id.Username)
 	if err := validateProfile(id.Username, id.DisplayName, id.Email); err != nil {

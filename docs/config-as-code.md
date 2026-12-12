@@ -22,7 +22,7 @@ users:                                   # people; never passwords, keys or toke
     admin: false
     disabled: false
   - username: carol                      # an SSO or LDAP user, restored before their next sign-in
-    source: oidc:corp                    # local (the default), ldap, oidc:<provider> or saml:<provider>
+    source: oidc:corp                    # local (the default), ldap, oidc:, saml: or github:<provider>
     externalId: 00000000-0000-0000-0000-000000000002   # their id at the provider; required unless local
 
 groups:
