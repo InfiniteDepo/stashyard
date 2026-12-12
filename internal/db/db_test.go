@@ -218,3 +218,26 @@ func assertTable(t *testing.T, pool *pgxpool.Pool, name string, want bool) {
 		t.Errorf("table %s exists = %v, want %v", name, exists, want)
 	}
 }
+
+// TestServerKeepAlives: every connection asks the server to probe it and to drop it once the peer is silent, so a
+// lock held by a node that vanished is released in seconds (the HA test TestNodePartitionedWithLock shows it).
+func TestServerKeepAlives(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	want := map[string]string{"tcp_keepalives_idle": "10", "tcp_keepalives_interval": "5", "tcp_keepalives_count": "3",
+		"tcp_user_timeout": "30000"}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for name, v := range want {
+		var got string
+		if err := conn.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != v {
+			t.Errorf("%s = %s, want %s", name, got, v)
+		}
+	}
+}

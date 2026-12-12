@@ -107,6 +107,7 @@ jobs:
     # main) to this one, under load (requirements §13 layer 7): scripts/ha-upgrade.sh.
     name: HA rolling upgrade (from the target branch)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:

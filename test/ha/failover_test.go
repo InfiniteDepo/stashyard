@@ -49,6 +49,30 @@ func composeWait(t *testing.T, service string) {
 	}
 }
 
+// lbSettled waits until the load balancer uses a replaced node again before the next one is replaced: nginx
+// re-resolves node names every 5 seconds and retries a node it marked failed after 5 seconds, so it waits 11
+// seconds, then needs 20 good answers in a row through the load balancer.
+func lbSettled(t *testing.T) {
+	t.Helper()
+	time.Sleep(11 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
+	for ok := 0; ok < 20; {
+		res, err := http.Get(lb + "/readyz")
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		if err == nil && res.StatusCode == http.StatusOK {
+			ok++
+		} else {
+			ok = 0
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the load balancer did not settle within 60s of a node's replacement")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // restartNode1 starts node 1 again at the end of a test that stopped it.
 func restartNode1(t *testing.T) {
 	t.Helper()
@@ -126,13 +150,7 @@ func TestNodeKilledMidDownload(t *testing.T) {
 			}
 		}()
 		// Node 1 holds the download's lock while the upstream waits; then it dies.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, b := do(t, "GET", upstream+"/_hits/"+file, nil, nil); string(b) == "1" {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		waitUpstreamHit(t, file)
 		compose(t, "kill", "stashyard-1")
 		defer restartNode1(t)
 
@@ -146,6 +164,97 @@ func TestNodeKilledMidDownload(t *testing.T) {
 			t.Errorf("node 2 waited %v for the dead node's download", d)
 		}
 	})
+
+	// A crashed host or a partition closes nothing: the database learns that node 1 is gone only from its
+	// keepalives on node 1's connections (internal/db), which then end node 1's session and release its lock.
+	// Without them node 2 would wait for the kernel default, two hours.
+	t.Run("remote file, node cut off from the network while fetching it", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("p"), 1<<20)
+		file := unique("part") + ".bin"
+		if code, b := do(t, "PUT", upstream+"/_seed/"+file+"?delay=4s", bytes.NewReader(payload), nil); code != 204 {
+			t.Fatalf("seed upstream: %d %s", code, b)
+		}
+		repo := unique("dlp")
+		createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"remote","anonymousRead":true,"remote":{"url":%q}}`, repo, upstreamInternal+"/files"))
+		path := fmt.Sprintf("/generic/%s/%s", repo, file)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, node1+path, nil)
+			if res, err := http.DefaultClient.Do(req); err == nil {
+				_ = res.Body.Close()
+			}
+		}()
+		waitUpstreamHit(t, file)
+		reconnect := disconnect(t, "stashyard-1")
+		defer func() {
+			reconnect()
+			// Node 1's connections died with the partition; a restart gives it a clean start for the next tests.
+			compose(t, "restart", "stashyard-1")
+			waitReady(t, node1)
+		}()
+
+		start := time.Now()
+		client := &http.Client{Timeout: 90 * time.Second}
+		res, err := client.Get(node2 + path)
+		if err != nil {
+			t.Fatalf("node 2 after node 1 was cut off mid-fetch (waited %v): %v", time.Since(start), err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != 200 || !bytes.Equal(b, payload) {
+			t.Fatalf("node 2 after node 1 was cut off mid-fetch: %d, %d bytes", res.StatusCode, len(b))
+		}
+		// About 25 seconds of keepalives, then the upstream's delay.
+		if d := time.Since(start); d > 60*time.Second {
+			t.Errorf("node 2 waited %v for the cut-off node's lock", d)
+		}
+		t.Logf("node 2 served the file %v after node 1 was cut off", time.Since(start).Round(time.Second))
+	})
+}
+
+// waitUpstreamHit waits until the fake upstream has been asked for file once: the node asking holds its lock.
+func waitUpstreamHit(t *testing.T, file string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, b := do(t, "GET", upstream+"/_hits/"+file, nil, nil); string(b) == "1" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the upstream was not asked for %s within 3s", file)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// disconnect cuts a service's container off from its networks, as a partition or a crashed host would, and
+// returns a function that connects it again.
+func disconnect(t *testing.T, service string) func() {
+	t.Helper()
+	out, err := exec.Command("docker", "compose", "-p", project, "ps", "-q", service).Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		t.Fatalf("container of %s: %v", service, err)
+	}
+	id := strings.TrimSpace(string(out))
+	out, err = exec.Command("docker", "inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", id).Output()
+	if err != nil {
+		t.Fatalf("networks of %s: %v", service, err)
+	}
+	networks := strings.Fields(string(out))
+	for _, n := range networks {
+		if out, err := exec.Command("docker", "network", "disconnect", n, id).CombinedOutput(); err != nil {
+			t.Fatalf("disconnect %s from %s: %v\n%s", service, n, err, out)
+		}
+	}
+	return func() {
+		for _, n := range networks {
+			if out, err := exec.Command("docker", "network", "connect", "--alias", service, n, id).CombinedOutput(); err != nil {
+				t.Errorf("connect %s to %s: %v\n%s", service, n, err, out)
+			}
+		}
+	}
 }
 
 // TestPostgresRestart: after the database restarts, cleanly or after a crash, both nodes serve reads and writes
@@ -173,6 +282,7 @@ func postgresRestart(t *testing.T, restart func()) {
 	}
 
 	restart()
+	restarted := time.Now()
 	waitReady(t, node1)
 	waitReady(t, node2)
 
@@ -193,24 +303,33 @@ func postgresRestart(t *testing.T, restart func()) {
 		t.Errorf("data from before the restart: %d %q", code, b)
 	}
 
-	// Node 2 caches the repository (anonymous reads allowed); node 1 turns anonymous reads off. Node 2 must refuse
-	// anonymous reads soon after: the cache lives 30 seconds, and the listener reconnects with at most 10 seconds
-	// of backoff.
-	if code, _ := do(t, "GET", node2+"/generic/"+repo+"/before.txt", nil, nil); code != 200 {
+	// The change notification reaches node 2: a probe repository, created now, is cached by node 2 (anonymous reads
+	// allowed), then node 1 turns its anonymous reads off. Node 2 must refuse anonymous reads within 15 seconds of
+	// caching it, half the cache's 30-second life, so only the notification can explain it. The listener reconnects
+	// with at most 10 seconds of backoff; by now it has, so a reconnect's cache reset cannot explain it either.
+	if wait := 11*time.Second - time.Since(restarted); wait > 0 {
+		time.Sleep(wait)
+	}
+	probe := unique("pgprobe")
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true}`, probe))
+	if code, b := do(t, "PUT", node1+"/generic/"+probe+"/f.txt", strings.NewReader("f"), admin); code != 201 {
+		t.Fatalf("upload to the probe: %d %s", code, b)
+	}
+	if code, _ := do(t, "GET", node2+"/generic/"+probe+"/f.txt", nil, nil); code != 200 {
 		t.Fatalf("anonymous read before the change: %d", code)
 	}
-	upd := fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":false}`, repo)
-	if code, b := do(t, "PUT", node1+"/api/v1/repositories/"+repo, strings.NewReader(upd), admin); code != 200 {
+	cached := time.Now()
+	upd := fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":false}`, probe)
+	if code, b := do(t, "PUT", node1+"/api/v1/repositories/"+probe, strings.NewReader(upd), admin); code != 200 {
 		t.Fatalf("update the repository: %d %s", code, b)
 	}
-	deadline := time.Now().Add(15 * time.Second)
 	for {
-		code, _ := do(t, "GET", node2+"/generic/"+repo+"/before.txt", nil, nil)
+		code, _ := do(t, "GET", node2+"/generic/"+probe+"/f.txt", nil, nil)
 		if code == 401 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("node 2 still serves anonymous reads 15s after the change (%d): no notification", code)
+		if time.Since(cached) > 15*time.Second {
+			t.Fatalf("node 2 still serves anonymous reads 15s after caching the repository (%d): no notification", code)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -291,7 +410,7 @@ func TestRollingUpgrade(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	for _, node := range []string{"stashyard-1", "stashyard-2"} {
 		composeUp(t, image, node)
-		time.Sleep(2 * time.Second)
+		lbSettled(t)
 	}
 	stop.Store(true)
 	wg.Wait()

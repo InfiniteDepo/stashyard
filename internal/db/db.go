@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"net"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,21 @@ type Config struct {
 	AutoMigrate bool `yaml:"autoMigrate"`
 }
 
+// Keepalive timing for database connections, on both ends: a silent peer is dropped after about
+// keepAliveIdle + keepAliveInterval*keepAliveCount (25 seconds) of silence.
+const (
+	keepAliveIdle     = 10 * time.Second
+	keepAliveInterval = 5 * time.Second
+	keepAliveCount    = 3
+)
+
+// serverKeepAlives sets the server's side of each connection to the same timing, and drops a connection whose sent
+// data stays unacknowledged for 30 seconds (tcp_user_timeout, PostgreSQL 12 and later). On a Unix socket the server
+// ignores them.
+var serverKeepAlives = fmt.Sprintf("SET tcp_keepalives_idle = %d; SET tcp_keepalives_interval = %d; "+
+	"SET tcp_keepalives_count = %d; SET tcp_user_timeout = 30000",
+	int(keepAliveIdle.Seconds()), int(keepAliveInterval.Seconds()), keepAliveCount)
+
 // Open creates a connection pool and checks the database is reachable.
 func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	if cfg.URL == "" {
@@ -47,6 +63,18 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	}
 	pc.MaxConnIdleTime = 5 * time.Minute
 	pc.HealthCheckPeriod = 15 * time.Second
+	// A peer that vanishes without closing its connections (a crashed host, a network partition) must be noticed in
+	// seconds, not after the kernels' default two hours. This side: keepalives on our sockets. The server side
+	// matters more: a session advisory lock (WithLock) held by a node that disappeared lasts until the server drops
+	// that node's connection, and every other node waits on it meanwhile. The server's keepalives and its limit on
+	// unacknowledged data are session settings, set on every new connection.
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: net.KeepAliveConfig{
+		Enable: true, Idle: keepAliveIdle, Interval: keepAliveInterval, Count: keepAliveCount}}
+	pc.ConnConfig.DialFunc = dialer.DialContext
+	pc.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, serverKeepAlives)
+		return err
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {

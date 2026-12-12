@@ -111,25 +111,29 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer 
 case $code in 201 | 409) ;; *) fail "create user: HTTP $code" ;; esac
 target='{"name":"snippets","repositories":["snip-*"],"grants":[{"user":"'"$USER"'","actions":["read","annotate","deploy","delete"]}]}'
 api PUT /api/v1/permissions/snippets "$target" >/dev/null 2>&1 || api POST /api/v1/permissions "$target" >/dev/null
-API_KEY=$(curl -fsS -u "$USER:$PASSWORD" -H 'Content-Type: application/json' -d '{"name":"snippets-'"$(date +%s)"'","expiresIn":"1d"}' \
-	"$API/api/v1/tokens" | jq -r .secret)
+# Every step checks its own result: sh has no pipefail, so a failure inside a pipe or $(...) would otherwise go
+# unnoticed and leave an empty value behind.
+key=$(curl -fsS -u "$USER:$PASSWORD" -H 'Content-Type: application/json' -d '{"name":"snippets-'"$(date +%s)"'","expiresIn":"1d"}' \
+	"$API/api/v1/tokens") || fail "create an API key"
+API_KEY=$(printf '%s' "$key" | jq -er .secret) && [ -n "$API_KEY" ] || fail "no API key in the response"
 export USER API_KEY
 
 # The snippets, as the portal builds them for these repositories: served at $API, and for Terraform and SwiftPM at
 # the TLS proxy.
-export_snippets() { # export_snippets <origin> <repository>...
+export_snippets() { # export_snippets <origin> <repository>...: the snippets as JSON, on standard output
 	origin=$1
 	shift
-	{
-		printf '{"origin":"%s","repositories":[' "$origin"
-		sep=
-		for r in "$@"; do
-			printf '%s' "$sep"
-			api GET "/api/v1/repositories/$r"
-			sep=,
-		done
-		printf ']}'
-	} | docker run --rm -i -v "$ROOT/web:/web:ro" "$NODE" node --no-warnings /web/scripts/export-snippets.ts
+	in=$WORK/export-in.json
+	printf '{"origin":"%s","repositories":[' "$origin" >"$in"
+	sep=
+	for r in "$@"; do
+		printf '%s' "$sep" >>"$in"
+		api GET "/api/v1/repositories/$r" >>"$in" || fail "get repository $r"
+		sep=,
+	done
+	printf ']}' >>"$in"
+	docker run --rm -i -v "$ROOT/web:/web:ro" "$NODE" node --no-warnings /web/scripts/export-snippets.ts <"$in" ||
+		fail "export the snippets"
 }
 names=
 for r in snip-npm snip-pypi snip-maven snip-go snip-gems snip-helm snip-docker snip-generic; do
@@ -141,11 +145,11 @@ done
 tls=
 for f in swift terraform; do want "$f" && tls="$tls snip-$f"; done
 # shellcheck disable=SC2086 # word splitting intended
-export_snippets "$API" $names >"$WORK/http.json"
+export_snippets "$API" $names >"$WORK/http.json" || exit 1
 echo '{}' >"$WORK/https.json"
 # shellcheck disable=SC2086
-[ -z "$tls" ] || export_snippets "$TLS" $tls >"$WORK/https.json"
-jq -s '.[0] * .[1]' "$WORK/http.json" "$WORK/https.json" >"$WORK/snippets.json"
+if [ -n "$tls" ]; then export_snippets "$TLS" $tls >"$WORK/https.json" || exit 1; fi
+jq -s '.[0] * .[1]' "$WORK/http.json" "$WORK/https.json" >"$WORK/snippets.json" || fail "merge the snippets"
 SNIPS=$WORK/snippets.json
 snip() { # snip <repository> <title prefix>: one snippet's code; fails if the portal has no such snippet
 	out=$(jq -er --arg r "$1" --arg t "$2" '[.[$r][] | select(.title | startswith($t)) | .code] | if length == 1 then .[0] else error("want one") end' "$SNIPS") ||
@@ -156,18 +160,22 @@ fill() { # fill: a snippet that is file content, with the user's name and API ke
 	sed -e "s/\$USER/$USER/g" -e "s/\$API_KEY/$API_KEY/g" -e "s/<your API key>/$API_KEY/g"
 }
 put() { # put <file> <repository> <title prefix> [sed script]: a snippet in $WORK/s, mounted at /s in the clients
-	snip "$2" "$3" | sed -e "${4:-}" >"$WORK/s/$1"
+	text=$(snip "$2" "$3") || exit 1
+	printf '%s\n' "$text" | sed -e "${4:-}" >"$WORK/s/$1"
+	[ -s "$WORK/s/$1" ] || fail "the snippet $1 is empty"
 }
 putf() { # putf: put, with the user's name and API key in place
-	snip "$2" "$3" | sed -e "${4:-}" | fill >"$WORK/s/$1"
+	put "$@"
+	fill <"$WORK/s/$1" >"$WORK/s/$1.filled" && mv "$WORK/s/$1.filled" "$WORK/s/$1"
 }
 here() { # here <file>: runs a snippet on this machine, in $WORK/p
+	[ -s "$WORK/s/$1" ] || fail "no snippet $1"
 	(cd "$WORK/p" && sh -euc "$(cat "$WORK/s/$1")") >"$WORK/here.log" 2>&1 || { cat "$WORK/here.log"; fail "the snippet $1"; }
 }
 # PRE starts every client container: fail, snippet <file> (runs a snippet as shown) and a sudo that runs the command
 # (the containers run as root).
 PRE='fail() { echo "FAIL: $*" >&2; exit 1; }
-snippet() { sh -euc "$(cat "/s/$1")" || fail "the snippet $1"; }
+snippet() { [ -s "/s/$1" ] || fail "no snippet $1"; sh -euc "$(cat "/s/$1")" || fail "the snippet $1"; }
 command -v sudo >/dev/null || { printf "#!/bin/sh\nexec \"\$@\"\n" > /usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo; }
 '
 client() { # client <image> [docker run options...] -- <script>
@@ -262,7 +270,7 @@ python -c "import snippet_hello"
 }
 
 want uv && {
-	echo "== uv: the index in pyproject.toml, ~/.netrc"
+	echo "== uv: the index in pyproject.toml, ~/.netrc, sync"
 	put uvindex snip-pypi 'uv: use it as the default index'
 	putf netrc-pypi snip-pypi 'Credentials for pip and uv'
 	client "$UV" -- '
@@ -270,8 +278,9 @@ cp /s/netrc-pypi ~/.netrc && chmod 600 ~/.netrc
 mkdir -p /tmp/app && cd /tmp/app
 printf "%s\n" "[project]" "name = \"app\"" "version = \"0.1.0\"" "requires-python = \">=3.9\"" "dependencies = [\"six==1.16.0\"]" "" > pyproject.toml
 cat /s/uvindex >> pyproject.toml
-uv lock -q
-grep -q "localhost:8080/pypi/snip-pypi" uv.lock
+uv sync -q
+uv run python -c "import six; assert six.__version__ == \"1.16.0\""
+grep -q "localhost:8080/pypi/snip-pypi" uv.lock || fail "uv.lock does not name the repository"
 '
 }
 
@@ -362,11 +371,14 @@ want docker && {
 	mkdir -p "$DOCKER_CONFIG"
 	docker pull -q busybox:1.36 >/dev/null
 	docker tag busybox:1.36 app:1.0
+	put docker-login snip-docker 'Log in with your username'
+	put docker-push snip-docker 'Push an image'
+	put docker-pull snip-docker 'Pull an image'
 	# docker login prompts for the password; the same command with the password on stdin.
-	printf '%s' "$API_KEY" | sh -euc "$(snip snip-docker 'Log in with your username') -u \"\$USER\" --password-stdin" >/dev/null
-	sh -euc "$(snip snip-docker 'Push an image')" >/dev/null
+	printf '%s' "$API_KEY" | sh -euc "$(cat "$WORK/s/docker-login") -u \"\$USER\" --password-stdin" >/dev/null || fail "docker login"
+	sh -euc "$(cat "$WORK/s/docker-push")" >/dev/null || fail "docker push"
 	docker rmi -f "${API#http://}/snip-docker/team/app:1.0" >/dev/null
-	sh -euc "$(snip snip-docker 'Pull an image')" >/dev/null
+	sh -euc "$(cat "$WORK/s/docker-pull")" >/dev/null || fail "docker pull"
 	docker rmi -f app:1.0 "${API#http://}/snip-docker/team/app:1.0" >/dev/null
 	unset DOCKER_CONFIG
 }
