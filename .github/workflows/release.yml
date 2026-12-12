@@ -1,13 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-# Releases (requirements §13): on a tag v*, GoReleaser builds the binaries (with the portal), archives with SBOMs,
-# checksums.txt signed with cosign keyless, and the multi-arch image on ghcr.io. A second job signs the image with
-# cosign keyless and records SLSA build provenance for the archives and the image (GitHub artifact attestations).
+# Releases (requirements §13): on a tag v*, or when started by hand on main with a version and a commit on main (the
+# first job then creates and pushes the tag, since a tag pushed with the workflow's token does not start workflows),
+# GoReleaser builds the binaries (with the portal), archives with SBOMs, checksums.txt signed with cosign keyless, and
+# the multi-arch image on ghcr.io. A second job signs the image with cosign keyless and records SLSA build provenance
+# for the archives and the image (GitHub artifact attestations).
 # Every job gets only the permissions it needs; actions are pinned to commits.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, as vX.Y.Z"
+        required: true
+        type: string
+      commit:
+        description: "Commit on main to release (full or short SHA); empty means the head of main"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -16,8 +28,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tag:
+    name: Create the tag
+    # Only from main, so the signatures name release.yml@refs/heads/main (see SECURITY.md).
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tag
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check the version and commit, then tag
+        id: tag
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "version must be vX.Y.Z, got '$VERSION'" >&2; exit 1; }
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "tag $VERSION already exists" >&2; exit 1; fi
+          sha=$(git rev-parse --verify "${COMMIT:-origin/main}^{commit}") || { echo "unknown commit '$COMMIT'" >&2; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main || { echo "$sha is not on main" >&2; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" "$sha" -m "Stashyard $VERSION"
+          git push origin "refs/tags/$VERSION"
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Tagged $sha as $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
   goreleaser:
     name: Build and publish
+    needs: tag
+    # Runs on a tag push (tag skipped) or once the tag job has tagged the commit.
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'push')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload its assets
@@ -29,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.tag.outputs.tag && format('refs/tags/{0}', needs.tag.outputs.tag) || github.ref }}
           fetch-depth: 0 # the changelog needs the previous tag
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -47,8 +95,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Image name (ghcr.io needs lower case)
-        run: echo "IMAGE_REPO=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Image name (ghcr.io needs lower case) and release tag
+        env:
+          TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
+        run: |
+          echo "IMAGE_REPO=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "GORELEASER_CURRENT_TAG=${TAG}" >> "$GITHUB_ENV"
       - name: Build the portal
         run: make web
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -62,8 +115,8 @@ jobs:
         id: image
         run: |
           image="ghcr.io/${IMAGE_REPO}"
-          digest=$(docker buildx imagetools inspect "${image}:${GITHUB_REF_NAME}" --format '{{json .Manifest}}' | jq -r .digest)
-          case "$digest" in sha256:*) ;; *) echo "no digest for ${image}:${GITHUB_REF_NAME}" >&2; exit 1 ;; esac
+          digest=$(docker buildx imagetools inspect "${image}:${RELEASE_TAG}" --format '{{json .Manifest}}' | jq -r .digest)
+          case "$digest" in sha256:*) ;; *) echo "no digest for ${image}:${RELEASE_TAG}" >&2; exit 1 ;; esac
           echo "image=${image}" >> "$GITHUB_OUTPUT"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

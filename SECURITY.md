@@ -31,7 +31,7 @@ The archives: `checksums.txt` lists the SHA-256 of every archive and its SBOM, a
 
 ```sh
 cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/<owner>/stashyard/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/<owner>/stashyard/.github/workflows/release.yml@refs/(tags/v|heads/main$)' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --ignore-missing -c checksums.txt
 ```
@@ -40,7 +40,7 @@ The container image (`ghcr.io/<owner>/stashyard`):
 
 ```sh
 cosign verify ghcr.io/<owner>/stashyard:vX.Y.Z \
-  --certificate-identity-regexp '^https://github.com/<owner>/stashyard/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/<owner>/stashyard/.github/workflows/release.yml@refs/(tags/v|heads/main$)' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
