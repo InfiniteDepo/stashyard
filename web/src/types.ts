@@ -37,7 +37,7 @@ export interface Repository {
   kind: Kind;
   description?: string;
   anonymousRead: boolean;
-  local?: { allowOverwrite: boolean; maxUploadSize?: number; versionPolicy?: string };
+  local?: { allowOverwrite: boolean; maxUploadSize?: number; versionPolicy?: string; distribution?: string };
   remote?: {
     url: string;
     username?: string;
@@ -48,6 +48,7 @@ export interface Repository {
     timeout?: string;
     include?: string[];
     exclude?: string[];
+    distribution?: string;
   };
   virtual?: { members: string[]; defaultDeploy?: string };
   vulnerabilities?: VulnPolicy;

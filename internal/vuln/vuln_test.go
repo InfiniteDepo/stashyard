@@ -33,6 +33,13 @@ func TestParsePURL(t *testing.T) {
 		// The epoch qualifier becomes part of the version, as OSV writes RPM versions.
 		"pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "1:3.0.7-27.el9"},
 		"pkg:rpm/almalinux/bash@5.1.8-9.el9?distro=almalinux-9&epoch=0":     {Ecosystem: "AlmaLinux:9", Name: "bash", Version: "5.1.8-9.el9"},
+		// The upstream qualifier names the source package, which Debian, Ubuntu and Alpine advisories key on; rpm
+		// also takes a source RPM file name, as other tools write it.
+		"pkg:deb/debian/libssl3@3.0.11-1?distro=debian-12&upstream=openssl":                                  {Ecosystem: "Debian:12", Name: "libssl3", Source: "openssl", Version: "3.0.11-1"},
+		"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12&upstream=openssl":                                  {Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1"},
+		"pkg:apk/alpine/libcrypto3@3.1.4-r0?distro=alpine-3.18&upstream=openssl":                             {Ecosystem: "Alpine:v3.18", Name: "libcrypto3", Source: "openssl", Version: "3.1.4-r0"},
+		"pkg:rpm/rocky-linux/openssl-libs@3.0.7-1.el9?distro=rocky-linux-9&upstream=openssl":                 {Ecosystem: "Rocky Linux:9", Name: "openssl-libs", Source: "openssl", Version: "3.0.7-1.el9"},
+		"pkg:rpm/almalinux/openssl-libs@3.0.7-1.el9?distro=almalinux-9&upstream=openssl-3.0.7-1.el9.src.rpm": {Ecosystem: "AlmaLinux:9", Name: "openssl-libs", Source: "openssl", Version: "3.0.7-1.el9"},
 		// Package URLs lower-case golang namespaces; names are compared in lower case.
 		"pkg:golang/github.com/BurntSushi/toml@v1.3.2": {Ecosystem: "Go", Name: "github.com/burntsushi/toml", Version: "v1.3.2"},
 	}
@@ -55,6 +62,31 @@ func TestParsePURL(t *testing.T) {
 	}
 	if _, err := ParsePURL("pkg:generic/x@1"); !errors.Is(err, ErrUnsupported) {
 		t.Errorf("generic: %v, want ErrUnsupported", err)
+	}
+}
+
+// TestMatchNames checks which package names a distribution package's advisories are looked up by: the source
+// package for Debian, Ubuntu and Alpine (whose advisories name source packages), and both the binary and the
+// source package for RPM distributions (Rocky Linux names either, AlmaLinux binary packages).
+func TestMatchNames(t *testing.T) {
+	for in, want := range map[string][]string{
+		"pkg:deb/debian/libssl3@3.0.11-1?distro=debian-12&upstream=openssl":                  {"openssl"},
+		"pkg:deb/ubuntu/libssl3@3.0.2-0ubuntu1?distro=ubuntu-22.04&upstream=openssl":         {"openssl"},
+		"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12":                                   {"openssl"},
+		"pkg:apk/alpine/libcrypto3@3.1.4-r0?distro=alpine-3.18&upstream=openssl":             {"openssl"},
+		"pkg:apk/alpine/busybox@1.36.1-r0?distro=alpine-3.18":                                {"busybox"},
+		"pkg:rpm/rocky-linux/openssl-libs@3.0.7-1.el9?distro=rocky-linux-9&upstream=openssl": {"openssl-libs", "openssl"},
+		"pkg:rpm/almalinux/openssl-libs@3.0.7-1.el9?distro=almalinux-9&upstream=openssl":     {"openssl-libs", "openssl"},
+		"pkg:rpm/almalinux/openssl@3.0.7-1.el9?distro=almalinux-9":                           {"openssl"},
+		"pkg:npm/lodash@4.17.20?upstream=other":                                              {"lodash"},
+	} {
+		p, err := ParsePURL(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.matchNames(); !slices.Equal(got, want) {
+			t.Errorf("%s: matchNames = %v, want %v", in, got, want)
+		}
 	}
 }
 

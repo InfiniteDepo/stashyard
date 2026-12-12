@@ -32,6 +32,11 @@ A remote's URL is the upstream mirror's root (where the branch directories such 
 mirror authenticates with `remote.username` and `remote.password` (HTTP basic auth). `remote.include` and
 `remote.exclude` match paths below the root (`v3.20/**`, `*/main/**`).
 
+The vulnerability gate checks a package against the advisories of the Alpine release whose branch it is under
+(`v3.20/`). For packages under another branch (`edge/`, or a name of your own), set `local.distribution` or
+`remote.distribution` to the release they are for (`alpine:v3.20`); it takes precedence over the path. See
+[Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm).
+
 ### Signing keys
 
 Local and virtual repositories sign their indexes with an RSA key of their own, generated on first use and stored
@@ -105,8 +110,11 @@ _apk/trusted/<name>                                 a remote's trusted keys
 ```
 
 A package's index entry (from its `.PKGINFO`, with its checksum and size) is its metadata. Its package URL is
-`pkg:apk/alpine/<name>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has no
-advisories for it; cleanup orders its versions by Alpine version rules. A remote's packages fetched without a
+`pkg:apk/alpine/<name>@<version>?arch=<arch>&distro=<alpine-3.18>&upstream=<origin>`: the release is the
+repository's `distribution`, or else the release branch of the package's path (`v3.18/...`, or the end of a
+remote's URL); a package with neither (under `edge/`, say) has none, so the vulnerability gate has no advisories
+for it (see [Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)). `upstream` names
+the origin package when it is not the package itself; cleanup orders its versions by Alpine version rules. A remote's packages fetched without a
 listing index (directly, not through an index the server has cached) cannot be checked: they are cached for
 `remote.metadataTTL` only, and checked once a cached index lists them. Rules that keep the newest versions keep
 them in each branch, repository and architecture. Cleanup rules never delete a remote's cached indexes (packages are checked against

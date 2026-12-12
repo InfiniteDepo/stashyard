@@ -39,11 +39,7 @@ type meta struct {
 // poolPath is where a package goes in the pool: pool/<comp>/<prefix>/<source>/<package>_<version>_<arch>.deb,
 // with the version's epoch left out of the file name as Debian does.
 func poolPath(comp string, c paragraph) string {
-	pkg := c.get("Package")
-	src, _, _ := strings.Cut(c.get("Source"), " ")
-	if !packageRE.MatchString(src) {
-		src = pkg
-	}
+	pkg, src := c.get("Package"), sourceOf(c)
 	prefix := src[:1]
 	if strings.HasPrefix(src, "lib") && len(src) > 3 {
 		prefix = src[:4]
@@ -55,9 +51,34 @@ func poolPath(comp string, c paragraph) string {
 	return "pool/" + comp + "/" + prefix + "/" + src + "/" + pkg + "_" + ver + "_" + c.get("Architecture") + ".deb"
 }
 
-func purlOf(c paragraph) string {
-	return packageurl.NewPackageURL("deb", "debian", c.get("Package"), c.get("Version"),
-		packageurl.QualifiersFromMap(map[string]string{"arch": c.get("Architecture")}), "").ToString()
+// purlOf is a package's package URL: pkg:deb/<distribution>/<package>@<version>?arch=<arch>, with the
+// distribution's release (distro=debian-12) when the repository holding it has one, and the source package
+// (upstream=openssl) when it is not the package itself: Debian and Ubuntu advisories name source packages.
+func purlOf(c paragraph, d repo.Distro) string {
+	ns, q := "debian", map[string]string{"arch": c.get("Architecture")}
+	if d.ID != "" {
+		ns, q["distro"] = d.Namespace(), d.Qualifier()
+	}
+	if src := sourceOf(c); src != c.get("Package") {
+		q["upstream"] = src
+	}
+	return packageurl.NewPackageURL("deb", ns, c.get("Package"), c.get("Version"), packageurl.QualifiersFromMap(q), "").ToString()
+}
+
+// sourceOf is the source package of a package: its Source field without the version ("openssl (3.0.11-1)"), or
+// the package itself.
+func sourceOf(c paragraph) string {
+	src, _, _ := strings.Cut(strings.TrimSpace(c.get("Source")), " ")
+	if !packageRE.MatchString(src) {
+		return c.get("Package")
+	}
+	return src
+}
+
+// distroOf is the distribution release of the repository holding a package, if it is set.
+func distroOf(rp *repo.Repository) repo.Distro {
+	d, _ := rp.Distribution()
+	return d
 }
 
 // upload stores a .deb in a distribution and component. The same package uploaded to another distribution is
@@ -151,7 +172,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/vnd.debian.binary-package",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(control)},
+			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(control, distroOf(target))},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)

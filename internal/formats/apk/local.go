@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/package-url/packageurl-go"
@@ -25,13 +28,44 @@ type meta struct {
 	Entry entry `json:"entry"`
 }
 
-// purlOf is a package's package URL, without a distribution release (the vulnerability gate cannot place it).
-func purlOf(name, version, arch string) string {
-	var q packageurl.Qualifiers
+// purlOf is a package's package URL: pkg:apk/alpine/<name>@<version>?arch=<arch>, with the Alpine release
+// (distro=alpine-3.18) and the origin package (upstream=openssl) when it is not the package itself: Alpine
+// advisories name origin packages. The release is the repository's distribution, or else the branch the package
+// is under (v3.18/main/x86_64/...); without either the vulnerability gate cannot place the package.
+func purlOf(name, version, arch, origin string, rp *repo.Repository, p string) string {
+	q := map[string]string{}
 	if arch != "" {
-		q = packageurl.QualifiersFromMap(map[string]string{"arch": arch})
+		q["arch"] = arch
 	}
-	return packageurl.NewPackageURL("apk", "alpine", name, version, q, "").ToString()
+	if d, ok := distroOf(rp, p); ok {
+		q["distro"] = d.Qualifier()
+	}
+	if origin != "" && origin != name && nameRE.MatchString(origin) {
+		q["upstream"] = origin
+	}
+	return packageurl.NewPackageURL("apk", "alpine", name, version, packageurl.QualifiersFromMap(q), "").ToString()
+}
+
+// branchRE matches a release branch (v3.18), the first segment of a package's path.
+var branchRE = regexp.MustCompile(`^v\d+\.\d+$`)
+
+// distroOf is the Alpine release of a package at path p in repository rp: the repository's distribution, or else
+// the release branch the path starts with, or a remote's URL ends with (https://mirror.example.org/alpine/v3.18);
+// not edge, which has no advisories of its own.
+func distroOf(rp *repo.Repository, p string) (repo.Distro, bool) {
+	if d, ok := rp.Distribution(); ok {
+		return d, true
+	}
+	branch, _, _ := strings.Cut(p, "/")
+	if !branchRE.MatchString(branch) && rp.Remote != nil {
+		if u, err := url.Parse(rp.Remote.URL); err == nil {
+			branch = path.Base(u.Path)
+		}
+	}
+	if branchRE.MatchString(branch) {
+		return repo.Distro{ID: "alpine", Release: branch}, true
+	}
+	return repo.Distro{}, false
 }
 
 // upload stores a package in a branch and component, under its architecture (noarch packages under "noarch").
@@ -104,7 +138,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/vnd.apk",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(name, version, arch)},
+			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(name, version, arch, info.get("origin"), target, p)},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)

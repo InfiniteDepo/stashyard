@@ -21,9 +21,10 @@ deb [signed-by=/etc/apt/keyrings/stashyard.gpg] https://registry.example.org/apt
 ```sh
 TOKEN=...   # an admin API key, or the bootstrap token
 API=https://registry.example.org/api/v1/repositories
-curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"apt-local","format":"apt","kind":"local"}'
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"apt-local","format":"apt","kind":"local",
+  "local":{"distribution":"debian:12"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"debian-cache","format":"apt","kind":"remote",
-  "remote":{"url":"https://deb.debian.org/debian"}}'
+  "remote":{"url":"https://deb.debian.org/debian","distribution":"debian:12"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"debian","format":"apt","kind":"virtual",
   "virtual":{"members":["apt-local","debian-cache"],"defaultDeploy":"apt-local"}}'
 ```
@@ -31,6 +32,11 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"debian","format
 A remote's URL is the upstream archive's root (where `dists/` and `pool/` are). A private archive authenticates
 with `remote.username` and `remote.password` (HTTP basic auth). `remote.include` and `remote.exclude` match paths
 below the root (`dists/bookworm/**`, `pool/main/**`).
+
+Set `local.distribution` or `remote.distribution` (`debian:12`, `debian:bookworm`, `ubuntu:22.04`) to the release
+the repository's packages are for: the vulnerability gate cannot check `.deb` packages without it (see
+[Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)). A repository holds one release;
+a virtual repository may group repositories of several.
 
 ### Signing keys
 
@@ -104,8 +110,10 @@ _apt/dates/<dist>[-<view>].json                                a generated distr
 
 `<prefix>` is the source name's first letter, or its first four for `lib` names, as in Debian. A package's
 control file, distributions and MD5 and SHA-1 sums are its metadata. Its package URL is
-`pkg:deb/debian/<package>@<version>?arch=<arch>`, without a distribution qualifier, so the vulnerability gate has
-no advisories for it; cleanup orders its versions by Debian version rules, and rules that keep the newest versions
+`pkg:deb/<debian|ubuntu>/<package>@<version>?arch=<arch>&distro=<debian-12>&upstream=<source>`: the distro
+qualifier comes from the repository's `distribution` (without it, the vulnerability gate has no advisories for
+the package: see [Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)), and
+`upstream` names the source package when it is not the package itself; cleanup orders its versions by Debian version rules, and rules that keep the newest versions
 keep them in each pool folder and architecture. A remote's pool files fetched without a
 listing Packages file (directly, not through an index the server has cached) cannot be checked: they are cached
 for `remote.metadataTTL` only, and have no version in their package URL (file names drop the epoch). Listings show the pool.

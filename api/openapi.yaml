@@ -1265,6 +1265,7 @@ components:
             allowOverwrite: {type: boolean}
             maxUploadSize: {type: integer, format: int64}
             versionPolicy: {type: string, enum: ["", releases, snapshots], description: "Maven only: accept release versions, snapshot versions, or both (empty)."}
+            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
         remote:
           type: object
           required: [url]
@@ -1278,6 +1279,7 @@ components:
             timeout: {type: string, example: 30s}
             include: {type: array, items: {type: string}}
             exclude: {type: array, items: {type: string}}
+            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
             fileHosts:
               type: array
               items: {type: string}

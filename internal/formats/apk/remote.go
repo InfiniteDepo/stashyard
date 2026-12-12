@@ -294,9 +294,9 @@ func (h *handler) canResign(ctx context.Context, rp *repo.Repository) error {
 
 // checksumEntry is what an upstream index says about a package file.
 type checksumEntry struct {
-	checksum            string
-	size                int64
-	name, version, arch string
+	checksum                    string
+	size                        int64
+	name, version, arch, origin string
 }
 
 // checksumIdx maps the package files of a directory to their upstream index entries.
@@ -328,7 +328,8 @@ func (h *handler) checksums(ctx context.Context, rp *repo.Repository, dir string
 		if !nameRE.MatchString(n) || !versionRE.MatchString(v) || !strings.HasPrefix(e.get("C"), "Q1") || err != nil {
 			return nil
 		}
-		idx.files[dir+"/"+fileName(n, v)] = checksumEntry{checksum: e.get("C"), size: size, name: n, version: v, arch: e.get("A")}
+		idx.files[dir+"/"+fileName(n, v)] = checksumEntry{checksum: e.get("C"), size: size, name: n, version: v, arch: e.get("A"),
+			origin: e.get("o")}
 		return nil
 	})
 	if err != nil {
@@ -382,7 +383,7 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	var check func(context.Context, *blob.Upload) error
 	if e, ok := idx.lookup(p); ok {
 		exp.Size = e.size
-		opts.Package = &artifact.Package{PURL: purlOf(e.name, e.version, e.arch)}
+		opts.Package = &artifact.Package{PURL: purlOf(e.name, e.version, e.arch, e.origin, rp, p)}
 		check = func(ctx context.Context, u *blob.Upload) error {
 			rc, err := u.Open(ctx)
 			if err != nil {

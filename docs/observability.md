@@ -107,12 +107,17 @@ that did not go to the upstream because another client was already downloading t
 | Metric | Type | Labels |
 |--------|------|--------|
 | `stashyard_vuln_gate_decisions_total` | counter | `repository`, `outcome` (`allowed`, `reported`, `blocked`, `error`) |
+| `stashyard_vuln_gate_unplaced_total` | counter | `repository`, `type` (`deb`, `apk`, `rpm`) |
 | `stashyard_vuln_image_scan_duration_seconds` | histogram | `scanner`, `result` (`ok`, `error`) |
 
 `allowed` is a download that was checked and passed (downloads the gate does not check, such as files without
 package coordinates or repositories with the gate off, are not counted); `reported` is a failed check in
 report-only mode; `error` a download refused because the check could not be made.
 Blocked downloads are also in the event log (`GET /api/v1/vulnerabilities/events`).
+`unplaced` counts downloads of distribution packages (`.deb`, `.apk`, `.rpm`) the gate could not check because
+their package URL names no distribution release: they are served unchecked. Set the `distribution` of the
+repository that holds them (see [Distribution packages](vulnerabilities.md#distribution-packages-apt-apk-rpm));
+each node also logs a warning for such a repository, at most once an hour.
 
 ### Storage
 

@@ -31,7 +31,10 @@ type Package struct {
 	// Ecosystem is the OSV ecosystem, e.g. "npm", "PyPI", "Debian:12", "Alpine:v3.20".
 	Ecosystem string `json:"ecosystem"`
 	// Name is the package name as OSV spells it, normalized (see NormalizeName).
-	Name    string `json:"name"`
+	Name string `json:"name"`
+	// Source is the source package a distribution package was built from, if the package URL names one (its
+	// upstream qualifier) and it differs from Name. Debian, Ubuntu and Alpine advisories name source packages.
+	Source  string `json:"source,omitempty"`
 	Version string `json:"version"`
 }
 
@@ -103,7 +106,48 @@ func ParsePURL(s string) (Package, error) {
 		}
 	}
 	out.Name = NormalizeName(out.Ecosystem, name)
+	if src := sourceName(p.Type, p.Qualifiers.Map()["upstream"]); distroTypes[p.Type] && src != "" && src != out.Name {
+		out.Source = NormalizeName(out.Ecosystem, src)
+	}
 	return out, nil
+}
+
+// sourceName is the source package name an upstream qualifier names: as written for deb and apk (Debian's
+// Source field without its version, Alpine's origin), and also as a source RPM file name for rpm
+// (openssl-3.0.7-27.el9.src.rpm), as other tools write it.
+func sourceName(typ, upstream string) string {
+	if typ == "rpm" {
+		for _, ext := range []string{".src.rpm", ".nosrc.rpm"} {
+			if base, ok := strings.CutSuffix(upstream, ext); ok {
+				// <name>-<version>-<release>: the name may contain dashes, the version and release do not.
+				if i := strings.LastIndex(base, "-"); i > 0 {
+					if j := strings.LastIndex(base[:i], "-"); j > 0 {
+						return base[:j]
+					}
+				}
+				return ""
+			}
+		}
+	}
+	return upstream
+}
+
+// matchNames are the package names whose advisories apply to pkg. Debian, Ubuntu and Alpine advisories name the
+// source package (a binary package without one is its own source). Rocky Linux advisories name source packages in
+// older records and binary packages in newer ones, and AlmaLinux advisories binary packages, all with the
+// versions the source and binaries share, so RPM packages match on both.
+func (p Package) matchNames() []string {
+	switch baseEcosystem(p.Ecosystem) {
+	case "Debian", "Ubuntu", "Alpine":
+		if p.Source != "" {
+			return []string{p.Source}
+		}
+	case "AlmaLinux", "Rocky Linux", "Red Hat":
+		if p.Source != "" {
+			return []string{p.Name, p.Source}
+		}
+	}
+	return []string{p.Name}
 }
 
 func debEcosystem(ns, distro string) (string, error) {

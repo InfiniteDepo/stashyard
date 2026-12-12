@@ -80,6 +80,29 @@ describe("repository form", () => {
       versionPolicy: "releases",
     });
   });
+  it("keeps the distribution of distribution package repositories only", () => {
+    const apt: Repository = {
+      name: "debian-cache",
+      format: "apt",
+      kind: "remote",
+      anonymousRead: false,
+      remote: { url: "https://deb.example.org/debian", offline: false, distribution: "debian:12" },
+    };
+    expect(repositoryOf(draftOf(apt), apt).remote).toEqual({
+      url: "https://deb.example.org/debian",
+      offline: false,
+      distribution: "debian:12",
+    });
+    const rpm: Repository = { name: "rocky", format: "rpm", kind: "local", anonymousRead: false };
+    expect(repositoryOf({ ...draftOf(rpm), distribution: " rocky:9 " }, rpm).local).toEqual({
+      allowOverwrite: false,
+      distribution: "rocky:9",
+    });
+    const npm: Repository = { name: "js", format: "npm", kind: "local", anonymousRead: false };
+    expect(repositoryOf({ ...draftOf(npm), distribution: "debian:12" }, npm).local).toEqual({
+      allowOverwrite: false,
+    });
+  });
   it("builds a vulnerability override only from what is set", () => {
     const d = {
       ...draftOf(),

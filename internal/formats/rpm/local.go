@@ -20,21 +20,35 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-// purlOf is a package's package URL: pkg:rpm/<name>@<version>-<release>?arch=<arch>[&epoch=<epoch>], without a
-// distribution, as a repository does not say which it is for.
-func purlOf(name, epoch, version, release, arch string) string {
+// purlOf is a package's package URL: pkg:rpm/[<distribution>/]<name>@<version>-<release>?arch=<arch>
+// [&epoch=<epoch>], with the distribution's namespace and release (distro=rocky-linux-9) when the repository holding
+// it has one, and the source package (upstream=openssl) when it is not the package itself: Rocky Linux advisories
+// name source packages in older records.
+func purlOf(name, epoch, version, release, arch, sourceRPM string, d repo.Distro) string {
 	q := packageurl.Qualifiers{}
 	if arch != "" {
 		q = append(q, packageurl.Qualifier{Key: "arch", Value: arch})
 	}
+	if d.ID != "" {
+		q = append(q, packageurl.Qualifier{Key: "distro", Value: d.Qualifier()})
+	}
 	if epoch != "" && epoch != "0" {
 		q = append(q, packageurl.Qualifier{Key: "epoch", Value: epoch})
+	}
+	if src, _, _, _, ok := splitFile(sourceRPM); ok && src != name {
+		q = append(q, packageurl.Qualifier{Key: "upstream", Value: src})
 	}
 	v := version
 	if release != "" {
 		v += "-" + release
 	}
-	return packageurl.NewPackageURL("rpm", "", name, v, q, "").ToString()
+	return packageurl.NewPackageURL("rpm", d.Namespace(), name, v, q, "").ToString()
+}
+
+// distroOf is the distribution release of the repository holding a package, if it is set.
+func distroOf(rp *repo.Repository) repo.Distro {
+	d, _ := rp.Distribution()
+	return d
 }
 
 // upload stores a package in a directory, named by its header (<name>-<version>-<release>.<arch>.rpm). The same
@@ -103,7 +117,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/x-rpm",
 			Overwrite: target.Local.AllowOverwrite, Metadata: b,
-			Package:    &artifact.Package{PURL: purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch)},
+			Package:    &artifact.Package{PURL: purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch, m.SourceRPM, distroOf(target))},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)

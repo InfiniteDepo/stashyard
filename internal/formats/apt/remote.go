@@ -419,13 +419,14 @@ func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string)
 	if e, ok := idx.files[p]; ok {
 		exp.Digest, exp.Size = "sha256:"+e.sha256, e.size
 		if e.name != "" {
-			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", e.name}, {"Version", e.version}, {"Architecture", e.arch}})}
+			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", e.name}, {"Version", e.version},
+				{"Architecture", e.arch}, {"Source", e.source}}, distroOf(rp))}
 		}
 	} else {
 		ttl, opts.Metadata = metadataTTL(rp), []byte(`{"unverified":true}`)
 		if pkg, _, arch, ok := splitDebName(p[strings.LastIndex(p, "/")+1:]); ok {
 			// The file name has no epoch, so the purl names no version.
-			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}})}
+			opts.Package = &artifact.Package{PURL: purlOf(paragraph{{"Package", pkg}, {"Architecture", arch}}, distroOf(rp))}
 		}
 	}
 	a, err = h.cached(ctx, rp, p, ttl, exp, opts)
@@ -437,9 +438,9 @@ func (h *handler) remotePool(ctx context.Context, rp *repo.Repository, p string)
 
 // poolEntry is what an upstream Packages file says about a pool file.
 type poolEntry struct {
-	sha256              string
-	size                int64
-	name, version, arch string
+	sha256                      string
+	size                        int64
+	name, version, arch, source string
 }
 
 // poolIdx maps a remote's pool files to their Packages entries, from the Packages files it has cached.
@@ -492,7 +493,7 @@ func (h *handler) poolIndex(ctx context.Context, rp *repo.Repository) (*poolIdx,
 				}
 				e := poolEntry{sha256: sum, size: size}
 				if n, v, ar := st.get("Package"), st.get("Version"), st.get("Architecture"); packageRE.MatchString(n) && versionRE.MatchString(v) && archRE.MatchString(ar) {
-					e.name, e.version, e.arch = n, v, ar
+					e.name, e.version, e.arch, e.source = n, v, ar, st.get("Source")
 				}
 				idx.files[file] = e
 				return nil

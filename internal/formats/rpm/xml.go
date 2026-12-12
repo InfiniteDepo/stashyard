@@ -161,7 +161,9 @@ type upstreamPkg struct {
 		Href string `xml:"href,attr"`
 		Base string `xml:"base,attr"`
 	} `xml:"location"`
-	Provides []struct {
+	// SourceRPM is the source package's file name (rpm:sourcerpm).
+	SourceRPM string `xml:"format>sourcerpm"`
+	Provides  []struct {
 		Name string `xml:"name,attr"`
 	} `xml:"format>provides>entry"`
 	Obsoletes []struct {
