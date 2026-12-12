@@ -591,14 +591,24 @@ type providerDownload struct {
 }
 
 func (h *handler) remoteProviderDownload(ctx context.Context, rp *repo.Repository, p provider, version, osName, arch string) (*providerDownload, error) {
-	base, err := h.serviceURL(ctx, rp, "providers.v1")
-	if err != nil {
-		return nil, err
+	docPath := dirMeta + "/providers/" + p.ns + "/" + p.typ + "/" + version + "/" + osName + "_" + arch + ".json"
+	// A download answer is kept for good: once cached, it is served without the service discovery document, whose
+	// revalidation (once per platform of a version) would otherwise wait on an unreachable upstream each time.
+	var b []byte
+	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, docPath); err == nil {
+		if cb, err := h.read(ctx, a, maxDoc); err == nil && checkProviderDownload(cb) == nil {
+			b = cb
+		}
 	}
-	link := base + p.ns + "/" + p.typ + "/" + version + "/download/" + osName + "/" + arch
-	b, err := h.cachedDoc(ctx, rp, dirMeta+"/providers/"+p.ns+"/"+p.typ+"/"+version+"/"+osName+"_"+arch+".json", link, permanent, checkProviderDownload)
-	if err != nil {
-		return nil, err
+	if b == nil {
+		base, err := h.serviceURL(ctx, rp, "providers.v1")
+		if err != nil {
+			return nil, err
+		}
+		link := base + p.ns + "/" + p.typ + "/" + version + "/download/" + osName + "/" + arch
+		if b, err = h.cachedDoc(ctx, rp, docPath, link, permanent, checkProviderDownload); err != nil {
+			return nil, err
+		}
 	}
 	var d providerDownload
 	if json.Unmarshal(b, &d) != nil || checkProviderDownload(b) != nil {

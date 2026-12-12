@@ -42,6 +42,9 @@ func TestGitLFSRepository(t *testing.T) {
 	upObj := bytes.Repeat([]byte("upstream object "), 1000)
 	badObj := []byte("not what the upstream promised")
 	upOID, badOID, farOID := sum(upObj), sum([]byte("the promised content")), strings.Repeat("f", 64)
+	// An object whose upstream answers with the size it was asked for, as Hugging Face's does.
+	echoObj := []byte("an object of a size the upstream echoes")
+	echoOID := sum(echoObj)
 	var hits atomic.Int32
 	var up *httptest.Server
 	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +53,8 @@ func TestGitLFSRepository(t *testing.T) {
 			var q struct {
 				Operation string `json:"operation"`
 				Objects   []struct {
-					OID string `json:"oid"`
+					OID  string `json:"oid"`
+					Size int    `json:"size"`
 				} `json:"objects"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&q)
@@ -63,6 +67,8 @@ func TestGitLFSRepository(t *testing.T) {
 					href, size = up.URL+"/objects/up", len(upObj)
 				case badOID:
 					href, size = up.URL+"/objects/bad", len(badObj)
+				case echoOID:
+					href, size = up.URL+"/objects/echo", o.Size
 				case farOID:
 					href, size = "https://cdn.example.org/far", 10
 				default:
@@ -83,6 +89,8 @@ func TestGitLFSRepository(t *testing.T) {
 			_, _ = w.Write(upObj)
 		case "/objects/bad":
 			_, _ = w.Write(badObj)
+		case "/objects/echo":
+			_, _ = w.Write(echoObj)
 		case "/broken/info/lfs/objects/batch":
 			http.Error(w, "down", http.StatusInternalServerError)
 		default:
@@ -187,6 +195,10 @@ func TestGitLFSRepository(t *testing.T) {
 	mustDo(t, 401, "GET", lfs+"/objects/"+oid, "", nil)
 	if r := mustDo(t, 200, "GET", lfs+"/objects/"+upOID, "", admin); !bytes.Equal(r.body, upObj) {
 		t.Errorf("direct download = %d bytes", len(r.body))
+	}
+	// A direct download names no size: the object is checked against its ID alone, not a size the upstream echoes.
+	if r := mustDo(t, 200, "GET", u+"/gitlfs/lfs-remote/objects/"+echoOID, "", admin); !bytes.Equal(r.body, echoObj) {
+		t.Errorf("direct download without a size = %q", r.body)
 	}
 	// An upstream that fails does not fail the batch: objects others have are served, the rest are 502 each.
 	createRepo(t, u, `{"name":"lfs-broken","format":"gitlfs","kind":"remote","remote":{"url":"`+up.URL+`/broken/info/lfs"}}`)

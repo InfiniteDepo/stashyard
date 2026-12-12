@@ -101,11 +101,14 @@ test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs k
 fuzz: ## Run every Go fuzz target for FUZZTIME each (default 10s)
 	GO=$(GO) scripts/fuzz.sh
 
+# The advisory feeds the live tests' vulnerable fixtures need.
+LIVE_OSV_FEEDS ?= npm,PyPI,Maven,SwiftURL
+
 live-up: ## Start the compose stack with the recording proxy for the live upstream tests
-	STASHYARD_TRIVY_PATH= docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
+	STASHYARD_TRIVY_PATH= STASHYARD_OSV_FEEDS=$(LIVE_OSV_FEEDS) docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml up -d --build --wait
 
 test-live: ## Run the live upstream tests against the stack from live-up (LIVE_SET=full for every package)
-	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) $(GO) test -tags live -count=1 -timeout 60m -v ./test/live/...
+	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) $(GO) test -tags live -count=1 -timeout 120m -v ./test/live/...
 
 test-registry: ## Run the OCI conformance suite and every package client test against the compose stack
 	test/registry/run.sh

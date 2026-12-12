@@ -1,5 +1,5 @@
 {
-  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits.",
+  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. Distribution packages come from releases that no longer change (Debian 12, Alpine 3.18, Rocky Linux 9.6 from the vault). Formats with no vulnerable fixture say why under _noVulnerable.",
   "npm": [
     { "name": "is-number", "version": "7.0.0", "pr": true, "why": "tiny, popular" },
     { "name": "@types/node", "version": "22.10.2", "pr": true, "why": "scoped" },
@@ -30,6 +30,75 @@
   "vulnerable": {
     "npm": { "name": "lodash", "blocked": "4.17.15", "cve": "CVE-2020-8203", "fixed": "4.18.1" },
     "pypi": { "name": "requests", "blocked": "2.19.1", "cve": "CVE-2018-18074", "fixed": "2.34.2" },
-    "maven": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" }
+    "maven": { "name": "org.apache.logging.log4j:log4j-core", "blocked": "2.14.1", "cve": "CVE-2021-44228", "fixed": "2.25.6" },
+    "swift": { "name": "weichsel/ZIPFoundation", "blocked": "0.9.17", "cve": "CVE-2023-39138", "fixed": "0.9.20" }
+  },
+  "apt": [
+    { "name": "hello", "version": "2.10-3", "pr": true, "why": "tiny" },
+    { "name": "zlib1g", "version": "1:1.2.13.dfsg-1", "pr": true, "why": "an epoch, and a binary named apart from its source (zlib)" },
+    { "name": "tree", "version": "2.1.0-1", "why": "tiny" },
+    { "name": "jq", "version": "1.6-2.1+deb12u2", "why": "a '+' in the version" },
+    { "name": "xz-utils", "version": "5.4.1-1+deb12u1", "why": "larger" }
+  ],
+  "apk": [
+    { "name": "tree", "version": "2.1.1-r0", "pr": true, "why": "tiny" },
+    { "name": "jq", "version": "1.6-r4", "why": "small" },
+    { "name": "oniguruma", "version": "6.9.8-r1", "why": "a library" }
+  ],
+  "rpm": [
+    { "name": "tree", "version": "1.8.0-10.el9", "pr": true, "why": "tiny" },
+    { "name": "zip", "version": "3.0-35.el9", "why": "small" },
+    { "name": "bzip2", "version": "1.0.8-10.el9_5", "why": "small" }
+  ],
+  "terraform": [
+    { "name": "hashicorp/random", "version": "3.6.3", "pr": true, "why": "popular, small" },
+    { "name": "hashicorp/null", "version": "3.2.3", "why": "small" },
+    { "name": "hashicorp/local", "version": "2.5.2", "why": "small" }
+  ],
+  "conan": [
+    { "name": "nlohmann_json", "version": "3.11.3", "pr": true, "why": "popular, header-only" },
+    { "name": "magic_enum", "version": "0.9.6", "why": "header-only" },
+    { "name": "cli11", "version": "2.4.2", "why": "header-only" },
+    { "name": "rapidjson", "version": "cci.20230929", "why": "a ConanCenter snapshot version" }
+  ],
+  "cocoapods": [
+    { "name": "Then", "version": "3.0.0", "pr": true, "why": "tiny, GitHub tag" },
+    { "name": "SnapKit", "version": "5.7.1", "why": "popular" },
+    { "name": "Alamofire", "version": "5.9.1", "why": "popular, larger" }
+  ],
+  "swift": [
+    { "name": "apple/swift-log", "version": "1.6.1", "pr": true, "why": "popular, small" },
+    { "name": "apple/swift-collections", "version": "1.1.4", "why": "larger" },
+    { "name": "weichsel/ZIPFoundation", "version": "0.9.20", "why": "mixed-case name" }
+  ],
+  "huggingface": [
+    { "name": "hf-internal-testing/tiny-random-bert", "version": "f171d7baecaf37b5da5a3616d8833b9969753535", "files": ["pytorch_model.bin", "config.json"], "pr": true, "why": "tiny, an LFS file and a small one" },
+    { "name": "hf-internal-testing/tiny-random-gpt2", "version": "71034c5d8bde858ff824298bdedc65515b97d2b9", "files": ["pytorch_model.bin", "tf_model.h5", "vocab.json"], "why": "larger" }
+  ],
+  "gitlfs": [
+    { "name": "hf-internal-testing/tiny-random-bert", "version": "9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13", "size": 540217, "pr": true, "why": "pytorch_model.bin" },
+    { "name": "hf-internal-testing/tiny-random-gpt2", "version": "9ccb1b43b02b0ce538d412ed16bd7dcee4e91651741334a3cb3caecb33cc604c", "size": 8462256, "why": "tf_model.h5, another endpoint" }
+  ],
+  "ansible": [
+    { "name": "community.library_inventory_filtering_v1", "version": "1.0.0", "pr": true, "why": "tiny" },
+    { "name": "ansible.posix", "version": "1.5.4", "why": "popular" },
+    { "name": "ansible.utils", "version": "5.1.2", "why": "popular" },
+    { "name": "community.general", "version": "9.5.0", "why": "large" }
+  ],
+  "vagrant": [
+    { "name": "generic/alpine318", "version": "4.3.12", "classifier": "docker", "pr": true, "why": "a small docker provider box" },
+    { "name": "generic/debian12", "version": "4.3.12", "classifier": "docker", "why": "a small docker provider box" }
+  ],
+  "_noVulnerable": {
+    "apt": "Stashyard names .deb packages without a distribution release (pkg:deb/debian/<name>@<version>), as an apt repository does not say which it is for, so the gate cannot place them in OSV's Debian:<release> ecosystem.",
+    "apk": "Packages carry no distribution release either (pkg:apk), so OSV's Alpine:v<release> ecosystem cannot be matched; Alpine mirrors also keep only the latest build of each package.",
+    "rpm": "Packages carry no distribution release (pkg:rpm without a distro qualifier), so OSV's Rocky Linux and AlmaLinux ecosystems cannot be matched.",
+    "terraform": "OSV has no Terraform provider ecosystem.",
+    "conan": "OSV's ConanCenter ecosystem is empty.",
+    "cocoapods": "OSV has no CocoaPods ecosystem.",
+    "huggingface": "OSV has no Hugging Face ecosystem.",
+    "gitlfs": "Git LFS objects are not packages: no OSV ecosystem.",
+    "ansible": "OSV has no Ansible Galaxy ecosystem.",
+    "vagrant": "OSV has no Vagrant box ecosystem."
   }
 }

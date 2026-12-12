@@ -10,7 +10,8 @@
 //	go test -tags live -count=1 -timeout 60m -v ./test/live/...
 //
 // STASHYARD_LIVE_SET=full runs every package in packages.json (nightly); the default runs those marked "pr".
-// STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker).
+// STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker, and the formats
+// of formats_b_test.go: apt, apk, rpm, terraform, conan, cocoapods, swift, huggingface, gitlfs, ansible, vagrant).
 package live
 
 import (
@@ -48,7 +49,7 @@ var (
 	proxy   = env("STASHYARD_LIVE_PROXY", "http://127.0.0.1:8091")
 	token   = env("STASHYARD_BOOTSTRAP_TOKEN", "local-dev-token")
 	set     = env("STASHYARD_LIVE_SET", "pr")
-	formats = env("STASHYARD_LIVE_FORMATS", "npm,pypi,maven,docker")
+	formats = env("STASHYARD_LIVE_FORMATS", "npm,pypi,maven,docker,apt,apk,rpm,terraform,conan,cocoapods,swift,huggingface,gitlfs,ansible,vagrant")
 	run     = func() string { b := make([]byte, 3); _, _ = rand.Read(b); return hex.EncodeToString(b) }()
 	admin   = map[string]string{"Authorization": "Bearer " + token}
 	client  = &http.Client{Timeout: 10 * time.Minute}
@@ -108,7 +109,8 @@ type format struct {
 	verify func(t *testing.T, p pkg, files []file)
 	// fileURL returns the URL of p's main file in repo and the suffix of its upstream path, for single-flight.
 	fileURL func(t *testing.T, repo string, p pkg) (string, string)
-	// metadataURL returns the URL of p's mutable metadata in repo and the suffix of its upstream path.
+	// metadataURL returns the URL of p's mutable metadata in repo and the suffix of its upstream path; nil for a
+	// format without any (Git LFS objects are content-addressed).
 	metadataURL func(t *testing.T, repo string, p pkg) (string, string)
 	// remoteJSON is the remote block for a new remote repository for p.
 	remoteJSON func(p pkg) string
@@ -272,6 +274,9 @@ func TestLive(t *testing.T) {
 		"maven":  {mavenFormat(), l.Maven},
 		"docker": {dockerFormat(), l.Docker},
 	}
+	for name, e := range formatsB(t) {
+		all[name] = e
+	}
 	for name := range strings.SplitSeq(formats, ",") {
 		e, ok := all[name]
 		if !ok {
@@ -287,7 +292,9 @@ func TestLive(t *testing.T) {
 			for _, p := range pkgs {
 				t.Run(p.Name+"@"+p.Version, func(t *testing.T) { installAndCache(t, e.f, p) })
 			}
-			t.Run("metadata-refresh", func(t *testing.T) { metadataRefresh(t, e.f, pkgs[0]) })
+			if e.f.metadataURL != nil {
+				t.Run("metadata-refresh", func(t *testing.T) { metadataRefresh(t, e.f, pkgs[0]) })
+			}
 			if v, ok := l.Vulnerable[name]; ok {
 				t.Run("vulnerable", func(t *testing.T) { vulnerableBlocked(t, e.f, v) })
 			}
@@ -313,6 +320,9 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 
 	// The package's mutable metadata is cached too (pinned Maven installs never ask for maven-metadata.xml).
 	for _, repo := range []string{remote, virtual} {
+		if f.metadataURL == nil {
+			break
+		}
 		u, _ := f.metadataURL(t, repo, p)
 		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
 			t.Fatalf("metadata %s: %d %.200s", u, code, body)
@@ -326,6 +336,9 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 	for _, repo := range []string{remote, virtual} {
 		again := f.install(t, repo, p)
 		f.verify(t, p, again)
+		if f.metadataURL == nil {
+			continue
+		}
 		u, _ := f.metadataURL(t, repo, p)
 		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
 			t.Errorf("metadata %s with the upstream cut off: %d %.200s", u, code, body)
@@ -339,7 +352,7 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 	}
 	// The remotes tried to revalidate expired metadata, and the cache answered instead.
 	t.Logf("upstream requests refused while cut off: %v", refused)
-	if len(refused) == 0 {
+	if len(refused) == 0 && f.metadataURL != nil {
 		t.Errorf("no upstream request was refused while cut off: the stale-cache fallback was not exercised")
 	}
 }

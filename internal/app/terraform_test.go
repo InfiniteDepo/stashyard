@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func tarGz(t *testing.T, files map[string]string) []byte {
@@ -48,9 +49,17 @@ func zipFiles(t *testing.T, files map[string]string) []byte {
 func TestTerraformRepository(t *testing.T) {
 	upModule := tarGz(t, map[string]string{"sub/main.tf": "# upstream module"})
 	upProvider := zipFiles(t, map[string]string{"terraform-provider-thing_v1.0.0": "binary"})
-	var archiveHits atomic.Int32
+	var archiveHits, discoveryHits atomic.Int32
+	var upDown atomic.Bool
 	var up *httptest.Server
 	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/terraform.json" {
+			discoveryHits.Add(1)
+		}
+		if upDown.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		switch r.URL.Path {
 		case "/.well-known/terraform.json":
 			_, _ = w.Write([]byte(`{"modules.v1":"/v1/modules/","providers.v1":"/v1/providers/"}`))
@@ -164,6 +173,27 @@ func TestTerraformRepository(t *testing.T) {
 	}
 	mustDo(t, 502, "GET", a+rbase+"terraform-provider-thing_1.1.0_linux_amd64.zip", "", admin) // not the listed SHA-256
 	mustDo(t, 404, "GET", a+"/terraform/tf-remote/providers/registry.example.org/example-org/thing/index.json", "", admin)
+
+	// Download answers are kept for good: with the upstream down and the metadata expired, a version's archives
+	// are listed from cache after trying the service discovery document as often as the versions list alone
+	// needs, not again for each platform (which made Terraform time out).
+	createRepo(t, a, `{"name":"tf-remote-ttl","format":"terraform","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s"}}`)
+	tbase := "/terraform/tf-remote-ttl/providers/" + upHost + "/example-org/thing/"
+	mustDo(t, 200, "GET", a+tbase+"1.0.0.json", "", admin)
+	upDown.Store(true)
+	time.Sleep(1100 * time.Millisecond)
+	before := discoveryHits.Load()
+	mustDo(t, 200, "GET", a+tbase+"index.json", "", admin)
+	forVersions := discoveryHits.Load() - before
+	time.Sleep(1100 * time.Millisecond)
+	before = discoveryHits.Load()
+	if r := mustDo(t, 200, "GET", a+tbase+"1.0.0.json", "", admin); !strings.Contains(string(r.body), "zh:"+sha256Hex(upProvider)) {
+		t.Errorf("1.0.0.json from cache = %s", r.body)
+	}
+	if n := discoveryHits.Load() - before; n != forVersions {
+		t.Errorf("service discovery tried %d times for 1.0.0.json from cache, want %d (as for index.json)", n, forVersions)
+	}
+	upDown.Store(false)
 
 	// The virtual repository merges, without remote versions of what a local member hosts.
 	if r := mustDo(t, 200, "GET", b+"/terraform/v1/modules/tf__acme/app/aws/versions", "", admin); strings.Contains(string(r.body), "9.0.0") {

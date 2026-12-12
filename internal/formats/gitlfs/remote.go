@@ -220,7 +220,13 @@ func (h *handler) remoteObject(ctx context.Context, rp *repo.Repository, oid str
 		if u, _ := url.Parse(a.href); u != nil && u.Hostname() == hostOf(rp.Remote.URL) && dl.Header.Get("Authorization") == "" {
 			dl.Username, dl.Password = up.Username, up.Password
 		}
-		u, _, err := h.svc.Fetcher.Download(ctx, dl, a.href, blob.Expect{Size: a.size, Digest: "sha256:" + oid})
+		// Asked without a size (a direct download), the upstream may answer with the 0 it was sent (Hugging Face
+		// does): the object is then checked against its ID alone.
+		expSize := a.size
+		if size < 0 && expSize == 0 {
+			expSize = -1
+		}
+		u, _, err := h.svc.Fetcher.Download(ctx, dl, a.href, blob.Expect{Size: expSize, Digest: "sha256:" + oid})
 		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
 			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // reported, not matched
 		}
