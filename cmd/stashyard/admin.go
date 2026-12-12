@@ -23,7 +23,7 @@ import (
 const adminUsage = `Usage: stashyard admin <command> [flags] [args]
 
 Commands (through the REST API, as the signed-in user or -token):
-  users list
+` + reposUsage + `  users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
   users disable <name> | enable <name> | delete <name>
@@ -45,8 +45,8 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln exceptions create -repository <r|*> (-package <purl> [-versions <constraint>] | -digest <sha256:...>)
                          -advisories <id,...|*> [-rules license,min-age] -reason <text> -expires <30d>
   vuln exceptions get <id> | delete <id>
-  vuln report <repository> [-failed] [-format json|csv]
-  vuln sbom <repository> [-format cyclonedx|spdx]
+  vuln report <repository> [-failed] [-package <purl>] [-format json|csv]
+  vuln sbom <repository> [-format cyclonedx|spdx] [-package <purl[@version]> | -path <artifact>]
   cleanup preview <repository> [-f draft-policy.json] [-limit N]   Dry run: what the next run deletes
   cleanup run <repository>        Run the repository's cleanup policy now
   cleanup runs <repository>       Recent runs
@@ -73,6 +73,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return nil
 	case "reset-password":
 		return resetPassword(ctx, rest, stdout, stderr, lookup)
+	case "repos":
+		return adminRepos(ctx, rest, stdout, stderr, lookup)
 	}
 	if resource == "vuln" && len(rest) > 1 && rest[0] == "exceptions" {
 		rest = append([]string{"exceptions " + rest[1]}, rest[2:]...)
@@ -112,7 +114,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		feed          = fs.String("feed", "", "vuln import: the ecosystem of the export, e.g. npm")
 		expired       = fs.Bool("expired", false, "vuln exceptions list: include expired exceptions")
 		repository    = fs.String("repository", "", "vuln exceptions create: the repository, or * for all (admin)")
-		pkg           = fs.String("package", "", "vuln exceptions create: package URL without a version")
+		pkg           = fs.String("package", "", "vuln exceptions create: package URL without a version; vuln report, vuln sbom: only this package (or version, with @)")
+		artifactPath  = fs.String("path", "", "vuln sbom: only this artifact")
 		versions      = fs.String("versions", "", "vuln exceptions create: version constraint, e.g. \"<4.17.21\"")
 		digest        = fs.String("digest", "", "vuln exceptions create: artifact digest instead of a package")
 		advisories    = fs.String("advisories", "", "vuln exceptions create: comma-separated advisory ids, or *")
@@ -331,6 +334,9 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		if *failedOnly {
 			q.Set("status", "failed")
 		}
+		if *pkg != "" {
+			q.Set("package", *pkg)
+		}
 		path := "/api/v1/repositories/" + url.PathEscape(fs.Arg(0)) + "/vulnerabilities"
 		if *format == "csv" {
 			q.Set("format", "csv")
@@ -402,8 +408,10 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return errors.New("vuln sbom needs a repository")
 		}
 		q := url.Values{}
-		if *format != "" {
-			q.Set("format", *format)
+		for k, v := range map[string]string{"format": *format, "package": *pkg, "path": *artifactPath} {
+			if v != "" {
+				q.Set(k, v)
+			}
 		}
 		return c.do(ctx, "GET", "/api/v1/repositories/"+url.PathEscape(fs.Arg(0))+"/sbom?"+q.Encode(), nil, nil, stdout)
 	case "audit ":

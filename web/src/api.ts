@@ -87,16 +87,20 @@ export function artifactURL(format: string, repo: string, path: string): string 
   return `/${format}/${encodeURIComponent(repo)}/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Uploads a file with PUT to a repository path, reporting progress. Resolves with the stored artifact. */
+/**
+ * Uploads a file as the request body, reporting progress: with PUT to a repository path, or with POST to a format's
+ * publish endpoint. Resolves with the response body.
+ */
 export function upload(
   url: string,
   file: Blob,
   onProgress: (fraction: number) => void,
   signal?: AbortSignal,
+  method: "PUT" | "POST" = "PUT",
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", url);
+    xhr.open(method, url);
     xhr.setRequestHeader(csrfHeader, "1");
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.upload.onprogress = (e) => {
