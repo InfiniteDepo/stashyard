@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/cache"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/secret"
 )
@@ -54,15 +55,17 @@ func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown 
 func (s *Store) Box() *secret.Box { return s.box }
 
 // Get returns a repository by name.
+// The first repository a request gets is the one it addresses, for the request metrics.
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
-	if r, ok := s.cache.Get(name); ok {
-		return r.Clone(), nil
+	r, ok := s.cache.Get(name)
+	if !ok {
+		var err error
+		if r, err = s.load(ctx, s.pool, name); err != nil {
+			return nil, err
+		}
+		s.cache.Set(name, r)
 	}
-	r, err := s.load(ctx, s.pool, name)
-	if err != nil {
-		return nil, err
-	}
-	s.cache.Set(name, r)
+	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil
 }
 
@@ -116,7 +119,7 @@ func (s *Store) List(ctx context.Context) ([]*Repository, error) {
 	}
 	out := make([]*Repository, 0, len(names))
 	for _, n := range names {
-		r, err := s.Get(ctx, n)
+		r, err := s.Get(metrics.WithoutRequest(ctx), n)
 		if errors.Is(err, ErrNotFound) {
 			continue // deleted meanwhile
 		}

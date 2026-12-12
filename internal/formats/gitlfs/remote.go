@@ -41,7 +41,7 @@ type action struct {
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
@@ -212,7 +212,7 @@ func (h *handler) remoteObject(ctx context.Context, rp *repo.Repository, oid str
 		if err != nil {
 			return err
 		}
-		dl := remote.Upstream{Timeout: up.Timeout, RedirectHosts: up.RedirectHosts, Header: http.Header{}}
+		dl := remote.Upstream{Label: up.Label, Timeout: up.Timeout, RedirectHosts: up.RedirectHosts, Header: http.Header{}}
 		for k, v := range a.header {
 			dl.Header.Set(k, v)
 		}

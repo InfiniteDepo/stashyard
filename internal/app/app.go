@@ -30,6 +30,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
 	"github.com/infinitedepo/stashyard/internal/remote"
@@ -42,6 +43,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
 	"github.com/infinitedepo/stashyard/internal/system"
+	"github.com/infinitedepo/stashyard/internal/tracing"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
@@ -64,7 +66,12 @@ type App struct {
 	Cleanup   *cleanup.Service
 	Server    *server.Server
 
-	trivy *vuln.Trivy // this node's scanner, whose databases it refreshes
+	// Metrics reports the database pool and the cluster's job queue and storage use; nil with metrics off.
+	Metrics *metrics.Collector
+
+	trivy     *vuln.Trivy  // this node's scanner, whose databases it refreshes
+	metricsLn net.Listener // metrics.listen, when /metrics has its own port
+	metricsH  http.Handler // what metricsLn serves
 }
 
 // New connects to the database and storage, runs migrations if enabled, and wires every component.
@@ -96,12 +103,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 
 	a := &App{Config: cfg, Log: log, Pool: pool, Storage: driver}
-	a.Blobs = blob.NewStore(pool, driver)
+	a.Blobs = blob.NewStore(pool, metrics.Storage(driver))
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout, Logger: log,
+		Trace: cfg.Tracing,
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)
@@ -218,8 +226,38 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		Checkers:          []server.Checker{db.Checker{Pool: pool}, storageChecker{driver}},
-		Middleware:        a.Auth.Middleware,
+		Middleware:        a.middleware,
 	})
+	if cfg.Metrics.Enabled {
+		a.Metrics = metrics.NewCollector(pool, log)
+		reg := metrics.NewRegistry(a.Metrics)
+		if cfg.Metrics.Listen != "" {
+			// Its own port, which is not exposed to clients: the token alone guards it.
+			var lc net.ListenConfig
+			if a.metricsLn, err = lc.Listen(ctx, "tcp", cfg.Metrics.Listen); err != nil {
+				return nil, fmt.Errorf("metrics listen: %w", err)
+			}
+			defer func() {
+				if !ok {
+					_ = a.metricsLn.Close()
+				}
+			}()
+			mux := http.NewServeMux()
+			mux.Handle("GET /metrics", metrics.Handler(reg, cfg.Metrics.Token, nil, log))
+			a.metricsH = mux
+		} else {
+			// The main port is public: repository names and traffic are for the token or an admin, unless
+			// metrics.public says otherwise.
+			var allow func(*http.Request) bool
+			if !cfg.Metrics.Public {
+				allow = func(r *http.Request) bool {
+					p, err := a.Auth.Principal(r)
+					return err == nil && p.IsAdmin()
+				}
+			}
+			a.Server.Mux().Handle("GET /metrics", metrics.Handler(reg, cfg.Metrics.Token, allow, log))
+		}
+	}
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
@@ -244,6 +282,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	ok = true
 	return a, nil
+}
+
+// middleware wraps every request: a trace span (when tracing is on), metrics, then the caller's identity.
+func (a *App) middleware(h http.Handler) http.Handler {
+	h = metrics.Middleware(a.Auth.Middleware(h))
+	if a.Config.Tracing {
+		h = tracing.Handler(h)
+	}
+	return h
 }
 
 const pruneJobKind = "jobs.prune"
@@ -375,7 +422,25 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	}
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "cleanup-purge", time.Hour, cleanup.PurgeJobKind, struct{}{}) })
 
+	if a.Metrics != nil {
+		wg.Go(func() { a.Metrics.Run(bgCtx) })
+	}
+	var metricsSrv *http.Server
+	if a.metricsLn != nil {
+		metricsSrv = &http.Server{Handler: a.metricsH, ReadHeaderTimeout: a.Config.Server.ReadHeaderTimeout,
+			ErrorLog: slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn)}
+		wg.Go(func() {
+			if err := metricsSrv.Serve(a.metricsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				a.Log.Error("metrics server", "err", err)
+			}
+		})
+		a.Log.Info("serving metrics", "addr", a.metricsLn.Addr().String())
+	}
+
 	err := a.Server.Serve(ctx, ln)
+	if metricsSrv != nil {
+		_ = metricsSrv.Close()
+	}
 	stopBG()
 	wg.Wait()
 	a.Pool.Close()
@@ -383,7 +448,20 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 }
 
 // Close releases resources of an App that was never Run.
-func (a *App) Close() { a.Pool.Close() }
+func (a *App) Close() {
+	if a.metricsLn != nil {
+		_ = a.metricsLn.Close()
+	}
+	a.Pool.Close()
+}
+
+// MetricsAddr is the address /metrics is served on when it has its own port (metrics.listen), else "".
+func (a *App) MetricsAddr() string {
+	if a.metricsLn == nil {
+		return ""
+	}
+	return a.metricsLn.Addr().String()
+}
 
 type storageChecker struct{ d storage.Driver }
 

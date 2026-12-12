@@ -20,6 +20,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
@@ -172,7 +173,7 @@ func All() []Format {
 func Mount(mux *http.ServeMux, svc *Services) {
 	for _, f := range All() {
 		prefix := "/" + f.Name()
-		h := nosniff(f.Handler(svc))
+		h := labelled(f.Name(), nosniff(f.Handler(svc)))
 		mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
 		if rm, ok := f.(RootMounter); ok {
 			for _, p := range rm.RootPatterns() {
@@ -180,6 +181,14 @@ func Mount(mux *http.ServeMux, svc *Services) {
 			}
 		}
 	}
+}
+
+// labelled records the format serving a request, for the request metrics.
+func labelled(name string, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metrics.SetFormat(r.Context(), name)
+		h.ServeHTTP(w, r)
+	})
 }
 
 // nosniff stops browsers from guessing a content type for package content, so a file is never rendered as

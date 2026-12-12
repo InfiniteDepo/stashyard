@@ -36,6 +36,7 @@ type Config struct {
 	Node     Node      `yaml:"node"`
 	Server   Server    `yaml:"server"`
 	Log      Log       `yaml:"log"`
+	Metrics  Metrics   `yaml:"metrics"`
 	Database db.Config `yaml:"database"`
 	Storage  Storage   `yaml:"storage"`
 	Auth     Auth      `yaml:"auth"`
@@ -48,6 +49,9 @@ type Config struct {
 	Apply   Apply   `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
+	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
+	// sets it when the standard OTEL_* variables configure an OTLP endpoint (docs/observability.md).
+	Tracing bool `yaml:"-"`
 }
 
 // Vulnerabilities configures the vulnerability gate.
@@ -122,6 +126,19 @@ type Log struct {
 	Level string `yaml:"level"`
 	// Format is json (default) or text.
 	Format string `yaml:"format"`
+}
+
+// Metrics configures the Prometheus endpoint, /metrics (docs/observability.md).
+type Metrics struct {
+	// Enabled serves /metrics. Default true.
+	Enabled bool `yaml:"enabled"`
+	// Listen serves /metrics on its own address (e.g. ":9090"), not on the main port.
+	Listen string `yaml:"listen"`
+	// Public lets anyone scrape /metrics on the main port. Otherwise it needs the token or an admin's
+	// credentials there.
+	Public bool `yaml:"public"`
+	// Token, if set, must be sent as a bearer token to scrape /metrics (on either port).
+	Token string `yaml:"token"`
 }
 
 // Storage selects and configures the blob store.
@@ -199,6 +216,7 @@ func Default() Config {
 			ReadHeaderTimeout: 10 * time.Second,
 		},
 		Log:      Log{Level: "info", Format: "json"},
+		Metrics:  Metrics{Enabled: true},
 		Database: db.Config{AutoMigrate: true, MaxConns: 32},
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
@@ -306,6 +324,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRIVY_CACHE_DIR":         &cfg.Vulnerabilities.Trivy.CacheDir,
 		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
+		"METRICS_TOKEN":           &cfg.Metrics.Token,
+		"METRICS_ADDR":            &cfg.Metrics.Listen,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -325,6 +345,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
 		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
+		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
+		"METRICS_PUBLIC":           &cfg.Metrics.Public,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -427,6 +449,13 @@ func (c Config) Validate() error {
 	var errs []error
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("server.listen %q: %w", c.Server.Listen, err))
+	}
+	if c.Metrics.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Metrics.Listen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics.listen %q: %w", c.Metrics.Listen, err))
+		} else if c.Metrics.Listen == c.Server.Listen {
+			errs = append(errs, errors.New("metrics.listen must differ from server.listen"))
+		}
 	}
 	if c.Server.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("server.shutdownTimeout must be positive"))

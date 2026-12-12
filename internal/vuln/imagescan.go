@@ -22,6 +22,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -149,7 +150,14 @@ func (s *imageScans) scan(ctx context.Context, q db.Conn, digest string, load Im
 	scanner := s.scanner.Name()
 	var findings []Finding
 	if !slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
-		if findings, err = s.scanner.Scan(ctx, img); err != nil {
+		start := time.Now()
+		findings, err = s.scanner.Scan(ctx, img)
+		result := "ok"
+		if err != nil {
+			result = "error"
+		}
+		metrics.VulnScanDuration.WithLabelValues(scanner, result).Observe(time.Since(start).Seconds())
+		if err != nil {
 			return nil, fmt.Errorf("scan image %s: %w", digest, err)
 		}
 	} else {

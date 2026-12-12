@@ -51,7 +51,7 @@ func fileHosts(rp *repo.Repository) []string {
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
@@ -446,7 +446,7 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, name, 
 	if rp.Remote.Offline {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 	}
-	up := remote.Upstream{Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
+	up := remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
 	if src.upstreamHost {
 		if up, err = h.upstream(rp); err != nil {
 			return nil, err

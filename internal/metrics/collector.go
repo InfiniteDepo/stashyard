@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package metrics
+
+import (
+	"context"
+	"crypto/subtle"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/system"
+)
+
+// RefreshInterval is how often the cluster-wide gauges are read from the database. Reading them scans the
+// artifact and job tables, so it happens in the background (with jitter, so nodes do not all scan at once), never
+// in a scrape.
+const RefreshInterval = 5 * time.Minute
+
+func desc(name, help string, labels ...string) *prometheus.Desc {
+	return prometheus.NewDesc(namespace+"_"+name, help, labels, nil)
+}
+
+var (
+	descInfo          = desc("build_info", "Always 1; the labels carry the version and commit of this node.", "version", "commit")
+	descPoolConns     = desc("db_pool_connections", "Database pool connections by state.", "state")
+	descPoolMax       = desc("db_pool_max_connections", "Database pool size limit.")
+	descPoolAcquires  = desc("db_pool_acquires_total", "Connections acquired from the database pool.")
+	descPoolEmpty     = desc("db_pool_empty_acquires_total", "Acquires that had to wait for a connection because none was idle.")
+	descPoolCanceled  = desc("db_pool_canceled_acquires_total", "Acquires canceled while waiting for a connection.")
+	descPoolWait      = desc("db_pool_acquire_seconds_total", "Total time spent acquiring database connections.")
+	descJobs          = desc("jobs", "Jobs in the cluster-wide queue by kind and state (queued, running, failed).", "kind", "state")
+	descJobsOldest    = desc("jobs_oldest_queued_seconds", "Age of the oldest job that is due and waiting for a worker (0 when none).")
+	descStoredBytes   = desc("storage_stored_bytes", "Bytes in the object store, counting each distinct blob once.")
+	descBlobs         = desc("storage_blobs", "Distinct blobs in the object store.")
+	descRepoArtifacts = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
+	descRepoBytes     = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
+	descRepoTrash     = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
+	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
+)
+
+// Collector reports a node's database pool and the cluster's job queue and storage usage.
+type Collector struct {
+	pool *pgxpool.Pool
+	log  *slog.Logger
+
+	mu      sync.Mutex
+	at      time.Time           // when cluster was read; zero before the first refresh
+	cluster []prometheus.Metric // the job queue and storage gauges
+	oldest  *time.Time          // run_at of the oldest due queued job, if any
+}
+
+// NewCollector returns a Collector reading pool.
+func NewCollector(pool *pgxpool.Pool, log *slog.Logger) *Collector {
+	return &Collector{pool: pool, log: log}
+}
+
+// Describe implements prometheus.Collector.
+func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
+		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
+		descRepoBytes, descRepoTrash, descRefreshed} {
+		ch <- d
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	ch <- prometheus.MustNewConstMetric(descInfo, prometheus.GaugeValue, 1, buildinfo.Version, buildinfo.Commit)
+	s := c.pool.Stat()
+	ch <- prometheus.MustNewConstMetric(descPoolConns, prometheus.GaugeValue, float64(s.AcquiredConns()), "acquired")
+	ch <- prometheus.MustNewConstMetric(descPoolConns, prometheus.GaugeValue, float64(s.IdleConns()), "idle")
+	ch <- prometheus.MustNewConstMetric(descPoolConns, prometheus.GaugeValue, float64(s.ConstructingConns()), "constructing")
+	ch <- prometheus.MustNewConstMetric(descPoolMax, prometheus.GaugeValue, float64(s.MaxConns()))
+	ch <- prometheus.MustNewConstMetric(descPoolAcquires, prometheus.CounterValue, float64(s.AcquireCount()))
+	ch <- prometheus.MustNewConstMetric(descPoolEmpty, prometheus.CounterValue, float64(s.EmptyAcquireCount()))
+	ch <- prometheus.MustNewConstMetric(descPoolCanceled, prometheus.CounterValue, float64(s.CanceledAcquireCount()))
+	ch <- prometheus.MustNewConstMetric(descPoolWait, prometheus.CounterValue, s.AcquireDuration().Seconds())
+	c.mu.Lock()
+	cluster, at, oldest := c.cluster, c.at, c.oldest
+	c.mu.Unlock()
+	if at.IsZero() {
+		return
+	}
+	for _, m := range cluster {
+		ch <- m
+	}
+	age := 0.0
+	if oldest != nil {
+		age = max(time.Since(*oldest).Seconds(), 0)
+	}
+	ch <- prometheus.MustNewConstMetric(descJobsOldest, prometheus.GaugeValue, age)
+	ch <- prometheus.MustNewConstMetric(descRefreshed, prometheus.GaugeValue, float64(at.UnixNano())/1e9)
+}
+
+// Run refreshes the cluster-wide gauges now and then about every RefreshInterval until ctx ends.
+func (c *Collector) Run(ctx context.Context) {
+	for {
+		c.Refresh(ctx)
+		// Jitter of up to a fifth of the interval spreads the nodes' scans.
+		wait := RefreshInterval + time.Duration(rand.Int64N(int64(RefreshInterval/5))) //nolint:gosec // G404: jitter, not security
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// Refresh reads the job queue and storage gauges from the database. On an error the previous values are kept.
+func (c *Collector) Refresh(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	jobs, oldest, err := c.jobs(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read job queue", "err", err)
+		}
+		return
+	}
+	u, err := system.StorageUsage(ctx, c.pool)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read storage usage", "err", err)
+		}
+		return
+	}
+	out := jobs
+	out = append(out,
+		prometheus.MustNewConstMetric(descStoredBytes, prometheus.GaugeValue, float64(u.StoredBytes)),
+		prometheus.MustNewConstMetric(descBlobs, prometheus.GaugeValue, float64(u.Blobs)))
+	for _, r := range u.Repositories {
+		out = append(out,
+			prometheus.MustNewConstMetric(descRepoArtifacts, prometheus.GaugeValue, float64(r.Artifacts), r.Repository, r.Format, r.Kind),
+			prometheus.MustNewConstMetric(descRepoBytes, prometheus.GaugeValue, float64(r.Bytes), r.Repository, r.Format, r.Kind),
+			prometheus.MustNewConstMetric(descRepoTrash, prometheus.GaugeValue, float64(r.TrashBytes), r.Repository, r.Format, r.Kind))
+	}
+	c.mu.Lock()
+	c.cluster, c.oldest, c.at = out, oldest, time.Now()
+	c.mu.Unlock()
+}
+
+func (c *Collector) jobs(ctx context.Context) ([]prometheus.Metric, *time.Time, error) {
+	rows, err := c.pool.Query(ctx, `SELECT kind, state, count(*) FROM jobs
+		WHERE state IN ('queued', 'running', 'failed') GROUP BY kind, state`)
+	if err != nil {
+		return nil, nil, err
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[system.JobCount])
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []prometheus.Metric
+	for _, jc := range counts {
+		out = append(out, prometheus.MustNewConstMetric(descJobs, prometheus.GaugeValue, float64(jc.Count), jc.Kind, jc.State))
+	}
+	var oldest *time.Time
+	if err := c.pool.QueryRow(ctx, `SELECT min(run_at) FROM jobs WHERE state = 'queued' AND run_at <= now()`).
+		Scan(&oldest); err != nil {
+		return nil, nil, err
+	}
+	return out, oldest, nil
+}
+
+// NewRegistry returns a registry with the process-wide metrics, the Go runtime and process metrics, and extra.
+func NewRegistry(extra ...prometheus.Collector) *prometheus.Registry {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	reg.MustRegister(all...)
+	reg.MustRegister(extra...)
+	return reg
+}
+
+// Handler serves reg in the Prometheus exposition format. A scrape is allowed when it sends token as a bearer
+// token, or when allow accepts it; with neither a token nor allow, everyone may scrape.
+func Handler(reg *prometheus.Registry, token string, allow func(*http.Request) bool, log *slog.Logger) http.Handler {
+	h := promhttp.HandlerFor(reg, promhttp.HandlerOpts{
+		ErrorLog:      slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorHandling: promhttp.ContinueOnError,
+	})
+	if token == "" && allow == nil {
+		return h
+	}
+	want := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := []byte(strings.TrimSpace(r.Header.Get("Authorization")))
+		ok := (token != "" && subtle.ConstantTimeCompare(got, want) == 1) || (allow != nil && allow(r))
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+			http.Error(w, "scraping metrics needs the metrics token or an admin's credentials", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
