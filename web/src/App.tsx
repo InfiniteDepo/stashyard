@@ -5,9 +5,9 @@ import { api, ApiError, setUnauthenticatedHandler } from "./api";
 import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
-import { LogoMark } from "./icons/Icon";
+import { Sidebar } from "./shell/Sidebar";
+import { TopBar } from "./shell/TopBar";
 import { Link, match, navigate, useLocation } from "./router";
-import { useTheme, type Theme } from "./theme";
 import type { Me } from "./types";
 import { Login } from "./pages/Login";
 import { Home } from "./pages/Home";
@@ -93,14 +93,24 @@ export function App() {
   );
 }
 
+const railKey = "stashyard.sidebar";
+
+function savedRail(): boolean {
+  try {
+    return localStorage.getItem(railKey) === "rail";
+  } catch {
+    return false;
+  }
+}
+
 function Layout() {
-  const { me, signOut } = useSession();
+  const { me } = useSession();
   const loc = useLocation();
   const mainRef = useRef<HTMLElement>(null);
-  // The mobile menu is open for the page it was opened on, so navigating closes it.
+  // The phone drawer is open for the page it was opened on, so navigating closes it.
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const menuOpen = menuFor === loc.path;
-  const { theme, setTheme } = useTheme();
+  const [rail, setRail] = useState(savedRail);
 
   // Move focus to the page on navigation, so screen readers announce the new page.
   const first = useRef(true);
@@ -112,6 +122,16 @@ function Layout() {
     mainRef.current?.focus();
   }, [loc.path]);
 
+  // Escape closes the phone drawer.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuFor(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
+
   let page: ReactNode = <NotFound />;
   for (const [pattern, render, adminOnly] of routes) {
     const params = match(pattern, loc.path);
@@ -120,64 +140,36 @@ function Layout() {
       break;
     }
   }
-  const section = "/" + (loc.path.split("/")[1] ?? "");
-  const nav: [string, string, boolean?][] = [
-    ["/repositories", "Repositories"],
-    ["/search", "Search"],
-    ["/security", "Security"],
-    ["/users", "Users", true],
-    ["/groups", "Groups", true],
-    ["/permissions", "Permissions", true],
-    ["/system", "System", true],
-    ["/tokens", "API keys"],
-  ];
-  const cycle: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
+  const toggleRail = () => {
+    const next = !rail;
+    setRail(next);
+    try {
+      if (next) localStorage.setItem(railKey, "rail");
+      else localStorage.removeItem(railKey);
+    } catch {
+      // Remembered for this page only.
+    }
+  };
   return (
     <>
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <header className="top">
-        <Link to="/" className="brand">
-          <LogoMark />
-          Stashyard
-        </Link>
-        <button
-          type="button"
-          className="menu-toggle"
-          aria-expanded={menuOpen}
-          aria-controls="main-nav"
-          onClick={() => setMenuFor(menuOpen ? null : loc.path)}
-        >
-          Menu
-        </button>
-        <nav id="main-nav" aria-label="Main" className={menuOpen ? "open" : undefined}>
-          <ul>
-            {nav
-              .filter(([, , adminOnly]) => !adminOnly || me.admin)
-              .map(([to, text]) => (
-                <li key={to}>
-                  <Link to={to} aria-current={section === to ? "page" : undefined}>
-                    {text}
-                  </Link>
-                </li>
-              ))}
-          </ul>
-          <div className="user">
-            <button type="button" className="link" onClick={() => setTheme(cycle[theme])}>
-              Theme: {theme}
-            </button>
-            <Link to="/account">{me.username}</Link>
-            <button type="button" className="link" onClick={() => void signOut()}>
-              Sign out
-            </button>
-          </div>
-        </nav>
-      </header>
-      <main id="main" ref={mainRef} tabIndex={-1}>
-        <ExpiryBanner tokens={me.expiringTokens} />
-        {page}
-      </main>
+      <div className={"app" + (rail ? " rail" : "")}>
+        <Sidebar id="main-nav" path={loc.path} open={menuOpen} rail={rail} onToggleRail={toggleRail} />
+        <div className="frame">
+          <TopBar
+            path={loc.path}
+            navId="main-nav"
+            menuOpen={menuOpen}
+            onMenu={() => setMenuFor(menuOpen ? null : loc.path)}
+          />
+          <main id="main" ref={mainRef} tabIndex={-1}>
+            <ExpiryBanner tokens={me.expiringTokens} />
+            {page}
+          </main>
+        </div>
+      </div>
     </>
   );
 }

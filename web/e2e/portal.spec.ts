@@ -380,7 +380,7 @@ test("a theme chosen against the system applies before the first paint and stays
 test("phone layout collapses the menu, and sign-out works", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  const menu = page.getByRole("button", { name: "Menu" });
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
   const repositories = page
     .getByRole("navigation", { name: "Main" })
     .getByRole("link", { name: "Repositories", exact: true });
@@ -390,7 +390,8 @@ test("phone layout collapses the menu, and sign-out works", async ({ page }) => 
   await repositories.click();
   await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
   await expect(menu).toHaveAttribute("aria-expanded", "false");
-  await menu.click();
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(repositories).toBeHidden();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });
