@@ -273,6 +273,28 @@ jobs:
         run: docker build -t stashyard:ci .
       - name: Smoke test
         run: docker run --rm stashyard:ci version
+      - name: Trivy scan of our own image (fixable high and critical vulnerabilities fail the build)
+        # The same Trivy version the image bundles (Dockerfile); its database is downloaded on each run.
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
+          image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 stashyard:ci
+
+  fuzz:
+    name: Fuzz (10s per target)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Fuzz every target
+        run: FUZZTIME=10s scripts/fuzz.sh
+      - name: Keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
 
   kubernetes:
     name: Kubernetes (Helm chart on kind)

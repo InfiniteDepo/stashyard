@@ -62,12 +62,14 @@ Requires Go (the version in `go.mod`), Node.js 22 for the portal and, for `make 
 make build             # bin/stashyard, with the portal built in (make build-go skips the portal)
 make dev               # portal dev server with hot reload on :5173 (needs a node on :8080: make run)
 make test              # unit tests with the race detector (integration tests skip without services)
-make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test
+make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test (with the
+                       # Gherkin features in test/bdd/features and the authorization matrix over every route)
 make compose-up        # two-node stack on :8080, then:
 make test-ha           # multi-node tests (read-after-write, single-flight, node killed mid-upload)
 make test-registry     # OCI conformance and every package client against the compose stack
 make live-up && make test-live  # real packages from npmjs, PyPI, Maven Central, MCR and ghcr.io through a
                        # recording proxy: checksums, cache with the upstream cut off, single-flight, TTL, CVE gate
+make fuzz              # every Go fuzz target for FUZZTIME (10s by default; nightly runs 3m each)
 make e2e               # Playwright browser tests on the compose stack with Keycloak; make e2e-down to stop it
 make check             # vet, lint, license headers, Go tests and portal checks, as CI runs them
 ```
