@@ -46,6 +46,7 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
+	"github.com/ulikunitz/xz"
 )
 
 // pkgB is a packages.json entry of these formats: a pkg, and what some formats need besides.
@@ -276,29 +277,32 @@ func tlsArgs(t *testing.T) []string {
 	return []string{"--network", "host", "--add-host", tlsHost + ":127.0.0.1", "-v", dir + "/cert.pem:/certs/cert.pem:ro"}
 }
 
-// apt: Debian bookworm, whose point releases have ended, so its main component no longer changes. The remote's
-// trusted keyring is the Debian archive keyring; the virtual repository re-signs with its own key.
+// apt: Debian bookworm, whose point releases have ended, so its main component no longer changes (nor do its
+// backports, which hold the vulnerable fixture's fixed version). The remote's trusted keyring is the Debian archive
+// keyring; the virtual repository re-signs with its own key.
 
 const (
 	debianImage   = "debian:bookworm-slim"
 	debianArchive = "https://deb.debian.org/debian"
 	debianDist    = "bookworm"
+	// debianBackports is searched for packages bookworm does not have.
+	debianBackports = "bookworm-backports"
 )
 
 type debEntry struct{ filename, sha256 string }
 
 var debIndex memo[map[string]debEntry]
 
-// debianPackages returns bookworm main's amd64 packages by name=version: InRelease verified against the Debian
-// archive keyring, Packages.gz against InRelease, as apt does.
-func debianPackages(t *testing.T) map[string]debEntry {
+// debianPackages returns a bookworm suite's main amd64 packages by name=version: InRelease verified against the
+// Debian archive keyring, Packages.xz against InRelease, as apt does.
+func debianPackages(t *testing.T, suite string) map[string]debEntry {
 	t.Helper()
-	return debIndex.get(t, "bookworm", func() map[string]debEntry {
+	return debIndex.get(t, suite, func() map[string]debEntry {
 		keys, err := openpgp.ReadKeyRing(bytes.NewReader(imageFile(t, debianImage, "/usr/share/keyrings/debian-archive-keyring.gpg")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		block, _ := clearsign.Decode(upstreamGet(t, debianArchive+"/dists/"+debianDist+"/InRelease"))
+		block, _ := clearsign.Decode(upstreamGet(t, debianArchive+"/dists/"+suite+"/InRelease"))
 		if block == nil {
 			t.Fatal("InRelease is not clearsigned")
 		}
@@ -312,15 +316,15 @@ func debianPackages(t *testing.T) map[string]debEntry {
 				inSHA = strings.HasPrefix(line, "SHA256:")
 				continue
 			}
-			if f := strings.Fields(line); inSHA && len(f) == 3 && f[2] == "main/binary-amd64/Packages.gz" {
+			if f := strings.Fields(line); inSHA && len(f) == 3 && f[2] == "main/binary-amd64/Packages.xz" {
 				want = f[0]
 			}
 		}
-		gz := upstreamGet(t, debianArchive+"/dists/"+debianDist+"/main/binary-amd64/Packages.gz")
-		if want == "" || sha256Hex(gz) != want {
-			t.Fatalf("Packages.gz sha256 %s, InRelease %q", sha256Hex(gz), want)
+		xzb := upstreamGet(t, debianArchive+"/dists/"+suite+"/main/binary-amd64/Packages.xz")
+		if want == "" || sha256Hex(xzb) != want {
+			t.Fatalf("%s Packages.xz sha256 %s, InRelease %q", suite, sha256Hex(xzb), want)
 		}
-		zr, err := gzip.NewReader(bytes.NewReader(gz))
+		zr, err := xz.NewReader(bytes.NewReader(xzb))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -357,20 +361,23 @@ func debianPackages(t *testing.T) map[string]debEntry {
 	})
 }
 
+// debianEntry finds p in bookworm, or else in bookworm-backports (the pool is shared, so one remote serves both).
 func debianEntry(t *testing.T, p pkg) debEntry {
 	t.Helper()
-	e, ok := debianPackages(t)[p.Name+"="+p.Version]
-	if !ok {
-		t.Fatalf("%s=%s is not in %s main", p.Name, p.Version, debianDist)
+	for _, suite := range []string{debianDist, debianBackports} {
+		if e, ok := debianPackages(t, suite)[p.Name+"="+p.Version]; ok {
+			return e
+		}
 	}
-	return e
+	t.Fatalf("%s=%s is not in %s or %s main", p.Name, p.Version, debianDist, debianBackports)
+	return debEntry{}
 }
 
 func aptFormat() *format {
 	rs := &repos{}
 	var keyOnce sync.Once
 	f := &format{name: "apt", cut: []string{"deb.debian.org"}}
-	f.remoteJSON = func(pkg) string { return `{"url":"` + debianArchive + `"}` }
+	f.remoteJSON = func(pkg) string { return `{"url":"` + debianArchive + `","distribution":"debian:12"}` }
 	f.remoteFor = func(t *testing.T, p pkg) string {
 		name := rs.add(t, "apt-remote-"+run, "apt", f.remoteJSON(p))
 		keyOnce.Do(func() {
@@ -536,7 +543,7 @@ func apkFormat() *format {
 	rs := &repos{}
 	var keyOnce sync.Once
 	f := &format{name: "apk", cut: []string{"dl-cdn.alpinelinux.org"}}
-	f.remoteJSON = func(pkg) string { return `{"url":"` + alpineMirror + `"}` }
+	f.remoteJSON = func(pkg) string { return `{"url":"` + alpineMirror + `","distribution":"alpine:` + alpineBranch + `"}` }
 	f.remoteFor = func(t *testing.T, p pkg) string {
 		name := rs.add(t, "apk-remote-"+run, "apk", f.remoteJSON(p))
 		keyOnce.Do(func() {
@@ -694,7 +701,7 @@ func rpmFormat() *format {
 	rs := &repos{}
 	var keyOnce sync.Once
 	f := &format{name: "rpm", cut: []string{"dl.rockylinux.org"}}
-	f.remoteJSON = func(pkg) string { return `{"url":"` + rockyRepo + `"}` }
+	f.remoteJSON = func(pkg) string { return `{"url":"` + rockyRepo + `","distribution":"rocky:9"}` }
 	f.remoteFor = func(t *testing.T, p pkg) string {
 		name := rs.add(t, "rpm-remote-"+run, "rpm", f.remoteJSON(p))
 		keyOnce.Do(func() {
