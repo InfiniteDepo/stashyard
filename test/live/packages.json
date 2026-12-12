@@ -31,7 +31,7 @@
     { "name": "org.slf4j:slf4j-api", "version": "2.0.16", "pr": true, "why": "a library from Maven Central, resolved by Gradle" },
     { "name": "com.github.ben-manes:gradle-versions-plugin", "version": "0.52.0", "plugin": "com.github.ben-manes.versions", "upstream": "https://plugins.gradle.org/m2", "pr": true, "why": "a plugin from the Gradle Plugin Portal: its jar on the portal's file host, dependencies redirected to Maven Central" },
     { "name": "com.squareup.okhttp3:okhttp", "version": "4.12.0", "why": "Gradle module metadata, Kotlin dependencies" },
-    { "name": "org.jetbrains.kotlin:kotlin-gradle-plugin", "version": "2.1.0", "plugin": "org.jetbrains.kotlin.jvm", "upstream": "https://plugins.gradle.org/m2", "why": "a large plugin the portal redirects to Maven Central" }
+    { "name": "com.gradleup.shadow:shadow-gradle-plugin", "version": "8.3.5", "plugin": "com.gradleup.shadow", "upstream": "https://plugins.gradle.org/m2", "why": "a plugin with many dependencies" }
   ],
   "rubygems": [
     { "name": "rainbow", "version": "3.1.1", "pr": true, "why": "tiny, pure Ruby" },
@@ -62,7 +62,7 @@
   "helm": [
     { "name": "cert-manager", "version": "v1.16.1", "upstream": "https://charts.jetstack.io", "pr": true, "why": "a chart repository serving its own charts, a v-prefixed version" },
     { "name": "trust-manager", "version": "v0.14.0", "upstream": "https://charts.jetstack.io", "why": "another chart of the same index" },
-    { "name": "ingress-nginx", "version": "4.11.3", "upstream": "https://kubernetes.github.io/ingress-nginx", "why": "index on GitHub Pages, charts on GitHub releases (another host, checked by digest)" }
+    { "name": "ingress-nginx", "version": "4.11.3", "upstream": "https://kubernetes.github.io/ingress-nginx", "fileHosts": ["github.com"], "why": "index on GitHub Pages, charts on GitHub releases (another host: allowed by fileHosts, checked by digest)" }
   ],
   "composer": [
     { "name": "psr/log", "version": "3.0.2", "pr": true, "why": "tiny, archive from GitHub" },

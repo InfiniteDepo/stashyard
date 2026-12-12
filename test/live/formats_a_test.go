@@ -41,7 +41,7 @@ func init() {
 
 const (
 	gradleImage   = "gradle:8-jdk21"
-	rubyImage     = "ruby:3.3-slim"
+	rubyImage     = "ruby:3.3"
 	goImage       = "golang:1"
 	dotnetImage   = "mcr.microsoft.com/dotnet/sdk:9.0"
 	rustImage     = "rust:1-slim"
@@ -167,7 +167,8 @@ EOF
 	task=fetch
 fi
 gradle -q --no-daemon "$task" >&2
-sums "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/files-2.1/"$CACHED"/*/"$JAR"`)
+jar=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/files-2.1/"$CACHED"/*/"$JAR")
+sums "$jar"`)
 		return parseFiles(t, out)
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
@@ -448,7 +449,10 @@ sums "$CARGO_HOME"/registry/cache/*/"$NAME-$VER.crate"`)
 func helmFormat() *format {
 	rs := &repos{}
 	f := &format{name: "helm", cut: []string{"charts.jetstack.io", "github.io", "github.com", "githubusercontent.com"}}
-	f.remoteJSON = func(p pkg) string { return fmt.Sprintf(`{"url":%q}`, p.Upstream) }
+	f.remoteJSON = func(p pkg) string {
+		hosts, _ := json.Marshal(p.FileHosts)
+		return fmt.Sprintf(`{"url":%q,"fileHosts":%s}`, p.Upstream, hosts)
+	}
 	f.remoteFor = func(t *testing.T, p pkg) string {
 		u, err := url.Parse(p.Upstream)
 		if err != nil {

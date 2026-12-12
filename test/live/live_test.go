@@ -73,7 +73,9 @@ type pkg struct {
 	Upstream string `json:"upstream"`
 	// Plugin is a Gradle plugin's ID, when the package is the plugin's implementation.
 	Plugin string `json:"plugin"`
-	PR     bool   `json:"pr"`
+	// FileHosts are the remote's fileHosts, for upstreams that serve files from another host (Helm charts on GitHub).
+	FileHosts []string `json:"fileHosts"`
+	PR        bool     `json:"pr"`
 }
 
 type vulnerable struct {
