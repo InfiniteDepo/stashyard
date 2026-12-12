@@ -1287,6 +1287,15 @@ components:
                 Hosts besides the upstream's that files may be fetched from, for formats whose index links files
                 elsewhere (PyPI; pypi.org defaults to files.pythonhosted.org). Such files need a digest in the index.
                 Go remotes also proxy the checksum databases named here, besides sum.golang.org.
+            sumdbKeys:
+              type: array
+              items: {type: string}
+              example: ["sum.example.org+12345678+AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEFGH"]
+              description: >-
+                Go only: verifier keys of the checksum databases named in fileHosts, in the go command's GOSUMDB form
+                (<name>+<hash>+<key>). With a database's key the remote verifies its signed trees and serves every
+                lookup with one verified tree, so clients verify with the database unreachable; without one it passes
+                the database's answers through. sum.golang.org's key is built in.
             cloudAuth:
               type: object
               required: [type]

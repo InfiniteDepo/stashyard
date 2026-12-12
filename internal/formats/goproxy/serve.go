@@ -77,7 +77,7 @@ func writeBody(w http.ResponseWriter, r *http.Request, contentType string, b []b
 	w.Header().Set("Content-Length", fmt.Sprint(len(b)))
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(b) // #nosec G705 -- a version list or .info document, not HTML, served with nosniff
+		_, _ = w.Write(b) // #nosec G705 -- a version list, .info or checksum database document, not HTML, served with nosniff
 	}
 }
 

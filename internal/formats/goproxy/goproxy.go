@@ -17,7 +17,7 @@
 //
 //	<module>/@v/<version>.zip, .mod, .info     a version
 //	<module>/@v/list, <module>/@latest         a remote's cached version list and latest version
-//	_sumdb/<db>/...                            a remote's cached checksum database tiles and lookups
+//	_sumdb/<db>/...                            a remote's cached checksum database tiles and lookups, and its tree head
 package goproxy
 
 import (
