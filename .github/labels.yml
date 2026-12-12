@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+# Issue and pull request labels, applied by .github/workflows/labels.yml (scripts/sync-labels.sh) on main.
+# Labels not listed here are left alone.
+- name: bug
+  color: d73a4a
+  description: Something does not work as documented
+- name: enhancement
+  color: a2eeef
+  description: A new feature or an improvement
+- name: documentation
+  color: 0075ca
+  description: Docs only
+- name: security
+  color: b60205
+  description: Hardening (report vulnerabilities privately, see SECURITY.md)
+- name: good first issue
+  color: 7057ff
+  description: Small and well described, a good start
+- name: help wanted
+  color: 008672
+  description: Maintainers would welcome a pull request
+- name: needs triage
+  color: fbca04
+  description: Not looked at by a maintainer yet
+- name: portal
+  color: 1d76db
+  description: The web portal
+- name: ha
+  color: 5319e7
+  description: High availability and multi-node behavior
+- name: release
+  color: 0e8a16
+  description: Release pipeline, signing and provenance
+- name: "format:ansible"
+  color: c5def5
+  description: The ansible package format
+- name: "format:apk"
+  color: c5def5
+  description: The apk package format
+- name: "format:apt"
+  color: c5def5
+  description: The apt package format
+- name: "format:cargo"
+  color: c5def5
+  description: The cargo package format
+- name: "format:cocoapods"
+  color: c5def5
+  description: The cocoapods package format
+- name: "format:composer"
+  color: c5def5
+  description: The composer package format
+- name: "format:conan"
+  color: c5def5
+  description: The conan package format
+- name: "format:conda"
+  color: c5def5
+  description: The conda package format
+- name: "format:cran"
+  color: c5def5
+  description: The cran package format
+- name: "format:docker"
+  color: c5def5
+  description: The docker package format
+- name: "format:generic"
+  color: c5def5
+  description: The generic package format
+- name: "format:gitlfs"
+  color: c5def5
+  description: The gitlfs package format
+- name: "format:go"
+  color: c5def5
+  description: The go package format
+- name: "format:helm"
+  color: c5def5
+  description: The helm package format
+- name: "format:huggingface"
+  color: c5def5
+  description: The huggingface package format
+- name: "format:maven"
+  color: c5def5
+  description: The maven package format
+- name: "format:npm"
+  color: c5def5
+  description: The npm package format
+- name: "format:nuget"
+  color: c5def5
+  description: The nuget package format
+- name: "format:pub"
+  color: c5def5
+  description: The pub package format
+- name: "format:pypi"
+  color: c5def5
+  description: The pypi package format
+- name: "format:rpm"
+  color: c5def5
+  description: The rpm package format
+- name: "format:rubygems"
+  color: c5def5
+  description: The rubygems package format
+- name: "format:swift"
+  color: c5def5
+  description: The swift package format
+- name: "format:terraform"
+  color: c5def5
+  description: The terraform package format
+- name: "format:vagrant"
+  color: c5def5
+  description: The vagrant package format
