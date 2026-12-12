@@ -74,7 +74,7 @@ make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers
 make compose-up        # two-node stack on :8080, then:
 make test-ha           # multi-node tests (read-after-write, single-flight, a node killed mid-upload and
                        # mid-download, PostgreSQL restarted and crashed)
-make test-ha-upgrade   # rolling upgrade under load from origin/main (BASE=<ref>) to this checkout
+make test-ha-upgrade   # rolling upgrade under load from the latest release (BASE=<ref>) to this checkout
 make test-registry     # OCI conformance and every package client against the compose stack
 make live-up && make test-live  # real packages from every format's public registry (npmjs, PyPI, Maven
                        # Central, the Gradle Plugin Portal, MCR, ghcr.io, rubygems.org, proxy.golang.org, nuget.org,

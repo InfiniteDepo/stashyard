@@ -95,8 +95,8 @@ compose-down: ## Stop the compose stack and delete its volumes
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
 
-test-ha-upgrade: ## Rolling upgrade under load from BASE (default origin/main) to this checkout, on the compose stack
-	GO=$(GO) scripts/ha-upgrade.sh $(or $(BASE),origin/main)
+test-ha-upgrade: ## Rolling upgrade under load from the latest release (or BASE=<ref>, built) to this checkout, on the compose stack
+	GO=$(GO) scripts/ha-upgrade.sh $(BASE)
 
 test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs kind, kubectl and helm)
 	test/k8s/smoke.sh
