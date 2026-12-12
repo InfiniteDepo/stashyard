@@ -1,0 +1,23 @@
+{
+  // Dev container / GitHub Codespaces: Go, Node.js 22, Docker (for the integration, client and browser tests)
+  // and golangci-lint. See CONTRIBUTING.md.
+  "name": "Stashyard",
+  "image": "mcr.microsoft.com/devcontainers/go:1-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/python:1": { "version": "3.13" }
+  },
+  "postCreateCommand": "go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 && go mod download && make web-deps && pip install -r requirements-docs.txt",
+  "forwardPorts": [8080, 5173, 8000],
+  "portsAttributes": {
+    "8080": { "label": "Stashyard" },
+    "5173": { "label": "Portal dev server" },
+    "8000": { "label": "Docs (mkdocs serve)" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["golang.go", "dbaeumer.vscode-eslint", "esbenp.prettier-vscode"]
+    }
+  }
+}

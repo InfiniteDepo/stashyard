@@ -1,0 +1,26 @@
+# REST API
+
+Stashyard's management API is versioned under `/api/v1` and described by an OpenAPI 3 document,
+[`api/openapi.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/api/openapi.yaml) in the repository. Load
+it into any OpenAPI viewer or client generator. A test keeps it in step with the server: every `/api/v1` route the
+server registers must be in the document, and every operation in the document must be served.
+
+## Authentication
+
+Send an API key as a bearer token (`Authorization: Bearer sy_...`) or with HTTP basic auth as the password. Create
+keys in the portal's API keys page or with `POST /api/v1/tokens`; they expire (one year at most by default). The
+portal itself uses a session cookie, and state-changing requests with a session also need the CSRF header the
+portal sends. See [users, API keys and permissions](configuration.md#users-api-keys-and-permissions).
+
+```sh
+curl -H "Authorization: Bearer $STASHYARD_TOKEN" https://registry.example.org/api/v1/repositories
+```
+
+## Command line
+
+The `stashyard` binary wraps the common admin tasks against the same API: `stashyard login` saves an API key, then
+`stashyard admin` manages repositories, users, groups, permissions, keys and the audit log (`stashyard admin help`),
+and `stashyard apply -f <file>` applies [configuration as code](config-as-code.md).
+
+Package clients do not use this API: they talk to each format's own protocol under `/<format>/<repository>/`, as
+the format pages describe.

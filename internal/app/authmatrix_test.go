@@ -250,6 +250,38 @@ func openapiOperations(t *testing.T) []string {
 	return out
 }
 
+// TestOpenAPISync checks that api/openapi.yaml documents every /api/v1 route registered under internal/ and cmd/,
+// and documents nothing that is not registered (a GET route also serves HEAD).
+func TestOpenAPISync(t *testing.T) {
+	registered := map[string]bool{}
+	for _, p := range registeredRoutes(t) {
+		method, path, ok := strings.Cut(p, " ")
+		if !ok || !strings.HasPrefix(path, "/api/v1/") {
+			continue
+		}
+		op := method + " " + pathParam.ReplaceAllString(path, "{}")
+		registered[op] = true
+		if method == "GET" {
+			registered["HEAD "+pathParam.ReplaceAllString(path, "{}")] = true
+		}
+	}
+	documented := map[string]bool{}
+	for _, op := range openapiOperations(t) {
+		documented[op] = true
+		if !registered[op] {
+			t.Errorf("openapi.yaml documents %q, which no handler registers", op)
+		}
+	}
+	for op := range registered {
+		if !documented[op] && !strings.HasPrefix(op, "HEAD ") {
+			t.Errorf("route %q is not documented in api/openapi.yaml", op)
+		}
+	}
+	if len(documented) == 0 {
+		t.Fatal("no operations read from api/openapi.yaml")
+	}
+}
+
 // TestAuthMatrix calls every route as an anonymous client, a signed-in user with no grants, a user who may read a
 // private repository, a user who may read and deploy to it, and an administrator, and checks each is allowed or
 // refused as its access class says (requirements §13, layer 10).
