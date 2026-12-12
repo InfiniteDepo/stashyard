@@ -6,7 +6,6 @@ import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
 import { draftOf, repositoryOf } from "./RepositoryForm";
 import { bodyOf, draftFrom, requestLink } from "./Security";
 import { snippets } from "./SetMeUp";
-import { uploadPath } from "./Upload";
 
 describe("cleanup policy form", () => {
   it("round-trips a policy", () => {
@@ -104,10 +103,6 @@ describe("helpers", () => {
       { name: "b", path: "a/b/" },
     ]);
     expect(crumbs("")).toEqual([]);
-  });
-  it("joins upload paths", () => {
-    expect(uploadPath("", "x.tgz")).toBe("x.tgz");
-    expect(uploadPath("/releases/1.0/", "x.tgz")).toBe("releases/1.0/x.tgz");
   });
   it("shows upload snippets only where uploads work", () => {
     const local: Repository = { name: "libs", format: "generic", kind: "local", anonymousRead: false };

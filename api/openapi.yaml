@@ -984,6 +984,7 @@ paths:
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: status, in: query, schema: {type: string, enum: [failed]}, description: Only artifacts failing the policy}
+        - {name: package, in: query, schema: {type: string}, description: "Only this package: a package URL, with @version for one version"}
         - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}, description: csv returns every row}
         - {name: after, in: query, description: Page cursor (the previous page's next), schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
@@ -1014,16 +1015,19 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/sbom:
     get:
-      summary: SBOM of the repository's packages, with their vulnerabilities
+      summary: SBOM of the repository's packages (or one package, version or artifact), with their vulnerabilities
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: format, in: query, schema: {type: string, enum: [cyclonedx, spdx], default: cyclonedx}}
+        - {name: package, in: query, schema: {type: string}, description: "Only this package: a package URL (every version), or with @version one version"}
+        - {name: path, in: query, schema: {type: string}, description: Only this artifact}
       responses:
         "200":
           description: CycloneDX 1.6 or SPDX 2.3 JSON
           content:
             application/vnd.cyclonedx+json: {schema: {type: object}}
             application/spdx+json: {schema: {type: object}}
+        "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/cleanup/preview:
     get:

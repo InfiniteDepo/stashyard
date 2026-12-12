@@ -19,11 +19,11 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Repositories | List, create, edit and delete repositories, including their vulnerability policy | list: everyone; changes: admins |
 | Repository → Browse | Folders and files, with size, count and last change | readers |
 | Repository → Set me up | Copy-paste snippets for the repository's clients, with the server's public URL | readers |
-| Repository → Upload | Upload files, with a progress bar per file | writers of local repositories |
+| Repository → Upload | Upload files, with a progress bar per file, the way the format takes them (below) | writers of local repositories |
 | Repository → Security | Vulnerability findings, blocked downloads and the SBOM | readers |
 | Repository → Cleanup | Edit the rules, preview what they would delete, run them now | repository managers |
 | Repository → Trash | Deleted artifacts; restore or purge | repository managers |
-| Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, legal hold, download link | readers |
+| Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, SBOM of the version and of the package, legal hold, download link | readers |
 | Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
 | Security | Advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
@@ -35,6 +35,24 @@ From 30 days before one of your API keys expires, a banner on every page names i
 (it turns red in the last 7 days). With email configured you also get reminders by email
 ([configuration](configuration.md#users-api-keys-and-permissions)). With LDAP configured, the sign-in form accepts
 directory accounts too.
+
+## Uploads
+
+The Upload tab sends files the way each format stores them, and checks the file type before sending:
+
+| Formats | How | What you fill in |
+| --- | --- | --- |
+| generic | `PUT` to the path | an optional folder |
+| maven | `PUT` to the path | the group, artifact and version as a folder (`org/example/lib/1.0.0`); upload the POM too |
+| apk, apt | `PUT` to the branch and repository, or distribution and component | `v3.20/main`, `stable/main` |
+| rpm | `PUT` to a directory; the file is named from its header | an optional folder (`el9/x86_64`) |
+| conda, cran, composer | `PUT`; the package names its own place | nothing (cran takes source packages) |
+| helm, rubygems | `POST` to the publish API (`api/charts`, `api/v1/gems`) | nothing: the chart or gem names itself |
+
+The other formats are published with their own client, because a correct package needs metadata the client sends
+with the file: npm (`npm publish`), docker (`docker push`), pypi (`twine upload`), nuget (`dotnet nuget push`),
+cargo, go, terraform, conan, pub, swift, vagrant, huggingface, ansible, gitlfs and cocoapods. Their Upload tab says
+which tool to use and links to Set me up.
 
 The Theme button in the menu switches between the system setting, light and dark; the choice is kept in the browser.
 

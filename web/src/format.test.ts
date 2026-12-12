@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { bytes, list, plural, relative } from "./format";
+import { bytes, list, plural, purlScopes, relative } from "./format";
 
 describe("format", () => {
   it("formats bytes in binary units", () => {
@@ -19,5 +19,23 @@ describe("format", () => {
     expect(list(" a, b\n\nc ,")).toEqual(["a", "b", "c"]);
     expect(plural(1, "artifact")).toBe("1 artifact");
     expect(plural(2, "artifact")).toBe("2 artifacts");
+  });
+});
+
+describe("purlScopes", () => {
+  it("splits package and version", () => {
+    expect(purlScopes("pkg:npm/lodash@4.17.21")).toEqual({
+      pkg: "pkg:npm/lodash",
+      version: "pkg:npm/lodash@4.17.21",
+    });
+    expect(purlScopes("pkg:npm/%40types/node@22.0.0")).toEqual({
+      pkg: "pkg:npm/%40types/node",
+      version: "pkg:npm/%40types/node@22.0.0",
+    });
+    expect(purlScopes("pkg:maven/org.example/lib@1.0?classifier=sources")).toEqual({
+      pkg: "pkg:maven/org.example/lib",
+      version: "pkg:maven/org.example/lib@1.0",
+    });
+    expect(purlScopes("pkg:generic/tool")).toEqual({ pkg: "pkg:generic/tool", version: null });
   });
 });
