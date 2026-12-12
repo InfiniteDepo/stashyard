@@ -248,11 +248,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		} else {
 			// The main port is public: repository names and traffic are for the token or an admin, unless
 			// metrics.public says otherwise.
-			var allow func(*http.Request) bool
+			var allow func(*http.Request) (bool, bool)
 			if !cfg.Metrics.Public {
-				allow = func(r *http.Request) bool {
+				allow = func(r *http.Request) (bool, bool) {
 					p, err := a.Auth.Principal(r)
-					return err == nil && p.IsAdmin()
+					if err != nil {
+						return false, false
+					}
+					return p.IsAdmin(), !p.Anonymous()
 				}
 			}
 			a.Server.Mux().Handle("GET /metrics", metrics.Handler(reg, cfg.Metrics.Token, allow, log))

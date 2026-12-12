@@ -224,7 +224,7 @@ func splitPath(p string) (name, kind, ref string, ok bool) {
 		}
 		best, name, kind, ref = i, p[:i], m.kind, after
 	}
-	if best < 0 && strings.HasSuffix(p, "/blobs/uploads") {
+	if best < 0 && strings.HasSuffix(p, "/blobs/uploads") && len(p) > len("/blobs/uploads") {
 		return strings.TrimSuffix(p, "/blobs/uploads"), "uploads", "", true
 	}
 	if best < 0 || (kind != "uploads" && kind != "tags" && ref == "") || strings.Contains(ref, "/") {

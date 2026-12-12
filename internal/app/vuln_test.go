@@ -14,21 +14,30 @@ import (
 
 func osvZip(t *testing.T, records ...string) []byte {
 	t.Helper()
+	b, err := osvZipBytes(records...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// osvZipBytes builds an OSV all.zip export of the records.
+func osvZipBytes(records ...string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for i, r := range records {
 		w, err := zw.Create(fmt.Sprintf("r%d.json", i))
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if _, err := w.Write([]byte(r)); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }
 
 func osvRecord(id, alias, name, severity, fixed string) string {

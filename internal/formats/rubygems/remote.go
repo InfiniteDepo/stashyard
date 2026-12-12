@@ -4,6 +4,7 @@ package rubygems
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,7 +140,8 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository) (*art
 }
 
 // parseInfo reads a compact index entry: one line per version, "<key> <dependencies>|<requirements>", where the
-// requirements include checksum:<sha256>. It maps each key to its sha256 (empty if the line has none).
+// requirements include checksum:<sha256>. It maps each key to its sha256 (empty if the line has none, or one that
+// is not 64 hex digits).
 func parseInfo(b []byte) map[string]string {
 	out := map[string]string{}
 	for line := range strings.SplitSeq(string(b), "\n") {
@@ -151,7 +153,9 @@ func parseInfo(b []byte) map[string]string {
 		sha := ""
 		for req := range strings.SplitSeq(reqs, ",") {
 			if v, ok := strings.CutPrefix(req, "checksum:"); ok && len(v) == 64 {
-				sha = strings.ToLower(v)
+				if _, err := hex.DecodeString(v); err == nil {
+					sha = strings.ToLower(v)
+				}
 			}
 		}
 		out[k] = sha

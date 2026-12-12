@@ -14,7 +14,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-func tgz(t *testing.T, files map[string]string) []byte {
+func tgz(t testing.TB, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)

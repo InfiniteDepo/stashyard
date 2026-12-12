@@ -46,6 +46,24 @@ jobs:
         if: always()
         run: $COMPOSE down -v
 
+  fuzz:
+    name: Fuzz (3m per target)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Fuzz every target
+        run: FUZZTIME=3m scripts/fuzz.sh
+      - name: Keep failing inputs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v5
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
+
   perf:
     # The full performance run (docs/performance.md): 100 clients for longer, a 4 GiB blob through the chunked
     # registry upload, and the benchmarks with more runs. Results go to the job summary and an artifact.
