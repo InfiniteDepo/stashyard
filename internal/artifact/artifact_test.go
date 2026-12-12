@@ -68,10 +68,14 @@ func TestArtifacts(t *testing.T) {
 	}
 
 	s.RecordDownload(got.ID)
+	s.RecordDownload(got.ID)
+	if err := s.FlushDownloads(ctx); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		g, _ := s.Get(ctx, repoID, "dir/a.txt")
-		if g.DownloadCount == 1 && g.LastDownloadedAt != nil {
+		if g.DownloadCount == 2 && g.LastDownloadedAt != nil {
 			break
 		}
 		if time.Now().After(deadline) {

@@ -46,7 +46,7 @@ func cookieHdr(c *http.Cookie, csrf bool) map[string]string {
 	return h
 }
 
-func mustDo(t *testing.T, want int, method, url, body string, hdr map[string]string) resp {
+func mustDo(t testing.TB, want int, method, url, body string, hdr map[string]string) resp {
 	t.Helper()
 	var r resp
 	if body == "" {

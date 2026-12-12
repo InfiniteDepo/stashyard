@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -84,15 +86,16 @@ func ValidatePath(p string) error {
 
 // Store reads and writes artifacts.
 type Store struct {
-	pool  *pgxpool.Pool
-	q     db.Conn // pool, or the connection given to With
-	blobs *blob.Store
-	log   *slog.Logger
+	pool      *pgxpool.Pool
+	q         db.Conn // pool, or the connection given to With
+	blobs     *blob.Store
+	log       *slog.Logger
+	downloads *downloads // shared by the copies With makes
 }
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
-	return &Store{pool: pool, q: pool, blobs: blobs, log: log}
+	return &Store{pool: pool, q: pool, blobs: blobs, log: log, downloads: &downloads{pending: map[int64]int64{}}}
 }
 
 // With returns a Store that runs its queries on conn, e.g. a connection already holding an advisory lock, so the
@@ -387,16 +390,65 @@ func (s *Store) BySubject(ctx context.Context, repoID int64, prefix, subject str
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Artifact, error) { return scan(r) })
 }
 
-// RecordDownload bumps the download counters. It runs in the background and never fails the download.
+// downloadFlushDelay is how long download counts are collected before they are written. Writing every download
+// as its own UPDATE made a popular artifact's row a lock hot spot: concurrent pulls queued on it and held pool
+// connections while they waited.
+const downloadFlushDelay = time.Second
+
+// downloads collects download counts per artifact until they are flushed.
+type downloads struct {
+	mu        sync.Mutex
+	pending   map[int64]int64
+	scheduled bool
+}
+
+// RecordDownload counts a download. Counts are written in the background, at most downloadFlushDelay later, in
+// one statement for every artifact downloaded meanwhile; a failure never fails the download.
 func (s *Store) RecordDownload(id int64) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := s.pool.Exec(ctx, `UPDATE artifacts SET download_count = download_count + 1,
-			last_downloaded_at = now() WHERE id = $1`, id); err != nil {
-			s.log.Debug("record download", "artifact", id, "err", err)
+	d := s.downloads
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending[id]++
+	if !d.scheduled {
+		d.scheduled = true
+		time.AfterFunc(downloadFlushDelay, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := s.FlushDownloads(ctx); err != nil {
+				s.log.Debug("record downloads", "err", err)
+			}
+		})
+	}
+}
+
+// FlushDownloads writes the download counts collected so far. Counts that fail to be written are dropped.
+func (s *Store) FlushDownloads(ctx context.Context) error {
+	d := s.downloads
+	d.mu.Lock()
+	pending := d.pending
+	d.pending, d.scheduled = map[int64]int64{}, false
+	d.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(pending))
+	for id := range pending {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids) // the same lock order on every node
+	counts := make([]int64, len(ids))
+	for i, id := range ids {
+		counts[i] = pending[id]
+	}
+	var err error
+	for range 2 { // concurrent flushes on two nodes can still deadlock; PostgreSQL aborts one, which retries
+		_, err = s.pool.Exec(ctx, `UPDATE artifacts a SET download_count = a.download_count + d.n, last_downloaded_at = now()
+			FROM unnest($1::bigint[], $2::bigint[]) AS d(id, n) WHERE a.id = d.id`, ids, counts)
+		if err == nil {
+			return nil
 		}
-	}()
+	}
+	return fmt.Errorf("record downloads of %d artifacts: %w", len(ids), err)
 }
 
 func isUniqueViolation(err error) bool {
