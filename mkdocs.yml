@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# The documentation site, built from docs/ with MkDocs Material and published to GitHub Pages by
+# .github/workflows/pages.yml. Build it locally with:
+#   pip install -r requirements-docs.txt && mkdocs serve
+site_name: Stashyard
+site_description: Open source universal artifact repository
+# The Pages workflow sets SITE_URL to the published address.
+site_url: !ENV [SITE_URL, "http://127.0.0.1:8000/"]
+repo_url: https://github.com/InfiniteDepo/stashyard
+repo_name: InfiniteDepo/stashyard
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Dark theme
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Light theme
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Install:
+      - Kubernetes (AKS, Helm chart): install/kubernetes-aks.md
+      - VM (systemd): install/vm.md
+      - Proxmox VE: install/proxmox.md
+  - Configure:
+      - Configuration: configuration.md
+      - Configuration as code: config-as-code.md
+      - Web portal: portal.md
+      - Vulnerability gate: vulnerabilities.md
+      - Cleanup and retention: cleanup.md
+      - Observability: observability.md
+      - Performance: performance.md
+  - Formats:
+      - Generic files: formats/generic.md
+      - Docker and OCI images: formats/docker.md
+      - npm: formats/npm.md
+      - Maven and Gradle: formats/maven.md
+      - PyPI: formats/pypi.md
+      - RubyGems: formats/rubygems.md
+      - Go modules: formats/go.md
+      - NuGet: formats/nuget.md
+      - Cargo: formats/cargo.md
+      - Helm charts: formats/helm.md
+      - apt: formats/apt.md
+      - apk: formats/apk.md
+      - RPM: formats/rpm.md
+      - Conda: formats/conda.md
+      - Composer: formats/composer.md
+      - Terraform: formats/terraform.md
+      - Conan: formats/conan.md
+      - CocoaPods: formats/cocoapods.md
+      - Pub: formats/pub.md
+      - Swift: formats/swift.md
+      - CRAN: formats/cran.md
+      - Hugging Face: formats/huggingface.md
+      - Git LFS: formats/gitlfs.md
+      - Ansible Galaxy: formats/ansible.md
+      - Vagrant: formats/vagrant.md
+  - API reference: api.md
+  - Architecture:
+      - Requirements: requirements.md
+      - Decision records: adr/README.md
+      - ADRs:
+          - adr/0001-record-architecture-decisions.md
+          - adr/0002-apache-2-license-everything-open.md
+          - adr/0003-go-backend-single-binary.md
+          - adr/0004-postgres-source-of-truth-stateless-nodes.md
+          - adr/0005-content-addressed-blob-storage.md
+          - adr/0006-postgres-job-queue-and-locks.md
+          - adr/0007-format-module-interface.md
+          - adr/0008-own-migration-runner.md
+          - adr/0009-s3-tests-against-garage.md
+          - adr/0010-bootstrap-authorization.md
+          - adr/0011-identity-and-access.md
+          - adr/0012-vulnerability-gate.md
+          - adr/0013-cleanup-and-retention.md
+          - adr/0014-web-portal.md
+          - adr/0015-container-registry.md
+          - adr/0000-template.md

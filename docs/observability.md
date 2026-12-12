@@ -1,7 +1,7 @@
 # Observability
 
 Each Stashyard node exposes Prometheus metrics, health endpoints and structured logs, and can send OpenTelemetry
-traces. An example Grafana dashboard is in [`deploy/grafana/stashyard-dashboard.json`](../deploy/grafana/stashyard-dashboard.json).
+traces. An example Grafana dashboard is in [`deploy/grafana/stashyard-dashboard.json`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/grafana/stashyard-dashboard.json).
 
 ## Health endpoints
 
@@ -157,7 +157,7 @@ and job tables), and appear after a node's first read. Aggregate them with `max`
 
 ## Grafana dashboard
 
-Import [`deploy/grafana/stashyard-dashboard.json`](../deploy/grafana/stashyard-dashboard.json) (Dashboards, New,
+Import [`deploy/grafana/stashyard-dashboard.json`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/grafana/stashyard-dashboard.json) (Dashboards, New,
 Import) and pick a Prometheus data source. It has an overview row (request rate, error ratio, cache hit ratio,
 blocked downloads, storage, job queue, nodes) and rows for requests, upstreams, the vulnerability gate, storage and
 jobs, and node runtime, filtered by node and format. It only uses the metrics listed above.

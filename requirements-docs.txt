@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# The documentation site (mkdocs.yml): pip install -r requirements-docs.txt
+mkdocs==1.6.1
+mkdocs-material==9.8.2

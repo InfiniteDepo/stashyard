@@ -46,3 +46,6 @@ go.work.sum
 /web/playwright-report/
 /internal/portal/dist/*
 !/internal/portal/dist/.gitkeep
+
+# Documentation site build output (mkdocs build)
+/site/

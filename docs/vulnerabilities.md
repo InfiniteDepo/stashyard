@@ -124,7 +124,7 @@ pre-filled with the package, version and advisories (Security, Exception request
 someone with the `scan-exception` permission on the repository approves or rejects them, with an optional note;
 nobody decides their own request. Approving creates the exception, recorded with the approver, and may shorten or
 renew the expiry. Submitting, approving and rejecting are in the audit log. See
-`/api/v1/vulnerabilities/exception-requests` in the [API](../api/openapi.yaml).
+`/api/v1/vulnerabilities/exception-requests` in the [API](api.md).
 
 ## Uploading generic files with package coordinates
 
@@ -161,7 +161,7 @@ permission covers only some paths of the repository gets reports and SBOMs of th
 store themselves; open the artifact in its member.
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
-([OpenAPI](../api/openapi.yaml)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
+([OpenAPI](api.md)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
 report beyond that. Blocked and reported downloads (not `HEAD` requests) are recorded as events
 (`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
 of a repository see its events without the user and IP address; admins and the repository's managers see those

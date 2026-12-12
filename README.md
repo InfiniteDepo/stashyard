@@ -5,11 +5,8 @@ your own packages, scans everything, blocks and reports vulnerable artifacts, an
 to many. Every feature is in the open source build: high availability, SSO, RBAC, vulnerability blocking and
 cleanup policies included. There is no paid tier.
 
-> **Status:** early development. The core platform (generic files with local, remote and virtual repositories,
-> HA across nodes) and sign-in and access (local, OIDC and SAML login, groups, permission targets, expiring API
-> keys, keyless CI, audit log) and the vulnerability gate (OSV advisories, block or report policies, exceptions,
-> reports and SBOMs), cleanup and retention (path rules, previews, trash and restore, legal holds) and the web
-> portal work. Package formats are in progress: Docker/OCI images (with Trivy scans and tag-based cleanup) work.
+> **Status:** phase 1 is feature complete and heading for its first release. Every feature below works and is
+> tested in CI; expect rough edges until 1.0.
 
 ## Quick start
 
@@ -42,16 +39,26 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
-## Planned features
+## Features
 
 - Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for every format
 - Docker/OCI, npm, Maven, Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer,
-  Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files
-- Vulnerability gate (OSV + Trivy) with exceptions, reports and SBOMs
-- OIDC, SAML, LDAP and local login; groups; permission targets; self-service expiring API keys; keyless CI
-- Stateless nodes on PostgreSQL plus Azure Blob, S3-compatible or filesystem storage
-- Per-path cleanup and retention with dry-run and restore, tag-based for container images
+  Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files,
+  each tested with its real clients (and npm, PyPI, Maven and OCI images against the real public registries)
+- Vulnerability gate (OSV advisories and Trivy image scans) with block or report policies, exceptions, reports and
+  SBOMs
+- Local, OIDC, SAML and LDAP/Active Directory sign-in; groups; permission targets; self-service expiring API keys
+  with expiry reminders; keyless CI; audit log
+- Stateless nodes on PostgreSQL (including Azure Database for PostgreSQL with Entra ID) plus Azure Blob,
+  S3-compatible or filesystem storage; secrets from files, the environment or Azure Key Vault
+- Per-path cleanup and retention with dry-run, trash, restore and legal holds, tag-based for container images
+- Web portal, REST API (OpenAPI) and an admin CLI, configuration as code
+- Prometheus metrics, OpenTelemetry tracing and a Grafana dashboard
 - Helm chart, container image, docker compose and systemd deployments
+- A release pipeline for tags `v*`: binaries for Linux, macOS and Windows, a multi-arch image, SBOMs, cosign
+  keyless signatures and SLSA provenance ([SECURITY.md](SECURITY.md) shows how to verify them)
+
+Later, outside phase 1: replication between clusters, a Terraform provider and an Artifactory-compatible API.
 
 ## Development
 
@@ -82,6 +89,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 
 ## Documentation
 
+- The documentation site, built from `docs/` with MkDocs (`mkdocs serve`, see `mkdocs.yml`)
 - [Requirements](docs/requirements.md): scope and the source of truth for phase 1
 - [Web portal](docs/portal.md)
 - [Install on Kubernetes (AKS, Helm chart)](docs/install/kubernetes-aks.md)
@@ -120,6 +128,12 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Cleanup and retention](docs/cleanup.md)
 - [REST API (OpenAPI)](api/openapi.yaml)
 - [Architecture decision records](docs/adr/README.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) (setup, tests, adding a format, DCO sign-off), the
+[code of conduct](CODE_OF_CONDUCT.md), [governance](GOVERNANCE.md) and, for vulnerabilities,
+[SECURITY.md](SECURITY.md).
 
 ## License
 
