@@ -33,6 +33,17 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 
 The Theme button in the menu switches between the system setting, light and dark; the choice is kept in the browser.
 
+## Set me up
+
+The Set me up page gives each client's configuration for the repository, with the address the portal was opened at
+(open the portal at the public URL, so the snippets carry it). Where a snippet asks for `$USER` and `$API_KEY`, use
+your user name and an [API key](#pages); in a shell, export them first. On a server reached over plain http, the
+NuGet and Composer snippets add the setting each client needs to accept http. SwiftPM and Terraform reach registries
+over https only.
+
+Every snippet, for every format, is run as the page shows it with the real clients by `test/clients/snippets.sh`
+(in CI, and in `make test-registry`).
+
 ## Accessibility and devices
 
 The portal targets WCAG 2.1 AA: every page has one main heading, a skip link and labelled controls, focus moves to

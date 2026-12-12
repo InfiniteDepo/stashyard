@@ -107,7 +107,7 @@ live-up: ## Start the compose stack with the recording proxy for the live upstre
 test-live: ## Run the live upstream tests against the stack from live-up (LIVE_SET=full for every package)
 	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) $(GO) test -tags live -count=1 -timeout 60m -v ./test/live/...
 
-test-registry: ## Run the OCI conformance suite and every package client test against the compose stack
+test-registry: ## Run the OCI conformance suite, every package client test and the Set me up snippets against the compose stack
 	test/registry/run.sh
 	test/clients/npm.sh
 	test/clients/maven.sh
@@ -132,6 +132,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/gitlfs.sh
 	test/clients/ansible.sh
 	test/clients/vagrant.sh
+	test/clients/snippets.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

@@ -236,6 +236,8 @@ jobs:
         run: test/clients/gitlfs.sh
       - name: Vagrant client tests (vagrant cloud publish, vagrant box add)
         run: test/clients/vagrant.sh
+      - name: Set me up snippets (every format, run as the portal shows them with the real clients)
+        run: test/clients/snippets.sh
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs --no-color

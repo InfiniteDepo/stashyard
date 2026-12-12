@@ -1,0 +1,852 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# Runs the portal's Set me up snippets with the real clients against the compose stack (make compose-up), for every
+# format: the snippets come from web/src/snippets.ts (through web/scripts/export-snippets.ts) for repositories
+# created here, and each one is used as the portal shows it, with a user's name and API key where it asks for them.
+# A snippet's placeholder names (my-package, MyLib.1.0.0.nupkg, ...) are the names of the packages built here, or are
+# replaced where the snippet names a public package. Terraform and SwiftPM reach registries over https only, so their
+# snippets are made for https://registry.example.org:8443, an nginx container that terminates TLS with a throwaway
+# certificate the clients trust.
+#
+#   test/clients/snippets.sh            every block
+#   test/clients/snippets.sh apt conan  only these blocks (the names in the list below)
+set -eu
+
+BLOCKS="npm pip uv maven go gem helm docker curl nuget cargo composer conda apk apt rpm conan huggingface ansible
+vagrant gitlfs cran swift pub cocoapods terraform"
+for b in "$@"; do
+	case " $(echo $BLOCKS) " in *" $b "*) ;; *) echo "unknown block $b; one of: $(echo $BLOCKS)" >&2; exit 2 ;; esac
+done
+want() { [ -z "$ONLY" ] || case " $ONLY " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+ONLY="$*"
+
+API=${STASHYARD_URL:-http://localhost:8080}
+TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+NODE=node:22-bookworm-slim
+PYTHON=python:3.13-slim
+UV=ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+MAVEN=maven:3-eclipse-temurin-21
+GO=golang:1
+RUBY=ruby:3.3
+HELM=alpine/helm:3
+DOTNET=mcr.microsoft.com/dotnet/sdk:9.0
+RUST=rust:1-slim
+COMPOSER=composer:2
+MINIFORGE=condaforge/miniforge3:latest
+ALPINE=alpine:3.20
+DEBIAN=debian:bookworm-slim
+ROCKY=rockylinux/rockylinux:9
+R=r-base:4.6.2
+DART=dart:3.14
+SWIFT=swift:6.4
+TERRAFORM=hashicorp/terraform:1.17
+NGINX=nginx:1-alpine
+GIT=alpine:3.22
+HUB=huggingface_hub==2.7.0
+ANSIBLE=ansible-core==2.22.1
+VAGRANT_VERSION=2.4.9
+VAGRANT_SHA256=42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d
+TLS_HOST=registry.example.org
+TLS_PORT=8443
+TLS=https://$TLS_HOST:$TLS_PORT
+PROXY=stashyard-snippets-tls
+WORK=$(mktemp -d)
+trap 'docker rm -f "$PROXY" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+mkdir "$WORK/s" "$WORK/p"
+chmod 755 "$WORK" "$WORK/s" "$WORK/p"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+api() { # api <method> <path> [body]: as the bootstrap admin; prints the body, fails on an error status
+	curl -fsS -X "$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' ${3:+-d "$3"} "$API$2"
+}
+repo() {
+	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
+		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
+	case $code in 201 | 409) ;; *) fail "create repository: HTTP $code" ;; esac
+}
+fresh() { # fresh <format>: an empty local repository snip-<format>, so the snippets' fixed versions can be uploaded
+	code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $TOKEN" "$API/api/v1/repositories/snip-$1")
+	case $code in 200 | 204 | 404) ;; *) fail "delete snip-$1: HTTP $code" ;; esac
+	repo '{"name":"snip-'"$1"'","format":"'"$1"'","kind":"local"}'
+}
+report='"vulnerabilities":{"mode":"report-only"}'
+want npm && {
+	repo '{"name":"snip-npm-local","format":"npm","kind":"local"}'
+	repo '{"name":"snip-npm-remote","format":"npm","kind":"remote","remote":{"url":"https://registry.npmjs.org"}}'
+	repo '{"name":"snip-npm","format":"npm","kind":"virtual","virtual":{"members":["snip-npm-local","snip-npm-remote"],"defaultDeploy":"snip-npm-local"},'"$report"'}'
+}
+{ want pip || want uv; } && {
+	repo '{"name":"snip-pypi-local","format":"pypi","kind":"local"}'
+	repo '{"name":"snip-pypi-remote","format":"pypi","kind":"remote","remote":{"url":"https://pypi.org"}}'
+	repo '{"name":"snip-pypi","format":"pypi","kind":"virtual","virtual":{"members":["snip-pypi-local","snip-pypi-remote"],"defaultDeploy":"snip-pypi-local"},'"$report"'}'
+}
+want maven && {
+	repo '{"name":"snip-maven-local","format":"maven","kind":"local","local":{"versionPolicy":"releases"}}'
+	repo '{"name":"snip-maven-remote","format":"maven","kind":"remote","remote":{"url":"https://repo.maven.apache.org/maven2"}}'
+	repo '{"name":"snip-maven","format":"maven","kind":"virtual","virtual":{"members":["snip-maven-local","snip-maven-remote"],"defaultDeploy":"snip-maven-local"},'"$report"'}'
+}
+# The go command sends credentials over https only, and the stack serves plain http: anonymous reads.
+want go && {
+	repo '{"name":"snip-go-remote","format":"go","kind":"remote","anonymousRead":true,"remote":{"url":"https://proxy.golang.org"}}'
+	repo '{"name":"snip-go","format":"go","kind":"virtual","anonymousRead":true,"virtual":{"members":["snip-go-remote"]},'"$report"'}'
+}
+want gem && {
+	repo '{"name":"snip-gems-local","format":"rubygems","kind":"local"}'
+	repo '{"name":"snip-gems-remote","format":"rubygems","kind":"remote","remote":{"url":"https://rubygems.org"}}'
+	repo '{"name":"snip-gems","format":"rubygems","kind":"virtual","virtual":{"members":["snip-gems-local","snip-gems-remote"],"defaultDeploy":"snip-gems-local"},'"$report"'}'
+}
+want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
+want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
+want curl && fresh generic
+LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub cocoapods terraform"
+for f in $LOCAL; do want "$f" && fresh "$f"; done
+
+# A user with an API key, as the snippets expect: read and deploy on these repositories.
+USER=snippets
+PASSWORD=snippets-password-1
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+	-d '{"username":"'"$USER"'","password":"'"$PASSWORD"'"}' "$API/api/v1/users")
+case $code in 201 | 409) ;; *) fail "create user: HTTP $code" ;; esac
+target='{"name":"snippets","repositories":["snip-*"],"grants":[{"user":"'"$USER"'","actions":["read","annotate","deploy","delete"]}]}'
+api PUT /api/v1/permissions/snippets "$target" >/dev/null 2>&1 || api POST /api/v1/permissions "$target" >/dev/null
+API_KEY=$(curl -fsS -u "$USER:$PASSWORD" -H 'Content-Type: application/json' -d '{"name":"snippets-'"$(date +%s)"'","expiresIn":"1d"}' \
+	"$API/api/v1/tokens" | jq -r .secret)
+export USER API_KEY
+
+# The snippets, as the portal builds them for these repositories: served at $API, and for Terraform and SwiftPM at
+# the TLS proxy.
+export_snippets() { # export_snippets <origin> <repository>...
+	origin=$1
+	shift
+	{
+		printf '{"origin":"%s","repositories":[' "$origin"
+		sep=
+		for r in "$@"; do
+			printf '%s' "$sep"
+			api GET "/api/v1/repositories/$r"
+			sep=,
+		done
+		printf ']}'
+	} | docker run --rm -i -v "$ROOT/web:/web:ro" "$NODE" node --no-warnings /web/scripts/export-snippets.ts
+}
+names=
+for r in snip-npm snip-pypi snip-maven snip-go snip-gems snip-helm snip-docker snip-generic; do
+	api GET "/api/v1/repositories/$r" >/dev/null 2>&1 && names="$names $r"
+done
+for f in $LOCAL; do
+	case $f in swift | terraform) ;; *) want "$f" && names="$names snip-$f" ;; esac
+done
+tls=
+for f in swift terraform; do want "$f" && tls="$tls snip-$f"; done
+# shellcheck disable=SC2086 # word splitting intended
+export_snippets "$API" $names >"$WORK/http.json"
+echo '{}' >"$WORK/https.json"
+# shellcheck disable=SC2086
+[ -z "$tls" ] || export_snippets "$TLS" $tls >"$WORK/https.json"
+jq -s '.[0] * .[1]' "$WORK/http.json" "$WORK/https.json" >"$WORK/snippets.json"
+SNIPS=$WORK/snippets.json
+snip() { # snip <repository> <title prefix>: one snippet's code; fails if the portal has no such snippet
+	out=$(jq -er --arg r "$1" --arg t "$2" '[.[$r][] | select(.title | startswith($t)) | .code] | if length == 1 then .[0] else error("want one") end' "$SNIPS") ||
+		fail "no snippet \"$2\" for $1"
+	printf '%s\n' "$out"
+}
+fill() { # fill: a snippet that is file content, with the user's name and API key in place
+	sed -e "s/\$USER/$USER/g" -e "s/\$API_KEY/$API_KEY/g" -e "s/<your API key>/$API_KEY/g"
+}
+put() { # put <file> <repository> <title prefix> [sed script]: a snippet in $WORK/s, mounted at /s in the clients
+	snip "$2" "$3" | sed -e "${4:-}" >"$WORK/s/$1"
+}
+putf() { # putf: put, with the user's name and API key in place
+	snip "$2" "$3" | sed -e "${4:-}" | fill >"$WORK/s/$1"
+}
+here() { # here <file>: runs a snippet on this machine, in $WORK/p
+	(cd "$WORK/p" && sh -euc "$(cat "$WORK/s/$1")") >"$WORK/here.log" 2>&1 || { cat "$WORK/here.log"; fail "the snippet $1"; }
+}
+# PRE starts every client container: fail, snippet <file> (runs a snippet as shown) and a sudo that runs the command
+# (the containers run as root).
+PRE='fail() { echo "FAIL: $*" >&2; exit 1; }
+snippet() { sh -euc "$(cat "/s/$1")" || fail "the snippet $1"; }
+command -v sudo >/dev/null || { printf "#!/bin/sh\nexec \"\$@\"\n" > /usr/local/bin/sudo && chmod 755 /usr/local/bin/sudo; }
+'
+client() { # client <image> [docker run options...] -- <script>
+	image=$1
+	shift
+	opts=
+	while [ "$1" != -- ]; do
+		opts="$opts $(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")"
+		shift
+	done
+	shift
+	eval "docker run --rm --network host -e USER -e API_KEY -v \"\$WORK/s:/s:ro\" -v \"\$WORK/p:/p\" $opts --entrypoint sh \"\$image\" -eu -c \"\$PRE\$1\""
+}
+
+if [ -n "$tls" ]; then
+	echo "== a TLS proxy for $TLS_HOST:$TLS_PORT"
+	mkdir "$WORK/certs"
+	openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$TLS_HOST" -addext "subjectAltName=DNS:$TLS_HOST" \
+		-keyout "$WORK/certs/key.pem" -out "$WORK/certs/cert.pem" 2>/dev/null
+	chmod 644 "$WORK/certs/key.pem" # read by nginx in its container; the key is throwaway
+	cat >"$WORK/nginx.conf" <<EOF
+events {}
+http {
+	client_max_body_size 0;
+	server {
+		listen $TLS_PORT ssl;
+		server_name $TLS_HOST;
+		ssl_certificate /certs/cert.pem;
+		ssl_certificate_key /certs/key.pem;
+		location / {
+			proxy_pass http://$(echo "$API" | sed "s|^[a-z]*://||; s|/.*||");
+			proxy_set_header Host \$http_host;
+			proxy_set_header X-Forwarded-Proto https;
+			proxy_buffering off;
+			proxy_read_timeout 300s;
+		}
+	}
+}
+EOF
+	docker run -d --name "$PROXY" --network host -v "$WORK/certs:/certs:ro" -v "$WORK/nginx.conf:/etc/nginx/nginx.conf:ro" "$NGINX" >/dev/null
+	for _ in $(seq 30); do
+		curl -sf -o /dev/null --cacert "$WORK/certs/cert.pem" --resolve "$TLS_HOST:$TLS_PORT:127.0.0.1" "$TLS/healthz" && break
+		sleep 1
+	done
+fi
+TLSOPTS="--add-host $TLS_HOST:127.0.0.1"
+
+want npm && {
+	echo "== npm: .npmrc, install, publish, then the scoped .npmrc"
+	put npmrc snip-npm 'Use it for every package'
+	put npm-scoped snip-npm 'Or only for one scope'
+	put npm-install snip-npm 'Install packages'
+	put npm-publish snip-npm 'Publish a package'
+	client "$NODE" -e STASHYARD_API_KEY="$API_KEY" -e npm_config_update_notifier=false -e npm_config_fund=false \
+		-e VERSION="1.0.$(date +%s)" -- '
+cp /s/npmrc ~/.npmrc
+mkdir -p /tmp/lib && cd /tmp/lib
+printf "{\"name\":\"@example-org/snippet-lib\",\"version\":\"%s\",\"main\":\"index.js\",\"license\":\"Apache-2.0\"}" "$VERSION" > package.json
+echo "module.exports = 42;" > index.js
+snippet npm-publish
+mkdir -p /tmp/app && cd /tmp/app
+printf "{\"name\":\"app\",\"version\":\"1.0.0\",\"dependencies\":{\"is-number\":\"7.0.0\"}}" > package.json
+snippet npm-install
+node -e "require(\"is-number\")"
+# Only the scope through the server: the public registry for everything else.
+cp /s/npm-scoped ~/.npmrc
+mkdir -p /tmp/scoped && cd /tmp/scoped
+printf "{\"name\":\"scoped\",\"version\":\"1.0.0\",\"dependencies\":{\"@example-org/snippet-lib\":\"%s\"}}" "$VERSION" > package.json
+snippet npm-install
+[ "$(node -e "console.log(require(\"@example-org/snippet-lib\"))")" = 42 ]
+'
+}
+
+want pip && {
+	echo "== pip and twine: pip.conf, ~/.netrc"
+	put pipconf snip-pypi 'pip: use it as the index'
+	putf netrc-pypi snip-pypi 'Credentials for pip and uv'
+	put twine snip-pypi 'Upload with twine'
+	client "$PYTHON" -e VERSION="1.0.$(date +%s)" -e PIP_DISABLE_PIP_VERSION_CHECK=1 -e PIP_ROOT_USER_ACTION=ignore -- '
+cp /s/pipconf /etc/pip.conf
+cp /s/netrc-pypi ~/.netrc && chmod 600 ~/.netrc
+pip install -q six==1.16.0 build twine
+mkdir -p /tmp/hello/src/snippet_hello && cd /tmp/hello
+printf "%s\n" "[build-system]" "requires = [\"setuptools>=61\"]" "build-backend = \"setuptools.build_meta\"" \
+	"[project]" "name = \"snippet-hello\"" "version = \"$VERSION\"" > pyproject.toml
+echo "X = 1" > src/snippet_hello/__init__.py
+python -m build -q
+snippet twine
+pip install -q "snippet-hello==$VERSION"
+python -c "import snippet_hello"
+'
+}
+
+want uv && {
+	echo "== uv: the index in pyproject.toml, ~/.netrc"
+	put uvindex snip-pypi 'uv: use it as the default index'
+	putf netrc-pypi snip-pypi 'Credentials for pip and uv'
+	client "$UV" -- '
+cp /s/netrc-pypi ~/.netrc && chmod 600 ~/.netrc
+mkdir -p /tmp/app && cd /tmp/app
+printf "%s\n" "[project]" "name = \"app\"" "version = \"0.1.0\"" "requires-python = \">=3.9\"" "dependencies = [\"six==1.16.0\"]" "" > pyproject.toml
+cat /s/uvindex >> pyproject.toml
+uv lock -q
+grep -q "localhost:8080/pypi/snip-pypi" uv.lock
+'
+}
+
+want maven && {
+	echo "== Maven: settings.xml, a dependency, deploy"
+	put settings snip-maven 'Maven: credentials and a mirror'
+	put dist snip-maven 'Maven: deploy'
+	client "$MAVEN" -e STASHYARD_USER="$USER" -e STASHYARD_API_KEY="$API_KEY" -e VERSION="1.0.$(date +%s)" -- '
+mkdir -p ~/.m2 && cp /s/settings ~/.m2/settings.xml
+mvn="mvn -B -ntp -q"
+$mvn dependency:get -Dartifact=org.apache.commons:commons-lang3:3.17.0
+mkdir -p /tmp/lib/src/main/java/org/example && cd /tmp/lib
+cat > pom.xml <<EOF
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example-org</groupId><artifactId>snippet-lib</artifactId><version>$VERSION</version>
+  <properties><maven.compiler.release>17</maven.compiler.release></properties>
+$(cat /s/dist)
+</project>
+EOF
+echo "package org.example; public class Lib {}" > src/main/java/org/example/Lib.java
+$mvn deploy
+$mvn dependency:get -Dartifact="org.example-org:snippet-lib:$VERSION"
+'
+}
+
+want go && {
+	echo "== go: GOPROXY"
+	put goproxy snip-go 'Use it as the module proxy'
+	client "$GO" -e WANT="$API/go/snip-go" -- '
+export GOTOOLCHAIN=local GOFLAGS=-mod=mod
+. /s/goproxy
+mkdir -p /tmp/app && cd /tmp/app && go mod init example.org/app >/dev/null 2>&1
+go get golang.org/x/text@v0.21.0
+grep -q "golang.org/x/text v0.21.0" go.mod
+[ "$(go env GOPROXY)" = "$WANT" ]
+'
+}
+
+want gem && {
+	echo "== gem and Bundler: sources, install, push"
+	put gem-sources snip-gems 'gem: use it as the only source'
+	put gemfile snip-gems 'Bundler: the Gemfile'
+	put bundle-config snip-gems 'Bundler: credentials'
+	put gem-push snip-gems 'Push with gem'
+	client "$RUBY" -e VERSION="1.0.$(date +%s)" -- '
+snippet gem-sources >/dev/null # its output shows the key
+gem install --no-document rake -v 13.2.1 >/dev/null
+mkdir -p /tmp/gem/lib && cd /tmp/gem
+cat > my_gem.gemspec <<EOF
+Gem::Specification.new do |s|
+  s.name = "my_gem"; s.version = "$VERSION"; s.summary = "snippet test"; s.authors = ["Example"]
+  s.files = ["lib/my_gem.rb"]; s.license = "Apache-2.0"
+end
+EOF
+echo "module MyGem; end" > lib/my_gem.rb
+gem build -q my_gem.gemspec >/dev/null
+mv "my_gem-$VERSION.gem" my_gem-1.0.0.gem # the name the snippet pushes
+snippet gem-push
+snippet bundle-config
+mkdir -p /tmp/app && cd /tmp/app
+{ cat /s/gemfile; printf "%s\n" "gem \"rake\", \"13.2.1\"" "gem \"my_gem\", \"$VERSION\""; } > Gemfile
+bundle install --quiet
+bundle exec ruby -e "require \"my_gem\"; MyGem"
+'
+}
+
+want helm && {
+	echo "== Helm: upload, add the repository"
+	put helm-upload snip-helm 'Upload a packaged chart'
+	put helm-add snip-helm 'Add the chart repository'
+	client "$HELM" -e CHART="$API/helm/snip-helm/charts/my-chart-1.0.0.tgz" -- '
+apk add -q --no-cache curl >/dev/null
+cd /tmp && helm create my-chart >/dev/null && sed -i "s/^version: .*/version: 1.0.0/" my-chart/Chart.yaml
+helm package my-chart >/dev/null
+code=$(curl -s -o /dev/null -w "%{http_code}" -u "$USER:$API_KEY" "$CHART")
+[ "$code" = 200 ] || snippet helm-upload # a rerun finds it uploaded
+snippet helm-add
+mkdir -p /tmp/pulled && helm pull stashyard/my-chart --version 1.0.0 -d /tmp/pulled
+[ -f /tmp/pulled/my-chart-1.0.0.tgz ]
+'
+}
+
+want docker && {
+	echo "== docker: log in, push, pull"
+	DOCKER_CONFIG=$WORK/docker
+	export DOCKER_CONFIG
+	mkdir -p "$DOCKER_CONFIG"
+	docker pull -q busybox:1.36 >/dev/null
+	docker tag busybox:1.36 app:1.0
+	# docker login prompts for the password; the same command with the password on stdin.
+	printf '%s' "$API_KEY" | sh -euc "$(snip snip-docker 'Log in with your username') -u \"\$USER\" --password-stdin" >/dev/null
+	sh -euc "$(snip snip-docker 'Push an image')" >/dev/null
+	docker rmi -f "${API#http://}/snip-docker/team/app:1.0" >/dev/null
+	sh -euc "$(snip snip-docker 'Pull an image')" >/dev/null
+	docker rmi -f app:1.0 "${API#http://}/snip-docker/team/app:1.0" >/dev/null
+	unset DOCKER_CONFIG
+}
+
+want curl && {
+	echo "== curl: upload, upload with a checksum, download"
+	put upload snip-generic 'Upload a file'
+	put upload-sum snip-generic 'Upload with a checksum'
+	put download snip-generic 'Download a file'
+	echo "a file" >"$WORK/p/file.tgz"
+	echo "a release" >"$WORK/p/app-1.2.0.tgz"
+	here upload
+	here upload-sum
+	rm "$WORK/p/file.tgz"
+	here download
+	[ "$(cat "$WORK/p/file.tgz")" = "a file" ] || fail "the downloaded file differs"
+}
+
+want nuget && {
+	echo "== NuGet: add the source, push, restore"
+	put nuget-add snip-nuget 'Add it as a package source'
+	put nuget-push snip-nuget 'Push a package'
+	client "$DOTNET" -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 -- '
+cd /tmp && dotnet new classlib -n MyLib -o MyLib >/dev/null && cd MyLib
+dotnet pack -c Release -p:Version=1.0.0 -o /tmp/out >/tmp/pack.log 2>&1 || { cat /tmp/pack.log; fail "dotnet pack"; }
+snippet nuget-add
+cd /tmp/out && snippet nuget-push
+cd /tmp && dotnet new console -n App -o App >/dev/null && cd App
+dotnet add package MyLib --version 1.0.0 >/tmp/add.log 2>&1 || { cat /tmp/add.log; fail "dotnet add package"; }
+grep -q "\"MyLib/1.0.0\"" obj/project.assets.json || fail "MyLib 1.0.0 is not restored"
+'
+}
+
+want cargo && {
+	echo "== Cargo: config.toml, log in, publish, build a dependent"
+	put cargo-config snip-cargo '~/.cargo/config.toml'
+	put cargo-login snip-cargo 'Log in'
+	put cargo-publish snip-cargo 'Publish'
+	client "$RUST" -- '
+mkdir -p "$CARGO_HOME" && cat /s/cargo-config >> "$CARGO_HOME/config.toml" # ~/.cargo outside this image
+snippet cargo-login
+cd /tmp && cargo new -q --vcs none --lib mylib && cd mylib
+sed -i "s/^edition = .*/&\ndescription = \"A test crate\"\nlicense = \"Apache-2.0\"\npublish = [\"stashyard\"]/" Cargo.toml
+snippet cargo-publish
+cd /tmp && cargo new -q --vcs none app && cd app
+echo "mylib = { version = \"0.1.0\", registry = \"stashyard\" }" >> Cargo.toml
+echo "fn main() { print!(\"{}\", mylib::add(1, 2)); }" > src/main.rs
+[ "$(cargo run -q)" = 3 ] || fail "the crate does not work"
+'
+}
+
+want composer && {
+	echo "== Composer: upload, composer.json, log in, require, audit"
+	put composer-json snip-composer 'Use the repository in composer.json'
+	put composer-login snip-composer 'Log in'
+	put composer-require snip-composer 'Install a package'
+	put composer-audit snip-composer 'Check installed packages'
+	put composer-upload snip-composer 'Upload a package'
+	python3 - "$WORK/p/my-package-1.0.0.zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("composer.json", '{"name": "vendor/my-package", "version": "1.0.0", "license": "Apache-2.0",'
+               ' "autoload": {"psr-4": {"Vendor\\\\MyPackage\\\\": "src/"}}}')
+    z.writestr("src/Hello.php", "<?php\nnamespace Vendor\\MyPackage;\nclass Hello {}\n")
+EOF
+	here composer-upload
+	client "$COMPOSER" -- '
+snippet composer-login
+mkdir -p /tmp/app && cd /tmp/app && cp /s/composer-json composer.json
+snippet composer-require
+[ -f vendor/vendor/my-package/src/Hello.php ] || fail "vendor/my-package is not installed"
+snippet composer-audit
+'
+}
+
+want conda && {
+	echo "== conda: upload, the channel, install"
+	put conda-channel snip-conda 'Use the channel'
+	put conda-install snip-conda 'Install a package'
+	# A .tar.bz2 package (the older format; conda builds .conda by default).
+	put conda-upload snip-conda 'Upload a package' 's/my-package-1.0-0\.conda/my-package-1.0-0.tar.bz2/g'
+	python3 - "$WORK/p/my-package-1.0-0.tar.bz2" <<'EOF'
+import io, json, sys, tarfile
+script = b"#!/bin/sh\necho hello from stashyard\n"
+index = {"name": "my-package", "version": "1.0", "build": "0", "build_number": 0, "depends": [], "subdir": "noarch",
+         "noarch": "generic", "arch": None, "platform": None, "license": "Apache-2.0", "timestamp": 1700000000000}
+paths = {"paths": [{"_path": "bin/my-package", "path_type": "hardlink", "size_in_bytes": len(script)}], "paths_version": 1}
+files = {"info/index.json": json.dumps(index).encode(), "info/files": b"bin/my-package\n",
+         "info/paths.json": json.dumps(paths).encode(), "bin/my-package": script}
+with tarfile.open(sys.argv[1], "w:bz2") as tf:
+    for name, data in files.items():
+        ti = tarfile.TarInfo(name)
+        ti.size, ti.mode, ti.mtime = len(data), 0o755 if name.startswith("bin/") else 0o644, 1700000000
+        tf.addfile(ti, io.BytesIO(data))
+EOF
+	here conda-upload
+	client "$MINIFORGE" -e CONDA_ALWAYS_YES=true -- '
+snippet conda-channel
+snippet conda-install >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "conda install"; }
+[ "$(my-package)" = "hello from stashyard" ] || fail "my-package did not run"
+'
+}
+
+want apk && {
+	echo "== apk: upload, trust the key, add the repository, install"
+	put apk-key snip-apk 'Trust the repository'
+	put apk-repo snip-apk 'Add the repository'
+	put apk-install snip-apk 'Install a package'
+	put apk-upload snip-apk 'Upload a package'
+	client "$ALPINE" -- '
+apk add -q curl abuild >/dev/null
+abuild-keygen -a -n >/dev/null 2>&1
+mkdir -p /tmp/build/my-package && cd /tmp/build/my-package
+cat > APKBUILD <<EOF
+pkgname=my-package
+pkgver=1.0
+pkgrel=0
+pkgdesc="says hello from Stashyard"
+url="https://example.org"
+arch="noarch"
+license="Apache-2.0"
+options="!check"
+source=""
+package() {
+	mkdir -p "\$pkgdir/usr/bin"
+	printf "#!/bin/sh\necho hello from stashyard\n" > "\$pkgdir/usr/bin/my-package"
+	chmod 755 "\$pkgdir/usr/bin/my-package"
+}
+EOF
+abuild -F -q -d rootpkg >/tmp/abuild.log 2>&1 || { cat /tmp/abuild.log; fail "abuild"; }
+cp /root/packages/build/*/my-package-1.0-r0.apk /tmp/
+cd /tmp && snippet apk-upload
+snippet apk-key
+snippet apk-repo >/dev/null
+snippet apk-install
+[ "$(my-package)" = "hello from stashyard" ] || fail "my-package did not run"
+'
+}
+
+want apt && {
+	echo "== apt: upload, trust the key, add the repository, install"
+	put apt-key snip-apt 'Trust the repository'
+	put apt-repo snip-apt 'Add the repository'
+	put apt-install snip-apt 'Install a package'
+	put apt-upload snip-apt 'Upload a package'
+	client "$DEBIAN" -- '
+echo "APT::Get::Assume-Yes \"true\";" > /etc/apt/apt.conf.d/90yes
+apt-get update -qq && apt-get install -qq --no-install-recommends curl ca-certificates >/dev/null
+ARCH=$(dpkg --print-architecture)
+mkdir -p /tmp/pkg/DEBIAN /tmp/pkg/usr/bin
+printf "Package: my-package\nVersion: 1.0\nArchitecture: %s\nMaintainer: Owner <owner@example.com>\nDescription: says hello\n" "$ARCH" > /tmp/pkg/DEBIAN/control
+printf "#!/bin/sh\necho hello from stashyard\n" > /tmp/pkg/usr/bin/my-package
+chmod 755 /tmp/pkg/usr/bin/my-package
+dpkg-deb --build --root-owner-group /tmp/pkg "/tmp/my-package_1.0_$ARCH.deb" >/dev/null
+cd /tmp && sh -euc "$(sed "s/_amd64/_$ARCH/g" /s/apt-upload)" || fail "the snippet apt-upload"
+snippet apt-key
+snippet apt-repo >/tmp/update.log 2>&1 || { cat /tmp/update.log; fail "the snippet apt-repo"; }
+grep -q "^W:" /tmp/update.log && { cat /tmp/update.log; fail "apt-get update warned"; }
+snippet apt-install >/dev/null
+[ "$(my-package)" = "hello from stashyard" ] || fail "my-package did not run"
+'
+}
+
+want rpm && {
+	echo "== RPM: upload, trust the key, add the repository, install"
+	put rpm-key snip-rpm 'Trust the repository'
+	putf rpm-repo snip-rpm 'Add the repository'
+	put rpm-install snip-rpm 'Install a package'
+	put rpm-upload snip-rpm 'Upload a package' 's/\.x86_64\./.noarch./g'
+	client "$ROCKY" -- '
+echo assumeyes=True >> /etc/dnf/dnf.conf
+dnf -q install rpm-build >/dev/null
+mkdir -p /root/rpmbuild/SPECS
+cat > /root/rpmbuild/SPECS/my-package.spec <<EOF
+Name: my-package
+Version: 1.0
+Release: 1
+Summary: says hello from Stashyard
+License: Apache-2.0
+BuildArch: noarch
+%description
+Says hello from Stashyard.
+%install
+mkdir -p %{buildroot}/usr/bin
+printf "#!/bin/sh\necho hello from stashyard\n" > %{buildroot}/usr/bin/my-package
+chmod 755 %{buildroot}/usr/bin/my-package
+%files
+/usr/bin/my-package
+EOF
+rpmbuild -bb /root/rpmbuild/SPECS/my-package.spec >/tmp/build.log 2>&1 || { cat /tmp/build.log; fail "rpmbuild"; }
+cd /root/rpmbuild/RPMS/noarch && snippet rpm-upload
+snippet rpm-key
+snippet rpm-repo >/dev/null
+snippet rpm-install >/dev/null
+[ "$(my-package)" = "hello from stashyard" ] || fail "my-package did not run"
+'
+}
+
+want conan && {
+	echo "== Conan: the remote, log in, upload, install"
+	put conan-remote snip-conan 'Add the repository as a Conan remote'
+	put conan-login snip-conan 'Log in'
+	put conan-upload snip-conan 'Upload a recipe'
+	put conan-install snip-conan 'Install a package' 's|zlib/1.3.1|hello/1.0|'
+	client "$PYTHON" -- '
+pip install -q --disable-pip-version-check --root-user-action=ignore "conan>=2,<3" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "install conan"; }
+conan profile detect --force >/dev/null 2>&1
+snippet conan-remote
+snippet conan-login
+mkdir -p /tmp/hello/include && cd /tmp/hello
+echo "#define HELLO \"hello from stashyard\"" > include/hello.h
+cat > conanfile.py <<EOF
+from conan import ConanFile
+from conan.tools.files import copy
+
+class Hello(ConanFile):
+    name = "hello"
+    version = "1.0"
+    package_type = "header-library"
+    exports_sources = "include/*"
+    no_copy_source = True
+
+    def package(self):
+        copy(self, "*.h", self.source_folder, self.package_folder)
+
+    def package_id(self):
+        self.info.clear()
+EOF
+conan create . >/tmp/create.log 2>&1 || { cat /tmp/create.log; fail "conan create"; }
+snippet conan-upload >/tmp/upload.log 2>&1 || { cat /tmp/upload.log; fail "conan upload"; }
+conan remove "hello/*" -c >/dev/null
+mkdir -p /tmp/app && cd /tmp/app
+snippet conan-install >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "conan install"; }
+conan list "hello/1.0:*" | grep -q "hello/1.0" || fail "hello/1.0 is not installed"
+'
+}
+
+want huggingface && {
+	echo "== Hugging Face: the endpoint, upload, download"
+	put hf-env snip-huggingface 'Point huggingface_hub'
+	put hf-download snip-huggingface 'Download a model'
+	put hf-upload snip-huggingface 'Upload a folder'
+	client "$PYTHON" -e HUB="$HUB" -e HF_HUB_DISABLE_TELEMETRY=1 -e HF_HUB_DISABLE_PROGRESS_BARS=1 -e HF_HOME=/tmp/hf -- '
+pip install -q --root-user-action=ignore "$HUB" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "pip install"; }
+. /s/hf-env
+mkdir -p /tmp/up/my-model /tmp/up/my-dataset && cd /tmp/up
+echo "{\"model_type\":\"bert\"}" > my-model/config.json
+echo "text,label" > my-dataset/data.csv
+snippet hf-upload >/tmp/upload.log 2>&1 || { cat /tmp/upload.log; fail "hf upload"; }
+# The same for a dataset, which the download snippet also fetches.
+HF_HUB_DISABLE_XET=1 hf upload my-org/my-dataset ./my-dataset . --repo-type dataset >/tmp/upload.log 2>&1 || { cat /tmp/upload.log; fail "hf upload a dataset"; }
+cd /tmp && snippet hf-download >/tmp/download.log 2>&1 || { cat /tmp/download.log; fail "hf download"; }
+grep -q bert /tmp/hf/hub/models--my-org--my-model/snapshots/*/config.json || fail "the model was not downloaded"
+grep -q label /tmp/hf/hub/datasets--my-org--my-dataset/snapshots/*/data.csv || fail "the dataset was not downloaded"
+'
+}
+
+want ansible && {
+	echo "== Ansible Galaxy: ansible.cfg, build, publish, install"
+	putf ansible-cfg snip-ansible 'Point ansible-galaxy'
+	put ansible-install snip-ansible 'Install a collection' 's/community\.general/my_ns.my_collection/'
+	put ansible-publish snip-ansible 'Build and publish'
+	client "$PYTHON" -e ANSIBLE="$ANSIBLE" -e ANSIBLE_CONFIG=/tmp/ansible.cfg -- '
+pip install -q --root-user-action=ignore "$ANSIBLE" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "pip install"; }
+cp /s/ansible-cfg /tmp/ansible.cfg
+cd /tmp && ansible-galaxy collection init my_ns.my_collection >/dev/null && cd my_ns/my_collection
+snippet ansible-publish >/tmp/publish.log 2>&1 || { cat /tmp/publish.log; fail "build and publish"; }
+cd /tmp && snippet ansible-install >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "install"; }
+[ -f ~/.ansible/collections/ansible_collections/my_ns/my_collection/MANIFEST.json ] || fail "my_ns.my_collection is not installed"
+'
+}
+
+want vagrant && {
+	echo "== Vagrant: the server, publish, add"
+	putf vagrant-env snip-vagrant 'Point vagrant'
+	put vagrant-add snip-vagrant 'Add a box' 's|generic/alpine318|my-org/my-box|'
+	put vagrant-publish snip-vagrant 'Publish a box'
+	client "$DEBIAN" -e V="$VAGRANT_VERSION" -e SHA="$VAGRANT_SHA256" -e VAGRANT_CHECKPOINT_DISABLE=1 -- '
+apt-get update -qq >/tmp/apt.log 2>&1 && apt-get install -y -qq curl ca-certificates >>/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "apt-get"; }
+curl -fsSL -o /tmp/vagrant.deb "https://releases.hashicorp.com/vagrant/$V/vagrant_$V-1_amd64.deb"
+echo "$SHA  /tmp/vagrant.deb" | sha256sum -c - >/dev/null || fail "the vagrant package checksum differs"
+apt-get install -y -qq /tmp/vagrant.deb >>/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "install vagrant"; }
+unset HCP_CLIENT_ID HCP_CLIENT_SECRET
+. /s/vagrant-env
+mkdir -p /tmp/box && cd /tmp/box
+echo "{\"provider\":\"virtualbox\"}" > metadata.json
+tar -czf ../my-box.box metadata.json && cd /tmp
+snippet vagrant-publish >/tmp/publish.log 2>&1 || { cat /tmp/publish.log; fail "publish"; }
+snippet vagrant-add >/tmp/add.log 2>&1 || { cat /tmp/add.log; fail "box add"; }
+vagrant box list | grep -q "^my-org/my-box *(virtualbox, 1.0.0" || { vagrant box list; fail "my-org/my-box 1.0.0 was not added"; }
+'
+}
+
+want gitlfs && {
+	echo "== Git LFS: .lfsconfig, credentials, track, push, lock"
+	put lfs-config snip-gitlfs 'Point a Git repository'
+	put lfs-cred snip-gitlfs 'Give git lfs your API key'
+	put lfs-use snip-gitlfs 'Track, push and lock'
+	client "$GIT" -- '
+apk add -q git git-lfs curl >/dev/null
+git config --global user.name tester
+git config --global user.email owner@example.com
+git config --global init.defaultBranch main
+git config --global push.autoSetupRemote true
+git lfs install >/dev/null
+git init -q --bare /tmp/origin.git
+git init -q /tmp/work && cd /tmp/work && git remote add origin /tmp/origin.git
+snippet lfs-config
+snippet lfs-cred
+head -c 100000 /dev/urandom > model.bin
+# The track, push and lock lines, with the commit a push needs between them.
+sed -n 1p /s/lfs-use | sh -eu >/dev/null
+git add .gitattributes model.bin && git commit -qm "a model"
+sed -n 2p /s/lfs-use | sh -eu >/tmp/push.log 2>&1 || { cat /tmp/push.log; fail "git push"; }
+sed -n 3p /s/lfs-use | sh -eu >/tmp/lock.log 2>&1 || { cat /tmp/lock.log; fail "git lfs lock"; }
+git lfs locks | grep -q "^model.bin" || fail "model.bin is not locked"
+GIT_LFS_SKIP_SMUDGE=1 git clone -q /tmp/origin.git /tmp/clone && cd /tmp/clone
+git lfs pull >/tmp/pull.log 2>&1 || { cat /tmp/pull.log; fail "git lfs pull"; }
+cmp model.bin /tmp/work/model.bin || fail "model.bin differs"
+'
+}
+
+want cran && {
+	echo "== CRAN: upload, ~/.Rprofile, install.packages"
+	putf cran-profile snip-cran 'Use the repository'
+	put cran-install snip-cran 'Install a package'
+	put cran-upload snip-cran 'Upload a source package'
+	client "$R" -- '
+mkdir -p /tmp/mypackage/R && cd /tmp/mypackage
+printf "%s\n" "Package: mypackage" "Type: Package" "Title: A Package for the Snippet Tests" "Version: 1.0.0" \
+	"Author: Example Author" "Maintainer: Example Author <owner@example.com>" \
+	"Description: Published to Stashyard by the snippet tests." "License: Apache License 2.0" "Encoding: UTF-8" > DESCRIPTION
+echo "export(hello)" > NAMESPACE
+echo "hello <- function() \"hello from stashyard\"" > R/hello.R
+cd /tmp && R CMD build --no-manual --no-build-vignettes mypackage >/tmp/build.log 2>&1 || { cat /tmp/build.log; fail "R CMD build"; }
+cp mypackage_1.0.0.tar.gz /p/ && chown "$(stat -c %u:%g /p)" /p/mypackage_1.0.0.tar.gz
+'
+	here cran-upload
+	client "$R" -- '
+cp /s/cran-profile ~/.Rprofile
+Rscript -e "$(cat /s/cran-install)" >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "install.packages"; }
+[ "$(Rscript -e "cat(mypackage::hello())")" = "hello from stashyard" ] || fail "mypackage does not work"
+'
+}
+
+want pub && {
+	echo "== Pub: the token, publish, resolve"
+	put pub-token snip-pub 'Add an API key'
+	put pub-get snip-pub 'Resolve every hosted package'
+	put pub-publish snip-pub 'Publish a package'
+	client "$DART" -e PUB_CACHE=/tmp/pub-cache -- '
+snippet pub-token >/dev/null
+mkdir -p /tmp/snippet_hello/lib && cd /tmp/snippet_hello
+printf "%s\n" "name: snippet_hello" "version: 1.0.0" "description: A package published by the Stashyard snippet tests." \
+	"repository: https://registry.example.org/snippet_hello" "environment:" "  sdk: ^3.0.0" > pubspec.yaml
+sed -n 1p /s/pub-publish >> pubspec.yaml # publish_to
+echo "const hello = \"hello from stashyard\";" > lib/snippet_hello.dart
+echo "# snippet_hello" > README.md && echo "## 1.0.0" > CHANGELOG.md && echo "Apache-2.0" > LICENSE
+# dart pub publish asks to confirm.
+echo y | sh -euc "$(tail -n 1 /s/pub-publish)" >/tmp/publish.log 2>&1 || { cat /tmp/publish.log; fail "dart pub publish"; }
+mkdir -p /tmp/app/bin && cd /tmp/app
+printf "%s\n" "name: app" "publish_to: none" "environment:" "  sdk: ^3.0.0" "dependencies:" "  snippet_hello: 1.0.0" > pubspec.yaml
+echo "import \"package:snippet_hello/snippet_hello.dart\"; void main() => print(hello);" > bin/app.dart
+snippet pub-get >/tmp/get.log 2>&1 || { cat /tmp/get.log; fail "dart pub get"; }
+[ "$(dart run bin/app.dart)" = "hello from stashyard" ] || fail "the app does not work"
+'
+}
+
+want cocoapods && {
+	echo "== CocoaPods: upload, ~/.netrc, the Podfile, pod install"
+	put pods-netrc snip-cocoapods 'Store your credentials'
+	put podfile snip-cocoapods 'Use the repository as the Podfile' "s/pod 'Alamofire', '~> 5.9'/pod 'MyPod', '1.0.0'/"
+	put pods-upload snip-cocoapods 'Upload a pod'
+	mkdir -p "$WORK/MyPod/Sources"
+	echo 'public let hello = "hello from stashyard"' >"$WORK/MyPod/Sources/Hello.swift"
+	cat >"$WORK/MyPod/MyPod.podspec.json" <<'EOF'
+{
+  "name": "MyPod",
+  "version": "1.0.0",
+  "summary": "A pod for the Stashyard snippet tests.",
+  "homepage": "https://registry.example.org/my-pod",
+  "license": "Apache-2.0",
+  "authors": {"Example": "owner@example.com"},
+  "platforms": {"ios": "13.0"},
+  "swift_versions": "5.0",
+  "source": {"http": "https://registry.example.org/MyPod.tar.gz"},
+  "source_files": "Sources/*.swift"
+}
+EOF
+	tar -C "$WORK/MyPod" -czf "$WORK/p/MyPod-1.0.0.tar.gz" MyPod.podspec.json Sources
+	here pods-upload
+	client "$RUBY" -- '
+(apt-get update -qq && apt-get install -y -qq rsync) >/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "install rsync"; }
+gem install --no-document cocoapods >/tmp/gem.log 2>&1 || { cat /tmp/gem.log; fail "install cocoapods"; }
+snippet pods-netrc
+mkdir -p /tmp/app && cd /tmp/app
+ruby -e "require \"xcodeproj\"; p = Xcodeproj::Project.new(\"App.xcodeproj\"); p.new_target(:application, \"App\", :ios, \"13.0\"); p.save"
+# The snippet, after what this test needs on Linux: a platform and no Xcode project integration.
+{ printf "%s\n" "platform :ios, \"13.0\"" "install! \"cocoapods\", integrate_targets: false"; cat /s/podfile; } > Podfile
+pod install --allow-root >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "pod install"; }
+grep -q "hello from stashyard" Pods/MyPod/Sources/Hello.swift || fail "MyPod is not installed"
+'
+}
+
+want swift && {
+	echo "== SwiftPM: log in, publish, resolve"
+	put swift-login snip-swift 'Log in'
+	put swift-set snip-swift 'Use the repository as the registry'
+	put swift-publish snip-swift 'Publish a release'
+	client "$SWIFT" $TLSOPTS -v "$WORK/certs/cert.pem:/certs/cert.pem:ro" -e TOKEN="$TOKEN" -e REGISTRY="$TLS/swift/snip-swift" -- '
+cp /certs/cert.pem /usr/local/share/ca-certificates/stashyard-test.crt && update-ca-certificates >/dev/null 2>&1
+# swift package archive-source (run by publish) needs zip; curl checks a publish the CLI aborted after.
+(apt-get update -qq && apt-get install -y -qq zip unzip curl) >/tmp/apt.log 2>&1 || { cat /tmp/apt.log; fail "install zip"; }
+# Foundation on Linux can abort (a _MultiHandle retain count) as the CLI exits, after its work is done: login
+# counts if ~/.netrc has the key (whatever its exit status), and publish if the registry has the release.
+sh -euc "$(cat /s/swift-login)" >/tmp/login.log 2>&1 || true
+grep -qs "$API_KEY" ~/.netrc || { cat /tmp/login.log; fail "login: the key is not in ~/.netrc"; }
+mkdir -p /tmp/LinkedList/Sources/LinkedList && cd /tmp/LinkedList
+cat > Package.swift <<EOF
+// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "LinkedList", products: [.library(name: "LinkedList", targets: ["LinkedList"])],
+                      targets: [.target(name: "LinkedList")])
+EOF
+echo "public let hello = \"hello from stashyard\"" > Sources/LinkedList/LinkedList.swift
+echo "{\"description\":\"A test package\"}" > package-metadata.json
+for attempt in 1 2 3; do
+	rc=0
+	sh -euc "$(cat /s/swift-publish)" >/tmp/publish.log 2>&1 || rc=$?
+	[ "$rc" = 0 ] && break
+	curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.swift.registry.v1+json" \
+		"$REGISTRY/mona/linkedlist/1.0.0" && break
+	cat /tmp/publish.log
+	{ [ "$rc" -ge 128 ] || grep -q "non-zero retain count" /tmp/publish.log; } && [ "$attempt" -lt 3 ] || fail "publish"
+done
+mkdir -p /tmp/app/Sources/App && cd /tmp/app
+dep=$(tail -n 1 /s/swift-set | sed "s/apple.swift-collections/mona.LinkedList/; s/1.1.0/1.0.0/")
+cat > Package.swift <<EOF
+// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "App", dependencies: [$dep],
+    targets: [.executableTarget(name: "App", dependencies: [.product(name: "LinkedList", package: "mona.LinkedList")])])
+EOF
+echo "import LinkedList; print(hello)" > Sources/App/main.swift
+sed -n 1p /s/swift-set | sh -eu # in the package directory: it sets the registry of the package
+out=$(swift run App 2>/tmp/run.log) || { cat /tmp/run.log; fail "swift run"; }
+[ "$out" = "hello from stashyard" ] || fail "the app printed: $out"
+'
+}
+
+want terraform && {
+	echo "== Terraform: credentials, upload, a module and a provider through the mirror"
+	putf tf-cred snip-terraform 'Log in for registry'
+	putf tf-netrc snip-terraform 'Module archives'
+	put tf-module snip-terraform 'Use a module'
+	put tf-mirror snip-terraform 'Install every provider'
+	put tf-upload-module snip-terraform 'Upload a module'
+	put tf-upload-provider snip-terraform 'Upload a provider'
+	case $(uname -m) in aarch64 | arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
+	client "$TERRAFORM" $TLSOPTS -v "$WORK/certs/cert.pem:/certs/cert.pem:ro" -e ARCH="$ARCH" -e SSL_CERT_FILE=/certs/cert.pem \
+		-e TF_IN_AUTOMATION=1 -e HOST="$TLS_HOST" -- '
+apk add -q --no-cache curl >/dev/null
+export CURL_CA_BUNDLE=/certs/cert.pem
+mkdir -p /tmp/up/module && cd /tmp/up
+printf "output \"greeting\" {\n  value = \"hello from stashyard\"\n}\n" > module/main.tf
+tar -C module -czf app.tar.gz main.tf
+snippet tf-upload-module
+apk add -q --no-cache zip >/dev/null
+mkdir provider && printf "#!/bin/sh\nexit 1\n" > provider/terraform-provider-widget_v1.0.0
+(cd provider && zip -q "../terraform-provider-widget_1.0.0_linux_$ARCH.zip" terraform-provider-widget_v1.0.0)
+sh -euc "$(sed "s/_linux_amd64/_linux_$ARCH/g" /s/tf-upload-provider)" || fail "the snippet tf-upload-provider"
+{ cat /s/tf-cred; echo; cat /s/tf-mirror; } > ~/.terraformrc
+cp /s/tf-netrc ~/.netrc && chmod 600 ~/.netrc
+mkdir -p /tmp/project && cd /tmp/project
+{ cat /s/tf-module; printf "%s\n" "" "terraform {" "  required_providers {" "    widget = {" \
+	"      source  = \"$HOST/example-org/widget\"" "      version = \"1.0.0\"" "    }" "  }" "}"; } > main.tf
+terraform init -input=false >/tmp/init.log 2>&1 || { cat /tmp/init.log; fail "terraform init"; }
+grep -q "hello from stashyard" .terraform/modules/app/main.tf || fail "the module was not installed"
+grep -q "$HOST/example-org/widget" .terraform.lock.hcl || fail "the provider is not in the lock file"
+'
+}
+
+echo "snippet tests passed"
