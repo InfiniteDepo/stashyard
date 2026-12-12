@@ -281,7 +281,7 @@ func (h *handler) authenticate(w http.ResponseWriter, r *http.Request, _ *repo.R
 	}
 	switch p.Method {
 	case auth.MethodToken, auth.MethodBootstrap:
-	case auth.MethodPassword:
+	case auth.MethodPassword, auth.MethodLDAP:
 		h.fail(w, fmt.Errorf("%w: log in with an API key in place of your password", auth.ErrUnauthenticated))
 		return
 	default:

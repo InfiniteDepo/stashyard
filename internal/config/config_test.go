@@ -205,3 +205,51 @@ func TestAzureValid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLDAPSMTPAndEntraEnv(t *testing.T) {
+	cfg, err := Load("", base(map[string]string{
+		"STASHYARD_LDAP_URL":            "ldap://ldap.example.org",
+		"STASHYARD_LDAP_START_TLS":      "true",
+		"STASHYARD_LDAP_BIND_DN":        "cn=stashyard,dc=example,dc=org",
+		"STASHYARD_LDAP_BIND_PASSWORD":  "bind-secret",
+		"STASHYARD_LDAP_USER_BASE_DN":   "ou=people,dc=example,dc=org",
+		"STASHYARD_LDAP_USER_FILTER":    "(&(objectClass=user)(sAMAccountName={username}))",
+		"STASHYARD_LDAP_GROUP_BASE_DN":  "ou=groups,dc=example,dc=org",
+		"STASHYARD_LDAP_GROUP_FILTER":   "(member:1.2.840.113556.1.4.1941:={dn})",
+		"STASHYARD_SMTP_HOST":           "smtp.example.org",
+		"STASHYARD_SMTP_PORT":           "465",
+		"STASHYARD_SMTP_TLS":            "tls",
+		"STASHYARD_SMTP_FROM":           "Stashyard <stashyard@example.org>",
+		"STASHYARD_DATABASE_ENTRA_AUTH": "true",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := cfg.Auth.LDAP
+	if !l.StartTLS || l.BindPassword != "bind-secret" || l.GroupBaseDN != "ou=groups,dc=example,dc=org" ||
+		!strings.Contains(l.UserFilter, "sAMAccountName") {
+		t.Errorf("ldap = %+v", l)
+	}
+	if cfg.SMTP.Port != 465 || cfg.SMTP.TLS != "tls" || cfg.SMTP.Host != "smtp.example.org" || !cfg.Database.EntraAuth {
+		t.Errorf("smtp = %+v, entra = %v", cfg.SMTP, cfg.Database.EntraAuth)
+	}
+
+	_, err = Load("", base(map[string]string{"STASHYARD_SMTP_HOST": "smtp.example.org", "STASHYARD_SMTP_PORT": "x"}))
+	if err == nil || !strings.Contains(err.Error(), "SMTP_PORT") {
+		t.Errorf("bad port: %v", err)
+	}
+	// Plain ldap:// needs startTLS or an explicit allowInsecure.
+	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "ldap://ldap.example.org", "STASHYARD_LDAP_USER_BASE_DN": "dc=example,dc=org"}))
+	if err == nil || !strings.Contains(err.Error(), "clear text") {
+		t.Errorf("ldap:// without startTLS: %v", err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "ldap://ldap.example.org",
+		"STASHYARD_LDAP_USER_BASE_DN": "dc=example,dc=org", "STASHYARD_LDAP_ALLOW_INSECURE": "true"}))
+	if err != nil || !cfg.Auth.LDAP.AllowInsecure {
+		t.Errorf("allowInsecure: %v", err)
+	}
+	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "http://ldap.example.org", "STASHYARD_SMTP_HOST": "smtp.example.org"}))
+	if err == nil || !strings.Contains(err.Error(), "auth.ldap.url") || !strings.Contains(err.Error(), "smtp.from") {
+		t.Errorf("invalid ldap and smtp: %v", err)
+	}
+}

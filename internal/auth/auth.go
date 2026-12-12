@@ -108,7 +108,9 @@ type Options struct {
 	// SessionTTL is the lifetime of portal sessions; SecureCookies marks the session cookie Secure.
 	SessionTTL    time.Duration
 	SecureCookies bool
-	Logger        *slog.Logger
+	// Directory, if set, checks the passwords of users who are not local (LDAP or Active Directory).
+	Directory Directory
+	Logger    *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -120,8 +122,9 @@ const CSRFHeader = "X-Stashyard-Request"
 
 // Service is the Authorizer backed by the iam store.
 type Service struct {
-	store *iam.Store
-	opts  Options
+	store    *iam.Store
+	opts     Options
+	dirCache *directoryCache
 }
 
 // NewService returns a Service.
@@ -129,7 +132,7 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: store, opts: opts}
+	return &Service{store: store, opts: opts, dirCache: newDirectoryCache()}
 }
 
 type memoKey struct{}
@@ -213,7 +216,7 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if username == "" {
 		return nil, unauthenticated("invalid credentials")
 	}
-	u, err := s.store.CheckPassword(ctx, username, secret)
+	u, method, err := s.CheckPassword(ctx, username, secret)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 		if s.opts.Audit != nil {
 			s.opts.Audit.Record(ctx, audit.Entry{Actor: username, Action: "login", Target: username, IP: s.ClientIP(r),
@@ -231,7 +234,7 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{Method: MethodPassword, User: u, Groups: groups}, nil
+	return &Principal{Method: method, User: u, Groups: groups}, nil
 }
 
 func (s *Service) resolveSession(r *http.Request, secret string) (*Principal, error) {

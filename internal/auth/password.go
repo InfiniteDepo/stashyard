@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/iam"
+)
+
+// Directory checks passwords against an external directory (LDAP or Active Directory).
+type Directory interface {
+	// Authenticate returns the user with their directory groups, or an error wrapping iam.ErrBadPassword for an
+	// unknown user or a wrong password.
+	Authenticate(ctx context.Context, username, password string) (iam.ExternalIdentity, error)
+}
+
+// ldapSource is the user source of directory users (iam.ExternalIdentity.Source).
+const ldapSource = "ldap"
+
+// MethodLDAP marks sign-ins and requests authenticated by the directory.
+const MethodLDAP = "ldap"
+
+// directoryCacheTTL is how long a successful directory sign-in is reused for the same username and password.
+// Package clients that send a password on every request (npm, Maven, pip) would otherwise bind to the directory
+// for each one. The user is still read from the database each time, so disabling them takes effect at once.
+const directoryCacheTTL = time.Minute
+
+type directoryCache struct {
+	key     []byte
+	mu      sync.Mutex
+	entries map[[32]byte]cached
+}
+
+type cached struct {
+	userID  int64
+	expires time.Time
+}
+
+func newDirectoryCache() *directoryCache {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k) // crypto/rand.Read never returns an error
+	return &directoryCache{key: k, entries: map[[32]byte]cached{}}
+}
+
+// id derives the cache key; only a keyed hash of the credentials is kept in memory.
+func (c *directoryCache) id(username, password string) [32]byte {
+	m := hmac.New(sha256.New, c.key)
+	m.Write([]byte(username + "\x00" + password))
+	var out [32]byte
+	copy(out[:], m.Sum(nil))
+	return out
+}
+
+func (c *directoryCache) get(k [32]byte, now time.Time) (int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[k]
+	if !ok || now.After(e.expires) {
+		delete(c.entries, k)
+		return 0, false
+	}
+	return e.userID, true
+}
+
+func (c *directoryCache) put(k [32]byte, userID int64, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) > 10000 {
+		for key, e := range c.entries {
+			if now.After(e.expires) {
+				delete(c.entries, key)
+			}
+		}
+	}
+	c.entries[k] = cached{userID: userID, expires: now.Add(directoryCacheTTL)}
+}
+
+// HasDirectory reports whether directory accounts can sign in with a password.
+func (s *Service) HasDirectory() bool { return s.opts.Directory != nil }
+
+// CheckPassword signs a user in with a username and password, and returns the method used: MethodPassword for
+// local users, MethodLDAP for directory users. A local user is checked against their local password only; anyone
+// else is checked against the directory, if one is configured, and created or refreshed (profile and directory
+// groups) on success. Wrong credentials return an error wrapping iam.ErrBadPassword or iam.ErrLocked.
+func (s *Service) CheckPassword(ctx context.Context, username, password string) (*iam.User, string, error) {
+	if s.opts.Directory == nil {
+		u, err := s.store.CheckPassword(ctx, username, password)
+		return u, MethodPassword, err
+	}
+	existing, err := s.store.GetUser(ctx, username)
+	switch {
+	case err == nil && existing.Source == iam.SourceLocal:
+		u, err := s.store.CheckPassword(ctx, username, password)
+		return u, MethodPassword, err
+	case err == nil && existing.Source != ldapSource:
+		// A single sign-on user has no password here, and the directory must not take over their name.
+		return nil, "", iam.ErrBadPassword
+	case err != nil && !errors.Is(err, iam.ErrNotFound):
+		return nil, "", err
+	}
+	k := s.dirCache.id(username, password)
+	if id, ok := s.dirCache.get(k, time.Now()); ok {
+		if u, err := s.store.GetUserByID(ctx, id); err == nil {
+			return u, MethodLDAP, nil
+		}
+	}
+	ident, err := s.opts.Directory.Authenticate(ctx, username, password)
+	if err != nil {
+		if errors.Is(err, iam.ErrBadPassword) {
+			return nil, "", err
+		}
+		return nil, "", fmt.Errorf("directory sign-in: %w", err)
+	}
+	u, err := s.store.UpsertExternalUser(ctx, ident)
+	if err != nil {
+		return nil, "", err
+	}
+	s.dirCache.put(k, u.ID, time.Now())
+	return u, MethodLDAP, nil
+}

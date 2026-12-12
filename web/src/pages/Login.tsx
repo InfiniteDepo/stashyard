@@ -8,7 +8,10 @@ import type { Provider } from "../types";
 
 export function Login({ onSignedIn }: { onSignedIn: () => void }) {
   useTitle("Sign in");
-  const providers = useAsync(() => api.get<{ local: boolean; providers: Provider[] }>("/auth/providers"), []);
+  const providers = useAsync(
+    () => api.get<{ local: boolean; ldap?: boolean; providers: Provider[] }>("/auth/providers"),
+    [],
+  );
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const login = useAction(async () => {
@@ -27,6 +30,9 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
       <Notice kind="error">{login.error}</Notice>
       {local && (
         <form onSubmit={submit}>
+          {providers.data?.ldap && (
+            <p className="muted">Use your directory (LDAP) account or a local account.</p>
+          )}
           <TextField
             label="Username"
             autoComplete="username"

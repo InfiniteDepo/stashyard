@@ -234,6 +234,7 @@ paths:
                 type: object
                 properties:
                   local: {type: boolean}
+                  ldap: {type: boolean, description: Directory (LDAP or Active Directory) accounts can sign in with the username and password form}
                   providers:
                     type: array
                     items:
@@ -245,7 +246,7 @@ paths:
                         loginURL: {type: string}
   /api/v1/auth/login:
     post:
-      summary: Sign in with a local username and password; sets the session cookie
+      summary: Sign in with a username and password (a local account, or a directory account when LDAP is configured); sets the session cookie
       security: [{}]
       requestBody:
         required: true
@@ -279,8 +280,12 @@ paths:
                   - {$ref: "#/components/schemas/User"}
                   - type: object
                     properties:
-                      method: {type: string, enum: [token, session, password, bootstrap]}
+                      method: {type: string, enum: [token, session, password, ldap, bootstrap]}
                       token: {$ref: "#/components/schemas/Token"}
+                      expiringTokens:
+                        type: array
+                        description: Your API keys that expire within 30 days (the portal's reminder banner)
+                        items: {$ref: "#/components/schemas/Token"}
         "401": {$ref: "#/components/responses/Error"}
   /api/v1/auth/password:
     post:
