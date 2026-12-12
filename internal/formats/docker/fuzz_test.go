@@ -21,3 +21,21 @@ func FuzzParseChallenge(f *testing.F) {
 	f.Add(`Basic realm="x"`)
 	f.Fuzz(func(t *testing.T, h string) { _, _ = parseChallenge(h) })
 }
+
+const fuzzDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+func FuzzParseManifest(f *testing.F) {
+	f.Add([]byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",`+
+		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"`+fuzzDigest+`","size":2},`+
+		`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"`+fuzzDigest+`","size":10}],`+
+		`"subject":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"`+fuzzDigest+`","size":5},`+
+		`"annotations":{"org.opencontainers.image.created":"2026-01-02T00:00:00Z"}}`), "application/vnd.oci.image.manifest.v1+json")
+	f.Add([]byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[`+
+		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"`+fuzzDigest+`","size":7,`+
+		`"platform":{"architecture":"amd64","os":"linux"}}]}`), "application/vnd.oci.image.index.v1+json")
+	f.Add([]byte(`{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json",`+
+		`"config":{"mediaType":"application/vnd.docker.container.image.v1+json","digest":"`+fuzzDigest+`","size":2},"layers":[]}`),
+		"application/vnd.docker.distribution.manifest.v2+json")
+	f.Add([]byte(`{}`), "")
+	f.Fuzz(func(t *testing.T, body []byte, contentType string) { _, _, _ = parseManifest(body, contentType) })
+}

@@ -19,7 +19,7 @@ import (
 
 // buildPackage builds an apk v2 package as abuild does: [signature,] control (.PKGINFO), data; it returns the
 // package and the control member's bytes.
-func buildPackage(t *testing.T, pkginfo string, sign bool) ([]byte, []byte) {
+func buildPackage(t testing.TB, pkginfo string, sign bool) ([]byte, []byte) {
 	t.Helper()
 	var control, data bytes.Buffer
 	if err := tarGz(&data, true, map[string][]byte{"usr/bin/hello": []byte("#!/bin/sh\necho hi\n")}, "usr/bin/hello"); err != nil {

@@ -6,12 +6,17 @@ import (
 	"go/ast"
 	"go/parser"
 	gotoken "go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/infinitedepo/stashyard/internal/format"
 )
@@ -21,10 +26,11 @@ const (
 	public     = "public"      // anyone, signed in or not
 	signedIn   = "signed-in"   // any signed-in user
 	repoRead   = "repo-read"   // users who may read the repository
-	repoManage = "repo-manage" // users who may manage the repository (admins here)
+	repoDeploy = "repo-deploy" // users who may deploy to the repository
+	repoManage = "repo-manage" // users who may manage (or delete in) the repository: admins here
 	adminOnly  = "admin"       // administrators
-	// objectScoped routes act on an exception or request, allowed per the repository it belongs to: with an
-	// object that does not exist, signed-in users get 403 or 404, never success.
+	// objectScoped routes act on a real exception or exception request on the private repository, allowed per
+	// that repository: readable rows serve users who may read it; the others need scan-exception (admins here).
 	objectScoped = "object-scoped"
 )
 
@@ -37,6 +43,10 @@ type matrixRoute struct {
 	adminPath string
 	// note says why a route is checked differently (e.g. public routes that refuse bad credentials).
 	note string
+	// body is the request body; "{}" if empty.
+	body string
+	// readable marks object-scoped routes that users who may read the repository may call.
+	readable bool
 }
 
 // routeMatrix lists every route registered outside the format handlers (formats are checked per format below).
@@ -68,12 +78,13 @@ var routeMatrix = map[string]matrixRoute{
 	"GET /api/v1/search":              {class: public, path: "/api/v1/search?q=f.txt", note: "finds only what the caller may read (checked below)"},
 	"GET /api/v1/users/{name}/permissions": {class: signedIn, path: "/api/v1/users/{self}/permissions",
 		note: "a user's own; others' are checked below"},
-	"GET /api/v1/vulnerabilities/advisories/{id}":         {class: signedIn},
-	"GET /api/v1/vulnerabilities/packages":                {class: signedIn, path: "/api/v1/vulnerabilities/packages?ecosystem=npm&name=x"},
-	"GET /api/v1/vulnerabilities/status":                  {class: signedIn},
-	"GET /api/v1/vulnerabilities/exception-requests":      {class: signedIn},
-	"GET /api/v1/vulnerabilities/exception-requests/{id}": {class: signedIn},
-	"POST /api/v1/vulnerabilities/exception-requests":     {class: signedIn},
+	"GET /api/v1/vulnerabilities/advisories/{id}":    {class: signedIn},
+	"GET /api/v1/vulnerabilities/packages":           {class: signedIn, path: "/api/v1/vulnerabilities/packages?ecosystem=npm&name=x"},
+	"GET /api/v1/vulnerabilities/status":             {class: signedIn},
+	"GET /api/v1/vulnerabilities/exception-requests": {class: signedIn},
+	"GET /api/v1/vulnerabilities/exception-requests/{id}": {class: objectScoped, readable: true,
+		path: "/api/v1/vulnerabilities/exception-requests/{req1}"},
+	"POST /api/v1/vulnerabilities/exception-requests": {class: signedIn},
 
 	"GET /api/v1/repositories/{name}":                       {class: repoRead},
 	"GET /api/v1/repositories/{name}/artifact":              {class: repoRead, path: "/api/v1/repositories/priv/artifact?path=f.txt"},
@@ -95,79 +106,95 @@ var routeMatrix = map[string]matrixRoute{
 	"PUT /api/v1/repositories/{name}":                       {class: repoManage},
 	"DELETE /api/v1/repositories/{name}":                    {class: repoManage, adminPath: "/api/v1/repositories/scratch"},
 
-	"POST /api/v1/repositories":                                    {class: adminOnly},
-	"GET /metrics":                                                 {class: adminOnly, note: "on the main port: the metrics token or an administrator"},
-	"GET /api/v1/admin/tokens":                                     {class: adminOnly},
-	"GET /api/v1/audit":                                            {class: adminOnly},
-	"GET /api/v1/ci-trust":                                         {class: adminOnly},
-	"GET /api/v1/ci-trust/{name}":                                  {class: adminOnly},
-	"PUT /api/v1/ci-trust/{name}":                                  {class: adminOnly},
-	"DELETE /api/v1/ci-trust/{name}":                               {class: adminOnly},
-	"GET /api/v1/groups":                                           {class: adminOnly},
-	"POST /api/v1/groups":                                          {class: adminOnly},
-	"GET /api/v1/groups/{name}":                                    {class: adminOnly},
-	"PUT /api/v1/groups/{name}":                                    {class: adminOnly},
-	"DELETE /api/v1/groups/{name}":                                 {class: adminOnly},
-	"GET /api/v1/permissions":                                      {class: adminOnly},
-	"POST /api/v1/permissions":                                     {class: adminOnly},
-	"GET /api/v1/permissions/{name}":                               {class: adminOnly},
-	"PUT /api/v1/permissions/{name}":                               {class: adminOnly},
-	"DELETE /api/v1/permissions/{name}":                            {class: adminOnly},
-	"GET /api/v1/users":                                            {class: adminOnly},
-	"POST /api/v1/users":                                           {class: adminOnly},
-	"GET /api/v1/users/{name}":                                     {class: adminOnly},
-	"PATCH /api/v1/users/{name}":                                   {class: adminOnly},
-	"DELETE /api/v1/users/{name}":                                  {class: adminOnly},
-	"PUT /api/v1/users/{name}/password":                            {class: adminOnly},
-	"GET /api/v1/system/info":                                      {class: public, note: "version and formats, for the portal and clients"},
-	"GET /api/v1/system/jobs":                                      {class: adminOnly},
-	"GET /api/v1/system/nodes":                                     {class: adminOnly},
-	"GET /api/v1/system/storage":                                   {class: adminOnly},
-	"POST /api/v1/system/apply":                                    {class: adminOnly},
-	"POST /api/v1/system/gc":                                       {class: adminOnly},
-	"GET /api/v1/vulnerabilities/events":                           {class: adminOnly},
-	"GET /api/v1/vulnerabilities/events/summary":                   {class: adminOnly},
-	"GET /api/v1/vulnerabilities/exceptions":                       {class: signedIn, note: "lists only exceptions on repositories the caller may read"},
-	"GET /api/v1/vulnerabilities/exceptions/{id}":                  {class: objectScoped},
-	"POST /api/v1/vulnerabilities/exceptions":                      {class: objectScoped},
-	"DELETE /api/v1/vulnerabilities/exceptions/{id}":               {class: objectScoped},
-	"POST /api/v1/vulnerabilities/exception-requests/{id}/approve": {class: objectScoped},
-	"POST /api/v1/vulnerabilities/exception-requests/{id}/reject":  {class: objectScoped},
-	"POST /api/v1/vulnerabilities/import":                          {class: adminOnly},
-	"POST /api/v1/vulnerabilities/refresh":                         {class: adminOnly},
+	"POST /api/v1/repositories":                  {class: adminOnly},
+	"GET /metrics":                               {class: adminOnly, note: "on the main port: the metrics token or an administrator"},
+	"GET /api/v1/admin/tokens":                   {class: adminOnly},
+	"GET /api/v1/audit":                          {class: adminOnly},
+	"GET /api/v1/ci-trust":                       {class: adminOnly},
+	"GET /api/v1/ci-trust/{name}":                {class: adminOnly},
+	"PUT /api/v1/ci-trust/{name}":                {class: adminOnly},
+	"DELETE /api/v1/ci-trust/{name}":             {class: adminOnly},
+	"GET /api/v1/groups":                         {class: adminOnly},
+	"POST /api/v1/groups":                        {class: adminOnly},
+	"GET /api/v1/groups/{name}":                  {class: adminOnly},
+	"PUT /api/v1/groups/{name}":                  {class: adminOnly},
+	"DELETE /api/v1/groups/{name}":               {class: adminOnly},
+	"GET /api/v1/permissions":                    {class: adminOnly},
+	"POST /api/v1/permissions":                   {class: adminOnly},
+	"GET /api/v1/permissions/{name}":             {class: adminOnly},
+	"PUT /api/v1/permissions/{name}":             {class: adminOnly},
+	"DELETE /api/v1/permissions/{name}":          {class: adminOnly},
+	"GET /api/v1/users":                          {class: adminOnly},
+	"POST /api/v1/users":                         {class: adminOnly},
+	"GET /api/v1/users/{name}":                   {class: adminOnly},
+	"PATCH /api/v1/users/{name}":                 {class: adminOnly},
+	"DELETE /api/v1/users/{name}":                {class: adminOnly},
+	"PUT /api/v1/users/{name}/password":          {class: adminOnly},
+	"GET /api/v1/system/info":                    {class: public, note: "version and formats, for the portal and clients"},
+	"GET /api/v1/system/jobs":                    {class: adminOnly},
+	"GET /api/v1/system/nodes":                   {class: adminOnly},
+	"GET /api/v1/system/storage":                 {class: adminOnly},
+	"POST /api/v1/system/apply":                  {class: adminOnly},
+	"POST /api/v1/system/gc":                     {class: adminOnly},
+	"GET /api/v1/vulnerabilities/events":         {class: adminOnly},
+	"GET /api/v1/vulnerabilities/events/summary": {class: adminOnly},
+	"GET /api/v1/vulnerabilities/exceptions":     {class: signedIn, note: "lists only exceptions on repositories the caller may read"},
+	"GET /api/v1/vulnerabilities/exceptions/{id}": {class: objectScoped, readable: true,
+		path: "/api/v1/vulnerabilities/exceptions/{exc1}"},
+	"POST /api/v1/vulnerabilities/exceptions": {class: objectScoped, body: "{exception}"},
+	"DELETE /api/v1/vulnerabilities/exceptions/{id}": {class: objectScoped,
+		path: "/api/v1/vulnerabilities/exceptions/{exc1}", adminPath: "/api/v1/vulnerabilities/exceptions/{exc2}"},
+	"POST /api/v1/vulnerabilities/exception-requests/{id}/approve": {class: objectScoped,
+		path: "/api/v1/vulnerabilities/exception-requests/{req1}/approve", note: "the reader made the request"},
+	"POST /api/v1/vulnerabilities/exception-requests/{id}/reject": {class: objectScoped,
+		path: "/api/v1/vulnerabilities/exception-requests/{req2}/reject", note: "the reader made the request"},
+	"POST /api/v1/vulnerabilities/import":  {class: adminOnly},
+	"POST /api/v1/vulnerabilities/refresh": {class: adminOnly},
 
 	// The generic format registers its own routes (mounted under /generic).
 	"GET /{repo}/{path...}":    {class: repoRead, path: "/generic/priv/f.txt"},
 	"HEAD /{repo}/{path...}":   {class: repoRead, path: "/generic/priv/f.txt"},
-	"PUT /{repo}/{path...}":    {class: repoManage, path: "/generic/priv/new.txt", note: "deploy: the reader may not"},
-	"DELETE /{repo}/{path...}": {class: repoManage, path: "/generic/priv/f.txt", adminPath: "/generic/priv/gone.txt", note: "delete: the reader may not"},
+	"PUT /{repo}/{path...}":    {class: repoDeploy, path: "/generic/priv/new.txt"},
+	"DELETE /{repo}/{path...}": {class: repoManage, path: "/generic/priv/f.txt", adminPath: "/generic/priv/gone.txt", note: "delete: the deployer may not"},
 }
 
-// registeredRoutes parses the packages that register routes and returns every pattern given to HandleFunc or
-// Handle.
+// mountFile is the one file allowed to register routes with a computed pattern: format.Mount, whose formats are
+// checked per format below.
+const mountFile = "internal/format/format.go"
+
+// registeredRoutes parses every non-test Go file under internal/ and cmd/ and returns each pattern given to
+// HandleFunc or Handle. A pattern that is not a string literal fails the test (outside format.Mount): the matrix
+// could not see it.
 func registeredRoutes(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, dir := range []string{".", "../api", "../sso", "../server", "../portal", "../formats/generic"} {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
+	for _, root := range []string{"..", "../../cmd"} {
+		err := filepath.WalkDir(root, func(f string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(f, ".go") || strings.HasSuffix(f, "_test.go") {
+				return nil
 			}
 			src, err := os.ReadFile(f) //nolint:gosec // G304: the repository's own sources
 			if err != nil {
-				t.Fatal(err)
+				return err
 			}
-			file, err := parser.ParseFile(gotoken.NewFileSet(), f, src, 0)
+			fset := gotoken.NewFileSet()
+			file, err := parser.ParseFile(fset, f, src, 0)
 			if err != nil {
-				t.Fatal(err)
+				return err
 			}
+			rel := filepath.ToSlash(filepath.Clean(filepath.Join("internal/app", f)))
 			ast.Inspect(file, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
-				if !ok || len(call.Args) == 0 {
+				if !ok || len(call.Args) != 2 {
 					return true
 				}
 				sel, ok := call.Fun.(*ast.SelectorExpr)
@@ -177,17 +204,55 @@ func registeredRoutes(t *testing.T) []string {
 				if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == gotoken.STRING {
 					p, _ := strconv.Unquote(lit.Value)
 					out = append(out, p)
+				} else if rel != mountFile {
+					t.Errorf("%s: a route pattern that is not a string literal: add it to the matrix by hand and "+
+						"allow it here", fset.Position(call.Pos()))
 				}
 				return true
 			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+var pathParam = regexp.MustCompile(`\{[^}]*\}`)
+
+// openapiOperations returns "METHOD /api/v1/..." for every operation in api/openapi.yaml, with path parameters
+// written as {}.
+func openapiOperations(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]any `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for p, ops := range doc.Paths {
+		if !strings.HasPrefix(p, "/api/v1/") {
+			continue
+		}
+		for m := range ops {
+			switch m {
+			case "get", "put", "post", "delete", "patch", "head":
+				out = append(out, strings.ToUpper(m)+" "+pathParam.ReplaceAllString(p, "{}"))
+			}
 		}
 	}
 	return out
 }
 
 // TestAuthMatrix calls every route as an anonymous client, a signed-in user with no grants, a user who may read a
-// private repository, and an administrator, and checks each is allowed or refused as its access class says
-// (requirements §13, layer 10).
+// private repository, a user who may read and deploy to it, and an administrator, and checks each is allowed or
+// refused as its access class says (requirements §13, layer 10).
 func TestAuthMatrix(t *testing.T) {
 	routes := registeredRoutes(t)
 	for _, p := range routes {
@@ -195,9 +260,16 @@ func TestAuthMatrix(t *testing.T) {
 			t.Errorf("route %q has no row in routeMatrix", p)
 		}
 	}
+	documented := map[string]bool{}
 	for p := range routeMatrix {
 		if !slices.Contains(routes, p) {
 			t.Errorf("routeMatrix row %q matches no registered route", p)
+		}
+		documented[pathParam.ReplaceAllString(p, "{}")] = true
+	}
+	for _, op := range openapiOperations(t) {
+		if !documented[op] {
+			t.Errorf("openapi.yaml operation %q has no row in routeMatrix", op)
 		}
 	}
 
@@ -206,11 +278,13 @@ func TestAuthMatrix(t *testing.T) {
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "PUT", a+"/generic/priv/f.txt", "content", admin)
 	mustDo(t, 201, "PUT", a+"/generic/priv/gone.txt", "content", admin)
-	for _, u := range []string{"reader", "nobody"} {
+	for _, u := range []string{"reader", "deployer", "nobody"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-read","repositories":["priv"],
 		"grants":[{"user":"reader","actions":["read"]}]}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-deploy","repositories":["priv"],
+		"grants":[{"user":"deployer","actions":["read","deploy"]}]}`, admin)
 	type role struct {
 		name string
 		hdr  map[string]string
@@ -218,20 +292,45 @@ func TestAuthMatrix(t *testing.T) {
 	anon := role{"anonymous", nil}
 	nobody := role{"nobody", map[string]string{"Authorization": "Basic " + basic("nobody", userPW)}}
 	reader := role{"reader", map[string]string{"Authorization": "Basic " + basic("reader", userPW)}}
+	deployer := role{"deployer", map[string]string{"Authorization": "Basic " + basic("deployer", userPW)}}
 	adm := role{"admin", admin}
 
-	call := func(r role, method, path string) int {
+	// Real objects for the object-scoped routes: two exceptions on priv, and two requests the reader made.
+	exp := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	exception := `{"repository":"priv","package":"pkg:npm/lodash","versions":"<4.17.21","advisories":["GHSA-35jh-r3h4-6jhm"],
+		"reason":"authorization matrix","expiresAt":"` + exp + `"}`
+	ids := map[string]string{}
+	for _, k := range []string{"exc1", "exc2", "req1", "req2"} {
+		var obj struct{ ID int64 }
+		if strings.HasPrefix(k, "exc") {
+			mustDo(t, 201, "POST", a+"/api/v1/vulnerabilities/exceptions", exception, admin).json(t, &obj)
+		} else {
+			mustDo(t, 201, "POST", a+"/api/v1/vulnerabilities/exception-requests", exception, reader.hdr).json(t, &obj)
+		}
+		ids["{"+k+"}"] = strconv.FormatInt(obj.ID, 10)
+	}
+
+	call := func(r role, method, path, body string) int {
 		path = strings.ReplaceAll(path, "{self}", r.name)
 		path = strings.ReplaceAll(path, "{name}", "priv")
+		for k, v := range ids {
+			path = strings.ReplaceAll(path, k, v)
+		}
 		path = strings.ReplaceAll(path, "{id}", "999999")
-		body := strings.NewReader("{}")
+		switch body {
+		case "":
+			body = "{}"
+		case "{exception}":
+			body = exception
+		}
 		hdr := map[string]string{"Content-Type": "application/json"}
 		for k, v := range r.hdr {
 			hdr[k] = v
 		}
-		return do(t, method, a+path, body, hdr).code
+		return do(t, method, a+path, strings.NewReader(body), hdr).code
 	}
-	allowed := func(code int) bool { return code != 401 && code != 403 }
+	// allowed: neither refused nor broken (a 404 for content that does not exist is fine).
+	allowed := func(code int) bool { return code != 401 && code != 403 && code < 500 }
 
 	// Admin requests last: some of them change the fixtures.
 	var adminChecks []func()
@@ -243,82 +342,96 @@ func TestAuthMatrix(t *testing.T) {
 		if row.path != "" {
 			path = row.path
 		}
-		check := func(r role, wantAllowed bool, p string) {
-			code := call(r, method, p)
-			switch {
-			case row.note != "" && row.class == public && !wantAllowed:
-			case wantAllowed && !allowed(code):
+		check := func(r role, p string) {
+			if code := call(r, method, p, row.body); !allowed(code) {
 				t.Errorf("%s %s as %s: %d, want it allowed", method, p, r.name, code)
-			case !wantAllowed && allowed(code):
-				t.Errorf("%s %s as %s: %d, want 401 or 403", method, p, r.name, code)
+			}
+		}
+		succeeds := func(r role, p string) {
+			if code := call(r, method, p, row.body); code < 200 || code > 299 {
+				t.Errorf("%s %s as %s: %d, want 2xx", method, p, r.name, code)
 			}
 		}
 		refused := func(r role, want int) {
-			if code := call(r, method, path); code != want {
+			if code := call(r, method, path, row.body); code != want {
 				t.Errorf("%s %s as %s: %d, want %d", method, path, r.name, code, want)
 			}
+		}
+		adminPath := path
+		if row.adminPath != "" {
+			adminPath = row.adminPath
 		}
 		switch row.class {
 		case public:
 			if row.note == "" {
-				check(anon, true, path)
+				check(anon, path)
 			}
 		case signedIn:
 			refused(anon, 401)
 			if !strings.Contains(row.note, "403") {
-				check(nobody, true, path)
+				check(nobody, path)
 			}
 		case objectScoped:
 			refused(anon, 401)
-			for _, r := range []role{nobody, reader} {
-				if code := call(r, method, path); code < 400 {
-					t.Errorf("%s %s as %s: %d, want a refusal", method, path, r.name, code)
+			refused(nobody, 403)
+			for _, r := range []role{reader, deployer} {
+				if row.readable {
+					succeeds(r, path)
+				} else {
+					refused(r, 403)
 				}
 			}
+			adminChecks = append(adminChecks, func() { succeeds(adm, adminPath) })
 		case repoRead:
 			refused(anon, 401)
 			refused(nobody, 403)
-			check(reader, true, path)
-		case repoManage:
+			check(reader, path)
+			check(deployer, path)
+		case repoDeploy:
 			refused(anon, 401)
 			refused(nobody, 403)
 			refused(reader, 403)
-		case adminOnly:
+			check(deployer, path)
+			adminChecks = append(adminChecks, func() { check(adm, adminPath) })
+		case repoManage, adminOnly:
 			refused(anon, 401)
 			refused(nobody, 403)
 			refused(reader, 403)
+			refused(deployer, 403)
+			adminChecks = append(adminChecks, func() { check(adm, adminPath) })
 		default:
 			t.Fatalf("route %q: unknown class %q", pattern, row.class)
 		}
-		if row.class == repoManage || row.class == adminOnly || row.class == objectScoped {
-			p := path
-			if row.adminPath != "" {
-				p = row.adminPath
-			}
-			adminChecks = append(adminChecks, func() { check(adm, true, p) })
-		}
 	}
-	// Listings show anonymous clients and users without a grant nothing of the private repository.
+	// Listings serve everyone, and show anonymous clients and users without a grant nothing of the private
+	// repository.
 	for _, r := range []role{anon, nobody} {
 		for _, p := range []string{"/api/v1/repositories", "/api/v1/search?q=f.txt"} {
-			if b := do(t, "GET", a+p, nil, r.hdr).body; strings.Contains(string(b), "priv") {
-				t.Errorf("GET %s as %s shows the private repository: %s", p, r.name, b)
+			res := do(t, "GET", a+p, nil, r.hdr)
+			if res.code != 200 {
+				t.Errorf("GET %s as %s: %d, want 200", p, r.name, res.code)
+			}
+			if strings.Contains(string(res.body), "priv") {
+				t.Errorf("GET %s as %s shows the private repository: %s", p, r.name, res.body)
 			}
 		}
 	}
-	if b := do(t, "GET", a+"/api/v1/search?q=f.txt", nil, reader.hdr).body; !strings.Contains(string(b), "f.txt") {
+	if b := mustDo(t, 200, "GET", a+"/api/v1/repositories", "", reader.hdr).body; !strings.Contains(string(b), `"priv"`) {
+		t.Errorf("repositories as reader do not list priv: %s", b)
+	}
+	if b := mustDo(t, 200, "GET", a+"/api/v1/search?q=f.txt", "", reader.hdr).body; !strings.Contains(string(b), "f.txt") {
 		t.Errorf("search as reader does not find f.txt: %s", b)
 	}
 	// Someone else's permissions are for administrators (and the user themselves, checked above).
-	if code := call(nobody, "GET", "/api/v1/users/reader/permissions"); code != 403 {
+	if code := call(nobody, "GET", "/api/v1/users/reader/permissions", ""); code != 403 {
 		t.Errorf("another user's permissions as nobody: %d, want 403", code)
 	}
 	for _, c := range adminChecks {
 		c()
 	}
 
-	// Every format: a private repository refuses anonymous clients and users without a grant, and serves a reader
-	// (404 for content that does not exist is fine; 401 and 403 are not).
+	// Every format: a private repository refuses reads by anonymous clients (401) and users without a grant (403),
+	// and serves a reader; writes are refused to all three.
 	for _, f := range format.All() {
 		name := "m-" + f.Name()
 		r := do(t, "POST", a+"/api/v1/repositories", strings.NewReader(`{"name":"`+name+`","format":"`+f.Name()+`","kind":"local"}`), admin)
@@ -328,20 +441,36 @@ func TestAuthMatrix(t *testing.T) {
 		}
 		mustDo(t, 200, "PUT", a+"/api/v1/permissions/priv-read", `{"name":"priv-read","repositories":["priv","`+name+`"],
 			"grants":[{"user":"reader","actions":["read"]}]}`, admin)
-		rp, ok := formatReadPaths[f.Name()]
-		if !ok {
+		if rp, ok := formatReadPaths[f.Name()]; !ok {
 			t.Errorf("format %s has no row in formatReadPaths", f.Name())
-			continue
+		} else {
+			path := strings.ReplaceAll(rp, "{r}", name)
+			for _, c := range []struct {
+				r    role
+				want int
+			}{{anon, 401}, {nobody, 403}} {
+				if code := call(c.r, "GET", path, ""); code != c.want {
+					t.Errorf("%s: GET %s as %s = %d, want %d", f.Name(), path, c.r.name, code, c.want)
+				}
+			}
+			if code := call(reader, "GET", path, ""); !allowed(code) {
+				t.Errorf("%s: GET %s as a reader = %d", f.Name(), path, code)
+			}
 		}
-		path := strings.ReplaceAll(rp, "{r}", name)
-		if code := call(anon, "GET", path); code != 401 {
-			t.Errorf("%s: anonymous GET %s = %d, want 401", f.Name(), path, code)
+		writes, ok := formatWritePaths[f.Name()]
+		if !ok {
+			t.Errorf("format %s has no row in formatWritePaths", f.Name())
 		}
-		if code := call(nobody, "GET", path); code != 403 && code != 404 {
-			t.Errorf("%s: GET %s without a grant = %d, want 403 or 404", f.Name(), path, code)
-		}
-		if code := call(reader, "GET", path); !allowed(code) {
-			t.Errorf("%s: GET %s as a reader = %d", f.Name(), path, code)
+		for _, w := range writes {
+			path := strings.ReplaceAll(w.path, "{r}", name)
+			for _, c := range []struct {
+				r    role
+				want int
+			}{{anon, 401}, {nobody, 403}, {reader, 403}} {
+				if code := call(c.r, w.method, path, w.body); code != c.want {
+					t.Errorf("%s: %s %s as %s = %d, want %d", f.Name(), w.method, path, c.r.name, code, c.want)
+				}
+			}
 		}
 	}
 }
@@ -373,4 +502,39 @@ var formatReadPaths = map[string]string{
 	"swift":       "/swift/{r}/mona/linkedlist",
 	"terraform":   "/terraform/v1/modules/{r}__acme/app/aws/versions",
 	"vagrant":     "/vagrant/{r}/api/v2/box/corp/web",
+}
+
+// formatWrite is a write request on repository {r}, with a minimal body.
+type formatWrite struct{ method, path, body string }
+
+// formatWritePaths lists each format's upload, publish and push requests on repository {r}.
+var formatWritePaths = map[string][]formatWrite{
+	"ansible":   {{"POST", "/ansible/{r}/api/v3/artifacts/collections/", "x"}},
+	"apk":       {{"PUT", "/apk/{r}/v3.20/main/tool.apk", "x"}},
+	"apt":       {{"PUT", "/apt/{r}/upload/stable/main/hello.deb", "x"}},
+	"cargo":     {{"PUT", "/cargo/{r}/api/v1/crates/new", "x"}},
+	"cocoapods": {{"PUT", "/cocoapods/{r}/pods/Hello/1.0.0/Hello-1.0.0.tar.gz", "x"}},
+	"composer":  {{"PUT", "/composer/{r}/hello.zip", "x"}},
+	"conan":     {{"PUT", "/conan/{r}/v2/conans/hello/1.0/_/_/revisions/hrev1/files/conanfile.py", "x"}},
+	"conda":     {{"PUT", "/conda/{r}/noarch/hello-1.0-py_0.conda", "x"}},
+	"cran":      {{"PUT", "/cran/{r}/src/contrib/hello_1.0.1.tar.gz", "x"}},
+	"docker": {
+		{"POST", "/v2/{r}/app/blobs/uploads/", ""},
+		{"PUT", "/v2/{r}/app/manifests/v1", `{"schemaVersion":2}`},
+	},
+	"generic":     {{"PUT", "/generic/{r}/new.txt", "x"}},
+	"gitlfs":      {{"POST", "/gitlfs/{r}/objects/batch", `{"operation":"upload","objects":[]}`}},
+	"go":          {{"PUT", "/go/{r}/example.org/mine/@v/v1.0.0.zip", "x"}},
+	"helm":        {{"POST", "/helm/{r}/api/charts", "x"}},
+	"huggingface": {{"POST", "/huggingface/{r}/api/repos/create", `{"type":"model","name":"bert-tiny","organization":"corp"}`}},
+	"maven":       {{"PUT", "/maven/{r}/org/example/lib/1.0/lib-1.0.jar", "x"}},
+	"npm":         {{"PUT", "/npm/{r}/my-lib", `{"name":"my-lib"}`}},
+	"nuget":       {{"PUT", "/nuget/{r}/api/v2/package/", "x"}},
+	"pub":         {{"POST", "/pub/{r}/api/packages/versions/newUpload", "x"}},
+	"pypi":        {{"POST", "/pypi/{r}/", "x"}},
+	"rpm":         {{"PUT", "/rpm/{r}/el9/tool.rpm", "x"}},
+	"rubygems":    {{"POST", "/rubygems/{r}/api/v1/gems", "x"}},
+	"swift":       {{"PUT", "/swift/{r}/mona/LinkedList/1.1.0", "x"}},
+	"terraform":   {{"PUT", "/terraform/{r}/modules/acme/app/aws/1.1.0.tar.gz", "x"}},
+	"vagrant":     {{"POST", "/vagrant/{r}/api/v2/boxes", `{"box":{"username":"corp","name":"web"}}`}},
 }

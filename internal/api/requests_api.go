@@ -118,7 +118,8 @@ func (a *api) createRequest(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, v)
 }
 
-// requestFromPath loads the request named in the path, as the caller sees it (404 if they may not).
+// requestFromPath loads the request named in the path, as the caller sees it (403 if they may not, like an
+// exception on a repository they may not read; request ids are sequential, so a 404 would hide nothing).
 func (a *api) requestFromPath(w http.ResponseWriter, r *http.Request) (*auth.Principal, requestView, bool) {
 	p, err := a.Auth.Authenticated(r)
 	if err != nil {
@@ -137,7 +138,7 @@ func (a *api) requestFromPath(w http.ResponseWriter, r *http.Request) (*auth.Pri
 	}
 	v, ok := a.view(r, p, q)
 	if !ok {
-		a.fail(w, fmt.Errorf("exception request %d %w", id, vuln.ErrNotFound))
+		a.fail(w, fmt.Errorf("%w: exception request %d is on a repository you may not read", auth.ErrForbidden, id))
 		return nil, requestView{}, false
 	}
 	return p, v, true
