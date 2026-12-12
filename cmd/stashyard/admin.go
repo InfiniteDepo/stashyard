@@ -23,7 +23,7 @@ import (
 const adminUsage = `Usage: stashyard admin <command> [flags] [args]
 
 Commands (through the REST API, as the signed-in user or -token):
-` + reposUsage + `  users list
+` + exportUsage + reposUsage + `  users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
   users disable <name> | enable <name> | delete <name>
@@ -75,6 +75,10 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return resetPassword(ctx, rest, stdout, stderr, lookup)
 	case "repos":
 		return adminRepos(ctx, rest, stdout, stderr, lookup)
+	case "export":
+		return adminExport(ctx, rest, stdout, stderr, lookup)
+	case "import":
+		return apply(ctx, rest, stdout, stderr, lookup)
 	}
 	if resource == "vuln" && len(rest) > 1 && rest[0] == "exceptions" {
 		rest = append([]string{"exceptions " + rest[1]}, rest[2:]...)
@@ -487,7 +491,7 @@ func apply(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := addClientFlags(fs)
-	file := fs.String("f", "", "YAML or JSON file with groups, service accounts, repositories, permissions and ciTrust")
+	file := fs.String("f", "", "YAML or JSON file with users, groups, service accounts, repositories, permissions and ciTrust")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

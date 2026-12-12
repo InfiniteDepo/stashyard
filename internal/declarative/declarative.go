@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package declarative applies configuration as code: a YAML (or JSON) document listing groups, service accounts,
-// repositories, permission targets and keyless CI trust rules (requirements §7.1). Each object is created if
+// Package declarative applies configuration as code: a YAML (or JSON) document listing users, groups, service
+// accounts, repositories, permission targets and keyless CI trust rules (requirements §7.1). Each object is created if
 // missing or replaced if present; objects not in the document are left alone. The document uses the same field
 // names as the REST API.
 package declarative
@@ -23,6 +23,7 @@ import (
 
 // Document is a configuration-as-code file.
 type Document struct {
+	Users           []User            `json:"users"`
 	Groups          []iam.Group       `json:"groups"`
 	ServiceAccounts []ServiceAccount  `json:"serviceAccounts"`
 	Repositories    []repo.Repository `json:"repositories"`
@@ -35,6 +36,20 @@ type ServiceAccount struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	OwnerGroup  string `json:"ownerGroup"`
+}
+
+// User declares a person: a local user, or an SSO or LDAP user restored before their next sign-in. It holds no
+// secret: a new local user has no password until an admin sets one.
+type User struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName,omitempty"`
+	Email       string `json:"email,omitempty"`
+	// Source is local (the default), ldap, oidc:<provider> or saml:<provider>; it cannot change.
+	Source string `json:"source,omitempty"`
+	// ExternalID is the user's id at the identity provider; required for SSO and LDAP users.
+	ExternalID string `json:"externalId,omitempty"`
+	Admin      bool   `json:"admin,omitempty"`
+	Disabled   bool   `json:"disabled,omitempty"`
 }
 
 // Result lists what Apply did, as "kind/name" entries.
@@ -75,8 +90,9 @@ type Applier struct {
 	Repos *repo.Store
 }
 
-// Apply applies d in dependency order: groups, service accounts, repositories (virtual ones last), permission
-// targets, then trust rules. It stops at the first error; what was applied before it stays applied.
+// Apply applies d in dependency order: groups (without their members), users and service accounts, group
+// members, repositories (virtual ones last), permission targets, then trust rules. It stops at the first error;
+// what was applied before it stays applied.
 func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
 	order, err := repositoryOrder(d.Repositories)
@@ -90,20 +106,27 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 			res.Updated = append(res.Updated, kind+"/"+name)
 		}
 	}
+	// Groups come first, empty when new, as service accounts need their owner group; their members, which may be
+	// service accounts or users of the document, are set once those exist.
+	newGroups := map[string]bool{}
 	for i := range d.Groups {
 		g := d.Groups[i]
 		_, err := a.IAM.GetGroup(ctx, g.Name)
-		switch {
-		case errors.Is(err, iam.ErrNotFound):
+		if errors.Is(err, iam.ErrNotFound) {
+			g.Members = nil
 			_, err = a.IAM.CreateGroup(ctx, &g)
-			note(true, "group", g.Name)
-		case err == nil:
-			_, err = a.IAM.UpdateGroup(ctx, g.Name, &g)
-			note(false, "group", g.Name)
+			newGroups[g.Name] = true
 		}
 		if err != nil {
 			return res, fmt.Errorf("group %s: %w", g.Name, err)
 		}
+	}
+	for _, u := range d.Users {
+		created, err := a.applyUser(ctx, u)
+		if err != nil {
+			return res, fmt.Errorf("user %s: %w", u.Username, err)
+		}
+		note(created, "user", strings.ToLower(u.Username))
 	}
 	for _, sa := range d.ServiceAccounts {
 		cur, err := a.IAM.GetUser(ctx, sa.Name)
@@ -125,6 +148,13 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		if err != nil {
 			return res, fmt.Errorf("service account %s: %w", sa.Name, err)
 		}
+	}
+	for i := range d.Groups {
+		g := d.Groups[i]
+		if _, err := a.IAM.UpdateGroup(ctx, g.Name, &g); err != nil {
+			return res, fmt.Errorf("group %s: %w", g.Name, err)
+		}
+		note(newGroups[g.Name], "group", g.Name)
 	}
 	for _, i := range order {
 		r := d.Repositories[i]
@@ -169,6 +199,48 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		note(created, "ciTrust", t.Name)
 	}
 	return res, nil
+}
+
+// applyUser creates u, or updates its profile, admin and disabled flags; it reports whether it created it. A
+// user's kind, source and external id cannot change, and a password is never set here.
+func (a *Applier) applyUser(ctx context.Context, u User) (bool, error) {
+	if u.Source == "" {
+		u.Source = iam.SourceLocal
+	}
+	switch {
+	case !iam.ValidSource(u.Source):
+		return false, fmt.Errorf("%w: source must be local, ldap, oidc:<provider> or saml:<provider>", iam.ErrInvalid)
+	case u.Source == iam.SourceLocal && u.ExternalID != "":
+		return false, fmt.Errorf("%w: local users have no externalId", iam.ErrInvalid)
+	case u.Source != iam.SourceLocal && u.ExternalID == "":
+		return false, fmt.Errorf("%w: %s users need an externalId", iam.ErrInvalid, u.Source)
+	}
+	cur, err := a.IAM.GetUser(ctx, u.Username)
+	created := errors.Is(err, iam.ErrNotFound)
+	switch {
+	case created && u.Source == iam.SourceLocal:
+		_, err = a.IAM.CreateUser(ctx, iam.NewUser{Username: u.Username, DisplayName: u.DisplayName, Email: u.Email})
+	case created:
+		_, err = a.IAM.CreateExternalUser(ctx, iam.ExternalIdentity{Source: u.Source, ExternalID: u.ExternalID,
+			Username: u.Username, DisplayName: u.DisplayName, Email: u.Email})
+	case err != nil:
+	case cur.Kind != iam.KindUser:
+		err = fmt.Errorf("%w: %s exists and is a service account; declare it under serviceAccounts", iam.ErrInvalid, u.Username)
+	case cur.Source != u.Source || cur.Subject != u.ExternalID:
+		err = fmt.Errorf("%w: %s exists with another source or externalId, which cannot change", iam.ErrInvalid, u.Username)
+	case cur.Admin && !cur.Disabled && (!u.Admin || u.Disabled):
+		// As in the users API: leave an enabled admin, which otherwise only the bootstrap token could repair.
+		var n int
+		if n, err = a.IAM.CountAdmins(ctx); err == nil && n <= 1 {
+			err = fmt.Errorf("%w: %s is the last enabled admin", iam.ErrInvalid, u.Username)
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{DisplayName: &u.DisplayName, Email: &u.Email,
+		Admin: &u.Admin, Disabled: &u.Disabled})
+	return created, err
 }
 
 // repositoryOrder returns the order to apply repositories in: local and remote ones first, in document order, then
