@@ -10,7 +10,8 @@ stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from 
 which calls `POST /api/v1/system/apply`. Applying is idempotent: every object in the document is created, or
 replaced by its definition if it exists. Objects the document does not mention are left alone; nothing is deleted.
 Unknown keys are rejected. Objects are applied in the order below and the first error stops the run, so fix it and
-apply again. Each run is recorded in the audit log.
+apply again. Virtual repositories are applied after the repositories they include, so one may include another; a
+document whose virtual repositories include each other is refused before anything is applied. Each run is recorded in the audit log.
 
 ```yaml
 groups:
@@ -69,3 +70,28 @@ ciTrust:
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are
 stored encrypted. A remote repository applied without `password` keeps the stored one.
+
+## Repositories from the command line
+
+`stashyard admin repos` manages repositories one at a time, and moves them between servers as a document of this
+form:
+
+```sh
+stashyard admin repos list [-format yaml]
+stashyard admin repos get libs-release
+stashyard admin repos create libs-release -format maven -kind local -description "Our releases"
+stashyard admin repos create npmjs -format npm -kind remote -upstream https://registry.npmjs.org/
+stashyard admin repos create npm -format npm -kind virtual -members libs-npm,npmjs
+stashyard admin repos create -f repository.yaml     # any fields of the repositories API
+stashyard admin repos update npmjs -f changes.yaml  # only the fields to change, e.g. remote: {metadataTTL: 10m}
+stashyard admin repos delete scratch
+stashyard admin repos export -o repositories.yaml   # every repository, as a document with repositories:
+stashyard admin repos import -f repositories.yaml   # create or replace them (here or on another server)
+```
+
+`update` merges the file into the repository: nested objects change field by field, lists and plain values are
+replaced, and `null` removes a field; the name cannot change. `export` leaves out what the server sets (creation
+times) and upstream passwords, which are never returned: an import keeps the password of a repository that already
+exists, and a new one has none until you set it. `import` takes only repositories; use `stashyard apply` for a
+document with other objects.
+

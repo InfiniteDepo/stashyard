@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shared setup for the end-to-end tests. Values match the local compose defaults (deploy/compose).
 
+import { gzipSync } from "node:zlib";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -89,4 +90,27 @@ export function zip(files: Record<string, string>): Buffer {
   end.writeUInt32LE(cd.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, cd, end]);
+}
+
+/** A gzipped tar archive (ustar) of the given files, as Helm charts are packaged. */
+export function tgz(files: Record<string, string>): Buffer {
+  const blocks: Buffer[] = [];
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text);
+    const h = Buffer.alloc(512);
+    h.write(name, 0, 100, "utf8");
+    h.write("0000644\0", 100, "ascii");
+    h.write("0000000\0", 108, "ascii");
+    h.write("0000000\0", 116, "ascii");
+    h.write(data.length.toString(8).padStart(11, "0") + "\0", 124, "ascii");
+    h.write("00000000000\0", 136, "ascii");
+    h.write("        ", 148, "ascii"); // checksum field counts as spaces while summing
+    h.write("0", 156, "ascii");
+    h.write("ustar\0" + "00", 257, "ascii");
+    const sum = h.reduce((s, b) => s + b, 0);
+    h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+    blocks.push(h, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -405,6 +406,24 @@ func (a *api) readableRepo(w http.ResponseWriter, r *http.Request) (*repo.Reposi
 	return rp, true
 }
 
+// readablePaths returns the filter that keeps a report or SBOM to the paths the caller may read in rp: nil if they
+// may read all of it, as most callers can.
+func (a *api) readablePaths(r *http.Request, rp *repo.Repository) (func(string) bool, error) {
+	p, err := a.Auth.Principal(r)
+	if err != nil {
+		return nil, err
+	}
+	everywhere, err := a.Auth.AllowedEverywhere(r.Context(), p, rp, auth.Read)
+	if err != nil || everywhere {
+		return nil, err
+	}
+	ctx := r.Context()
+	return func(path string) bool {
+		ok, err := a.Auth.Allowed(ctx, p, rp, path, auth.Read)
+		return err == nil && ok
+	}, nil
+}
+
 type vulnReport struct {
 	Repository string           `json:"repository"`
 	Policy     vuln.Policy      `json:"policy"`
@@ -435,9 +454,14 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	failedOnly := q.Get("status") == vuln.StatusFailed
+	filter := vuln.ReportFilter{FailedOnly: q.Get("status") == vuln.StatusFailed, Package: q.Get("package")}
+	var err error
+	if filter.Readable, err = a.readablePaths(r, rp); err != nil {
+		a.fail(w, err)
+		return
+	}
 	if format == "csv" {
-		all, err := a.Vuln.ReportAll(r.Context(), rp, failedOnly)
+		all, err := a.Vuln.ReportAll(r.Context(), rp, filter)
 		if err != nil {
 			a.fail(w, err)
 			return
@@ -452,7 +476,7 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(buf.Bytes())
 		return
 	}
-	rows, err := a.Vuln.Report(r.Context(), rp, q.Get("after"), limit, failedOnly)
+	rows, err := a.Vuln.Report(r.Context(), rp, q.Get("after"), limit, filter)
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -523,6 +547,11 @@ func (a *api) findArtifact(r *http.Request, rp *repo.Repository, path string, de
 	return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
 }
 
+// sbomFileName matches what a download file name should not hold.
+var sbomFileName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// repoSBOM serves the repository's SBOM: every artifact with package coordinates, or with ?package= one package
+// (all versions, or one with @version), or with ?path= one artifact.
 func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	rp, ok := a.readableRepo(w, r)
 	if !ok {
@@ -536,8 +565,21 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: format must be cyclonedx or spdx", httpx.ErrBadRequest))
 		return
 	}
+	q := r.URL.Query()
+	filter := vuln.ReportFilter{Package: q.Get("package"), Path: q.Get("path")}
+	if filter.Path != "" {
+		if err := a.Auth.Authorize(r, rp, filter.Path, auth.Read); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	var err error
+	if filter.Readable, err = a.readablePaths(r, rp); err != nil {
+		a.fail(w, err)
+		return
+	}
 	var buf bytes.Buffer
-	if err := a.Vuln.WriteSBOM(r.Context(), &buf, rp, format); err != nil {
+	if err := a.Vuln.WriteSBOM(r.Context(), &buf, rp, format, filter); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -545,7 +587,11 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	if format == vuln.SPDX {
 		ctype = "application/spdx+json"
 	}
+	file := rp.Name
+	if subject := filter.Path + filter.Package; subject != "" {
+		file += "-" + sbomFileName.ReplaceAllString(subject, "_")
+	}
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", `attachment; filename="`+rp.Name+`-sbom-`+format+`.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
 	_, _ = w.Write(buf.Bytes())
 }

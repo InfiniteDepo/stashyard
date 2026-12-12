@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // The portal end to end on the compose stack: sign-in (local, OIDC, SAML), repositories, users, groups and
 // permissions, upload and browse, cleanup rules with preview, run, trash and restore, a blocked artifact, an
-// exception request and its approval, accessibility in both themes, and the phone layout.
+// exception request and its approval, SBOM links, format-aware uploads, accessibility in both themes, and the
+// phone layout.
 
 import { expect, test, type Page } from "@playwright/test";
-import { asAdmin, expectAccessible, run, signIn, zip } from "./helpers";
+import { api, asAdmin, expectAccessible, run, signIn, tgz, zip } from "./helpers";
 
 const repo = `e2e-libs-${run}`;
 const group = `e2e-devs-${run}`;
@@ -198,6 +199,20 @@ test("a blocked artifact is served once an exception request is approved", async
   await expect(page.getByText("blocked", { exact: true })).toBeVisible();
   await expect(page.getByRole("table", { name: "Vulnerabilities" })).toContainText(advisory);
 
+  // The artifact page links to the SBOM of this version and of every version of the package.
+  const sbomLinks = page.getByRole("link", { name: "CycloneDX" });
+  await expect(sbomLinks).toHaveCount(2);
+  const versionBOM = await request.get((await sbomLinks.first().getAttribute("href")) ?? "", {
+    headers: asAdmin,
+  });
+  expect(versionBOM.ok(), await versionBOM.text()).toBeTruthy();
+  const bom = (await versionBOM.json()) as {
+    components: { purl: string }[];
+    vulnerabilities: { id: string }[];
+  };
+  expect(bom.components.map((c) => c.purl)).toEqual([`pkg:npm/${pkg}@1.0.0`]);
+  expect(bom.vulnerabilities.map((v) => v.id)).toEqual([advisory]);
+
   // The artifact page links to a request form pre-filled from the scan.
   await page.getByRole("link", { name: "Request an exception" }).click();
   await expect(page.getByLabel("Package URL")).toHaveValue(`pkg:npm/${pkg}`);
@@ -254,6 +269,46 @@ test("a blocked artifact is served once an exception request is approved", async
   await expect(mine).toContainText("approved");
   await expect(mine).toContainText("Approved until the upgrade lands.");
   await devContext.close();
+});
+
+test("uploads follow each format: a Helm chart is published, npm points to its client", async ({
+  page,
+  request,
+}) => {
+  const charts = `e2e-charts-${run}`;
+  const npm = `e2e-npm-${run}`;
+  await api(request, "POST", "/api/v1/repositories", { name: charts, format: "helm", kind: "local" });
+  await api(request, "POST", "/api/v1/repositories", { name: npm, format: "npm", kind: "local" });
+  await signIn(page);
+
+  await page.goto(`/ui/repositories/${charts}/upload`);
+  await expect(page.getByLabel("Folder")).toHaveCount(0); // the chart names its own place
+  await page.getByLabel("Files").setInputFiles({
+    name: "e2e-chart-1.2.3.tgz",
+    mimeType: "application/gzip",
+    buffer: tgz({
+      "e2e-chart/Chart.yaml":
+        "apiVersion: v2\nname: e2e-chart\nversion: 1.2.3\ndescription: from the portal\n",
+      "e2e-chart/values.yaml": "replicas: 1\n",
+    }),
+  });
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "uploaded" })).toHaveText("1 of 1 uploaded.");
+  const index = await request.get(`/helm/${charts}/index.yaml`, { headers: asAdmin });
+  expect(await index.text()).toContain("e2e-chart-1.2.3.tgz");
+
+  // A file the format does not take is refused before anything is sent.
+  await page
+    .getByLabel("Files")
+    .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(page.getByText("notes.txt is not a .tgz file")).toBeVisible();
+
+  await page.goto(`/ui/repositories/${npm}/upload`);
+  await expect(page.getByText("published with npm publish")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Set me up" }).last().click();
+  await expect(page).toHaveURL(new RegExp(`/ui/repositories/${npm}/setup$`));
 });
 
 test("sign-in with OIDC", async ({ page }) => {

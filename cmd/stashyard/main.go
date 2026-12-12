@@ -35,7 +35,7 @@ Commands:
   migrate status        Print the database schema version
   health [-url <url>]   Exit 0 if the node at <url> is ready (for container health checks)
   login                 Sign in to a server and save an API key for the commands below
-  admin <command>       Manage users, groups, permissions, keys and the audit log (stashyard admin help)
+  admin <command>       Manage repositories, users, groups, permissions, keys and the audit log (stashyard admin help)
   apply -f <file>       Apply a configuration-as-code file (groups, repositories, permissions)
   version               Print version information
   help                  Show this help
