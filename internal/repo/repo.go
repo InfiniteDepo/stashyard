@@ -64,6 +64,9 @@ type LocalConfig struct {
 	MaxUploadSize int64 `json:"maxUploadSize,omitempty"`
 	// VersionPolicy restricts the versions a Maven repository accepts: "releases", "snapshots", or "" for both.
 	VersionPolicy string `json:"versionPolicy,omitempty"`
+	// Distribution is the distribution release an apt, apk or rpm repository holds packages of ("debian:12",
+	// "ubuntu:22.04", "alpine:v3.18", "rocky:9", "almalinux:9"). The vulnerability gate needs it to check them.
+	Distribution string `json:"distribution,omitempty"`
 }
 
 // RemoteConfig configures a caching proxy of one upstream.
@@ -93,6 +96,9 @@ type RemoteConfig struct {
 	// CloudAuth gets the upstream's credentials from a cloud identity (docker remotes of Amazon ECR or Azure
 	// Container Registry). Username and Password then hold that identity's static credentials, if any.
 	CloudAuth *CloudAuth `json:"cloudAuth,omitempty"`
+	// Distribution is the distribution release an apt, apk or rpm remote proxies ("debian:12"); see
+	// LocalConfig.Distribution.
+	Distribution string `json:"distribution,omitempty"`
 
 	sealedPassword string
 }
@@ -270,6 +276,9 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		default:
 			return invalid("local.versionPolicy must be \"releases\", \"snapshots\" or empty")
 		}
+		if _, msg := parseDistribution(r.Format, r.Local.Distribution); msg != "" {
+			return invalid("local.%s", msg)
+		}
 	case Remote:
 		if r.Remote == nil {
 			return invalid("remote repositories need a remote block with a url")
@@ -288,6 +297,9 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 			if h == "" || len(h) > 253 || strings.ContainsAny(h, "/@?#* \t") {
 				return invalid("remote.fileHosts entry %q must be a host name, optionally with a port", h)
 			}
+		}
+		if _, msg := parseDistribution(r.Format, r.Remote.Distribution); msg != "" {
+			return invalid("remote.%s", msg)
 		}
 		if ca := r.Remote.CloudAuth; ca != nil {
 			switch {
@@ -352,6 +364,7 @@ type storedRemote struct {
 	Exclude        []string   `json:"exclude,omitempty"`
 	FileHosts      []string   `json:"fileHosts,omitempty"`
 	CloudAuth      *CloudAuth `json:"cloudAuth,omitempty"`
+	Distribution   string     `json:"distribution,omitempty"`
 }
 
 func (r *Repository) toStored() storedConfig {
@@ -362,7 +375,7 @@ func (r *Repository) toStored() storedConfig {
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
 			Offline: r.Remote.Offline, MetadataTTL: r.Remote.MetadataTTL, Timeout: r.Remote.Timeout,
 			Include: r.Remote.Include, Exclude: r.Remote.Exclude, FileHosts: r.Remote.FileHosts,
-			CloudAuth: r.Remote.CloudAuth,
+			CloudAuth: r.Remote.CloudAuth, Distribution: r.Remote.Distribution,
 		}
 	}
 	if r.Virtual != nil {
@@ -388,7 +401,7 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 				PasswordSet: sc.Remote.SealedPassword != "", Offline: sc.Remote.Offline,
 				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout,
 				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude, FileHosts: sc.Remote.FileHosts,
-				CloudAuth: sc.Remote.CloudAuth,
+				CloudAuth: sc.Remote.CloudAuth, Distribution: sc.Remote.Distribution,
 			}
 		}
 	case Virtual:

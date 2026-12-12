@@ -11,7 +11,9 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   Alpine, AlmaLinux and Rocky Linux.
 - **Packages** are identified by a [package URL](https://github.com/package-url/purl-spec) stored with the
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
-  record it automatically; for generic files, send it with the upload (see below).
+  record it automatically (apt, apk and rpm repositories need their `distribution` set: see
+  [Distribution packages](#distribution-packages-apt-apk-rpm)); for generic files, send it with the upload (see
+  below).
 - **Matching** follows OSV range semantics with each ecosystem's own version ordering (semver, npm, PEP 440, Maven,
   RubyGems, Debian, Alpine, RPM). A version the ecosystem's ordering cannot parse fails closed: it counts as
   affected by every range of an advisory for its package, with no fix to suggest. Advisories describing the same issue (a GHSA and its CVE) are merged into one
@@ -69,6 +71,52 @@ package managers print, naming the package, the advisories, a link to the detail
 {"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
  "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
 ```
+
+## Distribution packages (apt, apk, rpm)
+
+OSV publishes advisories for Debian, Ubuntu, Alpine, Rocky Linux and AlmaLinux packages per release
+(`Debian:12`, `Alpine:v3.18`), so the gate can only check a `.deb`, `.apk` or `.rpm` when it knows which release
+the package is for. Set it with the `distribution` field of the local or remote repository that holds the
+packages:
+
+| Format | `distribution` | Package URL |
+| --- | --- | --- |
+| apt | `debian:<release>` (`12` or `bookworm`), `ubuntu:<release>` (`22.04`) | `pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12&upstream=openssl` |
+| apk | `alpine:<release>` (`v3.18`) | `pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.18&upstream=openssl` |
+| rpm | `rocky:<major>` (`9`), `almalinux:<major>` (`9`) | `pkg:rpm/rocky-linux/openssl-libs@3.0.7-27.el9?arch=x86_64&distro=rocky-linux-9&epoch=1&upstream=openssl` |
+
+```yaml
+repositories:
+  - name: debian-cache
+    format: apt
+    kind: remote
+    remote: {url: https://deb.debian.org/debian, distribution: "debian:12"}
+  - name: rocky-local
+    format: rpm
+    kind: local
+    local: {distribution: "rocky:9"}
+```
+
+- A repository holds one release: proxy or host each release in its own repository (a virtual repository may group
+  them; each package keeps the release of the member that holds it).
+- apk packages need no setting when they are under a release branch (`v3.18/main/x86_64/...`, or a remote whose URL
+  ends in the branch): the gate takes the release from the path. `edge` is not a release; set the distribution
+  for it if you want its packages checked against a release's advisories.
+- Debian, Ubuntu and Alpine advisories name **source packages**, so a binary package is matched by its source: the
+  `Source` field of its control file (apt) or its `origin` (apk), recorded as the package URL's `upstream`
+  qualifier, and compared with the source's version when that differs from the binary's
+  (`Source: gcc-defaults (1.203)` for `gcc 4:12.2.0-3` gives `upstream=gcc-defaults@1.203`). Rocky Linux and
+  AlmaLinux advisories name binary packages (older Rocky Linux records only the source package), so an RPM matches
+  on both its name and, when they share a version and release, its source RPM's.
+- The package URL is recorded when the package is stored, and derived again from the package itself (its control
+  file, `.PKGINFO` or header) when it is served and no longer fits: stored before the repository's distribution
+  was set or changed, or fetched from a remote without an index listing it (whose file name lacks the epoch). If
+  that fails in a repository with a distribution, the download is refused where the gate blocks (with the gate off
+  or in report-only mode, the package is served). Packages stored before the distribution was set are not
+  updated in the background: they show as unplaced in reports until they are first downloaded.
+- A download of a distribution package the gate cannot place is served, counted in
+  `stashyard_vuln_gate_unplaced_total` and logged (see [Observability](observability.md#vulnerability-gate)), so
+  a repository missing its distribution shows up.
 
 ## Container images
 

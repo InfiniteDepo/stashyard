@@ -3,6 +3,7 @@
 package apt
 
 import (
+	"context"
 	"crypto/md5"  // #nosec G501 -- Packages files list MD5 sums for old apt versions; SHA-256 is what apt checks
 	"crypto/sha1" // #nosec G505 -- as above
 	"encoding/hex"
@@ -40,10 +41,7 @@ type meta struct {
 // with the version's epoch left out of the file name as Debian does.
 func poolPath(comp string, c paragraph) string {
 	pkg := c.get("Package")
-	src, _, _ := strings.Cut(c.get("Source"), " ")
-	if !packageRE.MatchString(src) {
-		src = pkg
-	}
+	src, _ := sourceOf(c)
 	prefix := src[:1]
 	if strings.HasPrefix(src, "lib") && len(src) > 3 {
 		prefix = src[:4]
@@ -55,9 +53,71 @@ func poolPath(comp string, c paragraph) string {
 	return "pool/" + comp + "/" + prefix + "/" + src + "/" + pkg + "_" + ver + "_" + c.get("Architecture") + ".deb"
 }
 
-func purlOf(c paragraph) string {
-	return packageurl.NewPackageURL("deb", "debian", c.get("Package"), c.get("Version"),
-		packageurl.QualifiersFromMap(map[string]string{"arch": c.get("Architecture")}), "").ToString()
+// purlOf is a package's package URL: pkg:deb/<distribution>/<package>@<version>?arch=<arch>, with the
+// distribution's release (distro=debian-12) when the repository holding it has one, and the source package when it
+// is not the package itself (upstream=openssl), with its version when that differs from the package's
+// (upstream=gcc-defaults@1.203): Debian and Ubuntu advisories name source packages, with source versions.
+func purlOf(c paragraph, d repo.Distro) string {
+	ns, q := "debian", map[string]string{"arch": c.get("Architecture")}
+	if d.ID != "" {
+		ns, q["distro"] = d.Namespace(), d.Qualifier()
+	}
+	src, srcVer := sourceOf(c)
+	switch {
+	case srcVer != "" && srcVer != c.get("Version"):
+		q["upstream"] = src + "@" + srcVer
+	case src != c.get("Package"):
+		q["upstream"] = src
+	}
+	return packageurl.NewPackageURL("deb", ns, c.get("Package"), c.get("Version"), packageurl.QualifiersFromMap(q), "").ToString()
+}
+
+// sourceOf is the source package of a package and its version, from its Source field ("openssl" or
+// "gcc-defaults (1.203)"; the version is "" when the field has none, as it is then the package's), or the package
+// itself.
+func sourceOf(c paragraph) (name, version string) {
+	src, rest, _ := strings.Cut(strings.TrimSpace(c.get("Source")), " ")
+	if !packageRE.MatchString(src) {
+		return c.get("Package"), ""
+	}
+	if v, ok := strings.CutPrefix(strings.TrimSpace(rest), "("); ok {
+		if v, ok = strings.CutSuffix(v, ")"); ok && versionRE.MatchString(strings.TrimSpace(v)) {
+			version = strings.TrimSpace(v)
+		}
+	}
+	return src, version
+}
+
+// distroOf is the distribution release of the repository holding a package, if it is set.
+func distroOf(rp *repo.Repository) repo.Distro {
+	d, _ := rp.Distribution()
+	return d
+}
+
+// place derives the package URL of a stored .deb again from its control file when it does not fit the repository
+// holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without a
+// Packages file listing it. When the repository has a distribution and the control file cannot be read, it refuses
+// a package that
+// cannot be checked rather than serve it unchecked, when strict (the gate blocks downloads through the repository
+// asked for); otherwise it is served with the package URL it has.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact, strict bool) (*artifact.Artifact, error) {
+	d, hasDist := rp.Distribution()
+	if !strings.HasSuffix(a.Path, ".deb") || !format.PURLStale(a.PURL, d.Qualifier()) {
+		return a, nil
+	}
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err == nil {
+		var c paragraph
+		c, err = readDeb(rc)
+		_ = rc.Close()
+		if err == nil && versionRE.MatchString(c.get("Version")) && packageRE.MatchString(c.get("Package")) {
+			return h.svc.SetPURL(ctx, a, purlOf(c, d)), nil
+		}
+	}
+	if hasDist && strict {
+		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its control file: %v", a.Path, err) //nolint:errorlint // reported, not matched
+	}
+	return a, nil
 }
 
 // upload stores a .deb in a distribution and component. The same package uploaded to another distribution is
@@ -151,7 +211,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/vnd.debian.binary-package",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(control)},
+			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(control, distroOf(target))},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)
@@ -195,16 +255,24 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 
 // resolve finds a pool file in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
 // repository, a remote member never serves a package that a local member hosts (dependency confusion).
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly bool) (*artifact.Artifact, error) {
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly, strict bool) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
-		return h.svc.Artifacts.Get(ctx, rp.ID, p)
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remotePool(ctx, rp, p)
+		a, err := h.remotePool(ctx, rp, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
@@ -227,7 +295,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, m, p, depth+1, localOnly)
+			a, err := h.resolve(r, m, p, depth+1, localOnly, strict)
 			if err == nil {
 				return a, nil
 			}
@@ -253,7 +321,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	a, err := h.resolve(r, rp, p, 0, false)
+	a, err := h.resolve(r, rp, p, 0, false, h.svc.RefuseUnchecked(rp))
 	if err != nil {
 		h.fail(w, err)
 		return

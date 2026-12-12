@@ -55,6 +55,8 @@ func (s *Store) Generation(ctx context.Context) (int64, error) {
 type candidate struct {
 	adv Advisory
 	aff Affected
+	// version, if set, is the version to match aff against instead of the package's: a source package's version.
+	version string
 }
 
 // candidates returns every affected entry naming the package in its ecosystem (or a release of it).

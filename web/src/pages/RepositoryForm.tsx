@@ -11,6 +11,13 @@ import type { Kind, Repository, SystemInfo, VulnPolicy } from "../types";
 
 const severities = ["critical", "high", "medium", "low", "unknown"];
 
+/** Example distribution settings of the formats that hold distribution packages. */
+const distributions: Record<string, string> = {
+  apt: "debian:12 or ubuntu:22.04",
+  apk: "alpine:v3.18",
+  rpm: "rocky:9 or almalinux:9",
+};
+
 /** The form's editable state, as strings and flags. */
 export interface RepoDraft {
   name: string;
@@ -21,6 +28,7 @@ export interface RepoDraft {
   allowOverwrite: boolean;
   maxUploadSize: string;
   versionPolicy: string;
+  distribution: string;
   url: string;
   username: string;
   password: string;
@@ -51,6 +59,7 @@ export function draftOf(r?: Repository): RepoDraft {
     allowOverwrite: r?.local?.allowOverwrite ?? false,
     maxUploadSize: r?.local?.maxUploadSize ? String(r.local.maxUploadSize) : "",
     versionPolicy: r?.local?.versionPolicy ?? "",
+    distribution: r?.local?.distribution ?? r?.remote?.distribution ?? "",
     url: r?.remote?.url ?? "",
     username: r?.remote?.username ?? "",
     password: "",
@@ -85,6 +94,7 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     r.local = { allowOverwrite: d.allowOverwrite };
     if (d.maxUploadSize.trim()) r.local.maxUploadSize = Number(d.maxUploadSize);
     if (d.versionPolicy && d.format === "maven") r.local.versionPolicy = d.versionPolicy;
+    if (d.distribution.trim() && d.format in distributions) r.local.distribution = d.distribution.trim();
   } else if (d.kind === "remote") {
     r.remote = { url: d.url.trim(), offline: d.offline };
     if (d.username.trim()) r.remote.username = d.username.trim();
@@ -97,6 +107,7 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     const exc = list(d.exclude);
     if (inc.length) r.remote.include = inc;
     if (exc.length) r.remote.exclude = exc;
+    if (d.distribution.trim() && d.format in distributions) r.remote.distribution = d.distribution.trim();
   } else {
     r.virtual = { members: d.members };
     if (d.defaultDeploy) r.virtual.defaultDeploy = d.defaultDeploy;
@@ -367,6 +378,15 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
       <fieldset>
         <legend>Vulnerability policy</legend>
         <p className="hint">Anything left unset follows the server-wide policy.</p>
+        {d.kind !== "virtual" && d.format in distributions && (
+          <TextField
+            label="Distribution"
+            placeholder={distributions[d.format]?.split(" ")[0]}
+            hint={`The release this repository's packages are for, e.g. ${distributions[d.format]}. The vulnerability gate needs it to check them${d.format === "apk" ? " (apk packages under a release branch such as v3.18/ are checked without it)" : ""}.`}
+            value={d.distribution}
+            onChange={(e) => set("distribution", e.target.value)}
+          />
+        )}
         <div className="grid">
           <SelectField
             label="Mode"

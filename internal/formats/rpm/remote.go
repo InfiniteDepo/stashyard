@@ -536,6 +536,7 @@ type pkgEntry struct {
 	sum                         checksum
 	size                        int64
 	name, epoch, ver, rel, arch string
+	sourceRPM                   string
 }
 
 // pkgIndex maps the package files of a remote directory (by path below the remote) to their primary.xml entries.
@@ -575,7 +576,8 @@ func (h *handler) packages(ctx context.Context, rp *repo.Repository, dir string)
 				return nil
 			}
 			idx.files[join(dir, href)] = pkgEntry{sum: checksum{typ: p.Checksum.Type, value: strings.TrimSpace(p.Checksum.Value)},
-				size: p.Size.Package, name: p.Name, epoch: p.Version.Epoch, ver: p.Version.Ver, rel: p.Version.Rel, arch: p.Arch}
+				size: p.Size.Package, name: p.Name, epoch: p.Version.Epoch, ver: p.Version.Ver, rel: p.Version.Rel, arch: p.Arch,
+				sourceRPM: p.SourceRPM}
 			return nil
 		})
 		if err != nil {
@@ -634,16 +636,15 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	opts := artifact.PutOptions{ContentType: "application/x-rpm"}
 	exp := blob.Expect{Size: -1, MaxSize: maxPackage}
 	if entry == nil {
+		// The file name has no epoch: the package URL is read from the package itself when it is served (place).
 		opts.Metadata, _ = json.Marshal(cacheMeta{Unverified: true})
-		if n, v, rel, arch, ok := splitFile(segs[len(segs)-1]); ok {
-			opts.Package = &artifact.Package{PURL: purlOf(n, "", v, rel, arch)}
-		}
 		return h.cached(ctx, rp, p, metadataTTL(rp), exp, opts, nil, nil)
 	}
 	if entry.size > 0 {
 		exp.Size = entry.size
 	}
-	opts.Package = &artifact.Package{PURL: purlOf(entry.name, entry.epoch, entry.ver, entry.rel, entry.arch)}
+	opts.Package = &artifact.Package{PURL: purlOf(entry.name, entry.epoch, entry.ver, entry.rel, entry.arch, entry.sourceRPM,
+		distroOf(rp))}
 	a, err := h.cached(ctx, rp, p, permanent, exp, opts, &entry.sum, nil)
 	if err == nil && h.svc.Gate != nil {
 		h.svc.Gate.Changed()

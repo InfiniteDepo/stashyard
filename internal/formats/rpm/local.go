@@ -20,21 +20,63 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-// purlOf is a package's package URL: pkg:rpm/<name>@<version>-<release>?arch=<arch>[&epoch=<epoch>], without a
-// distribution, as a repository does not say which it is for.
-func purlOf(name, epoch, version, release, arch string) string {
+// purlOf is a package's package URL: pkg:rpm/[<distribution>/]<name>@<version>-<release>?arch=<arch>
+// [&epoch=<epoch>], with the distribution's namespace and release (distro=rocky-linux-9) when the repository holding
+// it has one, and the source package (upstream=openssl) when it is not the package itself and has the same version
+// and release: Rocky Linux advisories name source packages in older records.
+func purlOf(name, epoch, version, release, arch, sourceRPM string, d repo.Distro) string {
 	q := packageurl.Qualifiers{}
 	if arch != "" {
 		q = append(q, packageurl.Qualifier{Key: "arch", Value: arch})
 	}
+	if d.ID != "" {
+		q = append(q, packageurl.Qualifier{Key: "distro", Value: d.Qualifier()})
+	}
 	if epoch != "" && epoch != "0" {
 		q = append(q, packageurl.Qualifier{Key: "epoch", Value: epoch})
+	}
+	// Only a source of the same version and release: the epoch of a source RPM is not in its file name, and a
+	// subpackage with a version of its own (perl-Carp from perl) cannot be compared with the source's advisories.
+	if src, sv, sr, _, ok := splitFile(sourceRPM); ok && src != name && sv == version && sr == release {
+		q = append(q, packageurl.Qualifier{Key: "upstream", Value: src})
 	}
 	v := version
 	if release != "" {
 		v += "-" + release
 	}
-	return packageurl.NewPackageURL("rpm", "", name, v, q, "").ToString()
+	return packageurl.NewPackageURL("rpm", d.Namespace(), name, v, q, "").ToString()
+}
+
+// distroOf is the distribution release of the repository holding a package, if it is set.
+func distroOf(rp *repo.Repository) repo.Distro {
+	d, _ := rp.Distribution()
+	return d
+}
+
+// place derives the package URL of a stored package again from its header when it does not fit the repository
+// holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without a
+// primary.xml listing it (its file name has no epoch). When the repository has a distribution and the header cannot
+// be read, it refuses a package that
+// cannot be checked rather than serve it unchecked, when strict (the gate blocks downloads through the repository
+// asked for); otherwise it is served with the package URL it has.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact, strict bool) (*artifact.Artifact, error) {
+	d, hasDist := rp.Distribution()
+	if !strings.HasSuffix(a.Path, ".rpm") || !format.PURLStale(a.PURL, d.Qualifier()) {
+		return a, nil
+	}
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err == nil {
+		var m *pkgMeta
+		m, err = readPackage(rc)
+		_ = rc.Close()
+		if err == nil {
+			return h.svc.SetPURL(ctx, a, purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch, m.SourceRPM, d)), nil
+		}
+	}
+	if hasDist && strict {
+		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its header: %v", a.Path, err) //nolint:errorlint // reported, not matched
+	}
+	return a, nil
 }
 
 // upload stores a package in a directory, named by its header (<name>-<version>-<release>.<arch>.rpm). The same
@@ -103,7 +145,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/x-rpm",
 			Overwrite: target.Local.AllowOverwrite, Metadata: b,
-			Package:    &artifact.Package{PURL: purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch)},
+			Package:    &artifact.Package{PURL: purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch, m.SourceRPM, distroOf(target))},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)
@@ -202,16 +244,24 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 
 // resolve finds a package in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
 // repository, a remote member never serves a package whose name a local member hosts (dependency confusion).
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly bool) (*artifact.Artifact, error) {
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly, strict bool) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
-		return h.svc.Artifacts.Get(ctx, rp.ID, p)
+		a, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remotePackage(ctx, rp, p)
+		a, err := h.remotePackage(ctx, rp, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
@@ -232,7 +282,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, m, p, depth+1, localOnly)
+			a, err := h.resolve(r, m, p, depth+1, localOnly, strict)
 			if err == nil {
 				return a, nil
 			}
@@ -258,7 +308,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	a, err := h.resolve(r, rp, p, 0, false)
+	a, err := h.resolve(r, rp, p, 0, false, h.svc.RefuseUnchecked(rp))
 	if err != nil {
 		h.fail(w, err)
 		return

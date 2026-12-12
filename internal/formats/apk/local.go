@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/package-url/packageurl-go"
@@ -25,13 +28,70 @@ type meta struct {
 	Entry entry `json:"entry"`
 }
 
-// purlOf is a package's package URL, without a distribution release (the vulnerability gate cannot place it).
-func purlOf(name, version, arch string) string {
-	var q packageurl.Qualifiers
+// purlOf is a package's package URL: pkg:apk/alpine/<name>@<version>?arch=<arch>, with the Alpine release
+// (distro=alpine-3.18) and the origin package (upstream=openssl) when it is not the package itself: Alpine
+// advisories name origin packages. The release is the repository's distribution, or else the branch the package
+// is under (v3.18/main/x86_64/...); without either the vulnerability gate cannot place the package.
+func purlOf(name, version, arch, origin string, rp *repo.Repository, p string) string {
+	q := map[string]string{}
 	if arch != "" {
-		q = packageurl.QualifiersFromMap(map[string]string{"arch": arch})
+		q["arch"] = arch
 	}
-	return packageurl.NewPackageURL("apk", "alpine", name, version, q, "").ToString()
+	if d, ok := distroOf(rp, p); ok {
+		q["distro"] = d.Qualifier()
+	}
+	if origin != "" && origin != name && nameRE.MatchString(origin) {
+		q["upstream"] = origin
+	}
+	return packageurl.NewPackageURL("apk", "alpine", name, version, packageurl.QualifiersFromMap(q), "").ToString()
+}
+
+// branchRE matches a release branch (v3.18), the first segment of a package's path.
+var branchRE = regexp.MustCompile(`^v\d+\.\d+$`)
+
+// distroOf is the Alpine release of a package at path p in repository rp: the repository's distribution, or else
+// the release branch the path starts with, or a remote's URL ends with (https://mirror.example.org/alpine/v3.18);
+// not edge, which has no advisories of its own.
+func distroOf(rp *repo.Repository, p string) (repo.Distro, bool) {
+	if d, ok := rp.Distribution(); ok {
+		return d, true
+	}
+	branch, _, _ := strings.Cut(p, "/")
+	if !branchRE.MatchString(branch) && rp.Remote != nil {
+		if u, err := url.Parse(rp.Remote.URL); err == nil {
+			branch = path.Base(u.Path)
+		}
+	}
+	if branchRE.MatchString(branch) {
+		return repo.Distro{ID: "alpine", Release: branch}, true
+	}
+	return repo.Distro{}, false
+}
+
+// place derives the package URL of a stored package again from its .PKGINFO when it does not fit the repository
+// holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without an index
+// listing it. When the package has a release and its .PKGINFO cannot be read, it refuses a package that
+// cannot be checked rather than serve it unchecked, when strict (the gate blocks downloads through the repository
+// asked for); otherwise it is served with the package URL it has.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact, strict bool) (*artifact.Artifact, error) {
+	d, placed := distroOf(rp, a.Path)
+	if !strings.HasSuffix(a.Path, ".apk") || !format.PURLStale(a.PURL, d.Qualifier()) {
+		return a, nil
+	}
+	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
+	if err == nil {
+		var info *pkgInfo
+		info, err = readPackage(rc)
+		_ = rc.Close()
+		if err == nil && nameRE.MatchString(info.get("pkgname")) && versionRE.MatchString(info.get("pkgver")) {
+			return h.svc.SetPURL(ctx, a, purlOf(info.get("pkgname"), info.get("pkgver"), info.get("arch"),
+				info.get("origin"), rp, a.Path)), nil
+		}
+	}
+	if placed && strict {
+		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its .PKGINFO: %v", a.Path, err) //nolint:errorlint // reported, not matched
+	}
+	return a, nil
 }
 
 // upload stores a package in a branch and component, under its architecture (noarch packages under "noarch").
@@ -104,7 +164,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/vnd.apk",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(name, version, arch)},
+			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(name, version, arch, info.get("origin"), target, p)},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)
@@ -202,7 +262,7 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 
 // resolve finds a package in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
 // repository, a remote member never serves a package whose name a local member hosts (dependency confusion).
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly bool) (*artifact.Artifact, error) {
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly, strict bool) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
@@ -213,12 +273,19 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			}
 			a, err = h.svc.Artifacts.Get(ctx, rp.ID, np)
 		}
-		return a, err
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remotePackage(ctx, rp, p)
+		a, err := h.remotePackage(ctx, rp, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.place(ctx, rp, a, strict)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
@@ -239,7 +306,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, m, p, depth+1, localOnly)
+			a, err := h.resolve(r, m, p, depth+1, localOnly, strict)
 			if err == nil {
 				return a, nil
 			}
@@ -265,7 +332,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	a, err := h.resolve(r, rp, p, 0, false)
+	a, err := h.resolve(r, rp, p, 0, false, h.svc.RefuseUnchecked(rp))
 	if err != nil {
 		h.fail(w, err)
 		return

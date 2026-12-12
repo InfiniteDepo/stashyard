@@ -5,11 +5,13 @@ package vuln
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -33,6 +35,15 @@ func TestParsePURL(t *testing.T) {
 		// The epoch qualifier becomes part of the version, as OSV writes RPM versions.
 		"pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "1:3.0.7-27.el9"},
 		"pkg:rpm/almalinux/bash@5.1.8-9.el9?distro=almalinux-9&epoch=0":     {Ecosystem: "AlmaLinux:9", Name: "bash", Version: "5.1.8-9.el9"},
+		// The upstream qualifier names the source package, which Debian, Ubuntu and Alpine advisories key on; rpm
+		// also takes a source RPM file name, as other tools write it.
+		"pkg:deb/debian/libssl3@3.0.11-1?distro=debian-12&upstream=openssl":                                  {Ecosystem: "Debian:12", Name: "libssl3", Source: "openssl", Version: "3.0.11-1"},
+		"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12&upstream=openssl":                                  {Ecosystem: "Debian:12", Name: "openssl", Version: "3.0.11-1"},
+		"pkg:deb/debian/gcc@4:12.2.0-3?distro=debian-12&upstream=gcc-defaults%401.203":                       {Ecosystem: "Debian:12", Name: "gcc", Source: "gcc-defaults", SourceVersion: "1.203", Version: "4:12.2.0-3"},
+		"pkg:deb/debian/openssl@3.0.11-1%2Bb1?distro=debian-12&upstream=openssl%403.0.11-1":                  {Ecosystem: "Debian:12", Name: "openssl", Source: "openssl", SourceVersion: "3.0.11-1", Version: "3.0.11-1+b1"},
+		"pkg:apk/alpine/libcrypto3@3.1.4-r0?distro=alpine-3.18&upstream=openssl":                             {Ecosystem: "Alpine:v3.18", Name: "libcrypto3", Source: "openssl", Version: "3.1.4-r0"},
+		"pkg:rpm/rocky-linux/openssl-libs@3.0.7-1.el9?distro=rocky-linux-9&upstream=openssl":                 {Ecosystem: "Rocky Linux:9", Name: "openssl-libs", Source: "openssl", Version: "3.0.7-1.el9"},
+		"pkg:rpm/almalinux/openssl-libs@3.0.7-1.el9?distro=almalinux-9&upstream=openssl-3.0.7-1.el9.src.rpm": {Ecosystem: "AlmaLinux:9", Name: "openssl-libs", Source: "openssl", Version: "3.0.7-1.el9"},
 		// Package URLs lower-case golang namespaces; names are compared in lower case.
 		"pkg:golang/github.com/BurntSushi/toml@v1.3.2": {Ecosystem: "Go", Name: "github.com/burntsushi/toml", Version: "v1.3.2"},
 	}
@@ -55,6 +66,31 @@ func TestParsePURL(t *testing.T) {
 	}
 	if _, err := ParsePURL("pkg:generic/x@1"); !errors.Is(err, ErrUnsupported) {
 		t.Errorf("generic: %v, want ErrUnsupported", err)
+	}
+}
+
+// TestMatchNames checks which package names a distribution package's advisories are looked up by: the source
+// package for Debian, Ubuntu and Alpine (whose advisories name source packages), and both the binary and the
+// source package for RPM distributions (Rocky Linux names either, AlmaLinux binary packages).
+func TestMatchNames(t *testing.T) {
+	for in, want := range map[string][]string{
+		"pkg:deb/debian/libssl3@3.0.11-1?distro=debian-12&upstream=openssl":                  {"openssl"},
+		"pkg:deb/ubuntu/libssl3@3.0.2-0ubuntu1?distro=ubuntu-22.04&upstream=openssl":         {"openssl"},
+		"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12":                                   {"openssl"},
+		"pkg:apk/alpine/libcrypto3@3.1.4-r0?distro=alpine-3.18&upstream=openssl":             {"openssl"},
+		"pkg:apk/alpine/busybox@1.36.1-r0?distro=alpine-3.18":                                {"busybox"},
+		"pkg:rpm/rocky-linux/openssl-libs@3.0.7-1.el9?distro=rocky-linux-9&upstream=openssl": {"openssl-libs", "openssl"},
+		"pkg:rpm/almalinux/openssl-libs@3.0.7-1.el9?distro=almalinux-9&upstream=openssl":     {"openssl-libs", "openssl"},
+		"pkg:rpm/almalinux/openssl@3.0.7-1.el9?distro=almalinux-9":                           {"openssl"},
+		"pkg:npm/lodash@4.17.20?upstream=other":                                              {"lodash"},
+	} {
+		p, err := ParsePURL(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.matchNames(); !slices.Equal(got, want) {
+			t.Errorf("%s: matchNames = %v, want %v", in, got, want)
+		}
 	}
 }
 
@@ -522,5 +558,20 @@ func TestCRANVersionOrder(t *testing.T) {
 	}
 	if IsPrerelease("CRAN", "1.0-1") {
 		t.Error("1.0-1 is a CRAN release")
+	}
+}
+
+// TestUnplacedLog checks the warning for a distribution package the gate cannot check says what to do: set the
+// repository's distribution only when its package URL names none.
+func TestUnplacedLog(t *testing.T) {
+	var buf strings.Builder
+	g := &Gate{opts: Options{Logger: slog.New(slog.NewTextHandler(&buf, nil))}, now: time.Now}
+	g.unplaced(&repo.Repository{Name: "nodist"}, &artifact.Artifact{Path: "a.deb", PURL: "pkg:deb/debian/a@1.0?arch=all"})
+	g.unplaced(&repo.Repository{Name: "dist"}, &artifact.Artifact{Path: "b.deb", PURL: "pkg:deb/debian/b?arch=all&distro=debian-12"})
+	g.unplaced(&repo.Repository{Name: "dist"}, &artifact.Artifact{Path: "c.deb", PURL: "pkg:deb/debian/c?arch=all&distro=debian-12"})
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "set the distribution") || strings.Contains(lines[1], "set the distribution") ||
+		!strings.Contains(lines[1], "no version") {
+		t.Errorf("log:\n%s", buf.String())
 	}
 }

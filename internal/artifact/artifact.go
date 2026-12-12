@@ -278,6 +278,17 @@ func (s *Store) SetMetadata(ctx context.Context, repoID int64, path, digest stri
 	return a, err
 }
 
+// SetPURL replaces the package URL of the artifact at path, if it still holds digest, without touching its
+// content or timestamps. The package URL is derived from the content, so a held artifact is changed too.
+func (s *Store) SetPURL(ctx context.Context, repoID int64, path, digest, purl string) (*Artifact, error) {
+	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET purl = nullif($4, '')
+		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 RETURNING `+columns, repoID, path, digest, purl))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
+	}
+	return a, err
+}
+
 // SetLegalHold places or releases a legal hold on the artifact at path.
 func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
 	var a *Artifact

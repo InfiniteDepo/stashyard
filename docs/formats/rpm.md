@@ -29,9 +29,10 @@ gpgkey=file:///etc/pki/rpm-gpg/stashyard.asc
 ```sh
 TOKEN=...   # an admin API key, or the bootstrap token
 API=https://registry.example.org/api/v1/repositories
-curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"rpm-local","format":"rpm","kind":"local"}'
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"rpm-local","format":"rpm","kind":"local",
+  "local":{"distribution":"rocky:9"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"rocky-baseos","format":"rpm","kind":"remote",
-  "remote":{"url":"https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os"}}'
+  "remote":{"url":"https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os","distribution":"rocky:9"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"rpms","format":"rpm","kind":"virtual",
   "virtual":{"members":["rpm-local","rocky-baseos"],"defaultDeploy":"rpm-local"}}'
 ```
@@ -40,6 +41,10 @@ A remote's URL is the upstream repository's base URL (where `repodata/` is), as 
 names it; a remote can also serve directories below it. Mirror lists and metalinks are not followed: name a
 mirror. A private repository authenticates with `remote.username` and `remote.password` (HTTP basic auth).
 `remote.include` and `remote.exclude` match paths below the base (`Packages/**`, `repodata/**`).
+
+Set `local.distribution` or `remote.distribution` (`rocky:9`, `almalinux:9`) to the release the repository's
+packages are for: the vulnerability gate cannot check `.rpm` packages without it (see
+[Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)).
 
 A virtual repository's directory merges the same directory of each member: with remotes of different upstream
 repositories (BaseOS and AppStream), the virtual repository's root merges their roots.
@@ -125,8 +130,10 @@ _rpm/trusted.gpg                                a remote's trusted keyring
 ```
 
 A package's header information (dependencies, files, the newest ten changelog entries) is its metadata. Its
-package URL is `pkg:rpm/<name>@<version>-<release>?arch=<arch>` (with `&epoch=<epoch>` when it has one),
-without a distribution, so the vulnerability gate has no advisories for it; cleanup orders its versions by RPM
+package URL is `pkg:rpm/<rocky-linux|almalinux>/<name>@<version>-<release>?arch=<arch>&distro=<rocky-linux-9>`
+(with `&epoch=<epoch>` when it has one, and `&upstream=<source package>` when its source RPM has another name): the
+namespace and distro qualifier come from the repository's `distribution`, without which the package URL is
+`pkg:rpm/<name>@...` and the vulnerability gate has no advisories for it; cleanup orders its versions by RPM
 version rules, and rules that keep the newest versions keep them in each directory and architecture. A remote's
 packages fetched without a listing `primary.xml` (one of the remote's root, or of a directory whose metadata was
 read through the remote) cannot be checked: they are cached for `remote.metadataTTL` only, and checked once a

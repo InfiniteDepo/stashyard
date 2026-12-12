@@ -111,6 +111,13 @@ var (
 		Namespace: namespace, Name: "vuln_gate_decisions_total",
 		Help: "Vulnerability gate decisions on downloads by repository and outcome (allowed, reported, blocked, error).",
 	}, []string{"repository", "outcome"})
+	// VulnUnplaced counts downloads of distribution packages the vulnerability gate could not check.
+	VulnUnplaced = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "vuln_gate_unplaced_total",
+		Help: "Downloads of distribution packages (deb, apk, rpm) the vulnerability gate could not check, as their " +
+			"package URL names no distribution release, by repository and package type. Set the distribution of the " +
+			"repository that holds them.",
+	}, []string{"repository", "type"})
 	// VulnScanDuration observes container image scans.
 	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
@@ -123,5 +130,6 @@ var (
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
-	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnScanDuration,
+	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
+	VulnScanDuration,
 }

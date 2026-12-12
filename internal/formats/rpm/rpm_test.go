@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/infinitedepo/stashyard/internal/formats/rpm/rpmtest"
+	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 func TestReadPackage(t *testing.T) {
@@ -107,7 +110,8 @@ func TestMetadataRoundTrip(t *testing.T) {
 	}
 	p := got[0]
 	if p.Name != "hello" || p.Version.Rel != "1" || p.Checksum.Value != l.pkgid || p.Size.Package != int64(len(pkg)) ||
-		p.Location.Href != l.href || len(p.Provides) != 2 || p.Provides[1].Name != "libhello.so.1()(64bit)" {
+		p.Location.Href != l.href || len(p.Provides) != 2 || p.Provides[1].Name != "libhello.so.1()(64bit)" ||
+		p.SourceRPM != "hello-1.0-1.src.rpm" {
 		t.Errorf("parsed %+v", p)
 	}
 	inner := string(p.Inner)
@@ -163,4 +167,39 @@ func TestValidDir(t *testing.T) {
 // tags are a small package's header, with the provides a few tests check.
 func tags(name, version, release, arch string) []rpmtest.Tag {
 	return rpmtest.Tags(name, version, release, arch, "libhello.so.1()(64bit)")
+}
+
+// TestPURLPlacesPackages checks that a repository's distribution and a package's source RPM make package URLs the
+// vulnerability gate matches against Rocky Linux and AlmaLinux advisories.
+func TestPURLPlacesPackages(t *testing.T) {
+	for _, tc := range []struct {
+		dist, purl, eco string
+	}{
+		{"rocky:9", "pkg:rpm/rocky-linux/openssl-libs@3.0.7-27.el9?arch=x86_64&distro=rocky-linux-9&epoch=1&upstream=openssl", "Rocky Linux:9"},
+		{"almalinux:8", "pkg:rpm/almalinux/openssl-libs@3.0.7-27.el9?arch=x86_64&distro=almalinux-8&epoch=1&upstream=openssl", "AlmaLinux:8"},
+	} {
+		d, err := repo.ParseDistribution("rpm", tc.dist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := purlOf("openssl-libs", "1", "3.0.7", "27.el9", "x86_64", "openssl-3.0.7-27.el9.src.rpm", d)
+		if got != tc.purl {
+			t.Errorf("purlOf(%s) = %s, want %s", tc.dist, got, tc.purl)
+		}
+		pkg, err := vuln.ParsePURL(got)
+		if err != nil || pkg.Ecosystem != tc.eco || pkg.Name != "openssl-libs" || pkg.Source != "openssl" || pkg.Version != "1:3.0.7-27.el9" {
+			t.Errorf("ParsePURL(%s) = %+v, %v", got, pkg, err)
+		}
+	}
+	// A subpackage with a version of its own names no upstream: its source's advisories have the source's versions.
+	d, _ := repo.ParseDistribution("rpm", "rocky:9")
+	if got := purlOf("perl-Carp", "", "1.50", "460.el9", "noarch", "perl-5.32.1-480.el9.src.rpm", d); strings.Contains(got, "upstream") {
+		t.Errorf("subpackage purl = %s", got)
+	}
+	// The source package itself names no upstream; without a distribution the gate cannot place a package.
+	if got := purlOf("openssl", "", "3.0.7", "27.el9", "x86_64", "openssl-3.0.7-27.el9.src.rpm", repo.Distro{}); got != "pkg:rpm/openssl@3.0.7-27.el9?arch=x86_64" {
+		t.Errorf("purl = %s", got)
+	} else if _, err := vuln.ParsePURL(got); !errors.Is(err, vuln.ErrUnsupported) {
+		t.Errorf("unplaced purl: %v", err)
+	}
 }

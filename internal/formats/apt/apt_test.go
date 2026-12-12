@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,6 +18,9 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 func tarOf(t *testing.T, files map[string]string) []byte {
@@ -123,8 +127,52 @@ func TestPoolPathAndNames(t *testing.T) {
 			t.Errorf("splitDebName(%q) accepted", bad)
 		}
 	}
-	if got := purlOf(paragraph{{"Package", "hello"}, {"Version", "1:1.0"}, {"Architecture", "amd64"}}); got != "pkg:deb/debian/hello@1:1.0?arch=amd64" {
+	if got := purlOf(paragraph{{"Package", "hello"}, {"Version", "1:1.0"}, {"Architecture", "amd64"}}, repo.Distro{}); got != "pkg:deb/debian/hello@1:1.0?arch=amd64" {
 		t.Errorf("purl = %s", got)
+	}
+}
+
+// TestPURLPlacesPackages checks that a repository's distribution and a package's source make package URLs the
+// vulnerability gate can match against Debian and Ubuntu advisories, which name source packages.
+func TestPURLPlacesPackages(t *testing.T) {
+	for _, tc := range []struct {
+		dist                   string
+		c                      paragraph
+		purl, eco, src, srcVer string
+	}{
+		{"debian:12", paragraph{{"Package", "libssl3"}, {"Source", "openssl (3.0.11-1)"}, {"Version", "3.0.11-1~deb12u2"}, {"Architecture", "amd64"}},
+			"pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12&upstream=openssl%403.0.11-1", "Debian:12", "openssl", "3.0.11-1"},
+		{"debian:12", paragraph{{"Package", "libssl3"}, {"Source", "openssl"}, {"Version", "3.0.11-1"}, {"Architecture", "amd64"}},
+			"pkg:deb/debian/libssl3@3.0.11-1?arch=amd64&distro=debian-12&upstream=openssl", "Debian:12", "openssl", ""},
+		// The source version is kept where it differs: gcc 4:12.2.0-3 is built from gcc-defaults 1.203.
+		{"debian:12", paragraph{{"Package", "gcc"}, {"Source", "gcc-defaults (1.203)"}, {"Version", "4:12.2.0-3"}, {"Architecture", "amd64"}},
+			"pkg:deb/debian/gcc@4:12.2.0-3?arch=amd64&distro=debian-12&upstream=gcc-defaults%401.203", "Debian:12", "gcc-defaults", "1.203"},
+		// A binNMU: the package's own source, at another version.
+		{"debian:12", paragraph{{"Package", "openssl"}, {"Source", "openssl (3.0.11-1)"}, {"Version", "3.0.11-1+b1"}, {"Architecture", "amd64"}},
+			"pkg:deb/debian/openssl@3.0.11-1%2Bb1?arch=amd64&distro=debian-12&upstream=openssl%403.0.11-1", "Debian:12", "openssl", "3.0.11-1"},
+		{"debian:bookworm", paragraph{{"Package", "openssl"}, {"Source", "openssl"}, {"Version", "3.0.11-1"}, {"Architecture", "amd64"}},
+			"pkg:deb/debian/openssl@3.0.11-1?arch=amd64&distro=debian-bookworm", "Debian:12", "", ""},
+		{"ubuntu:22.04", paragraph{{"Package", "libssl3"}, {"Source", "openssl"}, {"Version", "3.0.2-0ubuntu1.10"}, {"Architecture", "arm64"}},
+			"pkg:deb/ubuntu/libssl3@3.0.2-0ubuntu1.10?arch=arm64&distro=ubuntu-22.04&upstream=openssl", "Ubuntu:22.04", "openssl", ""},
+		{"debian:12", paragraph{{"Package", "hello"}, {"Version", "1.0"}, {"Architecture", "all"}},
+			"pkg:deb/debian/hello@1.0?arch=all&distro=debian-12", "Debian:12", "", ""},
+	} {
+		d, err := repo.ParseDistribution("apt", tc.dist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := purlOf(tc.c, d)
+		if got != tc.purl {
+			t.Errorf("purlOf(%s) = %s, want %s", tc.dist, got, tc.purl)
+		}
+		pkg, err := vuln.ParsePURL(got)
+		if err != nil || pkg.Ecosystem != tc.eco || pkg.Source != tc.src || pkg.SourceVersion != tc.srcVer {
+			t.Errorf("ParsePURL(%s) = %+v, %v", got, pkg, err)
+		}
+	}
+	// Without a distribution the gate cannot place the package.
+	if _, err := vuln.ParsePURL(purlOf(paragraph{{"Package", "hello"}, {"Version", "1.0"}, {"Architecture", "all"}}, repo.Distro{})); !errors.Is(err, vuln.ErrUnsupported) {
+		t.Errorf("unplaced purl: %v", err)
 	}
 }
 

@@ -13,8 +13,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // buildPackage builds an apk v2 package as abuild does: [signature,] control (.PKGINFO), data; it returns the
@@ -225,5 +229,49 @@ func TestSignedIndexStructure(t *testing.T) {
 	big := strings.Repeat("x", 600<<10)
 	if _, err := readSignedIndex(cat(member(false, ".SIGN.RSA256.test.rsa.pub", "x"), member(false, "a", big), member(true, "APKINDEX", big)), 1<<20); err == nil {
 		t.Error("sections over the shared budget were accepted")
+	}
+}
+
+// TestPURLPlacesPackages checks that the release (configured, or inferred from the branch in the path or a remote's
+// URL) and the origin package make package URLs the vulnerability gate matches against Alpine advisories, which name
+// origin packages.
+func TestPURLPlacesPackages(t *testing.T) {
+	local := &repo.Repository{Name: "apk-local", Format: "apk", Kind: repo.Local, Local: &repo.LocalConfig{}}
+	configured := &repo.Repository{Name: "apk-318", Format: "apk", Kind: repo.Local,
+		Local: &repo.LocalConfig{Distribution: "alpine:v3.18"}}
+	branchURL := &repo.Repository{Name: "apk-remote", Format: "apk", Kind: repo.Remote,
+		Remote: &repo.RemoteConfig{URL: "https://mirror.example.org/alpine/v3.19/"}}
+	for _, tc := range []struct {
+		rp                      *repo.Repository
+		origin, path, purl, eco string
+	}{
+		{local, "openssl", "v3.18/main/x86_64/libcrypto3-3.1.4-r0.apk",
+			"pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.18&upstream=openssl", "Alpine:v3.18"},
+		{configured, "openssl", "edge/main/x86_64/libcrypto3-3.1.4-r0.apk",
+			"pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.18&upstream=openssl", "Alpine:v3.18"},
+		{configured, "libcrypto3", "v3.20/main/x86_64/libcrypto3-3.1.4-r0.apk", // the configured release wins
+			"pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.18", "Alpine:v3.18"},
+		{branchURL, "", "main/x86_64/libcrypto3-3.1.4-r0.apk",
+			"pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.19", "Alpine:v3.19"},
+	} {
+		got := purlOf("libcrypto3", "3.1.4-r0", "x86_64", tc.origin, tc.rp, tc.path)
+		if got != tc.purl {
+			t.Errorf("purlOf(%s, %s) = %s, want %s", tc.rp.Name, tc.path, got, tc.purl)
+			continue
+		}
+		pkg, err := vuln.ParsePURL(got)
+		wantSrc := tc.origin
+		if wantSrc == "libcrypto3" {
+			wantSrc = ""
+		}
+		if err != nil || pkg.Ecosystem != tc.eco || pkg.Source != wantSrc {
+			t.Errorf("ParsePURL(%s) = %+v, %v", got, pkg, err)
+		}
+	}
+	// Without a release (edge, or no branch) the gate cannot place the package.
+	for _, p := range []string{"edge/main/x86_64/x-1.0-r0.apk", "main/x86_64/x-1.0-r0.apk"} {
+		if _, err := vuln.ParsePURL(purlOf("x", "1.0-r0", "x86_64", "", local, p)); !errors.Is(err, vuln.ErrUnsupported) {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

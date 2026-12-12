@@ -10,7 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
+
+	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/cache"
@@ -49,6 +52,8 @@ type Gate struct {
 	excs  *cache.Cache[[]*Exception]
 	scans *imageScans
 	now   func() time.Time
+	// unplacedLog holds when an unchecked distribution package was last logged, by repository name.
+	unplacedLog sync.Map
 }
 
 // NewGate returns a Gate. With a bus, cached advisories and exceptions are dropped on changes from any node.
@@ -102,16 +107,29 @@ func (g *Gate) Policy(rp *repo.Repository) Policy { return Effective(g.opts.Poli
 
 // Findings returns the known vulnerabilities of a package version, merged by alias, most severe first.
 func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
-	key := pkg.Ecosystem + "\x00" + pkg.Name
-	cands, ok := g.cands.Get(key)
-	if !ok {
-		var err error
-		if cands, err = g.store.candidates(ctx, pkg.Ecosystem, pkg.Name); err != nil {
-			return nil, err
+	var all []candidate
+	for _, name := range pkg.matchNames() {
+		key := pkg.Ecosystem + "\x00" + name
+		// A source package's advisories hold source versions, which may differ from the binary's (gcc 4:12.2.0-3
+		// is built from gcc-defaults 1.203).
+		version := ""
+		if name == pkg.Source && pkg.SourceVersion != "" {
+			version = pkg.SourceVersion
 		}
-		g.cands.Set(key, cands)
+		cands, ok := g.cands.Get(key)
+		if !ok {
+			var err error
+			if cands, err = g.store.candidates(ctx, pkg.Ecosystem, name); err != nil {
+				return nil, err
+			}
+			g.cands.Set(key, cands)
+		}
+		for _, c := range cands { // an advisory naming both the binary and its source merges into one finding
+			c.version = version
+			all = append(all, c)
+		}
 	}
-	return match(cands, pkg.Version), nil
+	return match(all, pkg.Version), nil
 }
 
 // PackageAdvisories returns every advisory naming a package in an ecosystem, whatever its version, once each with
@@ -199,7 +217,36 @@ func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artif
 		(g.scans == nil || !IsScannedImage(a.ContentType))) {
 		return nil, nil
 	}
-	return g.Evaluate(ctx, rp, SubjectOf(rp, a))
+	s := SubjectOf(rp, a)
+	if s.Package == nil && a.PURL != "" {
+		g.unplaced(rp, a)
+	}
+	return g.Evaluate(ctx, rp, s)
+}
+
+// distroTypes are the package URL types of distribution packages, whose advisories are per release.
+var distroTypes = map[string]bool{"deb": true, "apk": true, "rpm": true}
+
+// unplaced counts, and logs (once an hour per repository), a download of a distribution package whose package URL
+// names no release: the gate has no advisories for it, so it is served unchecked.
+func (g *Gate) unplaced(rp *repo.Repository, a *artifact.Artifact) {
+	p, err := packageurl.FromString(a.PURL)
+	if err != nil || !distroTypes[p.Type] {
+		return
+	}
+	metrics.VulnUnplaced.WithLabelValues(rp.Name, p.Type).Inc()
+	now := g.now()
+	if last, ok := g.unplacedLog.Load(rp.Name); ok && now.Sub(last.(time.Time)) < time.Hour {
+		return
+	}
+	g.unplacedLog.Store(rp.Name, now)
+	why := "its package URL names no distribution release; set the distribution of the repository that holds it"
+	if p.Qualifiers.Map()["distro"] != "" {
+		why = "its package URL names a release, but no version or a release without advisories"
+	}
+	g.opts.Logger.Warn("vulnerability gate cannot check a distribution package: "+why+" (served unchecked; "+
+		"further ones in this repository are only counted, in stashyard_vuln_gate_unplaced_total, for an hour)",
+		"repository", rp.Name, "path", a.Path, "purl", a.PURL)
 }
 
 // blockedBody is the 403 response for a blocked download.
