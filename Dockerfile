@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -o /out/stashyard ./cmd/stashyard
 
 # Trivy (Apache-2.0) scans container images before their manifests are first served (docs/vulnerabilities.md).
-FROM aquasec/trivy:0.69.1 AS trivy
+FROM aquasec/trivy:0.77.0 AS trivy
 
 # Minimal, non-root runtime: no shell, no package manager.
 FROM gcr.io/distroless/static-debian12:nonroot

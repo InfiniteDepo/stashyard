@@ -898,6 +898,7 @@ paths:
       summary: An exception request
       responses:
         "200": {description: Request, content: {application/json: {schema: {$ref: "#/components/schemas/VulnExceptionRequest"}}}}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/vulnerabilities/exception-requests/{id}/approve:
     parameters:
