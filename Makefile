@@ -67,7 +67,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha test-registry test-k8s live-up test-live fuzz perf bench
+.PHONY: services test-integration compose-up compose-down test-ha test-ha-upgrade test-registry test-k8s live-up test-live fuzz perf bench
 
 PERF_DB = postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable
 
@@ -95,6 +95,9 @@ compose-down: ## Stop the compose stack and delete its volumes
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
 
+test-ha-upgrade: ## Rolling upgrade under load from BASE (default origin/main) to this checkout, on the compose stack
+	GO=$(GO) scripts/ha-upgrade.sh $(or $(BASE),origin/main)
+
 test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs kind, kubectl and helm)
 	test/k8s/smoke.sh
 
@@ -107,7 +110,7 @@ live-up: ## Start the compose stack with the recording proxy for the live upstre
 test-live: ## Run the live upstream tests against the stack from live-up (LIVE_SET=full for every package, LIVE_FORMATS=go,cargo to pick formats)
 	STASHYARD_LIVE_SET=$(or $(LIVE_SET),pr) STASHYARD_LIVE_FORMATS=$(LIVE_FORMATS) $(GO) test -tags live -count=1 -timeout 60m -v ./test/live/...
 
-test-registry: ## Run the OCI conformance suite and every package client test against the compose stack
+test-registry: ## Run the OCI conformance suite, every package client test and the Set me up snippets against the compose stack
 	test/registry/run.sh
 	test/clients/npm.sh
 	test/clients/maven.sh
@@ -132,6 +135,7 @@ test-registry: ## Run the OCI conformance suite and every package client test ag
 	test/clients/gitlfs.sh
 	test/clients/ansible.sh
 	test/clients/vagrant.sh
+	test/clients/snippets.sh
 
 .PHONY: dev e2e e2e-up e2e-down
 

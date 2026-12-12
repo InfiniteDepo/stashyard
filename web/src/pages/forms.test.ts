@@ -5,7 +5,7 @@ import { crumbs } from "./Browse";
 import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
 import { draftOf, repositoryOf } from "./RepositoryForm";
 import { bodyOf, draftFrom, requestLink } from "./Security";
-import { snippets } from "./SetMeUp";
+import { snippets } from "../snippets";
 
 describe("cleanup policy form", () => {
   it("round-trips a policy", () => {
