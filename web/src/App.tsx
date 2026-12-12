@@ -6,7 +6,7 @@ import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
 import { Link, match, navigate, useLocation } from "./router";
-import { applyTheme, savedTheme, type Theme } from "./theme";
+import { useTheme, type Theme } from "./theme";
 import type { Me } from "./types";
 import { Login } from "./pages/Login";
 import { Home } from "./pages/Home";
@@ -99,7 +99,7 @@ function Layout() {
   // The mobile menu is open for the page it was opened on, so navigating closes it.
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const menuOpen = menuFor === loc.path;
-  const [theme, setTheme] = useState<Theme>(savedTheme());
+  const { theme, setTheme } = useTheme();
 
   // Move focus to the page on navigation, so screen readers announce the new page.
   const first = useRef(true);
@@ -162,15 +162,7 @@ function Layout() {
               ))}
           </ul>
           <div className="user">
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                const next = cycle[theme];
-                applyTheme(next);
-                setTheme(next);
-              }}
-            >
+            <button type="button" className="link" onClick={() => setTheme(cycle[theme])}>
               Theme: {theme}
             </button>
             <Link to="/account">{me.username}</Link>
