@@ -37,13 +37,13 @@ type node struct {
 }
 
 // cluster starts n nodes sharing one database and one storage directory, like an HA deployment.
-func cluster(t *testing.T, n int) []*node {
+func cluster(t testing.TB, n int) []*node {
 	t.Helper()
 	return clusterWith(t, n, nil)
 }
 
 // clusterWith is cluster with a hook to adjust each node's configuration.
-func clusterWith(t *testing.T, n int, mod func(*config.Config)) []*node {
+func clusterWith(t testing.TB, n int, mod func(*config.Config)) []*node {
 	t.Helper()
 	dbURL := dbtest.URL(t)
 	dataDir := filepath.Join(t.TempDir(), "data")
@@ -95,14 +95,14 @@ type resp struct {
 	hdr  http.Header
 }
 
-func (r resp) json(t *testing.T, v any) {
+func (r resp) json(t testing.TB, v any) {
 	t.Helper()
 	if err := json.Unmarshal(r.body, v); err != nil {
 		t.Fatalf("decode %q: %v", r.body, err)
 	}
 }
 
-func do(t *testing.T, method, url string, body io.Reader, hdr map[string]string) resp {
+func do(t testing.TB, method, url string, body io.Reader, hdr map[string]string) resp {
 	t.Helper()
 	req, err := http.NewRequest(method, url, body)
 	if err != nil {
@@ -122,7 +122,7 @@ func do(t *testing.T, method, url string, body io.Reader, hdr map[string]string)
 
 var admin = map[string]string{"Authorization": "Bearer " + token}
 
-func createRepo(t *testing.T, base, body string) {
+func createRepo(t testing.TB, base, body string) {
 	t.Helper()
 	r := do(t, "POST", base+"/api/v1/repositories", strings.NewReader(body), admin)
 	if r.code != http.StatusCreated {
@@ -314,7 +314,7 @@ type upstream struct {
 	delay time.Duration
 }
 
-func newUpstream(t *testing.T) *upstream {
+func newUpstream(t testing.TB) *upstream {
 	u := &upstream{hits: map[string]int{}, files: map[string][]byte{}}
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if u.auth != "" && r.Header.Get("Authorization") != u.auth {

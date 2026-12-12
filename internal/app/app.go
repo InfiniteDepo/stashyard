@@ -443,6 +443,11 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	}
 	stopBG()
 	wg.Wait()
+	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := a.Artifacts.FlushDownloads(flushCtx); err != nil {
+		a.Log.Warn("flush download counts", "err", err)
+	}
+	cancel()
 	a.Pool.Close()
 	return err
 }

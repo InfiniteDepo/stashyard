@@ -84,6 +84,7 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 - [Configuration](docs/configuration.md)
 - [Configuration as code](docs/config-as-code.md)
 - [Observability (metrics, Grafana dashboard, tracing, health)](docs/observability.md)
+- [Performance (targets, load and memory tests, benchmarks)](docs/performance.md)
 - [Generic files](docs/formats/generic.md)
 - [Docker and OCI images](docs/formats/docker.md)
 - [npm packages](docs/formats/npm.md)

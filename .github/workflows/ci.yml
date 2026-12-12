@@ -102,6 +102,46 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
+  perf:
+    # Performance smoke (requirements §12, §13 layer 11; docs/performance.md): the load and memory tests with PR
+    # sizes, then the hot-path benchmarks of this commit and of the target branch on this same runner, failing on
+    # a large regression. The full run is in nightly.yml.
+    name: Performance smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      STASHYARD_TEST_DATABASE_URL: postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable
+      BENCH: go test -run ^$ -bench BenchmarkHotPaths -benchtime 0.5s -count 5 ./internal/app/
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL
+        run: test/perf/postgres.sh
+      - name: Load test (100 clients) and large-blob memory test (512 MiB)
+        run: go test -count=1 -timeout 10m -run '^TestPerf' -v ./internal/app/
+        env:
+          STASHYARD_PERF: "1"
+          STASHYARD_PERF_REQUESTS: "20"
+          STASHYARD_PERF_BLOB_MB: "512"
+      - name: Benchmarks (this commit)
+        run: $BENCH | tee head-bench.txt
+      - name: Benchmarks (target branch)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --depth=1 origin "$GITHUB_BASE_REF"
+          git worktree add "$RUNNER_TEMP/base" FETCH_HEAD
+          # A target branch without these benchmarks yields no baseline, and the comparison passes.
+          (cd "$RUNNER_TEMP/base" && $BENCH) > base-bench.txt || true
+      - name: Compare (fail on 2x time or 1.5x allocations)
+        run: go run ./test/perf/benchcmp base-bench.txt head-bench.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
   live:
     name: Live upstreams (npm, PyPI, Maven, OCI registries through a recording proxy)
     runs-on: ubuntu-latest
