@@ -172,6 +172,8 @@ type Auth struct {
 	Tokens     iam.TokenPolicy  `yaml:"tokens"`
 	OIDC       []sso.OIDCConfig `yaml:"oidc"`
 	SAML       []sso.SAMLConfig `yaml:"saml"`
+	// GitHub signs users in with GitHub OAuth apps (github.com or GitHub Enterprise Server).
+	GitHub []sso.GitHubConfig `yaml:"github"`
 	// LDAP signs users in with their LDAP or Active Directory password (docs/configuration.md).
 	LDAP ldapauth.Config `yaml:"ldap"`
 }
@@ -291,6 +293,19 @@ func LoadWith(path string, lookup LookupEnv, resolve SecretResolver) (Config, er
 				return Config{}, fmt.Errorf("auth.oidc %s: %w", o.Name, err)
 			}
 			o.ClientSecret = strings.TrimRight(string(b), "\r\n")
+		}
+	}
+	for i := range cfg.Auth.GitHub {
+		g := &cfg.Auth.GitHub[i]
+		if g.ClientSecretFile != "" {
+			if g.ClientSecret != "" {
+				return Config{}, fmt.Errorf("auth.github %s: set clientSecret or clientSecretFile, not both", g.Name)
+			}
+			b, err := os.ReadFile(g.ClientSecretFile)
+			if err != nil {
+				return Config{}, fmt.Errorf("auth.github %s: %w", g.Name, err)
+			}
+			g.ClientSecret = strings.TrimRight(string(b), "\r\n")
 		}
 	}
 	if err := resolveSecrets(&cfg, resolve); err != nil {

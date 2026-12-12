@@ -118,7 +118,8 @@ type harness struct {
 	audits   []string
 }
 
-func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig) *harness {
+func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig,
+	githubs ...GitHubConfig) *harness {
 	t.Helper()
 	h := &harness{store: iam.NewStore(dbtest.New(t), nil)}
 	mux := http.NewServeMux()
@@ -139,7 +140,7 @@ func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls 
 		Audit: func(_ *http.Request, actor, action, _ string, success bool, _ map[string]any) {
 			h.audits = append(h.audits, actor+" "+action+" "+map[bool]string{true: "ok", false: "failed"}[success])
 		},
-	}, oidcs, sc)
+	}, oidcs, sc, githubs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,11 +231,11 @@ func TestStateAndReturnTo(t *testing.T) {
 			t.Errorf("returnTo(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if _, err := New(Options{}, []OIDCConfig{{Name: "x"}}, nil); err == nil {
+	if _, err := New(Options{}, []OIDCConfig{{Name: "x"}}, nil, nil); err == nil {
 		t.Error("SSO without a key must fail")
 	}
 	if _, err := New(Options{Key: []byte(strings.Repeat("k", 32)), PublicURL: "https://registry.example.org"},
-		[]OIDCConfig{{Name: "Bad Name", Issuer: "https://idp.example.org", ClientID: "c"}}, nil); err == nil {
+		[]OIDCConfig{{Name: "Bad Name", Issuer: "https://idp.example.org", ClientID: "c"}}, nil, nil); err == nil {
 		t.Error("invalid provider name accepted")
 	}
 }

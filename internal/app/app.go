@@ -189,7 +189,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 				Success: success, Details: details})
 		},
 		Logger: log,
-	}, cfg.Auth.OIDC, cfg.Auth.SAML)
+	}, cfg.Auth.OIDC, cfg.Auth.SAML, cfg.Auth.GitHub)
 	if err != nil {
 		return nil, err
 	}

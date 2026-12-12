@@ -62,6 +62,7 @@ auth:
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
+  github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
     url: ""                       # STASHYARD_LDAP_URL: ldap://host:389 or ldaps://host:636; empty turns LDAP off
     startTLS: false               # STASHYARD_LDAP_START_TLS
@@ -181,7 +182,7 @@ sign-on or LDAP) to get email. A node looks for due reminders every hour.
 
 ## Single sign-on
 
-Set `server.publicURL` and `secrets.key`, then add providers. Users are created at their first sign-in; their SSO
+Set `server.publicURL` and `secrets.key`, then add providers (OpenID Connect, SAML 2.0 or GitHub). Users are created at their first sign-in; their SSO
 groups map to Stashyard groups whose `externalNames` contain the group name or id, re-synced at every sign-in.
 
 ```yaml
@@ -206,6 +207,33 @@ auth:
       nameAttribute: displayName
       groupsAttribute: groups
 ```
+
+### Sign in with GitHub
+
+GitHub has no OpenID Connect for people, so Stashyard signs in with a GitHub OAuth app directly; no OIDC bridge is
+needed. Register an OAuth app on GitHub (or GitHub Enterprise Server) with the callback URL
+`<publicURL>/api/v1/auth/github/<name>/callback`, then:
+
+```yaml
+auth:
+  github:
+    - name: github                        # default; URL-safe
+      displayName: GitHub                 # default
+      clientID: 00000000000000000000
+      clientSecretFile: /run/secrets/github-client-secret   # or clientSecret; either may be a keyvault: reference
+      url: https://github.com             # default; your GitHub Enterprise Server address otherwise
+      apiURL: https://api.github.com      # default; <url>/api/v3 for any other url
+      allowedOrganizations: [example-org] # optional: only members of one of these organizations
+      allowedTeams: [example-org/platform]  # optional: only members of one of these teams; with both, both apply
+```
+
+Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
+scopes. The user is identified by their GitHub account id, so a renamed account stays the same Stashyard user; the
+username is the GitHub login at the first sign-in. The email address is the account's **verified primary** address:
+an account without one cannot sign in, and the public profile address is never used. The user's organizations and
+teams map to groups like SSO groups: a group whose `externalNames` contain `example-org` gets every member of that
+organization, and one with `example-org/platform` the members of that team. Organizations that restrict OAuth app
+access must approve the app, or their memberships are not visible.
 
 ## LDAP and Active Directory
 
