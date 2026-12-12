@@ -126,7 +126,9 @@ With several VMs, list each one in an `upstream` block and use `/readyz` for hea
 ## Upgrades
 
 Replace `/usr/local/bin/stashyard` and run `sudo systemctl restart stashyard`. Migrations run on startup. With
-several VMs, upgrade them one at a time behind the load balancer.
+several VMs, upgrade them one at a time behind the load balancer. The old and new versions serve side by side meanwhile:
+CI replaces the nodes of a two-node stack one at a time, from the previous version to the new one, under steady
+reads and writes through the load balancer, and fails on any failed request (`scripts/ha-upgrade.sh`).
 
 ## Backups
 
