@@ -7,7 +7,11 @@
 # A snippet's placeholder names (my-package, MyLib.1.0.0.nupkg, ...) are the names of the packages built here, or are
 # replaced where the snippet names a public package. Terraform and SwiftPM reach registries over https only, so their
 # snippets are made for https://registry.example.org:8443, an nginx container that terminates TLS with a throwaway
-# certificate the clients trust.
+# certificate the clients trust. The npm, PyPI, Maven, Go and RubyGems remotes' upstreams are local repositories
+# seeded here with the public packages the blocks install (is-number 7.0.0, six 1.16.0, commons-lang3 3.17.0,
+# golang.org/x/text v0.21.0, rake 13.2.1: same names and versions, small contents of their own; for Maven, also the
+# plugins Maven itself runs, taken from Maven Central), or the public registries with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/snippets.sh            every block
 #   test/clients/snippets.sh apt conan  only these blocks (the names in the list below)
@@ -71,30 +75,36 @@ fresh() { # fresh <format>: an empty local repository snip-<format>, so the snip
 	case $code in 200 | 204 | 404) ;; *) fail "delete snip-$1: HTTP $code" ;; esac
 	repo '{"name":"snip-'"$1"'","format":"'"$1"'","kind":"local"}'
 }
+. "$(dirname "$0")/upstream.sh"
 report='"vulnerabilities":{"mode":"report-only"}'
 want npm && {
 	repo '{"name":"snip-npm-local","format":"npm","kind":"local"}'
-	repo '{"name":"snip-npm-remote","format":"npm","kind":"remote","remote":{"url":"https://registry.npmjs.org"}}'
+	REMOTE=$(remote_of npm snip-npm-upstream https://registry.npmjs.org) || exit 1
+	repo "{\"name\":\"snip-npm-remote\",\"format\":\"npm\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 	repo '{"name":"snip-npm","format":"npm","kind":"virtual","virtual":{"members":["snip-npm-local","snip-npm-remote"],"defaultDeploy":"snip-npm-local"},'"$report"'}'
 }
 { want pip || want uv; } && {
 	repo '{"name":"snip-pypi-local","format":"pypi","kind":"local"}'
-	repo '{"name":"snip-pypi-remote","format":"pypi","kind":"remote","remote":{"url":"https://pypi.org"}}'
+	REMOTE=$(remote_of pypi snip-pypi-upstream https://pypi.org) || exit 1
+	repo "{\"name\":\"snip-pypi-remote\",\"format\":\"pypi\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 	repo '{"name":"snip-pypi","format":"pypi","kind":"virtual","virtual":{"members":["snip-pypi-local","snip-pypi-remote"],"defaultDeploy":"snip-pypi-local"},'"$report"'}'
 }
 want maven && {
 	repo '{"name":"snip-maven-local","format":"maven","kind":"local","local":{"versionPolicy":"releases"}}'
-	repo '{"name":"snip-maven-remote","format":"maven","kind":"remote","remote":{"url":"https://repo.maven.apache.org/maven2"}}'
+	REMOTE=$(remote_of maven snip-maven-upstream https://repo.maven.apache.org/maven2) || exit 1
+	repo "{\"name\":\"snip-maven-remote\",\"format\":\"maven\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 	repo '{"name":"snip-maven","format":"maven","kind":"virtual","virtual":{"members":["snip-maven-local","snip-maven-remote"],"defaultDeploy":"snip-maven-local"},'"$report"'}'
 }
 # The go command sends credentials over https only, and the stack serves plain http: anonymous reads.
 want go && {
-	repo '{"name":"snip-go-remote","format":"go","kind":"remote","anonymousRead":true,"remote":{"url":"https://proxy.golang.org"}}'
+	REMOTE=$(remote_of go snip-go-upstream https://proxy.golang.org) || exit 1
+	repo "{\"name\":\"snip-go-remote\",\"format\":\"go\",\"kind\":\"remote\",\"anonymousRead\":true,\"remote\":$REMOTE}"
 	repo '{"name":"snip-go","format":"go","kind":"virtual","anonymousRead":true,"virtual":{"members":["snip-go-remote"]},'"$report"'}'
 }
 want gem && {
 	repo '{"name":"snip-gems-local","format":"rubygems","kind":"local"}'
-	repo '{"name":"snip-gems-remote","format":"rubygems","kind":"remote","remote":{"url":"https://rubygems.org"}}'
+	REMOTE=$(remote_of rubygems snip-gems-upstream https://rubygems.org) || exit 1
+	repo "{\"name\":\"snip-gems-remote\",\"format\":\"rubygems\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 	repo '{"name":"snip-gems","format":"rubygems","kind":"virtual","virtual":{"members":["snip-gems-local","snip-gems-remote"],"defaultDeploy":"snip-gems-local"},'"$report"'}'
 }
 want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
@@ -102,6 +112,118 @@ want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
 want curl && fresh generic
 LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub cocoapods terraform"
 for f in $LOCAL; do want "$f" && fresh "$f"; done
+
+# The upstreams' packages, uploaded as the bootstrap admin unless an earlier run did.
+has() { curl -fs -o /dev/null -H "Authorization: Bearer $TOKEN" "$API$1"; }
+upload() { # upload <path> <file>: a PUT; an unchanged file already there counts
+	code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary "@$2" "$API$1")
+	case $code in 200 | 201 | 204 | 409) ;; *) fail "upload $1: HTTP $code" ;; esac
+}
+if ! live; then
+	mkdir "$WORK/seed"
+	# A six wheel, a commons-lang3 jar and a golang.org/x/text module zip, the same bytes on every run.
+	cat >"$WORK/fixtures.py" <<'EOF'
+import base64, hashlib, sys, zipfile
+
+def archive(path, files):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data)
+
+def wheel(path, name, version, files):
+    info = f"{name}-{version}.dist-info/"
+    files = dict(files)
+    files[info + "METADATA"] = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\nSummary: A stand-in for the client tests\n"
+    files[info + "WHEEL"] = "Wheel-Version: 1.0\nGenerator: stashyard-tests\nRoot-Is-Purelib: true\nTag: py2-none-any\nTag: py3-none-any\n"
+    record = ""
+    for n, d in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(d.encode()).digest()).rstrip(b"=").decode()
+        record += f"{n},sha256={digest},{len(d.encode())}\n"
+    files[info + "RECORD"] = record + info + "RECORD,,\n"
+    archive(path, files)
+
+out = sys.argv[1]
+wheel(out + "/six-1.16.0-py2.py3-none-any.whl", "six", "1.16.0", {"six.py": '__version__ = "1.16.0"\n'})
+archive(out + "/commons-lang3-3.17.0.jar", {"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\n"})
+m = "golang.org/x/text@v0.21.0/"
+archive(out + "/v0.21.0.zip", {m + "go.mod": "module golang.org/x/text\n\ngo 1.18\n",
+                               m + "doc.go": "// Package text is a stand-in for the client tests.\npackage text\n"})
+EOF
+	docker run --rm -v "$WORK:/w" "$PYTHON" python -I /w/fixtures.py /w/seed || fail "make the upstreams' packages"
+	cat >"$WORK/seed/commons-lang3-3.17.0.pom" <<'EOF'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.17.0</version>
+</project>
+EOF
+fi
+! live && want npm && ! has /npm/snip-npm-upstream/is-number && {
+	echo "== seed: is-number 7.0.0"
+	docker run --rm --network host -e UP="$API/npm/snip-npm-upstream/" -e TOKEN="$TOKEN" "$NODE" sh -eu -c '
+mkdir -p /tmp/seed && cd /tmp/seed
+printf "//%s:_authToken=%s\n" "${UP#http*://}" "$TOKEN" > ~/.npmrc
+echo "{\"name\":\"is-number\",\"version\":\"7.0.0\",\"main\":\"index.js\",\"license\":\"MIT\"}" > package.json
+echo "module.exports = (n) => typeof n === \"number\";" > index.js
+npm publish --registry "$UP" >/dev/null 2>&1' || fail "seed is-number"
+}
+! live && { want pip || want uv; } && ! has /pypi/snip-pypi-upstream/packages/six/six-1.16.0-py2.py3-none-any.whl && {
+	echo "== seed: six 1.16.0"
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -F :action=file_upload -F name=six \
+		-F version=1.16.0 -F filetype=bdist_wheel -F pyversion=py2.py3 -F metadata_version=2.1 \
+		-F "content=@$WORK/seed/six-1.16.0-py2.py3-none-any.whl" "$API/pypi/snip-pypi-upstream/")
+	case $code in 200 | 201) ;; *) fail "seed six: HTTP $code" ;; esac
+}
+! live && want go && upload /go/snip-go-upstream/golang.org/x/text/@v/v0.21.0.zip "$WORK/seed/v0.21.0.zip"
+! live && want gem && ! has /rubygems/snip-gems-upstream/gems/rake-13.2.1.gem && {
+	echo "== seed: rake 13.2.1"
+	docker run --rm --network host -e UP="$API/rubygems/snip-gems-upstream" -e GEM_HOST_API_KEY="$TOKEN" "$RUBY" sh -eu -c '
+mkdir -p /tmp/rake/lib && cd /tmp/rake
+cat > rake.gemspec <<EOF
+Gem::Specification.new do |s|
+  s.name = "rake"; s.version = "13.2.1"; s.summary = "A stand-in for the client tests"; s.authors = ["Example"]
+  s.files = ["lib/rake.rb"]; s.license = "MIT"
+end
+EOF
+echo "module Rake; end" > lib/rake.rb
+gem build -q rake.gemspec >/dev/null
+gem push rake-13.2.1.gem --host "$UP" >/dev/null' || fail "seed rake"
+}
+# Maven runs plugins (dependency:get, the build and deploy) that it fetches through the mirror the snippet sets: they
+# are taken from Maven Central into an empty local repository here, then uploaded to the upstream with the
+# plugin groups' metadata (their prefixes), so the mirror serves them. commons-lang3 goes last: it marks a seeded
+# upstream.
+! live && want maven && ! has /maven/snip-maven-upstream/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.pom && {
+	echo "== seed: Maven's plugins and commons-lang3 3.17.0"
+	mkdir "$WORK/m2"
+	docker run --rm -v "$WORK/m2:/root/.m2/repository" "$MAVEN" sh -eu -c '
+mvn="mvn -B -ntp -q"
+$mvn dependency:help >/dev/null
+mkdir -p /tmp/lib/src/main/java/org/example && cd /tmp/lib
+cat > pom.xml <<EOF
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example-org.seed</groupId><artifactId>seed</artifactId><version>1.0.0</version>
+  <properties><maven.compiler.release>17</maven.compiler.release></properties>
+</project>
+EOF
+echo "package org.example; public class Lib {}" > src/main/java/org/example/Lib.java
+$mvn deploy -DaltDeploymentRepository=seed::file:///tmp/deployed' || fail "fetch Maven's plugins"
+	rm -rf "$WORK/m2/org/example-org"
+	(cd "$WORK/m2" && find . -type f \( -name '*.jar' -o -name '*.pom' -o -name 'maven-metadata-central.xml' \)) >"$WORK/m2.list"
+	while IFS= read -r f; do
+		f=${f#./}
+		case $f in
+		*/maven-metadata-central.xml)
+			grep -q '<plugins>' "$WORK/m2/$f" || continue
+			upload "/maven/snip-maven-upstream/${f%-central.xml}.xml" "$WORK/m2/$f"
+			;;
+		*) upload "/maven/snip-maven-upstream/$f" "$WORK/m2/$f" ;;
+		esac
+	done <"$WORK/m2.list"
+	d=/maven/snip-maven-upstream/org/apache/commons/commons-lang3/3.17.0
+	upload "$d/commons-lang3-3.17.0.jar" "$WORK/seed/commons-lang3-3.17.0.jar"
+	upload "$d/commons-lang3-3.17.0.pom" "$WORK/seed/commons-lang3-3.17.0.pom"
+}
 
 # A user with an API key, as the snippets expect: read and deploy on these repositories.
 USER=snippets
@@ -254,7 +376,10 @@ want pip && {
 	put pipconf snip-pypi 'pip: use it as the index'
 	putf netrc-pypi snip-pypi 'Credentials for pip and uv'
 	put twine snip-pypi 'Upload with twine'
-	client "$PYTHON" -e VERSION="1.0.$(date +%s)" -e PIP_DISABLE_PIP_VERSION_CHECK=1 -e PIP_ROOT_USER_ACTION=ignore -- '
+	client "$PYTHON" -e VERSION="1.0.$(date +%s)" -e PIP_DISABLE_PIP_VERSION_CHECK=1 -e PIP_ROOT_USER_ACTION=ignore -e UPSTREAM="$UPSTREAM" -- '
+# The upstream has six alone: build, twine and setuptools (the build backend) come from PyPI first.
+isolation=
+if [ "$UPSTREAM" = hermetic ]; then pip install -q build twine setuptools && isolation=--no-isolation; fi
 cp /s/pipconf /etc/pip.conf
 cp /s/netrc-pypi ~/.netrc && chmod 600 ~/.netrc
 pip install -q six==1.16.0 build twine
@@ -262,7 +387,7 @@ mkdir -p /tmp/hello/src/snippet_hello && cd /tmp/hello
 printf "%s\n" "[build-system]" "requires = [\"setuptools>=61\"]" "build-backend = \"setuptools.build_meta\"" \
 	"[project]" "name = \"snippet-hello\"" "version = \"$VERSION\"" > pyproject.toml
 echo "X = 1" > src/snippet_hello/__init__.py
-python -m build -q
+python -m build -q $isolation
 snippet twine
 pip install -q "snippet-hello==$VERSION"
 python -c "import snippet_hello"
@@ -273,14 +398,14 @@ want uv && {
 	echo "== uv: the index in pyproject.toml, ~/.netrc, sync"
 	put uvindex snip-pypi 'uv: use it as the default index'
 	putf netrc-pypi snip-pypi 'Credentials for pip and uv'
-	client "$UV" -- '
+	client "$UV" -e WANT="${API#*://}/pypi/snip-pypi" -- '
 cp /s/netrc-pypi ~/.netrc && chmod 600 ~/.netrc
 mkdir -p /tmp/app && cd /tmp/app
 printf "%s\n" "[project]" "name = \"app\"" "version = \"0.1.0\"" "requires-python = \">=3.9\"" "dependencies = [\"six==1.16.0\"]" "" > pyproject.toml
 cat /s/uvindex >> pyproject.toml
 uv sync -q
 uv run python -c "import six; assert six.__version__ == \"1.16.0\""
-grep -q "localhost:8080/pypi/snip-pypi" uv.lock || fail "uv.lock does not name the repository"
+grep -q "$WANT" uv.lock || fail "uv.lock does not name the repository"
 '
 }
 
@@ -310,8 +435,10 @@ $mvn dependency:get -Dartifact="org.example-org:snippet-lib:$VERSION"
 want go && {
 	echo "== go: GOPROXY"
 	put goproxy snip-go 'Use it as the module proxy'
-	client "$GO" -e WANT="$API/go/snip-go" -- '
+	# The checksum database cannot know the upstream's own x/text: hermetic, it is not consulted.
+	client "$GO" -e WANT="$API/go/snip-go" -e UPSTREAM="$UPSTREAM" -- '
 export GOTOOLCHAIN=local GOFLAGS=-mod=mod
+if [ "$UPSTREAM" = hermetic ]; then export GOSUMDB=off; fi
 . /s/goproxy
 mkdir -p /tmp/app && cd /tmp/app && go mod init example.org/app >/dev/null 2>&1
 go get golang.org/x/text@v0.21.0
