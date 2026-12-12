@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        format: [npm, pypi, maven, docker]
+        format: [npm, pypi, maven, docker, gradle, rubygems, go, nuget, cargo, helm, composer, conda, cran, pub]
     env:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml -f test/live/docker-compose.live.yml
     steps:
