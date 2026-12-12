@@ -5,12 +5,16 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +36,30 @@ type Config struct {
 	MaxConns int32 `yaml:"maxConns"`
 	// AutoMigrate runs pending migrations at startup.
 	AutoMigrate bool `yaml:"autoMigrate"`
+	// EntraAuth signs in to Azure Database for PostgreSQL with a Microsoft Entra token instead of a password: the
+	// URL names the Entra user (for a managed identity, the name it was added under) and no password, and each new
+	// connection gets a fresh token from the node's Azure identity (workload identity on AKS, a managed identity on
+	// a VM).
+	EntraAuth bool `yaml:"entraAuth"`
+	// Credential gets the Entra tokens; nil uses azidentity.DefaultAzureCredential. Tests set it.
+	Credential azcore.TokenCredential `yaml:"-"`
+}
+
+// EntraScope is the token scope of Azure Database for PostgreSQL (and the other Azure open-source databases).
+const EntraScope = "https://ossrdbms-aad.database.windows.net/.default"
+
+// entraPassword sets each new connection's password to an Entra access token. Tokens are cached by the credential
+// and renewed before they expire; a connection stays open after its token expires, since PostgreSQL checks the
+// password only when connecting.
+func entraPassword(cred azcore.TokenCredential) func(context.Context, *pgx.ConnConfig) error {
+	return func(ctx context.Context, cc *pgx.ConnConfig) error {
+		tok, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{EntraScope}})
+		if err != nil {
+			return fmt.Errorf("entra token for the database: %w", err)
+		}
+		cc.Password = tok.Token
+		return nil
+	}
 }
 
 // Keepalive timing for database connections, on both ends: a silent peer is dropped after about
@@ -61,6 +89,18 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	if cfg.MaxConns > 0 {
 		pc.MaxConns = cfg.MaxConns
 	}
+	if cfg.EntraAuth {
+		if err := verifiedTLS(&pc.ConnConfig.Config); err != nil {
+			return nil, err
+		}
+		cred := cfg.Credential
+		if cred == nil {
+			if cred, err = azidentity.NewDefaultAzureCredential(nil); err != nil {
+				return nil, fmt.Errorf("azure identity for the database: %w", err)
+			}
+		}
+		pc.BeforeConnect = entraPassword(cred)
+	}
 	pc.MaxConnIdleTime = 5 * time.Minute
 	pc.HealthCheckPeriod = 15 * time.Second
 	// A peer that vanishes without closing its connections (a crashed host, a network partition) must be noticed in
@@ -87,6 +127,23 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return pool, nil
+}
+
+// verifiedTLS checks that every way pgx may connect uses TLS with the server's certificate and name verified, as
+// sslmode=verify-full does. With Entra auth the password is a token valid for about an hour: sslmode prefer
+// falls back to plain text, and require and verify-ca accept a server that is not the one named, so anyone able to
+// intercept the connection could take the token.
+func verifiedTLS(cc *pgconn.Config) error {
+	ok := func(tc *tls.Config) bool { return tc != nil && !tc.InsecureSkipVerify }
+	good := ok(cc.TLSConfig)
+	for _, fb := range cc.Fallbacks {
+		good = good && ok(fb.TLSConfig)
+	}
+	if !good {
+		return errors.New("database.entraAuth sends an access token as the password, so database.url must use " +
+			"sslmode=verify-full (certificate and host name verified, no plain-text fallback)")
+	}
+	return nil
 }
 
 // LockKey derives a 64-bit advisory lock key from its parts. Collisions only cause extra waiting, never

@@ -29,12 +29,14 @@ func (a *api) registerAuth(mux *http.ServeMux) {
 
 type providersResponse struct {
 	// Local reports whether username and password sign-in is available.
-	Local     bool           `json:"local"`
+	Local bool `json:"local"`
+	// LDAP reports whether directory (LDAP or Active Directory) accounts can sign in with that form too.
+	LDAP      bool           `json:"ldap"`
 	Providers []sso.Provider `json:"providers"`
 }
 
 func (a *api) providers(w http.ResponseWriter, _ *http.Request) {
-	out := providersResponse{Local: true, Providers: []sso.Provider{}}
+	out := providersResponse{Local: true, LDAP: a.Auth.HasDirectory(), Providers: []sso.Provider{}}
 	if a.SSO != nil {
 		out.Providers = a.SSO.Providers()
 	}
@@ -69,22 +71,25 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	u, err := a.IAM.CheckPassword(r.Context(), in.Username, in.Password)
+	u, method, err := a.Auth.CheckPassword(r.Context(), in.Username, in.Password)
 	if err == nil && u.Disabled {
 		err = fmt.Errorf("%w: account disabled", auth.ErrUnauthenticated)
 	}
 	if err == nil {
-		err = a.Auth.StartSession(w, r, u, "password")
+		err = a.Auth.StartSession(w, r, u, method)
 	}
 	if err != nil {
-		a.Audit.Record(r.Context(), auditEntry(a, r, in.Username, "login", in.Username, false, map[string]any{"method": "password"}))
+		if method == "" {
+			method = auth.MethodPassword
+		}
+		a.Audit.Record(r.Context(), auditEntry(a, r, in.Username, "login", in.Username, false, map[string]any{"method": method}))
 		if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 			err = fmt.Errorf("%w: %w", auth.ErrUnauthenticated, err)
 		}
 		a.fail(w, err)
 		return
 	}
-	a.Audit.Record(r.Context(), auditEntry(a, r, u.Username, "login", u.Username, true, map[string]any{"method": "password"}))
+	a.Audit.Record(r.Context(), auditEntry(a, r, u.Username, "login", u.Username, true, map[string]any{"method": method}))
 	httpx.JSON(w, http.StatusOK, u)
 }
 
@@ -112,6 +117,8 @@ type meResponse struct {
 	Method string `json:"method"`
 	// Token is the API key used, if any.
 	Token *iam.Token `json:"token,omitempty"`
+	// ExpiringTokens are the user's API keys that expire within ReminderDays, for the portal's reminder banner.
+	ExpiringTokens []*iam.Token `json:"expiringTokens"`
 }
 
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
@@ -121,10 +128,17 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.User == nil {
-		httpx.JSON(w, http.StatusOK, meResponse{User: &iam.User{Username: p.Name(), Admin: true, Groups: []string{}}, Method: p.Method})
+		httpx.JSON(w, http.StatusOK, meResponse{User: &iam.User{Username: p.Name(), Admin: true, Groups: []string{}}, Method: p.Method,
+			ExpiringTokens: []*iam.Token{}})
 		return
 	}
-	httpx.JSON(w, http.StatusOK, meResponse{User: p.User, Method: p.Method, Token: p.Token})
+	expiring, err := a.IAM.ListTokens(r.Context(), iam.TokenFilter{UserID: p.User.ID, Origin: iam.OriginAPI,
+		ExpiringWithin: time.Duration(iam.ReminderDays[0]) * 24 * time.Hour})
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, meResponse{User: p.User, Method: p.Method, Token: p.Token, ExpiringTokens: expiring})
 }
 
 type passwordChange struct {

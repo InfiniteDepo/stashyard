@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Start PostgreSQL, Garage (S3) and Azurite
+      - name: Start PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit (SMTP)
         run: test/services/up.sh --plain >> "$GITHUB_ENV"
       - name: go test -race (unit + integration)
         run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...

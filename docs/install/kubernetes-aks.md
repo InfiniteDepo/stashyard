@@ -1,8 +1,9 @@
 # Install on Kubernetes (AKS)
 
 The Helm chart in `deploy/helm/stashyard` runs Stashyard on any Kubernetes cluster. This guide runs it on Azure
-Kubernetes Service (AKS) with Azure Database for PostgreSQL and Azure Blob Storage. Stashyard reaches Blob Storage
-through workload identity, so no storage keys are stored anywhere.
+Kubernetes Service (AKS) with Azure Database for PostgreSQL, Azure Blob Storage and Azure Key Vault. Stashyard
+signs in to all three with one managed identity through workload identity: no database password or storage key
+exists, and its own secrets stay in Key Vault, so the cluster holds only references to them.
 
 Each Stashyard node is stateless: the chart runs two or more replicas behind one Service, with a
 PodDisruptionBudget, rolling updates that keep every replica serving, and startup, liveness (`/healthz`) and
@@ -23,7 +24,8 @@ LOCATION=westeurope
 AKS=stashyard-aks
 PG=stashyard-pg                 # PostgreSQL flexible server name (globally unique)
 SA=stashyardblobs               # storage account name (globally unique)
-ID=stashyard-identity           # user-assigned managed identity
+ID=stashyard-identity           # user-assigned managed identity (also its PostgreSQL role name)
+KV=stashyard-kv                 # Key Vault name (globally unique)
 NS=stashyard                    # Kubernetes namespace
 HOST=registry.example.org
 ```
@@ -32,31 +34,12 @@ The chart's default image is `ghcr.io/infinitedepo/stashyard` at the chart's ver
 published there, build the image (`docker build -t <your registry>/stashyard:dev .`), push it to a registry the
 cluster can pull from, and set `image.repository` and `image.tag`.
 
-## 1. PostgreSQL
+## 1. Managed identity
 
 ```sh
-az postgres flexible-server create -g $RG -n $PG -l $LOCATION --version 16 \
-  --tier GeneralPurpose --sku-name Standard_D2ds_v5 --storage-size 128 \
-  --admin-user stashyard --admin-password '<a strong password>' --public-access None
-az postgres flexible-server db create -g $RG -s $PG -d stashyard
-```
-
-Give the server private access to the cluster's virtual network (or a private endpoint). The database URL is then
-`postgres://stashyard:<password>@$PG.postgres.database.azure.com:5432/stashyard?sslmode=require`.
-
-## 2. Blob Storage and workload identity
-
-```sh
-az storage account create -g $RG -n $SA -l $LOCATION --sku Standard_ZRS --kind StorageV2 \
-  --allow-blob-public-access false --min-tls-version TLS1_2
-az storage container create --account-name $SA -n stashyard --auth-mode login
-
 az identity create -g $RG -n $ID
 CLIENT_ID=$(az identity show -g $RG -n $ID --query clientId -o tsv)
 PRINCIPAL_ID=$(az identity show -g $RG -n $ID --query principalId -o tsv)
-az role assignment create --assignee-object-id $PRINCIPAL_ID --assignee-principal-type ServicePrincipal \
-  --role "Storage Blob Data Contributor" \
-  --scope $(az storage account show -g $RG -n $SA --query id -o tsv)
 
 # Trust the cluster's service account "stashyard" in namespace $NS.
 ISSUER=$(az aks show -g $RG -n $AKS --query oidcIssuerProfile.issuerUrl -o tsv)
@@ -64,23 +47,81 @@ az identity federated-credential create -g $RG --identity-name $ID -n stashyard-
   --issuer $ISSUER --subject system:serviceaccount:$NS:stashyard --audience api://AzureADTokenExchange
 ```
 
-## 3. Secrets
+## 2. PostgreSQL with Microsoft Entra authentication
 
-Keep the secrets in a Kubernetes Secret you create yourself (or sync from Key Vault with the Secrets Store CSI
-driver), so they are not in Helm values:
+Create the server with Entra authentication only, and make yourself its Entra admin:
+
+```sh
+az postgres flexible-server create -g $RG -n $PG -l $LOCATION --version 16 \
+  --tier GeneralPurpose --sku-name Standard_D2ds_v5 --storage-size 128 \
+  --microsoft-entra-auth Enabled --password-auth Disabled --public-access None
+az postgres flexible-server db create -g $RG -s $PG -d stashyard
+ME=$(az ad signed-in-user show --query userPrincipalName -o tsv)
+az postgres flexible-server microsoft-entra-admin create -g $RG -s $PG \
+  --display-name "$ME" --object-id $(az ad signed-in-user show --query id -o tsv) --type User
+```
+
+Give the server private access to the cluster's virtual network (or a private endpoint). Then, from a machine that
+can reach it, sign in with your own Entra token and create a role for the managed identity:
+
+```sh
+export PGPASSWORD=$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)
+psql "host=$PG.postgres.database.azure.com user=$ME dbname=postgres sslmode=verify-full sslrootcert=system" \
+  -c "SELECT * FROM pgaadauth_create_principal('$ID', false, false);"
+psql "host=$PG.postgres.database.azure.com user=$ME dbname=stashyard sslmode=verify-full sslrootcert=system" \
+  -c "GRANT CONNECT, CREATE, TEMPORARY ON DATABASE stashyard TO \"$ID\"; GRANT ALL ON SCHEMA public TO \"$ID\";"
+```
+
+Stashyard connects as that role with a token instead of a password (`database.entraAuth`), so the database URL holds
+no secret: `postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=verify-full`. The token is sent as
+the password, so Stashyard requires `sslmode=verify-full` with `entraAuth` (it checks the server's certificate and
+name, and never falls back to plain text) and refuses to start with any other mode. (`sslrootcert=system` above
+needs psql 16 or newer; Stashyard uses the system's CAs by default.) Artifact search uses the
+`pg_trgm` extension when it is available: allow-list it in the server parameter `azure.extensions` before the first
+start (search still works without it, by scanning).
+
+## 3. Blob Storage
+
+```sh
+az storage account create -g $RG -n $SA -l $LOCATION --sku Standard_ZRS --kind StorageV2 \
+  --allow-blob-public-access false --min-tls-version TLS1_2
+az storage container create --account-name $SA -n stashyard --auth-mode login
+az role assignment create --assignee-object-id $PRINCIPAL_ID --assignee-principal-type ServicePrincipal \
+  --role "Storage Blob Data Contributor" \
+  --scope $(az storage account show -g $RG -n $SA --query id -o tsv)
+```
+
+## 4. Secrets in Key Vault
+
+Keep the secrets key and the initial admin password in Key Vault, readable by the managed identity. (Setting them
+needs the "Key Vault Secrets Officer" role on the vault for your own account.)
+
+```sh
+az keyvault create -g $RG -n $KV -l $LOCATION --enable-rbac-authorization true
+az role assignment create --assignee-object-id $PRINCIPAL_ID --assignee-principal-type ServicePrincipal \
+  --role "Key Vault Secrets User" --scope $(az keyvault show -g $RG -n $KV --query id -o tsv)
+az keyvault secret set --vault-name $KV -n stashyard-secrets-key --value "$(openssl rand -base64 32)"
+az keyvault secret set --vault-name $KV -n stashyard-admin-password --value '<the initial admin password>'
+```
+
+The chart reads its secrets from a Kubernetes Secret. Put [Key Vault references](../configuration.md#secrets-in-azure-key-vault)
+in it instead of the values: each node reads the secrets from Key Vault at startup with its workload identity. The
+database URL needs no secret at all.
 
 ```sh
 kubectl create namespace $NS
 kubectl -n $NS create secret generic stashyard-secrets \
-  --from-literal=secrets-key="$(openssl rand -base64 32)" \
-  --from-literal=admin-password='<the initial admin password>' \
-  --from-literal=database-url='postgres://stashyard:<password>@'$PG'.postgres.database.azure.com:5432/stashyard?sslmode=require'
+  --from-literal=secrets-key="keyvault:https://$KV.vault.azure.net/secrets/stashyard-secrets-key" \
+  --from-literal=admin-password="keyvault:https://$KV.vault.azure.net/secrets/stashyard-admin-password" \
+  --from-literal=database-url="postgres://$ID@$PG.postgres.database.azure.com:5432/stashyard?sslmode=verify-full"
 ```
 
-Back up `secrets-key`: stored upstream credentials (remote repository passwords and tokens) cannot be read without
-it.
+Back up the `stashyard-secrets-key` secret (Key Vault's soft delete and purge protection help): stored upstream
+credentials (remote repository passwords and tokens) cannot be read without it. Other secrets, such as an LDAP bind
+password or an SMTP password for [API key expiry reminders](../configuration.md#users-api-keys-and-permissions),
+work the same way: store them in Key Vault and pass references with `env`.
 
-## 4. Install
+## 5. Install
 
 ```yaml
 # values-aks.yaml
@@ -88,6 +129,8 @@ replicaCount: 3
 publicURL: https://registry.example.org
 secrets:
   existingSecret: stashyard-secrets
+env:
+  STASHYARD_DATABASE_ENTRA_AUTH: "true"     # sign in to PostgreSQL with the workload identity's token
 storage:
   type: azure
   azure:
@@ -125,8 +168,10 @@ helm upgrade --install stashyard deploy/helm/stashyard -n $NS -f values-aks.yaml
 curl https://$HOST/readyz
 ```
 
-Log in to the portal at `https://registry.example.org` as `admin` with the password from the secret, then create
-repositories (docs/formats/) and API keys.
+Log in to the portal at `https://registry.example.org` as `admin` with the password you stored in Key Vault, then
+create repositories (docs/formats/) and API keys. A node that cannot read a referenced secret, or sign in to the
+database, does not start: `kubectl -n $NS logs` names the setting and the error (often a missing role assignment,
+which can take a few minutes to apply).
 
 The ingress must stream bodies rather than buffer them: container layers and model files can be many gigabytes.
 The annotations above do that for ingress-nginx; for Application Gateway for Containers or another controller, set

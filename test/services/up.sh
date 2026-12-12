@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Starts PostgreSQL, Garage (S3-compatible) and Azurite (Azure Blob) for integration tests, and prints the
-# environment variables the tests read. Usage:
+# Starts PostgreSQL, Garage (S3-compatible), Azurite (Azure Blob), OpenLDAP and Mailpit (an SMTP sink with an HTTP
+# API) for integration tests, and prints the environment variables the tests read. Usage:
 #
 #   eval "$(test/services/up.sh)"         # publish ports on localhost
 #   NETWORK=name test/services/up.sh      # attach to a docker network instead (containers reachable by name)
@@ -18,6 +18,7 @@ prefix=${PREFIX:-sy}
 S3_KEY_ID=GK000000000000000000000001
 S3_SECRET=1111111111111111111111111111111111111111111111111111111111111111
 BUCKET=stashyard-test
+LDAP_ADMIN_PASSWORD=admin-test-password
 
 run() {
 	local name=$1
@@ -32,11 +33,14 @@ run() {
 
 if [ -n "$network" ]; then
 	docker network create "$network" >/dev/null 2>&1 || true
-	pg_port=() s3_port=() az_port=()
+	pg_port=() s3_port=() az_port=() ldap_port=() mail_port=()
 	pg_host="$prefix-pg:5432" s3_host="$prefix-garage:3900" az_host="$prefix-azurite:10000"
+	ldap_host="$prefix-ldap:389" smtp_host="$prefix-mail:1025" mailpit_host="$prefix-mail:8025"
 else
 	pg_port=(-p 127.0.0.1:55432:5432) s3_port=(-p 127.0.0.1:53900:3900) az_port=(-p 127.0.0.1:50000:10000)
+	ldap_port=(-p 127.0.0.1:50389:389) mail_port=(-p 127.0.0.1:51025:1025 -p 127.0.0.1:58025:8025)
 	pg_host="127.0.0.1:55432" s3_host="127.0.0.1:53900" az_host="127.0.0.1:50000"
+	ldap_host="127.0.0.1:50389" smtp_host="127.0.0.1:51025" mailpit_host="127.0.0.1:58025"
 fi
 
 run pg "${pg_port[@]}" -e POSTGRES_USER=stashyard -e POSTGRES_PASSWORD=stashyard -e POSTGRES_DB=stashyard \
@@ -44,6 +48,9 @@ run pg "${pg_port[@]}" -e POSTGRES_USER=stashyard -e POSTGRES_PASSWORD=stashyard
 run garage "${s3_port[@]}" -v "$here/garage.toml:/etc/garage.toml:ro" dxflrs/garage:v2.1.0
 run azurite "${az_port[@]}" mcr.microsoft.com/azure-storage/azurite:latest \
 	azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose
+run ldap "${ldap_port[@]}" -e LDAP_ORGANISATION=Example -e LDAP_DOMAIN=example.org \
+	-e LDAP_ADMIN_PASSWORD="$LDAP_ADMIN_PASSWORD" osixia/openldap:1.5.0
+run mail "${mail_port[@]}" axllent/mailpit:v1.27
 
 # Wait for PostgreSQL.
 for _ in $(seq 60); do
@@ -63,6 +70,13 @@ garage key import --yes -n test "$S3_KEY_ID" "$S3_SECRET" >/dev/null
 garage bucket create "$BUCKET" >/dev/null
 garage bucket allow --read --write --owner "$BUCKET" --key test >/dev/null
 
+# Wait for OpenLDAP (the tests seed their own entries).
+for _ in $(seq 60); do
+	docker exec "$prefix-ldap" ldapsearch -x -H ldap://localhost -b dc=example,dc=org \
+		-D cn=admin,dc=example,dc=org -w "$LDAP_ADMIN_PASSWORD" -s base >/dev/null 2>&1 && break
+	sleep 1
+done
+
 azurite_key="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 
 vars=$(cat <<VARS
@@ -73,6 +87,12 @@ export STASHYARD_TEST_S3_BUCKET='$BUCKET'
 export STASHYARD_TEST_S3_ACCESS_KEY_ID='$S3_KEY_ID'
 export STASHYARD_TEST_S3_SECRET_ACCESS_KEY='$S3_SECRET'
 export STASHYARD_TEST_AZURE_CONNECTION_STRING='DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=$azurite_key;BlobEndpoint=http://$az_host/devstoreaccount1;'
+export STASHYARD_TEST_LDAP_URL='ldap://$ldap_host'
+export STASHYARD_TEST_LDAP_ADMIN_DN='cn=admin,dc=example,dc=org'
+export STASHYARD_TEST_LDAP_ADMIN_PASSWORD='$LDAP_ADMIN_PASSWORD'
+export STASHYARD_TEST_LDAP_BASE_DN='dc=example,dc=org'
+export STASHYARD_TEST_SMTP_ADDR='$smtp_host'
+export STASHYARD_TEST_MAILPIT_URL='http://$mailpit_host'
 VARS
 )
 if [ "${1:-}" = "--plain" ]; then
