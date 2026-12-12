@@ -1,10 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# Real-client PyPI tests against the compose stack (make compose-up): pip installing build tools from pypi.org
-# through the remote, python -m build and twine uploading through the virtual repository (a changed re-upload
-# refused, the same files again accepted), then pip and uv installing the uploaded package with a dependency from
-# pypi.org.
+# Real-client PyPI tests against the compose stack (make compose-up): pip installing build tools, python -m build
+# and twine uploading through the virtual repository (a changed re-upload refused, the same files again accepted),
+# then pip and uv installing the uploaded package with a dependency (six) through the remote. The upstream is a
+# local repository seeded with six 1.16.0, the build tools coming from pypi.org directly, or pypi.org for all of
+# them with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/pypi.sh
 set -eu
@@ -20,19 +21,37 @@ repo() {
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
 repo '{"name":"pypi-local","format":"pypi","kind":"local"}'
-repo '{"name":"pypi-remote","format":"pypi","kind":"remote","remote":{"url":"https://pypi.org"}}'
+. "$(dirname "$0")/upstream.sh"
+REMOTE=$(remote_of pypi pypi-upstream https://pypi.org)
+repo "{\"name\":\"pypi-remote\",\"format\":\"pypi\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 # Build tools pinned by pip may have known vulnerabilities, so the repository the clients use reports them
 # instead of blocking (the gate itself is covered by internal/app/pypi_test.go).
 repo '{"name":"pypi","format":"pypi","kind":"virtual","virtual":{"members":["pypi-local","pypi-remote"],"defaultDeploy":"pypi-local"},"vulnerabilities":{"mode":"report-only"}}'
 
 INDEX="http://admin:$TOKEN@${API#http://}/pypi/pypi/simple/"
+UP="http://admin:$TOKEN@${API#http://}/pypi/pypi-upstream/simple/"
+# The index pip installs the build tools from: through the virtual repository, or pypi.org itself when hermetic.
+BOOT=$INDEX
+live || BOOT=https://pypi.org/simple/
 VERSION=1.0.$(date +%s)
 
 echo "== pip, build and twine"
-docker run --rm --network host -e INDEX="$INDEX" -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" "$PYTHON" sh -eu -c '
+docker run --rm --network host -e INDEX="$INDEX" -e BOOT="$BOOT" -e UP="$UP" -e UPSTREAM="$UPSTREAM" -e API="$API" \
+	-e TOKEN="$TOKEN" -e VERSION="$VERSION" "$PYTHON" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
-export PIP_INDEX_URL="$INDEX" PIP_TRUSTED_HOST=localhost PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
+export PIP_INDEX_URL="$BOOT" PIP_TRUSTED_HOST=localhost PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore
 pip install -q build twine
+
+if [ "$UPSTREAM" = hermetic ] && ! pip download -q --no-deps -d /tmp/have --index-url "$UP" six==1.16.0 2>/dev/null; then
+	echo "-- seed the upstream with six 1.16.0"
+	mkdir -p /tmp/six && cd /tmp/six
+	printf "%s\n" "[build-system]" "requires = [\"setuptools>=61\"]" "build-backend = \"setuptools.build_meta\"" \
+		"[project]" "name = \"six\"" "version = \"1.16.0\"" "[tool.setuptools]" "py-modules = [\"six\"]" > pyproject.toml
+	echo "PY3 = True" > six.py
+	python -m build -q -w
+	twine upload --non-interactive --repository-url "$API/pypi/pypi-upstream/" -u __token__ -p "$TOKEN" dist/*
+fi
+
 mkdir -p /tmp/hello/src/hello_stash && cd /tmp/hello
 printf "%s\n" "[build-system]" "requires = [\"setuptools>=61\"]" "build-backend = \"setuptools.build_meta\"" \
 	"[project]" "name = \"Hello_Stash\"" "version = \"$VERSION\"" "description = \"A test package\"" \
@@ -48,10 +67,14 @@ if up dist 2>/dev/null; then fail "re-uploading $VERSION with different content 
 up /tmp/first # the same files again: a retried upload succeeds
 
 echo "-- pip install"
+export PIP_INDEX_URL="$INDEX"
 python -m venv /tmp/venv
 /tmp/venv/bin/pip install -q --no-cache-dir "hello-stash==$VERSION"
 [ "$(/tmp/venv/bin/python -c "import hello_stash, six; print(hello_stash.hello())")" = hello ] || fail "the package does not work"
-/tmp/venv/bin/pip download -q --no-cache-dir --no-deps --no-binary :all: -d /tmp/dl "hello-stash==$VERSION"
+# Hermetic, pip download prepares the sdist with setuptools from pypi.org (a build tool), not from the index.
+NOISO=
+if [ "$UPSTREAM" = hermetic ]; then /tmp/venv/bin/pip install -q --index-url "$BOOT" setuptools && NOISO=--no-build-isolation; fi
+/tmp/venv/bin/pip download -q --no-cache-dir --no-deps $NOISO --no-binary :all: -d /tmp/dl "hello-stash==$VERSION"
 ls /tmp/dl/hello_stash-"$VERSION".tar.gz >/dev/null || fail "sdist download"
 '
 

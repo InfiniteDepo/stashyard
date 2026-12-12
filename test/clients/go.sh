@@ -1,10 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# Real-client Go modules tests against the compose stack (make compose-up): the go command fetches modules from
-# proxy.golang.org through the remote, with the checksum database proxied too; a module zip built with
-# golang.org/x/mod/zip is uploaded to the local repository (a changed re-upload refused, the same zip again
-# accepted), then a program that requires it builds through the virtual repository.
+# Real-client Go modules tests against the compose stack (make compose-up): the go command fetches modules through
+# the remote, with the checksum database proxied too; a module zip built with golang.org/x/mod/zip is uploaded to
+# the local repository (a changed re-upload refused, the same zip again accepted), then a program that requires it
+# (and rsc.io/quote/v3 through the remote) builds through the virtual repository. The upstream is a local repository
+# seeded with rsc.io/quote/v3 v3.1.0 (golang.org/x/mod, a tool of the test, comes from proxy.golang.org directly,
+# and the seeded module is not in the checksum database), or proxy.golang.org with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/go.sh
 set -eu
@@ -21,7 +24,9 @@ repo() {
 # The go command sends credentials only over https, and the compose stack serves plain http: these repositories
 # allow anonymous reads (uploads still authenticate).
 repo '{"name":"go-local","format":"go","kind":"local","anonymousRead":true}'
-repo '{"name":"go-remote","format":"go","kind":"remote","anonymousRead":true,"remote":{"url":"https://proxy.golang.org"}}'
+. "$(dirname "$0")/upstream.sh"
+REMOTE=$(remote_of go go-upstream https://proxy.golang.org)
+repo "{\"name\":\"go-remote\",\"format\":\"go\",\"kind\":\"remote\",\"anonymousRead\":true,\"remote\":$REMOTE}"
 # Dependencies may have known vulnerabilities, so the repository the clients use reports them instead of blocking
 # (the gate itself is covered by internal/app/goproxy_test.go).
 repo '{"name":"gomods","format":"go","kind":"virtual","anonymousRead":true,"virtual":{"members":["go-local","go-remote"]},"vulnerabilities":{"mode":"report-only"}}'
@@ -29,14 +34,18 @@ repo '{"name":"gomods","format":"go","kind":"virtual","anonymousRead":true,"virt
 PROXY="$API/go/gomods"
 VERSION=v1.0.$(date +%s)
 
-docker run --rm --network host -e PROXY="$PROXY" -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" "$GO" sh -eu -c '
+docker run --rm --network host -e PROXY="$PROXY" -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" "$GO" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export GOPROXY="$PROXY" GONOSUMDB="example.org/*" GOFLAGS=-mod=mod GOTOOLCHAIN=local GOMODCACHE=/tmp/modcache
+# Where the test tool (golang.org/x/mod) comes from: through the remote, or proxy.golang.org itself when hermetic,
+# whose seeded rsc.io/quote/v3 the checksum database does not know.
+TOOLPROXY=$PROXY
+if [ "$UPSTREAM" = hermetic ]; then TOOLPROXY=https://proxy.golang.org GONOSUMDB="$GONOSUMDB,rsc.io/*"; fi
 
 echo "== the checksum database through the proxy"
 curl -fsS "$PROXY/sumdb/sum.golang.org/supported" >/dev/null || fail "sumdb not proxied"
 
-echo "== build a module zip (golang.org/x/mod comes through the remote, verified against the checksum database)"
+echo "== build a module zip (golang.org/x/mod verified against the checksum database; live, through the remote)"
 mkdir -p /tmp/zipper && cd /tmp/zipper
 cat > main.go <<EOF
 package main
@@ -54,8 +63,18 @@ func main() {
 	}
 }
 EOF
-go mod init zipper >/dev/null 2>&1 && go get golang.org/x/mod@v0.22.0 >/dev/null
-go build -o /tmp/zip .
+go mod init zipper >/dev/null 2>&1 && GOPROXY=$TOOLPROXY go get golang.org/x/mod@v0.22.0 >/dev/null
+GOPROXY=$TOOLPROXY go build -o /tmp/zip .
+
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with rsc.io/quote/v3 v3.1.0"
+	mkdir -p /tmp/quote && cd /tmp/quote
+	printf "module rsc.io/quote/v3\n\ngo 1.22\n" > go.mod
+	printf "package quote\n\nfunc GlassV3() string { return \"I can eat glass.\" }\n" > quote.go
+	/tmp/zip rsc.io/quote/v3 v3.1.0 . > /tmp/quote.zip
+	code=$(curl -s -o /dev/null -w "%{http_code}" -u "admin:$TOKEN" -T /tmp/quote.zip "$API/go/go-upstream/rsc.io/quote/v3/@v/v3.1.0.zip")
+	[ "$code" = 201 ] || fail "seed rsc.io/quote/v3: HTTP $code"
+fi
 
 mkdir -p /tmp/hello && cd /tmp/hello
 printf "module example.org/hello-stash\n\ngo 1.22\n\nrequire rsc.io/quote/v3 v3.1.0\n" > go.mod
