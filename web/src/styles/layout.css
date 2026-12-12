@@ -1,0 +1,192 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The app frame: skip link, header and navigation, the main column and page-level arrangement. */
+
+.skip {
+  position: absolute;
+  left: var(--sp-2);
+  top: -3rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: var(--sp-2) var(--sp-4);
+  border-radius: var(--r-md);
+  z-index: 10;
+}
+
+.skip:focus {
+  top: var(--sp-2);
+}
+
+/* Header and navigation */
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-6);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 1.15rem;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.top nav {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+.top nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.top nav a {
+  display: inline-block;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--r-md);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.top nav a:hover {
+  background: var(--surface-2);
+}
+
+.top nav a[aria-current="page"] {
+  background: var(--accent-tint);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.user {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.menu-toggle {
+  display: none;
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
+  .menu-toggle {
+    display: inline-block;
+  }
+
+  .top nav {
+    display: none;
+    flex-basis: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .top nav.open {
+    display: flex;
+  }
+
+  .top nav ul {
+    flex-direction: column;
+  }
+
+  .user {
+    flex-wrap: wrap;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--sp-4);
+}
+
+main:focus {
+  outline: none;
+}
+
+.centered {
+  max-width: 26rem;
+  margin: 10vh auto;
+}
+
+/* Page-level arrangement */
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.page-head h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.breadcrumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--sp-3);
+  gap: var(--sp-1);
+}
+
+.breadcrumbs li + li::before {
+  content: "/";
+  padding-right: var(--sp-1);
+  color: var(--text-muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0 var(--sp-4);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-2) var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+
+.toolbar .field {
+  margin-bottom: 0;
+  min-width: 12rem;
+}
+
+.plain {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+ul.inline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
