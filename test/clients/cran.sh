@@ -4,7 +4,9 @@
 # Real-client CRAN tests against the compose stack (make compose-up): a source package built with R CMD build and
 # uploaded through a virtual repository (twice: the same file again succeeds), installed with install.packages
 # through the virtual repository together with its dependency R6 from CRAN, praise installed through the remote
-# alone, an older version served from CRAN's Archive, and a delete.
+# alone, an older version served from CRAN's Archive, and a delete. The upstream is a local repository seeded with
+# stand-ins for R6 2.6.1, R6 2.5.0 and praise 1.0.0, or CRAN (cloud.r-project.org) with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/cran.sh
 set -eu
@@ -18,8 +20,10 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"cran-local","format":"cran","kind":"local"}'
-repo '{"name":"cran-remote","format":"cran","kind":"remote","remote":{"url":"https://cloud.r-project.org"}}'
+REMOTE=$(remote_of cran cran-upstream https://cloud.r-project.org)
+repo "{\"name\":\"cran-remote\",\"format\":\"cran\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"crans","format":"cran","kind":"virtual","virtual":{"members":["cran-local","cran-remote"],"defaultDeploy":"cran-local"}}'
 
 VERSION=1.0.$(date +%s)
@@ -29,7 +33,24 @@ trap 'rm -rf "$WORK"' EXIT
 BASE=$(echo "$API" | sed "s|://|://admin:$TOKEN@|")
 
 echo "== R CMD build"
-docker run --rm -e VERSION="$VERSION" -v "$WORK":/out "$R" sh -eu -c '
+docker run --rm -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" -v "$WORK":/out "$R" sh -eu -c '
+# pkg <name> <version> <export> <R code>: a source package for the upstream.
+pkg() {
+	mkdir -p /tmp/seed/$1/R && cd /tmp/seed/$1
+	printf "%s\n" "Package: $1" "Title: A Stand-in for $1" "Version: $2" "Author: Example Author" \
+		"Maintainer: Example Author <owner@example.com>" "Description: Stands in for $1 in the CRAN client tests." \
+		"License: Apache License 2.0" "Encoding: UTF-8" > DESCRIPTION
+	echo "export($3)" > NAMESPACE
+	echo "$4" > R/$1.R
+	cd /tmp/seed && R CMD build --no-manual --no-build-vignettes $1 >/tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
+	mkdir -p /out/seed && cp $1_$2.tar.gz /out/seed/ && rm -rf /tmp/seed/$1
+}
+if [ "$UPSTREAM" = hermetic ]; then
+	R6="R6Class <- function(classname = NULL, public = list(), ...) list(new = function() public)"
+	pkg R6 2.5.0 R6Class "$R6"
+	pkg R6 2.6.1 R6Class "$R6"
+	pkg praise 1.0.0 praise "praise <- function(template = \"You are great!\") template"
+fi
 mkdir -p /tmp/stashhello/R && cd /tmp/stashhello
 cat > DESCRIPTION <<EOF
 Package: stashhello
@@ -53,6 +74,16 @@ EOF
 cd /tmp && R CMD build --no-manual --no-build-vignettes stashhello >/tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 cp stashhello_$VERSION.tar.gz /out/
 '
+
+if ! live; then
+	echo "== seed the upstream with R6 2.5.0 and 2.6.1 and praise 1.0.0"
+	for f in "$WORK"/seed/*.tar.gz; do
+		url="$API/cran/cran-upstream/src/contrib/$(basename "$f")"
+		curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" "$url" 2>/dev/null && continue
+		curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" --data-binary "@$f" "$url" ||
+			{ echo "FAIL: seed $(basename "$f")" >&2; exit 1; }
+	done
+fi
 
 echo "== upload"
 for i in 1 2; do

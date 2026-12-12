@@ -10,6 +10,14 @@
 # used by terraform apply; an uploaded provider installed through the mirror and recorded in the lock file; the
 # remote alone; and deletes.
 #
+# The upstream is registry.terraform.io with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh). By default
+# it is the compose stack's fake upstream (test/fakeupstream, the "test" profile; a Stashyard repository cannot stand
+# in, as a remote reads the registry's service discovery at its root), seeded with the module registry protocol's
+# answers for invicton-labs/deepmerge/null 0.2.0, an archive over http. hashicorp/random is then left out: a remote
+# serves the providers of its upstream's host alone, and Terraform cannot name a provider on a host with a port
+# (as the fake's is). STASHYARD_FAKEUPSTREAM is the fake's URL from here, STASHYARD_FAKEUPSTREAM_INTERNAL from the
+# nodes.
+#
 #   test/clients/terraform.sh
 set -eu
 
@@ -30,12 +38,49 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) fail "create repository: HTTP $code" ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
+FAKE=${STASHYARD_FAKEUPSTREAM:-http://127.0.0.1:8090}
+FAKE_INTERNAL=${STASHYARD_FAKEUPSTREAM_INTERNAL:-http://fakeupstream:8080}
+# hashicorp/random, in required_providers (live).
+RANDOM_REQUIRED=
+if live; then
+	REGISTRY=https://registry.terraform.io
+	RANDOM_REQUIRED='random = {
+      source  = "hashicorp/random"
+      version = "3.6.3"
+    }'
+else
+	REGISTRY=$FAKE_INTERNAL/files/tf
+	echo "== seed the fake upstream registry"
+	seed() {
+		code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary @"$2" "$FAKE/_seed/tf/$1")
+		[ "$code" = 204 ] || fail "seed $1: HTTP $code"
+	}
+	mkdir "$WORK/seed"
+	echo '{"modules.v1":"/files/tf/v1/modules/"}' > "$WORK/seed/discovery.json"
+	echo '{"modules":[{"versions":[{"version":"0.2.0"}]}]}' > "$WORK/seed/versions.json"
+	: > "$WORK/seed/empty"
+	mkdir "$WORK/seed/module"
+	cat > "$WORK/seed/module/main.tf" <<'EOF'
+variable "maps" {
+  type = any
+}
+output "merged" {
+  value = merge(var.maps...)
+}
+EOF
+	tar -C "$WORK/seed/module" -czf "$WORK/seed/module.tar.gz" main.tf
+	seed .well-known/terraform.json "$WORK/seed/discovery.json"
+	seed v1/modules/invicton-labs/deepmerge/null/versions "$WORK/seed/versions.json"
+	seed "v1/modules/invicton-labs/deepmerge/null/0.2.0/download?status=204&header=X-Terraform-Get:/files/tf/archives/deepmerge-0.2.0.tar.gz" "$WORK/seed/empty"
+	seed archives/deepmerge-0.2.0.tar.gz "$WORK/seed/module.tar.gz"
+fi
 repo '{"name":"tf-local","format":"terraform","kind":"local"}'
-repo '{"name":"tf-remote","format":"terraform","kind":"remote","remote":{"url":"https://registry.terraform.io"}}'
+repo "{\"name\":\"tf-remote\",\"format\":\"terraform\",\"kind\":\"remote\",\"remote\":{\"url\":\"$REGISTRY\"}}"
 repo '{"name":"tf","format":"terraform","kind":"virtual","virtual":{"members":["tf-local","tf-remote"],"defaultDeploy":"tf-local"}}'
 
 echo "== a TLS proxy for $HOST:$PORT"
-UPSTREAM=$(echo "$API" | sed "s|^[a-z]*://||; s|/.*||")
+BACKEND=$(echo "$API" | sed "s|^[a-z]*://||; s|/.*||")
 mkdir "$WORK/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" -addext "subjectAltName=DNS:$HOST" \
 	-keyout "$WORK/certs/key.pem" -out "$WORK/certs/cert.pem" 2>/dev/null
@@ -50,7 +95,7 @@ http {
 		ssl_certificate /certs/cert.pem;
 		ssl_certificate_key /certs/key.pem;
 		location / {
-			proxy_pass http://$UPSTREAM;
+			proxy_pass http://$BACKEND;
 			proxy_set_header Host \$http_host;
 			proxy_buffering off;
 			proxy_read_timeout 300s;
@@ -114,18 +159,23 @@ mkdir -p /tmp/project && cd /tmp/project
 tf() {
 	docker run --rm --network host --add-host "$HOST:127.0.0.1" -v "$WORK/certs/cert.pem:/certs/cert.pem:ro" \
 		-e HOST="$HOST" -e PORT="$PORT" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e MIRROR="$1" \
+		-e RANDOM_REQUIRED="$RANDOM_REQUIRED" \
 		--entrypoint sh "$TERRAFORM" -eu -c "$SETUP$2"
 }
 
 echo "== terraform init and apply through the virtual repository"
 tf tf '
+RANDOM_USED=
+if [ -n "$RANDOM_REQUIRED" ]; then
+	RANDOM_USED="resource \"random_pet\" \"p\" {}
+output \"pet\" {
+  value = random_pet.p.id
+}"
+fi
 cat > main.tf <<EOF
 terraform {
   required_providers {
-    random = {
-      source  = "hashicorp/random"
-      version = "3.6.3"
-    }
+    $RANDOM_REQUIRED
   }
 }
 module "hello" {
@@ -138,23 +188,20 @@ module "merge" {
   version = "0.2.0"
   maps    = [{ a = "1" }, { b = "2" }]
 }
-resource "random_pet" "p" {}
+$RANDOM_USED
 output "greeting" {
   value = module.hello.greeting
 }
 output "merged" {
   value = jsonencode(module.merge.merged)
 }
-output "pet" {
-  value = random_pet.p.id
-}
 EOF
 terraform init -no-color -input=false >/tmp/init.log 2>&1 || { cat /tmp/init.log; fail "terraform init"; }
-grep -q "registry.terraform.io/hashicorp/random" .terraform.lock.hcl || fail "random is not in the lock file"
+[ -z "$RANDOM_USED" ] || grep -q "registry.terraform.io/hashicorp/random" .terraform.lock.hcl || fail "random is not in the lock file"
 terraform apply -no-color -input=false -auto-approve >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "terraform apply"; }
 [ "$(terraform output -raw greeting)" = "hello terraform from stashyard" ] || fail "the uploaded module did not run"
 [ "$(terraform output -raw merged)" = "{\"a\":\"1\",\"b\":\"2\"}" ] || fail "the registry module did not run: $(terraform output -raw merged)"
-[ -n "$(terraform output -raw pet)" ] || fail "random_pet has no id"
+[ -z "$RANDOM_USED" ] || [ -n "$(terraform output -raw pet)" ] || fail "random_pet has no id"
 '
 
 echo "== an uploaded provider through the mirror"
@@ -179,10 +226,7 @@ tf tf-remote '
 cat > main.tf <<EOF
 terraform {
   required_providers {
-    random = {
-      source  = "hashicorp/random"
-      version = "3.6.3"
-    }
+    $RANDOM_REQUIRED
   }
 }
 module "merge" {
