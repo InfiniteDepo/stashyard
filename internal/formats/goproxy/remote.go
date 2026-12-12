@@ -31,7 +31,7 @@ import (
 // is fetched again.
 const defaultMetadataTTL = 10 * time.Minute
 
-// permanent marks cached documents that never change upstream (a version's files, full checksum database tiles).
+// permanent marks cached documents that never change upstream (a version's files, checksum database tiles).
 const permanent time.Duration = -1
 
 const (
@@ -181,7 +181,6 @@ var (
 	// sumdbPathRE accepts the checksum database's endpoints: supported, latest, lookup/<module>@<version> and
 	// tile/<height>/<level or data>/<index>[.p/<width>].
 	sumdbPathRE = regexp.MustCompile(`^(supported|latest|lookup/[A-Za-z0-9._~!/+-]+@[A-Za-z0-9._~!+-]+|tile/[0-9]+/(data|[0-9]+)/(x[0-9]{3}/)*[0-9]{3}(\.p/[0-9]+)?)$`)
-	fullTileRE  = regexp.MustCompile(`^tile/[0-9]+/(data|[0-9]+)/(x[0-9]{3}/)*[0-9]{3}$`)
 )
 
 // defaultSumdb is the checksum database every remote proxies; others need listing in remote.fileHosts.
@@ -189,8 +188,9 @@ const defaultSumdb = "sum.golang.org"
 
 // sumdb proxies a checksum database through a remote member, so clients that reach only this server can verify
 // modules. A database's name is its host (sum.golang.org is https://sum.golang.org/), which is contacted directly,
-// without the upstream's credentials: module proxies such as proxy.golang.org do not proxy it. Full tiles are
-// cached for good, other responses for the metadata TTL; lookups and /latest carry the remote's tree head (sumdb.go).
+// without the upstream's credentials: module proxies such as proxy.golang.org do not proxy it. Tiles, which
+// never change, are cached for good, other responses for the metadata TTL; lookups and /latest carry the remote's
+// tree head (sumdb.go).
 func (h *handler) sumdb(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, p string) {
 	// Any read grant in rp, path-limited or not, suffices (path "" asks for read somewhere); anonymous callers
 	// need anonymous read.
@@ -234,7 +234,7 @@ func (h *handler) sumdbFrom(r *http.Request, rp *repo.Repository, name, p string
 			scheme = u.Scheme
 		}
 		up := remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RedirectHosts: rp.Remote.FileHosts}
-		d := &sumdbRemote{h: h, rp: rp, up: up, name: name, scheme: scheme}
+		d := newSumdbRemote(h, rp, up, name, scheme)
 		switch {
 		case p == "latest":
 			b, err := d.latest(r.Context())

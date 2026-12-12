@@ -47,9 +47,17 @@ them through Stashyard): sum.golang.org has never seen them and the go command w
 Remote and virtual repositories answer `sumdb/sum.golang.org/...`, so the go command verifies modules through the
 proxy instead of contacting sum.golang.org itself (it asks `sumdb/<db>/supported` first). A database's name is its
 host, which a remote contacts directly, without the upstream's credentials: proxy.golang.org does not proxy the
-database. Full tiles are cached for good, other responses for the metadata TTL, so verification also works while
-the database is unreachable, for what was verified before. A private checksum database is proxied when its name is
+database. Tiles (full or partial, which never change) are cached for good, other responses for the metadata TTL,
+so verification also works while the database is unreachable, for what was verified before. A private checksum database is proxied when its name is
 listed in the remote's `remote.fileHosts` (fetched with the scheme of the remote's own URL).
+
+A remote that knows a database's key (sum.golang.org's is built in; give others in `remote.sumdbKeys`, in the go
+command's `GOSUMDB` form `<name>+<hash>+<key>`) keeps one tree head for it: the largest signed tree it has verified
+and proved to contain the previous head. Every lookup and `/latest` is served with that tree, after the remote has
+read through its cache the tiles proving the record is in it, so a clean client verifies everything it is served
+against one tree, with tiles that are cached, also while the database is unreachable. The head never moves back;
+a tree note that does not verify is rejected, and a lookup the head cannot hold fails (the go command can retry).
+For a database without a known key the remote passes the answers through as they come.
 
 Checksum database responses are public and reveal nothing of a repository's contents, so any read permission in
 the repository asked, even one limited to some paths, reaches them through every remote member; anonymous callers
@@ -86,7 +94,7 @@ only: if `go-local` hosts `example.org/private/mod`, versions of that path from 
 | --- | --- |
 | `<module>/@v/<version>.zip`, `.mod`, `.info` | A version |
 | `<module>/@v/list`, `<module>/@latest` | A remote's cached version list and latest version |
-| `_sumdb/<db>/...` | A remote's cached checksum database tiles and lookups |
+| `_sumdb/<db>/...` | A remote's cached checksum database tiles and lookups, and its tree head (`head`) |
 
 Paths use the protocol's case encoding. The `_sumdb` folder is hidden in listings; it and the cached lists are
 never removed by cleanup rules. A version's files carry its package URL (`pkg:golang/<module>@<version>`) for

@@ -31,9 +31,6 @@ func TestSumdbPaths(t *testing.T) {
 			t.Errorf("sumdb path %q accepted = %v", p, !want)
 		}
 	}
-	if !fullTileRE.MatchString("tile/8/1/x001/117") || fullTileRE.MatchString("tile/8/1/x001/119.p/222") {
-		t.Error("full tile detection")
-	}
 	if got := (mod{path: "github.com/Azure/sdk"}).purl("v1.0.0"); got != "pkg:golang/github.com/Azure/sdk@v1.0.0" {
 		t.Errorf("purl = %s", got)
 	}

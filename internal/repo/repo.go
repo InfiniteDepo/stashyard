@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/sumdb/note"
 )
 
 // Kind is local, remote or virtual.
@@ -93,6 +95,11 @@ type RemoteConfig struct {
 	// files elsewhere (PyPI: pypi.org links files.pythonhosted.org, the default for it). Files from them must have
 	// a digest in the index. Go remotes also proxy the checksum databases named here, besides sum.golang.org.
 	FileHosts []string `json:"fileHosts,omitempty"`
+	// SumdbKeys are verifier keys of checksum databases a Go remote proxies (named in FileHosts), in the go
+	// command's GOSUMDB form "<name>+<hash>+<key>". With a database's key, the remote verifies its tree notes and
+	// serves every lookup with one verified tree, so clients verify with the database unreachable; without one, it
+	// passes the database's answers through. sum.golang.org's key is built in.
+	SumdbKeys []string `json:"sumdbKeys,omitempty"`
 	// CloudAuth gets the upstream's credentials from a cloud identity (docker remotes of Amazon ECR or Azure
 	// Container Registry). Username and Password then hold that identity's static credentials, if any.
 	CloudAuth *CloudAuth `json:"cloudAuth,omitempty"`
@@ -298,6 +305,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 				return invalid("remote.fileHosts entry %q must be a host name, optionally with a port", h)
 			}
 		}
+		for _, k := range r.Remote.SumdbKeys {
+			if _, err := note.NewVerifier(k); err != nil {
+				return invalid("remote.sumdbKeys entry %q is not a checksum database verifier key (<name>+<hash>+<key>)", k)
+			}
+		}
 		if _, msg := parseDistribution(r.Format, r.Remote.Distribution); msg != "" {
 			return invalid("remote.%s", msg)
 		}
@@ -363,6 +375,7 @@ type storedRemote struct {
 	Include        []string   `json:"include,omitempty"`
 	Exclude        []string   `json:"exclude,omitempty"`
 	FileHosts      []string   `json:"fileHosts,omitempty"`
+	SumdbKeys      []string   `json:"sumdbKeys,omitempty"`
 	CloudAuth      *CloudAuth `json:"cloudAuth,omitempty"`
 	Distribution   string     `json:"distribution,omitempty"`
 }
@@ -375,7 +388,7 @@ func (r *Repository) toStored() storedConfig {
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
 			Offline: r.Remote.Offline, MetadataTTL: r.Remote.MetadataTTL, Timeout: r.Remote.Timeout,
 			Include: r.Remote.Include, Exclude: r.Remote.Exclude, FileHosts: r.Remote.FileHosts,
-			CloudAuth: r.Remote.CloudAuth, Distribution: r.Remote.Distribution,
+			SumdbKeys: r.Remote.SumdbKeys, CloudAuth: r.Remote.CloudAuth, Distribution: r.Remote.Distribution,
 		}
 	}
 	if r.Virtual != nil {
@@ -401,7 +414,7 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 				PasswordSet: sc.Remote.SealedPassword != "", Offline: sc.Remote.Offline,
 				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout,
 				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude, FileHosts: sc.Remote.FileHosts,
-				CloudAuth: sc.Remote.CloudAuth, Distribution: sc.Remote.Distribution,
+				SumdbKeys: sc.Remote.SumdbKeys, CloudAuth: sc.Remote.CloudAuth, Distribution: sc.Remote.Distribution,
 			}
 		}
 	case Virtual:
@@ -424,6 +437,7 @@ func (r *Repository) Clone() *Repository {
 		rc.Include = append([]string(nil), r.Remote.Include...)
 		rc.Exclude = append([]string(nil), r.Remote.Exclude...)
 		rc.FileHosts = append([]string(nil), r.Remote.FileHosts...)
+		rc.SumdbKeys = append([]string(nil), r.Remote.SumdbKeys...)
 		if r.Remote.CloudAuth != nil {
 			ca := *r.Remote.CloudAuth
 			rc.CloudAuth = &ca
