@@ -111,7 +111,9 @@ repositories:
 - The package URL is recorded when the package is stored, and derived again from the package itself (its control
   file, `.PKGINFO` or header) when it is served and no longer fits: stored before the repository's distribution
   was set or changed, or fetched from a remote without an index listing it (whose file name lacks the epoch). If
-  that fails in a repository with a distribution, the download is refused.
+  that fails in a repository with a distribution, the download is refused where the gate blocks (with the gate off
+  or in report-only mode, the package is served). Packages stored before the distribution was set are not
+  updated in the background: they show as unplaced in reports until they are first downloaded.
 - A download of a distribution package the gate cannot place is served, counted in
   `stashyard_vuln_gate_unplaced_total` and logged (see [Observability](observability.md#vulnerability-gate)), so
   a repository missing its distribution shows up.

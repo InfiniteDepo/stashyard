@@ -70,9 +70,10 @@ func distroOf(rp *repo.Repository, p string) (repo.Distro, bool) {
 
 // place derives the package URL of a stored package again from its .PKGINFO when it does not fit the repository
 // holding it (format.PURLStale): stored before the repository's distribution was set, or fetched without an index
-// listing it. When the package has a release and its .PKGINFO cannot be read, the download is refused rather than
-// served unchecked.
-func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*artifact.Artifact, error) {
+// listing it. When the package has a release and its .PKGINFO cannot be read, it refuses a package that
+// cannot be checked rather than serve it unchecked, when strict (the gate blocks downloads through the repository
+// asked for); otherwise it is served with the package URL it has.
+func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Artifact, strict bool) (*artifact.Artifact, error) {
 	d, placed := distroOf(rp, a.Path)
 	if !strings.HasSuffix(a.Path, ".apk") || !format.PURLStale(a.PURL, d.Qualifier()) {
 		return a, nil
@@ -87,7 +88,7 @@ func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Ar
 				info.get("origin"), rp, a.Path)), nil
 		}
 	}
-	if placed {
+	if placed && strict {
 		return nil, fmt.Errorf("%s cannot be checked for vulnerabilities: reading its .PKGINFO: %v", a.Path, err) //nolint:errorlint // reported, not matched
 	}
 	return a, nil
@@ -261,7 +262,7 @@ func (h *handler) localNames(ctx context.Context, members []*repo.Repository, ho
 
 // resolve finds a package in rp: stored, cached, or (for a remote) fetched from the upstream. Through a virtual
 // repository, a remote member never serves a package whose name a local member hosts (dependency confusion).
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly bool) (*artifact.Artifact, error) {
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth int, localOnly, strict bool) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
@@ -275,7 +276,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 		if err != nil {
 			return nil, err
 		}
-		return h.place(ctx, rp, a)
+		return h.place(ctx, rp, a, strict)
 	case repo.Remote:
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
@@ -284,7 +285,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 		if err != nil {
 			return nil, err
 		}
-		return h.place(ctx, rp, a)
+		return h.place(ctx, rp, a, strict)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
@@ -305,7 +306,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, p string, depth 
 			if h.svc.Auth.Authorize(r, m, p, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, m, p, depth+1, localOnly)
+			a, err := h.resolve(r, m, p, depth+1, localOnly, strict)
 			if err == nil {
 				return a, nil
 			}
@@ -331,7 +332,7 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		h.fail(w, err)
 		return
 	}
-	a, err := h.resolve(r, rp, p, 0, false)
+	a, err := h.resolve(r, rp, p, 0, false, h.svc.RefuseUnchecked(rp))
 	if err != nil {
 		h.fail(w, err)
 		return

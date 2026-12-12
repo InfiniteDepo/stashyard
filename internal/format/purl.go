@@ -8,6 +8,7 @@ import (
 	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 // PURLStale reports whether the package URL stored with a distribution package (deb, apk, rpm) must be derived
@@ -39,4 +40,11 @@ func (s *Services) SetPURL(ctx context.Context, a *artifact.Artifact, purl strin
 		s.Gate.Changed()
 	}
 	return updated
+}
+
+// RefuseUnchecked reports whether a download through rp of a distribution package whose package URL cannot be
+// derived must be refused: only when the vulnerability gate blocks downloads through rp. With the gate off or in
+// report-only mode, the package is served with the package URL it has.
+func (s *Services) RefuseUnchecked(rp *repo.Repository) bool {
+	return s.Gate != nil && s.Gate.Policy(rp).Mode == repo.VulnBlock
 }

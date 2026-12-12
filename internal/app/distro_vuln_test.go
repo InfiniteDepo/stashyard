@@ -71,6 +71,8 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 			_, _ = w.Write(packagesGz.Bytes())
 		case "/debian/pool/main/o/openssl/libssl3_3.0.11-1_amd64.deb", "/debian/pool/main/o/openssl/libssl3-direct_3.0.11-1_amd64.deb":
 			_, _ = w.Write(vulnDeb)
+		case "/debian/pool/main/b/broken/broken_1.0_amd64.deb":
+			_, _ = w.Write([]byte("not a package the server can read"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -83,6 +85,18 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 	blocked(a+"/apt/deb-remote/pool/main/o/openssl/libssl3_3.0.11-1_amd64.deb", "CVE-2026-0101")
 	// A pool file no cached Packages file lists (fetched directly) is checked by its own control file.
 	blocked(a+"/apt/deb-remote/pool/main/o/openssl/libssl3-direct_3.0.11-1_amd64.deb", "CVE-2026-0101")
+
+	// One whose control file cannot be read is refused where the gate blocks, and served where it is off or only
+	// reports.
+	broken := "/pool/main/b/broken/broken_1.0_amd64.deb"
+	if r := do(t, "GET", a+"/apt/deb-remote"+broken, nil, nil); r.code < 500 {
+		t.Errorf("unreadable package in block mode = %d", r.code)
+	}
+	for _, mode := range []string{"off", "report-only"} {
+		createRepo(t, a, `{"name":"deb-remote-`+mode+`","format":"apt","kind":"remote","anonymousRead":true,
+			"remote":{"url":"`+up.URL+`/debian","distribution":"debian:12"},"vulnerabilities":{"mode":"`+mode+`"}}`)
+		mustDo(t, 200, "GET", a+"/apt/deb-remote-"+mode+broken, "", nil)
+	}
 
 	// A remote that caches the package before it has a distribution checks it once it has one.
 	late := `{"name":"deb-remote-late","format":"apt","kind":"remote","anonymousRead":true,
