@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Code owners review every pull request (GOVERNANCE.md). Add maintainers here; more specific paths below the
+# catch-all override it.
+*                     @InfiniteDepo/maintainers
+/.github/workflows/   @InfiniteDepo/maintainers
+/.goreleaser.yaml     @InfiniteDepo/maintainers
+/SECURITY.md          @InfiniteDepo/maintainers

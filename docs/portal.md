@@ -1,7 +1,7 @@
 # Web portal
 
 The portal is served by every node at `/ui/`; `/` redirects there. It is built into the binary, so there is nothing
-to deploy separately. It uses only the [REST API](../api/openapi.yaml), with the same permissions as any other
+to deploy separately. It uses only the [REST API](api.md), with the same permissions as any other
 client: a page or button you lack the permission for is hidden or refused by the server.
 
 ## Signing in

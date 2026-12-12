@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0
+# Release build (requirements §13, "Releases"): binaries for Linux, macOS and Windows on amd64 and arm64 with the
+# portal built in, archives with an SBOM each, checksums signed with cosign keyless, and a multi-arch container
+# image. .github/workflows/release.yml runs it on tags v*; it signs the image and adds SLSA build provenance.
+#
+# Dry run without publishing or signing (build the portal first):
+#   make web
+#   IMAGE_REPO=example-org/stashyard goreleaser release --snapshot --clean --skip=publish,sign
+version: 2
+
+project_name: stashyard
+
+before:
+  hooks:
+    # The binaries embed internal/portal/dist; refuse to release a build without the portal.
+    - >-
+      sh -c 'test -f internal/portal/dist/index.html || { echo "build the portal first: make web" >&2; exit 1; }'
+
+builds:
+  - id: stashyard
+    main: ./cmd/stashyard
+    binary: stashyard
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/infinitedepo/stashyard/internal/buildinfo.Version=v{{ .Version }}
+      - -X github.com/infinitedepo/stashyard/internal/buildinfo.Commit={{ .ShortCommit }}
+      - -X github.com/infinitedepo/stashyard/internal/buildinfo.Date={{ .CommitDate }}
+    # Reproducible: file times come from the commit, not the build machine.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: stashyard
+    ids: [stashyard]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# An SPDX SBOM per archive (syft), published next to it and listed in checksums.txt.
+sboms:
+  - id: archives
+    artifacts: archive
+
+# cosign keyless: the workflow's GitHub OIDC identity signs checksums.txt, which covers every archive and SBOM.
+# Verify with: cosign verify-blob --bundle checksums.txt.sigstore.json \
+#   --certificate-identity-regexp '^https://github.com/<owner>/stashyard/.github/workflows/release.yml@refs/tags/v' \
+#   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "--yes", "${artifact}"]
+    output: true
+
+# One multi-arch image (linux/amd64 and linux/arm64) built with buildx from the release binaries, with an SBOM
+# attestation. IMAGE_REPO is the lower-case owner/name on ghcr.io. The workflow signs it and attests its provenance.
+dockers_v2:
+  - id: image
+    ids: [stashyard]
+    dockerfile: deploy/release/Dockerfile
+    images:
+      - "ghcr.io/{{ .Env.IMAGE_REPO }}"
+    tags:
+      - "v{{ .Version }}"
+      - "{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    sbom: true
+    labels:
+      org.opencontainers.image.title: Stashyard
+      org.opencontainers.image.description: Open source universal artifact repository
+      org.opencontainers.image.licenses: Apache-2.0
+      org.opencontainers.image.version: "v{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+      org.opencontainers.image.source: "{{ .GitURL }}"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot.{{ .ShortCommit }}"
+
+# The changelog groups conventional commits (feat, fix, perf, ...) since the previous tag.
+changelog:
+  use: git
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Security
+      regexp: '^.*?(security|fix\(security\))!?:.+$'
+      order: 1
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 2
+    - title: Performance
+      regexp: '^.*?perf(\(.+\))??!?:.+$'
+      order: 3
+    - title: Documentation
+      regexp: '^.*?docs(\(.+\))??!?:.+$'
+      order: 4
+    - title: Other changes
+      order: 999
+  filters:
+    exclude:
+      - '^.*?(test|ci|chore|build|style)(\(.+\))??!?:.+$'
+      - "^Merge "
+
+release:
+  prerelease: auto
+  footer: |
+    Verify the downloads and the image (see SECURITY.md): `cosign verify-blob` on checksums.txt with its
+    `.sigstore.json` bundle, `gh attestation verify` for the SLSA build provenance, and `cosign verify` for the image.

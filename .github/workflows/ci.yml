@@ -37,6 +37,53 @@ jobs:
         with:
           version: v2.16
 
+  dco:
+    name: DCO sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Every commit in the pull request is signed off
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-dco.sh "origin/${BASE_REF}" "${HEAD_SHA}"
+
+  docs:
+    name: Docs site (mkdocs --strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+      - run: pip install -r requirements-docs.txt
+      - name: mkdocs build --strict (broken links, anchors and pages missing from the nav fail)
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: mkdocs build --strict
+
+  release-config:
+    name: Release config (goreleaser check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+
   test:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -68,11 +115,8 @@ jobs:
         run: test/services/up.sh --plain >> "$GITHUB_ENV"
       - name: go test -race (unit + integration)
         run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
-      - name: Coverage gate (80%)
-        run: |
-          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}')
-          echo "Total coverage with integration tests: ${total}%" | tee -a "$GITHUB_STEP_SUMMARY"
-          awk -v t="$total" 'BEGIN { exit (t >= 80) ? 0 : 1 }' || { echo "coverage below 80%"; exit 1; }
+      - name: Coverage gate (80% in total and for every core package)
+        run: scripts/coverage-gate.sh coverage.out 80 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5
         with:
           name: coverage-integration

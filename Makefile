@@ -148,3 +148,14 @@ e2e: e2e-up ## Run the Playwright browser tests against the compose stack
 
 e2e-down: ## Stop the browser-test stack and delete its volumes
 	$(E2E_COMPOSE) down -v
+
+.PHONY: docs docs-serve release-snapshot
+
+docs: ## Build the docs site into site/ with mkdocs --strict (pip install -r requirements-docs.txt)
+	mkdocs build --strict
+
+docs-serve: ## Serve the docs site with live reload on :8000
+	mkdocs serve
+
+release-snapshot: web ## Dry-run the release: GoReleaser builds everything into dist/ without publishing or signing
+	IMAGE_REPO=$(or $(IMAGE_REPO),example-org/stashyard) goreleaser release --snapshot --clean --skip=publish,sign
