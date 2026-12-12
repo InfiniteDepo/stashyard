@@ -22,6 +22,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/blobcache"
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -110,6 +111,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 
 	a := &App{Config: cfg, Log: log, Pool: pool, Storage: driver}
 	a.Blobs = blob.NewStore(pool, metrics.Storage(driver))
+	if bc := cfg.Storage.Cache; bc.Path != "" {
+		c, err := blobcache.Open(bc.Path, int64(bc.MaxSize), log)
+		if err != nil {
+			return nil, err
+		}
+		a.Blobs.SetCache(c)
+		log.Info("blob disk cache enabled", "path", bc.Path, "maxSize", bc.MaxSize.String())
+	}
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
