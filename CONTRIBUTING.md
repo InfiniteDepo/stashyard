@@ -39,7 +39,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Integration | the same Go tests with PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit in containers | `make test-integration` |
 | Behavior (BDD) | Gherkin features in `test/bdd/features`, run by Godog in the Go tests | `make test-integration` |
 | Authorization matrix | every route and every `api/openapi.yaml` operation needs a row in `internal/app/authmatrix_test.go` | `make test-integration` |
-| Real clients | `test/clients/<format>.sh` and the OCI conformance suite, against the compose stack | `make compose-up test-registry` |
+| Real clients | `test/clients/<format>.sh` and the OCI conformance suite, against the compose stack; remotes proxy seeded local upstreams, or the public registries with `STASHYARD_CLIENT_UPSTREAM=live` (nightly) | `make compose-up test-registry` |
 | Live upstreams | `test/live/packages.json`, through a recording proxy | `make live-up test-live` |
 | HA | `test/ha`, two nodes on the compose stack | `make compose-up test-ha` |
 | Browser | Playwright in `web/e2e`, with Keycloak for OIDC and SAML | `make e2e` |
@@ -57,7 +57,8 @@ Each format is a package under `internal/formats/<name>` that implements `format
 
 - `docs/formats/<name>.md`, with the "set me up" snippets for its clients;
 - unit tests with a fake upstream (`test/fakeupstream` serves the protocols the remote tests need);
-- a real-client script `test/clients/<name>.sh` wired into `make test-registry` and the CI job;
+- a real-client script `test/clients/<name>.sh` wired into `make test-registry`, the CI job and the nightly
+  `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`;
 - live packages in `test/live/packages.json` for the live upstream tests;
 - a row per new route in the authorization matrix, and fuzz targets for any parser it adds.
 
