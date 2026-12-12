@@ -13,7 +13,9 @@ name: stashyard
 x-node: &node
   build:
     context: ../..
-  image: stashyard:dev
+  # The HA rolling-upgrade test starts the nodes from another image (STASHYARD_IMAGE=stashyard:prev, without
+  # --build) and replaces them one at a time.
+  image: ${STASHYARD_IMAGE:-stashyard:dev}
   restart: unless-stopped
   depends_on:
     postgres:

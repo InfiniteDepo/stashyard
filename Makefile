@@ -67,7 +67,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha test-registry test-k8s live-up test-live fuzz perf bench
+.PHONY: services test-integration compose-up compose-down test-ha test-ha-upgrade test-registry test-k8s live-up test-live fuzz perf bench
 
 PERF_DB = postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable
 
@@ -94,6 +94,9 @@ compose-down: ## Stop the compose stack and delete its volumes
 
 test-ha: ## Run multi-node HA tests against the compose stack
 	$(GO) test -tags ha -count=1 -v ./test/ha/...
+
+test-ha-upgrade: ## Rolling upgrade under load from BASE (default origin/main) to this checkout, on the compose stack
+	GO=$(GO) scripts/ha-upgrade.sh $(or $(BASE),origin/main)
 
 test-k8s: ## Install the Helm chart on a kind cluster and smoke-test it (needs kind, kubectl and helm)
 	test/k8s/smoke.sh
