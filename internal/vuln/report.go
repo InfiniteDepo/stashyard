@@ -89,26 +89,40 @@ func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, li
 		if err != nil {
 			return nil, err
 		}
-		n := 0
+		// The page is read and its rows closed before any filtering: Readable may need a connection of its own
+		// (a permission policy reload), and asking the pool for one while holding this query's can deadlock it.
+		type scanned struct {
+			a        *artifact.Artifact
+			findings []byte
+			at       *time.Time
+		}
+		var page []scanned
 		for rows.Next() {
-			n++
-			var a *artifact.Artifact
-			var findings []byte
-			var at *time.Time
-			a, err = artifact.ScanWith(rows, &findings, &at)
-			if err != nil {
+			var sc scanned
+			if sc.a, err = artifact.ScanWith(rows, &sc.findings, &sc.at); err != nil {
 				break
 			}
+			page = append(page, sc)
+		}
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		for _, sc := range page {
+			a := sc.a
 			after = a.Path
 			if f.Readable != nil && !f.Readable(a.Path) {
 				continue
 			}
-			row := ReportRow{Path: a.Path, PURL: a.PURL, Digest: a.Digest, Status: StatusPending, EvaluatedAt: at,
+			row := ReportRow{Path: a.Path, PURL: a.PURL, Digest: a.Digest, Status: StatusPending, EvaluatedAt: sc.at,
 				Findings: []Evaluated{}, Violations: []Violation{}}
-			if findings != nil {
+			if sc.findings != nil {
 				var fs []Finding
-				if err = json.Unmarshal(findings, &fs); err != nil {
-					break
+				if err := json.Unmarshal(sc.findings, &fs); err != nil {
+					return nil, err
 				}
 				d := evaluate(pol, SubjectOf(rp, a), fs, excs, g.now())
 				row.Findings, row.Violations, row.MaxSeverity = d.Findings, d.Violations, maxSeverity(fs)
@@ -122,13 +136,7 @@ func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, li
 				break
 			}
 		}
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
+		n := len(page)
 		if n < limit {
 			break
 		}
