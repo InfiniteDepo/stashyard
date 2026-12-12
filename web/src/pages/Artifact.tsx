@@ -108,10 +108,15 @@ export function ArtifactPage({ name }: { name: string }) {
                   <dd>
                     <code>{a.purl}</code>
                   </dd>
-                  <dt>SBOM</dt>
-                  <dd>
-                    <SBOMLinks repo={name} purl={a.purl} />
-                  </dd>
+                  {/* A virtual repository's SBOM covers only what it stores itself: link from the member. */}
+                  {rp.data && rp.data.kind !== "virtual" && (
+                    <>
+                      <dt>SBOM</dt>
+                      <dd>
+                        <SBOMLinks repo={name} purl={a.purl} />
+                      </dd>
+                    </>
+                  )}
                 </>
               )}
               {a.licenses && (

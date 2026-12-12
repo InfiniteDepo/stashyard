@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -78,6 +79,10 @@ type Applier struct {
 // targets, then trust rules. It stops at the first error; what was applied before it stays applied.
 func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
+	order, err := repositoryOrder(d.Repositories)
+	if err != nil {
+		return res, err // before anything is applied
+	}
 	note := func(created bool, kind, name string) {
 		if created {
 			res.Created = append(res.Created, kind+"/"+name)
@@ -121,25 +126,19 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 			return res, fmt.Errorf("service account %s: %w", sa.Name, err)
 		}
 	}
-	// Non-virtual repositories first, so virtual ones can reference them.
-	for _, virtual := range []bool{false, true} {
-		for i := range d.Repositories {
-			r := d.Repositories[i]
-			if (r.Kind == repo.Virtual) != virtual {
-				continue
-			}
-			_, err := a.Repos.Get(ctx, r.Name)
-			switch {
-			case errors.Is(err, repo.ErrNotFound):
-				_, err = a.Repos.Create(ctx, &r)
-				note(true, "repository", r.Name)
-			case err == nil:
-				_, err = a.Repos.Update(ctx, r.Name, &r)
-				note(false, "repository", r.Name)
-			}
-			if err != nil {
-				return res, fmt.Errorf("repository %s: %w", r.Name, err)
-			}
+	for _, i := range order {
+		r := d.Repositories[i]
+		_, err := a.Repos.Get(ctx, r.Name)
+		switch {
+		case errors.Is(err, repo.ErrNotFound):
+			_, err = a.Repos.Create(ctx, &r)
+			note(true, "repository", r.Name)
+		case err == nil:
+			_, err = a.Repos.Update(ctx, r.Name, &r)
+			note(false, "repository", r.Name)
+		}
+		if err != nil {
+			return res, fmt.Errorf("repository %s: %w", r.Name, err)
 		}
 	}
 	for i := range d.Permissions {
@@ -170,4 +169,60 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		note(created, "ciTrust", t.Name)
 	}
 	return res, nil
+}
+
+// repositoryOrder returns the order to apply repositories in: local and remote ones first, in document order, then
+// virtual ones with every member the document declares before them, so a virtual repository can include another.
+// A cycle among the document's virtual repositories, or a name declared twice, is an error.
+func repositoryOrder(rs []repo.Repository) ([]int, error) {
+	index := make(map[string]int, len(rs))
+	for i, r := range rs {
+		if _, dup := index[r.Name]; dup {
+			return nil, fmt.Errorf("%w: repository %s is declared twice", ErrInvalid, r.Name)
+		}
+		index[r.Name] = i
+	}
+	order := make([]int, 0, len(rs))
+	for i, r := range rs {
+		if r.Kind != repo.Virtual {
+			order = append(order, i)
+		}
+	}
+	const (
+		unvisited = iota
+		visiting
+		done
+	)
+	state := make([]int, len(rs))
+	var visit func(i int, path []string) error
+	visit = func(i int, path []string) error {
+		switch state[i] {
+		case done:
+			return nil
+		case visiting:
+			return fmt.Errorf("%w: virtual repositories include each other: %s", ErrInvalid,
+				strings.Join(append(path, rs[i].Name), " -> "))
+		}
+		state[i] = visiting
+		if rs[i].Virtual != nil {
+			for _, m := range rs[i].Virtual.Members {
+				if j, ok := index[m]; ok && rs[j].Kind == repo.Virtual {
+					if err := visit(j, append(path, rs[i].Name)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		state[i] = done
+		order = append(order, i)
+		return nil
+	}
+	for i, r := range rs {
+		if r.Kind == repo.Virtual {
+			if err := visit(i, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return order, nil
 }

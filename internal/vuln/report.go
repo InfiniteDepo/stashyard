@@ -47,6 +47,8 @@ type ReportFilter struct {
 	Package string
 	// Path is one artifact's path.
 	Path string
+	// Readable, if set, keeps only the artifacts whose path it accepts: the caller's path-limited read permission.
+	Readable func(path string) bool
 }
 
 // packagePatterns returns the exact purl and LIKE pattern that select f.Package ("" and "" for any package).
@@ -98,6 +100,9 @@ func (g *Gate) Report(ctx context.Context, rp *repo.Repository, after string, li
 				break
 			}
 			after = a.Path
+			if f.Readable != nil && !f.Readable(a.Path) {
+				continue
+			}
 			row := ReportRow{Path: a.Path, PURL: a.PURL, Digest: a.Digest, Status: StatusPending, EvaluatedAt: at,
 				Findings: []Evaluated{}, Violations: []Violation{}}
 			if findings != nil {

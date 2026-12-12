@@ -432,3 +432,43 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// TestReportsRespectPathPermissions checks that a user who may read only some paths of a repository gets reports
+// and SBOMs of those paths only, whatever filter they ask for.
+func TestReportsRespectPathPermissions(t *testing.T) {
+	a := cluster(t, 1)[0].url
+	createRepo(t, a, `{"name":"split","format":"generic","kind":"local"}`)
+	uploadPkg(t, a, "split", "team-a/a-pkg-1.0.0.tgz", "pkg:npm/a-pkg@1.0.0", nil)
+	uploadPkg(t, a, "split", "team-b/b-pkg-1.0.0.tgz", "pkg:npm/b-pkg@1.0.0", nil)
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"teama","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"split-a","repositories":["split"],"paths":["team-a/**"],
+		"grants":[{"user":"teama","actions":["read"]}]}`, admin)
+	teamA := map[string]string{"Authorization": "Basic " + basic("teama", userPW)}
+	base := a + "/api/v1/repositories/split/"
+
+	var bom struct{ Components []struct{ PURL string } }
+	mustDo(t, 200, "GET", base+"sbom", "", teamA).json(t, &bom)
+	if len(bom.Components) != 1 || bom.Components[0].PURL != "pkg:npm/a-pkg@1.0.0" {
+		t.Errorf("SBOM for team a = %+v", bom)
+	}
+	if b := mustDo(t, 200, "GET", base+"sbom?format=spdx", "", teamA).body; bytes.Contains(b, []byte("b-pkg")) {
+		t.Errorf("SPDX for team a shows team b's package: %s", b)
+	}
+	mustDo(t, 403, "GET", base+"sbom?path=team-b/b-pkg-1.0.0.tgz", "", teamA)
+	mustDo(t, 404, "GET", base+"sbom?package=pkg:npm/b-pkg", "", teamA) // as if it were not there
+	mustDo(t, 200, "GET", base+"sbom?path=team-a/a-pkg-1.0.0.tgz", "", teamA)
+
+	var rep struct{ Artifacts []struct{ Path string } }
+	mustDo(t, 200, "GET", base+"vulnerabilities", "", teamA).json(t, &rep)
+	if len(rep.Artifacts) != 1 || rep.Artifacts[0].Path != "team-a/a-pkg-1.0.0.tgz" {
+		t.Errorf("report for team a = %+v", rep)
+	}
+	if b := mustDo(t, 200, "GET", base+"vulnerabilities?format=csv", "", teamA).body; bytes.Contains(b, []byte("b-pkg")) {
+		t.Errorf("CSV for team a shows team b's package: %s", b)
+	}
+	// An administrator still sees both.
+	mustDo(t, 200, "GET", base+"sbom", "", admin).json(t, &bom)
+	if len(bom.Components) != 2 {
+		t.Errorf("SBOM for admin = %+v", bom)
+	}
+}

@@ -406,6 +406,24 @@ func (a *api) readableRepo(w http.ResponseWriter, r *http.Request) (*repo.Reposi
 	return rp, true
 }
 
+// readablePaths returns the filter that keeps a report or SBOM to the paths the caller may read in rp: nil if they
+// may read all of it, as most callers can.
+func (a *api) readablePaths(r *http.Request, rp *repo.Repository) (func(string) bool, error) {
+	p, err := a.Auth.Principal(r)
+	if err != nil {
+		return nil, err
+	}
+	everywhere, err := a.Auth.AllowedEverywhere(r.Context(), p, rp, auth.Read)
+	if err != nil || everywhere {
+		return nil, err
+	}
+	ctx := r.Context()
+	return func(path string) bool {
+		ok, err := a.Auth.Allowed(ctx, p, rp, path, auth.Read)
+		return err == nil && ok
+	}, nil
+}
+
 type vulnReport struct {
 	Repository string           `json:"repository"`
 	Policy     vuln.Policy      `json:"policy"`
@@ -437,6 +455,11 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	filter := vuln.ReportFilter{FailedOnly: q.Get("status") == vuln.StatusFailed, Package: q.Get("package")}
+	var err error
+	if filter.Readable, err = a.readablePaths(r, rp); err != nil {
+		a.fail(w, err)
+		return
+	}
 	if format == "csv" {
 		all, err := a.Vuln.ReportAll(r.Context(), rp, filter)
 		if err != nil {
@@ -544,6 +567,17 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	filter := vuln.ReportFilter{Package: q.Get("package"), Path: q.Get("path")}
+	if filter.Path != "" {
+		if err := a.Auth.Authorize(r, rp, filter.Path, auth.Read); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	var err error
+	if filter.Readable, err = a.readablePaths(r, rp); err != nil {
+		a.fail(w, err)
+		return
+	}
 	var buf bytes.Buffer
 	if err := a.Vuln.WriteSBOM(r.Context(), &buf, rp, format, filter); err != nil {
 		a.fail(w, err)

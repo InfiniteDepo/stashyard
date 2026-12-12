@@ -10,7 +10,8 @@ stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from 
 which calls `POST /api/v1/system/apply`. Applying is idempotent: every object in the document is created, or
 replaced by its definition if it exists. Objects the document does not mention are left alone; nothing is deleted.
 Unknown keys are rejected. Objects are applied in the order below and the first error stops the run, so fix it and
-apply again. Each run is recorded in the audit log.
+apply again. Virtual repositories are applied after the repositories they include, so one may include another; a
+document whose virtual repositories include each other is refused before anything is applied. Each run is recorded in the audit log.
 
 ```yaml
 groups:

@@ -155,7 +155,10 @@ stashyard admin vuln sbom npm-remote -path lodash/-/lodash-4.17.21.tgz  # one ar
 
 The SBOM endpoint takes the same filters (`?package=` and `?path=`), and the portal's artifact page links to the
 SBOM of the artifact's version and of every version of its package. A package is matched by its whole name, and a
-filter that matches nothing returns 404. `vuln report -package` narrows the report the same way.
+filter that matches nothing returns 404. `vuln report -package` narrows the report the same way. A user whose read
+permission covers only some paths of the repository gets reports and SBOMs of those paths only, and 403 for
+`?path=` outside them. Virtual repositories have no artifact SBOM links, since their SBOM covers only what they
+store themselves; open the artifact in its member.
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
 ([OpenAPI](../api/openapi.yaml)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON

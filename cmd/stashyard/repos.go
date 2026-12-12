@@ -274,7 +274,7 @@ func readObject(path string) (map[string]any, error) {
 // mergeObjects returns base with changes merged in: nested objects merge field by field; anything else, lists
 // included, replaces the base value; a null removes the field.
 func mergeObjects(base, changes map[string]any) map[string]any {
-	out := make(map[string]any, len(base)+len(changes))
+	out := map[string]any{}
 	for k, v := range base {
 		out[k] = v
 	}

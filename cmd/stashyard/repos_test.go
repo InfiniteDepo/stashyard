@@ -28,6 +28,8 @@ func TestCLIRepos(t *testing.T) {
 	c.ok("", "admin", "repos", "create", "libs", "-format", "npm", "-kind", "local", "-description", "our packages")
 	c.ok("", "admin", "repos", "create", "npmjs", "-format", "npm", "-kind", "remote", "-upstream", "https://registry.example.org/")
 	c.ok("", "admin", "repos", "create", "-f", file("virt.yaml", "name: npm\nformat: npm\nkind: virtual\nvirtual:\n  members: [libs, npmjs]\n"))
+	// A virtual repository of a virtual one; its name sorts first, so an export lists it before its member.
+	c.ok("", "admin", "repos", "create", "all-npm", "-format", "npm", "-kind", "virtual", "-members", "npm,libs")
 	for _, bad := range [][]string{
 		{"create", "x", "-format", "npm"},
 		{"create", "x", "-format", "npm", "-kind", "remote"},
@@ -75,13 +77,13 @@ func TestCLIRepos(t *testing.T) {
 		t.Errorf("export: %s", data)
 	}
 	before := c.ok("", "admin", "repos", "list")
-	for _, r := range []string{"npm", "libs", "npmjs"} {
+	for _, r := range []string{"all-npm", "npm", "libs", "npmjs"} {
 		c.ok("", "admin", "repos", "delete", r)
 	}
 	if out := c.ok("", "admin", "repos", "list"); strings.Contains(out, "libs") {
 		t.Fatalf("repositories left after delete: %s", out)
 	}
-	if out := c.ok("", "admin", "repos", "import", "-f", export); !strings.Contains(out, "repository/npm") {
+	if out := c.ok("", "admin", "repos", "import", "-f", export); !strings.Contains(out, "repository/all-npm") {
 		t.Errorf("import: %s", out)
 	}
 	strip := func(s string) any {
@@ -97,6 +99,17 @@ func TestCLIRepos(t *testing.T) {
 	}
 	if after := c.ok("", "admin", "repos", "list"); !reflect.DeepEqual(strip(before), strip(after)) {
 		t.Errorf("after the round trip:\n%s\nwant\n%s", after, before)
+	}
+	// Virtual repositories that include each other are refused before anything is applied.
+	cycle := file("cycle.yaml", "repositories:\n"+
+		"  - {name: c1, format: npm, kind: virtual, virtual: {members: [c2]}}\n"+
+		"  - {name: c2, format: npm, kind: virtual, virtual: {members: [c1]}}\n"+
+		"  - {name: c3, format: npm, kind: local}\n")
+	if code, _, errb := c.run("", "admin", "repos", "import", "-f", cycle); code != 1 || !strings.Contains(errb, "include each other") {
+		t.Errorf("cycle: %d %s", code, errb)
+	}
+	if code, _, _ := c.run("", "admin", "repos", "get", "c3"); code != 1 {
+		t.Error("a refused document was partly applied")
 	}
 	// Importing again replaces in place; a document with more than repositories is refused.
 	if out := c.ok("", "admin", "repos", "import", "-f", export); !strings.Contains(out, `"updated"`) {
