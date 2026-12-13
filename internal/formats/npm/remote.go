@@ -269,6 +269,11 @@ func (h *handler) remoteTarball(ctx context.Context, rp *repo.Repository, name, 
 		return nil, err
 	}
 	checks := blobChecksums(vd.Dist.Shasum, vd.Dist.Integrity)
+	if len(checks) == 0 {
+		// Every registry publishes dist.shasum: without a usable checksum the tarball, kept for good, could be an
+		// upstream error page.
+		return nil, fmt.Errorf("%w: upstream lists no usable shasum or integrity for %s@%s", remote.ErrUpstream, name, version)
+	}
 	up, err := h.upstream(rp)
 	if err != nil {
 		return nil, err

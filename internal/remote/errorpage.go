@@ -16,8 +16,9 @@ import (
 // would replace a release that is then served for good. errorPage recognises the cases this small heuristic covers,
 // and send treats them like a 429 (retried with backoff, never cached):
 //
-//   - a body under errorPageMaxPeek bytes that holds a known rate-limit text (rateLimitTexts), and
-//   - a text/html or text/plain response for a path whose extension names a binary archive (binaryExts).
+//   - a body whose first errorPageMaxPeek bytes hold a known rate-limit text (rateLimitTexts), and
+//   - for a path whose extension names a binary archive (binaryExts): a body that starts with HTML markup, or a
+//     text/html or text/plain answer whose first bytes are text. Archives start with binary magic numbers.
 //
 // It is not a content sniffer: anything else is left to the format's own checks (published digests).
 
@@ -29,8 +30,7 @@ var rateLimitTexts = []string{
 	"your ip has exceeded rate limits", // Maven Central (central.sonatype.org/faq/429-error)
 }
 
-// binaryExts are file extensions of binary archives and packages, which no upstream serves as text/html or
-// text/plain.
+// binaryExts are file extensions of binary archives and packages, whose content is never text.
 var binaryExts = []string{
 	".jar", ".war", ".ear", ".aar", ".zip", ".tgz", ".gz", ".bz2", ".xz", ".zst", ".tar", ".whl", ".egg",
 	".nupkg", ".snupkg", ".gem", ".crate", ".deb", ".udeb", ".rpm", ".apk", ".conda", ".box", ".rz",
@@ -40,14 +40,11 @@ var binaryExts = []string{
 // up to errorPageMaxPeek bytes of resp.Body, which it replaces so the caller still reads the whole body.
 func errorPage(url string, resp *http.Response) string {
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	// With a Content-Encoding, the type describes the decoded file (a .gz served as gzip-encoded text/plain).
-	encoded := resp.Header.Get("Content-Encoding") != "" && !strings.EqualFold(resp.Header.Get("Content-Encoding"), "identity")
-	if (ct == "text/html" || ct == "text/plain") && !encoded && binaryPath(url) {
-		return "a " + ct + " page for a binary file"
-	}
-	// Only short bodies, or textual ones of unknown length, are worth peeking at: the known pages are a line or two.
+	binary := binaryPath(url)
+	// Only short bodies, textual ones of unknown length, and binaries' first bytes are worth peeking at: the known
+	// pages are a line or two.
 	textual := ct == "" || strings.HasPrefix(ct, "text/")
-	if resp.ContentLength > errorPageMaxPeek || (resp.ContentLength < 0 && !textual) {
+	if !binary && (resp.ContentLength > errorPageMaxPeek || (resp.ContentLength < 0 && !textual)) {
 		return ""
 	}
 	head, err := io.ReadAll(io.LimitReader(resp.Body, errorPageMaxPeek))
@@ -60,6 +57,20 @@ func errorPage(url string, resp *http.Response) string {
 		if bytes.Contains(lower, []byte(s)) {
 			return "a rate-limit page"
 		}
+	}
+	if !binary {
+		return ""
+	}
+	// Archives start with binary magic numbers, never with HTML markup, whatever type they are served as.
+	sniffed := http.DetectContentType(head)
+	if strings.HasPrefix(sniffed, "text/html") {
+		return "an HTML page for a binary file"
+	}
+	// Some servers label every unknown extension text/plain (Apache 2.2 did), so a binary file served as text is
+	// only refused when its first bytes are text too. With a Content-Encoding, the type describes the decoded file.
+	encoded := resp.Header.Get("Content-Encoding") != "" && !strings.EqualFold(resp.Header.Get("Content-Encoding"), "identity")
+	if (ct == "text/html" || ct == "text/plain") && !encoded && strings.HasPrefix(sniffed, "text/") {
+		return "a " + ct + " page for a binary file"
 	}
 	return ""
 }

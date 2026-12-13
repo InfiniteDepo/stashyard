@@ -23,7 +23,7 @@ func TestVagrantRepository(t *testing.T) {
 		return fmt.Sprintf(`{"name":%q,"architecture":"amd64","default_architecture":true,"url":%q,"checksum":%q,"checksum_type":%q}`,
 			name, url, sum, typ)
 	}
-	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up = httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/vagrant/acme/base":
 			_, _ = fmt.Fprintf(w, `{"name":"acme/base","description":"Base","versions":[`+
@@ -51,7 +51,7 @@ func TestVagrantRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	n := cluster(t, 1)[0]

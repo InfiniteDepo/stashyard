@@ -48,6 +48,12 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(jar)
+		case "/octet/lib.1.0.0.nupkg":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Too many requests</body></html>"))
+		case "/apache/pkg-1.0.tgz": // a real archive an old server labels text/plain
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("\x1f\x8b\x08\x00 gzip bytes"))
 		case "/notes.txt":
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("rate limits are described in the docs"))
@@ -80,6 +86,10 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 		t.Errorf("HTML page for a .tgz: %v, want an upstream error", err)
 	}
 
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/octet/lib.1.0.0.nupkg", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrUpstream) {
+		t.Errorf("HTML page served as a binary .nupkg: %v, want an upstream error", err)
+	}
+
 	// A passing rate limit is retried through.
 	for _, p := range []string{"/rate-limited/lib-1.0.jar", "/html/pkg-1.0.tgz"} {
 		limited.Store(1)
@@ -93,8 +103,9 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 		u.Discard(ctx)
 	}
 
-	// Not error pages: a text file mentioning rate limits, a gzip-encoded text file named .gz, a small binary.
-	for _, p := range []string{"/notes.txt", "/gz-text/Packages.gz", "/small.bin"} {
+	// Not error pages: a text file mentioning rate limits, a gzip-encoded text file named .gz, a small binary, and
+	// an archive labelled text/plain.
+	for _, p := range []string{"/notes.txt", "/gz-text/Packages.gz", "/small.bin", "/apache/pkg-1.0.tgz"} {
 		body, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+p, 1024)
 		if err != nil {
 			t.Errorf("%s: %v", p, err)

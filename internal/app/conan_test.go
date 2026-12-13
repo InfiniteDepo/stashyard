@@ -39,7 +39,7 @@ func TestConanRepository(t *testing.T) {
 	var broken atomic.Bool
 	const r1 = "2026-01-01T00:00:00.000+0000"
 	const r2 = "2026-01-02T00:00:00.000+0000"
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v2/conans/zlib/1.0/_/_/revisions":
 			if broken.Load() {
@@ -68,7 +68,7 @@ func TestConanRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	nodes := cluster(t, 2)
@@ -227,7 +227,7 @@ func TestConanRemoteChecks(t *testing.T) {
 	// A hash-mode revision is the MD5 of the sorted file lines, without the timestamp.
 	good := fmt.Sprintf("%x", md5.Sum([]byte("conandata.yml: 0548419b4d47b41d49d9bd609fc0c113\nconanfile.py: 5e0fc6193591c8f6055fd4a97445a4f1\n")))
 	bad := fmt.Sprintf("%x", md5.Sum([]byte(manifest)))
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v2/conans/zlib/1.0/_/_/revisions/zrev1/files":
 			if complete.Load() {
@@ -243,7 +243,7 @@ func TestConanRemoteChecks(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	a := cluster(t, 1)[0].url

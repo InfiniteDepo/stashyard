@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const sonatypeRateLimit = "Your ip has exceeded rate limits. Find out more here https://central.sonatype.org/faq/429-error/"
@@ -101,8 +103,8 @@ func TestMavenRemoteRateLimitPage(t *testing.T) {
 	}{
 		// Caught by the fetcher's rate-limit heuristic (and by the checksum check behind it).
 		{"sonatype", sonatypeRateLimit, "text/plain"},
-		// A page no heuristic knows, sent as a binary: only the checksum check catches it.
-		{"unknown page", "<html><body>Service temporarily unavailable</body></html>", "application/octet-stream"},
+		// A plain-text page no heuristic knows, sent as a binary: only the checksum check catches it.
+		{"unknown page", "Service temporarily unavailable, try again later", "application/octet-stream"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := cluster(t, 1)[0]
@@ -182,5 +184,123 @@ func TestMavenRemoteChecksums(t *testing.T) {
 	m := mustDo(t, 200, "GET", n.url+"/metrics", "", admin)
 	if v, _ := metric(string(m.body), "stashyard_upstream_unverified_total", `format="maven"`, `upstream="central"`); v != 1 {
 		t.Errorf("stashyard_upstream_unverified_total = %v, want 1", v)
+	}
+}
+
+// servesBinaries labels the answers of a fake upstream for binary archives application/octet-stream, as real
+// upstreams do. Without it Go sniffs a fixture's text placeholder for a .tgz or .whl as text/plain, which the
+// fetcher refuses as an error page.
+func servesBinaries(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, ext := range []string{".jar", ".zip", ".tgz", ".gz", ".whl", ".nupkg", ".gem", ".rz", ".deb", ".rpm", ".box", ".crate", ".apk"} {
+			if strings.HasSuffix(r.URL.Path, ext) {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				break
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// TestRemoteFormatsFailClosed: for each format whose files are kept for good, an upstream that answers with an error
+// page (sent as a binary, so only the format's own check can catch it) while its metadata lacks a usable checksum
+// gets a 502 and nothing cached; once the upstream recovers, the real file is served.
+func TestRemoteFormatsFailClosed(t *testing.T) {
+	const page = "Service temporarily unavailable, try again later"
+	var recovered atomic.Bool
+	tgz := []byte("\x1f\x8b\x08\x00 a real archive")
+	info := []byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`)
+	gomod := []byte("module example.org/lib\n\ngo 1.22\n")
+	tile := make([]byte, 256*32)
+	hfFile := []byte(`{"model_type":"bert"}`)
+	const hfSHA = "0123456789abcdef0123456789abcdef01234567"
+	var up *httptest.Server
+	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ok := recovered.Load()
+		serve := func(real []byte) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if ok {
+				_, _ = w.Write(real)
+			} else {
+				_, _ = w.Write([]byte(page))
+			}
+		}
+		switch r.URL.Path {
+		case "/npm/lib": // npm packument: no shasum or integrity until the upstream recovers
+			dist := map[string]any{"tarball": up.URL + "/npm/lib/-/lib-1.0.0.tgz"}
+			if ok {
+				dist["shasum"] = sha1Hex(tgz)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "lib", "dist-tags": map[string]string{"latest": "1.0.0"},
+				"versions": map[string]any{"1.0.0": map[string]any{"name": "lib", "version": "1.0.0", "dist": dist}}})
+		case "/npm/lib/-/lib-1.0.0.tgz", "/pypi/files/lib-1.0.tar.gz", "/helm/charts/lib-1.0.0.tgz":
+			serve(tgz)
+		case "/pypi/simple/lib/": // a malformed sha256 until the upstream recovers
+			hash := "not-a-sha256"
+			if ok {
+				hash = sha256Hex(tgz)
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprintf(w, `<a href="/pypi/files/lib-1.0.tar.gz#sha256=%s">lib-1.0.tar.gz</a>`, hash)
+		case "/helm/index.yaml": // a malformed digest until the upstream recovers
+			digest := "sha256:not-a-digest"
+			if ok {
+				digest = sha256Hex(tgz)
+			}
+			_, _ = fmt.Fprintf(w, "apiVersion: v1\nentries:\n  lib:\n  - {name: lib, version: 1.0.0, digest: %q, urls: [charts/lib-1.0.0.tgz]}\n", digest)
+		case "/go/example.org/lib/@v/v1.0.0.info":
+			serve(info)
+		case "/go/example.org/lib/@v/v1.0.0.mod":
+			serve(gomod)
+		case "/tile/8/0/000":
+			serve(tile)
+		case "/hf/api/models/acme/m/revision/main": // no git blob ID until the upstream recovers
+			sib := map[string]any{"rfilename": "config.json", "size": len(hfFile)}
+			if ok {
+				sib["blobId"] = gitBlob(hfFile)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "acme/m", "sha": hfSHA, "siblings": []any{sib}})
+		case "/hf/acme/m/resolve/" + hfSHA + "/config.json":
+			serve(hfFile)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+	host := strings.TrimPrefix(up.URL, "http://")
+
+	n := cluster(t, 1)[0]
+	for _, f := range []struct{ name, format, path string }{
+		{"npm-up", "npm", "/npm"}, {"pypi-up", "pypi", "/pypi"}, {"helm-up", "helm", "/helm"},
+		{"go-up", "go", "/go"}, {"hf-up", "huggingface", "/hf"},
+	} {
+		createRepo(t, n.url, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,
+			"remote":{"url":%q,"metadataTTL":"1s","fileHosts":[%q]}}`, f.name, f.format, up.URL+f.path, host))
+	}
+	files := []struct {
+		url  string
+		want []byte
+	}{
+		{"/npm/npm-up/lib/-/lib-1.0.0.tgz", tgz},
+		{"/pypi/pypi-up/packages/lib/lib-1.0.tar.gz", tgz},
+		{"/helm/helm-up/charts/lib-1.0.0.tgz", tgz},
+		{"/go/go-up/example.org/lib/@v/v1.0.0.info", info},
+		{"/go/go-up/example.org/lib/@v/v1.0.0.mod", gomod},
+		{"/go/go-up/sumdb/" + host + "/tile/8/0/000", tile},
+		{"/huggingface/hf-up/acme/m/resolve/main/config.json", hfFile},
+	}
+	for _, f := range files {
+		if r := do(t, "GET", n.url+f.url, nil, admin); r.code != http.StatusBadGateway {
+			t.Errorf("%s with an error page upstream = %d %.80q, want 502", f.url, r.code, r.body)
+		}
+	}
+	assertNotCached(t, n, "", "", page)
+
+	recovered.Store(true)
+	time.Sleep(1100 * time.Millisecond) // past the metadata TTL
+	for _, f := range files {
+		if r := do(t, "GET", n.url+f.url, nil, admin); r.code != 200 || string(r.body) != string(f.want) {
+			t.Errorf("%s after recovery = %d %.80q", f.url, r.code, r.body)
+		}
 	}
 }
