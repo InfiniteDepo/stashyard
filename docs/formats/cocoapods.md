@@ -23,7 +23,7 @@ chmod 600 ~/.netrc
 
 | Kind | Behaviour |
 | --- | --- |
-| local | Upload, delete and download of pod versions. A version is one source archive (`.tar.gz`, `.tgz` or `.zip`) carrying its `<Name>.podspec.json`; it is immutable unless `local.allowOverwrite` is `true`: uploading a different archive for the same version is refused with `409`, while the same archive again succeeds. `local.maxUploadSize` caps an archive. |
+| local | Upload, delete and download of pod versions. A version is one source archive (`.tar.gz`, `.tgz` or `.zip`) carrying its `<Name>.podspec.json`; it is immutable unless `local.allowOverwrite` is `true`: uploading a different archive for the same version is refused with `409`, while the same archive again succeeds. With [overwrite rules](../how-to/overwrite-rules.md), an archive of another type replaces the version's archive only if both archives' paths may be overwritten. `local.maxUploadSize` caps an archive. |
 | remote | A cache of an upstream CDN spec repository (the trunk at `https://cdn.cocoapods.org`, or another). Shard version lists, `all_pods.txt` and `deprecated_podspecs.txt` are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; a version's podspec is fetched once and kept, except those `deprecated_podspecs.txt` lists, which are fetched again after the metadata TTL (the trunk marks deprecations in podspecs). A list that is empty, an error page or not the shard asked for never replaces the cached copy. Sources the server can fetch are served from its cache (see below). |
 | virtual | Merges the members' pods and versions. A pod that a local member hosts is served from local members only (see below). Uploads go to the default deploy target. |
 

@@ -16,7 +16,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | --- | --- | --- |
 | Home | Repositories you can read, and search | everyone |
 | Search | Artifacts whose path or package URL contains the text, or that have a property, across the repositories you can read | everyone |
-| Repositories | List, create, edit and delete repositories, including their vulnerability policy | list: everyone; changes: admins |
+| Repositories | List, create, edit and delete repositories, including their vulnerability policy and [overwrite rules](how-to/overwrite-rules.md) | list: everyone; changes: admins |
 | Repository → Browse | Folders and files, with size, count and last change | readers |
 | Repository → Set me up | Copy-paste snippets for the repository's clients, with the server's public URL | readers |
 | Repository → Upload | Upload files, with a progress bar per file, the way the format takes them (below) | writers of local repositories |
