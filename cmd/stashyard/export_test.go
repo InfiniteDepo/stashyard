@@ -106,6 +106,21 @@ ciTrust:
 			t.Fatalf("%s %s: %s %s", method, path, res.Status, b)
 		}
 	}
+	get := func(path string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+adminKey)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
 	api("PUT", "/generic/docs/guide/index.html", "<p>guide</p>")
 	api("PUT", "/api/v1/repositories/docs/properties?path=guide/index.html", `{"properties": {"team": "docs", "release.channel": "stable"}}`)
 	api("PUT", "/generic/libs/com/example/a.jar", "jar")
@@ -160,6 +175,11 @@ ciTrust:
 		if !strings.Contains(out, want) {
 			t.Errorf("import did not report %s: %s", want, out)
 		}
+	}
+	// Each artifact whose properties the import changed has its own audit entry, like a change in the portal.
+	if body := get("/api/v1/audit?action=artifact.properties&target=docs/guide/index.html"); !strings.Contains(body, `"via":"config as code"`) ||
+		!strings.Contains(body, `"release.channel":"stable"`) || !strings.Contains(body, `"actor":"admin"`) {
+		t.Errorf("import audit: %s", body)
 	}
 	// The deleted repository came back empty: its artifact's properties have nothing to attach to.
 	if !strings.Contains(out, `"skipped": [`) || !strings.Contains(out, "artifactProperties/libs/com/example/a.jar") {
