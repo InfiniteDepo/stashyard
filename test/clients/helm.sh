@@ -4,7 +4,8 @@
 # Real-client Helm tests against the compose stack (make compose-up): a chart with a dependency from a public chart
 # repository (fetched through the remote by helm dependency update), packaged and uploaded through the virtual
 # repository with the ChartMuseum API (a changed re-upload refused), then helm repo add, search, pull and template
-# of the uploaded chart, and a delete.
+# of the uploaded chart, and a delete. The upstream is a seeded local repository, or charts.jetstack.io with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/helm.sh
 set -eu
@@ -18,14 +19,26 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"helm-local","format":"helm","kind":"local"}'
-repo '{"name":"helm-remote","format":"helm","kind":"remote","remote":{"url":"https://charts.jetstack.io"}}'
+REMOTE=$(remote_of helm helm-upstream https://charts.jetstack.io)
+repo "{\"name\":\"helm-remote\",\"format\":\"helm\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"helm","format":"helm","kind":"virtual","virtual":{"members":["helm-local","helm-remote"],"defaultDeploy":"helm-local"}}'
 
 VERSION=0.1.$(date +%s)
 
-docker run --rm --network host --entrypoint sh -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" "$HELM" -eu -c '
+docker run --rm --network host --entrypoint sh -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" "$HELM" -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with cert-manager v1.16.1"
+	if ! wget -q -O - --header "Authorization: Bearer $TOKEN" "$API/helm/helm-upstream/index.yaml" | grep -q "cert-manager-v1.16.1.tgz"; then
+		cd /tmp && helm create cert-manager >/dev/null
+		sed -i "s/^version: .*/version: v1.16.1/; s/^appVersion: .*/appVersion: v1.16.1/" cert-manager/Chart.yaml
+		helm package cert-manager -d /tmp/seed >/dev/null
+		wget -q -O /dev/null --header "Authorization: Bearer $TOKEN" --header "Content-Type: application/gzip" \
+			--post-file /tmp/seed/cert-manager-v1.16.1.tgz "$API/helm/helm-upstream/api/charts" || fail "seed cert-manager"
+	fi
+fi
 helm repo add stash "$API/helm/helm" --username admin --password "$TOKEN" >/dev/null
 
 echo "== helm dependency update through the remote"

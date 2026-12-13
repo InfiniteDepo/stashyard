@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Real-client npm tests against the compose stack (make compose-up): the npm CLI publishing through a virtual
-# repository, installing a published package and one from the public registry through the remote, dist-tags,
-# deprecation, audit and unpublish.
+# repository, installing a published package and one from the upstream through the remote, dist-tags,
+# deprecation, audit and unpublish. The upstream is a seeded local repository, or npmjs with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/npm.sh
 set -eu
@@ -17,15 +18,25 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"npm-local","format":"npm","kind":"local"}'
-repo '{"name":"npm-remote","format":"npm","kind":"remote","remote":{"url":"https://registry.npmjs.org"}}'
+REMOTE=$(remote_of npm npm-upstream https://registry.npmjs.org)
+repo "{\"name\":\"npm-remote\",\"format\":\"npm\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"npm","format":"npm","kind":"virtual","virtual":{"members":["npm-local","npm-remote"],"defaultDeploy":"npm-local"}}'
 
 # On the host network, so tarball links (on the public URL) are reachable as they are for a developer.
-docker run --rm --network host -e TOKEN="$TOKEN" -e REG="$API/npm/npm/" "$NODE" sh -eu -c '
+docker run --rm --network host -e TOKEN="$TOKEN" -e REG="$API/npm/npm/" -e UPSTREAM="$UPSTREAM" -e UP="$API/npm/npm-upstream/" "$NODE" sh -eu -c '
 export npm_config_update_notifier=false npm_config_fund=false
-printf "registry=%s\n//%s:_authToken=%s\n" "$REG" "${REG#http*://}" "$TOKEN" > ~/.npmrc
+printf "registry=%s\n//%s:_authToken=%s\n//%s:_authToken=%s\n" "$REG" "${REG#http*://}" "$TOKEN" "${UP#http*://}" "$TOKEN" > ~/.npmrc
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with is-number@7.0.0"
+	mkdir -p /tmp/seed && cd /tmp/seed
+	echo "{\"name\":\"is-number\",\"version\":\"7.0.0\",\"main\":\"index.js\",\"license\":\"MIT\"}" > package.json
+	echo "module.exports = (n) => typeof n === \"number\";" > index.js
+	npm publish --registry "$UP" 2>/dev/null || npm view --registry "$UP" is-number@7.0.0 version >/dev/null
+fi
 
 echo "== ping and whoami"
 npm ping
