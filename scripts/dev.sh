@@ -60,7 +60,8 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 if [ "${STASHYARD_DEV_WEB:-true}" != false ]; then
-	(cd web && exec npm run dev) &
+	# Vite itself (what npm run dev runs), not npm: killing npm would leave Vite running on :5173.
+	(cd web && exec ./node_modules/.bin/vite) &
 	web=$!
 fi
 
@@ -70,6 +71,12 @@ while :; do
 	if [ -n "$web" ] && ! kill -0 "$web" 2>/dev/null; then
 		echo "the Vite dev server exited" >&2
 		exit 1
+	fi
+	if [ -n "$server" ] && ! kill -0 "$server" 2>/dev/null; then
+		status=0
+		wait "$server" || status=$?
+		server=
+		echo "== the node exited (status $status): it starts again on the next change" >&2
 	fi
 	files=$(changed)
 	[ -n "$files" ] || continue
