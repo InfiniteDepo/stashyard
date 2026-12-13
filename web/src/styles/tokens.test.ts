@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(join(import.meta.dirname, "tokens.css"), "utf8");
+const components = readFileSync(join(import.meta.dirname, "components.css"), "utf8");
 
 /** The light and dark value of each token defined with light-dark(#rrggbb, #rrggbb). */
 function colourTokens(source: string): Map<string, [string, string]> {
@@ -74,7 +75,20 @@ const pairs: [string, string, number][] = [
     `--sev-${s}-tint`,
     text,
   ]),
+  // Every badge tone: its text and icon colour on its own background, read from components.css.
+  ...badgePairs(components),
 ];
+
+/** [--badge-fg, --badge-bg] of the base .badge rule and of each .badge-<tone> rule. */
+function badgePairs(source: string): [string, string, number][] {
+  const out: [string, string, number][] = [];
+  for (const m of source.matchAll(/\.badge(?:-[\w]+)? \{([^}]*)\}/g)) {
+    const fg = /--badge-fg:\s*var\((--[\w-]+)\)/.exec(m[1] as string)?.[1];
+    const bg = /--badge-bg:\s*var\((--[\w-]+)\)/.exec(m[1] as string)?.[1];
+    if (fg && bg) out.push([fg, bg, text]);
+  }
+  return out;
+}
 
 describe("colour tokens", () => {
   const tokens = colourTokens(css);
@@ -82,6 +96,11 @@ describe("colour tokens", () => {
   it("reads every colour token defined with light-dark()", () => {
     expect(tokens.size).toBe(css.match(/^\s*--[\w-]+:\s*light-dark\(#/gm)?.length);
     expect(tokens.size).toBeGreaterThan(30);
+  });
+
+  it("checks the colours of every badge tone", () => {
+    // neutral (the base rule) plus 6 roles and 5 severities
+    expect(badgePairs(components)).toHaveLength(12);
   });
 
   for (const [theme, index] of [

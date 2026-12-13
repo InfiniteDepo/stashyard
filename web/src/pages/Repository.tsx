@@ -2,7 +2,8 @@
 
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
-import { Await, Badge, Notice, Page, Tabs, confirmed } from "../components";
+import { FormatChip, KindChip } from "../chips";
+import { Await, Notice, Page, Tabs, confirmed } from "../components";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
 import type { Repository } from "../types";
@@ -91,7 +92,7 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
     <Page
       title={
         <>
-          {rp.name} <Badge>{rp.format}</Badge> <Badge>{rp.kind}</Badge>
+          {rp.name} <FormatChip format={rp.format} /> <KindChip kind={rp.kind} />
         </>
       }
     >
