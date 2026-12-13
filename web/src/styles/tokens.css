@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Design tokens: the "Yard Signal" palette (graphite surfaces, one signal-teal accent, amber focus) plus spacing,
+ * radius, elevation, type and motion. One block serves both themes through light-dark(), driven by color-scheme:
+ * "system" leaves color-scheme as "light dark", and an explicit choice sets data-theme on <html>.
+ *
+ * Every text pair meets WCAG 2.1 AA (4.5:1) and every boundary and focus colour 3:1; tokens.test.ts checks the
+ * pairs numerically. Two pairs stay out of use: --text-faint on --surface-3, and light accent text on --surface-3.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Neutrals and surfaces */
+  --bg: light-dark(#f5f7fa, #0b0f14);
+  --surface-1: light-dark(#ffffff, #11161d);
+  --surface-2: light-dark(#eef1f5, #18202a);
+  --surface-3: light-dark(#e4e8ee, #212a36);
+  --border-subtle: light-dark(#dae0e8, #253041);
+  --border-strong: light-dark(#7c879a, #67748a);
+  --text: light-dark(#0f1722, #e6ebf2);
+  --text-muted: light-dark(#4a5567, #9ba7b9);
+  --text-faint: light-dark(#5f6b7e, #7f8ba0);
+
+  /* Accent ("signal teal") and focus (amber, distinct from the accent) */
+  --accent: light-dark(#0a7c70, #3cd6c2);
+  --accent-hover: light-dark(#086a60, #5fe3d2);
+  --on-accent: light-dark(#ffffff, #04201c);
+  --link: light-dark(#08695f, #62e2d0);
+  --accent-tint: light-dark(#e3f5f2, #0f2a27);
+  --focus: light-dark(#b45309, #ffb547);
+
+  /* Semantic roles: a foreground and a tint background for badges and callouts */
+  --success: light-dark(#13773a, #4ade80);
+  --success-tint: light-dark(#e8f6ec, #0f2a1c);
+  --warning: light-dark(#8a5a00, #fbbf24);
+  --warning-tint: light-dark(#fff4db, #2b2210);
+  --danger: light-dark(#c0262d, #ff6b6b);
+  --danger-tint: light-dark(#fdecec, #2e1416);
+  --info: light-dark(#1d5fc2, #6cb6ff);
+  --info-tint: light-dark(#e8f0fc, #122540);
+  /* Identity, not status: the virtual repository kind */
+  --violet: light-dark(#6b3fc4, #b79bff);
+  --violet-tint: light-dark(#f1ebfd, #211936);
+
+  /* Vulnerability severity: ordered and distinct from danger; always shown with a label and an icon */
+  --sev-critical: light-dark(#b0124a, #ff5c8a);
+  --sev-critical-tint: light-dark(#fce8ef, #2e1220);
+  --sev-high: light-dark(#b23c00, #ff8a4c);
+  --sev-high-tint: light-dark(#fdeee4, #2e1a0e);
+  --sev-medium: light-dark(#7f5e00, #f5c542);
+  --sev-medium-tint: light-dark(#fbf3d9, #2a2410);
+  --sev-low: light-dark(#2b5fb8, #7db4ff);
+  --sev-low-tint: light-dark(#eaf1fc, #14223a);
+  --sev-unknown: light-dark(#5b6678, #a3aec0);
+  --sev-unknown-tint: light-dark(#eef1f5, #1c232e);
+
+  /* Type */
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Inter: a tailed l and a serifed I, so l, I and 1 never look alike */
+  --font-features: "cv05", "cv08";
+  --fs-xs: 0.75rem; /* 12/16: badges, meta */
+  --lh-xs: 1rem;
+  --fs-sm: 0.8125rem; /* 13/18: hints, secondary lines */
+  --lh-sm: 1.125rem;
+  --fs-md: 0.875rem; /* 14/20: default UI, tables, inputs */
+  --lh-md: 1.25rem;
+  --fs-lg: 1rem; /* 16/24: card titles, prose */
+  --lh-lg: 1.5rem;
+  --fs-xl: 1.25rem; /* 20/28: h2 */
+  --lh-xl: 1.75rem;
+  --fs-2xl: 1.5rem; /* 24/32: h1 */
+  --lh-2xl: 2rem;
+  --fs-3xl: 1.875rem; /* 30/36: stat values */
+  --lh-3xl: 2.25rem;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-strong: 650;
+
+  /* Spacing on a 4px grid */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.25rem;
+  --sp-6: 1.5rem;
+  --sp-8: 2rem;
+  --sp-10: 2.5rem;
+  --sp-12: 3rem;
+
+  /* Radius: badges and checkboxes, controls, cards and dialogs, dots and avatars */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 10px;
+  --r-full: 999px;
+
+  /* Elevation: almost flat. In dark, shadows fade and a hairline top highlight carries the step instead. */
+  --shadow-1: 0 1px 2px light-dark(rgb(15 23 34 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-2: 0 4px 16px light-dark(rgb(15 23 34 / 0.12), rgb(0 0 0 / 0.45));
+  --shadow-3: 0 16px 48px light-dark(rgb(15 23 34 / 0.24), rgb(0 0 0 / 0.6));
+  --highlight: inset 0 1px 0 light-dark(transparent, rgb(255 255 255 / 0.04));
+
+  /* Controls and layout. --control-h stays at 36px for now, matching the earlier CSS; the 32px dense default
+     comes later, with the density toggle. */
+  --control-h: 2.25rem;
+  --control-h-sm: 1.75rem;
+  --sidebar-w: 240px;
+  --sidebar-w-collapsed: 64px;
+  --content-max: 1440px;
+  --prose-max: 880px;
+  --gutter: var(--sp-6);
+
+  /* Motion */
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 240ms;
+  --ease-enter: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media (max-width: 760px) {
+  :root {
+    --gutter: var(--sp-4);
+  }
+}
+
+@media (pointer: coarse) {
+  :root {
+    --control-h: 2.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+  }
+}

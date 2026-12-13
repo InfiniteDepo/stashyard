@@ -165,6 +165,7 @@ autoscaling:
 
 ```sh
 helm upgrade --install stashyard deploy/helm/stashyard -n $NS -f values-aks.yaml --wait
+helm test stashyard -n $NS   # a pod that checks the Service's /readyz, with the server image
 curl https://$HOST/readyz
 ```
 

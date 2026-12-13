@@ -144,7 +144,7 @@ func (s *Store) FinishSession(ctx context.Context, sess *Session, exp Expect) (*
 	pr, pw := io.Pipe()
 	go func() {
 		for _, p := range sess.Parts {
-			rc, err := s.Open(ctx, p.Digest, p.Size, 0, -1)
+			rc, err := s.OpenOnce(ctx, p.Digest, p.Size) // parts are read once: never worth caching
 			if err != nil {
 				pw.CloseWithError(err)
 				return

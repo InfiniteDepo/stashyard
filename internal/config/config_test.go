@@ -145,6 +145,11 @@ func TestLoadErrors(t *testing.T) {
 		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},
 		{name: "zero LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "0"}, wantErr: "remote.maxLFSObjectSize"},
 		{name: "bad LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "big"}, wantErr: "REMOTE_MAX_LFS_OBJECT_SIZE"},
+		{name: "blob cache without size", env: map[string]string{"STASHYARD_BLOB_CACHE_PATH": "/var/cache/stashyard"}, wantErr: "storage.cache.maxSize"},
+		{name: "bad blob cache size", env: map[string]string{"STASHYARD_BLOB_CACHE_MAX_SIZE": "lots"}, wantErr: "BLOB_CACHE_MAX_SIZE"},
+		{name: "bad blob cache size in file", file: "storage:\n  cache:\n    maxSize: lots\n", wantErr: "lots"},
+		{name: "blob cache inside storage", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
+		{name: "storage inside blob cache", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data/objects", "STASHYARD_BLOB_CACHE_PATH": "/data", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
 		{name: "both file and value", env: map[string]string{"STASHYARD_SECRETS_KEY": "a", "STASHYARD_SECRETS_KEY_FILE": "/x"}, wantErr: "not both"},
 		{name: "missing secret file", env: map[string]string{"STASHYARD_SECRETS_KEY_FILE": "/nonexistent/key"}, wantErr: "SECRETS_KEY_FILE"},
 	}
@@ -266,5 +271,38 @@ func TestLDAPSMTPAndEntraEnv(t *testing.T) {
 	_, err = Load("", base(map[string]string{"STASHYARD_LDAP_URL": "http://ldap.example.org", "STASHYARD_SMTP_HOST": "smtp.example.org"}))
 	if err == nil || !strings.Contains(err.Error(), "auth.ldap.url") || !strings.Contains(err.Error(), "smtp.from") {
 		t.Errorf("invalid ldap and smtp: %v", err)
+	}
+}
+
+func TestBlobCache(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "" {
+		t.Errorf("blob cache on by default: %+v", cfg.Storage.Cache)
+	}
+	cfg, err = Load(writeFile(t, "storage:\n  filesystem:\n    path: /data\n  cache:\n    path: /data-cache\n    maxSize: 10GiB\n"), base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "/data-cache" || cfg.Storage.Cache.MaxSize != 10<<30 {
+		t.Errorf("from file: %+v", cfg.Storage.Cache)
+	}
+	cfg, err = Load(writeFile(t, "storage:\n  cache:\n    path: /c\n    maxSize: 1048576\n"), base(map[string]string{
+		"STASHYARD_BLOB_CACHE_PATH": "/var/cache/stashyard", "STASHYARD_BLOB_CACHE_MAX_SIZE": "500MB",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "/var/cache/stashyard" || cfg.Storage.Cache.MaxSize != 500e6 {
+		t.Errorf("from env: %+v", cfg.Storage.Cache)
+	}
+	// With object storage, any local path will do.
+	if _, err := Load("", base(map[string]string{
+		"STASHYARD_STORAGE_TYPE": "s3", "STASHYARD_S3_BUCKET": "artifacts",
+		"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB",
+	})); err != nil {
+		t.Errorf("s3 with a cache: %v", err)
 	}
 }

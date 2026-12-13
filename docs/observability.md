@@ -129,6 +129,10 @@ each node also logs a warning for such a repository, at most once an hour.
 | `stashyard_storage_written_bytes_total` | counter | |
 | `stashyard_storage_stored_bytes` | gauge | bytes in the object store, each distinct blob once |
 | `stashyard_storage_blobs` | gauge | |
+| `stashyard_blob_cache_requests_total` | counter | `result` (`hit`, `miss`): blob reads looked up in the node's disk cache |
+| `stashyard_blob_cache_evictions_total` | counter | blobs evicted to stay under `storage.cache.maxSize` |
+| `stashyard_blob_cache_bytes` | gauge | bytes in the node's disk cache, including space reserved by fills in progress |
+| `stashyard_blob_cache_entries` | gauge | blobs in the node's disk cache |
 | `stashyard_repository_artifacts` | gauge | `repository`, `format`, `kind` |
 | `stashyard_repository_bytes` | gauge | `repository`, `format`, `kind` (logical: shared content counts in each repository) |
 | `stashyard_repository_trash_bytes` | gauge | `repository`, `format`, `kind` |
