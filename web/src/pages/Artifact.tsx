@@ -199,6 +199,12 @@ export function ArtifactPage({ name }: { name: string }) {
                       </td>
                       <td>
                         <Badge kind={severityKind(f.severity)}>{f.severity}</Badge>
+                        {f.malicious && (
+                          <>
+                            {" "}
+                            <Badge kind="danger">malicious</Badge>
+                          </>
+                        )}
                       </td>
                       <td>{f.fixed?.join(", ") || "no fix known"}</td>
                       <td>

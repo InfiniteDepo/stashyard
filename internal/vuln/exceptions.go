@@ -52,7 +52,8 @@ type Exception struct {
 	Digest string `json:"digest,omitempty"`
 	// Advisories lists accepted advisory ids or aliases; "*" accepts every vulnerability.
 	Advisories []string `json:"advisories"`
-	// Rules lists waived rules: license, min-age, content-scan.
+	// Rules lists waived rules: license, min-age, content-scan, and malicious (administrators only), which with
+	// the advisories it names accepts a known malicious package.
 	Rules     []string  `json:"rules"`
 	Reason    string    `json:"reason"`
 	Approver  string    `json:"approver"`
@@ -105,9 +106,12 @@ func (e *Exception) validate(now time.Time, maxLifetime time.Duration) error {
 		e.Rules = []string{}
 	}
 	for _, r := range e.Rules {
-		if r != RuleLicense && r != RuleMinAge && r != RuleContentScan {
-			return invalid("rules: %q must be license, min-age or content-scan", r)
+		if r != RuleLicense && r != RuleMinAge && r != RuleContentScan && r != RuleMalicious {
+			return invalid("rules: %q must be license, min-age, content-scan or malicious", r)
 		}
+	}
+	if WaivesMalicious(e.Rules) && !slices.ContainsFunc(e.Advisories, isMaliciousID) {
+		return invalid("rules: malicious needs the malicious-package reports it accepts (MAL-...) listed in advisories")
 	}
 	if len(e.Advisories) == 0 && len(e.Rules) == 0 {
 		return invalid("list accepted advisories (or *) or waived rules")

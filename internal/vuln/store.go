@@ -34,6 +34,8 @@ type Advisory struct {
 	Modified  time.Time  `json:"modified"`
 	Refs      []string   `json:"references"`
 	Affected  []Affected `json:"affected,omitempty"`
+	// Malicious is true for a known malicious package report (MAL-*), or an advisory that is an alias of one.
+	Malicious bool `json:"malicious,omitempty"`
 }
 
 // Store reads and writes advisories.
@@ -100,6 +102,7 @@ func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 		return nil, err
 	}
 	a.Score = float64(score)
+	a.Malicious = isMaliciousID(a.ID) || slices.ContainsFunc(a.Aliases, isMaliciousID)
 	rows, err := s.pool.Query(ctx, "SELECT data FROM vuln_affected WHERE advisory_id = $1 ORDER BY ecosystem, name", a.ID)
 	if err != nil {
 		return nil, err

@@ -223,6 +223,8 @@ export function requestLink(repository: string, d: Decision, digest?: string): s
   const pkg = d.package;
   const counted = (d.findings ?? []).filter((x) => x.counted).map((x) => x.id);
   const rules = (d.violations ?? []).filter((v) => !v.exception).map((v) => v.rule);
+  // Accepting a known malicious package takes the malicious rule (and an administrator's approval).
+  if ((d.findings ?? []).some((x) => x.counted && x.malicious)) rules.push("malicious");
   return (
     "/security/requests" +
     qs({

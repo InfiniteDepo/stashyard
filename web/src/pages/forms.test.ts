@@ -232,6 +232,11 @@ describe("exception request form", () => {
       blocked: true,
     };
     expect(requestLink("r", d, "sha256:abc")).toBe("/security/requests?repository=r&digest=sha256%3Aabc");
+    const mal = {
+      ...d,
+      findings: [{ id: "MAL-2026-1", severity: "unknown", counted: true, malicious: true }],
+    };
+    expect(new URLSearchParams(requestLink("r", mal).split("?")[1]).get("rules")).toBe("malicious");
     const body = bodyOf({
       ...draftFrom(new URLSearchParams("repository=r&digest=sha256:abc&advisories=A, B")),
       reason: " why ",

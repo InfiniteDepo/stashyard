@@ -43,7 +43,7 @@ func (a *api) view(r *http.Request, p *auth.Principal, q *vuln.ExceptionRequest)
 	}
 	if q.Status == vuln.RequestPending && q.RequestedBy != p.Name() {
 		ok, err := a.Auth.Allowed(r.Context(), p, rp, "", auth.ScanException)
-		v.CanDecide = err == nil && ok
+		v.CanDecide = err == nil && ok && (!vuln.WaivesMalicious(q.Rules) || p.IsAdmin())
 	}
 	return v, true
 }
@@ -150,13 +150,14 @@ func (a *api) getRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// mayDecide checks that p may approve or reject q: scan-exception on its repository, and not their own request.
+// mayDecide checks that p may approve or reject q: scan-exception on its repository (an admin for a request to
+// accept a known malicious package), and not their own request.
 func (a *api) mayDecide(w http.ResponseWriter, r *http.Request, p *auth.Principal, q *vuln.ExceptionRequest) bool {
 	if q.RequestedBy == p.Name() {
 		a.fail(w, fmt.Errorf("%w: someone else must decide your own request", auth.ErrForbidden))
 		return false
 	}
-	if err := a.mayManageExceptions(r, q.Repository); err != nil {
+	if err := a.mayGrantExceptions(r, q.Repository, q.Rules); err != nil {
 		a.fail(w, err)
 		return false
 	}
@@ -179,7 +180,8 @@ func (a *api) approveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "vulnerabilities.exception-request.approve", q.Repository, map[string]any{"request": q.ID,
-		"exception": e.ID, "requestedBy": q.RequestedBy, "expiresAt": e.ExpiresAt, "note": q.Note})
+		"exception": e.ID, "requestedBy": q.RequestedBy, "expiresAt": e.ExpiresAt, "note": q.Note,
+		"advisories": e.Advisories, "rules": e.Rules, "reason": e.Reason, "malicious": vuln.WaivesMalicious(e.Rules)})
 	httpx.JSON(w, http.StatusOK, requestView{ExceptionRequest: q})
 }
 

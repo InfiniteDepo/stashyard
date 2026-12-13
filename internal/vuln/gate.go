@@ -383,6 +383,9 @@ func (g *Gate) record(r *http.Request, d *Decision) {
 			rules = append(rules, v.Rule)
 		}
 	}
+	if d.hasMalicious() {
+		rules = append(rules, RuleMalicious)
+	}
 	if sev == "" {
 		sev = Unknown
 	}
