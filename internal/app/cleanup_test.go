@@ -68,6 +68,7 @@ func TestCleanup(t *testing.T) {
 	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"dev","password":"`+userPW+`"}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"libs-dev","repositories":["libs"],
 		"grants":[{"user":"dev","actions":["read","deploy","delete"]}]}`, admin)
+	quickPasswords(t, nodes[0], "dev")
 	dev := map[string]string{"Authorization": "Basic " + basic("dev", userPW)}
 	for _, c := range [][2]string{{"GET", "/cleanup/preview"}, {"POST", "/cleanup/run"}, {"GET", "/trash"},
 		{"PUT", "/legal-hold?path=snapshots/new.tgz"}} {
@@ -79,6 +80,7 @@ func TestCleanup(t *testing.T) {
 	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"lead","password":"`+userPW+`"}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"libs-snapshots","repositories":["libs"],
 		"paths":["snapshots/**"],"grants":[{"user":"lead","actions":["manage"]}]}`, admin)
+	quickPasswords(t, nodes[0], "lead")
 	lead := map[string]string{"Authorization": "Basic " + basic("lead", userPW)}
 	for _, c := range [][2]string{{"GET", "/cleanup/preview"}, {"POST", "/cleanup/run"}, {"GET", "/cleanup/runs"},
 		{"GET", "/trash"}, {"DELETE", "/trash"}, {"PUT", "/legal-hold?path=releases/1.0.tgz"}} {
