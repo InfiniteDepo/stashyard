@@ -2,7 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { api, qs } from "../api";
-import { Await, Badge, Empty, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
+import { FormatChip, KindChip, StateChip, StatusDot } from "../chips";
+import { Await, Empty, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
@@ -62,9 +63,9 @@ function Nodes() {
                   <td>{n.id}</td>
                   <td>
                     {n.healthy ? (
-                      <Badge kind="ok">healthy</Badge>
+                      <StatusDot tone="success">healthy</StatusDot>
                     ) : (
-                      <Badge kind="danger">not responding</Badge>
+                      <StatusDot tone="danger">not responding</StatusDot>
                     )}
                   </td>
                   <td>
@@ -125,7 +126,7 @@ function Storage() {
                     <Link to={`/repositories/${r.repository}`}>{r.repository}</Link>
                   </td>
                   <td>
-                    {r.format} {r.kind}
+                    <FormatChip format={r.format} /> <KindChip kind={r.kind} />
                   </td>
                   <td className="num">{r.artifacts.toLocaleString()}</td>
                   <td className="num">{bytes(r.bytes)}</td>
@@ -171,7 +172,9 @@ function Jobs() {
                 {j.counts.map((c) => (
                   <tr key={c.kind + c.state}>
                     <td>{c.kind}</td>
-                    <td>{c.state}</td>
+                    <td>
+                      <StateChip state={c.state} />
+                    </td>
                     <td className="num">{c.count}</td>
                   </tr>
                 ))}
@@ -198,7 +201,7 @@ function Jobs() {
                       <td className="num">{x.id}</td>
                       <td>{x.kind}</td>
                       <td>
-                        {x.state}
+                        <StateChip state={x.state} />
                         {x.lockedBy && <div className="muted">on {x.lockedBy}</div>}
                         {x.lastError && <div className="field-error">{x.lastError}</div>}
                       </td>
@@ -247,7 +250,13 @@ function CleanupPolicies() {
                     <td>
                       <Link to={`/repositories/${r.name}/cleanup`}>{r.name}</Link>
                     </td>
-                    <td>{c?.enabled ? <Badge kind="ok">on</Badge> : "off"}</td>
+                    <td>
+                      {c?.enabled ? (
+                        <StatusDot tone="success">on</StatusDot>
+                      ) : (
+                        <StatusDot tone="neutral">off</StatusDot>
+                      )}
+                    </td>
                     <td>{c ? `${c.schedule?.at ?? "02:00"} every ${c.schedule?.every ?? "1d"}` : "–"}</td>
                     <td className="num">{c?.rules?.length ?? 0}</td>
                     <td>{c?.default ? c.default.action : "keep"}</td>
@@ -339,7 +348,9 @@ function Audit() {
                       </td>
                       <td>{e.action}</td>
                       <td className="path">{e.target}</td>
-                      <td>{e.success ? "ok" : <Badge kind="danger">failed</Badge>}</td>
+                      <td>
+                        {e.success ? <StatusDot tone="success">ok</StatusDot> : <StateChip state="failed" />}
+                      </td>
                       <td className="path">
                         {e.details && Object.keys(e.details).length ? (
                           <code>{JSON.stringify(e.details)}</code>
