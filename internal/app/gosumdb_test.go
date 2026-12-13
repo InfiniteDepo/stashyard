@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,6 +75,40 @@ func (c *sumdbClient) lookup(path string) error {
 	return err
 }
 
+// sumdbTiles answers a hash tile the tree does not have yet with a not-found, as the real database does, where
+// sumdb's TestServer indexes past its stored hashes and panics (which net/http recovers, logging it).
+type sumdbTiles struct {
+	*sumdb.TestServer
+	vkey string
+}
+
+func (s sumdbTiles) ReadTileData(ctx context.Context, t tlog.Tile) ([]byte, error) {
+	signed, err := s.Signed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := note.NewVerifier(s.vkey)
+	if err != nil {
+		return nil, err
+	}
+	n, err := note.Open(signed, note.VerifierList(v))
+	if err != nil {
+		return nil, err
+	}
+	tree, err := tlog.ParseTree([]byte(n.Text))
+	if err != nil {
+		return nil, err
+	}
+	w := int64(t.W)
+	if w == 0 {
+		w = 1 << t.H
+	}
+	if (t.N<<t.H+w)<<(t.H*t.L) > tree.N { // the tile's last hash covers records beyond the tree
+		return nil, fs.ErrNotExist
+	}
+	return s.TestServer.ReadTileData(ctx, t)
+}
+
 // TestGoChecksumDatabaseOffline: with the upstream cut off, a clean go command verifies modules whose lookups a
 // remote cached at different tree sizes. Each lookup carries the tree of its fetch; merging a smaller tree into a
 // larger one needs tiles of the larger tree that no client may have asked for while online. The remote serves
@@ -116,7 +151,7 @@ func TestGoChecksumDatabaseOffline(t *testing.T) {
 		h := "h1:" + strings.Repeat("A", 43) + "="
 		return fmt.Appendf(nil, "%s %s %s\n%s %s/go.mod %s\n", path, vers, h, path, vers, h), nil
 	})
-	db = sumdb.NewServer(ts)
+	db = sumdb.NewServer(sumdbTiles{ts, vkey})
 	n := 0
 	grow := func(records int) { // records added by other users of the database
 		for range records {
