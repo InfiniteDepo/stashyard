@@ -80,7 +80,9 @@ stashyard build get app 142          # artifacts, dependencies, promotions, and 
 stashyard build list -name app
 ```
 
-The target is a local repository of the artifacts' format; paths stay the same.
+The target is a local repository of the artifacts' format; paths stay the same. The promoted files count toward
+the target's [storage quota](storage-quotas.md) like uploads: a promotion that would take it over a hard limit is
+refused as a whole (`413`).
 
 - **Copy** links the stored content (no bytes are copied) with its content type, metadata and package
   coordinates. The build keeps pinning the originals; the copies are ordinary artifacts of the target, subject to

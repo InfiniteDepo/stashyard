@@ -30,7 +30,8 @@ protection mechanism.
 - **Promotion copies or moves** the artifacts, at the same paths, to a local repository of the same format. A copy
   links the blob (no bytes are copied) with the source's content type, metadata and package coordinates; the
   build keeps pinning the originals. A move also deletes the sources and moves the build's pins to the copies; it
-  refuses artifacts under legal hold or referenced by anything else. Each promotion records a status (`staged`,
+  refuses artifacts under legal hold or referenced by anything else. Copies go through the artifact store like
+  uploads, so the target's storage quota, export targets and webhooks see them. Each promotion records a status (`staged`,
   `released`, any name), mode, comment, user and time; the build's status is its latest promotion's.
 - **All or nothing, idempotent.** Every source must still hold the digest the build recorded and every existing
   target path the same content, or nothing is written (409). Promoting again with the same target, status and mode

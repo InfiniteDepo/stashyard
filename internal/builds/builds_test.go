@@ -21,6 +21,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 )
@@ -602,5 +603,31 @@ func TestPromoteSamePathTwice(t *testing.T) {
 	}
 	if _, err := e.s.Promote(e.ctx, "app", "2", target(prod), "released", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Errorf("copy of two contents to one path: %v", err)
+	}
+}
+
+// TestPromoteRespectsQuota: promotion stores artifacts in the target like an upload, so the target's hard quota
+// refuses it, and the refusal leaves everything as it was.
+func TestPromoteRespectsQuota(t *testing.T) {
+	e := setup(t)
+	lib := e.repo("lib")
+	small, err := e.repos.Create(e.ctx, &repo.Repository{Name: "small", Format: "generic", Kind: repo.Local,
+		Local: &repo.LocalConfig{Quota: &quota.Limits{HardArtifacts: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(lib, "a", "content of a")
+	e.put(lib, "b", "content of b")
+	e.closedBuild("1", lib, "a", "b")
+	for _, mode := range []string{builds.Copy, builds.Move} {
+		if _, err := e.s.Promote(e.ctx, "app", "1", target(small), "released", mode, "", "rm"); !errors.Is(err, quota.ErrExceeded) {
+			t.Errorf("%s past the hard quota: %v", mode, err)
+		}
+	}
+	if e.get(small, "a") != nil || e.get(lib, "a") == nil || e.get(lib, "b") == nil {
+		t.Error("a refused promotion changed something")
+	}
+	if b, _ := e.s.Get(e.ctx, "app", "1"); len(b.Promotions) != 0 || b.Artifacts[0].Repository != "lib" {
+		t.Errorf("a refused promotion was recorded: %+v", b)
 	}
 }
