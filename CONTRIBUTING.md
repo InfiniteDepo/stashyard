@@ -60,8 +60,8 @@ nightly, so a new advisory against a dependency we already use fails the nightly
   and fails on a vulnerability our code reaches, that is a vulnerable function the call graph shows we call.
   Vulnerabilities only in packages we import or modules we require are listed but do not fail. The govulncheck
   version is pinned in the `Makefile`; the go command checks it against the Go checksum database.
-- **pip-audit** (`make pip-audit`) checks the Python tooling: `requirements-docs.txt` (the docs site, with its
-  dependencies as pip resolves them) and `requirements-audit.txt` (pip-audit itself). Every vulnerability it
+- **pip-audit** (`make pip-audit`) checks the Python tooling: `requirements-docs.lock` (the docs site) and
+  `requirements-audit.txt` (pip-audit itself), both pinned with hashes. Every vulnerability it
   reports fails. Install it with `pip install --require-hashes -r requirements-audit.txt`; that file pins every
   package with its hashes and is generated from `requirements-audit.in` by `make pip-audit-lock`.
 

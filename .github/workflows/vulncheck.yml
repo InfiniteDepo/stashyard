@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Known vulnerabilities in our own dependencies (requirements §13, layer 1): govulncheck for the Go module, which
-# fails on vulnerabilities our code reaches, and pip-audit for the Python tooling (the docs site and pip-audit itself).
+# fails on vulnerabilities our code reaches, and pip-audit for the Python tooling (the docs site's lock and pip-audit's own).
 # Exceptions need a review and expire: .github/vuln-exceptions.toml (CONTRIBUTING.md). Also runs nightly, so a new
 # advisory against an unchanged dependency shows up without a pull request.
 name: Vulnerability scan
@@ -58,6 +58,6 @@ jobs:
           cache-dependency-path: requirements-audit.txt
       - name: Install pip-audit (every package pinned and checked against its hash)
         run: pip install --require-hashes -r requirements-audit.txt
-      - name: pip-audit of requirements-docs.txt and requirements-audit.txt, then the exceptions gate
+      - name: pip-audit of requirements-docs.lock and requirements-audit.txt, then the exceptions gate
         # One retry of the whole scan, for a network blip reaching PyPI or the vulnerability database.
         run: make pip-audit || { echo "::warning::pip-audit failed; retrying once"; sleep 30; make pip-audit; }

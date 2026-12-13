@@ -65,7 +65,7 @@ vulncheck: ## Fail on reachable known vulnerabilities in the Go module (exceptio
 # pip-audit exits 1 both on findings and on errors, so the gate decides: it fails on a missing or partial report.
 pip-audit: ## Fail on known vulnerabilities in the Python tooling (pip install --require-hashes -r requirements-audit.txt)
 	rm -f pip-audit-docs.json pip-audit-tools.json
-	-pip-audit --strict --progress-spinner off -f json -o pip-audit-docs.json -r requirements-docs.txt
+	-pip-audit --strict --progress-spinner off -f json -o pip-audit-docs.json --require-hashes -r requirements-docs.lock
 	-pip-audit --strict --progress-spinner off -f json -o pip-audit-tools.json --require-hashes -r requirements-audit.txt
 	scripts/vuln-gate.py pip-audit pip-audit-docs.json pip-audit-tools.json
 
