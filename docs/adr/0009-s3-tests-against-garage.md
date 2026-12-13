@@ -20,5 +20,4 @@ checksums disabled for compatibility).
 ## Consequences
 
 S3 compatibility is proven against a second implementation besides AWS. If MinIO images return, adding a second
-S3 target to the suite is a few lines in `up.sh`. Requirements §13 should read "MinIO or Garage" next time it is
-revised.
+S3 target to the suite is a few lines in `up.sh`. Requirements §13 now reads "MinIO or Garage".
