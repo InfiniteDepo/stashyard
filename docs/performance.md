@@ -11,6 +11,7 @@ machine's other CPUs.
 | p99 of a cache-hit metadata request < 50 ms | `TestPerfConcurrentPulls`, paced phase | p99 < `STASHYARD_PERF_P99_MS` (50) for image manifests and cached npm packuments |
 | 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM | `TestPerfConcurrentPulls`, both phases, node with `GOMAXPROCS=2` (`STASHYARD_PERF_NODE_CPUS`) | 100 clients (`STASHYARD_PERF_CLIENTS`), no failed request, node peak RSS < 4 GiB; saturated metadata p99 < `STASHYARD_PERF_SATURATED_P99_MS` (100) |
 | Blobs stream with constant memory; multi-GB chunked uploads work | `TestPerfLargeBlobMemory` | heap growth < `STASHYARD_PERF_MEM_MB` (64 MiB) during upload and download, digest verified |
+| A cache hit for a blob streams at network speed with constant memory | `TestPerfCacheHitNetworkSpeed` | cache-hit download ≥ `STASHYARD_PERF_NET_PERCENT` (70) % of the machine's network speed, measured in the same test; heap growth < 64 MiB |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
 
 ## Running
@@ -69,6 +70,16 @@ and its digest is checked. The node runs in the test process, so the test sample
 every 25 ms) during each transfer: growth over 64 MiB fails, which catches any code path that buffers a chunk or
 a whole blob. In practice both transfers stay within a few MiB.
 
+**Cache hits at network speed** (`TestPerfCacheHitNetworkSpeed`). A remote generic repository caches a
+`STASHYARD_PERF_NET_MB` file (512 MiB) from an upstream that generates it, then the test downloads it from the
+cache. "Network speed" depends on the machine, so the test measures it on the spot: net/http's file server sends a
+file of the same size from the same filesystem over the same loopback. Each side is measured five times,
+interleaved, and its median run counts. The cache hit must reach `STASHYARD_PERF_NET_PERCENT` (70) percent of the
+file server's rate, its bytes must match the first (uncached) download, and the node's heap may not grow by more
+than 64 MiB while it streams. Locally the median cache hit reaches 81–87% of the file server (about 1.7 of
+2 GiB/s), with or without a 2-CPU quota (eight runs). Copying the body in 4 KiB writes with a flush after each,
+for comparison, drops it to 47–52%, which fails (five runs out of five).
+
 **Benchmarks** (`BenchmarkHotPaths`), with parallel clients on one node:
 
 | Sub-benchmark | Path |
@@ -82,7 +93,7 @@ a whole blob. In practice both transfers stay within a few MiB.
 ## In CI
 
 - **Pull requests** (`Performance smoke` in `ci.yml`, a few minutes): the load test with 20 pulls per client, the
-  512 MiB blob test, then the benchmarks (`-count 5`, 0.5 s each) of the PR and of its target branch, run one
+  512 MiB blob test, the cache-hit network speed test, then the benchmarks (`-count 5`, 0.5 s each) of the PR and of its target branch, run one
   after the other on the same runner. `test/perf/benchcmp` compares the medians and fails when a benchmark takes
   more than 2x the time per op or 1.5x the allocations per op. Both runs share the runner, so the comparison does
   not depend on which machine GitHub assigns, and no baseline file has to be kept up to date; the limits are wide
