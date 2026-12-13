@@ -412,7 +412,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			if retried {
 				return nil
 			}
-		case err == nil && !rp.Local.AllowOverwrite:
+		case err == nil && !rp.Local.CanOverwrite(zipPath):
 			return fmt.Errorf("%w: %s@%s already exists", artifact.ErrExists, m.path, version)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
@@ -434,7 +434,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return nil
 		}
 		a, err = h.svc.Artifacts.Put(ctx, rp.ID, zipPath, upl, artifact.PutOptions{ContentType: "application/zip",
-			Overwrite: rp.Local.AllowOverwrite, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+			Overwrite: rp.Local.CanOverwrite(zipPath), Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", rp.Name, zipPath)
 	if err != nil {

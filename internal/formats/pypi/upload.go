@@ -162,7 +162,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	}
 	digest := upl.Digest
 	a, err := h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{
-		ContentType: "application/octet-stream", Overwrite: target.Local.AllowOverwrite, Metadata: meta,
+		ContentType: "application/octet-stream", Overwrite: target.Local.CanOverwrite(p), Metadata: meta,
 		Package: &artifact.Package{PURL: purlOf(project, version), Licenses: licenses}, UploadedBy: h.svc.Auth.Actor(r)})
 	upl = nil
 	if errors.Is(err, artifact.ErrExists) {

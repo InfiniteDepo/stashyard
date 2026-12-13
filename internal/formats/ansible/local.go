@@ -153,13 +153,13 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		case err == nil && old.Digest == upl.Digest:
 			a = old // the same archive again: a retried publish
 			return nil
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: %s %s is already published with other content", artifact.ErrExists, c, version)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/gzip",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: c.purl(version)},
+			Overwrite: target.Local.CanOverwrite(p), Metadata: b, Package: &artifact.Package{PURL: c.purl(version)},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)

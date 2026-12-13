@@ -202,7 +202,7 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 	}
 	p := cratePath(pm.Name, ver)
 	a, err := h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/gzip",
-		Overwrite: target.Local.AllowOverwrite, Metadata: md, Package: &artifact.Package{PURL: purlOf(pm.Name, ver), Licenses: licenses},
+		Overwrite: target.Local.CanOverwrite(p), Metadata: md, Package: &artifact.Package{PURL: purlOf(pm.Name, ver), Licenses: licenses},
 		UploadedBy: h.svc.Auth.Actor(r)})
 	if errors.Is(err, artifact.ErrExists) {
 		old, gerr := h.svc.Artifacts.Get(ctx, target.ID, p)

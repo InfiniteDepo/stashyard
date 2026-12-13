@@ -101,13 +101,13 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		case err == nil && old.Digest == upl.Digest:
 			a = old // the same package again: a retried upload
 			return nil
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: %s already exists with other content", artifact.ErrExists, p)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/octet-stream",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b,
+			Overwrite: target.Local.CanOverwrite(p), Metadata: b,
 			Package:    &artifact.Package{PURL: purlOf(idx.Name, idx.Version, idx.Build, idx.Subdir, ext)},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err

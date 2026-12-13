@@ -7,7 +7,15 @@ import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../co
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
-import type { CloudAuth, ExportTarget, Kind, Repository, SystemInfo, VulnPolicy } from "../types";
+import type {
+  CloudAuth,
+  ExportTarget,
+  Kind,
+  OverwriteRule,
+  Repository,
+  SystemInfo,
+  VulnPolicy,
+} from "../types";
 
 const severities = ["critical", "high", "medium", "low", "unknown"];
 
@@ -97,6 +105,7 @@ export interface RepoDraft {
   description: string;
   anonymousRead: boolean;
   allowOverwrite: boolean;
+  overwriteRules: OverwriteRule[];
   maxUploadSize: string;
   quotaSoftBytes: string;
   quotaHardBytes: string;
@@ -139,6 +148,7 @@ export function draftOf(r?: Repository): RepoDraft {
     description: r?.description ?? "",
     anonymousRead: r?.anonymousRead ?? false,
     allowOverwrite: r?.local?.allowOverwrite ?? false,
+    overwriteRules: (r?.local?.overwriteRules ?? []).map((o) => ({ ...o })),
     maxUploadSize: r?.local?.maxUploadSize ? String(r.local.maxUploadSize) : "",
     quotaSoftBytes: r?.local?.quota?.softBytes ? String(r.local.quota.softBytes) : "",
     quotaHardBytes: r?.local?.quota?.hardBytes ? String(r.local.quota.hardBytes) : "",
@@ -199,6 +209,11 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
   };
   if (d.kind === "local") {
     const l = { ...existing?.local, allowOverwrite: d.allowOverwrite };
+    put(
+      l,
+      "overwriteRules",
+      d.overwriteRules.map((o) => ({ pattern: o.pattern.trim(), allow: o.allow })),
+    );
     put(l, "maxUploadSize", d.maxUploadSize.trim() ? Number(d.maxUploadSize) : undefined);
     // The byte limits are edited here; artifact-count limits (API and configuration as code) are kept.
     const quota = { ...existing?.local?.quota };
@@ -348,8 +363,14 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           <legend>Uploads</legend>
           <Check
             label="Allow overwriting an existing artifact"
+            hint={d.overwriteRules.length > 0 ? "For paths no overwrite rule matches." : undefined}
             checked={d.allowOverwrite}
             onChange={(e) => set("allowOverwrite", e.target.checked)}
+          />
+          <OverwriteRules
+            rules={d.overwriteRules}
+            format={d.format}
+            onChange={(rules) => set("overwriteRules", rules)}
           />
           <TextField
             label="Maximum upload size in bytes"
@@ -708,6 +729,94 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
     </form>
   );
   return existing ? form : <Page title="Create repository">{form}</Page>;
+}
+
+/** Moves the item at i by step (-1 up, 1 down) in a copy of xs. */
+export function moved<T>(xs: T[], i: number, step: -1 | 1): T[] {
+  const j = i + step;
+  if (j < 0 || j >= xs.length) return xs;
+  const out = [...xs];
+  [out[i], out[j]] = [out[j] as T, out[i] as T];
+  return out;
+}
+
+/** The ordered overwrite rules of a local repository: add, remove and reorder. */
+function OverwriteRules({
+  rules,
+  format,
+  onChange,
+}: {
+  rules: OverwriteRule[];
+  format: string;
+  onChange: (rules: OverwriteRule[]) => void;
+}) {
+  const setRule = (i: number, patch: Partial<OverwriteRule>) =>
+    onChange(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const example = format === "docker" ? "**/latest or team/app/v*" : "nightly/** or **/*-SNAPSHOT/**";
+  return (
+    <fieldset>
+      <legend>Overwrite rules</legend>
+      <p className="hint">
+        Tried in order: the first rule whose pattern matches decides whether an upload may replace what is
+        stored there, before the setting above.{" "}
+        {format === "docker"
+          ? "Docker rules match <image>/<tag>."
+          : "Patterns match paths in the repository; ** matches any number of folders."}{" "}
+        The same content again is accepted, except in npm, where a version is published once.
+      </p>
+      <ol className="plain">
+        {rules.map((r, i) => {
+          const label = `rule ${i + 1}`;
+          return (
+            <li key={i} className="toolbar">
+              <TextField
+                label={`Pattern of ${label}`}
+                required
+                placeholder={example}
+                value={r.pattern}
+                onChange={(e) => setRule(i, { pattern: e.target.value })}
+              />
+              <SelectField
+                label={`Uploads to ${label}`}
+                value={r.allow ? "allow" : "deny"}
+                onChange={(e) => setRule(i, { allow: e.target.value === "allow" })}
+                options={[
+                  ["allow", "May overwrite"],
+                  ["deny", "Immutable"],
+                ]}
+              />
+              <button
+                type="button"
+                disabled={i === 0}
+                aria-label={`Move ${label} up`}
+                onClick={() => onChange(moved(rules, i, -1))}
+              >
+                Up
+              </button>
+              <button
+                type="button"
+                disabled={i === rules.length - 1}
+                aria-label={`Move ${label} down`}
+                onClick={() => onChange(moved(rules, i, 1))}
+              >
+                Down
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove ${label}`}
+                onClick={() => onChange(rules.filter((_, j) => j !== i))}
+              >
+                Remove
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <button type="button" onClick={() => onChange([...rules, { pattern: "", allow: false }])}>
+        Add an overwrite rule
+      </button>
+    </fieldset>
+  );
 }
 
 function ExportTargetFields({

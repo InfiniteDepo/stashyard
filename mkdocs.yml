@@ -83,6 +83,7 @@ nav:
       - Cleanup and retention: cleanup.md
       - Export uploads to Azure Blob or S3: how-to/export-targets.md
       - Storage usage and quotas: how-to/storage-quotas.md
+      - Overwrite and immutability rules: how-to/overwrite-rules.md
       - Send repository events to webhooks: how-to/webhooks.md
       - Build info and promotion: how-to/builds.md
       - Service accounts and their keys: how-to/service-accounts.md

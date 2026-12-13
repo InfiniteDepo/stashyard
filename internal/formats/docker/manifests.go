@@ -444,7 +444,9 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 		}
 		return nil
 	}
-	if tag != "" && !rp.Local.AllowOverwrite {
+	// Overwrite rules see a tag as "<image>/<tag>", as cleanup rules do.
+	overwrite := tag != "" && rp.Local.CanOverwrite(t.image+"/"+tag)
+	if tag != "" && !overwrite {
 		if err := immutable(); err != nil {
 			h.fail(w, r, err)
 			return
@@ -468,7 +470,7 @@ func (h *handler) putManifest(w http.ResponseWriter, r *http.Request, t *target)
 		return
 	}
 	if tag != "" {
-		err := h.tagManifest(ctx, rp.ID, t.image, tag, digest, meta.MediaType, actor, rp.Local.AllowOverwrite)
+		err := h.tagManifest(ctx, rp.ID, t.image, tag, digest, meta.MediaType, actor, overwrite)
 		if errors.Is(err, artifact.ErrExists) {
 			err = immutable() // a concurrent push set the tag first: fine if to the same manifest
 		}

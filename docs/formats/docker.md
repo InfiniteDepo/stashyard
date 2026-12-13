@@ -12,7 +12,7 @@ The registry API is at `/v2/` on the server's root. Image names start with the r
 
 | Kind | Behaviour |
 | --- | --- |
-| local | Push and pull. By default (`local.allowOverwrite` is `false`) a tag, once pushed, always names the same manifest: pushing it again with the same manifest succeeds, and pushing a different one is refused with `409 DENIED`. Set `local.allowOverwrite` to `true` to let tags such as `latest` move. |
+| local | Push and pull. By default (`local.allowOverwrite` is `false`) a tag, once pushed, always names the same manifest: pushing it again with the same manifest succeeds, and pushing a different one is refused with `409 DENIED`. Set `local.allowOverwrite` to `true` to let tags move, or add `local.overwriteRules` to decide per tag: rules see each tag as `<image>/<tag>`, so `{"pattern":"**/latest","allow":true}` lets `latest` move while `{"pattern":"**/v*","allow":false}` keeps release tags immutable ([Overwrite and immutability rules](../how-to/overwrite-rules.md)). |
 | remote | Pull through a cache of an upstream registry. Manifests by digest and layers are fetched once; tags are re-checked after `remote.metadataTTL` (default 10 minutes) with a `HEAD`, and served from cache if the upstream is down. |
 | virtual | Pull searches the members in order; tag lists are the union. Push goes to the default deploy target; layers and manifests the client found in another member (so did not upload) are linked into the target from there. |
 

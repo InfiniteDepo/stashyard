@@ -105,7 +105,7 @@ func (h *handler) push(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 		switch {
 		case err == nil && old.Digest == digest:
 			a = old // the same package again: a retried push (rewriting its .nuspec)
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: %s %s already exists", artifact.ErrExists, m.ID, m.Version)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
@@ -119,7 +119,7 @@ func (h *handler) push(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/octet-stream",
-			Overwrite: target.Local.AllowOverwrite, Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+			Overwrite: target.Local.CanOverwrite(p), Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "push", target.Name, p)
 	if err != nil {

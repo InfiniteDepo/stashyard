@@ -125,13 +125,13 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 		case err == nil && old.Digest == upl.Digest:
 			a = old // the same archive again: a retried publish
 			return nil
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(ap):
 			return fmt.Errorf("%w: %s %s is already published with other content", artifact.ErrExists, p.id(), version)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, ap, upl, artifact.PutOptions{ContentType: "application/zip",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b, Package: &artifact.Package{PURL: purlOf(p, version, metadata)},
+			Overwrite: target.Local.CanOverwrite(ap), Metadata: b, Package: &artifact.Package{PURL: purlOf(p, version, metadata)},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, ap)

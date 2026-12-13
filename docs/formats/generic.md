@@ -57,6 +57,9 @@ text, PNG, JPEG, GIF, and vendor types such as OCI manifests); anything else, su
 ## Repository settings
 
 - `local.allowOverwrite` (default `false`): allow an upload to replace an existing path.
+- `local.overwriteRules`: ordered `{pattern, allow}` rules that decide per path before `allowOverwrite`, e.g.
+  `[{"pattern":"nightly/**","allow":true}]`; the first match wins. See
+  [Overwrite and immutability rules](../how-to/overwrite-rules.md).
 - `local.maxUploadSize`: maximum upload size in bytes.
 - `local.exportTargets`: copy every uploaded file to Azure Blob containers or S3 buckets; see
   [Export uploads to Azure Blob or S3](../how-to/export-targets.md).

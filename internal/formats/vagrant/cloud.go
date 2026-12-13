@@ -780,7 +780,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return fmt.Errorf("%w: %s %s has no %s for %s", artifact.ErrNotFound, b, t.Version, t.Provider, t.Arch)
 		}
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
-		overwrite := target.Local.AllowOverwrite || vd.Status != "active"
+		overwrite := target.Local.CanOverwrite(p) || vd.Status != "active"
 		switch {
 		case err == nil && old.Digest == u.Digest:
 		case err == nil && !overwrite:

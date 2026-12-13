@@ -248,8 +248,11 @@ func TestLocalUploadDownload(t *testing.T) {
 	if r.code != 201 {
 		t.Fatalf("upload = %d %s", r.code, r.body)
 	}
-	if r := do(t, "PUT", url, bytes.NewReader(content), admin); r.code != 409 {
+	if r := do(t, "PUT", url, strings.NewReader("other content"), admin); r.code != 409 {
 		t.Errorf("overwrite without permission = %d", r.code)
+	}
+	if r := do(t, "PUT", url, bytes.NewReader(content), admin); r.code != 201 {
+		t.Errorf("the same content again = %d", r.code) // a retried upload
 	}
 	if r := do(t, "PUT", n.url+"/generic/files/bad", strings.NewReader("x"), map[string]string{
 		"Authorization": "Bearer " + token, "X-Checksum-Sha256": sum([]byte("y"))}); r.code != 400 {
