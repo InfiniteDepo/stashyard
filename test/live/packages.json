@@ -98,7 +98,7 @@
     "cran": { "name": "commonmark", "blocked": "1.8.0", "cve": "RSEC-2023-8", "fixed": "2.0.0", "severities": ["critical", "high", "medium", "low", "unknown"], "why": "CRAN advisories (RSEC) carry no severity, so the repository blocks unknown too" },
     "pub": { "name": "archive", "blocked": "3.3.7", "cve": "CVE-2023-39139", "fixed": "3.6.1" },
     "apt": { "name": "lemonldap-ng", "blocked": "2.16.1+ds-deb12u8", "cve": "DEBIAN-CVE-2026-19349", "fixed": "2.21.3+ds-1~bpo12+1", "why": "bookworm's last point release has the vulnerable version (fixed later in bookworm-security only); the fixed one is bookworm-backports', from the same archive" },
-    "rpm": { "name": "pam", "blocked": "1.5.1-23.el9", "cve": "RLSA-2025:9526", "fixed": "1.5.1-26.el9_6", "why": "Rocky Linux 9.6's vault keeps every update of the release, so both versions stay; Rocky Linux advisories carry no CVE alias" }
+    "rpm": { "name": "pam", "blocked": "1.5.1-23.el9", "cve": "RLSA-2025:9526", "fixed": "1.5.1-26.el9_6", "why": "Rocky Linux 9.6's vault keeps every update of the release, so both versions stay; Rocky Linux advisories carry no CVE alias. The fixed version is still affected by RLSA-2026:64815 (medium, CVSS 4.8): it passes because the policy blocks only critical and high" }
   },
   "apt": [
     { "name": "hello", "version": "2.10-3", "pr": true, "why": "tiny" },
