@@ -157,12 +157,23 @@ Each archive is copied to a temporary directory and extracted there safely, then
 
 - zip archives (jars, wheels, NuGet packages), tar archives and gzipped tars (npm, Cargo, gems, sdists) are
   extracted; tars inside them, such as a gem's `data.tar.gz`, are extracted too, two levels deep. Jars inside a jar
-  are left whole: Trivy reads them itself.
+  are left whole: Trivy reads them itself. The file name decides how an archive is read (a `.jar` as a zip, a
+  `.tgz` as a gzipped tar), never its content, so a file that is valid as both is read the way its clients read it.
 - An entry whose path would land outside the directory (`../`, an absolute path) makes the archive unsafe. Links,
-  devices and other special files are not extracted.
+  devices and pipes are not extracted; a tar entry of a type that is none of these, a file or a directory makes
+  the archive unscannable.
 - The archive may be at most `maxSize` (default 512MiB), may hold at most `maxFiles` entries (default 100,000), and
   its files may add up to at most `maxExtractedSize` (default 2GiB), counted as bytes are written whatever the
   archive's headers claim, so zip and gzip bombs stop early.
+
+The temporary directory is `vulnerabilities.trivy.archives.tempDir`, or the system's (`$TMPDIR`, usually `/tmp`)
+when it is empty; each scan removes its files when it ends. A node runs at most 4 image and archive scans at once,
+so at worst that directory holds 4 × (`maxSize` + `maxExtractedSize`), 10GiB with the defaults: give it the space,
+or lower the limits. A full disk or other local failure fails the scan, which is retried, rather than marking the
+archive unscannable.
+
+Archives are scanned when they are first downloaded, so the vulnerability report and the SBOM show an archive that
+was never downloaded as not yet content-scanned, with only its coordinates' findings.
 
 An archive that cannot be scanned (over a limit, unsafe, or not a readable archive) is never served as if it were
 clean: it fails the `content-scan` rule, so `block` mode refuses it with the reason, and `report-only` records it.

@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ func makeTar(t *testing.T, entries ...tarEntry) []byte {
 			typ = tar.TypeReg
 		}
 		hdr := &tar.Header{Name: e.name, Typeflag: typ, Mode: 0o644, Linkname: e.link}
-		if typ == tar.TypeReg {
+		if typ == tar.TypeReg || e.body != "" {
 			hdr.Size = int64(len(e.body))
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
@@ -95,13 +97,23 @@ func makeZip(t *testing.T, entries ...zipEntry) []byte {
 
 var testLimits = ArchiveLimits{MaxSize: 1 << 20, MaxExtractedSize: 1 << 20, MaxFiles: 100}
 
-// extract extracts archive into a fresh directory inside a parent directory, and fails the test if anything was
-// written to the parent outside it.
+// extract extracts archive, stored as a .zip if it starts like one and as a .tgz otherwise; see extractAs.
 func extract(t *testing.T, archive []byte, lim ArchiveLimits) (string, error) {
+	t.Helper()
+	name := "x.tgz"
+	if bytes.HasPrefix(archive, []byte("PK")) {
+		name = "x.zip"
+	}
+	return extractAs(t, name, archive, lim)
+}
+
+// extractAs extracts archive, stored at path name, into a fresh directory inside a parent directory, and fails the
+// test if anything was written to the parent outside it.
+func extractAs(t *testing.T, name string, archive []byte, lim ArchiveLimits) (string, error) {
 	t.Helper()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "content")
-	err := extractArchive(context.Background(), bytes.NewReader(archive), int64(len(archive)), dir, lim)
+	err := extractArchive(context.Background(), bytes.NewReader(archive), name, int64(len(archive)), dir, lim)
 	entries, _ := os.ReadDir(parent)
 	for _, e := range entries {
 		if e.Name() != "content" {
@@ -245,7 +257,7 @@ func TestExtractLimits(t *testing.T) {
 	wantUnscannable(t, err, "more than 10 entries")
 
 	_, err = extract(t, []byte("just some text, not an archive"), lim)
-	wantUnscannable(t, err, "not a zip, tar or gzip archive")
+	wantUnscannable(t, err, "not a tar or gzipped tar archive")
 	_, err = extract(t, gz(t, []byte("gzip of plain text")), lim)
 	wantUnscannable(t, err, "not a tar archive")
 	_, err = extract(t, append([]byte("PK\x03\x04"), "truncated"...), lim)
@@ -270,7 +282,7 @@ func TestArchiveRun(t *testing.T) {
 	open := func(context.Context) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(archive)), nil }
 	sc := &fakeArchiveScanner{findings: []Finding{{ID: "CVE-2026-0001", Severity: High}}}
 
-	name, out, err := archiveRun(sc, testLimits, int64(len(archive)), open)(context.Background())
+	name, out, err := archiveRun(sc, testLimits, "", "x.tgz", int64(len(archive)), open)(context.Background())
 	if err != nil || name != "fake" || out.Skipped != "" || len(out.Findings) != 1 {
 		t.Fatalf("scan = %q %+v %v", name, out, err)
 	}
@@ -281,14 +293,14 @@ func TestArchiveRun(t *testing.T) {
 	// Over the size limit: not scanned, recorded as skipped; a lying size is caught while reading.
 	small := ArchiveLimits{MaxSize: 10, MaxExtractedSize: 1 << 20, MaxFiles: 10}
 	for _, size := range []int64{int64(len(archive)), 5} {
-		name, out, err = archiveRun(sc, small, size, open)(context.Background())
+		name, out, err = archiveRun(sc, small, "", "x.tgz", size, open)(context.Background())
 		if err != nil || name != "none" || !strings.Contains(out.Skipped, "larger than the scan limit (10)") {
 			t.Errorf("size %d: %q %+v %v", size, name, out, err)
 		}
 	}
 	// Unsafe archives are skipped; scanner and read failures are errors, to retry.
 	evil := makeZip(t, zipEntry{name: "../x", body: "x"})
-	_, out, err = archiveRun(sc, testLimits, int64(len(evil)), func(context.Context) (io.ReadCloser, error) {
+	_, out, err = archiveRun(sc, testLimits, "", "x.zip", int64(len(evil)), func(context.Context) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(evil)), nil
 	})(context.Background())
 	if err != nil || !strings.Contains(out.Skipped, "unsafe path") {
@@ -298,10 +310,10 @@ func TestArchiveRun(t *testing.T) {
 		t.Errorf("the scanner ran on a skipped archive: %v", sc.dirs)
 	}
 	sc.err = errors.New("trivy failed")
-	if _, _, err := archiveRun(sc, testLimits, int64(len(archive)), open)(context.Background()); err == nil {
+	if _, _, err := archiveRun(sc, testLimits, "", "x.tgz", int64(len(archive)), open)(context.Background()); err == nil {
 		t.Error("scanner failure not returned")
 	}
-	if _, _, err := archiveRun(sc, testLimits, 1, func(context.Context) (io.ReadCloser, error) {
+	if _, _, err := archiveRun(sc, testLimits, "", "x.tgz", 1, func(context.Context) (io.ReadCloser, error) {
 		return nil, errors.New("storage down")
 	})(context.Background()); err == nil {
 		t.Error("open failure not returned")
@@ -339,3 +351,121 @@ func TestUnscannedArchivePolicy(t *testing.T) {
 		t.Errorf("merged = %+v", merged)
 	}
 }
+
+// TestExtractRootEntry is a regression test: tar -C dir . writes "./" first, and the entries after it must be
+// extracted, not dropped with the archive passing as scanned.
+func TestExtractRootEntry(t *testing.T) {
+	tgz := gz(t, makeTar(t, tarEntry{name: "./", typ: tar.TypeDir}, tarEntry{name: ".", typ: tar.TypeDir},
+		tarEntry{name: "./lib/evil", body: "ELF"}))
+	dir, err := extract(t, tgz, testLimits)
+	if err != nil || !slices.Equal(files(dir), []string{"lib/evil"}) {
+		t.Fatalf("files = %v, %v", files(dir), err)
+	}
+	// And through a scan: the scanner sees the file, so its findings count.
+	sc := &fakeArchiveScanner{findings: []Finding{{ID: "CVE-2026-0002", Severity: Critical}}}
+	_, out, err := archiveRun(sc, testLimits, "", "evil-1.0.0.tgz", int64(len(tgz)), func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(tgz)), nil
+	})(context.Background())
+	if err != nil || len(out.Findings) != 1 || len(sc.dirs) != 1 || sc.dirs[0] != "lib/evil" {
+		t.Errorf("scan = %+v %v, scanned %v", out, err, sc.dirs)
+	}
+}
+
+// TestExtractByName checks that the file name, not the content, picks the archive kind.
+func TestExtractByName(t *testing.T) {
+	tarball := makeTar(t, tarEntry{name: "lib/a.so", body: "ELF"})
+	jar := makeZip(t, zipEntry{name: "lib/b.class", body: "CAFEBABE"})
+	_, err := extractAs(t, "lib-1.0.jar", tarball, testLimits)
+	wantUnscannable(t, err, "corrupt zip")
+	_, err = extractAs(t, "pkg-1.0.0.tgz", jar, testLimits)
+	wantUnscannable(t, err, "not a tar or gzipped tar archive")
+	// A polyglot: a tar whose data ends in a zip. As a jar it is the zip; as a tarball it is the tar.
+	poly := makeTar(t, tarEntry{name: "lib/a.so", body: string(jar)})
+	dir, err := extractAs(t, "poly-1.0.jar", poly, testLimits)
+	if err != nil || !slices.Equal(files(dir), []string{"lib/b.class"}) {
+		t.Errorf("as a jar: %v %v", files(dir), err)
+	}
+	dir, err = extractAs(t, "poly-1.0.tar", poly, testLimits)
+	if err != nil || !slices.Equal(files(dir), []string{"lib/a.so"}) {
+		t.Errorf("as a tar: %v %v", files(dir), err)
+	}
+	// An executable jar: a launcher script before the zip.
+	dir, err = extractAs(t, "app.jar", append([]byte("#!/bin/sh\nexec java -jar \"$0\" \"$@\"\n"), jar...), testLimits)
+	if err != nil || !slices.Equal(files(dir), []string{"lib/b.class"}) {
+		t.Errorf("executable jar: %v %v", files(dir), err)
+	}
+}
+
+func TestExtractTarTypes(t *testing.T) {
+	dir, err := extract(t, makeTar(t, tarEntry{name: "contiguous", typ: tar.TypeCont, body: "data"}), testLimits)
+	if err != nil || !slices.Equal(files(dir), []string{"contiguous"}) {
+		t.Errorf("contiguous file: %v %v", files(dir), err)
+	}
+	_, err = extract(t, makeTar(t, tarEntry{name: "odd", typ: 'Z', body: "data"}), testLimits)
+	wantUnscannable(t, err, "tar type")
+}
+
+func TestZipEntriesCountedFirst(t *testing.T) {
+	var entries []zipEntry
+	for i := range 11 {
+		entries = append(entries, zipEntry{name: "f" + string(rune('a'+i)), body: "x"})
+	}
+	z := makeZip(t, entries...)
+	for _, prefix := range []string{"", "#!/bin/sh\nexit 0\n"} {
+		b := append([]byte(prefix), z...)
+		wantUnscannable(t, zipEntries(bytes.NewReader(b), int64(len(b)), 10), "more than 10 entries")
+		if err := zipEntries(bytes.NewReader(b), int64(len(b)), 11); err != nil {
+			t.Errorf("prefix %q: 11 entries refused: %v", prefix, err)
+		}
+	}
+	// A zip64 directory (more than 65,534 entries) is found and counted too.
+	var big bytes.Buffer
+	zw := zip.NewWriter(&big)
+	for i := range 70_000 {
+		if _, err := zw.CreateHeader(&zip.FileHeader{Name: strconv.Itoa(i), Method: zip.Store}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantUnscannable(t, zipEntries(bytes.NewReader(big.Bytes()), int64(big.Len()), 69_999), "more than 69999 entries")
+	if err := zipEntries(bytes.NewReader(big.Bytes()), int64(big.Len()), 70_000); err != nil {
+		t.Errorf("zip64: %v", err)
+	}
+	// Before anything else is read: an unsafe first entry is not what refuses a zip with too many entries.
+	b := makeZip(t, append([]zipEntry{{name: "../evil", body: "x"}}, entries...)...)
+	_, err := extract(t, b, ArchiveLimits{MaxSize: 1 << 20, MaxExtractedSize: 1 << 20, MaxFiles: 10})
+	wantUnscannable(t, err, "more than 10 entries")
+}
+
+func TestLocalFailuresAreRetried(t *testing.T) {
+	for _, err := range []error{syscall.ENOSPC, syscall.EMFILE, &fs.PathError{Op: "open", Path: "x", Err: syscall.EDQUOT}} {
+		var u *unscannable
+		if e := fsError(err, "cannot create %q", "x"); errors.As(e, &u) || !errors.Is(e, err) {
+			t.Errorf("%v: %v is stored as unscannable", err, e)
+		}
+	}
+	wantUnscannable(t, fsError(&fs.PathError{Op: "mkdir", Path: "x", Err: syscall.ENOTDIR}, "cannot create %q", "x"),
+		"cannot create")
+	// A write that fails is a plain error.
+	x := &extractor{ctx: context.Background(), lim: testLimits, budget: 1 << 20}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	x.root = root
+	if err := x.file("f", iotest(), 0); err == nil {
+		t.Fatal("read failure not returned")
+	} else if u := (*unscannable)(nil); !errors.As(err, &u) {
+		t.Errorf("a corrupt entry is not unscannable: %v", err)
+	}
+}
+
+// iotest is a reader that fails, as a corrupt compressed entry does.
+func iotest() io.Reader { return io.MultiReader(strings.NewReader("ab"), errReader{}) }
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("flate: corrupt input") }

@@ -132,6 +132,7 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
       maxSize: 536870912          # STASHYARD_TRIVY_ARCHIVE_MAX_SIZE: bytes (512 MiB); larger archives fail the content-scan rule
       maxExtractedSize: 2147483648   # STASHYARD_TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE: bytes (2 GiB) of extracted files
       maxFiles: 100000            # STASHYARD_TRIVY_ARCHIVE_MAX_FILES: entries in one archive
+      tempDir: ""                 # STASHYARD_TRIVY_ARCHIVE_TEMP_DIR: where archives are extracted ($TMPDIR when empty)
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day

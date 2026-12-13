@@ -47,6 +47,9 @@ type Options struct {
 	ArchiveScanner ArchiveScanner
 	// ArchiveLimits bound archive scans (default DefaultArchiveLimits).
 	ArchiveLimits ArchiveLimits
+	// ArchiveTempDir holds the archives being scanned and their extracted files; "" is the system's temporary
+	// directory.
+	ArchiveTempDir string
 	// OpenBlob reads a stored blob, for archive scans.
 	OpenBlob func(ctx context.Context, digest string, size int64) (io.ReadCloser, error)
 	Logger   *slog.Logger
@@ -253,7 +256,7 @@ func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artif
 	s := SubjectOf(rp, a)
 	if s.Archive && g.archives != nil {
 		open := func(ctx context.Context) (io.ReadCloser, error) { return g.opts.OpenBlob(ctx, a.Digest, a.Size) }
-		if _, err := g.archives.outcome(ctx, a.Digest, archiveRun(g.opts.ArchiveScanner, g.opts.ArchiveLimits, a.Size, open)); err != nil {
+		if _, err := g.archives.outcome(ctx, a.Digest, archiveRun(g.opts.ArchiveScanner, g.opts.ArchiveLimits, g.opts.ArchiveTempDir, a.Path, a.Size, open)); err != nil {
 			if mode == repo.VulnBlock {
 				return nil, err // never fail open: the download is refused
 			}

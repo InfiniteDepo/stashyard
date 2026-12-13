@@ -99,6 +99,9 @@ type TrivyArchives struct {
 	MaxExtractedSize int64 `yaml:"maxExtractedSize"`
 	// MaxFiles caps the number of entries in an archive.
 	MaxFiles int `yaml:"maxFiles"`
+	// TempDir holds each archive being scanned and its extracted files; empty means the system's temporary
+	// directory ($TMPDIR).
+	TempDir string `yaml:"tempDir"`
 }
 
 // OSV configures the OSV advisory feeds.
@@ -380,6 +383,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"SMTP_USERNAME":           &cfg.SMTP.Username,
 		"SMTP_PASSWORD":           &cfg.SMTP.Password,
 		"SMTP_FROM":               &cfg.SMTP.From,
+		"TRIVY_ARCHIVE_TEMP_DIR":  &cfg.Vulnerabilities.Trivy.Archives.TempDir,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
