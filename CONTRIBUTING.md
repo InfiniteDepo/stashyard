@@ -53,7 +53,12 @@ these on every pull request; the integration job also requires 80% total coverag
 ## Adding a package format
 
 Each format is a package under `internal/formats/<name>` that implements `format.Format`
-([ADR 0007](docs/adr/0007-format-module-interface.md)) and registers in `internal/formats/all/all.go`. It ships:
+([ADR 0007](docs/adr/0007-format-module-interface.md)) and registers in `internal/formats/all/all.go`. It also
+implements `format.Snippeter` (Set me up), `format.Uploader` (the portal's Upload tab) and `format.Ecosystemer`,
+and registers its package URL types and OSV ecosystems (version ordering, pre-releases, default feed and its
+priority) with `vuln.RegisterPURLType` and `vuln.RegisterEcosystem` in an `init` function, plus
+`vuln.RegisterVersionOrder` for package URL types OSV has no ecosystem for, so cleanup can rank their versions; `TestEveryFormatRegistersEverything`
+fails when one is missing. Nothing outside the package lists formats. It ships:
 
 - `docs/formats/<name>.md`, with the "set me up" snippets for its clients;
 - unit tests with a fake upstream (`test/fakeupstream` serves the protocols the remote tests need);

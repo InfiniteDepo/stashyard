@@ -185,7 +185,7 @@ func (e *Exception) acceptsFinding(f *Finding) bool {
 func (e *Exception) waives(rule string) bool { return slices.Contains(e.Rules, rule) }
 
 // parseConstraint parses "", "1.2.3", or comma-separated comparisons such as ">=1.0, <2.0".
-func parseConstraint(s string, cmp comparer) (func(v string) bool, error) {
+func parseConstraint(s string, cmp Comparer) (func(v string) bool, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || s == "*" {
 		return func(string) bool { return true }, nil
