@@ -58,6 +58,8 @@ text, PNG, JPEG, GIF, and vendor types such as OCI manifests); anything else, su
 
 - `local.allowOverwrite` (default `false`): allow an upload to replace an existing path.
 - `local.maxUploadSize`: maximum upload size in bytes.
+- `local.exportTargets`: copy every uploaded file to Azure Blob containers or S3 buckets; see
+  [Export uploads to Azure Blob or S3](../how-to/export-targets.md).
 - `remote.url`: upstream base URL; the artifact path is appended.
 - `remote.username` / `remote.password`: upstream credentials (basic auth; a password alone is sent as a bearer
   token). The password is stored encrypted and never returned by the API. Requires `secrets.key`.

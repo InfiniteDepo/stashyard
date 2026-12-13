@@ -105,6 +105,12 @@ cleanup:
   enabled: true                   # STASHYARD_CLEANUP_ENABLED: false pauses scheduled cleanup runs (docs/cleanup.md)
 jobs:
   workers: 4                      # STASHYARD_JOBS_WORKERS
+exports:                          # copies of uploads to export targets (see "Export targets")
+  workers: 2                      # STASHYARD_EXPORT_WORKERS: exports run at once on this node; 0: leave them to other nodes
+  maxAttempts: 10                 # STASHYARD_EXPORT_MAX_ATTEMPTS: tries before an export is marked failed
+  backoff: 5s                     # STASHYARD_EXPORT_BACKOFF: delay before the first retry, doubled for each later one
+  maxBackoff: 1h                  # STASHYARD_EXPORT_MAX_BACKOFF
+  lease: 1m                       # STASHYARD_EXPORT_LEASE: a silent node's running exports move to another node after this
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
@@ -394,6 +400,73 @@ an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The c
 
 Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
 `stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
+
+## Export targets
+
+A generic local repository can copy every uploaded file to Azure Blob containers and S3 buckets, at the same path
+under a prefix. Targets are part of the repository (`local.exportTargets`, at most 8), set through the API, the
+portal's repository form or [configuration as code](config-as-code.md); the node settings are under `exports`
+above. The how-to [Export uploads to Azure Blob or S3](how-to/export-targets.md) walks through both clouds.
+
+```yaml
+repositories:
+  - name: releases
+    format: generic
+    kind: local
+    local:
+      allowOverwrite: true
+      exportTargets:
+        - name: azure-archive       # 1-63 of a-z, 0-9, '-'; queued exports and secrets follow the name
+          type: azure
+          account: exampleaccount   # storage account
+          container: releases
+          prefix: stashyard/        # optional
+          deletes: false            # default: deleting a file leaves the copy
+          # no credentials: the node's Entra identity (workload or managed identity)
+        - name: s3-mirror
+          type: s3
+          bucket: example-releases
+          region: eu-west-1
+          deletes: true             # deleting a file in Stashyard deletes the copy
+          credentials:
+            roleARN: arn:aws:iam::123456789012:role/stashyard-export
+```
+
+| Field | Applies to | Meaning |
+| --- | --- | --- |
+| `name`, `type` | both | identifier, and `azure` or `s3` |
+| `account`, `container` | azure | storage account name and container |
+| `bucket`, `region` | s3 | bucket, and its region (empty: from the AWS environment) |
+| `prefix` | both | put before each path; a trailing `/` is added if missing |
+| `endpoint` | both | azure: the account's blob endpoint (default `https://<account>.blob.core.windows.net`); s3: an S3-compatible store (path-style) |
+| `deletes` | both | also delete the copy when a file is deleted (default `false`) |
+| `credentials.accountKey` / `sasToken` | azure | a storage account key, or a SAS token for the container; without either, `DefaultAzureCredential` |
+| `credentials.accessKeyID` / `secretAccessKey` | s3 | static keys; without them, the AWS default chain (environment, IRSA, instance role) |
+| `credentials.roleARN` / `externalID` | s3 | a role to assume with STS, with the default chain or the keys above |
+
+Secrets (`accountKey`, `sasToken`, `secretAccessKey`) are stored encrypted with `secrets.key`, like upstream
+passwords, and never returned: the API shows `accountKeySet`, `sasTokenSet` and `secretAccessKeySet` instead. On
+update, leave a secret out to keep it or send `""` to clear it; secrets carry over only to a target of the same
+name and type. Keep them out of configuration-as-code files: set them once through the API or the portal. An
+`http://` Azure endpoint is accepted only with an account key (which signs requests but is never sent) or on a
+loopback address, since a SAS or Entra token would travel in clear text.
+
+**Guarantees.** An upload, overwrite or deletion queues its exports in the database transaction that commits it,
+so a file is never visible in Stashyard without its exports queued, whichever node dies when. Any node exports
+queued files (workers claim them with `FOR UPDATE SKIP LOCKED` under a lease, like background jobs), each file
+once; a node that dies mid-export loses its lease after `exports.lease` and another node exports the file. Files
+are streamed from the object store in 8 MiB parts, never held whole in memory. Every request body carries a
+checksum the service verifies (S3: `x-amz-checksum-sha256` on the object or on each multipart part; Azure:
+`Content-MD5` on the blob or on each block, and the whole file's MD5 as the blob's `Content-MD5`), the whole content
+is checked against its sha256 before the object is completed, and the object's metadata holds the sha256
+(`x-amz-meta-sha256`, `x-ms-meta-sha256`). Changes of one file reach a target in order; a newer change supersedes
+older ones not yet exported. Failed exports are retried with exponential backoff and jitter; refused credentials or
+a missing bucket or container fail at once. After `exports.maxAttempts`, the export is marked failed and kept (with
+its content, which garbage collection then keeps too) until it is retried.
+
+**Not exported:** files that were in the repository before the target was added, files cleanup moves to the trash
+or restores, and remote or virtual repositories (a virtual repository's uploads are exported by its local default
+deploy target).
 
 ## High availability
 
