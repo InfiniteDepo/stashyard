@@ -73,13 +73,18 @@ func (s *Store) RejectExternalUser(ctx context.Context, userID int64) error {
 	})
 }
 
+// sameSealed matches the stored sealed token with $2, a sealed value read earlier, also when "stashyard admin
+// rewrap" has re-wrapped it since with another master key: re-wrapping keeps the ciphertext, the value's last part,
+// whose random nonce makes it unique to one sealing.
+const sameSealed = `regexp_replace(sealed, '^.*:', '') = regexp_replace($2, '^.*:', '')`
+
 // RejectExternalUserToken is RejectExternalUser for a periodic check: it rejects the user only if the token the
 // check used, sealed, is still the stored one. A sign-in that stored a new token meanwhile wins, and false is
 // returned.
 func (s *Store) RejectExternalUserToken(ctx context.Context, userID int64, sealed string) (bool, error) {
 	rejected := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "DELETE FROM idp_refresh_tokens WHERE user_id = $1 AND sealed = $2", userID, sealed)
+		tag, err := tx.Exec(ctx, "DELETE FROM idp_refresh_tokens WHERE user_id = $1 AND "+sameSealed, userID, sealed)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -94,10 +99,13 @@ func (s *Store) RejectExternalUserToken(ctx context.Context, userID int64, seale
 }
 
 // ReplaceRefreshToken stores next, sealed, in place of old and marks the token checked, only if old is still the
-// stored one; it reports whether it did. A periodic check uses it so a token stored by a sign-in meanwhile is kept.
+// stored one (re-wrapped or not); it reports whether it did. A periodic check uses it so a token stored by a
+// sign-in meanwhile is kept, while the token the provider issued in exchange for old is not lost to a rewrap.
+// When next is old (the provider kept the token), the stored value is kept as it is: it may have been re-wrapped
+// since old was read, and writing old back would undo that.
 func (s *Store) ReplaceRefreshToken(ctx context.Context, userID int64, old, next string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE idp_refresh_tokens SET sealed = $3, checked_at = now()
-		WHERE user_id = $1 AND sealed = $2`, userID, old, next)
+	tag, err := s.pool.Exec(ctx, `UPDATE idp_refresh_tokens SET sealed = CASE WHEN $3 = $2 THEN sealed ELSE $3 END,
+		checked_at = now() WHERE user_id = $1 AND `+sameSealed, userID, old, next)
 	return tag.RowsAffected() == 1, err
 }
 

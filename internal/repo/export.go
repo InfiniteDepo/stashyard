@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/secret"
 )
 
 // Export target types.
@@ -212,7 +214,9 @@ func validateExports(r *Repository) error {
 
 // sealExports encrypts newly supplied secrets of r's export targets, carries over the stored ones of targets of the
 // same name and type in cur when none was supplied, and sets the *Set flags. It runs before validation, which needs them.
-func sealExports(r *Repository, cur *Repository, seal func(string) (string, error)) error {
+// Carried-over secrets are re-wrapped with the current master key (box.Upgrade), so an update never writes back a
+// value on an old key.
+func sealExports(r *Repository, cur *Repository, box *secret.Box) error {
 	r.exportSealed = nil
 	if r.Local == nil {
 		return nil
@@ -224,6 +228,8 @@ func sealExports(r *Repository, cur *Repository, seal func(string) (string, erro
 			// Secrets carry over to a target of the same name and type.
 			if prev, ok := cur.ExportTarget(t.Name); ok && prev.Type == t.Type {
 				old = cur.sealedExport(t.Name)
+				old.AccountKey, old.SASToken = box.Upgrade(old.AccountKey), box.Upgrade(old.SASToken)
+				old.SecretAccessKey = box.Upgrade(old.SecretAccessKey)
 			}
 		}
 		if t.Credentials == nil {
@@ -232,13 +238,13 @@ func sealExports(r *Repository, cur *Repository, seal func(string) (string, erro
 		c := t.Credentials
 		var s sealedExport
 		var err error
-		if s.AccountKey, err = sealOne(c.AccountKey, old.AccountKey, seal); err != nil {
+		if s.AccountKey, err = sealOne(c.AccountKey, old.AccountKey, box.Seal); err != nil {
 			return err
 		}
-		if s.SASToken, err = sealOne(c.SASToken, old.SASToken, seal); err != nil {
+		if s.SASToken, err = sealOne(c.SASToken, old.SASToken, box.Seal); err != nil {
 			return err
 		}
-		if s.SecretAccessKey, err = sealOne(c.SecretAccessKey, old.SecretAccessKey, seal); err != nil {
+		if s.SecretAccessKey, err = sealOne(c.SecretAccessKey, old.SecretAccessKey, box.Seal); err != nil {
 			return err
 		}
 		c.AccountKey, c.SASToken, c.SecretAccessKey = nil, nil, nil

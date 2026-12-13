@@ -98,9 +98,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup co
 
 // setup parses the common flags and loads the configuration and logger.
 func setup(name string, args []string, stderr io.Writer, lookup config.LookupEnv) (config.Config, *slog.Logger, []string, error) {
+	return setupWith(name, args, stderr, lookup, nil)
+}
+
+// setupWith is setup with more flags, which define adds to the flag set.
+func setupWith(name string, args []string, stderr io.Writer, lookup config.LookupEnv, define func(*flag.FlagSet)) (config.Config, *slog.Logger, []string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "path to a YAML config file (env: STASHYARD_CONFIG)")
+	if define != nil {
+		define(fs)
+	}
 	if err := fs.Parse(args); err != nil {
 		return config.Config{}, nil, nil, err
 	}

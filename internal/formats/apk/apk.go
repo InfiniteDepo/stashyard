@@ -67,6 +67,14 @@ func (Format) Name() string { return Name }
 // HiddenFolders implements format.Lister: listings show packages, not the keys.
 func (Format) HiddenFolders() []string { return []string{dirMeta} }
 
+// SealedFiles implements format.Sealer: the signing key is stored sealed.
+func (Format) SealedFiles() []format.SealedFile {
+	return []format.SealedFile{{Path: keyPath, Lock: keyLock}}
+}
+
+// keyLock names the lock under which a repository's signing key is created (and re-wrapped).
+func keyLock(repository string) []string { return []string{Name, "key", repository} }
+
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
 	return &handler{svc: svc, indexes: map[string]*genIndex{}, checkIdx: map[int64]*checksumIdx{}, parsed: map[string]*parsedIdx{}}

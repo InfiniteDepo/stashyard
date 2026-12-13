@@ -34,6 +34,10 @@ const (
 	TokenPolicy         = "tokenPolicy"
 )
 
+// InternalPrefix starts the keys of rows the server keeps in the settings table for itself, such as the master
+// key's derivation fingerprint (package rewrap). They are not settings: Load skips them.
+const InternalPrefix = "_"
+
 // Keys lists the settings, in display order.
 var Keys = []string{VulnerabilityPolicy, TokenPolicy}
 
@@ -131,7 +135,8 @@ func New(pool *pgxpool.Pool, bus *notify.Bus, log *slog.Logger, vuln repo.VulnPo
 func (s *Store) Load(ctx context.Context) error {
 	s.loading.Lock()
 	defer s.loading.Unlock()
-	rows, err := s.pool.Query(ctx, "SELECT key, value, updated_by, updated_at FROM settings")
+	// Keys starting with InternalPrefix are the server's own records, not settings.
+	rows, err := s.pool.Query(ctx, "SELECT key, value, updated_by, updated_at FROM settings WHERE NOT starts_with(key, $1)", InternalPrefix)
 	if err != nil {
 		return err
 	}
