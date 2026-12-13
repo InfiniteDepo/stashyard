@@ -33,7 +33,7 @@ trap 'rm -rf "$WORK"' EXIT
 BASE=$(echo "$API" | sed "s|://|://admin:$TOKEN@|")
 
 echo "== R CMD build"
-docker run --rm -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" -v "$WORK":/out "$R" sh -eu -c '
+docker run --rm --user "$HOST_IDS" -e HOME=/tmp -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" -v "$WORK":/out "$R" sh -eu -c '
 # pkg <name> <version> <export> <R code>: a source package for the upstream.
 pkg() {
 	mkdir -p /tmp/seed/$1/R && cd /tmp/seed/$1

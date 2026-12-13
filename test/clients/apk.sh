@@ -42,7 +42,7 @@ else
 	if ! curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" "$API/apk/apk-upstream/v3.20/main/noarch/jq-1.7.1-r0.apk" 2>/dev/null; then
 		mkdir "$WORK/seed"
 		# abuild from the Alpine mirror itself: it builds the stand-in.
-		docker run --rm -v "$WORK/seed:/out" "$ALPINE" sh -eu -c '
+		docker run --rm -e IDS="$HOST_IDS" -v "$WORK/seed:/out" "$ALPINE" sh -eu -c '
 apk add -q abuild >/dev/null
 abuild-keygen -a -n >/dev/null 2>&1
 mkdir -p /tmp/build/jq && cd /tmp/build/jq
@@ -64,6 +64,7 @@ package() {
 EOF
 abuild -F -q -d rootpkg >/tmp/abuild.log 2>&1 || { cat /tmp/abuild.log; exit 1; }
 cp /root/packages/build/*/jq-1.7.1-r0.apk /out/
+chown -R "$IDS" /out
 '
 		code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$WORK/seed/jq-1.7.1-r0.apk" \
 			"$API/apk/apk-upstream/v3.20/main/jq.apk")

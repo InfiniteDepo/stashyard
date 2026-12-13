@@ -13,10 +13,11 @@
 # The upstream is registry.terraform.io with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh). By default
 # it is the compose stack's fake upstream (test/fakeupstream, the "test" profile; a Stashyard repository cannot stand
 # in, as a remote reads the registry's service discovery at its root), seeded with the module registry protocol's
-# answers for invicton-labs/deepmerge/null 0.2.0, an archive over http. hashicorp/random is then left out: a remote
-# serves the providers of its upstream's host alone, and Terraform cannot name a provider on a host with a port
-# (as the fake's is). STASHYARD_FAKEUPSTREAM is the fake's URL from here, STASHYARD_FAKEUPSTREAM_INTERNAL from the
-# nodes.
+# answers for invicton-labs/deepmerge/null 0.2.0, an archive over http. A provider through a remote
+# (hashicorp/random) is tested only live, by the nightly clients-live job: a remote serves the providers of its
+# upstream's host alone, and Terraform cannot name a provider on a host with a port (as the fake's is). Hermetic
+# runs still cover modules through the remote and an uploaded provider through the mirror. STASHYARD_FAKEUPSTREAM
+# is the fake's URL from here, STASHYARD_FAKEUPSTREAM_INTERNAL from the nodes.
 #
 #   test/clients/terraform.sh
 set -eu

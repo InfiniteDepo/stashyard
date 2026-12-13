@@ -6,7 +6,8 @@
 # package uploaded through the virtual repository (a changed re-upload refused), required and run, composer audit
 # with Packagist disabled (answered from the server's advisory database), Composer through the remote alone, and a
 # delete. The upstream is a local repository seeded with psr/log 3.0.2 and psr/container 2.0.2 (archives on the
-# same host), or Packagist with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
+# same host, so archives from GitHub are tested only live), or Packagist with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/composer.sh
 set -eu
