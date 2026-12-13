@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/blobcache"
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -72,6 +74,8 @@ type App struct {
 	Mail *mail.Sender
 	// directory is the LDAP directory; nil without auth.ldap.url.
 	directory *ldapauth.Directory
+	// sso signs users in through OIDC and SAML providers.
+	sso *sso.SSO
 
 	// Metrics reports the database pool and the cluster's job queue and storage use; nil with metrics off.
 	Metrics *metrics.Collector
@@ -111,6 +115,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 
 	a := &App{Config: cfg, Log: log, Pool: pool, Storage: driver}
 	a.Blobs = blob.NewStore(pool, metrics.Storage(driver))
+	if bc := cfg.Storage.Cache; bc.Path != "" {
+		// The cache only speeds reads up: a node whose cache directory is unusable serves without it.
+		if c, err := blobcache.Open(bc.Path, int64(bc.MaxSize), log); err != nil {
+			log.Warn("blob disk cache disabled: its directory is not usable", "path", bc.Path, "err", err)
+		} else {
+			a.Blobs.SetCache(c)
+			log.Info("blob disk cache enabled", "path", bc.Path, "maxSize", bc.MaxSize.String())
+		}
+	}
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
@@ -166,13 +179,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.registerReminders()
 	a.registerLDAPSync()
 	a.Auth = auth.NewService(a.IAM, auth.Options{
-		Directory:         directory,
-		BootstrapToken:    cfg.Auth.BootstrapToken,
-		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
-		Audit:             a.Audit,
-		SessionTTL:        cfg.Auth.SessionTTL,
-		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
-		Logger:            log,
+		Directory:          directory,
+		SSOInactivityLimit: cfg.Auth.Tokens.SSOInactivityLimit,
+		BootstrapToken:     cfg.Auth.BootstrapToken,
+		TrustProxyHeaders:  cfg.Server.TrustProxyHeaders,
+		Audit:              a.Audit,
+		SessionTTL:         cfg.Auth.SessionTTL,
+		SecureCookies:      strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:             log,
 	})
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
@@ -183,6 +197,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	sign, err := sso.New(sso.Options{
 		PublicURL:    cfg.Server.PublicURL,
 		Key:          box.DeriveKey("sso-state"),
+		Secrets:      box,
 		Store:        a.IAM,
 		StartSession: a.Auth.StartSession,
 		Audit: func(r *http.Request, actor, action, target string, success bool, details map[string]any) {
@@ -194,6 +209,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	a.sso = sign
+	a.registerSSOCheck()
 	scanner := imageScanner(cfg.Vulnerabilities.Trivy, log)
 	a.trivy, _ = scanner.(*vuln.Trivy)
 	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
@@ -207,11 +224,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			}
 			return name, a.Auth.ClientIP(r)
 		},
-		Changed:     func() { a.enqueue(vuln.ReevaluateJobKind) },
-		Scanner:     scanner,
-		ScanTTL:     cfg.Vulnerabilities.Trivy.RescanAfter,
-		ScanTimeout: cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
-		Logger:      log,
+		Changed:        func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner:        scanner,
+		ScanTTL:        cfg.Vulnerabilities.Trivy.RescanAfter,
+		ScanTimeout:    cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
+		ArchiveScanner: archiveScanner(cfg.Vulnerabilities.Trivy, a.trivy, log),
+		ArchiveLimits: vuln.ArchiveLimits{
+			MaxSize:          cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+			MaxExtractedSize: cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+			MaxFiles:         cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
+		},
+		ArchiveTempDir: cfg.Vulnerabilities.Trivy.Archives.TempDir,
+		OpenBlob: func(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
+			return a.Blobs.Open(ctx, digest, size, 0, -1)
+		},
+		Logger: log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
@@ -440,6 +467,9 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	if a.directory != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "ldap-sync", time.Hour, ldapSyncJobKind, struct{}{}) })
 	}
+	if a.sso.RefreshCheckEnabled() {
+		wg.Go(func() { a.Queue.Schedule(bgCtx, "sso-refresh-check", time.Hour, ssoCheckJobKind, struct{}{}) })
+	}
 	if a.Mail != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "token-reminders", remindersInterval, remindersJobKind, struct{}{}) })
 	}
@@ -519,6 +549,19 @@ func (a *App) refreshTrivy(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// archiveScanner returns the scanner for package archives: this node's Trivy, when archive scans are on.
+func archiveScanner(t config.Trivy, trivy *vuln.Trivy, log *slog.Logger) vuln.ArchiveScanner {
+	if !t.Archives.Enabled {
+		return nil
+	}
+	if trivy == nil {
+		log.Warn("package archives are not content-scanned: vulnerabilities.trivy.archives.enabled needs Trivy " +
+			"(vulnerabilities.trivy.path)")
+		return nil
+	}
+	return trivy
 }
 
 // imageScanner returns the configured container image scanner, or nil (with a warning) when there is none.

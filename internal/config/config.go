@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -84,6 +85,24 @@ type Trivy struct {
 	Timeout time.Duration `yaml:"timeout"`
 	// RescanAfter is how long a scan stands before a pull rescans the image in the background.
 	RescanAfter time.Duration `yaml:"rescanAfter"`
+	// Archives configures optional content scans of package archives (docs/vulnerabilities.md).
+	Archives TrivyArchives `yaml:"archives"`
+}
+
+// TrivyArchives configures content scans of package archives (npm tarballs, jars, wheels, gems and others) with
+// trivy rootfs on their safely extracted files.
+type TrivyArchives struct {
+	// Enabled scans package archives before they are first served. It needs Trivy (path).
+	Enabled bool `yaml:"enabled"`
+	// MaxSize caps the archive, in bytes. Larger archives are not scanned, which the policy counts as a violation.
+	MaxSize int64 `yaml:"maxSize"`
+	// MaxExtractedSize caps the extracted files in total, in bytes, against zip and gzip bombs.
+	MaxExtractedSize int64 `yaml:"maxExtractedSize"`
+	// MaxFiles caps the number of entries in an archive.
+	MaxFiles int `yaml:"maxFiles"`
+	// TempDir holds each archive being scanned and its extracted files; empty means the system's temporary
+	// directory ($TMPDIR).
+	TempDir string `yaml:"tempDir"`
 }
 
 // OSV configures the OSV advisory feeds.
@@ -153,6 +172,16 @@ type Storage struct {
 	Filesystem Filesystem   `yaml:"filesystem"`
 	S3         s3.Config    `yaml:"s3"`
 	Azure      azure.Config `yaml:"azure"`
+	// Cache is an optional local disk cache of hot blobs in front of the object store, per node.
+	Cache BlobCache `yaml:"cache"`
+}
+
+// BlobCache configures the per-node disk cache of blobs (docs/configuration.md). It is off unless Path is set.
+type BlobCache struct {
+	// Path is a local directory for the cache, never shared between nodes. Empty turns the cache off.
+	Path string `yaml:"path"`
+	// MaxSize caps the disk space the cache uses; least recently used blobs are evicted to stay under it.
+	MaxSize repo.ByteSize `yaml:"maxSize"`
 }
 
 // Filesystem configures the filesystem driver.
@@ -237,7 +266,8 @@ func Default() Config {
 		Auth: Auth{
 			InitialAdmin: InitialAdmin{Username: "admin"},
 			SessionTTL:   12 * time.Hour,
-			Tokens:       iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour},
+			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour,
+				SSOInactivityLimit: 90 * 24 * time.Hour},
 		},
 		Jobs:   Jobs{Workers: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
@@ -245,7 +275,10 @@ func Default() Config {
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
 			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
-			Trivy:                Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL},
+			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
+				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
+				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,
+			}},
 		},
 	}
 }
@@ -335,6 +368,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_ACCOUNT_URL":       &cfg.Storage.Azure.AccountURL,
 		"AZURE_CONTAINER":         &cfg.Storage.Azure.Container,
 		"AZURE_PREFIX":            &cfg.Storage.Azure.Prefix,
+		"BLOB_CACHE_PATH":         &cfg.Storage.Cache.Path,
 		"BOOTSTRAP_TOKEN":         &cfg.Auth.BootstrapToken,
 		"ADMIN_USERNAME":          &cfg.Auth.InitialAdmin.Username,
 		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
@@ -362,6 +396,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"SMTP_USERNAME":           &cfg.SMTP.Username,
 		"SMTP_PASSWORD":           &cfg.SMTP.Password,
 		"SMTP_FROM":               &cfg.SMTP.From,
+		"TRIVY_ARCHIVE_TEMP_DIR":  &cfg.Vulnerabilities.Trivy.Archives.TempDir,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -377,6 +412,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"DATABASE_AUTO_MIGRATE":    &cfg.Database.AutoMigrate,
 		"S3_USE_PATH_STYLE":        &cfg.Storage.S3.UsePathStyle,
 		"TRIVY_OFFLINE":            &cfg.Vulnerabilities.Trivy.Offline,
+		"TRIVY_SCAN_ARCHIVES":      &cfg.Vulnerabilities.Trivy.Archives.Enabled,
 		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
@@ -401,9 +437,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	ints := map[string]*int{
-		"JOBS_WORKERS":    &cfg.Jobs.Workers,
-		"REMOTE_ATTEMPTS": &cfg.Remote.Attempts,
-		"SMTP_PORT":       &cfg.SMTP.Port,
+		"JOBS_WORKERS":            &cfg.Jobs.Workers,
+		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
+		"SMTP_PORT":               &cfg.SMTP.Port,
+		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
 	}
 	for key, dst := range ints {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -412,12 +449,19 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
-	if v, ok := lookup(EnvPrefix + "REMOTE_MAX_LFS_OBJECT_SIZE"); ok {
-		n, err := repo.ParseByteSize(v)
-		if err != nil {
-			return fmt.Errorf("%sREMOTE_MAX_LFS_OBJECT_SIZE: %w", EnvPrefix, err)
+	sizes := map[string]*int64{
+		"REMOTE_MAX_LFS_OBJECT_SIZE":       &cfg.Remote.MaxLFSObjectSize,
+		"TRIVY_ARCHIVE_MAX_SIZE":           &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE": &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+	}
+	for key, dst := range sizes {
+		if v, ok := lookup(EnvPrefix + key); ok {
+			n, err := repo.ParseByteSize(v)
+			if err != nil {
+				return fmt.Errorf("%s%s: %w", EnvPrefix, key, err)
+			}
+			*dst = int64(n)
 		}
-		cfg.Remote.MaxLFSObjectSize = int64(n)
 	}
 	if v, ok := lookup(EnvPrefix + "DATABASE_MAX_CONNS"); ok {
 		if _, err := fmt.Sscanf(v, "%d", &cfg.Database.MaxConns); err != nil {
@@ -439,6 +483,13 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
+	if v, ok := lookup(EnvPrefix + "BLOB_CACHE_MAX_SIZE"); ok {
+		n, err := repo.ParseByteSize(v)
+		if err != nil {
+			return fmt.Errorf("%sBLOB_CACHE_MAX_SIZE: %w", EnvPrefix, err)
+		}
+		cfg.Storage.Cache.MaxSize = n
+	}
 	if v, ok := lookup(EnvPrefix + "VULN_EXCEPTION_MAX_LIFETIME"); ok {
 		d, err := iam.ParseDuration(v)
 		if err != nil {
@@ -448,19 +499,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	durations := map[string]*time.Duration{
-		"SHUTDOWN_TIMEOUT":       &cfg.Server.ShutdownTimeout,
-		"READ_HEADER_TIMEOUT":    &cfg.Server.ReadHeaderTimeout,
-		"GC_INTERVAL":            &cfg.GC.Interval,
-		"GC_GRACE":               &cfg.GC.Grace,
-		"GC_UPLOAD_GRACE":        &cfg.GC.UploadGrace,
-		"REMOTE_TIMEOUT":         &cfg.Remote.Timeout,
-		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
-		"SESSION_TTL":            &cfg.Auth.SessionTTL,
-		"OSV_REFRESH_INTERVAL":   &cfg.Vulnerabilities.OSV.RefreshInterval,
-		"TRIVY_TIMEOUT":          &cfg.Vulnerabilities.Trivy.Timeout,
-		"TRIVY_RESCAN_AFTER":     &cfg.Vulnerabilities.Trivy.RescanAfter,
-		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
-		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
+		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
+		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
+		"GC_INTERVAL":                &cfg.GC.Interval,
+		"GC_GRACE":                   &cfg.GC.Grace,
+		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
+		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
+		"REMOTE_STALL_TIMEOUT":       &cfg.Remote.StallTimeout,
+		"SESSION_TTL":                &cfg.Auth.SessionTTL,
+		"OSV_REFRESH_INTERVAL":       &cfg.Vulnerabilities.OSV.RefreshInterval,
+		"TRIVY_TIMEOUT":              &cfg.Vulnerabilities.Trivy.Timeout,
+		"TRIVY_RESCAN_AFTER":         &cfg.Vulnerabilities.Trivy.RescanAfter,
+		"TOKEN_MAX_LIFETIME":         &cfg.Auth.Tokens.MaxLifetime,
+		"TOKEN_DEFAULT_LIFETIME":     &cfg.Auth.Tokens.DefaultLifetime,
+		"TOKEN_SSO_INACTIVITY_LIMIT": &cfg.Auth.Tokens.SSOInactivityLimit,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -472,6 +524,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 	return nil
+}
+
+// pathsOverlap reports whether one directory is the other or inside it.
+func pathsOverlap(a, b string) bool {
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	inside := func(x, y string) bool {
+		rel, err := filepath.Rel(y, x)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return inside(a, b) || inside(b, a)
 }
 
 // lookupWithFile reads KEY, or the file named by KEY_FILE. Setting both is an error.
@@ -542,6 +608,14 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("storage.type %q: must be filesystem, s3 or azure", c.Storage.Type))
 	}
+	if bc := c.Storage.Cache; bc.Path != "" {
+		if bc.MaxSize <= 0 {
+			errs = append(errs, errors.New("storage.cache.maxSize must be positive when storage.cache.path is set"))
+		}
+		if c.Storage.Type == "filesystem" && pathsOverlap(bc.Path, c.Storage.Filesystem.Path) {
+			errs = append(errs, errors.New("storage.cache.path must be outside storage.filesystem.path, and the other way round"))
+		}
+	}
 	if c.GC.Interval <= 0 || c.GC.Grace < time.Hour || c.GC.UploadGrace < time.Hour {
 		errs = append(errs, errors.New("gc.interval must be positive, and gc.grace and gc.uploadGrace at least 1h"))
 	}
@@ -560,6 +634,9 @@ func (c Config) Validate() error {
 	}
 	if a.Tokens.MaxLifetime <= 0 || a.Tokens.DefaultLifetime <= 0 {
 		errs = append(errs, errors.New("auth.tokens.maxLifetime and auth.tokens.defaultLifetime must be positive"))
+	}
+	if l := a.Tokens.SSOInactivityLimit; l != 0 && l < time.Hour {
+		errs = append(errs, errors.New("auth.tokens.ssoInactivityLimit must be 0 (off) or at least 1h"))
 	}
 	if a.InitialAdmin.Password != "" {
 		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {
@@ -585,6 +662,14 @@ func (c Config) Validate() error {
 	}
 	if v.OSV.RefreshInterval < 5*time.Minute {
 		errs = append(errs, errors.New("vulnerabilities.osv.refreshInterval must be at least 5m"))
+	}
+	if ar := v.Trivy.Archives; ar.Enabled {
+		if v.Trivy.Path == "" {
+			errs = append(errs, errors.New("vulnerabilities.trivy.archives.enabled needs vulnerabilities.trivy.path"))
+		}
+		if ar.MaxSize <= 0 || ar.MaxExtractedSize <= 0 || ar.MaxFiles < 1 {
+			errs = append(errs, errors.New("vulnerabilities.trivy.archives: maxSize, maxExtractedSize and maxFiles must be positive"))
+		}
 	}
 	if t := v.Trivy; t.Path != "" {
 		if t.Timeout <= 0 || t.RescanAfter < time.Minute {

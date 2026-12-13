@@ -21,7 +21,9 @@ layers) and §5 (dedup, GC with grace period). Backends: Azure Blob, S3-compatib
 - References from artifacts/manifests to blobs are rows in Postgres. GC is mark-and-sweep over those rows, and
   only deletes blobs unreferenced for longer than a grace period (default 24h) so in-flight uploads and pushes
   are never collected. Orphaned `uploads/` objects are swept after the same grace period.
-- Reads re-verify the digest while streaming where cheap, and always on the optional local disk cache.
+- Reads re-verify the digest while streaming where cheap. The optional local disk cache only takes a blob read in
+  full whose digest and size matched, and starts empty on every process start; full reads from it are verified
+  again, range reads are not.
 
 ## Consequences
 

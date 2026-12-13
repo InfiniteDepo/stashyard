@@ -2,3 +2,29 @@ Stashyard
 Copyright 2026 The Stashyard Authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The web portal bundles these fonts under the SIL Open Font License, Version 1.1 (neither declares a Reserved Font
+Name). The licence texts are in web/src/assets/fonts next to the font files. Each file is a subset of the upstream
+release file, made with fonttools 4.69.1 (brotli 1.2.1):
+
+  pyftsubset <upstream>.woff2 --flavor=woff2 --layout-features+=cv05,cv08,tnum \
+    --unicodes="U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD"
+
+  Inter 4.1 (web/src/assets/fonts/InterVariable.woff2, licence in Inter-OFL.txt)
+  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  From web/InterVariable.woff2 in the v4.1 release archive Inter-4.1.zip
+  (sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e); the subset keeps both variable axes.
+  Subset sha256 75fad090ae429f02e75e661566172d93a29d138e21c511344478e3820fc5ce77
+
+  JetBrains Mono 2.304 (web/src/assets/fonts/JetBrainsMono-*.woff2, licence in JetBrainsMono-OFL.txt)
+  Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+  From fonts/webfonts/JetBrainsMono-Regular.woff2 and -Bold.woff2 in the v2.304 release archive
+  JetBrainsMono-2.304.zip (sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf).
+  Subset sha256: Regular a28bdb2d0c8f28241bdecb727605a1c8b851621b6f66a8a278b94da6a38fcbb2,
+  Bold ac430592066d492073026104c21b92a71bce77034025e3953d5a7b6522e48f58
+
+The web portal bundles a subset of the Lucide icons (web/src/icons/lucide.ts), from the 1.91.0 release archive
+lucide-icons-1.91.0.zip, sha256 533deedc372b9b0da1c1b44254793597be2e8cee5091a1cf4710db7718aac8a1.
+  Copyright (c) 2026 Lucide Icons and Contributors, under the ISC License.
+  The icons Lucide derives from Feather: Copyright (c) 2013-present Cole Bemis, under the MIT License.
+  The licence texts are in web/src/icons/LICENSE-lucide.txt.
