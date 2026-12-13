@@ -988,7 +988,14 @@ func dockerFormat() *format {
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
 		host, image := splitImage(p.Name)
-		want := upstreamDigest(t, host, image, p.Version)
+		// A digest pin is content-addressed, so the pin itself is the expected digest: asking the registry again
+		// only meets its rate limits (public.ecr.aws answers the runners' HEADs with 429). installAndCache proves
+		// the first pull fetched the manifest upstream and the cut-off pulls did not. The nightly run (the full
+		// set) still checks that the upstream serves the pinned digest; tags are always looked up upstream.
+		want := p.Version
+		if !pinned(p) || set == "full" {
+			want = upstreamDigest(t, host, image, p.Version)
+		}
 		if pinned(p) && want != p.Version {
 			t.Errorf("%s@%s: the upstream answers with digest %s", p.Name, p.Version, want)
 		}
