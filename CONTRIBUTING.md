@@ -103,7 +103,12 @@ fails when one is missing. Nothing outside the package lists formats. It ships:
   `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`. What only a live
   upstream can show stays in the live run, and the script says so: Terraform providers through a remote (Terraform
   cannot name a provider on the fake upstream's host:port), the Go checksum database, Composer's GitHub archives;
-- live packages in `test/live/packages.json` for the live upstream tests;
+- live packages in `test/live/packages.json` for the live upstream tests. Where the format's upstream publishes one
+  checksum per package, its pull-request packages pin it (`sha1`, `sha256`, `sha512`, `md5` or `h1`, whichever
+  the format compares): pull-request runs compare with the pin instead of asking the upstream (which rate-limits
+  the CI runners), and the nightly full set checks that the upstream still publishes it. Write or refresh the pins
+  with `go test -tags live -count=1 -run TestPins ./test/live -update` (no stack needed; Docker for apt and rpm,
+  whose keyrings come from images), then check them against the artifacts' bytes;
 - a row per new route in the authorization matrix, and fuzz targets for any parser it adds.
 
 ## Coding style

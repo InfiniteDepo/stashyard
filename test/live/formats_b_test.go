@@ -70,10 +70,7 @@ func extra(format string, p pkg) pkgB {
 }
 
 // formatsB returns these formats and their packages from packages.json, for TestLive.
-func formatsB(t *testing.T) map[string]struct {
-	f    *format
-	pkgs []pkg
-} {
+func formatsB(t *testing.T) map[string]formatPkgs {
 	t.Helper()
 	b, err := os.ReadFile("packages.json")
 	if err != nil {
@@ -88,10 +85,7 @@ func formatsB(t *testing.T) map[string]struct {
 		"cocoapods": cocoapodsFormat, "swift": swiftFormat, "huggingface": huggingfaceFormat, "gitlfs": gitlfsFormat,
 		"ansible": ansibleFormat, "vagrant": vagrantFormat,
 	}
-	out := map[string]struct {
-		f    *format
-		pkgs []pkg
-	}{}
+	out := map[string]formatPkgs{}
 	for name, ctor := range ctors {
 		var list []pkgB
 		if r, ok := raw[name]; ok {
@@ -106,10 +100,7 @@ func formatsB(t *testing.T) map[string]struct {
 			pkgs = append(pkgs, p.pkg)
 		}
 		extrasMu.Unlock()
-		out[name] = struct {
-			f    *format
-			pkgs []pkg
-		}{ctor(), pkgs}
+		out[name] = formatPkgs{ctor(), pkgs}
 	}
 	return out
 }
@@ -405,11 +396,10 @@ mkdir -m 777 /tmp/dl && cd /tmp/dl && apt-get download -q "$SPEC" >&2
 sums /tmp/dl/*.deb`)...)
 		return parseFiles(t, out)
 	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string { return debianEntry(t, p).sha256 } // from the signed Packages
 	f.verify = func(t *testing.T, p pkg, files []file) {
-		e := debianEntry(t, p)
-		if len(files) != 1 || files[0].sha256 != e.sha256 {
-			t.Errorf("%s=%s: sha256 %v, signed Packages %s", p.Name, p.Version, files, e.sha256)
-		}
+		f.check(t, p, p.Name+"="+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		e := debianEntry(t, p)
@@ -575,11 +565,10 @@ mkdir /tmp/dl && apk fetch -q -o /tmp/dl "$NAME" >&2
 sums "/tmp/dl/$FILE"`)...)
 		return parseFiles(t, out)
 	}
+	f.pin = "sha256"
+	f.upstreamSum = alpineSHA256 // from the mirror, checked against APKINDEX
 	f.verify = func(t *testing.T, p pkg, files []file) {
-		want := alpineSHA256(t, p)
-		if len(files) != 1 || files[0].sha256 != want {
-			t.Errorf("%s-%s: sha256 %v, mirror (checked against APKINDEX) %s", p.Name, p.Version, files, want)
-		}
+		f.check(t, p, p.Name+"-"+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		file := p.Name + "-" + p.Version + ".apk"
@@ -740,11 +729,10 @@ rpm -K "$f" | grep -q "digests signatures OK" || { rpm -K "$f" >&2; exit 1; }
 sums "$f"`)...)
 		return parseFiles(t, out)
 	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string { return rockyEntry(t, p).sha256 } // from the signed primary.xml
 	f.verify = func(t *testing.T, p pkg, files []file) {
-		e := rockyEntry(t, p)
-		if len(files) != 1 || files[0].sha256 != e.sha256 {
-			t.Errorf("%s-%s: sha256 %v, signed primary.xml %s", p.Name, p.Version, files, e.sha256)
-		}
+		f.check(t, p, p.Name+"-"+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		e := rockyEntry(t, p)
@@ -1322,11 +1310,10 @@ ansible-galaxy collection download --no-deps -p /tmp/dl "$SPEC" >/tmp/download.l
 sums "/tmp/dl/$FILE"`)
 		return parseFiles(t, out)
 	}
+	f.pin = "sha256"
+	f.upstreamSum = galaxySHA256
 	f.verify = func(t *testing.T, p pkg, files []file) {
-		want := galaxySHA256(t, p)
-		if len(files) != 1 || files[0].sha256 != want {
-			t.Errorf("%s %s: sha256 %v, Galaxy %s", p.Name, p.Version, files, want)
-		}
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		file := strings.ReplaceAll(p.Name, ".", "-") + "-" + p.Version + ".tar.gz"
@@ -1405,11 +1392,16 @@ mkdir /tmp/dl && curl -fsS -o /tmp/dl/box.box "$url"
 sums /tmp/dl/box.box`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		pr := vagrantBox(t, upstreamJSON, "https://vagrantcloud.com", p)
-		if pr.ChecksumType != "sha256" || len(files) != 1 || files[0].sha256 != pr.Checksum {
-			t.Errorf("%s %s: sha256 %v, Vagrant Cloud %s %s", p.Name, p.Version, files, pr.ChecksumType, pr.Checksum)
+		if pr.ChecksumType != "sha256" || pr.Checksum == "" {
+			t.Fatalf("%s %s: Vagrant Cloud checksum %s %q", p.Name, p.Version, pr.ChecksumType, pr.Checksum)
 		}
+		return pr.Checksum
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		pr := vagrantBox(t, stashyardJSON, lb+"/vagrant/"+repo, p)
