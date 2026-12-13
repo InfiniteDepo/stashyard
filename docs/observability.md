@@ -180,6 +180,16 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 
 `stashyard_webhook_deliveries_total` counts attempts on the node that made them, like `stashyard_exports_total`.
 
+### Secrets
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_secrets_on_old_keys` | gauge | `key_id`: stored secrets sealed with a master key other than the current one (`unknown`: values from before key IDs that no configured key opens) |
+
+Every previous key (`secrets.previousKeys`) has a series, so it reads 0, rather than disappearing, once nothing
+needs that key. Each node reads the counts from the database about every 5 minutes, with its own keys. See
+[Rotating the master key](how-to/rotate-master-key.md).
+
 ### Nodes and runtime
 
 | Metric | Type | Labels |

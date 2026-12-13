@@ -85,6 +85,7 @@ nav:
       - Storage usage and quotas: how-to/storage-quotas.md
       - Send repository events to webhooks: how-to/webhooks.md
       - Build info and promotion: how-to/builds.md
+      - Rotate the master key: how-to/rotate-master-key.md
       - Observability: observability.md
       - High availability: ha.md
       - Performance: performance.md

@@ -24,5 +24,10 @@ The `stashyard` binary wraps the common admin tasks against the same API: `stash
 and `stashyard apply -f <file>` applies [configuration as code](config-as-code.md). `stashyard build` records
 build info and promotes builds (`stashyard build help`, and [build info and promotion](how-to/builds.md)).
 
+A few `stashyard admin` commands work directly against the database and storage with the node configuration
+instead of the API: `reset-password <user>` (break-glass access), `rewrap [-dry-run] [-batch-size N]` (move every
+stored secret to the current master key, or with `-dry-run` report which keys they are sealed with) and `key-id`
+(print the ID of a master key read from stdin); see [Rotating the master key](how-to/rotate-master-key.md).
+
 Package clients do not use this API: they talk to each format's own protocol under `/<format>/<repository>/`, as
 the format pages describe.

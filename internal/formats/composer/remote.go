@@ -383,7 +383,10 @@ func (h *handler) githubToken(w http.ResponseWriter, r *http.Request, rp *repo.R
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if err := h.svc.Artifacts.Delete(ctx, rp.ID, tokenPath); err != nil && !errors.Is(err, artifact.ErrNotFound) {
+		err := h.svc.Lock(ctx, func(ctx context.Context) error {
+			return h.svc.Artifacts.Delete(ctx, rp.ID, tokenPath)
+		}, tokenLock(rp.Name)...)
+		if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 			h.fail(w, err)
 			return
 		}
@@ -412,7 +415,12 @@ func (h *handler) githubToken(w http.ResponseWriter, r *http.Request, rp *repo.R
 		return
 	}
 	defer upl.Discard(ctx)
-	if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tokenPath, upl, artifact.PutOptions{ContentType: "application/octet-stream", Overwrite: true}); err != nil {
+	// Under the token's lock, so that "stashyard admin rewrap" cannot write back the token this replaces.
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		_, err := h.svc.Artifacts.Put(ctx, rp.ID, tokenPath, upl, artifact.PutOptions{ContentType: "application/octet-stream", Overwrite: true})
+		return err
+	}, tokenLock(rp.Name)...)
+	if err != nil {
 		h.fail(w, err)
 		return
 	}

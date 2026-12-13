@@ -46,6 +46,14 @@ func (Format) Name() string { return Name }
 // HiddenFolders implements format.Lister: listings show archives, not cached metadata.
 func (Format) HiddenFolders() []string { return []string{dirMeta} }
 
+// SealedFiles implements format.Sealer: a remote's GitHub token is stored sealed.
+func (Format) SealedFiles() []format.SealedFile {
+	return []format.SealedFile{{Path: tokenPath, Lock: tokenLock}}
+}
+
+// tokenLock names the lock under which a remote's GitHub token is stored, removed (and re-wrapped).
+func tokenLock(repository string) []string { return []string{Name, "github-token", repository} }
+
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: svc} }
 

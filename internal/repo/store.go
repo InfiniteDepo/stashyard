@@ -137,7 +137,7 @@ func (s *Store) List(ctx context.Context) ([]*Repository, error) {
 
 // Create stores a new repository.
 func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) {
-	if err := sealExports(r, nil, s.box.Seal); err != nil {
+	if err := sealExports(r, nil, s.box); err != nil {
 		return nil, err
 	}
 	if err := r.validate(s.formatKnown); err != nil {
@@ -188,7 +188,7 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 		if r.Format != cur.Format || r.Kind != cur.Kind {
 			return invalid("format and kind cannot be changed; create a new repository instead")
 		}
-		if err := sealExports(r, cur, s.box.Seal); err != nil {
+		if err := sealExports(r, cur, s.box); err != nil {
 			return err
 		}
 		if err := r.validate(s.formatKnown); err != nil {
@@ -326,7 +326,8 @@ func (s *Store) sealPassword(r *Repository, cur *RemoteConfig) error {
 	switch {
 	case r.Remote.Password == nil:
 		if cur != nil {
-			r.Remote.sealedPassword = cur.sealedPassword
+			// Kept, and re-wrapped with the current master key, so an update never writes back a value on an old key.
+			r.Remote.sealedPassword = s.box.Upgrade(cur.sealedPassword)
 		}
 	case *r.Remote.Password == "":
 		r.Remote.sealedPassword = ""

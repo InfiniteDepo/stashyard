@@ -106,6 +106,21 @@ type Lister interface {
 	HiddenFolders() []string
 }
 
+// SealedFile is a file a format stores in its repositories sealed with the secrets key (secret.Box), such as a
+// signing key. "stashyard admin rewrap" re-wraps it under Lock, which every writer of the file must hold too.
+type SealedFile struct {
+	// Path is the file's path in each repository of the format.
+	Path string
+	// Lock returns the parts of the cluster-wide lock (Services.Lock) writers of the file in the named repository
+	// hold.
+	Lock func(repository string) []string
+}
+
+// Sealer is implemented by formats that store SealedFiles.
+type Sealer interface {
+	SealedFiles() []SealedFile
+}
+
 // Hidden reports whether path, in a repository of the named format, is inside a hidden folder.
 func Hidden(formatName, path string) bool {
 	for _, h := range hiddenFolders(formatName) {

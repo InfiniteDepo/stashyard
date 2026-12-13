@@ -55,7 +55,8 @@ Local and virtual repositories sign `repomd.xml` (`repomd.xml.asc`) with an Ed25
 server's secrets key (`secrets.key` / `STASHYARD_SECRETS_KEY`) and the repository's identity, so every node signs
 with the same key without storing it. Serving the metadata needs a secrets key. The public key is at
 `repodata/repomd.xml.key` (armored) below any directory; dnf checks it with `repo_gpgcheck=1`. **Changing the
-secrets key changes every repository's signing key**: clients must import the new key. The server does not sign
+secrets key changes every repository's signing key**: clients must import the new key. To rotate the secrets key and keep the signing keys, set `secrets.derivationKey` to the old key
+([Rotating the master key](../how-to/rotate-master-key.md)). The server does not sign
 packages: uploaded packages keep their own signatures (if any), so set `gpgcheck=1` only if every package is
 signed by a key dnf trusts. A remote has no key of its own: clients use the upstream's key, and packages keep the
 upstream's signatures (`gpgcheck=1`).

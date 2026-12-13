@@ -44,7 +44,8 @@ Local and virtual repositories sign their release files with an Ed25519 OpenPGP 
 secrets key (`secrets.key` / `STASHYARD_SECRETS_KEY`) and the repository's identity, so every node signs with the
 same key without storing it. Serving them needs a secrets key. The public key is at `/apt/<repository>/key.gpg`
 (binary, for `signed-by`) and `key.asc` (armored). **Changing the secrets key changes every repository's signing
-key**: clients must fetch the new key. A remote has no key of its own: clients use the upstream's keyring.
+key**: clients must fetch the new key. To rotate the secrets key and keep the signing keys, set `secrets.derivationKey` to the old key
+([Rotating the master key](../how-to/rotate-master-key.md)). A remote has no key of its own: clients use the upstream's keyring.
 
 ### A remote's trusted keyring
 

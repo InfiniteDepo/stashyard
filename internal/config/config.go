@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/ldapauth"
 	"github.com/infinitedepo/stashyard/internal/mail"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
@@ -236,11 +238,49 @@ type InitialAdmin struct {
 
 // Secrets configures encryption of secrets stored in the database.
 type Secrets struct {
-	// Key is a base64-encoded 32-byte master key. Without it, upstream credentials cannot be stored.
+	// Key is a base64-encoded 32-byte master key. Without it, upstream credentials cannot be stored. It seals every
+	// new secret.
 	Key string `yaml:"key"`
+	// PreviousKeys are earlier master keys, base64-encoded 32 bytes each. They only open secrets sealed with them,
+	// until "stashyard admin rewrap" moves those to Key (docs/how-to/rotate-master-key.md).
+	PreviousKeys []string `yaml:"previousKeys"`
+	// DerivationKey, if set, is the key derived keys (apt and rpm signing keys, sign-in state, short-lived
+	// tokens) come from instead of Key, so they survive a rotation of Key.
+	DerivationKey string `yaml:"derivationKey"`
+	// AllowMissingKeys starts the node even if stored secrets are sealed with keys it does not have (a lost key):
+	// those secrets then fail when used. Without it, such a node refuses to start and names the keys.
+	AllowMissingKeys bool `yaml:"allowMissingKeys"`
 	// KeyVaultHostSuffix allows Key Vault references to vaults under one more domain than Azure's vault domains
 	// (keyvault.HostSuffixes), e.g. a sovereign or private cloud's.
 	KeyVaultHostSuffix string `yaml:"keyVaultHostSuffix"`
+}
+
+// Keys returns the master keys for secret.New.
+func (s Secrets) Keys() secret.Keys {
+	return secret.Keys{Current: s.Key, Previous: s.PreviousKeys, Derivation: s.DerivationKey}
+}
+
+// validate checks the keys' format; secret.New checks them again when the node starts.
+func (s Secrets) validate() []error {
+	var errs []error
+	if s.Key == "" && (len(s.PreviousKeys) > 0 || s.DerivationKey != "") {
+		errs = append(errs, errors.New("secrets.previousKeys and secrets.derivationKey need secrets.key (the current key)"))
+	}
+	check := func(name, k string) {
+		if _, err := secret.KeyID(k); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	if s.Key != "" {
+		check("secrets.key", s.Key)
+	}
+	for i, k := range s.PreviousKeys {
+		check(fmt.Sprintf("secrets.previousKeys[%d]", i), k)
+	}
+	if s.DerivationKey != "" {
+		check("secrets.derivationKey", s.DerivationKey)
+	}
+	return errs
 }
 
 // GC configures blob garbage collection.
@@ -492,6 +532,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRIVY_CACHE_DIR":         &cfg.Vulnerabilities.Trivy.CacheDir,
 		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":             &cfg.Secrets.Key,
+		"SECRETS_DERIVATION_KEY":  &cfg.Secrets.DerivationKey,
 		"KEYVAULT_HOST_SUFFIX":    &cfg.Secrets.KeyVaultHostSuffix,
 		"METRICS_TOKEN":           &cfg.Metrics.Token,
 		"METRICS_ADDR":            &cfg.Metrics.Listen,
@@ -531,6 +572,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"KEY_USE_NEW_NETWORK":         &cfg.Auth.KeyUse.NewNetwork,
 		"CLEANUP_ENABLED":             &cfg.Cleanup.Enabled,
 		"WEBHOOK_ALLOW_INSECURE_HTTP": &cfg.Webhooks.AllowInsecureHTTP,
+		"SECRETS_ALLOW_MISSING_KEYS":  &cfg.Secrets.AllowMissingKeys,
 		"METRICS_ENABLED":             &cfg.Metrics.Enabled,
 		"METRICS_PUBLIC":              &cfg.Metrics.Public,
 		"LDAP_START_TLS":              &cfg.Auth.LDAP.StartTLS,
@@ -602,6 +644,12 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 				}
 			}
 		}
+	}
+	// Previous keys are separated by commas or white space (base64 has neither), so a _FILE may list one per line.
+	if v, ok, err := lookupWithFile(lookup, EnvPrefix+"SECRETS_PREVIOUS_KEYS"); err != nil {
+		return err
+	} else if ok {
+		cfg.Secrets.PreviousKeys = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	}
 	if v, ok := lookup(EnvPrefix + "BLOB_CACHE_MAX_SIZE"); ok {
 		n, err := repo.ParseByteSize(v)
@@ -701,6 +749,7 @@ func (c Config) Validate() error {
 			errs = append(errs, errors.New("metrics.listen must differ from server.listen"))
 		}
 	}
+	errs = append(errs, c.Secrets.validate()...)
 	if c.Server.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("server.shutdownTimeout must be positive"))
 	}
