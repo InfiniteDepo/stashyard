@@ -112,7 +112,11 @@ test-live: ## Run the live upstream tests against the stack from live-up (LIVE_S
 
 test-registry: ## Run the OCI conformance suite, every package client test and the Set me up snippets against the compose stack
 	test/registry/run.sh
+	test/clients/podman.sh
+	test/clients/oras.sh
 	test/clients/npm.sh
+	test/clients/pnpm.sh
+	test/clients/yarn.sh
 	test/clients/maven.sh
 	test/clients/pypi.sh
 	test/clients/rubygems.sh

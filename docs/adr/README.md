@@ -24,3 +24,4 @@ ADRs record *how* and *why*.
 | [0013](0013-cleanup-and-retention.md) | Cleanup and retention: planned runs, a trash table and legal holds | accepted |
 | [0014](0014-web-portal.md) | Web portal: a React build embedded in the binary, served at /ui/ | accepted |
 | [0015](0015-container-registry.md) | Container registry: images as artifact folders, tag-based cleanup and Trivy scans | accepted |
+| [0016](0016-export-outbox.md) | Export targets through a transactional outbox | accepted |

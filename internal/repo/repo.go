@@ -58,6 +58,9 @@ type Repository struct {
 	Cleanup   *CleanupPolicy `json:"cleanup,omitempty"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
+
+	// exportSealed holds the encrypted secrets of the export targets, by target name.
+	exportSealed map[string]sealedExport
 }
 
 // LocalConfig configures a hosted repository.
@@ -71,6 +74,9 @@ type LocalConfig struct {
 	// Distribution is the distribution release an apt, apk or rpm repository holds packages of ("debian:12",
 	// "ubuntu:22.04", "alpine:v3.18", "rocky:9", "almalinux:9"). The vulnerability gate needs it to check them.
 	Distribution string `json:"distribution,omitempty"`
+	// ExportTargets copy every file uploaded to a generic repository to Azure Blob containers or S3 buckets
+	// (docs/how-to/export-targets.md).
+	ExportTargets []ExportTarget `json:"exportTargets,omitempty"`
 }
 
 // RemoteConfig configures a caching proxy of one upstream.
@@ -288,6 +294,9 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		if _, msg := parseDistribution(r.Format, r.Local.Distribution); msg != "" {
 			return invalid("local.%s", msg)
 		}
+		if err := validateExports(r); err != nil {
+			return err
+		}
 	case Remote:
 		if r.Remote == nil {
 			return invalid("remote repositories need a remote block with a url")
@@ -365,6 +374,8 @@ type storedConfig struct {
 	Remote          *storedRemote  `json:"remote,omitempty"`
 	// DefaultDeploy for virtual repositories; members live in virtual_members.
 	DefaultDeploy string `json:"defaultDeploy,omitempty"`
+	// ExportTargets of a local repository, with their sealed secrets. The export outbox reads them in SQL.
+	ExportTargets []storedExport `json:"exportTargets,omitempty"`
 }
 
 type storedRemote struct {
@@ -385,6 +396,21 @@ type storedRemote struct {
 func (r *Repository) toStored() storedConfig {
 	sc := storedConfig{Local: r.Local, AnonymousRead: r.AnonymousRead, Vulnerabilities: r.Vulnerabilities,
 		Cleanup: r.Cleanup}
+	if r.Local != nil && len(r.Local.ExportTargets) > 0 {
+		l := *r.Local
+		l.ExportTargets = nil
+		sc.Local = &l
+		for _, t := range cloneExports(r.Local.ExportTargets) {
+			if t.Credentials != nil {
+				// Only the settings: the *Set flags are derived from the sealed secrets when loading.
+				t.Credentials.AccountKeySet, t.Credentials.SASTokenSet, t.Credentials.SecretAccessKeySet = false, false, false
+				if *t.Credentials == (ExportCredentials{}) {
+					t.Credentials = nil
+				}
+			}
+			sc.ExportTargets = append(sc.ExportTargets, storedExport{ExportTarget: t, Sealed: r.exportSealed[t.Name]})
+		}
+	}
 	if r.Remote != nil {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
@@ -409,6 +435,21 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 		if r.Local == nil {
 			r.Local = &LocalConfig{}
 		}
+		for _, se := range sc.ExportTargets {
+			t := se.ExportTarget
+			c := ExportCredentials{}
+			if t.Credentials != nil {
+				c = *t.Credentials
+			}
+			c.AccountKeySet, c.SASTokenSet, c.SecretAccessKeySet = se.Sealed.AccountKey != "", se.Sealed.SASToken != "",
+				se.Sealed.SecretAccessKey != ""
+			t.Credentials = &c
+			r.Local.ExportTargets = append(r.Local.ExportTargets, t)
+			if r.exportSealed == nil {
+				r.exportSealed = map[string]sealedExport{}
+			}
+			r.exportSealed[t.Name] = se.Sealed
+		}
 	case Remote:
 		if sc.Remote != nil {
 			r.Remote = &RemoteConfig{
@@ -432,6 +473,7 @@ func (r *Repository) Clone() *Repository {
 	c := *r
 	if r.Local != nil {
 		l := *r.Local
+		l.ExportTargets = cloneExports(r.Local.ExportTargets)
 		c.Local = &l
 	}
 	if r.Remote != nil {

@@ -3,8 +3,9 @@
 A container registry implementing the [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec)
 v1.1: pull, push, chunked and resumable uploads, cross-repository blob mounts, the referrers API (signatures,
 SBOMs, attestations), multi-architecture images (indexes) and tag listing. It passes the distribution-spec
-conformance suite (pull, push, content discovery and content management) and is tested with the Docker CLI and Helm
-(OCI charts); other OCI clients such as Podman, containerd, skopeo, crane, ORAS and cosign use the same API.
+conformance suite (pull, push, content discovery and content management) and is tested with the Docker CLI, Podman,
+ORAS (artifacts and referrers) and Helm (OCI charts); other OCI clients such as containerd, skopeo, crane and cosign
+use the same API.
 
 The registry API is at `/v2/` on the server's root. Image names start with the repository name:
 `registry.example.org/containers/team/app:1.0` is image `team/app`, tag `1.0`, in repository `containers`.

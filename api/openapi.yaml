@@ -1182,6 +1182,45 @@ paths:
                 properties:
                   runs: {type: array, items: {$ref: "#/components/schemas/CleanupRun"}}
         "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/exports:
+    get:
+      summary: Export status of a generic local repository, with its failed exports (manage on the whole repository)
+      description: See docs/how-to/export-targets.md.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: limit, in: query, description: At most this many failed exports, schema: {type: integer, default: 100, maximum: 1000}}
+      responses:
+        "200": {description: Status, content: {application/json: {schema: {$ref: "#/components/schemas/ExportStatus"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/exports/retry:
+    post:
+      summary: Retry failed exports with a fresh set of attempts (manage on the whole repository; audited)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  maxItems: 1000
+                  items: {type: integer, format: int64}
+                  description: The failed exports to retry; empty or omitted retries every failed export of the repository.
+      responses:
+        "200":
+          description: Queued again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  retried: {type: integer, format: int64}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/trash:
     get:
       summary: Soft-deleted artifacts that can be restored (manage on the whole repository)
@@ -1427,6 +1466,11 @@ components:
             maxUploadSize: {type: integer, format: int64}
             versionPolicy: {type: string, enum: ["", releases, snapshots], description: "Maven only: accept release versions, snapshot versions, or both (empty)."}
             distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
+            exportTargets:
+              type: array
+              maxItems: 8
+              items: {$ref: "#/components/schemas/ExportTarget"}
+              description: "Generic repositories only: copy every uploaded file to these Azure Blob containers or S3 buckets (docs/how-to/export-targets.md)."
         remote:
           type: object
           required: [url]
@@ -1480,6 +1524,63 @@ components:
         cleanup: {$ref: "#/components/schemas/CleanupPolicy"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
+    ExportTarget:
+      type: object
+      required: [name, type]
+      description: >-
+        An Azure Blob container or S3 bucket that every file uploaded to the repository is copied to, at the same
+        path under prefix. Secrets are write-only: omit one on update to keep it, send "" to clear it.
+      properties:
+        name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: Identifies the target; its queued exports and secrets follow the name.}
+        type: {type: string, enum: [azure, s3]}
+        account: {type: string, description: "azure: the storage account name"}
+        container: {type: string, description: "azure: the container"}
+        bucket: {type: string, description: "s3: the bucket"}
+        region: {type: string, description: "s3: the bucket's region (default: from the AWS environment)"}
+        prefix: {type: string, example: "releases/", description: Put before each file's path; a trailing slash is added if missing.}
+        endpoint:
+          type: string
+          format: uri
+          description: >-
+            Overrides the service URL. azure: the account's blob endpoint (default
+            https://<account>.blob.core.windows.net); http:// needs accountKey, unless the host is a loopback address.
+            s3: an S3-compatible store, addressed path-style.
+        deletes: {type: boolean, default: false, description: Also delete a file from the target when it is deleted from the repository.}
+        credentials:
+          type: object
+          description: >-
+            Optional. Without credentials, azure uses the node's Entra identity (DefaultAzureCredential: workload or
+            managed identity) and s3 the AWS default credential chain (environment, IRSA, instance role).
+          properties:
+            accountKey: {type: string, writeOnly: true, description: "azure: a storage account key"}
+            accountKeySet: {type: boolean, readOnly: true}
+            sasToken: {type: string, writeOnly: true, description: "azure: a SAS token for the container, without the leading ?"}
+            sasTokenSet: {type: boolean, readOnly: true}
+            accessKeyID: {type: string, description: "s3: a static access key ID, with secretAccessKey"}
+            secretAccessKey: {type: string, writeOnly: true}
+            secretAccessKeySet: {type: boolean, readOnly: true}
+            roleARN: {type: string, description: "s3: an IAM role to assume with STS"}
+            externalID: {type: string, description: "s3: the role's external ID"}
+    ExportStatus:
+      type: object
+      properties:
+        pending: {type: integer, format: int64, description: Exports waiting, running or waiting to be retried}
+        failed: {type: integer, format: int64, description: Exports that used all their attempts}
+        lastError: {type: string, description: The most recent error of a pending or failed export}
+        lastErrorAt: {type: string, format: date-time}
+        failedExports:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer, format: int64}
+              target: {type: string}
+              path: {type: string}
+              op: {type: string, enum: [put, delete]}
+              attempts: {type: integer}
+              lastError: {type: string}
+              createdAt: {type: string, format: date-time}
+              updatedAt: {type: string, format: date-time}
     Artifact:
       type: object
       properties:

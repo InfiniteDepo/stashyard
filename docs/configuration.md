@@ -106,6 +106,12 @@ cleanup:
   enabled: true                   # STASHYARD_CLEANUP_ENABLED: false pauses scheduled cleanup runs (docs/cleanup.md)
 jobs:
   workers: 4                      # STASHYARD_JOBS_WORKERS
+exports:                          # copies of uploads to export targets (see "Export targets")
+  workers: 2                      # STASHYARD_EXPORT_WORKERS: exports run at once on this node; 0: leave them to other nodes
+  maxAttempts: 10                 # STASHYARD_EXPORT_MAX_ATTEMPTS: tries before an export is marked failed
+  backoff: 5s                     # STASHYARD_EXPORT_BACKOFF: delay before the first retry, doubled for each later one
+  maxBackoff: 1h                  # STASHYARD_EXPORT_MAX_BACKOFF
+  lease: 1m                       # STASHYARD_EXPORT_LEASE: a silent node's running exports move to another node after this
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
@@ -426,6 +432,64 @@ ciTrust:
     tokenLifetime: 1h
 ```
 
+### Azure DevOps
+
+Azure Pipelines issues OIDC tokens through workload identity federation, for a service connection. Create an
+Azure Resource Manager service connection that uses workload identity federation, and note its issuer and
+subject, which are shown in the service connection's settings:
+
+| Issuer | Subject | Audience |
+| --- | --- | --- |
+| `https://vstoken.dev.azure.com/<organization id>` (Azure DevOps issuer) | `sc://<organization>/<project>/<service connection>` | `api://AzureADTokenExchange` |
+| `https://login.microsoftonline.com/<tenant id>/v2.0` (Microsoft Entra issuer, newer connections) | `<prefix>/sc/<organization id>/<service connection id>` | `api://AzureADTokenExchange` |
+
+Prefer the Azure DevOps issuer: Microsoft documents that tokens from the Entra issuer are meant to be exchanged
+with Microsoft Entra ID only. Stashyard verifies both kinds the same way, against the issuer's published keys. The
+audience is fixed by Azure DevOps.
+
+**Use a dedicated service connection whose identity has no Azure role assignments.** The token's audience,
+`api://AzureADTokenExchange`, is also what Microsoft Entra ID accepts, so whoever receives the token (Stashyard, or
+anyone who intercepts it) could exchange it for the connection's Azure identity while it is valid. An identity
+with no roles on any subscription or resource gives that exchange nothing to use.
+
+The token carries no branch or pipeline claims: it identifies only the service connection. Limit which pipelines
+and branches may use the connection in Azure DevOps (pipeline permissions, and approvals and checks such as branch
+control on the connection), and match the whole subject in the trust rule:
+
+```yaml
+ciTrust:
+  - name: ado-release
+    issuer: https://vstoken.dev.azure.com/00000000-0000-0000-0000-000000000000   # your organization id
+    audience: api://AzureADTokenExchange
+    claims: {sub: sc://example-org/example-project/stashyard-release}
+    serviceAccount: ci-publisher
+    repositories: [libs-release]
+    tokenLifetime: 1h
+  # For a connection with the Entra issuer:
+  #   issuer: https://login.microsoftonline.com/<tenant id>/v2.0
+  #   claims: {sub: "**/sc/<organization id>/<service connection id>"}
+```
+
+In the pipeline, request a token for the service connection from the job's OIDC endpoint, then exchange it:
+
+```yaml
+steps:
+  - bash: |
+      set -euo pipefail
+      oidc=$(curl -sSf -X POST -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" -H "Content-Length: 0" \
+        "$SYSTEM_OIDCREQUESTURI?api-version=7.1-preview.1&serviceConnectionId=$SERVICE_CONNECTION_ID" | jq -r .oidcToken)
+      key=$(jq -n --arg t "$oidc" '{token: $t}' | curl -sSf -H 'Content-Type: application/json' -d @- \
+        https://registry.example.org/api/v1/auth/ci/token | jq -r .token)
+      echo "##vso[task.setvariable variable=STASHYARD_TOKEN;issecret=true]$key"
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SERVICE_CONNECTION_ID: 00000000-0000-0000-0000-000000000000   # the service connection's id
+```
+
+Later steps use `$(STASHYARD_TOKEN)` like any API key, for example as the npm `_authToken` or the password for
+`docker login registry.example.org`. The OIDC token is valid for a few minutes; the Stashyard key lives for the
+rule's `tokenLifetime` (at most 12 hours).
+
 ## Blob disk cache
 
 With S3 or Azure Blob storage, every download reads its bytes from the object store. A node can keep the blobs it
@@ -453,6 +517,88 @@ an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The c
 
 Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
 `stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
+
+## Export targets
+
+A generic local repository can copy every uploaded file to Azure Blob containers and S3 buckets, at the same path
+under a prefix. Targets are part of the repository (`local.exportTargets`, at most 8), set through the API, the
+portal's repository form or [configuration as code](config-as-code.md); the node settings are under `exports`
+above. The how-to [Export uploads to Azure Blob or S3](how-to/export-targets.md) walks through both clouds.
+
+```yaml
+repositories:
+  - name: releases
+    format: generic
+    kind: local
+    local:
+      allowOverwrite: true
+      exportTargets:
+        - name: azure-archive       # 1-63 of a-z, 0-9, '-'; queued exports and secrets follow the name
+          type: azure
+          account: exampleaccount   # storage account
+          container: releases
+          prefix: stashyard/        # optional
+          deletes: false            # default: deleting a file leaves the copy
+          # no credentials: the node's Entra identity (workload or managed identity)
+        - name: s3-mirror
+          type: s3
+          bucket: example-releases
+          region: eu-west-1
+          deletes: true             # deleting a file in Stashyard deletes the copy
+          credentials:
+            roleARN: arn:aws:iam::123456789012:role/stashyard-export
+```
+
+| Field | Applies to | Meaning |
+| --- | --- | --- |
+| `name`, `type` | both | identifier, and `azure` or `s3` |
+| `account`, `container` | azure | storage account name and container |
+| `bucket`, `region` | s3 | bucket, and its region (empty: from the AWS environment) |
+| `prefix` | both | put before each path; a trailing `/` is added if missing |
+| `endpoint` | both | azure: the account's blob endpoint (default `https://<account>.blob.core.windows.net`); s3: an S3-compatible store (path-style) |
+| `deletes` | both | also delete the copy when a file is deleted (default `false`) |
+| `credentials.accountKey` / `sasToken` | azure | a storage account key, or a SAS token for the container; without either, `DefaultAzureCredential` |
+| `credentials.accessKeyID` / `secretAccessKey` | s3 | static keys; without them, the AWS default chain (environment, IRSA, instance role) |
+| `credentials.roleARN` / `externalID` | s3 | a role to assume with STS, with the default chain or the keys above |
+
+Secrets (`accountKey`, `sasToken`, `secretAccessKey`) are stored encrypted with `secrets.key`, like upstream
+passwords, and never returned: the API shows `accountKeySet`, `sasTokenSet` and `secretAccessKeySet` instead. On
+update, leave a secret out to keep it or send `""` to clear it; secrets carry over only to a target of the same
+name and type. Keep them out of configuration-as-code files: set them once through the API or the portal. An
+`http://` Azure endpoint is accepted only with an account key (which signs requests but is never sent) or on a
+loopback address, since a SAS or Entra token would travel in clear text.
+
+**Guarantees.** An upload, overwrite or deletion queues its exports in the database transaction that commits it,
+so a file is never visible in Stashyard without its exports queued, whichever node dies when. Any node exports
+queued files (workers claim them with `FOR UPDATE SKIP LOCKED` under a lease, like background jobs). Delivery is
+at least once, and idempotent by path and digest: an export writes the file's content, identified by its sha256, to
+the key of its path, so writing it again leaves the same object. Normally each change is written once; a node that
+dies mid-export loses its lease after `exports.lease` and another node writes the file again, and a node that
+cannot reach the database to renew its lease for a whole `exports.lease` stops its exports, so two nodes rarely
+write at once. Before writing, a worker checks the export against what the repository holds now (the same content
+at the path, or for a deletion no file there) and skips it otherwise, so a failed export retried after a newer
+change of the file was exported never writes old content over it. Files are streamed from the object store in
+8 MiB parts (larger for files over 78 GiB to S3 or 390 GiB to Azure, to stay within 10,000 parts or 50,000
+blocks), never held whole in memory. Every request body carries a
+checksum the service verifies (S3: `x-amz-checksum-sha256` on the object or on each multipart part; Azure:
+`Content-MD5` on the blob or on each block, and the whole file's MD5 as the blob's `Content-MD5`), the whole content
+is checked against its sha256 before the object is completed, and the object's metadata holds the sha256
+(`x-amz-meta-sha256`, `x-ms-meta-sha256`). Changes of one file reach a target in order; a newer change supersedes
+older ones not yet exported. Failed exports are retried with exponential backoff and jitter; refused credentials or
+a missing bucket or container fail at once. After `exports.maxAttempts`, the export is marked failed and kept (with
+its content, which garbage collection then keeps too) until it is retried.
+
+Cleanup is exported like any other change: a file cleanup deletes (or moves to the trash) is deleted at targets
+with `deletes: true`, and a file restored from the trash is exported again. Uploading a file again with the same content
+is an overwrite like any other: it queues its exports again, which rewrite the same objects. Queued and failed exports belong to a target by its name:
+changing a target's container, bucket, prefix, endpoint or credentials in place sends its queued exports, and those
+retried later, to the new destination, while renaming a target (or removing it) drops its queued and failed
+exports, and the renamed target starts empty.
+
+**Not exported:** files that were in the repository before the target was added, a file deleted before its
+export ran (the deletion reaches only targets with `deletes`), the older content of a file overwritten before its
+export ran, and remote or virtual repositories (a virtual repository's uploads
+are exported by its local default deploy target).
 
 ## High availability
 
