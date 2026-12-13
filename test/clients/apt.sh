@@ -41,7 +41,7 @@ else
 	echo "== seed the upstream with jq 1.6-2.1"
 	if ! curl -fsS -H "Authorization: Bearer $TOKEN" "$API/apt/apt-upstream/dists/bookworm/main/binary-amd64/Packages.gz" 2>/dev/null |
 		gunzip | grep -q "^Filename: .*/jq_1.6-2.1_all.deb$"; then
-		docker run --rm -v "$WORK:/out" "$DEBIAN" sh -eu -c '
+		docker run --rm --user "$HOST_IDS" -v "$WORK:/out" "$DEBIAN" sh -eu -c '
 mkdir -p /tmp/jq/DEBIAN /tmp/jq/usr/bin
 printf "%s\n" "Package: jq" "Version: 1.6-2.1" "Architecture: all" "Maintainer: Owner <owner@example.com>" \
 	"Description: stands in for jq in the apt client tests" > /tmp/jq/DEBIAN/control

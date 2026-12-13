@@ -29,6 +29,17 @@ hermetic | live) ;;
 	;;
 esac
 
+# HOST_IDS is the container user (uid:gid) that owns files as the host user does, for containers that write into the
+# test's temporary directory: the host user's own ids, or root under rootless Docker, where the container's root is
+# the host user. Files a container's root writes there could not be removed by the test's cleanup otherwise.
+if [ -z "${HOST_IDS-}" ]; then
+	if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+		HOST_IDS=0:0
+	else
+		HOST_IDS="$(id -u):$(id -g)"
+	fi
+fi
+
 # live: true when the remote repositories use the real public registries.
 live() { [ "$UPSTREAM" = live ]; }
 

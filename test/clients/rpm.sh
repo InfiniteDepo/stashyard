@@ -44,7 +44,7 @@ else
 	if ! curl -fsS -o "$WORK/seed.asc" -H "Authorization: Bearer $TOKEN" "$API/generic/rpm-upstream-keys/seed.asc" 2>/dev/null; then
 		echo "== seed the upstreams with zip 3.0-35.el9 and jq 1.6-17.el9"
 		# rpm-build and rpm-sign from the Rocky mirror itself: they build and sign the stand-ins.
-		docker run --rm -v "$WORK:/out" "$ROCKY" sh -eu -c '
+		docker run --rm -e IDS="$HOST_IDS" -v "$WORK:/out" "$ROCKY" sh -eu -c '
 dnf -y -q install rpm-build rpm-sign gnupg2 >/dev/null
 gpg --batch --passphrase "" --quick-gen-key "Stashyard client tests <owner@example.com>" rsa2048 sign never 2>/dev/null
 gpg --armor --export owner@example.com > /out/seed.asc
@@ -72,6 +72,7 @@ EOF
 	rpmsign --define "_gpg_name owner@example.com" --addsign /root/rpmbuild/RPMS/noarch/$name-$version-$release.noarch.rpm >/dev/null
 	cp /root/rpmbuild/RPMS/noarch/$name-$version-$release.noarch.rpm /out/$name.rpm
 done
+chown "$IDS" /out/seed.asc /out/*.rpm
 '
 		for p in baseos:zip appstream:jq; do
 			code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$WORK/${p#*:}.rpm" \

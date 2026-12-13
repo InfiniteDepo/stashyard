@@ -149,7 +149,7 @@ m = "golang.org/x/text@v0.21.0/"
 archive(out + "/v0.21.0.zip", {m + "go.mod": "module golang.org/x/text\n\ngo 1.18\n",
                                m + "doc.go": "// Package text is a stand-in for the client tests.\npackage text\n"})
 EOF
-	docker run --rm -v "$WORK:/w" "$PYTHON" python -I /w/fixtures.py /w/seed || fail "make the upstreams' packages"
+	docker run --rm --user "$HOST_IDS" -v "$WORK:/w" "$PYTHON" python -I /w/fixtures.py /w/seed || fail "make the upstreams' packages"
 	cat >"$WORK/seed/commons-lang3-3.17.0.pom" <<'EOF'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -195,8 +195,8 @@ gem push rake-13.2.1.gem --host "$UP" >/dev/null' || fail "seed rake"
 ! live && want maven && ! has /maven/snip-maven-upstream/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.pom && {
 	echo "== seed: Maven's plugins and commons-lang3 3.17.0"
 	mkdir "$WORK/m2"
-	docker run --rm -v "$WORK/m2:/root/.m2/repository" "$MAVEN" sh -eu -c '
-mvn="mvn -B -ntp -q"
+	docker run --rm --user "$HOST_IDS" -e HOME=/tmp -v "$WORK/m2:/m2" "$MAVEN" sh -eu -c '
+mvn="mvn -B -ntp -q -Dmaven.repo.local=/m2"
 $mvn dependency:help >/dev/null
 mkdir -p /tmp/lib/src/main/java/org/example && cd /tmp/lib
 cat > pom.xml <<EOF
