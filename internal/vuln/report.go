@@ -416,12 +416,13 @@ type Bucket struct {
 	Reported int       `json:"reported"`
 }
 
-// EventSummary counts events per hour or day since a time.
+// EventSummary counts events per hour or day since a time. Buckets are UTC hours and days, whatever the database
+// session's time zone.
 func (s *Store) EventSummary(ctx context.Context, repository, interval string, since time.Time) ([]Bucket, error) {
 	if interval != "hour" && interval != "day" {
 		return nil, invalid("interval must be hour or day")
 	}
-	rows, err := s.pool.Query(ctx, `SELECT date_trunc($1, at) AS b, count(*) FILTER (WHERE outcome = 'blocked'),
+	rows, err := s.pool.Query(ctx, `SELECT date_trunc($1, at, 'UTC') AS b, count(*) FILTER (WHERE outcome = 'blocked'),
 		count(*) FILTER (WHERE outcome = 'reported') FROM vuln_events WHERE at >= $2 AND ($3 = '' OR repository = $3)
 		GROUP BY b ORDER BY b`, interval, since, repository)
 	if err != nil {

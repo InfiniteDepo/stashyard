@@ -50,12 +50,12 @@ describe("data shaping", () => {
     expect(s.map((d) => d.blocked)).toEqual([0, 2, 0, 0, 5, 0, 4]);
   });
 
-  it("places a bucket truncated in another time zone on its day, and drops buckets outside the period", () => {
+  it("places each UTC-day bucket on its day, whatever offset it is written with, and drops the rest", () => {
     const s = dailySeries(
       [
-        { start: "2026-12-10T23:00:00Z", blocked: 3, reported: 0 }, // midnight on the 11th at UTC+1
-        { start: "2026-12-12T05:00:00Z", blocked: 1, reported: 0 }, // midnight on the 12th at UTC-5
-        { start: "2026-11-30T00:00:00Z", blocked: 7, reported: 0 },
+        { start: "2026-12-11T13:00:00+13:00", blocked: 3, reported: 0 }, // UTC midnight on the 11th
+        { start: "2026-12-11T19:00:00-05:00", blocked: 1, reported: 0 }, // UTC midnight on the 12th
+        { start: "2026-12-06T00:00:00Z", blocked: 7, reported: 0 },
         { start: "2026-12-14T00:00:00Z", blocked: 7, reported: 0 },
       ],
       7,
@@ -88,7 +88,10 @@ describe("BlockedChart", () => {
   it("draws one column per day with blocked downloads, as an image named by its summary", () => {
     const { container } = render(<BlockedChart series={week} />);
     const img = screen.getByRole("img", { name: "Blocked downloads per day, last 7 days" });
+    // The summary is shown once and describes the image; there is no second copy in the SVG.
     expect(img).toHaveAccessibleDescription(trendSummary(week));
+    expect(screen.getAllByText(trendSummary(week))).toHaveLength(1);
+    expect(container.querySelector("desc")).toBeNull();
     const cols = container.querySelectorAll(".chart-bars path");
     expect([...cols].map((c) => c.getAttribute("data-day"))).toEqual([
       "2026-12-08",
@@ -104,6 +107,35 @@ describe("BlockedChart", () => {
     expect(top("2026-12-13")).toBeLessThan(top("2026-12-10"));
     // The peak is labelled, once.
     expect(container.querySelector(".chart-peak")).toHaveTextContent("5");
+  });
+
+  it("draws a small count at least 2px tall", () => {
+    const { container } = render(
+      <BlockedChart
+        series={[
+          { day: "2026-12-12", blocked: 1 },
+          { day: "2026-12-13", blocked: 1000 },
+        ]}
+      />,
+    );
+    const d = container.querySelector('[data-day="2026-12-12"]')?.getAttribute("d") ?? "";
+    // M x,baseline V … Q x,top …: the column runs from the baseline up to its data end.
+    const bottom = Number(/^M[\d.]+,([\d.]+)/.exec(d)?.[1]);
+    const top = Number(/Q[\d.]+,([\d.]+)/.exec(d)?.[1]);
+    expect(bottom - top).toBeGreaterThanOrEqual(2);
+  });
+
+  it("drops the readout when the series gets shorter than the day it was on", () => {
+    const { rerender } = render(<BlockedChart series={week} />);
+    const slider = screen.getByRole("slider", { name: "Day" });
+    act(() => slider.focus());
+    expect(slider).toHaveAttribute("aria-valuenow", "6");
+    rerender(<BlockedChart series={week.slice(0, 3)} />);
+    expect(screen.getByRole("slider", { name: "Day" })).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.getByRole("slider", { name: "Day" })).toHaveAttribute(
+      "aria-valuetext",
+      expect.stringMatching(/: 0 downloads blocked$/),
+    );
   });
 
   it("reads each day with the arrow keys", () => {
@@ -172,6 +204,44 @@ describe("BlockedDownloads", () => {
     expect(get).toHaveBeenLastCalledWith(
       "/vulnerabilities/events/summary?interval=day&since=2026-12-07T00%3A00%3A00.000Z",
     );
+  });
+
+  it("lays out the days with the same clock reading it asked with, even when the answer comes after midnight", async () => {
+    // The clock passes midnight while the request is in flight.
+    let clock = Date.parse("2026-12-13T23:59:59.900Z");
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const get = vi.spyOn(api, "get").mockImplementation(() => {
+      clock = Date.parse("2026-12-14T00:00:00.100Z");
+      return Promise.resolve({
+        interval: "day",
+        buckets: [{ start: "2026-12-13T00:00:00Z", blocked: 3, reported: 0 }],
+      });
+    });
+    render(<BlockedDownloads />);
+    const table = await screen.findByRole("table", { name: "Blocked downloads per day" });
+    expect(get).toHaveBeenCalledWith(expect.stringContaining("since=2026-11-14T00%3A00%3A00.000Z"));
+    // The newest row is the 13th, the last day asked for, with its count.
+    const first = within(table).getAllByRole("row")[1];
+    expect(first?.textContent).toMatch(/13.*3$/);
+  });
+
+  it("fetches again when the UTC day rolls over", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(Date.parse("2026-12-13T23:59:00Z"));
+      const get = vi.spyOn(api, "get").mockResolvedValue({ interval: "day", buckets: [] });
+      render(<BlockedDownloads />);
+      await act(async () => {});
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenLastCalledWith(expect.stringContaining("since=2026-11-14"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(62_000);
+      });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenLastCalledWith(expect.stringContaining("since=2026-11-15"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows an error with a retry", async () => {

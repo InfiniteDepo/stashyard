@@ -4,7 +4,15 @@
 // themes. The chart is one image with a summary as its accessible name; a reader steps through the days with the
 // arrow keys, and the hover readout is announced the same way. Nothing is told by colour alone.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import { api, qs } from "./api";
 import { Notice } from "./components";
 import { DataTable } from "./DataTable";
@@ -41,14 +49,14 @@ export function since(days: number, now = Date.now()): string {
 
 /**
  * dailySeries turns the summary's buckets into one entry per day of the period, oldest first, with zero for the
- * days the server left out (it only returns days with events). A bucket is placed on the nearest UTC midnight, so
- * a database in another time zone still lands on the right day.
+ * days the server left out (it only returns days with events). The server's buckets are UTC days, so each lands on
+ * the UTC day its start falls in, whatever offset the timestamp is written with.
  */
 export function dailySeries(buckets: readonly EventBucket[], days: number, now = Date.now()): Day[] {
   const first = firstDay(days, now);
   const counts = new Array<number>(days).fill(0);
   for (const b of buckets) {
-    const i = Math.round(Date.parse(b.start) / dayMs) - first;
+    const i = Math.floor(Date.parse(b.start) / dayMs) - first;
     if (i >= 0 && i < days) counts[i] = (counts[i] ?? 0) + b.blocked;
   }
   return counts.map((blocked, i) => ({
@@ -108,6 +116,9 @@ export function trendSummary(series: readonly Day[]): string {
   return `${plural(total)} blocked in the last ${days} days, at most ${peak.blocked} on ${dayLabel(peak.day)}. ${trend}`;
 }
 
+/** The shortest column drawn for a day with any blocked download, so a small count never vanishes. */
+const minBar = 2;
+
 // Geometry, in CSS pixels. The plot keeps a band for the y labels on the left and the x labels underneath.
 const height = 200;
 const pad = { top: 20, right: 24, bottom: 28, left: 40 };
@@ -123,9 +134,12 @@ function column(x: number, y: number, w: number, h: number): string {
 function useWidth(fallback: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(fallback);
-  useEffect(() => {
+  // Measured before the first paint, so the chart never shows at the fallback width first.
+  useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
+    if (el.clientWidth) setWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(([e]) => {
       const w = e?.contentRect.width;
       if (w) setWidth(Math.round(w));
@@ -140,9 +154,11 @@ function useWidth(fallback: number) {
 export function BlockedChart({ series }: { series: readonly Day[] }) {
   const id = useId();
   const [ref, width] = useWidth(720);
-  const [active, setActive] = useState<number>();
+  const [hovered, setActive] = useState<number>();
 
   const n = series.length;
+  // A shorter series (another period) leaves no readout past its end.
+  const active = hovered !== undefined && hovered < n ? hovered : undefined;
   const max = Math.max(0, ...series.map((d) => d.blocked));
   const ticks = yTicks(max);
   const top = ticks[ticks.length - 1] || 1;
@@ -151,6 +167,7 @@ export function BlockedChart({ series }: { series: readonly Day[] }) {
   const barW = Math.max(1, Math.min(24, band - 2));
   const x = (i: number) => pad.left + i * band + (band - barW) / 2;
   const y = (v: number) => pad.top + plotH - (v / top) * plotH;
+  const barH = (v: number) => Math.max(minBar, y(0) - y(v));
   // About six date labels, always including the last day.
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 72))));
   const peak = series.reduce((p, d, i) => (d.blocked > (series[p]?.blocked ?? 0) ? i : p), 0);
@@ -184,90 +201,95 @@ export function BlockedChart({ series }: { series: readonly Day[] }) {
   const tipLeft = active === undefined ? 0 : Math.min(Math.max(x(active) + barW / 2, 80), width - 80);
 
   return (
-    <div ref={ref} className="chart">
-      <svg
-        role="img"
-        aria-labelledby={`${id}-title`}
-        aria-describedby={`${id}-desc`}
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-      >
-        <title id={`${id}-title`}>Blocked downloads per day, last {n} days</title>
-        <desc id={`${id}-desc`}>{trendSummary(series)}</desc>
-        <g className="chart-grid" aria-hidden="true">
-          {ticks.map((t) => (
-            <g key={t}>
-              <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} />
-              <text x={pad.left - 8} y={y(t)} dy="0.32em" textAnchor="end">
-                {t.toLocaleString()}
+    <>
+      {/* The trend in words: shown above the chart and its accessible description (said once, not twice). */}
+      <p className="hint" id={`${id}-desc`}>
+        {trendSummary(series)}
+      </p>
+      <div ref={ref} className="chart">
+        <svg
+          role="img"
+          aria-labelledby={`${id}-title`}
+          aria-describedby={`${id}-desc`}
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+        >
+          <title id={`${id}-title`}>Blocked downloads per day, last {n} days</title>
+          <g className="chart-grid" aria-hidden="true">
+            {ticks.map((t) => (
+              <g key={t}>
+                <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} />
+                <text x={pad.left - 8} y={y(t)} dy="0.32em" textAnchor="end">
+                  {t.toLocaleString()}
+                </text>
+              </g>
+            ))}
+          </g>
+          {active !== undefined && (
+            <rect
+              className="chart-hover"
+              x={pad.left + active * band}
+              y={pad.top}
+              width={band}
+              height={plotH}
+              aria-hidden="true"
+            />
+          )}
+          <g className="chart-bars" aria-hidden="true">
+            {series.map((d, i) =>
+              d.blocked > 0 ? (
+                <path
+                  key={d.day}
+                  data-day={d.day}
+                  className={i === active ? "active" : undefined}
+                  d={column(x(i), y(0) - barH(d.blocked), barW, barH(d.blocked))}
+                />
+              ) : null,
+            )}
+          </g>
+          <g className="chart-axis" aria-hidden="true">
+            <line x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} />
+            {series.map((d, i) =>
+              (n - 1 - i) % every === 0 ? (
+                <text key={d.day} x={x(i) + barW / 2} y={height - 8} textAnchor="middle">
+                  {dayLabel(d.day)}
+                </text>
+              ) : null,
+            )}
+            {max > 0 && (
+              <text className="chart-peak" x={x(peak) + barW / 2} y={y(max) - 6} textAnchor="middle">
+                {max.toLocaleString()}
               </text>
-            </g>
-          ))}
-        </g>
-        {active !== undefined && (
-          <rect
-            className="chart-hover"
-            x={pad.left + active * band}
-            y={pad.top}
-            width={band}
-            height={plotH}
-            aria-hidden="true"
-          />
-        )}
-        <g className="chart-bars" aria-hidden="true">
-          {series.map((d, i) =>
-            d.blocked > 0 ? (
-              <path
-                key={d.day}
-                data-day={d.day}
-                className={i === active ? "active" : undefined}
-                d={column(x(i), y(d.blocked), barW, y(0) - y(d.blocked))}
-              />
-            ) : null,
-          )}
-        </g>
-        <g className="chart-axis" aria-hidden="true">
-          <line x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} />
-          {series.map((d, i) =>
-            (n - 1 - i) % every === 0 ? (
-              <text key={d.day} x={x(i) + barW / 2} y={height - 8} textAnchor="middle">
-                {dayLabel(d.day)}
-              </text>
-            ) : null,
-          )}
-          {max > 0 && (
-            <text className="chart-peak" x={x(peak) + barW / 2} y={y(max) - 6} textAnchor="middle">
-              {max.toLocaleString()}
-            </text>
-          )}
-        </g>
-      </svg>
-      {/* The readout control: one tab stop over the chart, a slider across the days. The pointer moves it too; the
+            )}
+          </g>
+        </svg>
+        {/* The readout control: one tab stop over the chart, a slider across the days. The pointer moves it too; the
           arrow keys (and Page Up/Down by a week, Home and End) step it, and its value is the day's readout. */}
-      <div
-        className="chart-cursor"
-        role="slider"
-        tabIndex={0}
-        aria-label="Day"
-        aria-orientation="horizontal"
-        aria-valuemin={0}
-        aria-valuemax={Math.max(0, n - 1)}
-        aria-valuenow={current}
-        aria-valuetext={readout(series[current])}
-        onKeyDown={onKey}
-        onFocus={() => setActive((a) => a ?? n - 1)}
-        onBlur={() => setActive(undefined)}
-        onPointerMove={onPointer}
-        onPointerLeave={(e) => e.currentTarget !== document.activeElement && setActive(undefined)}
-      />
-      {shown && (
-        <div className="chart-tip" style={{ left: tipLeft }} aria-hidden="true">
-          <strong>{plural(shown.blocked)}</strong>
-          <span>{longLabel(shown.day)}</span>
-        </div>
-      )}
-    </div>
+        <div
+          className="chart-cursor"
+          role="slider"
+          tabIndex={0}
+          aria-label="Day"
+          aria-orientation="horizontal"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(0, n - 1)}
+          aria-valuenow={current}
+          aria-valuetext={readout(series[current])}
+          onKeyDown={onKey}
+          onFocus={() => setActive((a) => a ?? n - 1)}
+          onBlur={() => setActive(undefined)}
+          onPointerMove={onPointer}
+          onPointerLeave={(e) => e.currentTarget !== document.activeElement && setActive(undefined)}
+        />
+        {shown && (
+          <div className="chart-tip" style={{ left: tipLeft }} aria-hidden="true">
+            <strong>{plural(shown.blocked)}</strong>
+            <span>{longLabel(shown.day)}</span>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -278,7 +300,6 @@ export function BlockedTrend({ series, busy }: { series: readonly Day[]; busy?: 
   }
   return (
     <div className={busy ? "chart-stale" : undefined} aria-busy={busy || undefined}>
-      <p className="hint">{trendSummary(series)}</p>
       <BlockedChart series={series} />
       <DataTable
         caption="Blocked downloads per day"
@@ -296,16 +317,36 @@ export function BlockedTrend({ series, busy }: { series: readonly Day[]; busy?: 
   );
 }
 
+/** The current UTC day number, updated at UTC midnight while the page stays open (when live), to fetch again. */
+function useUTCDay(live: boolean): number {
+  const [day, setDay] = useState(() => Math.floor(Date.now() / dayMs));
+  useEffect(() => {
+    if (!live) return;
+    // A second past midnight, so the new day has begun on the server's clock too.
+    const wait = (day + 1) * dayMs - Date.now() + 1000;
+    const timer = setTimeout(
+      () => setDay(Math.max(day + 1, Math.floor(Date.now() / dayMs))),
+      Math.max(1000, wait),
+    );
+    return () => clearTimeout(timer);
+  }, [day, live]);
+  return day;
+}
+
 /** The Security overview's section: the period, then the chart and table, with loading and error states. */
 export function BlockedDownloads({ now }: { now?: number }) {
   const [days, setDays] = useState<Range>(30);
   const name = useId();
+  const today = useUTCDay(now === undefined);
   const state = useAsync(async () => {
+    // One clock reading per fetch: the period asked for and the days laid out are the same, even when the answer
+    // arrives after midnight.
+    const t = now ?? Date.now();
     const r = await api.get<{ buckets: EventBucket[] }>(
-      "/vulnerabilities/events/summary" + qs({ interval: "day", since: since(days, now) }),
+      "/vulnerabilities/events/summary" + qs({ interval: "day", since: since(days, t) }),
     );
-    return { days, series: dailySeries(r.buckets, days, now) };
-  }, [days, now]);
+    return { days, series: dailySeries(r.buckets, days, t) };
+  }, [days, now, today]);
   return (
     <>
       <fieldset className="segmented">
