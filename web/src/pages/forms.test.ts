@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
-import { draftOf, repositoryOf } from "./RepositoryForm";
+import { draftOf, exportTargetOf, repositoryOf } from "./RepositoryForm";
 import { bodyOf, draftFrom, requestLink } from "./Security";
 import { snippets } from "../snippets";
 
@@ -102,6 +102,71 @@ describe("repository form", () => {
     expect(repositoryOf({ ...draftOf(npm), distribution: "debian:12" }, npm).local).toEqual({
       allowOverwrite: false,
     });
+  });
+  it("keeps export targets and their stored secrets unless changed", () => {
+    const files: Repository = {
+      name: "files",
+      format: "generic",
+      kind: "local",
+      anonymousRead: false,
+      local: {
+        allowOverwrite: true,
+        exportTargets: [
+          {
+            name: "mirror",
+            type: "s3",
+            bucket: "example-bucket",
+            region: "eu-west-1",
+            deletes: true,
+            credentials: { accessKeyID: "AKIDEXAMPLE", secretAccessKeySet: true },
+          },
+          {
+            name: "archive",
+            type: "azure",
+            account: "exampleacct",
+            container: "files",
+            prefix: "stashyard/",
+            deletes: false,
+            credentials: { sasTokenSet: true },
+          },
+        ],
+      },
+    };
+    const d = draftOf(files);
+    expect(repositoryOf(d, files).local?.exportTargets).toEqual([
+      {
+        name: "mirror",
+        type: "s3",
+        bucket: "example-bucket",
+        region: "eu-west-1",
+        deletes: true,
+        credentials: { accessKeyID: "AKIDEXAMPLE" },
+      },
+      {
+        name: "archive",
+        type: "azure",
+        account: "exampleacct",
+        container: "files",
+        prefix: "stashyard/",
+        deletes: false,
+        credentials: { accountKey: "" },
+      },
+    ]);
+    // A new secret is sent; switching an Azure target to its identity clears the stored ones.
+    const [s3, az] = d.exportTargets;
+    if (!s3 || !az) throw new Error("export targets missing from the draft");
+    expect(exportTargetOf({ ...s3, secret: "new-secret" }).credentials?.secretAccessKey).toBe("new-secret");
+    expect(exportTargetOf({ ...s3, accessKeyID: "" }).credentials).toEqual({ secretAccessKey: "" });
+    expect(exportTargetOf({ ...az, azureAuth: "identity" }).credentials).toEqual({
+      accountKey: "",
+      sasToken: "",
+    });
+    expect(exportTargetOf({ ...az, azureAuth: "key", secret: "a2V5" }).credentials).toEqual({
+      accountKey: "a2V5",
+      sasToken: "",
+    });
+    // Only generic repositories have export targets.
+    expect(repositoryOf({ ...d, format: "npm" }).local?.exportTargets).toBeUndefined();
   });
   it("builds a vulnerability override only from what is set", () => {
     const d = {

@@ -8,6 +8,7 @@ import { navigate } from "../router";
 import type { Repository } from "../types";
 import { Browse } from "./Browse";
 import { CleanupTab } from "./Cleanup";
+import { ExportsTab } from "./Exports";
 import { RepositoryForm } from "./RepositoryForm";
 import { RepoSecurity } from "./RepoSecurity";
 import { SetMeUp } from "./SetMeUp";
@@ -38,6 +39,8 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
     tabs.push(["cleanup", "Cleanup", `${base}/cleanup`]);
     tabs.push(["trash", "Trash", `${base}/trash`]);
   }
+  const exports = rp.kind === "local" && (rp.local?.exportTargets?.length ?? 0) > 0;
+  if (exports) tabs.push(["exports", "Exports", `${base}/exports`]);
   if (me.admin) tabs.push(["settings", "Settings", `${base}/settings`]);
 
   let body;
@@ -59,6 +62,9 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
       break;
     case "trash":
       body = <TrashTab rp={rp} />;
+      break;
+    case "exports":
+      body = exports ? <ExportsTab rp={rp} /> : null;
       break;
     case "settings":
       body = me.admin ? (
