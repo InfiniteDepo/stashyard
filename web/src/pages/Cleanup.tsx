@@ -4,6 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
+import { StateChip } from "../chips";
 import { Await, Check, Empty, Field, Notice, SelectField, Stat, Table, TextField } from "../components";
 import { bytes, date, list, plural } from "../format";
 import { useAction, useAsync } from "../hooks";
@@ -414,7 +415,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
                       {x.trigger} by {x.actor}
                     </td>
                     <td>
-                      {x.state}
+                      <StateChip state={x.state} />
                       {x.error && <div className="field-error">{x.error}</div>}
                     </td>
                     <td className="num">{x.trashed}</td>
