@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -101,7 +102,15 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 		if err != nil {
 			return err
 		}
-		if !isMeta {
+		switch {
+		case isMeta:
+		case strings.HasSuffix(p, ".asc"):
+			// A signature: Central publishes checksums of it too, but checking its armour costs no request.
+			if err := checkSignature(ctx, u); err != nil {
+				u.Discard(ctx)
+				return fmt.Errorf("%w: %s: %w", remote.ErrUpstream, p, err)
+			}
+		default:
 			if err := h.verifyUpstream(ctx, rp, up, src, p, u.Digest, sha1Sum); err != nil {
 				u.Discard(ctx)
 				return err
@@ -147,12 +156,15 @@ var upstreamChecksums = []struct {
 // verifyUpstream checks a downloaded file against the first checksum the upstream publishes for it. A checksum file
 // the upstream answers with anything but a digest (a rate-limit or error page served as 200), or with an error, fails
 // the fetch as a transient upstream error (502), so the file is not cached; the client may retry. Only when every
-// checksum file is missing (404 or 410) is the file kept unverified, which is logged and counted.
+// checksum file is missing (404 or 410, or 401/403 as object stores answer for a missing object) is the file kept
+// unverified, which is logged and counted.
 func (h *handler) verifyUpstream(ctx context.Context, rp *repo.Repository, up remote.Upstream, src, p, digest string, sha1Sum []byte) error {
 	var errs []error
 	for _, c := range upstreamChecksums {
 		want, err := h.upstreamChecksum(ctx, up, src+c.ext, c.hexLen)
-		if errors.Is(err, remote.ErrNotFound) {
+		if errors.Is(err, remote.ErrNotFound) || errors.Is(err, remote.ErrAuth) {
+			// Missing. Object stores without list permission answer 403 for a missing object, and the file itself
+			// was just served with the same credentials, so a refusal means the same.
 			continue
 		}
 		if err != nil {
@@ -193,11 +205,24 @@ func (h *handler) upstreamChecksum(ctx context.Context, up remote.Upstream, url 
 	return nil, fmt.Errorf("%w: %s is not a checksum (%d bytes starting %q)", remote.ErrUpstream, url, len(body), preview(body))
 }
 
-// preview returns the start of an unexpected upstream body for an error message.
+// preview returns the start of an unexpected upstream body for an error message, as valid UTF-8.
 func preview(b []byte) string {
-	const n = 60
-	if len(b) > n {
-		return string(b[:n]) + "…"
+	return remote.Truncate(strings.ToValidUTF8(string(b), "\uFFFD"), 60)
+}
+
+// checkSignature checks that a downloaded .asc is an ASCII-armoured PGP signature.
+func checkSignature(ctx context.Context, u *blob.Upload) error {
+	rc, err := u.Open(ctx)
+	if err != nil {
+		return err
 	}
-	return string(b)
+	defer func() { _ = rc.Close() }()
+	head, err := io.ReadAll(io.LimitReader(rc, 64))
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(head), []byte("-----BEGIN PGP SIGNATURE-----")) {
+		return fmt.Errorf("not a PGP signature (%q)", preview(head))
+	}
+	return nil
 }

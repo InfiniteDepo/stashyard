@@ -131,8 +131,9 @@ func TestMavenRemoteRateLimitPage(t *testing.T) {
 }
 
 // TestMavenRemoteChecksums: the upstream's .sha256 is preferred to its .sha1; a checksum file the upstream fails to
-// serve fails the fetch (502, not cached); only when every checksum file is missing is a file cached unverified,
-// which is counted.
+// serve fails the fetch (502, not cached); only when every checksum file is missing (or refused, 403) is a file
+// cached unverified, which is counted. Signatures are checked for their armour; a .pom that mentions the
+// rate-limit text is not mistaken for the page.
 func TestMavenRemoteChecksums(t *testing.T) {
 	n := cluster(t, 1)[0]
 	up := newPageUpstream(t, "", "")
@@ -175,6 +176,42 @@ func TestMavenRemoteChecksums(t *testing.T) {
 	up.setStatus(p+".sha1", 0)
 	mustDo(t, 200, "GET", n.url+"/maven/central"+p, "", nil)
 
+	// Checksums refused (403, as object stores without list permission answer for a missing object): like missing.
+	p, jar = file("6.0")
+	up.set(p, jar)
+	up.setStatus(p+".sha256", http.StatusForbidden)
+	up.setStatus(p+".sha1", http.StatusForbidden)
+	if r := mustDo(t, 200, "GET", n.url+"/maven/central"+p, "", nil); string(r.body) != string(jar) {
+		t.Errorf("file with refused checksums = %q", r.body)
+	}
+
+	// A signature is checked for its armour, without asking for checksums of it.
+	p = "/com/example/lib/7.0/lib-7.0.jar.asc"
+	up.set(p, []byte("-----BEGIN PGP SIGNATURE-----\n\niQEz...\n-----END PGP SIGNATURE-----\n"))
+	mustDo(t, 200, "GET", n.url+"/maven/central"+p, "", nil)
+	if c := up.count(p+".sha256") + up.count(p+".sha1"); c != 0 {
+		t.Errorf("%d checksum requests for a signature, want 0", c)
+	}
+	p = "/com/example/lib/7.0/lib-7.0.pom.asc"
+	up.set(p, []byte("Service temporarily unavailable"))
+	mustDo(t, 502, "GET", n.url+"/maven/central"+p, "", nil)
+	assertNotCached(t, n, "central", strings.TrimPrefix(p, "/"), "Service temporarily unavailable")
+
+	// A .pom that merely mentions the rate-limit text is a document, not the page: cached and served.
+	p = "/com/example/limiter/1.0/limiter-1.0.pom"
+	pom := `<?xml version="1.0"?><project><artifactId>limiter</artifactId>` +
+		`<description>Answers "Your IP has exceeded rate limits" to clients over quota.</description></project>`
+	up.set(p, []byte(pom))
+	up.set(p+".sha1", []byte(sha1Hex([]byte(pom))))
+	for range 2 {
+		if r := mustDo(t, 200, "GET", n.url+"/maven/central"+p, "", nil); string(r.body) != pom {
+			t.Errorf("pom = %q", r.body)
+		}
+	}
+	if c := up.count(p); c != 1 {
+		t.Errorf("pom fetched %d times, want 1 (cached)", c)
+	}
+
 	// No checksum at all (404 on both): cached unverified, logged and counted.
 	p, jar = file("5.0")
 	up.set(p, jar)
@@ -182,8 +219,8 @@ func TestMavenRemoteChecksums(t *testing.T) {
 		t.Errorf("unverified file = %q", r.body)
 	}
 	m := mustDo(t, 200, "GET", n.url+"/metrics", "", admin)
-	if v, _ := metric(string(m.body), "stashyard_upstream_unverified_total", `format="maven"`, `upstream="central"`); v != 1 {
-		t.Errorf("stashyard_upstream_unverified_total = %v, want 1", v)
+	if v, _ := metric(string(m.body), "stashyard_upstream_unverified_total", `format="maven"`, `upstream="central"`); v != 2 {
+		t.Errorf("stashyard_upstream_unverified_total = %v, want 2 (refused and missing checksums)", v)
 	}
 }
 

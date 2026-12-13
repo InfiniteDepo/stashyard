@@ -206,6 +206,8 @@ func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel 
 			}
 		}
 		if lerr != nil {
+			// Notifications may be buffered on the connection: drop it rather than hand them to its next user.
+			_ = conn.Conn().Close(context.Background())
 			return fmt.Errorf("advisory lock: %w", lerr)
 		}
 		// Drain what arrived while waiting: pgx buffers notifications received with query results, and an

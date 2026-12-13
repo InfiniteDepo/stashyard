@@ -184,7 +184,8 @@ file: Maven Central sends `Your ip has exceeded rate limits` as the body of an e
 these answers like a `429` (retried, never cached, a `502` if every try gets one) and counts them in
 `stashyard_upstream_error_pages_total`:
 
-- a body whose first 4 KiB hold a known rate-limit text (today Maven Central's);
+- a body that starts with a known rate-limit text (today Maven Central's), or, for a binary archive or a checksum
+  file, holds one in its first 4 KiB (a `.pom` or other document that merely mentions the text is left alone);
 - for a file whose extension names a binary archive (`.jar`, `.war`, `.ear`, `.aar`, `.zip`, `.tgz`, `.gz`,
   `.bz2`, `.xz`, `.zst`, `.tar`, `.whl`, `.egg`, `.nupkg`, `.snupkg`, `.gem`, `.crate`, `.deb`, `.udeb`, `.rpm`,
   `.apk`, `.conda`, `.box`, `.rz`): a body that starts with HTML markup, or a `text/html` or `text/plain` answer
@@ -194,7 +195,7 @@ these answers like a `429` (retried, never cached, a `502` if every try gets one
 It is deliberately not a content sniffer. Behind it, every format whose files are kept for good checks them against
 the checksums its upstream publishes (npm `integrity`, PyPI `sha256`, Maven `.sha256` or `.sha1`, Helm and Cargo
 digests, and so on) and fails with a `502` rather than cache a file it cannot check. A Maven upstream that publishes
-no checksum for a file (`404` or `410` on each) is the exception: the file is cached unverified, logged, and counted
+no checksum for a file (`404` or `410` on each, or `401`/`403` as object stores answer for a missing object) is the exception: the file is cached unverified, logged, and counted
 in `stashyard_upstream_unverified_total`. Formats whose upstreams publish no checksum (generic, NuGet's flat
 container, Composer dists, CocoaPods sources, Terraform modules) rely on the heuristic alone.
 

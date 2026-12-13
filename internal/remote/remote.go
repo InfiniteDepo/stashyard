@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -224,11 +225,20 @@ func publishFailure(ctx context.Context, conn db.Conn, lock int64, err error) {
 	default:
 		return // not the upstream's answer (a database error, say): waiters try for themselves
 	}
-	msg := err.Error()
-	if len(msg) > 1000 {
-		msg = msg[:1000] + "…"
-	}
+	// pg_notify refuses invalid UTF-8 (an upstream URL or body in the message may hold some).
+	msg := Truncate(strings.ToValidUTF8(err.Error(), "\uFFFD"), 1000)
 	_, _ = conn.Exec(ctx, "SELECT pg_notify($1, $2)", flightChannel, fmt.Sprintf("%d %s %s", lock, kind, msg))
+}
+
+// Truncate cuts s to at most n bytes on a rune boundary, marking a cut with "…".
+func Truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // sharedFailure returns the failure another node published for lock among notes, or nil.

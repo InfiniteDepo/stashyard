@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -19,6 +22,10 @@ import (
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
 )
+
+// ratePom is a .pom that mentions the rate-limit text: a document, not the page.
+const ratePom = `<?xml version="1.0"?><project><artifactId>limiter</artifactId>` +
+	`<description>Answers "Your IP has exceeded rate limits" to clients over quota.</description></project>`
 
 const sonatypeRateLimit = "Your ip has exceeded rate limits. Find out more here https://central.sonatype.org/faq/429-error/"
 
@@ -54,6 +61,9 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 		case "/apache/pkg-1.0.tgz": // a real archive an old server labels text/plain
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("\x1f\x8b\x08\x00 gzip bytes"))
+		case "/lib-1.0.pom": // a small document that merely mentions the text
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(ratePom))
 		case "/notes.txt":
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("rate limits are described in the docs"))
@@ -105,7 +115,7 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 
 	// Not error pages: a text file mentioning rate limits, a gzip-encoded text file named .gz, a small binary, and
 	// an archive labelled text/plain.
-	for _, p := range []string{"/notes.txt", "/gz-text/Packages.gz", "/small.bin", "/apache/pkg-1.0.tgz"} {
+	for _, p := range []string{"/notes.txt", "/gz-text/Packages.gz", "/small.bin", "/apache/pkg-1.0.tgz", "/lib-1.0.pom"} {
 		body, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+p, 1024)
 		if err != nil {
 			t.Errorf("%s: %v", p, err)
@@ -196,5 +206,44 @@ func TestOnceSharesOnlyUpstreamFailures(t *testing.T) {
 	ea, eb := <-errA, <-errB
 	if calls.Load() != 2 || !errors.Is(ea, local) || eb != nil {
 		t.Errorf("fetches = %d, errors = %v, %v; want 2 fetches, the leader's local failure and a success", calls.Load(), ea, eb)
+	}
+}
+
+// TestOnceSharesFailuresWithAnyText: a failure whose message holds invalid UTF-8 and multibyte text past the
+// notification's length limit is still shared with the other node (pg_notify refuses invalid UTF-8).
+func TestOnceSharesFailuresWithAnyText(t *testing.T) {
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	a, b := remote.NewFetcher(pool, blobs, remote.Options{}), remote.NewFetcher(pool, blobs, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	var calls atomic.Int32
+	fetch := func(context.Context, db.Conn) error {
+		calls.Add(1)
+		time.Sleep(300 * time.Millisecond)
+		return fmt.Errorf("%w: body \xff\xfe %s", remote.ErrUpstream, strings.Repeat("é", 700))
+	}
+	errA, errB := make(chan error, 1), make(chan error, 1)
+	go func() { errA <- a.Once(context.Background(), "k", notDone, fetch) }()
+	time.Sleep(100 * time.Millisecond)
+	go func() { errB <- b.Once(context.Background(), "k", notDone, fetch) }()
+	ea, eb := <-errA, <-errB
+	if !errors.Is(ea, remote.ErrUpstream) || !errors.Is(eb, remote.ErrUpstream) || calls.Load() != 1 {
+		t.Errorf("fetches = %d, errors = %v, %.80v; want one fetch whose failure both nodes get", calls.Load(), ea, eb)
+	}
+	if !utf8.ValidString(eb.Error()) {
+		t.Errorf("shared error is not valid UTF-8: %q", eb.Error())
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{{"abc", 5, "abc"}, {"abcdef", 3, "abc…"}, {"aé", 2, "a…"}, {"éé", 3, "é…"}} {
+		if got := remote.Truncate(c.in, c.n); got != c.want || !utf8.ValidString(got) {
+			t.Errorf("Truncate(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
 	}
 }

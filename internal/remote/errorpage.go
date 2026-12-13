@@ -16,7 +16,8 @@ import (
 // would replace a release that is then served for good. errorPage recognises the cases this small heuristic covers,
 // and send treats them like a 429 (retried with backoff, never cached):
 //
-//   - a body whose first errorPageMaxPeek bytes hold a known rate-limit text (rateLimitTexts), and
+//   - a body that starts with a known rate-limit text (rateLimitTexts), or, for a binary archive or a checksum
+//     file, holds one in its first errorPageMaxPeek bytes, and
 //   - for a path whose extension names a binary archive (binaryExts): a body that starts with HTML markup, or a
 //     text/html or text/plain answer whose first bytes are text. Archives start with binary magic numbers.
 //
@@ -52,11 +53,8 @@ func errorPage(url string, resp *http.Response) string {
 	if err != nil {
 		return "" // the read error resurfaces to the caller with the rest of the body
 	}
-	lower := bytes.ToLower(head)
-	for _, s := range rateLimitTexts {
-		if bytes.Contains(lower, []byte(s)) {
-			return "a rate-limit page"
-		}
+	if rateLimitPage(head, binary || checksumPath(url)) {
+		return "a rate-limit page"
 	}
 	if !binary {
 		return ""
@@ -73,6 +71,32 @@ func errorPage(url string, resp *http.Response) string {
 		return "a " + ct + " page for a binary file"
 	}
 	return ""
+}
+
+// rateLimitPage reports whether head is a known rate-limit page: it starts with a rate-limit text, or, for a file
+// that cannot hold such a text (a binary archive or a checksum file), contains one. A document that merely mentions
+// the text (a .pom describing a rate limiter) is not a page.
+func rateLimitPage(head []byte, cannotHoldText bool) bool {
+	lower := bytes.ToLower(bytes.TrimSpace(head))
+	for _, s := range rateLimitTexts {
+		if bytes.HasPrefix(lower, []byte(s)) || (cannotHoldText && bytes.Contains(lower, []byte(s))) {
+			return true
+		}
+	}
+	return false
+}
+
+// checksumPath reports whether url names a checksum file (.md5, .sha1, .sha256, .sha512).
+func checksumPath(url string) bool {
+	p := url
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".md5", ".sha1", ".sha256", ".sha512":
+		return true
+	}
+	return false
 }
 
 // binaryPath reports whether url's path ends with a binary archive extension.
