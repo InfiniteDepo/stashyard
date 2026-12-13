@@ -168,7 +168,7 @@ const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id 
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.externalID,
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.Subject,
 		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.IdPConfirmedAt,
 		&u.IdPRejectedAt, &u.CreatedAt,
 		&u.UpdatedAt, &u.Groups)
@@ -356,6 +356,41 @@ type ExternalIdentity struct {
 	Email       string
 	// Groups are the group names or ids from the provider's claims.
 	Groups []string
+}
+
+// ValidSource reports whether s names where users come from: local, ldap, oidc:<provider>, saml:<provider> or
+// github:<provider>.
+func ValidSource(s string) bool {
+	if s == SourceLocal || s == "ldap" {
+		return true
+	}
+	kind, provider, ok := strings.Cut(s, ":")
+	return ok && (kind == "oidc" || kind == "saml" || kind == "github") && provider != ""
+}
+
+// CreateExternalUser creates an SSO or LDAP user before their first sign-in here, as configuration as code restores
+// them on another server; that sign-in finds the user by source and external id. Unlike UpsertExternalUser it never
+// changes an existing user.
+func (s *Store) CreateExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
+	if id.Source == SourceLocal || !ValidSource(id.Source) || id.ExternalID == "" {
+		return nil, invalid("external users need a source (ldap, oidc:<provider>, saml:<provider> or github:<provider>) and an externalId")
+	}
+	id.Username = strings.ToLower(id.Username)
+	if err := validateProfile(id.Username, id.DisplayName, id.Email); err != nil {
+		return nil, err
+	}
+	if len(id.ExternalID) > 1024 {
+		return nil, invalid("externalId is longer than 1024 bytes")
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO users (username, display_name, email, source, external_id)
+		VALUES ($1, $2, $3, $4, $5)`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID)
+	if isUniqueViolation(err) {
+		return nil, fmt.Errorf("user %s %w, or another user has the same source and externalId", id.Username, ErrExists)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, id.Username)
 }
 
 // UpsertExternalUser finds or creates the user for an SSO identity, refreshes their profile, and replaces their

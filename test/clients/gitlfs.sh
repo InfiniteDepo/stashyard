@@ -3,8 +3,10 @@
 #
 # Real-client Git LFS tests against the compose stack (make compose-up), with git and git lfs: objects pushed through
 # a virtual repository (twice: objects the server has are not sent again), cloned and pulled, files locked, listed,
-# verified on push and unlocked, and an object of a Hugging Face model taken from the upstream through the remote alone
-# (checked against its SHA-256).
+# verified on push and unlocked, and an object taken from the upstream through the remote alone (checked against its
+# SHA-256). The upstream is a local repository seeded with an object of its own, or a Hugging Face model's LFS
+# endpoint (an object of hf-internal-testing/tiny-random-bert) with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/gitlfs.sh
 set -eu
@@ -18,11 +20,13 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"lfs-local","format":"gitlfs","kind":"local"}'
-repo '{"name":"lfs-remote","format":"gitlfs","kind":"remote","remote":{"url":"https://huggingface.co/hf-internal-testing/tiny-random-bert.git/info/lfs"}}'
+REMOTE=$(remote_of gitlfs lfs-upstream https://huggingface.co/hf-internal-testing/tiny-random-bert.git/info/lfs)
+repo "{\"name\":\"lfs-remote\",\"format\":\"gitlfs\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"lfs","format":"gitlfs","kind":"virtual","virtual":{"members":["lfs-local","lfs-remote"],"defaultDeploy":"lfs-local"}}'
 
-docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" "$ALPINE" sh -eu -c '
+docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e UPSTREAM="$UPSTREAM" "$ALPINE" sh -eu -c '
 # fail reports a failure, with the end of a log if one is given, also as a GitHub Actions annotation (readable
 # without the job log).
 fail() {
@@ -79,11 +83,25 @@ git push -q origin main >/tmp/push.log 2>&1 || { fail "git push with a lock" /tm
 git lfs unlock a.bin >/tmp/lock.log 2>&1 || { fail "git lfs unlock" /tmp/lock.log; }
 test -z "$(git lfs locks)" || fail "a lock remains"
 
-echo "== an object from huggingface.co through the remote alone"
 OID=9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13
+SIZE=540217
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with an object"
+	git init -q --bare /tmp/seed.git
+	git init -q /tmp/seed && cd /tmp/seed
+	git config lfs.url "$API/gitlfs/lfs-upstream"
+	git lfs track "*.bin" >/dev/null
+	seq 100000 > pytorch_model.bin # the same object on every run
+	git add .gitattributes pytorch_model.bin && git commit -qm "an object"
+	git lfs push --all /tmp/seed.git >/tmp/push.log 2>&1 || { fail "seed the upstream" /tmp/push.log; }
+	OID=$(sha256sum pytorch_model.bin | cut -d" " -f1)
+	SIZE=$(wc -c < pytorch_model.bin)
+fi
+
+echo "== an object from the upstream through the remote alone"
 git init -q /tmp/hf && cd /tmp/hf
 git config lfs.url "$API/gitlfs/lfs-remote"
-printf "version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize 540217\n" "$OID" |
+printf "version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n" "$OID" "$SIZE" |
 	git lfs smudge pytorch_model.bin > /tmp/model.bin 2>/tmp/smudge.log || { fail "git lfs smudge" /tmp/smudge.log; }
 test "$(sha256sum /tmp/model.bin | cut -d" " -f1)" = "$OID" || fail "the object differs"
 echo "git lfs tests passed"

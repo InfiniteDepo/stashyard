@@ -19,8 +19,8 @@ import (
 	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
-// OIDCConfig configures an OpenID Connect provider (Entra ID, GitHub via an OIDC bridge, Google, Okta, Keycloak and
-// any other compliant provider).
+// OIDCConfig configures an OpenID Connect provider (Entra ID, Google, Okta, Keycloak and any other compliant
+// provider). GitHub, which has no OIDC for users, has its own GitHubConfig.
 type OIDCConfig struct {
 	// Name identifies the provider in URLs: /api/v1/auth/oidc/<name>/login. The redirect URI to register with the
 	// provider is <publicURL>/api/v1/auth/oidc/<name>/callback.

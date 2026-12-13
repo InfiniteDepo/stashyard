@@ -18,6 +18,9 @@ not require changes outside its package plus one registration line.
   repository config, auth and permission checks, the vulnerability gate, single-flight remote fetch, the metadata
   cache with invalidation, and audit logging. Formats never touch SQL or the storage driver directly.
 - Formats register in one file, `internal/formats/all/all.go`.
+- A format also brings its portal Set me up snippets (`format.Snippeter`, served by the API) and registers the OSV
+  ecosystem of each package URL type it produces (`vuln.RegisterPURLType`), so neither the portal nor the
+  vulnerability gate lists formats.
 - Each format ships `docs/formats/<name>.md` and real-client tests.
 
 ## Consequences

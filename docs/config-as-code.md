@@ -1,7 +1,7 @@
 # Configuration as code
 
-One YAML (or JSON) document declares groups, service accounts, repositories, permission targets and keyless CI
-trust rules. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
+One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets and keyless
+CI trust rules. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
 ```sh
 stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from `stashyard login`
@@ -10,15 +10,29 @@ stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from 
 which calls `POST /api/v1/system/apply`. Applying is idempotent: every object in the document is created, or
 replaced by its definition if it exists. Objects the document does not mention are left alone; nothing is deleted.
 Unknown keys are rejected. Objects are applied in the order below and the first error stops the run, so fix it and
-apply again. Virtual repositories are applied after the repositories they include, so one may include another; a
+apply again. New groups are created before users and service accounts, and their members are set after them, so a
+group may list a service account the same document declares. If a run stops partway, groups it created may stay
+empty until you apply the document again. Virtual repositories are applied after the repositories they include, so one may include another; a
 document whose virtual repositories include each other is refused before anything is applied. Each run is recorded in the audit log.
 
 ```yaml
+users:                                   # people; never passwords, keys or tokens
+  - username: alice
+    displayName: Alice
+    email: owner@example.com
+    admin: false
+    disabled: false
+  - username: carol                      # an SSO or LDAP user, restored before their next sign-in
+    source: oidc:corp                    # local (the default), ldap, oidc:, saml: or github:<provider>
+    externalId: 00000000-0000-0000-0000-000000000002   # their id at the provider; required unless local
+
 groups:
   - name: developers
     description: Everyone who builds software
     externalNames: [developers, 00000000-0000-0000-0000-000000000001]  # SSO group names or ids that map here
-    members: [alice]                     # local members; SSO members are synced at sign-in
+    # GitHub sign-in maps allowed orgs and teams as github:<provider>:<org>[/<team-slug>], e.g.
+    # github:github:example-org/platform (see configuration.md, "Sign in with GitHub")
+    members: [alice, ci-publisher]       # members added by hand; SSO members are synced at sign-in
   - name: release-bots
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
 
@@ -26,6 +40,7 @@ serviceAccounts:
   - name: ci-publisher
     displayName: CI publisher
     ownerGroup: release-bots             # cannot change once created
+    disabled: false                      # a disabled account's keys and ciTrust rules do not work
 
 repositories:                            # same fields as the repositories API
   - name: libs-release
@@ -67,11 +82,34 @@ ciTrust:
     tokenLifetime: 1h                    # 1m to 12h
 ```
 
+A user's `source` and `externalId` cannot change, nor can a service account become a user. A new local user has no
+password: set one with `PUT /api/v1/users/{name}/password`, in the portal, or with `stashyard admin reset-password`.
+Applying never changes an existing user's password. A document that would demote or disable the last enabled admin
+is refused. An SSO or LDAP user declared here is linked to their account at the provider by `source` and
+`externalId` on their next sign-in; their SSO group memberships still come from the provider's claims.
+
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are
 stored encrypted. A remote repository applied without `password` keeps the stored one, and an
 [export target](how-to/export-targets.md) applied without its account key, SAS token or secret access key keeps the
 stored one while its name and type stay the same.
+
+## Export and import
+
+`stashyard admin export` writes everything a document can declare, read through the REST API, as one document, and
+`stashyard admin import` applies such a document (the same as `stashyard apply`), here or on another server:
+
+```sh
+stashyard admin export -o stashyard-config.yaml                # users, serviceAccounts, groups, repositories,
+                                                               # permissions and ciTrust
+stashyard admin export -only groups,permissions -format json   # some sections, as JSON
+stashyard admin import -f stashyard-config.yaml                # create or replace them; idempotent
+```
+
+An export holds no secrets: no passwords or password hashes, API keys, sessions or tokens, and no upstream
+passwords. It leaves out what the server sets (creation times, last sign-in, SSO group members). After an import on a
+new server, set the passwords of local users and of remote repositories, and have users create new API keys.
+Importing an export into the server it came from changes nothing.
 
 ## Repositories from the command line
 

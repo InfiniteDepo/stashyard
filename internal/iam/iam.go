@@ -65,15 +65,18 @@ var (
 
 // User is a person or a service account.
 type User struct {
-	ID          int64      `json:"-"`
-	Username    string     `json:"username"`
-	DisplayName string     `json:"displayName"`
-	Email       string     `json:"email"`
-	Kind        string     `json:"kind"`
-	Source      string     `json:"source"`
-	Admin       bool       `json:"admin"`
-	Disabled    bool       `json:"disabled"`
-	PasswordSet bool       `json:"passwordSet"`
+	ID          int64  `json:"-"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	Kind        string `json:"kind"`
+	Source      string `json:"source"`
+	Admin       bool   `json:"admin"`
+	Disabled    bool   `json:"disabled"`
+	PasswordSet bool   `json:"passwordSet"`
+	// Subject is the user's id in their identity provider (Source): the OIDC subject, SAML name id or LDAP entry
+	// id; empty for local users. Configuration as code uses it to restore an SSO user before their next sign-in.
+	Subject     string     `json:"externalId,omitempty"`
 	OwnerGroup  string     `json:"ownerGroup,omitempty"`
 	Groups      []string   `json:"groups"`
 	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
@@ -84,13 +87,12 @@ type User struct {
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 
-	externalID   string
 	passwordHash string
 	ownerGroupID *int64
 }
 
 // ExternalID is the user's id in their identity provider (Source); empty for local users.
-func (u *User) ExternalID() string { return u.externalID }
+func (u *User) ExternalID() string { return u.Subject }
 
 // Group is a set of users.
 type Group struct {

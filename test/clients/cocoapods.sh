@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Real-client CocoaPods tests against the compose stack (make compose-up): a pod uploaded as a .tar.gz with its
-# podspec, installed with pod install from a virtual repository's CDN source together with Then from the CocoaPods
-# trunk (cdn.cocoapods.org, its source fetched as a GitHub tarball through the server), Then installed through the
-# remote alone, and a delete. pod install runs on Linux without integrating an Xcode project (it resolves and
-# downloads the pods).
+# podspec, installed with pod install from a virtual repository's CDN source together with Then 3.0.0 from the
+# upstream, Then installed through the remote alone, and a delete. pod install runs on Linux without integrating an
+# Xcode project (it resolves and downloads the pods). The upstream is a local repository (a CDN source) seeded with
+# Then 3.0.0 (a podspec and a source archive of its own), or the CocoaPods trunk (cdn.cocoapods.org, Then's source
+# fetched as a GitHub tarball through the server) with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/cocoapods.sh
 set -eu
@@ -19,13 +20,42 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"pods-local","format":"cocoapods","kind":"local"}'
-repo '{"name":"pods-remote","format":"cocoapods","kind":"remote","remote":{"url":"https://cdn.cocoapods.org"}}'
+REMOTE=$(remote_of cocoapods pods-upstream https://cdn.cocoapods.org)
+repo "{\"name\":\"pods-remote\",\"format\":\"cocoapods\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"pods","format":"cocoapods","kind":"virtual","virtual":{"members":["pods-local","pods-remote"],"defaultDeploy":"pods-local"}}'
 
 VERSION=1.0.$(date +%s)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+
+if ! live; then
+	echo "== seed the upstream with Then 3.0.0"
+	seed="$API/cocoapods/pods-upstream/pods/Then/3.0.0/Then-3.0.0.tar.gz"
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$seed")
+	if [ "$code" != 200 ]; then
+		mkdir -p "$WORK/Then/Sources/Then"
+		echo 'public protocol Then {}' > "$WORK/Then/Sources/Then/Then.swift"
+		cat > "$WORK/Then/Then.podspec.json" <<EOF
+{
+  "name": "Then",
+  "version": "3.0.0",
+  "summary": "A stand-in for Then in the Stashyard client tests.",
+  "homepage": "https://registry.example.org/then",
+  "license": "MIT",
+  "authors": {"Example": "owner@example.com"},
+  "platforms": {"ios": "13.0"},
+  "swift_versions": "5.0",
+  "source": {"http": "https://registry.example.org/Then.tar.gz"},
+  "source_files": "Sources/Then/*.swift"
+}
+EOF
+		tar -C "$WORK/Then" -czf "$WORK/Then.tar.gz" Then.podspec.json Sources
+		code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary "@$WORK/Then.tar.gz" "$seed")
+		[ "$code" = 201 ] || { echo "FAIL: seed the upstream: HTTP $code" >&2; exit 1; }
+	fi
+fi
 
 echo "== upload a pod"
 mkdir -p "$WORK/StashHello/Sources"
