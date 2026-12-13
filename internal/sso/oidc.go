@@ -209,32 +209,42 @@ type Rejection struct {
 	Username, Provider, Reason string
 }
 
-// RefreshCheckEnabled reports whether any OIDC provider has refreshCheck.
+// RefreshCheckEnabled reports whether any provider checks its users periodically: an OIDC provider with
+// refreshCheck or a GitHub provider with membershipCheck.
 func (s *SSO) RefreshCheckEnabled() bool {
-	for _, p := range s.oidc {
-		if p.cfg.RefreshCheck {
-			return true
-		}
-	}
-	return false
+	return len(s.checkedProviders()) > 0
 }
 
-// CheckRefreshTokens refreshes every stored OIDC refresh token (requirements §7.2, users removed at the identity
-// provider). A provider that answers invalid_grant no longer honours the user's sign-in (removed, disabled, or the
-// grant revoked or expired): the user is marked rejected, which stops their API keys and ends their sessions until
-// they sign in again. A successful refresh confirms the user and stores the rotated token. Any other failure (the
-// provider down, a network error) is logged and counted (stashyard_idp_refresh_failures_total) and leaves the user
-// unconfirmed, so the inactivity limit (auth.tokens.ssoInactivityLimit) still applies to them. One user's failure
-// never stops the others; only a failure to read the stored tokens is returned, as retrying the whole run would
-// rotate everyone's tokens again.
-func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
-	var keep []string
+// checkedProviders lists the sources of the providers that check their users periodically.
+func (s *SSO) checkedProviders() []string {
+	out := []string{}
 	for _, p := range s.oidc {
 		if p.cfg.RefreshCheck {
-			keep = append(keep, "oidc:"+p.cfg.Name)
+			out = append(out, "oidc:"+p.cfg.Name)
 		}
 	}
-	tokens, err := s.opts.Store.RefreshTokens(ctx, keep)
+	for _, p := range s.github {
+		if p.cfg.MembershipCheck {
+			out = append(out, p.source())
+		}
+	}
+	return out
+}
+
+// CheckRefreshTokens asks the identity providers whether the users with a stored token still pass (requirements
+// §7.2, users removed at the identity provider). For OIDC providers with refreshCheck it refreshes each stored
+// refresh token: a provider that answers invalid_grant no longer honours the user's sign-in (removed, disabled, or
+// the grant revoked or expired). For GitHub providers with membershipCheck it reads the account's organizations and
+// teams with the stored OAuth token: an account that no longer passes the allowed lists, or whose token was
+// revoked, is refused (and the token revoked). A refused user is marked rejected, which stops their API keys and
+// ends their sessions until they sign in again. A user who passes is confirmed (and a rotated refresh token
+// stored). Any other failure (the provider down, a network error, a rate limit) is logged and counted
+// (stashyard_idp_refresh_failures_total) and leaves the user unconfirmed, so the inactivity limit
+// (auth.tokens.ssoInactivityLimit) still applies to them: the check fails closed. One user's failure never stops
+// the others; only a failure to read the stored tokens is returned, as retrying the whole run would rotate
+// everyone's tokens again.
+func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
+	tokens, err := s.opts.Store.RefreshTokens(ctx, s.checkedProviders())
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +256,39 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 		metrics.IdPRefreshFailures.WithLabelValues(t.Provider).Inc()
 		s.opts.Logger.Warn("identity provider check: "+msg, "provider", t.Provider, "user", t.Username, "err", err)
 	}
+	reject := func(t iam.RefreshToken, reason string) bool {
+		if err := s.opts.Store.RejectExternalUser(ctx, t.UserID); err != nil {
+			failed(t, "cannot record the rejection", err)
+			return false
+		}
+		rejected = append(rejected, Rejection{Username: t.Username, Provider: t.Provider, Reason: reason})
+		return true
+	}
 	for _, t := range tokens {
+		if name, ok := strings.CutPrefix(t.Provider, "github:"); ok {
+			p := s.github[name]
+			token, err := s.opts.Secrets.Open(t.Sealed)
+			if err != nil {
+				failed(t, "cannot open the stored GitHub token", err)
+				continue
+			}
+			why, err := p.check(ctx, t, token)
+			switch {
+			case err != nil:
+				failed(t, "GitHub membership check failed", err)
+			case why != "":
+				if reject(t, why) {
+					githubAPI{p: p, ctx: ctx, token: token}.revoke()
+				}
+			default:
+				if err := s.opts.Store.PutRefreshToken(ctx, t.UserID, t.Provider, t.Sealed); err != nil { // marks it checked
+					failed(t, "cannot record the check", err)
+					continue
+				}
+				confirmed = append(confirmed, t.UserID)
+			}
+			continue
+		}
 		p := s.oidc[strings.TrimPrefix(t.Provider, "oidc:")]
 		refresh, err := s.opts.Secrets.Open(t.Sealed)
 		if err != nil {
@@ -262,15 +304,11 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 		var re *oauth2.RetrieveError
 		switch {
 		case errors.As(err, &re) && re.ErrorCode == "invalid_grant":
-			if err := s.opts.Store.RejectExternalUser(ctx, t.UserID); err != nil {
-				failed(t, "cannot record the rejection", err)
-				continue
-			}
 			reason := "invalid_grant"
 			if d := sanitize(re.ErrorDescription); d != "" {
 				reason += ": " + d
 			}
-			rejected = append(rejected, Rejection{Username: t.Username, Provider: t.Provider, Reason: reason})
+			reject(t, reason)
 		case err != nil:
 			failed(t, "refresh failed", err)
 		default:

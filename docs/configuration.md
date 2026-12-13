@@ -280,6 +280,7 @@ auth:
       allowedTeams: [example-org/platform]  # only members of one of these teams; with both, both apply
       allowedUsers: ["example-user:4242"] # these accounts too, by numeric id: <login>:<id>, or <login> to resolve
       allowAnyAccount: false              # on github.com, required (true) to run with no list
+      membershipCheck: false              # keep the OAuth token and re-check the lists hourly (needs secrets.key)
 ```
 
 Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
@@ -288,7 +289,8 @@ username is the GitHub login at the first sign-in. The email address is the acco
 an account without one cannot sign in, and the public profile address is never used. On github.com, where anyone
 can create an account, a provider with none of `allowedOrganizations`, `allowedTeams` and `allowedUsers` refuses
 to start unless `allowAnyAccount: true` is set. An account that fails the lists is refused before a Stashyard user
-is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs.
+is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs, unless
+`membershipCheck` is on (see "Users removed at the identity provider").
 
 Only allowed organizations and teams map to groups, and under the provider's own prefix, because anyone can create
 a GitHub organization of any name: `github:<provider>:<org>` for a member of an organization in
@@ -332,23 +334,34 @@ A removed user cannot sign in again, but API keys do not go through the provider
   error) is logged and counted in `stashyard_idp_refresh_failures_total`; it does not confirm the user, so if
   refreshes keep failing the inactivity limit below still stops their keys: the check never fails open for good.
   Providers that issue no refresh token are not checked; a warning is logged at sign-in.
+- **GitHub membership check** (`membershipCheck: true` on a GitHub provider): sign-in keeps the user's OAuth token,
+  encrypted with `secrets.key`, instead of revoking it (signing in again replaces and revokes the previous one).
+  Every hour one node reads each user's organizations and teams with their token and applies `allowedOrganizations`,
+  `allowedTeams` and `allowedUsers` as at sign-in. A user who no longer passes them, or whose token GitHub refuses
+  (they revoked the app's authorization, or the account is gone), is rejected: their API keys stop working and
+  their sessions end until they sign in again, and their token is revoked. A user who passes counts as vouched for.
+  GitHub being down, rate limiting or any other error is logged and counted in
+  `stashyard_idp_refresh_failures_total`, and does not confirm the user, so the inactivity limit still applies: the
+  check fails closed. The audit log records a rejection as `user.idp-rejected` by `system`, with the reason. Group
+  memberships still change only at sign-in. Organizations that require SAML single sign-on hide their membership
+  from a token not authorized for them, which reads as having left; authorize the OAuth app for those
+  organizations. Turning the check off forgets the stored tokens at the next run, or at the user's next sign-in.
 - **LDAP directory sync**: the hourly sync disables users the directory reports gone or disabled (see below), and
   vouches for the others.
 - **Inactivity limit** (`auth.tokens.ssoInactivityLimit`, **90 days** by default): the API keys of SSO users (OIDC,
   SAML, GitHub) and LDAP users stop working when nothing has vouched for them for this long: a sign-in, a
-  successful refresh, or the LDAP sync. They work again after the user signs in. Local users and service accounts
+  successful refresh or membership check, or the LDAP sync. They work again after the user signs in. Local users and service accounts
   are not affected. A removed SAML user's keys therefore work for at most 90 days after their last sign-in; set a
   shorter limit to narrow that, or `0` to turn the limit off (not recommended). On upgrade, existing SSO and LDAP
   users count as confirmed at the upgrade, so no one's keys stop at once.
 
-**Remaining gap until SCIM.** For SAML providers, GitHub sign-in, and OIDC providers without `refreshCheck` or
-without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed user's keys keep working
-until the inactivity limit passes (or forever with the limit off), unless an admin disables the user. GitHub users
-are covered by the inactivity limit only: re-checking their organization and team memberships in the hourly job is
-a possible improvement (TODO). With `refreshCheck`, a
-removal can take up to an hour to be noticed, plus however long the provider keeps refresh tokens valid after a
-removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
-gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it, and disable
+**Remaining gap until SCIM.** For SAML providers, GitHub providers without `membershipCheck`, and OIDC providers
+without `refreshCheck` or without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed
+user's keys keep working until the inactivity limit passes (or forever with the limit off), unless an admin
+disables the user. With `refreshCheck` or `membershipCheck`, a removal can take up to an hour to be noticed, plus,
+for OIDC, however long the provider keeps refresh tokens valid after a removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
+gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it and `membershipCheck` for
+GitHub, and disable
 departing users in Stashyard as part of offboarding.
 
 ## LDAP and Active Directory

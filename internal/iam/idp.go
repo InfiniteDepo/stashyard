@@ -4,6 +4,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -72,12 +73,26 @@ func (s *Store) RejectExternalUser(ctx context.Context, userID int64) error {
 	})
 }
 
-// RefreshToken is a user's stored OIDC refresh token, sealed with the secrets key.
+// RefreshToken is a user's stored OIDC refresh token or GitHub OAuth token, sealed with the secrets key.
 type RefreshToken struct {
 	UserID   int64
 	Username string
-	Provider string
-	Sealed   string
+	// ExternalID is the user's id at the provider.
+	ExternalID string
+	Provider   string
+	Sealed     string
+}
+
+// GetRefreshToken returns the user's stored token.
+func (s *Store) GetRefreshToken(ctx context.Context, userID int64) (*RefreshToken, error) {
+	var t RefreshToken
+	err := s.pool.QueryRow(ctx, `SELECT r.user_id, u.username, coalesce(u.external_id, ''), r.provider, r.sealed
+		FROM idp_refresh_tokens r JOIN users u ON u.id = r.user_id WHERE r.user_id = $1`, userID).
+		Scan(&t.UserID, &t.Username, &t.ExternalID, &t.Provider, &t.Sealed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("refresh token %w", ErrNotFound)
+	}
+	return &t, err
 }
 
 // PutRefreshToken stores the sealed refresh token the user's provider issued at sign-in or at the last refresh.
@@ -99,14 +114,14 @@ func (s *Store) RefreshTokens(ctx context.Context, keep []string) ([]RefreshToke
 	if _, err := s.pool.Exec(ctx, "DELETE FROM idp_refresh_tokens WHERE NOT (provider = ANY($1))", keep); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT r.user_id, u.username, r.provider, r.sealed FROM idp_refresh_tokens r
-		JOIN users u ON u.id = r.user_id WHERE NOT u.disabled ORDER BY r.checked_at`)
+	rows, err := s.pool.Query(ctx, `SELECT r.user_id, u.username, coalesce(u.external_id, ''), r.provider, r.sealed
+		FROM idp_refresh_tokens r JOIN users u ON u.id = r.user_id WHERE NOT u.disabled ORDER BY r.checked_at`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RefreshToken, error) {
 		var t RefreshToken
-		err := row.Scan(&t.UserID, &t.Username, &t.Provider, &t.Sealed)
+		err := row.Scan(&t.UserID, &t.Username, &t.ExternalID, &t.Provider, &t.Sealed)
 		return t, err
 	})
 }

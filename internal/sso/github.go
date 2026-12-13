@@ -53,7 +53,15 @@ type GitHubConfig struct {
 	// AllowAnyAccount must be set to start a github.com provider with no list: anyone with a GitHub account could
 	// then sign in.
 	AllowAnyAccount bool `yaml:"allowAnyAccount"`
+	// MembershipCheck keeps each user's OAuth token, sealed with secrets.key, instead of revoking it after sign-in,
+	// and checks every hour that the account still passes allowedOrganizations, allowedTeams and allowedUsers. An
+	// account that no longer does, or whose token was revoked, is rejected: its API keys stop and its sessions end
+	// until it signs in again (CheckRefreshTokens). Needs secrets.key.
+	MembershipCheck bool `yaml:"membershipCheck"`
 }
+
+// errNotAllowed marks an account that the allowed lists do not admit.
+var errNotAllowed = errors.New("not allowed")
 
 // githubLoginRE matches a GitHub login: letters, digits and single hyphens, at most 39 characters.
 var githubLoginRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9]|-[a-z0-9]){0,38}$`)
@@ -226,19 +234,56 @@ func (s *SSO) githubCallback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	id, dest, err := p.callback(w, r)
+	id, dest, token, err := p.callback(w, r)
+	if token != "" && (err != nil || !p.cfg.MembershipCheck) {
+		// The token was needed for this sign-in only.
+		githubAPI{p: p, ctx: r.Context(), token: token}.revoke()
+	}
 	if err != nil {
 		s.fail(w, r, p.source(), id.Username, err)
 		return
 	}
-	s.finish(w, r, p.source(), id, dest, nil)
+	s.finish(w, r, p.source(), id, dest, func(ctx context.Context, u *iam.User) error { return p.keepToken(ctx, u, token) })
 }
 
-func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, error) {
+// keepToken stores the user's new OAuth token, sealed, for the membership check, and revokes the one it replaces.
+// Without the check, it forgets (and revokes) a token kept while the check was on.
+func (p *githubProvider) keepToken(ctx context.Context, u *iam.User, token string) error {
+	old, err := p.s.opts.Store.GetRefreshToken(ctx, u.ID)
+	if err != nil && !errors.Is(err, iam.ErrNotFound) {
+		return err
+	}
+	if !p.cfg.MembershipCheck {
+		if old == nil || old.Provider != p.source() {
+			return nil
+		}
+		if err := p.s.opts.Store.DeleteRefreshToken(ctx, u.ID); err != nil {
+			return err
+		}
+	} else {
+		sealed, err := p.s.opts.Secrets.Seal(token)
+		if err != nil {
+			return err
+		}
+		if err := p.s.opts.Store.PutRefreshToken(ctx, u.ID, p.source(), sealed); err != nil {
+			return err
+		}
+	}
+	if old != nil && old.Provider == p.source() && p.s.opts.Secrets != nil {
+		if prev, err := p.s.opts.Secrets.Open(old.Sealed); err == nil && prev != token {
+			githubAPI{p: p, ctx: ctx, token: prev}.revoke()
+		}
+	}
+	return nil
+}
+
+// callback completes a sign-in and returns the identity, where to go next, and the OAuth token, which the caller
+// revokes or keeps.
+func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, string, error) {
 	var id iam.ExternalIdentity
 	st, err := p.s.takeState(w, r, p.source())
 	if err != nil {
-		return id, "", err
+		return id, "", "", err
 	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
@@ -246,31 +291,47 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		p.s.opts.Logger.Info("GitHub sign-in not completed", "provider", p.source(), "error", githubText(e, 64),
 			"description", githubText(q.Get("error_description"), 200))
 		if e == "access_denied" {
-			return id, "", errors.New("access to the GitHub account was not granted")
+			return id, "", "", errors.New("access to the GitHub account was not granted")
 		}
-		return id, "", errors.New("GitHub did not complete the sign-in")
+		return id, "", "", errors.New("GitHub did not complete the sign-in")
 	}
 	if q.Get("state") != st.State {
-		return id, "", errors.New("state mismatch")
+		return id, "", "", errors.New("state mismatch")
 	}
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, p.s.opts.HTTPClient)
 	tok, err := p.oauth().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(st.Verifier))
 	if err != nil {
-		return id, "", fmt.Errorf("exchange code: %w", err)
+		return id, "", "", fmt.Errorf("exchange code: %w", err)
 	}
 	api := githubAPI{p: p, ctx: r.Context(), token: tok.AccessToken}
-	defer api.revoke()
+	id, err = p.identity(api)
+	return id, st.ReturnTo, tok.AccessToken, err
+}
 
-	var user struct {
-		ID    int64  `json:"id"`
-		Login string `json:"login"`
-		Name  string `json:"name"`
-	}
-	if err := api.get("/user", &user); err != nil {
-		return id, "", err
+// githubAccount is the signed-in account, from GET /user.
+type githubAccount struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+	Name  string `json:"name"`
+}
+
+func (a githubAPI) account() (githubAccount, error) {
+	var user githubAccount
+	if err := a.get("/user", &user); err != nil {
+		return user, err
 	}
 	if user.ID == 0 || user.Login == "" {
-		return id, "", errors.New("GitHub returned no user")
+		return user, errors.New("GitHub returned no user")
+	}
+	return user, nil
+}
+
+// identity reads the account behind api's token and checks it against the allowed lists.
+func (p *githubProvider) identity(api githubAPI) (iam.ExternalIdentity, error) {
+	var id iam.ExternalIdentity
+	user, err := api.account()
+	if err != nil {
+		return id, err
 	}
 	id.Username = strings.ToLower(user.Login)
 
@@ -282,7 +343,7 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		Verified bool   `json:"verified"`
 	}](api, "/user/emails")
 	if err != nil {
-		return id, "", err
+		return id, err
 	}
 	for _, e := range emails {
 		if e.Primary && e.Verified {
@@ -290,8 +351,22 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		}
 	}
 	if id.Email == "" {
-		return id, "", errors.New("the GitHub account has no verified primary email address")
+		return id, errors.New("the GitHub account has no verified primary email address")
 	}
+	groups, err := p.admit(api, user)
+	if err != nil {
+		return id, err
+	}
+	id.Source = p.source()
+	id.ExternalID = strconv.FormatInt(user.ID, 10) // logins can be renamed and reused; ids cannot
+	id.DisplayName = user.Name
+	id.Groups = groups
+	return id, nil
+}
+
+// admit reads the account's organizations and teams, checks them against the allowed lists, and returns the
+// group names they map to. An account the lists do not admit is an errNotAllowed error.
+func (p *githubProvider) admit(api githubAPI, user githubAccount) ([]string, error) {
 
 	// Organizations and teams are read to check the allowed lists, and only allowed ones become group names, under
 	// the provider's own namespace: "github:<provider>:<org>" and "github:<provider>:<org>/<team-slug>". Group
@@ -301,7 +376,7 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		Login string `json:"login"`
 	}](api, "/user/orgs")
 	if err != nil {
-		return id, "", err
+		return nil, err
 	}
 	var orgs []string
 	for _, o := range orgList {
@@ -314,7 +389,7 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		} `json:"organization"`
 	}](api, "/user/teams")
 	if err != nil {
-		return id, "", err
+		return nil, err
 	}
 	var teams []string
 	for _, t := range teamList {
@@ -327,15 +402,15 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 	allowedOrgs, allowedTeams := p.cfg.AllowedOrganizations, p.cfg.AllowedTeams
 	// An account in allowedUsers is admitted by its id. Any other account must pass the organization and team
 	// lists; with allowedUsers set and neither list, there is nothing else to pass.
-	if len(p.users) == 0 || !p.allowedUser(r.Context(), user.ID) {
+	if len(p.users) == 0 || !p.allowedUser(api.ctx, user.ID) {
 		if len(p.users) > 0 && len(allowedOrgs)+len(allowedTeams) == 0 {
-			return id, "", fmt.Errorf("%s is not an allowed GitHub account", user.Login)
+			return nil, fmt.Errorf("%s is %w: not an allowed GitHub account", user.Login, errNotAllowed)
 		}
 		if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
-			return id, "", fmt.Errorf("%s is not a member of an allowed GitHub organization", user.Login)
+			return nil, fmt.Errorf("%s is %w: not a member of an allowed GitHub organization", user.Login, errNotAllowed)
 		}
 		if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
-			return id, "", fmt.Errorf("%s is not a member of an allowed GitHub team", user.Login)
+			return nil, fmt.Errorf("%s is %w: not a member of an allowed GitHub team", user.Login, errNotAllowed)
 		}
 	}
 	prefix := p.source() + ":"
@@ -352,11 +427,42 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		}
 	}
 
-	id.Source = p.source()
-	id.ExternalID = strconv.FormatInt(user.ID, 10) // logins can be renamed and reused; ids cannot
-	id.DisplayName = user.Name
-	id.Groups = groups
-	return id, st.ReturnTo, nil
+	return groups, nil
+}
+
+// check asks GitHub, with the user's stored OAuth token, whether the account still passes the allowed lists. It
+// returns why the user is rejected, or "" if they pass; an error means GitHub could not tell (down, rate limited)
+// and changes nothing.
+func (p *githubProvider) check(ctx context.Context, t iam.RefreshToken, token string) (string, error) {
+	api := githubAPI{p: p, ctx: ctx, token: token}
+	user, err := api.account()
+	var se *githubStatusError
+	if errors.As(err, &se) && se.status == http.StatusUnauthorized {
+		return "the GitHub token was revoked", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if strconv.FormatInt(user.ID, 10) != t.ExternalID {
+		return "the GitHub token belongs to another account", nil
+	}
+	if _, err := p.admit(api, user); errors.Is(err, errNotAllowed) {
+		return githubText(err.Error(), 200), nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// githubStatusError is a GitHub API response other than 200 OK.
+type githubStatusError struct {
+	path   string
+	status int
+	text   string
+}
+
+func (e *githubStatusError) Error() string {
+	return fmt.Sprintf("GitHub API %s returned %s", e.path, e.text)
 }
 
 // githubAPI calls the GitHub REST API as the signed-in user, or anonymously without a token.
@@ -424,7 +530,7 @@ func (a githubAPI) getPage(u string, v any) (string, error) {
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-		return "", fmt.Errorf("GitHub API %s returned %s", req.URL.Path, res.Status)
+		return "", &githubStatusError{path: req.URL.Path, status: res.StatusCode, text: res.Status}
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(v); err != nil {
 		return "", fmt.Errorf("GitHub API %s: %w", req.URL.Path, err)
