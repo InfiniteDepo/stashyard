@@ -37,6 +37,8 @@ type distFile struct {
 	UploadTime     *time.Time `json:"uploadTime,omitempty"`
 	// URL is where a remote's upstream serves the file (cached pages only).
 	URL string `json:"url,omitempty"`
+	// BadHash is set when the upstream lists the file with a malformed sha256 (cached pages only): it is not fetched.
+	BadHash bool `json:"badHash,omitempty"`
 	// Summary and License come from uploads, for the JSON API.
 	Summary string `json:"summary,omitempty"`
 	License string `json:"license,omitempty"`

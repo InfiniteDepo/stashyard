@@ -59,7 +59,7 @@ func TestCocoaPodsRepository(t *testing.T) {
 	var deprecatedHits, specHits atomic.Int32
 	remoteSpec := `{"name":"RemoteLib","version":"1.0.0","source":{"git":"https://github.com/example-org/RemoteLib.git","tag":"1.0.0"}}`
 	zipBytes := "PK zip bytes of HttpLib"
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		own := "http://" + r.Host + "/files/"
 		switch p {
@@ -98,7 +98,7 @@ func TestCocoaPodsRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	nodes := cluster(t, 2)
