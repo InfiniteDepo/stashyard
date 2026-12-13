@@ -21,7 +21,12 @@ interface Item {
 /** The Upload tab: uploads files as the repository's format describes (its upload plan, from the server). */
 export function Upload({ rp }: { rp: Repository }) {
   const state = useAsync(() => formatDescriptor(rp.format), [rp.format]);
-  return <Await state={state}>{(d) => <UploadForm rp={rp} plan={d.upload} />}</Await>;
+  // A form per format: the previous format's plan and inputs never show while the next one loads.
+  return (
+    <Await state={state}>
+      {(d) => (d.name === rp.format ? <UploadForm key={rp.format} rp={rp} plan={d.upload} /> : null)}
+    </Await>
+  );
 }
 
 function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {

@@ -8,6 +8,6 @@ import "github.com/infinitedepo/stashyard/internal/vuln"
 // semantic versions.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "pub", Ecosystem: ecosystem})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: ecosystem, Feed: true, Compare: vuln.SemVer,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: ecosystem, Feed: true, FeedPriority: 90, Compare: vuln.SemVer,
 		Prerelease: vuln.SemVerPrerelease})
 }

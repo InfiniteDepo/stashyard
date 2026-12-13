@@ -24,6 +24,11 @@ import (
 	mvn "github.com/masahiro331/go-mvn-version"
 )
 
+// legacyFallbackEcosystems is internal/cleanup's fallbackEcosystems as it was: the ecosystem whose ordering
+// versions of a package URL type the gate cannot place followed.
+var legacyFallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda",
+	"terraform": "Terraform", "cocoapods": "RubyGems", "ansible": "crates.io", "vagrant": "RubyGems"}
+
 // legacyDefaultFeeds is vuln.DefaultFeeds as it was.
 var legacyDefaultFeeds = []string{
 	"npm", "PyPI", "Maven", "Go", "crates.io", "NuGet", "RubyGems", "Packagist", "Pub", "SwiftURL", "CRAN",

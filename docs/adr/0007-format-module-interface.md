@@ -22,7 +22,8 @@ not require changes outside its package plus one registration line.
   (`format.Uploader`: how the portal uploads files, or which client publishes them, served by
   `GET /api/v1/formats/{name}`). It registers the OSV ecosystem of each package URL type it produces
   (`vuln.RegisterPURLType`), and each ecosystem's version ordering, pre-release rule and whether its advisories are
-  a default feed (`vuln.RegisterEcosystem`), declaring those ecosystems in `format.Ecosystemer`. So neither the
+  a default feed (`vuln.RegisterEcosystem`), declaring those ecosystems in `format.Ecosystemer`. Package URL types
+  OSV has no ecosystem for register the version order cleanup ranks them by (`vuln.RegisterVersionOrder`). So neither the
   portal nor the vulnerability gate lists formats; a test fails when a format lacks any of these.
 - Each format ships `docs/formats/<name>.md` and real-client tests.
 

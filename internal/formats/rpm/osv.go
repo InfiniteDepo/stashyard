@@ -17,13 +17,17 @@ import (
 // sorts before everything, so marks a pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "rpm", Release: rpmEcosystem})
+	order := vuln.VersionOrder{Compare: compareVersions, Prerelease: func(v string) bool { return strings.Contains(v, "~") }}
 	for _, eco := range []struct {
-		name string
-		feed bool
-	}{{"AlmaLinux", true}, {"Rocky Linux", true}, {"Red Hat", false}} {
-		vuln.RegisterEcosystem(vuln.Ecosystem{Name: eco.name, Feed: eco.feed, Compare: compareVersions,
-			Prerelease: func(v string) bool { return strings.Contains(v, "~") }})
+		name     string
+		feed     bool
+		priority int
+	}{{"AlmaLinux", true, 170}, {"Rocky Linux", true, 180}, {"Red Hat", false, 0}} {
+		vuln.RegisterEcosystem(vuln.Ecosystem{Name: eco.name, Feed: eco.feed, FeedPriority: eco.priority,
+			Compare: order.Compare, Prerelease: order.Prerelease})
 	}
+	// A package without a release still orders as rpm orders versions (cleanup).
+	vuln.RegisterVersionOrder("rpm", order)
 }
 
 // compareVersions orders versions as rpm does; every string is a version.

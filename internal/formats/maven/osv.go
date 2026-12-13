@@ -17,7 +17,7 @@ import (
 // order.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "maven", Ecosystem: "Maven", NamespaceSep: ":"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Maven", Feed: true, Compare: compareVersions,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Maven", Feed: true, FeedPriority: 30, Compare: compareVersions,
 		Prerelease: prerelease.MatchString})
 }
 

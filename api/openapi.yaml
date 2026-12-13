@@ -261,7 +261,7 @@ paths:
                         description: >-
                           path: PUT the file to /<format>/<repo>/<prefix>/<folder>/<file>; post: POST it to
                           /<format>/<repo>/<endpoint>; client: only the format's own client publishes packages.
-                      accept: {type: array, items: {type: string}, description: File extensions accepted, lower case with the dot; empty for any file, example: [.deb]}
+                      accept: {type: array, items: {type: string}, description: "File extensions accepted, lower case with the dot; empty for any file", example: [.deb]}
                       folder:
                         type: object
                         required: [label, hint]
@@ -270,13 +270,13 @@ paths:
                           hint: {type: string}
                           placeholder: {type: string}
                           required: {type: boolean}
-                          segments: {type: integer, description: Number of folders the field must have, if fixed}
-                      prefix: {type: string, description: Prepended to the folder in a path upload, example: upload}
-                      endpoint: {type: string, description: A post upload's path under the repository, example: api/charts}
+                          segments: {type: integer, description: "Number of folders the field must have, if fixed"}
+                      prefix: {type: string, description: "Prepended to the folder in a path upload", example: upload}
+                      endpoint: {type: string, description: "A post upload's path under the repository", example: api/charts}
                       note: {type: string}
-                      tool: {type: string, description: The client that publishes packages (client plans), example: npm publish}
-                      why: {type: string, description: Why the portal does not upload them (client plans)}
-                  ecosystems: {type: array, items: {type: string}, description: OSV ecosystems of the format's packages, example: [Debian, Ubuntu]}
+                      tool: {type: string, description: "The client that publishes packages (client plans)", example: npm publish}
+                      why: {type: string, description: "Why the portal does not upload them (client plans)"}
+                  ecosystems: {type: array, items: {type: string}, description: "OSV ecosystems of the format's packages", example: [Debian, Ubuntu]}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/system/apply:
     post:

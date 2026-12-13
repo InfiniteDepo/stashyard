@@ -87,18 +87,17 @@ type Plan struct {
 
 // pkgVersion identifies an artifact's package and version for "keep the newest N" and newest-version protection.
 type pkgVersion struct {
-	key, version, ecosystem string
-	prerelease              bool
+	key, version string
+	// order orders the package's versions; a zero order (no comparer) orders them by upload time.
+	order      vuln.VersionOrder
+	prerelease bool
 }
 
-// fallbackEcosystems are the version schemes of package URL types the vulnerability gate cannot place (pkg:deb,
-// pkg:apk, pkg:rpm without a distro qualifier, pkg:conda, pkg:terraform and pkg:cocoapods, which OSV has no
-// ecosystem for). Their versions are kept per folder and arch (see distroScope): a Terraform module's folder names
-// its system, a provider's its registry. CocoaPods versions order as RubyGems versions do (CocoaPods compares
-// versions with Gem::Version), as Vagrant box versions do. Ansible collection versions are semantic versions
-// (ordered as crates.io's), kept per collection folder.
-var fallbackEcosystems = map[string]string{"deb": "Debian", "apk": "Alpine", "rpm": "Red Hat", "conda": "conda", "terraform": "Terraform",
-	"cocoapods": "RubyGems", "ansible": "crates.io", "vagrant": "RubyGems"}
+// Package URL types the vulnerability gate cannot place (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier;
+// pkg:conda, pkg:terraform, pkg:cocoapods, pkg:ansible and pkg:vagrant, which OSV has no ecosystem for) order by
+// the version order their format registers (vuln.RegisterVersionOrder). Their versions are kept per folder and
+// arch (see distroScope): a Terraform module's folder names its system, a provider's its registry, an Ansible
+// collection's folder the collection.
 
 // unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
 // cannot scope versions.
@@ -130,7 +129,7 @@ func distroScope(it *Item, p packageurl.PackageURL) string {
 		// architecture, so a newer version for one never deletes the only box for another.
 		return "\x00" + path.Base(path.Dir(it.Path)) + "\x00" + path.Base(it.Path)
 	}
-	if _, ok := fallbackEcosystems[p.Type]; !ok || unscopedTypes[p.Type] {
+	if _, ok := vuln.LookupVersionOrder(p.Type); !ok || unscopedTypes[p.Type] {
 		return ""
 	}
 	q := p.Qualifiers.Map()
@@ -145,20 +144,21 @@ func versionOf(it *Item) pkgVersion {
 			scope = distroScope(it, pu)
 		}
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
-			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name + scope, version: p.Version, ecosystem: p.Ecosystem,
-				prerelease: vuln.IsPrerelease(p.Ecosystem, p.Version)}
+			order := vuln.EcosystemOrder(p.Ecosystem)
+			return pkgVersion{key: p.Ecosystem + "\x00" + p.Name + scope, version: p.Version, order: order,
+				prerelease: order.IsPrerelease(p.Version)}
 		}
 		if p := pu; puErr == nil && p.Version != "" {
 			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
 			// their own version scheme.
-			eco := fallbackEcosystems[p.Type]
+			order, _ := vuln.LookupVersionOrder(p.Type)
 			v := p.Version
 			// RPM carries the epoch as a qualifier; it orders before the version (1:1.0 is newer than 2.0).
 			if e := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && e != "" && e != "0" && !strings.Contains(v, ":") {
 				v = e + ":" + v
 			}
-			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: v, ecosystem: eco,
-				prerelease: vuln.IsPrerelease(eco, v)}
+			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: v, order: order,
+				prerelease: order.IsPrerelease(v)}
 		}
 	}
 	// Without coordinates, each file in a folder is a version of the folder, ordered by upload time.
@@ -174,14 +174,14 @@ func rank(items []*Item, vers map[*Item]pkgVersion) map[*Item]int {
 		latest time.Time
 	}
 	byPkg := map[string]map[string]*ver{}
-	eco := map[string]string{}
+	orders := map[string]vuln.VersionOrder{}
 	for _, it := range items {
 		v := vers[it]
 		m := byPkg[v.key]
 		if m == nil {
 			m = map[string]*ver{}
 			byPkg[v.key] = m
-			eco[v.key] = v.ecosystem
+			orders[v.key] = v.order
 		}
 		e := m[v.version]
 		if e == nil {
@@ -198,11 +198,11 @@ func rank(items []*Item, vers map[*Item]pkgVersion) map[*Item]int {
 		for _, v := range m {
 			list = append(list, v)
 		}
-		e := eco[key]
+		order := orders[key]
 		parses := make(map[*ver]bool, len(list))
-		if e != "" {
+		if order.Compare != nil {
 			for _, v := range list {
-				_, parses[v] = vuln.CompareVersions(e, v.name, v.name)
+				_, parses[v] = order.Compare(v.name, v.name)
 			}
 		}
 		// Versions that parse come first, newest version first; the rest follow, newest upload first. One odd
@@ -215,7 +215,7 @@ func rank(items []*Item, vers map[*Item]pkgVersion) map[*Item]int {
 				return 1
 			}
 			if parses[a] {
-				if c, _ := vuln.CompareVersions(e, b.name, a.name); c != 0 {
+				if c, _ := order.Compare(b.name, a.name); c != 0 {
 					return c
 				}
 			}

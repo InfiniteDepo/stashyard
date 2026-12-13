@@ -14,7 +14,7 @@ import (
 // order.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "gem", Ecosystem: "RubyGems"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "RubyGems", Feed: true, Compare: gemOrder,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "RubyGems", Feed: true, FeedPriority: 70, Compare: gemOrder,
 		Prerelease: hasLetter.MatchString})
 }
 

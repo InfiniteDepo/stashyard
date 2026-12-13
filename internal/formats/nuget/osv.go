@@ -8,6 +8,6 @@ import "github.com/infinitedepo/stashyard/internal/vuln"
 // dotted numbers with an optional SemVer pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "nuget", Ecosystem: "NuGet"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "NuGet", Feed: true, Compare: vuln.Dotted,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "NuGet", Feed: true, FeedPriority: 60, Compare: vuln.Dotted,
 		Prerelease: vuln.SemVerPrerelease})
 }

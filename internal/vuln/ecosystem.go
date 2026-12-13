@@ -3,6 +3,7 @@
 package vuln
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -204,6 +205,31 @@ type Ecosystem struct {
 	// Feed puts the ecosystem's OSV export in the default feeds (vulnerabilities.osv.feeds). Ecosystems that only
 	// order versions, for cleanup (conda, Terraform), have no OSV export.
 	Feed bool
+	// FeedPriority orders the default feeds, lowest first; ties go alphabetically. Refreshes take the feeds in
+	// this order: the most used language ecosystems first, the large distribution exports last.
+	FeedPriority int
+	// OwnSemverRanges makes the ecosystem's SEMVER ranges use Compare. Other ecosystems' SEMVER ranges use plain
+	// Semantic Versioning 2.0 (SemVer), whatever their own ordering.
+	OwnSemverRanges bool
+}
+
+// Order is the ecosystem's version order.
+func (e Ecosystem) Order() VersionOrder {
+	return VersionOrder{Compare: e.Compare, Prerelease: e.Prerelease}
+}
+
+// VersionOrder orders the versions of one scheme and tells pre-releases.
+type VersionOrder struct {
+	Compare Comparer
+	// Prerelease reports whether a version without build metadata is a pre-release. Nil means none is.
+	Prerelease func(version string) bool
+}
+
+// IsPrerelease reports whether version is a pre-release in the order's scheme. Build metadata and PEP 440 local
+// versions (after "+") do not count.
+func (o VersionOrder) IsPrerelease(version string) bool {
+	v, _, _ := strings.Cut(version, "+")
+	return o.Prerelease != nil && o.Prerelease(v)
 }
 
 var (
@@ -211,9 +237,44 @@ var (
 	// ecosystems holds the registered ecosystems by name. Hex has no format; its package URLs come from SBOMs and
 	// generic repositories.
 	ecosystems = map[string]Ecosystem{
-		"Hex": {Name: "Hex", Compare: SemVer, Prerelease: SemVerPrerelease, Feed: true},
+		"Hex": {Name: "Hex", Compare: SemVer, Prerelease: SemVerPrerelease, Feed: true, FeedPriority: 130},
 	}
+	// versionOrders holds the version orders of package URL types the gate cannot place, by type.
+	versionOrders = map[string]VersionOrder{}
 )
+
+// RegisterVersionOrder names how versions of a package URL type order when the gate cannot place them in an OSV
+// ecosystem: types OSV has no ecosystem for (pkg:conda, pkg:terraform), and distribution packages without a release
+// (pkg:deb without a distro qualifier). Cleanup ranks versions with it. It panics on duplicates and on an order
+// without a comparer, which are programming errors.
+func RegisterVersionOrder(purlType string, o VersionOrder) {
+	ecoMu.Lock()
+	defer ecoMu.Unlock()
+	if purlType == "" || o.Compare == nil {
+		panic("version order registered without a type or comparer: " + purlType)
+	}
+	if _, dup := versionOrders[purlType]; dup {
+		panic("version order registered twice: " + purlType)
+	}
+	versionOrders[purlType] = o
+}
+
+// LookupVersionOrder returns the version order registered for a package URL type (RegisterVersionOrder).
+func LookupVersionOrder(purlType string) (VersionOrder, bool) {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	o, ok := versionOrders[purlType]
+	return o, ok
+}
+
+// EcosystemOrder returns the version order of an OSV ecosystem, with or without a release. Unregistered
+// ecosystems order as dotted numeric versions, with pre-releases named in words.
+func EcosystemOrder(ecosystem string) VersionOrder {
+	if e, ok := LookupEcosystem(ecosystem); ok {
+		return e.Order()
+	}
+	return VersionOrder{Compare: Dotted, Prerelease: WordPrerelease}
+}
 
 // RegisterEcosystem adds an ecosystem. It panics on duplicates and on an ecosystem without a comparer, which are
 // programming errors.
@@ -238,18 +299,24 @@ func LookupEcosystem(name string) (Ecosystem, bool) {
 	return e, ok
 }
 
-// DefaultFeeds returns the OSV ecosystems of the package formats Stashyard serves, the registered ecosystems with
-// Feed set, in alphabetical order.
+// DefaultFeeds returns the OSV ecosystems of the package formats Stashyard serves: the registered ecosystems with
+// Feed set, by FeedPriority.
 func DefaultFeeds() []string {
 	ecoMu.RLock()
 	defer ecoMu.RUnlock()
-	var out []string
-	for name, e := range ecosystems {
+	var feeds []Ecosystem
+	for _, e := range ecosystems {
 		if e.Feed {
-			out = append(out, name)
+			feeds = append(feeds, e)
 		}
 	}
-	slices.Sort(out)
+	slices.SortFunc(feeds, func(a, b Ecosystem) int {
+		return cmp.Or(cmp.Compare(a.FeedPriority, b.FeedPriority), strings.Compare(a.Name, b.Name))
+	})
+	out := make([]string, len(feeds))
+	for i, e := range feeds {
+		out[i] = e.Name
+	}
 	return out
 }
 
@@ -261,12 +328,7 @@ func RegisteredEcosystems() []string {
 }
 
 // comparerFor returns the comparer of an ecosystem. Unregistered ecosystems compare as dotted numeric versions.
-func comparerFor(ecosystem string) Comparer {
-	if e, ok := LookupEcosystem(ecosystem); ok {
-		return e.Compare
-	}
-	return Dotted
-}
+func comparerFor(ecosystem string) Comparer { return EcosystemOrder(ecosystem).Compare }
 
 // Wrap makes a Comparer from a version parser and a comparison of parsed versions.
 func Wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) Comparer {
@@ -314,13 +376,5 @@ func WordPrerelease(v string) bool { return preOther.MatchString(v) }
 // IsPrerelease reports whether version is a pre-release, development or SNAPSHOT version in the ecosystem's
 // scheme.
 func IsPrerelease(ecosystem, version string) bool {
-	v, _, _ := strings.Cut(version, "+") // build metadata and PEP 440 local versions do not count
-	e, ok := LookupEcosystem(ecosystem)
-	switch {
-	case !ok:
-		return WordPrerelease(v)
-	case e.Prerelease == nil:
-		return false
-	}
-	return e.Prerelease(v)
+	return EcosystemOrder(ecosystem).IsPrerelease(version)
 }

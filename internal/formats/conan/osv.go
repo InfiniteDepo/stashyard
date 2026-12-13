@@ -8,6 +8,6 @@ import "github.com/infinitedepo/stashyard/internal/vuln"
 // dotted numbers; a "-" suffix is a revision, not a pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "conan", Ecosystem: "ConanCenter"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "ConanCenter", Feed: true, Compare: vuln.Dotted,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "ConanCenter", Feed: true, FeedPriority: 120, Compare: vuln.Dotted,
 		Prerelease: vuln.WordPrerelease})
 }

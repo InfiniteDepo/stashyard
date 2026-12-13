@@ -12,7 +12,7 @@ import (
 // version order.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "composer", Ecosystem: "Packagist", NamespaceSep: "/"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Packagist", Feed: true, Compare: compareVersions,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Packagist", Feed: true, FeedPriority: 80, Compare: compareVersions,
 		Prerelease: func(v string) bool { return prerelease.MatchString(patchVersion(v)) }})
 }
 

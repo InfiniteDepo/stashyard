@@ -16,10 +16,14 @@ import (
 // version order. A "~" sorts before everything, so marks a pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "deb", Release: debEcosystem})
-	compare := vuln.Wrap(debver.NewVersion, func(a, b debver.Version) int { return a.Compare(b) })
-	for _, name := range []string{"Debian", "Ubuntu"} {
-		vuln.RegisterEcosystem(vuln.Ecosystem{Name: name, Feed: true, Compare: compare, Prerelease: tilde})
-	}
+	order := vuln.VersionOrder{Prerelease: tilde,
+		Compare: vuln.Wrap(debver.NewVersion, func(a, b debver.Version) int { return a.Compare(b) })}
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Debian", Feed: true, FeedPriority: 140, Compare: order.Compare,
+		Prerelease: order.Prerelease})
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Ubuntu", Feed: true, FeedPriority: 150, Compare: order.Compare,
+		Prerelease: order.Prerelease})
+	// A package without a release still orders as dpkg orders versions (cleanup).
+	vuln.RegisterVersionOrder("deb", order)
 }
 
 func tilde(v string) bool { return strings.Contains(v, "~") }

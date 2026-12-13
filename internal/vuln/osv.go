@@ -127,8 +127,8 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 			continue // GIT ranges name commits, not versions
 		}
 		c := cmp
-		if r.Type == "SEMVER" && baseEcosystem(a.Ecosystem) != "npm" && baseEcosystem(a.Ecosystem) != "Go" {
-			c = SemVer // plain SemVer 2.0; npm's and Go's own orderings are SemVer with their spellings
+		if e, ok := LookupEcosystem(a.Ecosystem); r.Type == "SEMVER" && (!ok || !e.OwnSemverRanges) {
+			c = SemVer // plain SemVer 2.0
 		}
 		if _, ok := c(version, version); !ok {
 			// A version the ecosystem's parser rejects cannot be placed in the range: report it affected (with no

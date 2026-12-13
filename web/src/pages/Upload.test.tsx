@@ -34,6 +34,15 @@ describe("Upload", () => {
     expect(String(fetch.mock.calls[0]?.[0])).toBe("/api/v1/formats/apk");
   });
 
+  it("shows the error when the format cannot be described", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error: "no such format" }), { status: 404 }),
+    );
+    render(<Upload rp={{ name: "odd", format: "nope", kind: "local", anonymousRead: false }} />);
+    expect(await screen.findByText(/no such format/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Upload" })).toBeNull();
+  });
+
   it("points to the format's client when the portal does not upload", async () => {
     serve({
       name: "npm",

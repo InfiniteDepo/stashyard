@@ -9,13 +9,10 @@ import (
 	"net/http"
 	"slices"
 
-	gem "github.com/aquasecurity/go-gem-version"
-
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
-	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // listedVersion is a released version as box metadata lists it.
@@ -37,9 +34,6 @@ type listedProvider struct {
 	// Proxied marks a remote's provider: this server fetches and serves its box file.
 	Proxied bool `json:"proxied,omitempty"`
 }
-
-// compareVersions orders box versions as vagrant does, with Gem::Version.
-var compareVersions = vuln.Wrap(gem.NewVersion, func(a, b gem.Version) int { return a.Compare(b) })
 
 // sortVersions orders versions highest first.
 func sortVersions[T any](vs []T, version func(T) string) {

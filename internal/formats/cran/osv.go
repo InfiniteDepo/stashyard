@@ -14,7 +14,7 @@ import (
 // order. CRAN versions are numeric; 1.2-3 is a release, so none is a pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "cran", Ecosystem: ecosystem})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: ecosystem, Feed: true, Compare: compareVersions})
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: ecosystem, Feed: true, FeedPriority: 110, Compare: compareVersions})
 }
 
 // versionSep separates the numbers of an R package version.

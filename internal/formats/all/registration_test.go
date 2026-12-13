@@ -4,7 +4,10 @@ package all_test
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -97,8 +100,78 @@ func TestOrderingsUnchanged(t *testing.T) {
 			}
 		}
 	}
-	if got, want := vuln.DefaultFeeds(), slices.Sorted(slices.Values(legacyDefaultFeeds)); !slices.Equal(got, want) {
-		t.Errorf("default feeds = %v, were %v", got, want)
+	// Refreshes take the feeds in the same order.
+	if got := vuln.DefaultFeeds(); !slices.Equal(got, legacyDefaultFeeds) {
+		t.Errorf("default feeds = %v, were %v", got, legacyDefaultFeeds)
+	}
+	// SEMVER ranges used the ecosystem's own ordering for npm and Go only.
+	for _, eco := range vuln.RegisteredEcosystems() {
+		e, _ := vuln.LookupEcosystem(eco)
+		if want := eco == "npm" || eco == "Go"; e.OwnSemverRanges != want {
+			t.Errorf("%s: OwnSemverRanges = %v, want %v", eco, e.OwnSemverRanges, want)
+		}
+	}
+	// Package URL types the gate cannot place order as cleanup ordered them.
+	for typ, eco := range legacyFallbackEcosystems {
+		o, ok := vuln.LookupVersionOrder(typ)
+		if !ok {
+			t.Errorf("pkg:%s has no version order", typ)
+			continue
+		}
+		for _, a := range versions {
+			if got, want := o.IsPrerelease(a), legacyIsPrerelease(eco, a); got != want {
+				t.Errorf("pkg:%s: IsPrerelease(%q) = %v, was %v", typ, a, got, want)
+			}
+			for _, b := range versions {
+				c, ok := o.Compare(a, b)
+				wc, wok := legacyCompareVersions(eco, a, b)
+				if ok != wok || (ok && sign(c) != sign(wc)) {
+					t.Errorf("pkg:%s: Compare(%q, %q) = %d, %v; was %d, %v", typ, a, b, c, ok, wc, wok)
+				}
+			}
+		}
+	}
+}
+
+// TestEveryFormatIsRegistered fails when a package under internal/formats is never added to all.Register.
+func TestEveryFormatIsRegistered(t *testing.T) {
+	all.Register()
+	entries, err := os.ReadDir("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameRE := regexp.MustCompile(`(?m)^const Name = "([^"]+)"`)
+	var dirs []string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == "all" {
+			continue
+		}
+		files, err := filepath.Glob(filepath.Join("..", e.Name(), "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := ""
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f) //nolint:gosec // G304: the repository's own sources
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := nameRE.FindSubmatch(src); m != nil {
+				name = string(m[1])
+			}
+		}
+		if name == "" {
+			t.Errorf("internal/formats/%s declares no const Name", e.Name())
+			continue
+		}
+		dirs = append(dirs, name)
+	}
+	slices.Sort(dirs)
+	if got := formatNames(); !slices.Equal(got, dirs) {
+		t.Errorf("registered formats = %v, packages under internal/formats = %v", got, dirs)
 	}
 }
 

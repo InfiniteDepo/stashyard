@@ -12,6 +12,6 @@ import (
 // order.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "npm", Ecosystem: "npm", NamespaceSep: "/"})
-	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "npm", Feed: true, Prerelease: vuln.SemVerPrerelease,
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "npm", Feed: true, FeedPriority: 10, OwnSemverRanges: true, Prerelease: vuln.SemVerPrerelease,
 		Compare: vuln.Wrap(npmver.NewVersion, func(a, b npmver.Version) int { return a.Compare(b) })})
 }
