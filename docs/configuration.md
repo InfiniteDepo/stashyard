@@ -238,6 +238,24 @@ nothing: each node keeps in memory when it last recorded each key and from which
 database in the background, at most once per key per `writeInterval` (one minute) plus once for each new network.
 When several nodes see the same change at once, the database decides, so it is audited once.
 
+**What is kept, and for how long.** These are personal data in many jurisdictions; plan retention accordingly.
+
+| Data | Where | Kept until |
+| --- | --- | --- |
+| A key's last client address (`lastUsedIP`) and last use time | `tokens` | the key is revoked, or 30 days after it expires |
+| The networks of a key's last 16 uses (`knownNetworks`, e.g. `192.0.2.0/24`) | `tokens` | the same; older networks drop out as new ones are added |
+| The client address of every audited action, including `token.use-pattern` | `audit_log` (`ip`) | never deleted by Stashyard |
+| A use pattern change's details: network, `knownNetworks`, `lastUsedIP`, `lastUsedAt`, `idleFor` | `audit_log` (`details`) | never deleted by Stashyard |
+| A portal session's client address and user agent | `sessions` | the session ends or expires |
+| Which networks a node recently recorded each key's use from | each node's memory | one `writeInterval`; lost on restart |
+
+The audit log is append-only: Stashyard never deletes from it, so its entries, with their addresses, stay until you
+remove them. Export it (`GET /api/v1/audit?format=jsonl`) to your archive and delete old rows from `audit_log`
+directly in PostgreSQL if your retention policy requires it. Smaller `ipv4Prefix` and `ipv6Prefix` values make
+`knownNetworks` and the audited networks less precise; they do not change `lastUsedIP` or the audit `ip`. With
+`newNetwork: false` and `idleAfter: 0`, no `token.use-pattern` entries are written, though keys still record their
+networks.
+
 ## Single sign-on
 
 Set `server.publicURL` and `secrets.key`, then add providers (OpenID Connect, SAML 2.0 or GitHub). Users are created at their first sign-in; their SSO

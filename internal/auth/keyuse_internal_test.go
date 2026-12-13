@@ -76,6 +76,29 @@ func TestKeyUseObserve(t *testing.T) {
 	if u := off.observe(&iam.Token{ID: 4, LastUsedAt: &old, KnownNetworks: []string{"10.0.0.0/24"}}, "dev", "192.0.2.1"); u == nil || len(u.reasons) != 0 {
 		t.Errorf("off = %+v", u)
 	}
+	// A key alternating between networks it was recently recorded from (dual-stack, NAT pools) writes once per
+	// network per interval, not on every switch.
+	alt := &iam.Token{ID: 5, LastUsedAt: &recent, KnownNetworks: []string{"192.0.2.0/24", "2001:db8::/64"}}
+	writes := 0
+	for i := range 100 {
+		ip := "192.0.2.10"
+		if i%2 == 1 {
+			ip = "2001:db8::10"
+		}
+		if k.observe(alt, "dev", ip) != nil {
+			writes++
+		}
+	}
+	if writes != 2 {
+		t.Errorf("alternating networks: %d writes, want 2", writes)
+	}
+	// At most recentNetworks per key.
+	for i := range 10 {
+		k.observe(alt, "dev", fmt.Sprintf("10.0.%d.1", i))
+	}
+	if n := len(k.seen[alt.ID]); n != recentNetworks {
+		t.Errorf("remembered %d networks, want %d", n, recentNetworks)
+	}
 	// Stale entries are swept, so the map stays bounded by the keys used within an interval.
 	now = now.Add(time.Hour)
 	k.observe(&iam.Token{ID: 99}, "dev", "192.0.2.1")

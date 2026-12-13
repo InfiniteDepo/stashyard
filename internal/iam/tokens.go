@@ -357,8 +357,8 @@ type TokenUse struct {
 	// Reasons are the changes the caller expects from the key it read: UseNewNetwork, UseIdle. Empty for an
 	// ordinary use.
 	Reasons []string
-	// Interval skips an ordinary use's write if the key was recorded as used from the same address less than this
-	// long ago (by another node).
+	// Interval skips an ordinary use's write if the key's use was recorded less than this long ago (by another
+	// node) and its network is known; a different address in a known network does not count.
 	Interval time.Duration
 	// IdleAfter is the idle time that makes a use a change; 0 means never.
 	IdleAfter time.Duration
@@ -378,15 +378,15 @@ var appendNetwork = fmt.Sprintf(`CASE WHEN $3 = ANY(t.known_networks) THEN t.kno
 	ELSE (t.known_networks || $3::text)[greatest(1, cardinality(t.known_networks) + 2 - %d):] END`, maxKnownNetworks)
 
 // RecordTokenUse records a key's use: when and from which address it was last used, and the networks of its recent
-// uses. An ordinary use (no Reasons) is one conditional update, skipped when the key was recorded from the same
-// address within the interval. A use the caller expects to change the pattern locks the key's row and compares
+// uses. An ordinary use (no Reasons) is one conditional update, skipped when the key's use was recorded within the
+// interval and its network is known. A use the caller expects to change the pattern locks the key's row and compares
 // with the stored state, so that of several nodes seeing the same change, exactly one reports it. The first use of
 // a key is not a change: it has no known networks and no last use yet.
 func (s *Store) RecordTokenUse(ctx context.Context, id int64, use TokenUse) (TokenUseChange, error) {
 	if len(use.Reasons) == 0 {
 		_, err := s.pool.Exec(ctx, `UPDATE tokens t SET last_used_at = now(), last_used_ip = $2, known_networks = `+appendNetwork+`
 			WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - make_interval(secs => $4)
-				OR last_used_ip IS DISTINCT FROM $2 OR NOT ($3 = ANY(known_networks)))`,
+				OR NOT ($3 = ANY(known_networks)))`,
 			id, use.IP, use.Network, use.Interval.Seconds())
 		return TokenUseChange{}, err
 	}

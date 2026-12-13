@@ -67,8 +67,9 @@ func (o KeyUseOptions) Network(addr string) string {
 }
 
 // keyUseTracker decides, in memory and without blocking the request, whether a key's use needs a database write,
-// and makes the write in the background. Each node remembers when it last wrote for each key, from which network,
-// so a key used constantly from one place costs one write per interval per node.
+// and makes the write in the background. Each node remembers, per key, the few networks it recorded the key's use
+// from recently and when, so a key used constantly costs one write per network per interval per node, even when its
+// requests alternate between networks (dual-stack clients, NAT pools).
 type keyUseTracker struct {
 	opts  KeyUseOptions
 	store *iam.Store
@@ -82,10 +83,16 @@ type keyUseTracker struct {
 	sweepAt time.Time
 }
 
-type keySeen struct {
-	at      time.Time
+// keySeen is the networks a node recently recorded one key's use from, oldest first.
+type keySeen []netSeen
+
+type netSeen struct {
 	network string
+	at      time.Time
 }
+
+// recentNetworks bounds the networks remembered per key.
+const recentNetworks = 4
 
 func newKeyUseTracker(opts KeyUseOptions, store *iam.Store, log *audit.Log, debug func(string, ...any)) *keyUseTracker {
 	opts.defaults()
@@ -108,15 +115,27 @@ func (k *keyUseTracker) observe(t *iam.Token, owner, ip string) *keyUse {
 	now := k.now()
 	network := k.opts.Network(ip)
 	k.mu.Lock()
-	s, ok := k.seen[t.ID]
-	if ok && s.network == network && now.Sub(s.at) < k.opts.Interval {
-		k.mu.Unlock()
-		return nil
+	s := k.seen[t.ID]
+	for _, n := range s {
+		if n.network == network && now.Sub(n.at) < k.opts.Interval {
+			k.mu.Unlock()
+			return nil
+		}
 	}
-	k.seen[t.ID] = keySeen{at: now, network: network}
+	// Record this network as written now: drop its old entry and expired ones, keep the newest few.
+	next := make(keySeen, 0, recentNetworks)
+	for _, n := range s {
+		if n.network != network && now.Sub(n.at) < k.opts.Interval {
+			next = append(next, n)
+		}
+	}
+	if len(next) >= recentNetworks {
+		next = next[len(next)-recentNetworks+1:]
+	}
+	k.seen[t.ID] = append(next, netSeen{network: network, at: now})
 	if now.After(k.sweepAt) {
 		for id, e := range k.seen {
-			if now.Sub(e.at) >= k.opts.Interval {
+			if now.Sub(e[len(e)-1].at) >= k.opts.Interval {
 				delete(k.seen, id)
 			}
 		}
