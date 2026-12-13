@@ -580,6 +580,12 @@ func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
 				continue
 			}
 			p.mu.Lock()
+			if p.paused.Load() { // accepted just before the pause
+				p.mu.Unlock()
+				_ = c.Close()
+				_ = u.Close()
+				continue
+			}
 			p.conns = append(p.conns, c, u)
 			p.mu.Unlock()
 			go func() { _, _ = io.Copy(u, c); _ = u.Close() }()
@@ -593,8 +599,8 @@ func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
 func (p *tcpProxy) addr() string { return p.ln.Addr().String() }
 
 func (p *tcpProxy) pause() {
-	p.paused.Store(true)
 	p.mu.Lock()
+	p.paused.Store(true)
 	defer p.mu.Unlock()
 	for _, c := range p.conns {
 		_ = c.Close()

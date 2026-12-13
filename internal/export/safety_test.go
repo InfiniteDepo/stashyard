@@ -195,9 +195,10 @@ func TestStaleRetryDoesNotOverwrite(t *testing.T) {
 
 // tcpProxy forwards connections to upstream until cut, which drops them all and refuses new ones.
 type tcpProxy struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	conns []net.Conn
+	ln     net.Listener
+	mu     sync.Mutex
+	conns  []net.Conn
+	closed bool
 }
 
 func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
@@ -219,6 +220,12 @@ func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
 				continue
 			}
 			p.mu.Lock()
+			if p.closed { // accepted just before the cut
+				p.mu.Unlock()
+				_ = c.Close()
+				_ = u.Close()
+				continue
+			}
 			p.conns = append(p.conns, c, u)
 			p.mu.Unlock()
 			go func() { _, _ = io.Copy(u, c); _ = u.Close() }()
@@ -230,9 +237,10 @@ func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
 }
 
 func (p *tcpProxy) cut() {
-	_ = p.ln.Close()
+	_ = p.ln.Close() // refuses new connections
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 	for _, c := range p.conns {
 		_ = c.Close()
 	}
@@ -243,7 +251,7 @@ func (p *tcpProxy) cut() {
 // whole lease it stops the export: another node may have taken it over by then.
 func TestHeartbeatStopsWithoutDatabase(t *testing.T) {
 	e := newEnv(t, fakeS3("t", false))
-	e.options.Lease = 600 * time.Millisecond
+	e.options.Lease = 2 * time.Second // renewals succeed until the cut even on a slow, loaded runner
 	f := e.fakes["t"]
 	f.block = make(chan struct{}) // never closed: only a cancelled export ends
 	e.put("slow.txt", "slow")
@@ -274,18 +282,20 @@ func TestHeartbeatStopsWithoutDatabase(t *testing.T) {
 	}
 	lost := testutil.ToFloat64(metrics.Exports.WithLabelValues("lease_lost"))
 	e.start(s)
-	deadline := time.Now().Add(10 * time.Second)
-	for e.count("state = 'running'") == 0 {
+	// Cut only once the export is copying: before that it still reads the database, and a failed read ends it
+	// as a retry, not through the lease.
+	deadline := time.Now().Add(30 * time.Second)
+	for f.blocked.Load() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("not claimed")
+			t.Fatal("the export did not start copying")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	proxy.cut()
 	cut := time.Now()
 	for testutil.ToFloat64(metrics.Exports.WithLabelValues("lease_lost")) == lost {
-		if time.Since(cut) > 5*time.Second {
-			t.Fatal("the export kept running although its lease could not be renewed")
+		if time.Since(cut) > 4*o.Lease {
+			t.Fatalf("the export kept running %v after its database went away, with a lease of %v", time.Since(cut), o.Lease)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

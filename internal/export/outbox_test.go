@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,8 +40,9 @@ type fakeTarget struct {
 	fail error
 	// delay slows every Put, to widen races.
 	delay time.Duration
-	// block, if set, blocks Put until it is closed or the context ends.
-	block chan struct{}
+	// block, if set, blocks Put until it is closed or the context ends; blocked counts the Puts that waited.
+	block   chan struct{}
+	blocked atomic.Int32
 }
 
 func newFakeTarget() *fakeTarget {
@@ -55,6 +57,7 @@ func (f *fakeTarget) Put(ctx context.Context, key string, r io.Reader, o Object)
 		return fail
 	}
 	if block != nil {
+		f.blocked.Add(1)
 		select {
 		case <-block:
 		case <-ctx.Done():

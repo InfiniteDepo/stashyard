@@ -148,6 +148,8 @@ type row struct {
 	ContentType string
 	Attempts    int
 	CreatedAt   time.Time
+	// ClaimedAt is when this node asked for the claim, no later than the lease it set started.
+	ClaimedAt time.Time
 }
 
 // Run exports until ctx ends, then lets running exports finish for up to ShutdownGrace before cancelling them and
@@ -184,6 +186,7 @@ func (s *Service) claim(ctx context.Context) (row, bool, error) {
 	var r row
 	var digest, contentType *string
 	var size *int64
+	r.ClaimedAt = time.Now()
 	err := s.pool.QueryRow(ctx, `
 		UPDATE export_outbox SET state = 'running', attempts = attempts + 1, locked_by = $1,
 			locked_until = now() + make_interval(secs => $2), updated_at = now()
@@ -361,30 +364,52 @@ func (s *Service) heartbeat(ctx context.Context, r row, cancel context.CancelCau
 	defer close(done)
 	t := time.NewTicker(s.opts.Lease / 3)
 	defer t.Stop()
-	// The claim set the lease shortly before this started. Once a whole lease has passed without a renewal (the
-	// database is unreachable), another node may have taken the export over: stop, rather than write alongside it.
-	renewed := time.Now()
+	// The lease runs from the claim, and from the start of each successful renewal. Once it has run out without a
+	// renewal (the database is unreachable), another node may take the export over: stop, rather than write
+	// alongside it. The expiry has a timer of its own, so a renewal stuck on a dead connection cannot delay it, and
+	// each renewal is bounded by a third of the lease.
+	expiry := time.NewTimer(time.Until(r.ClaimedAt.Add(s.opts.Lease)))
+	defer expiry.Stop()
+	type renewal struct {
+		start time.Time
+		rows  int64
+		err   error
+	}
+	results := make(chan renewal, 1)
+	renewing := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-expiry.C:
+			s.opts.Logger.Warn("export lease not renewed in time; stopping", "export", r.ID)
+			cancel(errLeaseLost)
+			return
 		case <-t.C:
-		}
-		rctx, rcancel := context.WithTimeout(ctx, s.opts.Lease/3)
-		tag, err := s.pool.Exec(rctx, `UPDATE export_outbox SET locked_until = now() + make_interval(secs => $3)
-			WHERE id = $1 AND locked_by = $2 AND attempts = $4 AND state = 'running'`,
-			r.ID, s.opts.NodeID, s.opts.Lease.Seconds(), r.Attempts)
-		rcancel()
-		switch {
-		case err == nil && tag.RowsAffected() == 0:
-			cancel(errLeaseLost)
-			return
-		case err == nil:
-			renewed = time.Now()
-		case time.Since(renewed) >= s.opts.Lease:
-			s.opts.Logger.Warn("export lease not renewed for a whole lease; stopping", "export", r.ID, "err", err)
-			cancel(errLeaseLost)
-			return
+			if renewing {
+				continue
+			}
+			renewing = true
+			go func() {
+				start := time.Now()
+				rctx, rcancel := context.WithTimeout(ctx, s.opts.Lease/3)
+				defer rcancel()
+				tag, err := s.pool.Exec(rctx, `UPDATE export_outbox SET locked_until = now() + make_interval(secs => $3)
+					WHERE id = $1 AND locked_by = $2 AND attempts = $4 AND state = 'running'`,
+					r.ID, s.opts.NodeID, s.opts.Lease.Seconds(), r.Attempts)
+				results <- renewal{start: start, rows: tag.RowsAffected(), err: err}
+			}()
+		case res := <-results:
+			renewing = false
+			switch {
+			case res.err != nil:
+				s.opts.Logger.Debug("renew export lease", "export", r.ID, "err", res.err)
+			case res.rows == 0:
+				cancel(errLeaseLost)
+				return
+			default:
+				expiry.Reset(time.Until(res.start.Add(s.opts.Lease)))
+			}
 		}
 	}
 }
