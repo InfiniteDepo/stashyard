@@ -157,10 +157,15 @@ jobs:
 
   ha-failover:
     # A PostgreSQL failover under load (requirements §5, §13 layer 7): the HA stack with a streaming standby
-    # (test/ha/failover), whose primary is demoted while the standby is promoted. TestDatabaseFailover in test/ha.
-    name: HA database failover (primary to streaming standby)
+    # (test/ha/failover), whose standby is promoted after the primary is demoted but left running (fence) or
+    # killed (crash). TestDatabaseFailover in test/ha.
+    name: HA database failover (${{ matrix.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fence, crash]
     steps:
       - uses: actions/checkout@v5
       - name: Pull Docker Hub images through a mirror
@@ -176,7 +181,7 @@ jobs:
       - name: go test -tags ha -run TestDatabaseFailover
         run: go test -tags ha -count=1 -v -run TestDatabaseFailover ./test/ha/...
         env:
-          STASHYARD_HA_FAILOVER: "1"
+          STASHYARD_HA_FAILOVER: ${{ matrix.mode }}
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml --profile test logs --no-color

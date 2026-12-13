@@ -445,7 +445,7 @@ func TestLockFence(t *testing.T) {
 				}
 				// The first holder's late write is refused.
 				if err := set(fctx, "stale-"+lock); !errors.Is(err, db.ErrLockLost) {
-					return fmt.Errorf("write after the lock was lost: %v, want ErrLockLost", err)
+					return fmt.Errorf("write after the lock was lost: %w, want ErrLockLost", err)
 				}
 				return nil
 			})

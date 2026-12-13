@@ -5,6 +5,7 @@
 package ha
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,20 +52,34 @@ type failoverOp struct {
 // TestDatabaseFailover: PostgreSQL fails over from the primary to its streaming standby while clients keep
 // uploading through one node and reading back through the other (requirements §5, §13 layer 7). Needs the stack
 // with the standby (test/ha/failover/docker-compose.failover.yml), so it runs only with STASHYARD_HA_FAILOVER set
-// (CI's ha-failover job).
+// (CI's ha-failover job), to the kind of failover:
 //
-// The failover is the hard case for the nodes: the old primary is demoted but stays up. It stops accepting new
-// sessions and turns read-only (default_transaction_read_only), as a failover manager fences it, while the nodes'
-// sessions on it stay open; the standby is promoted; only then is the old primary killed. Checked:
+//   - fence: the hard case for the nodes. The old primary is demoted but stays up: it stops accepting new sessions
+//     and turns read-only (default_transaction_read_only), as a failover manager fences it, while the nodes'
+//     sessions on it stay open; the standby is promoted; only then is the old primary killed.
+//   - crash: the primary is killed under load with no fence, then the standby is promoted.
 //
-//   - the service resumes within 30 seconds of the promotion, and after that no request fails;
+// Checked:
+//
+//   - the service resumes within 30 seconds of the promotion, and after that no request fails; a client retries
+//     a failed upload at the same path, so an upload whose commit went through unacknowledged must not then be
+//     refused as a conflict;
 //   - every upload that was acknowledged is readable through both nodes afterwards (no acknowledged write lost);
+//   - every stored file has exactly one webhook delivery and one queued export (events are recorded once, in the
+//     transaction of the change), and the repository's usage, once folded, matches its files;
+//   - a slow single-flight remote download in flight across the failover stores the file once, and no client is
+//     served other content;
 //   - no node ever sends a write to the standby before it is promoted;
 //   - the notification listener follows the new primary (a change made on one node reaches the other's cache);
 //   - single-flight remote downloads and advisory-lock jobs (cleanup) still run once.
 func TestDatabaseFailover(t *testing.T) {
-	if os.Getenv("STASHYARD_HA_FAILOVER") == "" {
+	mode := os.Getenv("STASHYARD_HA_FAILOVER")
+	switch mode {
+	case "":
 		t.Skip("STASHYARD_HA_FAILOVER is not set (needs the stack with a standby: test/ha/failover)")
+	case "fence", "crash":
+	default:
+		t.Fatalf("STASHYARD_HA_FAILOVER=%q: want fence or crash", mode)
 	}
 	waitFor(t, 60*time.Second, "the standby to stream synchronously", func() bool {
 		return psql(t, "postgres", "postgres", "SELECT sync_state from pg_stat_replication WHERE application_name = 'replica'") == "sync"
@@ -75,8 +90,26 @@ func TestDatabaseFailover(t *testing.T) {
 	waitReady(t, node1)
 	waitReady(t, node2)
 
+	// Uploads record a webhook delivery and a queued export in their transaction. Neither receiver is reachable,
+	// so the rows stay to be counted.
 	repo := unique("fo")
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true}`, repo))
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true,"local":{"exportTargets":[
+		{"name":"mirror","type":"s3","bucket":"ha-export","region":"us-east-1","endpoint":%q,
+		 "credentials":{"accessKeyID":"AKIAEXAMPLE","secretAccessKey":"example-secret"}}]}}`, repo, upstreamInternal+"/s3"))
+	hook := `{"url":"https://192.0.2.1/stashyard","events":["*"]}` // a documentation address: never delivered
+	if code, b := do(t, "POST", lb+"/api/v1/repositories/"+repo+"/webhooks", strings.NewReader(hook), admin); code != http.StatusCreated {
+		t.Fatalf("create the webhook: %d %s", code, b)
+	}
+	// A slow remote file, asked for just before the failover by clients of both nodes: one node fetches it under
+	// the single-flight lock, the others wait for that lock, and the failover happens meanwhile.
+	slow := unique("slow") + ".bin"
+	slowPayload := bytes.Repeat([]byte("s"), 1<<20)
+	if code, b := do(t, "PUT", upstream+"/_seed/"+slow+"?delay=8s", bytes.NewReader(slowPayload), nil); code != 204 {
+		t.Fatalf("seed upstream: %d %s", code, b)
+	}
+	slowRepo := unique("foslow")
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"remote","anonymousRead":true,"remote":{"url":%q}}`,
+		slowRepo, upstreamInternal+"/files"))
 
 	// Clients: client c uploads through one node and reads the file back through the other, until stopped.
 	var (
@@ -116,10 +149,17 @@ func TestDatabaseFailover(t *testing.T) {
 			for i := 0; !stop.Load(); i++ {
 				p := fmt.Sprintf("/generic/%s/c%d/%d.txt", repo, c, i)
 				want := fmt.Sprint("client ", c, " file ", i)
-				if code, b, err := call("PUT", writer+p, want); err != nil || code != http.StatusCreated {
+				// A failed upload is retried at the same path, as a client does: its commit may have gone through.
+				for !stop.Load() {
+					code, b, err := call("PUT", writer+p, want)
+					if err == nil && code == http.StatusCreated {
+						break
+					}
 					record(fmt.Sprintf("PUT %s%s: %d %v %.200s", writer, p, code, err, b))
 					time.Sleep(100 * time.Millisecond)
-					continue
+				}
+				if stop.Load() {
+					break
 				}
 				mu.Lock()
 				acked[p] = want
@@ -139,13 +179,37 @@ func TestDatabaseFailover(t *testing.T) {
 		wg.Wait()
 	}()
 
-	time.Sleep(3 * time.Second)
-	fenced := time.Now()
-	// Demote the primary: it refuses new sessions over the network (pg_hba.conf), and the open ones turn read-only
-	// at their next statement. Neither is replicated: the standby is unchanged.
-	compose(t, "exec", "-T", "postgres", "sh", "-c", `sed -i '1i host all all all reject' "$PGDATA/pg_hba.conf"`)
-	psql(t, "postgres", "postgres", "ALTER SYSTEM SET default_transaction_read_only = on", "SELECT pg_reload_conf()")
-	time.Sleep(4 * time.Second)
+	time.Sleep(2 * time.Second)
+	slowResults := make(chan fetchResult, 4)
+	for i := range 4 {
+		node := []string{node1, node2}[i%2]
+		go func() {
+			req, _ := http.NewRequest(http.MethodGet, node+"/generic/"+slowRepo+"/"+slow, nil)
+			res, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+			if err != nil {
+				slowResults <- fetchResult{err: err}
+				return
+			}
+			defer func() { _ = res.Body.Close() }()
+			b, err := io.ReadAll(res.Body)
+			slowResults <- fetchResult{res.StatusCode, b, err}
+		}()
+	}
+	time.Sleep(time.Second)
+
+	began := time.Now()
+	var killed time.Time
+	if mode == "crash" {
+		compose(t, "kill", "postgres")
+		killed = time.Now()
+		time.Sleep(2 * time.Second)
+	} else {
+		// Demote the primary: it refuses new sessions over the network (pg_hba.conf), and the open ones turn
+		// read-only at their next statement. Neither is replicated: the standby is unchanged.
+		compose(t, "exec", "-T", "postgres", "sh", "-c", `sed -i '1i host all all all reject' "$PGDATA/pg_hba.conf"`)
+		psql(t, "postgres", "postgres", "ALTER SYSTEM SET default_transaction_read_only = on", "SELECT pg_reload_conf()")
+		time.Sleep(4 * time.Second)
+	}
 
 	// Promote the standby. It replays all it received first; with synchronous commit that is every acknowledged
 	// change.
@@ -169,10 +233,12 @@ func TestDatabaseFailover(t *testing.T) {
 		}
 		return false
 	})
-	// Then the old primary goes away for good.
-	time.Sleep(5 * time.Second)
-	compose(t, "kill", "postgres")
-	killed := time.Now()
+	if mode == "fence" {
+		// Then the old primary goes away for good.
+		time.Sleep(5 * time.Second)
+		compose(t, "kill", "postgres")
+		killed = time.Now()
+	}
 	time.Sleep(5 * time.Second)
 
 	// A change made through node 1 now reaches node 2's repository cache through the listener on the new primary:
@@ -207,7 +273,7 @@ func TestDatabaseFailover(t *testing.T) {
 		total++
 		switch {
 		case op.err == "":
-		case op.at.Before(fenced):
+		case op.at.Before(began):
 			before++
 			afterErrs = append(afterErrs, "before the failover: "+op.err)
 		case op.at.Before(settled):
@@ -220,10 +286,10 @@ func TestDatabaseFailover(t *testing.T) {
 			afterErrs = append(afterErrs, op.err)
 		}
 	}
-	t.Logf("%d requests; failed: %d before the failover, %d between the demotion and 5s after the service resumed, %d after",
+	t.Logf("%d requests; failed: %d before the failover, %d between its start and 5s after the service resumed, %d after",
 		total, before, during, after)
-	t.Logf("demotion to promotion %v; promotion to the first success %v; old primary killed %v after the promotion",
-		promoted.Sub(fenced).Round(time.Millisecond), resumed.Sub(promoted).Round(time.Millisecond),
+	t.Logf("%s: failure to promotion %v; promotion to the first success %v; old primary killed %v after the promotion",
+		mode, promoted.Sub(began).Round(time.Millisecond), resumed.Sub(promoted).Round(time.Millisecond),
 		killed.Sub(promoted).Round(time.Millisecond))
 	for _, e := range duringErrs {
 		t.Logf("during the failover (expected): %s", e)
@@ -253,6 +319,9 @@ func TestDatabaseFailover(t *testing.T) {
 	}
 	t.Logf("%d acknowledged uploads, all checked through both nodes", len(acked))
 
+	checkRecordedOnce(t, repo, acked)
+	checkSlowFetch(t, slowRepo, slow, slowPayload, slowResults)
+
 	// No node ever sent a write to the standby: it would have refused it, and logged that.
 	for line := range strings.SplitSeq(standbyLog, "\n") {
 		if strings.Contains(line, "read-only transaction") {
@@ -263,6 +332,108 @@ func TestDatabaseFailover(t *testing.T) {
 	// Single-flight downloads and advisory-lock jobs on the new primary.
 	t.Run("single-flight after the failover", checkSingleFlight)
 	t.Run("cleanup runs once after the failover", checkCleanupRunsOnce)
+}
+
+// checkRecordedOnce checks, on the new primary, that every file stored in repo (every acknowledged upload among
+// them) has exactly one webhook delivery and one queued export, and that the repository's usage matches its files
+// once the usage deltas are folded.
+func checkRecordedOnce(t *testing.T, repo string, acked map[string]string) {
+	t.Helper()
+	q := func(sql string) map[string]int {
+		t.Helper()
+		m := map[string]int{}
+		out := psql(t, "postgres-replica", "stashyard", strings.ReplaceAll(sql, "$repo",
+			"(SELECT id from repositories WHERE name = '"+repo+"')"))
+		for line := range strings.SplitSeq(out, "\n") {
+			if line == "" {
+				continue
+			}
+			k, v, _ := strings.Cut(line, "|")
+			var n int
+			_, _ = fmt.Sscan(v, &n)
+			m[k] = n
+		}
+		return m
+	}
+	files := q(`SELECT path, 1 from artifacts WHERE repository_id = $repo`)
+	deliveries := q(`SELECT split_part(d.resource, ':', 3), count(*) from webhook_deliveries d
+		JOIN webhooks w ON w.id = d.webhook_id WHERE w.repository_id = $repo GROUP BY 1`)
+	exports := q(`SELECT path, count(*) from export_outbox WHERE repository_id = $repo AND op = 'put' GROUP BY path`)
+	prefix := "/generic/" + repo + "/"
+	for p := range acked {
+		if files[strings.TrimPrefix(p, prefix)] == 0 {
+			t.Errorf("acknowledged upload %s is not stored", p)
+		}
+	}
+	bad := 0
+	for _, kind := range []struct {
+		name string
+		rows map[string]int
+	}{{"webhook deliveries", deliveries}, {"queued exports", exports}} {
+		for p := range files {
+			if n := kind.rows[p]; n != 1 && bad < 10 {
+				bad++
+				t.Errorf("%s has %d %s, want 1", p, n, kind.name)
+			}
+		}
+		for p, n := range kind.rows {
+			if files[p] == 0 && bad < 10 {
+				bad++
+				t.Errorf("%d %s for %s, which is not stored", n, kind.name, p)
+			}
+		}
+	}
+	t.Logf("%d files stored, %d acknowledged; %d with a webhook delivery, %d with a queued export",
+		len(files), len(acked), len(deliveries), len(exports))
+
+	waitFor(t, 30*time.Second, "the usage deltas to be folded", func() bool {
+		return psql(t, "postgres-replica", "stashyard", "SELECT count(*) from repository_usage_delta WHERE repository_id = "+
+			"(SELECT id from repositories WHERE name = '"+repo+"')") == "0"
+	})
+	usage := psql(t, "postgres-replica", "stashyard", `SELECT u.artifacts || ' ' || u.bytes || ' ' || count(a.id) || ' ' ||
+		coalesce(sum(a.size), 0) from repository_usage u LEFT JOIN artifacts a ON a.repository_id = u.repository_id
+		WHERE u.repository_id = (SELECT id from repositories WHERE name = '`+repo+`') GROUP BY u.artifacts, u.bytes`)
+	var ua, ub, na, nb int64
+	if _, err := fmt.Sscan(usage, &ua, &ub, &na, &nb); err != nil || ua != na || ub != nb {
+		t.Errorf("usage %d files, %d bytes; stored %d files, %d bytes (%v)", ua, ub, na, nb, err)
+	}
+}
+
+// fetchResult is what a client got.
+type fetchResult struct {
+	code int
+	body []byte
+	err  error
+}
+
+// checkSlowFetch checks a slow single-flight remote download that was in flight across the failover: no client
+// was served other content, and the file is stored once and served by both nodes.
+func checkSlowFetch(t *testing.T, repo, file string, payload []byte, results chan fetchResult) {
+	t.Helper()
+	served := 0
+	for range cap(results) {
+		r := <-results
+		switch {
+		case r.err == nil && r.code == http.StatusOK && bytes.Equal(r.body, payload):
+			served++
+		case r.err == nil && r.code == http.StatusOK:
+			t.Errorf("slow download across the failover served %d bytes of other content", len(r.body))
+		default: // failed during the failover: the client retries
+			t.Logf("slow download failed during the failover: %d %v %.200s", r.code, r.err, r.body)
+		}
+	}
+	for _, node := range []string{node1, node2} {
+		if code, b := do(t, "GET", node+"/generic/"+repo+"/"+file, nil, nil); code != http.StatusOK || !bytes.Equal(b, payload) {
+			t.Errorf("slow file through %s after the failover: %d, %d bytes", node, code, len(b))
+		}
+	}
+	rows := psql(t, "postgres-replica", "stashyard", "SELECT count(*) from artifacts a JOIN repositories r ON r.id = a.repository_id "+
+		"WHERE r.name = '"+repo+"' AND a.path = '"+file+"' AND a.size = "+fmt.Sprint(len(payload)))
+	if rows != "1" {
+		t.Errorf("slow file stored %s times, want 1", rows)
+	}
+	_, hits := do(t, "GET", upstream+"/_hits/"+file, nil, nil)
+	t.Logf("slow download across the failover: %d of %d clients served, upstream asked %s times", served, cap(results), hits)
 }
 
 // waitFor polls cond until it is true, failing the test after d.

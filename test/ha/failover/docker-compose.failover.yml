@@ -7,13 +7,16 @@
 #
 #   docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml \
 #     --profile test up -d --build --wait
-#   STASHYARD_HA_FAILOVER=1 go test -tags ha -count=1 -run TestDatabaseFailover ./test/ha/...
+#   STASHYARD_HA_FAILOVER=fence go test -tags ha -count=1 -run TestDatabaseFailover ./test/ha/...
 #
 # Not for production: there is no fencing, and the old primary is never rebuilt as a standby. docs/ha.md describes
 # real setups (Azure Database for PostgreSQL with high availability, Patroni).
 
 x-node-db: &node-db
   STASHYARD_DATABASE_URL: postgres://stashyard:stashyard@postgres:5432,postgres-replica:5432/stashyard?sslmode=disable&target_session_attrs=read-write
+  # The test's webhook points at a documentation address (TEST-NET-1), which nothing answers: its deliveries stay
+  # in the database to be counted.
+  STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: 192.0.2.0/24
 
 services:
   postgres:

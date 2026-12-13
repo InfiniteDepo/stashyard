@@ -89,9 +89,11 @@ A failover moves the writable primary to a standby. Stashyard follows it on its 
 - **Its locks hold only on a writable server, and only while their session lives.** A lock is taken in the same
   statement that checks the server is writable, and dropped again if it is not: a demoted primary still grants
   locks that nodes on the new primary would not see. A lock belongs to its database session; when that session ends
-  (a failover, the server restarting, a node cut off), another node can take the lock. Work done under a lock is
-  fenced: each of its transactions checks, as its last statement, that the lock is still held by the same session,
-  and rolls back if not, so a node that lost its lock cannot write over the work of the node that took it. The
+  (a failover, the server restarting, a node cut off), another node can take the lock. Work done under a lock
+  either runs on the lock's own session (single-flight downloads), so it fails with that session, or is fenced:
+  each of its transactions checks, as its last statement, that the lock is still held by the same session, and
+  rolls back if not. Either way a node that lost its lock cannot write over the work of the node that took it; a
+  download interrupted so may be fetched from the upstream again. The
   check and the commit are not one atomic step, so the session ending in the moment between them still lets that
   one transaction commit; a failover takes far longer than that window.
 - **It retries what is safe.** Idempotent reads, and transactions that failed before their `COMMIT` was sent (the
@@ -137,11 +139,15 @@ give a `-rw` service that follows the primary; use it as the host.
 ### Testing failover
 
 CI's `ha-failover` job runs the two-node stack with a streaming standby (`test/ha/failover`, built with
-`pg_basebackup` and `standby.signal`), keeps uploading and reading back through both nodes, demotes the primary
-while its sessions stay open, promotes the standby, then kills the old primary (`TestDatabaseFailover` in
-`test/ha`). It requires the service to resume within 30 seconds of the promotion with no failed request after it,
-every acknowledged upload to be readable through both nodes, no write to reach the standby before its promotion, a
-change on one node to reach the other's cache, and single-flight downloads and cleanup runs to still run once.
+`pg_basebackup` and `standby.signal`) and keeps uploading and reading back through both nodes while the database
+fails over (`TestDatabaseFailover` in `test/ha`), twice: once demoting the primary while its sessions stay open,
+promoting the standby and only then killing the old primary, and once killing the primary outright before the
+promotion. Clients retry a failed upload at the same path. The test requires the service to resume within 30
+seconds of the promotion with no failed request after it, every acknowledged upload to be readable through both
+nodes, every stored file to have exactly one webhook delivery and one queued export, the repository's usage to
+match its files, a slow single-flight download in flight across the failover to store its file once, no write to
+reach the standby before its promotion, a change on one node to reach the other's cache, and single-flight
+downloads and cleanup runs to still run once.
 
 ## Scaling out
 
