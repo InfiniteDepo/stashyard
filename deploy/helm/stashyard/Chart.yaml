@@ -5,8 +5,10 @@ description: Stashyard, a universal artifact repository (registries and caching 
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-license: Apache-2.0
 home: https://github.com/infinitedepo/stashyard
 sources:
   - https://github.com/infinitedepo/stashyard
 keywords: [artifact-repository, registry, proxy, docker, npm, maven, pypi]
+# Chart.yaml has no license field; Artifact Hub reads this annotation.
+annotations:
+  artifacthub.io/license: Apache-2.0

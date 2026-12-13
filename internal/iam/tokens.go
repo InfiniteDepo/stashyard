@@ -21,6 +21,10 @@ type TokenPolicy struct {
 	DefaultLifetime time.Duration `yaml:"defaultLifetime"`
 	// AllowNonExpiring permits keys without an expiry date.
 	AllowNonExpiring bool `yaml:"allowNonExpiring"`
+	// SSOInactivityLimit stops the keys of SSO and LDAP users whose identity provider has not vouched for them (a
+	// sign-in, a refreshed OIDC token, a directory sync) for this long, until they sign in again. It bounds how long
+	// the keys of a user removed at the provider keep working (User.KeyBlock). Default 90 days; 0 turns it off.
+	SSOInactivityLimit time.Duration `yaml:"ssoInactivityLimit"`
 }
 
 // UnmarshalYAML accepts lifetimes in days ("365d") as well as Go durations, keeps fields that are not set, and
@@ -39,6 +43,8 @@ func (p *TokenPolicy) UnmarshalYAML(n *yaml.Node) error {
 			p.DefaultLifetime, err = ParseDuration(v.Value)
 		case "allowNonExpiring":
 			err = v.Decode(&p.AllowNonExpiring)
+		case "ssoInactivityLimit":
+			p.SSOInactivityLimit, err = ParseDuration(v.Value)
 		default:
 			err = errors.New("unknown field")
 		}

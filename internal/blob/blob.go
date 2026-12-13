@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/infinitedepo/stashyard/internal/blobcache"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
 
@@ -47,12 +48,16 @@ func Key(digest string) string { return storage.BlobKey(strings.TrimPrefix(diges
 type Store struct {
 	pool    *pgxpool.Pool
 	storage storage.Driver
+	cache   *blobcache.Cache
 }
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, d storage.Driver) *Store {
 	return &Store{pool: pool, storage: d}
 }
+
+// SetCache puts a local disk cache in front of the object store for reads. Call it before serving.
+func (s *Store) SetCache(c *blobcache.Cache) { s.cache = c }
 
 // Storage returns the underlying driver.
 func (s *Store) Storage() storage.Driver { return s.storage }
@@ -199,8 +204,30 @@ func (s *Store) Exists(ctx context.Context, digest string) (bool, error) {
 }
 
 // Open reads a blob from offset; length < 0 reads to the end. Full reads are verified against the digest as they
-// stream: if the stored bytes are corrupt, the final Read returns an error instead of io.EOF.
+// stream: if the stored bytes are corrupt, the final Read returns an error instead of io.EOF. With a disk cache,
+// reads are served from it when the blob is cached, and full reads from the object store fill it.
 func (s *Store) Open(ctx context.Context, digest string, size, offset, length int64) (io.ReadCloser, error) {
+	return s.open(ctx, digest, size, offset, length, true)
+}
+
+// OpenOnce reads a whole blob that is read once, such as an upload chunk: a cached copy is used, but reading it
+// never fills the disk cache.
+func (s *Store) OpenOnce(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
+	return s.open(ctx, digest, size, 0, -1, false)
+}
+
+func (s *Store) open(ctx context.Context, digest string, size, offset, length int64, fill bool) (io.ReadCloser, error) {
+	full := offset == 0 && (length < 0 || length == size)
+	if s.cache != nil {
+		if rc, ok := s.cache.Get(digest, size, offset, length); ok {
+			if full {
+				// A cached copy that fails verification is dropped, so the client's retry reads the object store.
+				return &verifyingReader{rc: rc, h: sha256.New(), want: digest, size: size,
+					onBad: func() { s.cache.Remove(digest) }}, nil
+			}
+			return rc, nil
+		}
+	}
 	rc, err := s.storage.Get(ctx, Key(digest), offset, length)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, digest)
@@ -208,7 +235,10 @@ func (s *Store) Open(ctx context.Context, digest string, size, offset, length in
 	if err != nil {
 		return nil, err
 	}
-	if offset == 0 && (length < 0 || length == size) {
+	if full {
+		if s.cache != nil && fill {
+			rc = s.cache.Fill(digest, size, rc)
+		}
 		return &verifyingReader{rc: rc, h: sha256.New(), want: digest, size: size}, nil
 	}
 	return rc, nil
@@ -243,6 +273,8 @@ type verifyingReader struct {
 	want string
 	size int64
 	n    int64
+	// onBad, if set, runs when the content fails verification.
+	onBad func()
 }
 
 func (v *verifyingReader) Read(p []byte) (int, error) {
@@ -251,13 +283,21 @@ func (v *verifyingReader) Read(p []byte) (int, error) {
 	v.n += int64(n)
 	if errors.Is(err, io.EOF) {
 		if v.n != v.size {
+			v.bad()
 			return n, fmt.Errorf("blob %s: stored size %d, want %d", v.want, v.n, v.size)
 		}
 		if got := digestOf(v.h); got != v.want {
+			v.bad()
 			return n, fmt.Errorf("blob %s: stored content hashes to %s", v.want, got)
 		}
 	}
 	return n, err
+}
+
+func (v *verifyingReader) bad() {
+	if v.onBad != nil {
+		v.onBad()
+	}
 }
 
 func (v *verifyingReader) Close() error { return v.rc.Close() }

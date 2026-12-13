@@ -148,6 +148,11 @@ func TestLoadErrors(t *testing.T) {
 		{name: "archive scans without trivy", env: map[string]string{"STASHYARD_TRIVY_SCAN_ARCHIVES": "true"}, wantErr: "archives.enabled needs vulnerabilities.trivy.path"},
 		{name: "bad archive size", env: map[string]string{"STASHYARD_TRIVY_ARCHIVE_MAX_SIZE": "huge"}, wantErr: "TRIVY_ARCHIVE_MAX_SIZE"},
 		{name: "zero archive files", env: map[string]string{"STASHYARD_TRIVY_PATH": "/usr/local/bin/trivy", "STASHYARD_TRIVY_SCAN_ARCHIVES": "1", "STASHYARD_TRIVY_ARCHIVE_MAX_FILES": "0"}, wantErr: "archives: maxSize, maxExtractedSize and maxFiles"},
+		{name: "blob cache without size", env: map[string]string{"STASHYARD_BLOB_CACHE_PATH": "/var/cache/stashyard"}, wantErr: "storage.cache.maxSize"},
+		{name: "bad blob cache size", env: map[string]string{"STASHYARD_BLOB_CACHE_MAX_SIZE": "lots"}, wantErr: "BLOB_CACHE_MAX_SIZE"},
+		{name: "bad blob cache size in file", file: "storage:\n  cache:\n    maxSize: lots\n", wantErr: "lots"},
+		{name: "blob cache inside storage", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
+		{name: "storage inside blob cache", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data/objects", "STASHYARD_BLOB_CACHE_PATH": "/data", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
 		{name: "both file and value", env: map[string]string{"STASHYARD_SECRETS_KEY": "a", "STASHYARD_SECRETS_KEY_FILE": "/x"}, wantErr: "not both"},
 		{name: "missing secret file", env: map[string]string{"STASHYARD_SECRETS_KEY_FILE": "/nonexistent/key"}, wantErr: "SECRETS_KEY_FILE"},
 	}
@@ -175,8 +180,21 @@ func TestLoadTokenPolicyDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := 24 * time.Hour
-	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring {
+	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring ||
+		p.SSOInactivityLimit != 90*day {
 		t.Fatalf("tokens = %+v", p)
+	}
+	// The SSO inactivity limit defaults to 90 days; 0 turns it off, in the file or the environment.
+	cfg, err = Load(writeFile(t, "auth:\n  tokens:\n    ssoInactivityLimit: 0\n"), base(nil))
+	if err != nil || cfg.Auth.Tokens.SSOInactivityLimit != 0 {
+		t.Fatalf("ssoInactivityLimit 0: %v %v", cfg.Auth.Tokens.SSOInactivityLimit, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT": "30d"}))
+	if err != nil || cfg.Auth.Tokens.SSOInactivityLimit != 30*day {
+		t.Fatalf("env: %v %v", cfg.Auth.Tokens.SSOInactivityLimit, err)
+	}
+	if _, err := Load(writeFile(t, "auth:\n  tokens:\n    ssoInactivityLimit: 10m\n"), base(nil)); err == nil {
+		t.Error("a 10m inactivity limit was accepted")
 	}
 }
 
@@ -274,5 +292,38 @@ func TestTrivyArchives(t *testing.T) {
 	}
 	if ar := cfg.Vulnerabilities.Trivy.Archives; !ar.Enabled || ar.MaxSize != 1<<20 || ar.MaxExtractedSize != 1<<30 || ar.MaxFiles != 500 {
 		t.Errorf("configured = %+v", ar)
+	}
+}
+
+func TestBlobCache(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "" {
+		t.Errorf("blob cache on by default: %+v", cfg.Storage.Cache)
+	}
+	cfg, err = Load(writeFile(t, "storage:\n  filesystem:\n    path: /data\n  cache:\n    path: /data-cache\n    maxSize: 10GiB\n"), base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "/data-cache" || cfg.Storage.Cache.MaxSize != 10<<30 {
+		t.Errorf("from file: %+v", cfg.Storage.Cache)
+	}
+	cfg, err = Load(writeFile(t, "storage:\n  cache:\n    path: /c\n    maxSize: 1048576\n"), base(map[string]string{
+		"STASHYARD_BLOB_CACHE_PATH": "/var/cache/stashyard", "STASHYARD_BLOB_CACHE_MAX_SIZE": "500MB",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Cache.Path != "/var/cache/stashyard" || cfg.Storage.Cache.MaxSize != 500e6 {
+		t.Errorf("from env: %+v", cfg.Storage.Cache)
+	}
+	// With object storage, any local path will do.
+	if _, err := Load("", base(map[string]string{
+		"STASHYARD_STORAGE_TYPE": "s3", "STASHYARD_S3_BUCKET": "artifacts",
+		"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB",
+	})); err != nil {
+		t.Errorf("s3 with a cache: %v", err)
 	}
 }

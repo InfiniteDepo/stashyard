@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -171,6 +172,16 @@ type Storage struct {
 	Filesystem Filesystem   `yaml:"filesystem"`
 	S3         s3.Config    `yaml:"s3"`
 	Azure      azure.Config `yaml:"azure"`
+	// Cache is an optional local disk cache of hot blobs in front of the object store, per node.
+	Cache BlobCache `yaml:"cache"`
+}
+
+// BlobCache configures the per-node disk cache of blobs (docs/configuration.md). It is off unless Path is set.
+type BlobCache struct {
+	// Path is a local directory for the cache, never shared between nodes. Empty turns the cache off.
+	Path string `yaml:"path"`
+	// MaxSize caps the disk space the cache uses; least recently used blobs are evicted to stay under it.
+	MaxSize repo.ByteSize `yaml:"maxSize"`
 }
 
 // Filesystem configures the filesystem driver.
@@ -255,7 +266,8 @@ func Default() Config {
 		Auth: Auth{
 			InitialAdmin: InitialAdmin{Username: "admin"},
 			SessionTTL:   12 * time.Hour,
-			Tokens:       iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour},
+			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour,
+				SSOInactivityLimit: 90 * 24 * time.Hour},
 		},
 		Jobs:   Jobs{Workers: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
@@ -356,6 +368,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_ACCOUNT_URL":       &cfg.Storage.Azure.AccountURL,
 		"AZURE_CONTAINER":         &cfg.Storage.Azure.Container,
 		"AZURE_PREFIX":            &cfg.Storage.Azure.Prefix,
+		"BLOB_CACHE_PATH":         &cfg.Storage.Cache.Path,
 		"BOOTSTRAP_TOKEN":         &cfg.Auth.BootstrapToken,
 		"ADMIN_USERNAME":          &cfg.Auth.InitialAdmin.Username,
 		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
@@ -470,6 +483,13 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
+	if v, ok := lookup(EnvPrefix + "BLOB_CACHE_MAX_SIZE"); ok {
+		n, err := repo.ParseByteSize(v)
+		if err != nil {
+			return fmt.Errorf("%sBLOB_CACHE_MAX_SIZE: %w", EnvPrefix, err)
+		}
+		cfg.Storage.Cache.MaxSize = n
+	}
 	if v, ok := lookup(EnvPrefix + "VULN_EXCEPTION_MAX_LIFETIME"); ok {
 		d, err := iam.ParseDuration(v)
 		if err != nil {
@@ -479,19 +499,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	durations := map[string]*time.Duration{
-		"SHUTDOWN_TIMEOUT":       &cfg.Server.ShutdownTimeout,
-		"READ_HEADER_TIMEOUT":    &cfg.Server.ReadHeaderTimeout,
-		"GC_INTERVAL":            &cfg.GC.Interval,
-		"GC_GRACE":               &cfg.GC.Grace,
-		"GC_UPLOAD_GRACE":        &cfg.GC.UploadGrace,
-		"REMOTE_TIMEOUT":         &cfg.Remote.Timeout,
-		"REMOTE_STALL_TIMEOUT":   &cfg.Remote.StallTimeout,
-		"SESSION_TTL":            &cfg.Auth.SessionTTL,
-		"OSV_REFRESH_INTERVAL":   &cfg.Vulnerabilities.OSV.RefreshInterval,
-		"TRIVY_TIMEOUT":          &cfg.Vulnerabilities.Trivy.Timeout,
-		"TRIVY_RESCAN_AFTER":     &cfg.Vulnerabilities.Trivy.RescanAfter,
-		"TOKEN_MAX_LIFETIME":     &cfg.Auth.Tokens.MaxLifetime,
-		"TOKEN_DEFAULT_LIFETIME": &cfg.Auth.Tokens.DefaultLifetime,
+		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
+		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
+		"GC_INTERVAL":                &cfg.GC.Interval,
+		"GC_GRACE":                   &cfg.GC.Grace,
+		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
+		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
+		"REMOTE_STALL_TIMEOUT":       &cfg.Remote.StallTimeout,
+		"SESSION_TTL":                &cfg.Auth.SessionTTL,
+		"OSV_REFRESH_INTERVAL":       &cfg.Vulnerabilities.OSV.RefreshInterval,
+		"TRIVY_TIMEOUT":              &cfg.Vulnerabilities.Trivy.Timeout,
+		"TRIVY_RESCAN_AFTER":         &cfg.Vulnerabilities.Trivy.RescanAfter,
+		"TOKEN_MAX_LIFETIME":         &cfg.Auth.Tokens.MaxLifetime,
+		"TOKEN_DEFAULT_LIFETIME":     &cfg.Auth.Tokens.DefaultLifetime,
+		"TOKEN_SSO_INACTIVITY_LIMIT": &cfg.Auth.Tokens.SSOInactivityLimit,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -503,6 +524,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 	return nil
+}
+
+// pathsOverlap reports whether one directory is the other or inside it.
+func pathsOverlap(a, b string) bool {
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	inside := func(x, y string) bool {
+		rel, err := filepath.Rel(y, x)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return inside(a, b) || inside(b, a)
 }
 
 // lookupWithFile reads KEY, or the file named by KEY_FILE. Setting both is an error.
@@ -573,6 +608,14 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("storage.type %q: must be filesystem, s3 or azure", c.Storage.Type))
 	}
+	if bc := c.Storage.Cache; bc.Path != "" {
+		if bc.MaxSize <= 0 {
+			errs = append(errs, errors.New("storage.cache.maxSize must be positive when storage.cache.path is set"))
+		}
+		if c.Storage.Type == "filesystem" && pathsOverlap(bc.Path, c.Storage.Filesystem.Path) {
+			errs = append(errs, errors.New("storage.cache.path must be outside storage.filesystem.path, and the other way round"))
+		}
+	}
 	if c.GC.Interval <= 0 || c.GC.Grace < time.Hour || c.GC.UploadGrace < time.Hour {
 		errs = append(errs, errors.New("gc.interval must be positive, and gc.grace and gc.uploadGrace at least 1h"))
 	}
@@ -591,6 +634,9 @@ func (c Config) Validate() error {
 	}
 	if a.Tokens.MaxLifetime <= 0 || a.Tokens.DefaultLifetime <= 0 {
 		errs = append(errs, errors.New("auth.tokens.maxLifetime and auth.tokens.defaultLifetime must be positive"))
+	}
+	if l := a.Tokens.SSOInactivityLimit; l != 0 && l < time.Hour {
+		errs = append(errs, errors.New("auth.tokens.ssoInactivityLimit must be 0 (off) or at least 1h"))
 	}
 	if a.InitialAdmin.Password != "" {
 		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {

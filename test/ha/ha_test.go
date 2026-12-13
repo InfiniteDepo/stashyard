@@ -264,3 +264,65 @@ func TestCleanupRunsOncePerRepository(t *testing.T) {
 		t.Errorf("trash entries = %d", n)
 	}
 }
+
+// metric returns the value of one sample from a node's /metrics, or 0 if it is not exported yet.
+func metric(t *testing.T, node, sample string) float64 {
+	t.Helper()
+	code, b := do(t, "GET", node+"/metrics", nil, admin)
+	if code != 200 {
+		t.Fatalf("metrics on %s: %d", node, code)
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, sample+" "); ok {
+			var f float64
+			if _, err := fmt.Sscan(v, &f); err != nil {
+				t.Fatalf("metric %s: %q", sample, line)
+			}
+			return f
+		}
+	}
+	return 0
+}
+
+// TestBlobDiskCacheAcrossNodes: node-2 serves hot blobs from its disk cache, and a cached blob never makes it
+// serve stale or deleted content written through node-1.
+func TestBlobDiskCacheAcrossNodes(t *testing.T) {
+	const hit = `stashyard_blob_cache_requests_total{result="hit"}`
+	repo := unique("cache")
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true,"local":{"allowOverwrite":true}}`, repo))
+	path := "/generic/" + repo + "/f.bin"
+	v1 := fmt.Appendf(nil, "version 1 of %s", repo)
+	if code, b := do(t, "PUT", node1+path, bytes.NewReader(v1), admin); code != 201 {
+		t.Fatalf("upload: %d %s", code, b)
+	}
+	if code, b := do(t, "GET", node2+path, nil, nil); code != 200 || !bytes.Equal(b, v1) {
+		t.Fatalf("first read on node-2: %d %q", code, b)
+	}
+	before := metric(t, node2, hit)
+	for range 3 {
+		if code, b := do(t, "GET", node2+path, nil, nil); code != 200 || !bytes.Equal(b, v1) {
+			t.Fatalf("cached read on node-2: %d %q", code, b)
+		}
+	}
+	if code, b := do(t, "GET", node2+path, nil, map[string]string{"Range": "bytes=0-6"}); code != 206 || string(b) != "version" {
+		t.Fatalf("cached range read on node-2: %d %q", code, b)
+	}
+	if got := metric(t, node2, hit) - before; got < 4 {
+		t.Errorf("node-2 cache hits went up by %v, want at least 4", got)
+	}
+
+	// Overwritten and then deleted through node-1: node-2 follows at once.
+	v2 := fmt.Appendf(nil, "version 2 of %s, longer", repo)
+	if code, b := do(t, "PUT", node1+path, bytes.NewReader(v2), admin); code != 201 {
+		t.Fatalf("overwrite: %d %s", code, b)
+	}
+	if code, b := do(t, "GET", node2+path, nil, nil); code != 200 || !bytes.Equal(b, v2) {
+		t.Fatalf("read on node-2 after overwrite: %d %q", code, b)
+	}
+	if code, b := do(t, "DELETE", node1+path, nil, admin); code != 204 {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if code, _ := do(t, "GET", node2+path, nil, nil); code != 404 {
+		t.Fatalf("read on node-2 after delete: %d, want 404", code)
+	}
+}

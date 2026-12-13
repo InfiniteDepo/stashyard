@@ -357,6 +357,26 @@ test("pages are accessible in light and dark themes", async ({ page }) => {
   }
 });
 
+test("a theme chosen against the system applies before the first paint and stays accessible", async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const [system, chosen] of [
+    ["light", "dark"],
+    ["dark", "light"],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: system });
+    await page.evaluate((t) => localStorage.setItem("stashyard.theme", t), chosen);
+    // public/theme-init.js sets data-theme while the document loads, before the app bundle runs.
+    await page.goto("/ui/repositories", { waitUntil: "commit" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", chosen);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+    await expectAccessible(page);
+  }
+  await page.evaluate(() => localStorage.removeItem("stashyard.theme"));
+});
+
 test("phone layout collapses the menu, and sign-out works", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);

@@ -338,6 +338,16 @@ func (b ByteSize) String() string {
 	return strconv.FormatInt(int64(b), 10)
 }
 
+// UnmarshalText implements encoding.TextUnmarshaler, for sizes in YAML configuration.
+func (b *ByteSize) UnmarshalText(text []byte) error {
+	v, err := ParseByteSize(string(text))
+	if err != nil {
+		return err
+	}
+	*b = v
+	return nil
+}
+
 // MarshalJSON implements json.Marshaler.
 func (b ByteSize) MarshalJSON() ([]byte, error) { return json.Marshal(b.String()) }
 
