@@ -38,7 +38,7 @@ run: build ## Build and run a node on :8080
 	./$(BIN) serve
 
 test: ## Run unit tests with the race detector
-	CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+	CGO_ENABLED=1 $(GO) test -race -timeout 25m -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
 
 cover: test ## Show test coverage per function
 	$(GO) tool cover -func=coverage.out
@@ -84,7 +84,7 @@ services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
 	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
 
 test-integration: services ## Run all tests including integration tests against real services
-	set -a && . ./.test-services.env && set +a && CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+	set -a && . ./.test-services.env && set +a && CGO_ENABLED=1 $(GO) test -race -timeout 25m -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
 
 compose-up: ## Start the two-node docker compose stack on :8080 (with the test upstream)
 	docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait

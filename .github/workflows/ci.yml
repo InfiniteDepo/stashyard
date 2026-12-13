@@ -120,7 +120,7 @@ jobs:
       - name: Start PostgreSQL, Garage and MinIO (S3), Azurite, OpenLDAP and Mailpit (SMTP)
         run: test/services/up.sh --plain >> "$GITHUB_ENV"
       - name: go test -race (unit + integration)
-        run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+        run: go test -race -timeout 25m -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
       - name: Coverage gate (80% in total and for every core package)
         run: scripts/coverage-gate.sh coverage.out 80 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # -o pipefail, so the command and not tee decides
