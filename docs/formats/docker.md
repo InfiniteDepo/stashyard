@@ -29,16 +29,25 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"hub","format":"
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"mcr","format":"docker","kind":"remote",
   "remote":{"url":"https://mcr.microsoft.com"}}'
 
+# quay.io: public images anonymously; add a robot account's username and token for private ones.
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"quay","format":"docker","kind":"remote",
+  "remote":{"url":"https://quay.io"}}'
+
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"images","format":"docker","kind":"virtual",
-  "virtual":{"members":["containers","hub","mcr"],"defaultDeploy":"containers"}}'
+  "virtual":{"members":["containers","hub","mcr","quay"],"defaultDeploy":"containers"}}'
 ```
+
+quay.io redirects layer downloads to its CDN (`cdn01.quay.io` and others); the remote follows, since those hosts
+are public addresses, and nothing needs adding to `remote.fileHosts`.
 
 Remote upstreams authenticate with the registry token flow (`WWW-Authenticate: Bearer realm=...`), using
 `remote.username` and `remote.password` when set, or with HTTP basic auth. This covers Docker Hub, the GitHub
 container registry (`https://ghcr.io`, a personal access token as password), Quay (`https://quay.io`, a robot
 account), Microsoft Container Registry and Azure Container Registry with an admin user or a service principal's
-client id and secret as username and password. `remote.include` and `remote.exclude` match image names
-(`library/**`). The credentials go only to a token service on the upstream's host, on a host in
+client id and secret as username and password. `remote.include` and `remote.exclude` match the paths
+an image is stored under (see [How images are stored](#how-images-are-stored)), so write image names as folders: `library/**`, or
+`library/nginx/**` for one image (`library/nginx` alone matches nothing). They apply to tag lists too: an image whose
+`<image>/_tags` folder is ruled out is not asked of the upstream, and tags ruled out are left out of the list. The credentials go only to a token service on the upstream's host, on a host in
 `remote.fileHosts`, or to the known token services of Docker Hub (`auth.docker.io`) and GitLab (`gitlab.com` for
 `registry.gitlab.com`); a token service elsewhere is asked anonymously, and only if it, and every host it redirects
 to, is a public address (not loopback, private, link-local, shared or NAT64).

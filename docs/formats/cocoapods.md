@@ -39,7 +39,7 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"pods","format":
   "virtual":{"members":["pods-local","trunk"],"defaultDeploy":"pods-local"}}'
 ```
 
-`remote.include` and `remote.exclude` match pod names (`Firebase*`). A private upstream authenticates with
+`remote.include` and `remote.exclude` match pod names followed by a slash (`Firebase*/`, or `Firebase*/**`). A private upstream authenticates with
 `remote.username` and `remote.password`.
 
 ## Upload
