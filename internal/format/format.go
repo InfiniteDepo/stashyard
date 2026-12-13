@@ -51,14 +51,14 @@ type Services struct {
 // Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
 // dist-tags). Waiting holds no database connection (it polls a try-lock), so however many requests queue for one
 // lock, the holder can still get the connections fn needs. Without a pool (tests), fn runs unlocked.
-func (s *Services) Lock(ctx context.Context, fn func() error, parts ...string) error {
+func (s *Services) Lock(ctx context.Context, fn func(ctx context.Context) error, parts ...string) error {
 	if s.Pool == nil {
-		return fn()
+		return fn(ctx)
 	}
 	key := db.LockKey(parts...)
 	wait := 10 * time.Millisecond
 	for {
-		acquired, err := db.TryLock(ctx, s.Pool, key, func(*pgxpool.Conn) error { return fn() })
+		acquired, err := db.TryLock(ctx, s.Pool, key, func(ctx context.Context, _ *pgxpool.Conn) error { return fn(ctx) })
 		if err != nil || acquired {
 			return err
 		}

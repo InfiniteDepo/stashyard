@@ -451,3 +451,33 @@ func TestNpmWriteSafety(t *testing.T) {
 	mustDo(t, 400, "PUT", u+"/npm/own/bad", corrupt, admin)
 	mustDo(t, 400, "PUT", u+"/npm/own/bad", `{"name":"bad","_attachments":{"bad-1.0.0.tgz":{"data":42}}}`, admin)
 }
+
+// TestNpmRetriedPublish: where overwrites are allowed, publishing the same tarball again (a client retrying a
+// publish whose commit it never saw acknowledged) stores the same file again unchanged, keeping its publish time:
+// no overwrite is recorded (no event, no export, no usage). Another tarball for the version overwrites it.
+func TestNpmRetriedPublish(t *testing.T) {
+	n := cluster(t, 1)[0]
+	ctx := context.Background()
+	createRepo(t, n.url, `{"name":"ow","format":"npm","kind":"local","local":{"allowOverwrite":true}}`)
+	state := func() (updated, published time.Time, deltas int) {
+		t.Helper()
+		if err := n.app.Pool.QueryRow(ctx, `SELECT updated_at, published_at, (SELECT count(*) FROM repository_usage_delta)
+			FROM artifacts WHERE path LIKE 'retried/%.tgz'`).Scan(&updated, &published, &deltas); err != nil {
+			t.Fatal(err)
+		}
+		return updated, published, deltas
+	}
+	tgz := []byte("retried 1.0.0 tarball")
+	mustDo(t, 201, "PUT", n.url+"/npm/ow/retried", npmPublish("retried", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
+	u0, p0, d0 := state()
+	time.Sleep(20 * time.Millisecond)
+	mustDo(t, 201, "PUT", n.url+"/npm/ow/retried", npmPublish("retried", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
+	if u, p, d := state(); !u.Equal(u0) || !p.Equal(p0) || d != d0 {
+		t.Errorf("the same tarball again changed the file: updated %v -> %v, published %v -> %v, usage deltas %d -> %d",
+			u0, u, p0, p, d0, d)
+	}
+	mustDo(t, 201, "PUT", n.url+"/npm/ow/retried", npmPublish("retried", "1.0.0", []byte("other bytes"), nil), admin)
+	if u, _, _ := state(); u.Equal(u0) {
+		t.Error("another tarball for the version did not overwrite it")
+	}
+}

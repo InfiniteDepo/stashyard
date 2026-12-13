@@ -4,12 +4,16 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"net"
+	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -41,6 +45,12 @@ type Config struct {
 	// connection gets a fresh token from the node's Azure identity (workload identity on AKS, a managed identity on
 	// a VM).
 	EntraAuth bool `yaml:"entraAuth"`
+	// TCPUserTimeout drops a connection whose sent data stays unacknowledged this long (TCP_USER_TIMEOUT, Linux;
+	// 0 means the default, DefaultTCPUserTimeout): a request waiting on a server that vanished without closing its
+	// connections (a crash, a killed VM) fails after it, and can be retried on the new primary. Lower notices a
+	// failover sooner; but any network stall that long (a VM live migration, a load balancer's hiccup) then drops
+	// every connection, failing requests (503) and leaving commits in flight unacknowledged.
+	TCPUserTimeout time.Duration `yaml:"tcpUserTimeout"`
 	// Credential gets the Entra tokens; nil uses azidentity.DefaultAzureCredential. Tests set it.
 	Credential azcore.TokenCredential `yaml:"-"`
 }
@@ -68,6 +78,17 @@ const (
 	keepAliveIdle     = 10 * time.Second
 	keepAliveInterval = 5 * time.Second
 	keepAliveCount    = 3
+)
+
+// This side's timing, shorter: a request waiting on a connection to a server that vanished (killed mid-failover)
+// must fail in seconds, so it can be retried on the new primary. Keepalive probes start after clientKeepAliveIdle
+// of silence, and a connection whose sent data or probes stay unacknowledged for Config.TCPUserTimeout is dropped
+// (Linux). A live server acknowledges both at once, however long its statement runs.
+const (
+	clientKeepAliveIdle     = 2 * time.Second
+	clientKeepAliveInterval = time.Second
+	// DefaultTCPUserTimeout is Config.TCPUserTimeout's default.
+	DefaultTCPUserTimeout = 15 * time.Second
 )
 
 // serverKeepAlives sets the server's side of each connection to the same timing, and drops a connection whose sent
@@ -109,17 +130,30 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	// that node's connection, and every other node waits on it meanwhile. The server's keepalives and its limit on
 	// unacknowledged data are session settings, set on every new connection.
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: net.KeepAliveConfig{
-		Enable: true, Idle: keepAliveIdle, Interval: keepAliveInterval, Count: keepAliveCount}}
+		Enable: true, Idle: clientKeepAliveIdle, Interval: clientKeepAliveInterval, Count: keepAliveCount},
+		Control: dialControl(cmp.Or(cfg.TCPUserTimeout, DefaultTCPUserTimeout))}
 	pc.ConnConfig.DialFunc = dialer.DialContext
 	pc.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, serverKeepAlives)
 		return err
 	}
+	// Failover. Every node writes, so it connects only to a writable server: with several hosts in the URL
+	// ("host=db-a.example.org,db-b.example.org" or "postgres://db-a.example.org,db-b.example.org/stashyard") it
+	// takes the first that is the primary, and never a standby. A URL that sets target_session_attrs keeps it, as
+	// does the PGTARGETSESSIONATTRS environment variable.
+	if !strings.Contains(cfg.URL, "target_session_attrs") && os.Getenv("PGTARGETSESSIONATTRS") == "" {
+		pc.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
+	}
+	// When a write is refused because the server turned read-only (demoted by a failover, or fenced while a standby
+	// is promoted), the pool's connections are dropped: they all talk to that server.
+	var self atomic.Pointer[pgxpool.Pool]
+	pc.ConnConfig.Tracer = readOnlyTracer{pool: &self}
 
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
+	self.Store(pool)
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
@@ -158,89 +192,178 @@ func LockKey(parts ...string) int64 {
 }
 
 // WithLock holds a session-level advisory lock on a dedicated connection while fn runs. It blocks until the lock
-// is free or ctx ends. fn receives the connection, so work that must happen under the lock can use it.
-func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) error {
-	conn, err := pool.Acquire(ctx)
+// is free or ctx ends. fn receives the connection, so work that must happen under the lock can use it, and a
+// context fenced by the lock: a transaction that Tx (or InTx) runs with it commits only if the lock is still held,
+// and otherwise fails with ErrLockLost.
+//
+// Locks are held only on a writable primary: one granted by a read-only server is given up, and a failover while
+// taking one (the connection lost, the server demoted) is retried on a new connection. A failover while fn runs
+// ends the lock with the old primary's session, and another node may then take it. Work under the lock must
+// therefore run on conn, which fails with the session, or in transactions run by Tx with the fenced context, which
+// refuse to commit; statements run on the pool outside them are not protected.
+func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx context.Context, conn *pgxpool.Conn) error) error {
+	conn, _, f, err := lockOn(ctx, pool, key, false)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
-		return fmt.Errorf("advisory lock: %w", err)
-	}
 	defer unlock(conn, key)
-	return fn(conn)
+	// Work on the lock's connection that failed because it was lost reports the database unavailable.
+	return lostConn(ctx, conn, fn(withFence(ctx, f), conn))
+}
+
+// lockOn takes a pool connection and the advisory lock key on it: with try, only if it is free (got reports
+// whether it was), else waiting for it. A lock taken on a read-only server (a demoted primary that still accepts
+// connections, whose locks no other node sees) is given up and the pool's connections dropped; that, and a lost
+// connection, is retried on a new connection, which goes to the writable primary. A lock waited for is checked
+// again once taken, as the server may have been fenced during the wait.
+func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn *pgxpool.Conn, got bool, f fence, err error) {
+	// The session's pid and start time identify it for the fence (Tx).
+	const session = ", current_setting('transaction_read_only'), pg_backend_pid(), " +
+		"(SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())"
+	q := "SELECT pg_advisory_lock($1) IS NULL" + session
+	if try {
+		q = "SELECT pg_try_advisory_lock($1)" + session
+	}
+	err = retry(ctx, "lock", func() (bool, error) {
+		c, err := pool.Acquire(ctx)
+		if err != nil {
+			return retryable(err), err
+		}
+		var ok bool
+		var ro string
+		f = fence{}
+		if err := c.QueryRow(ctx, q, key).Scan(&ok, &ro, &f.pid, &f.start); err != nil {
+			err = lostConn(ctx, c, err)
+			c.Release()
+			return retryable(err), fmt.Errorf("advisory lock: %w", err)
+		}
+		if ro == "on" {
+			readOnlyConn(pool, c)
+			return true, fmt.Errorf("advisory lock: %w", ErrReadOnly)
+		}
+		if !try {
+			// The statement's transaction began before the wait: a server fenced meanwhile (read-only from its next
+			// transaction) is found only by a new statement.
+			if err := CheckWritable(ctx, c); err != nil {
+				err = lostConn(ctx, c, err)
+				readOnlyConn(pool, c) // closing the connection frees the lock
+				return retryable(err), fmt.Errorf("advisory lock: %w", err)
+			}
+		}
+		conn, got = c, ok || !try
+		return false, nil
+	})
+	return conn, got, f, err
+}
+
+// readOnlyConn closes and releases a connection whose server turned out read-only, which also ends any lock it
+// holds, and drops the pool's other connections to that server.
+func readOnlyConn(pool *pgxpool.Pool, c *pgxpool.Conn) {
+	_ = c.Conn().Close(context.Background())
+	c.Release()
+	DropReadOnly(pool)
 }
 
 // WithLockListen is like WithLock, but when another session holds the lock it LISTENs on channel while it waits,
 // and passes fn the payloads of the notifications sent there before it got the lock (nil if the lock was free): a
 // holder can publish the outcome of its work with pg_notify before unlocking, so waiters learn it (such as a
 // failure) without doing the work again. Notifications sent after the lock was acquired are not seen. The
-// connection stops listening before fn runs, so it goes back to the pool clean.
+// connection stops listening before fn runs, so it goes back to the pool clean. A failover while waiting starts
+// the wait again on the new primary.
 func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel string, fn func(conn *pgxpool.Conn, notes []string) error) error {
-	conn, err := pool.Acquire(ctx)
+	var (
+		conn  *pgxpool.Conn
+		notes []string
+	)
+	err := retry(ctx, "lock", func() (bool, error) {
+		c, free, _, err := lockOn(ctx, pool, key, true)
+		if err != nil {
+			return false, err // lockOn retried already
+		}
+		if free {
+			conn, notes = c, nil
+			return false, nil
+		}
+		n, err := waitListening(ctx, c, key, channel)
+		if err != nil {
+			if ReadOnly(err) {
+				DropReadOnly(pool)
+			}
+			return retryable(err) && ctx.Err() == nil, err
+		}
+		conn, notes = c, n
+		return false, nil
+	})
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	var free bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&free); err != nil {
-		return fmt.Errorf("advisory lock: %w", err)
-	}
-	var notes []string
-	if !free {
-		ident := pgx.Identifier{channel}.Sanitize()
-		if _, err := conn.Exec(ctx, "LISTEN "+ident); err != nil {
-			return err
-		}
-		_, lerr := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", key)
-		// UNLISTEN with a fresh context: a cancelled caller must not leave a listening connection in the pool.
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, uerr := conn.Exec(uctx, "UNLISTEN "+ident)
-		cancel()
-		if uerr != nil {
-			// Drop the connection rather than pool one that may still listen (closing it also frees the lock).
-			_ = conn.Conn().Close(context.Background())
-			if lerr == nil {
-				return fmt.Errorf("unlisten: %w", uerr)
-			}
-		}
-		if lerr != nil {
-			// Notifications may be buffered on the connection: drop it rather than hand them to its next user.
-			_ = conn.Conn().Close(context.Background())
-			return fmt.Errorf("advisory lock: %w", lerr)
-		}
-		// Drain what arrived while waiting: pgx buffers notifications received with query results, and an
-		// already-cancelled context returns them without reading from the connection.
-		done, stop := context.WithCancel(ctx)
-		stop()
-		for {
-			n, err := conn.Conn().WaitForNotification(done)
-			if err != nil {
-				break
-			}
-			notes = append(notes, n.Payload)
-		}
-	}
 	defer unlock(conn, key)
-	return fn(conn, notes)
+	return lostConn(ctx, conn, fn(conn, notes))
+}
+
+// waitListening waits on conn for the advisory lock key, listening on channel meanwhile, and returns the payloads
+// that arrived. On an error conn is released.
+func waitListening(ctx context.Context, conn *pgxpool.Conn, key int64, channel string) ([]string, error) {
+	ident := pgx.Identifier{channel}.Sanitize()
+	if _, err := conn.Exec(ctx, "LISTEN "+ident); err != nil {
+		err = lostConn(ctx, conn, err)
+		conn.Release()
+		return nil, err
+	}
+	var ro string
+	lerr := conn.QueryRow(ctx, "SELECT pg_advisory_lock($1) IS NULL, current_setting('transaction_read_only')", key).Scan(nil, &ro)
+	if lerr == nil && ro == "on" {
+		lerr = ErrReadOnly
+	}
+	if lerr == nil {
+		// The statement's transaction began before the wait: a server fenced meanwhile (read-only from its next
+		// transaction) is found only by a new statement.
+		lerr = CheckWritable(ctx, conn)
+	}
+	lerr = lostConn(ctx, conn, lerr) // before the connection is closed below
+	// UNLISTEN with a fresh context: a cancelled caller must not leave a listening connection in the pool.
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	_, uerr := conn.Exec(uctx, "UNLISTEN "+ident)
+	cancel()
+	if uerr != nil || lerr != nil {
+		// Drop the connection rather than pool one that may still listen, or hold notifications for its next
+		// user (closing it also frees the lock).
+		_ = conn.Conn().Close(context.Background())
+		conn.Release()
+		if lerr != nil {
+			return nil, fmt.Errorf("advisory lock: %w", lerr)
+		}
+		return nil, fmt.Errorf("unlisten: %w", uerr)
+	}
+	// Drain what arrived while waiting: pgx buffers notifications received with query results, and an
+	// already-cancelled context returns them without reading from the connection.
+	var notes []string
+	done, stop := context.WithCancel(ctx)
+	stop()
+	for {
+		n, err := conn.Conn().WaitForNotification(done)
+		if err != nil {
+			break
+		}
+		notes = append(notes, n.Payload)
+	}
+	return notes, nil
 }
 
 // TryLock is like WithLock but returns acquired=false without waiting if another session holds the lock.
-func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) (acquired bool, err error) {
-	conn, err := pool.Acquire(ctx)
+func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx context.Context, conn *pgxpool.Conn) error) (acquired bool, err error) {
+	conn, acquired, f, err := lockOn(ctx, pool, key, true)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Release()
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
-		return false, fmt.Errorf("advisory lock: %w", err)
-	}
 	if !acquired {
 		return false, nil
 	}
 	defer unlock(conn, key)
-	return true, fn(conn)
+	return true, lostConn(ctx, conn, fn(withFence(ctx, f), conn))
 }
 
 func unlock(conn *pgxpool.Conn, key int64) {
@@ -253,9 +376,10 @@ func unlock(conn *pgxpool.Conn, key int64) {
 	}
 }
 
-// InTx runs fn in a transaction, committing if it returns nil and rolling back otherwise.
+// InTx runs fn in a transaction, committing if it returns nil and rolling back otherwise. Like Tx, a transaction
+// that a failover interrupted before it committed is run again.
 func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, pool, fn)
+	return Tx(ctx, pool, fn)
 }
 
 // Checker reports database reachability to /readyz.

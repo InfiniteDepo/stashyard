@@ -157,7 +157,7 @@ func (h *handler) change(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		return
 	}
 	var out any
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
 		d, err := h.loadBox(ctx, target, b)
 		switch {
 		case err != nil && (!create || !isNotFound(err)):
@@ -765,7 +765,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		return
 	}
 	defer u.Discard(ctx)
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		d, err := h.loadBox(ctx, target, b)
 		if err != nil {
 			return err

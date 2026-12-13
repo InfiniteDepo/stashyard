@@ -191,6 +191,8 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 | `stashyard_db_pool_empty_acquires_total` | counter | acquires that waited because no connection was idle |
 | `stashyard_db_pool_canceled_acquires_total` | counter | |
 | `stashyard_db_pool_acquire_seconds_total` | counter | |
+| `stashyard_db_retries_total` | counter | `op` (`read`, `tx`: a transaction that never committed, `lock`: taking an advisory lock): database work run again after a failover, a restart or a lost connection |
+| `stashyard_db_pool_resets_total` | counter | `reason` (`read_only`): times the node dropped all its database connections because their server turned read-only ([High availability](ha.md#database-failover)) |
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 

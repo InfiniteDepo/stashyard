@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/notify"
 )
@@ -166,9 +167,12 @@ func (s *Store) feedChecked(ctx context.Context, feed string, checkErr error) er
 	if checkErr != nil {
 		msg = checkErr.Error()
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO vuln_feeds (feed, checked_at, error) VALUES ($1, now(), $2)
-		ON CONFLICT (feed) DO UPDATE SET checked_at = now(), error = excluded.error`, feed, msg)
-	return err
+	// A transaction, so that under the feeds' lock (WithLock's context) the write is fenced.
+	return db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO vuln_feeds (feed, checked_at, error) VALUES ($1, now(), $2)
+			ON CONFLICT (feed) DO UPDATE SET checked_at = now(), error = excluded.error`, feed, msg)
+		return err
+	})
 }
 
 // ErrInvalidFeed means an import file is not an OSV export.
@@ -182,8 +186,10 @@ func (s *Store) ImportZip(ctx context.Context, feed string, r io.ReaderAt, size 
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrInvalidFeed, err)
 	}
-	src := &osvSource{feed: feed, files: zr.File}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	// db.Tx: fenced under the feeds' lock, and run again if a failover interrupts it before its commit.
+	var src *osvSource
+	err = db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		src = &osvSource{feed: feed, files: zr.File}
 		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE osv_in (id text, aliases text[], summary text, severity text,
 			score real, published timestamptz, modified timestamptz, refs text[], ecosystem text, name text,
 			data jsonb) ON COMMIT DROP`); err != nil {

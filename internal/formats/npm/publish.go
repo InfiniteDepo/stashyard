@@ -121,7 +121,8 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 	if rev == "" {
 		rev = body.Rev
 	}
-	err = h.svc.Lock(r.Context(), func() error {
+	err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		if len(atts) > 0 {
 			return h.publish(r, target, name, body, atts)
 		}
@@ -323,9 +324,17 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		if err != nil {
 			return err
 		}
+		published := &now
+		if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); err == nil && cur.Digest == s.att.upload.Digest &&
+			cur.PublishedAt != nil {
+			// The same tarball again (where overwrites are allowed; a client retrying a publish whose commit it never
+			// saw acknowledged): it keeps its publish time, so that the same file is stored again unchanged and
+			// nothing is recorded twice.
+			published = cur.PublishedAt
+		}
 		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
 			ContentType: "application/octet-stream", Overwrite: rp.Local.AllowOverwrite, Metadata: doc,
-			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: &now},
+			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: published},
 			UploadedBy: actor,
 		}); err != nil {
 			return err
@@ -475,7 +484,8 @@ func (h *handler) unpublishAll(w http.ResponseWriter, r *http.Request, rp *repo.
 		h.fail(w, err)
 		return
 	}
-	err = h.svc.Lock(r.Context(), func() error {
+	err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		pk, err := h.localPackument(r.Context(), target, name)
 		if err != nil {
 			return err
@@ -549,7 +559,8 @@ func (h *handler) distTags(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 			return
 		}
 		var tags map[string]string
-		err = h.svc.Lock(r.Context(), func() error {
+		err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+			r := r.WithContext(ctx) // requests made under the lock carry its fence
 			pk, err := h.localPackument(r.Context(), target, name)
 			if err != nil {
 				return err

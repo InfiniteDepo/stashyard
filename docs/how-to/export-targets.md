@@ -82,6 +82,8 @@ is the age of the oldest pending one and `stashyard_exports_total{result}` count
   file must match its sha256 before the object is completed. A copy is never half-written.
 - Files uploaded before a target was added are not copied. Cleanup is: a file it deletes is deleted at targets
   with `deletes: true`, and a file restored from the trash is copied again.
-- Uploading the same content again queues the exports again; they rewrite the same objects. Changing a target's bucket, container, prefix or credentials
+- Uploading the same file again (the same content, content type, metadata and uploader) changes nothing and queues
+  nothing: a client retrying an upload is not exported twice. New content, or the same content with other
+  metadata, is an overwrite and is exported again. Changing a target's bucket, container, prefix or credentials
   sends its queued and failed exports to the new destination; renaming a target drops them.
 - Retrying a failed export never undoes a newer change: an export whose file has changed since is skipped.

@@ -304,6 +304,8 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		status := httpx.Status(err)
 		ec = errCode{status: status, message: err.Error()}
 		switch {
+		case status == http.StatusServiceUnavailable:
+			ec = errCode{status, "UNAVAILABLE", httpx.Message(w, svc.Log, status, err)}
 		case status == http.StatusUnauthorized:
 			ec.code = "UNAUTHORIZED"
 		case status == http.StatusForbidden:

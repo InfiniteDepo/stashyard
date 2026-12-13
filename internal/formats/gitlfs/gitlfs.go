@@ -125,11 +125,7 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, errNotImplemented) {
 		status = http.StatusNotImplemented
 	}
-	msg := err.Error()
-	if status == http.StatusInternalServerError {
-		h.svc.Log.Error("request failed", "err", err)
-		msg = "internal error"
-	}
+	msg := httpx.Message(w, h.svc.Log, status, err)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("LFS-Authenticate", `Basic realm="stashyard"`)
 		w.Header().Set("WWW-Authenticate", `Basic realm="stashyard"`)

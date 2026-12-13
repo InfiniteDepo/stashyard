@@ -17,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // osv builds an OSV record for fixtures.
@@ -347,5 +349,35 @@ func TestExceptionRequests(t *testing.T) {
 	}
 	if _, err := st.GetRequest(ctx, 999999); !errors.Is(err, vuln.ErrNotFound) {
 		t.Errorf("get missing: %v", err)
+	}
+}
+
+// TestImportFencedByFeedsLock: an import run under the feeds' lock commits only while the lock's session lives. When
+// the session ends (a failover; here pg_terminate_backend), another node may hold the lock and import, so this
+// import rolls back.
+func TestImportFencedByFeedsLock(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	st := vuln.NewStore(pool)
+	data := npmFixture(t)
+	_ = db.WithLock(ctx, pool, db.LockKey("vuln-feeds"), func(ctx context.Context, conn *pgxpool.Conn) error {
+		var pid int
+		if err := conn.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1, 5000)", pid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ImportZip(ctx, "npm", bytes.NewReader(data), int64(len(data)), "etag-1"); !errors.Is(err, db.ErrLockLost) {
+			t.Errorf("import after the lock was lost: %v, want ErrLockLost", err)
+		}
+		return nil
+	})
+	if _, err := st.GetAdvisory(ctx, "CVE-2021-23337"); !errors.Is(err, vuln.ErrNotFound) {
+		t.Errorf("advisory imported under a lost lock: %v", err)
+	}
+	// Without the lock's context, the import commits.
+	if _, err := st.ImportZip(ctx, "npm", bytes.NewReader(data), int64(len(data)), "etag-1"); err != nil {
+		t.Fatal(err)
 	}
 }

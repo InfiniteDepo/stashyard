@@ -101,7 +101,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	}
 	meta, _ := json.Marshal(podMeta{Podspec: spec})
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		siblings, err := h.svc.Artifacts.List(ctx, target.ID, name+"/"+version+"/", "", 10)
 		if err != nil {
 			return err

@@ -155,6 +155,40 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
+  ha-failover:
+    # A PostgreSQL failover under load (requirements §5, §13 layer 7): the HA stack with a streaming standby
+    # (test/ha/failover), whose standby is promoted after the primary is demoted but left running (fence) or
+    # killed (crash). TestDatabaseFailover in test/ha.
+    name: HA database failover (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fence, crash]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Start the compose stack with a streaming standby
+        run: docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml --profile test up -d --build --wait
+        env:
+          STASHYARD_OSV_URL: ""
+          STASHYARD_TRIVY_PATH: ""
+      - name: go test -tags ha -run TestDatabaseFailover
+        run: go test -tags ha -count=1 -v -run TestDatabaseFailover ./test/ha/...
+        env:
+          STASHYARD_HA_FAILOVER: ${{ matrix.mode }}
+      - name: Compose logs
+        if: failure()
+        run: docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml --profile test logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml --profile test down -v
+
   ha-upgrade:
     # A rolling upgrade from the latest release (the newest v* tag's published image) to this change, under load
     # (requirements §13 layer 7): scripts/ha-upgrade.sh. Before the first release, from the PR's target (or the
@@ -474,6 +508,8 @@ jobs:
         run: |
           helm lint --strict deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
+      - name: Scheduling defaults (soft anti-affinity, spread across nodes and zones) render, and values replace them
+        run: scripts/check-helm-defaults.sh
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
       - name: ct lint (Chart.yaml schema, YAML lint, helm lint with each ci/*-values.yaml)
         run: ct lint --config deploy/helm/ct.yaml

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/cache"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -59,8 +60,11 @@ func (s *Store) Box() *secret.Box { return s.box }
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 	r, ok := s.cache.Get(name)
 	if !ok {
-		var err error
-		if r, err = s.load(ctx, s.pool, name); err != nil {
+		err := db.Retry(ctx, s.pool, func() (err error) {
+			r, err = s.load(ctx, s.pool, name)
+			return err
+		})
+		if err != nil {
 			return nil, err
 		}
 		s.cache.Set(name, r)

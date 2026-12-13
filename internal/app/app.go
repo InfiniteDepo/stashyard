@@ -454,7 +454,7 @@ func (a *App) enqueue(kind string) {
 // bootstrapAdmin creates the configured initial admin if no enabled admin exists, once across the cluster.
 func (a *App) bootstrapAdmin(ctx context.Context) error {
 	ia := a.Config.Auth.InitialAdmin
-	return db.WithLock(ctx, a.Pool, db.LockKey("bootstrap-admin"), func(*pgxpool.Conn) error {
+	return db.WithLock(ctx, a.Pool, db.LockKey("bootstrap-admin"), func(ctx context.Context, _ *pgxpool.Conn) error {
 		n, err := a.IAM.CountAdmins(ctx)
 		if err != nil || n > 0 {
 			return err
@@ -469,6 +469,11 @@ func (a *App) bootstrapAdmin(ctx context.Context) error {
 		switch {
 		case errors.Is(err, iam.ErrNotFound):
 			_, err = a.IAM.CreateUser(ctx, iam.NewUser{Username: ia.Username, Password: ia.Password, Admin: true})
+			if errors.Is(err, iam.ErrExists) {
+				// Created meanwhile by another node, whose lock session ended in a failover while it worked: this
+				// work is not fenced, and needs not be.
+				return nil
+			}
 		case err == nil:
 			// The account exists but is not an enabled admin: restore it, with the configured password.
 			t := true
@@ -497,7 +502,7 @@ func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path strin
 	if err != nil {
 		return fmt.Errorf("apply %s: %w", path, err)
 	}
-	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(*pgxpool.Conn) error {
+	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(ctx context.Context, _ *pgxpool.Conn) error {
 		res, err := ap.Apply(ctx, d, "system")
 		if err != nil {
 			return fmt.Errorf("apply %s: %w", path, err)

@@ -53,8 +53,8 @@ these on every pull request; the integration job also requires 80% total coverag
 
 ### Container images in tests and CI
 
-The images that `test/clients`, `test/live` and `.github/workflows` pull are pinned by digest, with the tag kept
-alongside for readability: `node:22-bookworm-slim@sha256:<digest>`. `scripts/check-image-pins.sh` (`make
+The images that `test/clients`, `test/live`, `test/ha` and `.github/workflows` pull are pinned by digest, with the
+tag kept alongside for readability: `node:22-bookworm-slim@sha256:<digest>`. `scripts/check-image-pins.sh` (`make
 image-pins`, and the static checks in CI) fails on an image named by tag alone. A test that pulls a tag on purpose,
 such as an image it fetches through Stashyard, marks the line with the comment `image-pin: tag`.
 

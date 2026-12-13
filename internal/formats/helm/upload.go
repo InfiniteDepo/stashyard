@@ -3,6 +3,7 @@
 package helm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,7 +111,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	// The provenance file first, the archive last: versions are listed by their archive, so an interrupted upload
 	// is not listed. Uploads of a version run one at a time across the cluster.
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
 		exists := err == nil
 		switch {

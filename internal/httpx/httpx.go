@@ -12,6 +12,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/declarative"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/quota"
@@ -35,15 +36,38 @@ type ErrorBody struct {
 // without details.
 func Error(w http.ResponseWriter, log *slog.Logger, err error) {
 	status := Status(err)
-	msg := err.Error()
-	if status == http.StatusInternalServerError {
-		log.Error("request failed", "err", err)
-		msg = "internal error"
-	}
+	msg := Message(w, log, status, err)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="stashyard"`)
 	}
 	JSON(w, status, ErrorBody{Error: msg})
+}
+
+// Unavailable is the message of every 503: the database cannot serve requests for now (a failover). The error
+// itself, which may name database hosts and addresses, is logged and never sent.
+const Unavailable = "service temporarily unavailable; retry shortly"
+
+// RetryAfter is the Retry-After of a 503, in seconds: a failover takes seconds.
+const RetryAfter = "2"
+
+// Message returns what a client is told about err, answered with status: err's message for a client error, and a
+// fixed one, with err logged, for a server error. A 503 also gets Retry-After. Every error writer, including the
+// formats' own, must take its message from here, so that no server error leaks details.
+func Message(w http.ResponseWriter, log *slog.Logger, status int, err error) string {
+	switch status {
+	case http.StatusInternalServerError:
+		log.Error("request failed", "err", err)
+		return "internal error"
+	case http.StatusServiceUnavailable:
+		if db.Misconfigured(err) {
+			log.Error("request failed: cannot connect to the database (check its address, credentials and certificates)", "err", err)
+		} else {
+			log.Warn("request failed: database unavailable", "err", err)
+		}
+		w.Header().Set("Retry-After", RetryAfter)
+		return Unavailable
+	}
+	return err.Error()
 }
 
 // Status returns the HTTP status for err.
@@ -73,6 +97,8 @@ func Status(err error) int {
 		return http.StatusMethodNotAllowed
 	case errors.Is(err, remote.ErrUpstream), errors.Is(err, remote.ErrAuth):
 		return http.StatusBadGateway
+	case db.Unavailable(err): // a failover: clients and proxies retry a 503
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }

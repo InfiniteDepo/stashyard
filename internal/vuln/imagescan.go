@@ -258,7 +258,7 @@ func (s *contentScans) scanOnce(ctx context.Context, digest string, run scanRun)
 		if err != nil {
 			return scanOutcome{}, err
 		}
-		acquired, err := db.TryLock(ctx, s.pool, key, func(conn *pgxpool.Conn) error {
+		acquired, err := db.TryLock(ctx, s.pool, key, func(ctx context.Context, conn *pgxpool.Conn) error {
 			var ok bool
 			if f, _, ok, err = s.stored(ctx, conn, digest); err != nil || ok {
 				return err
@@ -301,7 +301,7 @@ func (s *contentScans) refresh(digest string, run scanRun) {
 			return
 		}
 		defer release()
-		if _, err := db.TryLock(ctx, s.pool, db.LockKey(s.kind+"scan", digest), func(conn *pgxpool.Conn) error {
+		if _, err := db.TryLock(ctx, s.pool, db.LockKey(s.kind+"scan", digest), func(ctx context.Context, conn *pgxpool.Conn) error {
 			if _, stale, ok, err := s.stored(ctx, conn, digest); err != nil || (ok && !stale) {
 				return err
 			}

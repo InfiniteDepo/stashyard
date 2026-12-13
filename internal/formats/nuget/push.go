@@ -99,7 +99,8 @@ func (h *handler) push(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 	// The .nuspec first, the .nupkg last: versions are listed by their .nupkg, so an interrupted push is not
 	// listed, and the next one finishes it. Pushes of a version run one at a time across the cluster.
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
 		switch {
 		case err == nil && old.Digest == digest:

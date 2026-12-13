@@ -358,7 +358,7 @@ func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist string
 	if !write {
 		return d, nil
 	}
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
 		st, ok, err := read()
 		if err != nil {
 			return err

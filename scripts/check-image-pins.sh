@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Fails if test/clients, test/live or .github/workflows pull a container image by tag alone: every image reference
-# there carries its digest, image:tag@sha256:<digest> (CONTRIBUTING.md says how to bump one). It looks at
+# Fails if test/clients, test/live, test/ha or .github/workflows pull a container image by tag alone: every image
+# reference there carries its digest, image:tag@sha256:<digest> (CONTRIBUTING.md says how to bump one). It looks at
 #
 #   - shell assignments of an image (NODE=node:22-bookworm-slim) and Go string constants named *Image;
 #   - FROM lines (Dockerfiles, and Dockerfiles built from Go strings);
@@ -27,7 +27,7 @@ rules=(
 	-e "^[[:space:]-]*(image|container):[[:space:]]*[\"']?${REF}${END}"
 )
 
-hits=$(git ls-files -z -- test/clients test/live .github/workflows | while IFS= read -r -d '' file; do
+hits=$(git ls-files -z -- test/clients test/live test/ha .github/workflows | while IFS= read -r -d '' file; do
 	# Blank out what is skipped, keeping the line numbers.
 	sed -E -e '/image-pin: tag/s/.*//' -e 's/^[[:space:]]*(#|\/\/).*//' -e 's/FROM[[:space:]]+scratch//' \
 		-e 's/(^|[[:space:]"=])stashyard[a-z0-9-]*:[A-Za-z0-9._-]+/\1/g' "$file" |

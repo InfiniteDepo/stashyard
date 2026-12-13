@@ -86,6 +86,7 @@ nav:
       - Send repository events to webhooks: how-to/webhooks.md
       - Build info and promotion: how-to/builds.md
       - Observability: observability.md
+      - High availability: ha.md
       - Performance: performance.md
   - Formats:
       - Generic files: formats/generic.md

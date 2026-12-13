@@ -119,7 +119,12 @@ func TestReadAfterWriteAcrossNodes(t *testing.T) {
 
 // TestSingleFlightThroughTwoNodes: 10 clients through both nodes ask for one uncached upstream file at once; the
 // upstream sees one request.
-func TestSingleFlightThroughTwoNodes(t *testing.T) {
+func TestSingleFlightThroughTwoNodes(t *testing.T) { checkSingleFlight(t) }
+
+// checkSingleFlight asks for one uncached upstream file through both nodes at once and checks the upstream sees
+// one request.
+func checkSingleFlight(t *testing.T) {
+	t.Helper()
 	payload := bytes.Repeat([]byte("x"), 1<<20)
 	file := unique("big") + ".bin"
 	if code, b := do(t, "PUT", upstream+"/_seed/"+file+"?delay=500ms", bytes.NewReader(payload), nil); code != 204 {
@@ -203,7 +208,12 @@ func TestNodeKilledMidUpload(t *testing.T) {
 
 // TestCleanupRunsOncePerRepository: both nodes are asked to run the same repository's cleanup at the same time,
 // repeatedly. Runs never overlap, so every artifact is deleted exactly once and no run fails.
-func TestCleanupRunsOncePerRepository(t *testing.T) {
+func TestCleanupRunsOncePerRepository(t *testing.T) { checkCleanupRunsOnce(t) }
+
+// checkCleanupRunsOnce runs one repository's cleanup from both nodes at once, repeatedly, and checks the runs never
+// overlapped.
+func checkCleanupRunsOnce(t *testing.T) {
+	t.Helper()
 	repo := unique("cleanup")
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local",
 		"cleanup":{"default":{"action":"cleanup","keepLatest":1}}}`, repo))

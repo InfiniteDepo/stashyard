@@ -7,6 +7,8 @@ package metrics
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/infinitedepo/stashyard/internal/db"
 )
 
 const namespace = "stashyard"
@@ -211,4 +213,5 @@ var all = []prometheus.Collector{
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
+	db.Retries, db.PoolResets,
 }

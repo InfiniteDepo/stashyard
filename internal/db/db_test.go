@@ -95,7 +95,7 @@ func TestLocks(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 5 {
 		wg.Go(func() {
-			err := db.WithLock(ctx, pool, key, func(*pgxpool.Conn) error {
+			err := db.WithLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error {
 				n := inside.Add(1)
 				if n > maxInside.Load() {
 					maxInside.Store(n)
@@ -118,21 +118,21 @@ func TestLocks(t *testing.T) {
 	held := make(chan struct{})
 	release := make(chan struct{})
 	go func() {
-		_ = db.WithLock(ctx, pool, key, func(*pgxpool.Conn) error {
+		_ = db.WithLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error {
 			close(held)
 			<-release
 			return nil
 		})
 	}()
 	<-held
-	got, err := db.TryLock(ctx, pool, key, func(*pgxpool.Conn) error { return nil })
+	got, err := db.TryLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error { return nil })
 	if err != nil || got {
 		t.Errorf("TryLock while held = %v, %v; want false, nil", got, err)
 	}
 	close(release)
 	time.Sleep(50 * time.Millisecond)
 	ran := false
-	got, err = db.TryLock(ctx, pool, key, func(*pgxpool.Conn) error { ran = true; return nil })
+	got, err = db.TryLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error { ran = true; return nil })
 	if err != nil || !got || !ran {
 		t.Errorf("TryLock after release = %v, %v (ran %v)", got, err, ran)
 	}
