@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"golang.org/x/mod/module"
-
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
@@ -63,63 +61,43 @@ func FuzzCheckZip(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) { _, _ = check(b) })
 }
 
-// FuzzRequestPath reads a request path as ServeHTTP does: <module>/@v/<file>, <module>/@latest or sumdb/<db>/<path>.
+// FuzzRequestPath reads a request path as ServeHTTP does (parseRequest), and names the module's files from it.
 func FuzzRequestPath(f *testing.F) {
 	for _, s := range []string{"github.com/!azure/sdk/@v/v1.0.0.zip", "example.org/hello/@v/list", "example.org/hello/@latest",
-		"example.org/hello/@v/v0.0.0-20260101000000-abcdefabcdef.info", "example.org/hello/v2/@v/v2.0.0+incompatible.mod",
-		"sumdb/sum.golang.org/lookup/github.com/!azure/x@v1.0.0", "sumdb/sum.golang.org/tile/8/0/x123/456"} {
+		"example.org/hello/@v/v0.0.0-20260101000000-abcdefabcdef.info", "example.org/hello/v2/@v/v2.0.0+incompatible.mod"} {
+		if _, err := parseRequest(s); err != nil {
+			f.Fatalf("the seed %s does not parse: %v", s, err)
+		}
 		f.Add(s)
 	}
+	f.Add("sumdb/sum.golang.org/lookup/github.com/!azure/x@v1.0.0")
 	f.Fuzz(func(t *testing.T, rest string) {
-		if _, p, ok := strings.Cut(strings.TrimPrefix(rest, "sumdb/"), "/"); strings.HasPrefix(rest, "sumdb/") && ok {
-			_ = sumdbPathRE.MatchString(p)
-			return
-		}
-		var escMod, file string
-		if i := strings.Index(rest, "/@v/"); i > 0 {
-			escMod, file = rest[:i], rest[i+len("/@v/"):]
-		} else if m, ok := strings.CutSuffix(rest, "/@latest"); ok && m != "" {
-			escMod, file = m, "@latest"
-		} else {
-			return
-		}
-		path, err := module.UnescapePath(escMod)
-		if err == nil {
-			err = module.CheckPath(path)
-		}
+		req, err := parseRequest(rest)
 		if err != nil {
 			return
 		}
-		m := mod{path: path, esc: escMod}
-		_ = m.folder()
-		ext := file[strings.LastIndexByte(file, '.')+1:]
-		if i := strings.LastIndexByte(file, '.'); i <= 0 || !slices.Contains([]string{"info", "mod", "zip"}, ext) {
+		_ = req.m.folder()
+		if req.version == "" {
+			if req.file != "list" && req.file != "@latest" {
+				t.Errorf("parseRequest(%q) = %+v: a file without a version", rest, req)
+			}
 			return
 		}
-		version, err := module.UnescapeVersion(strings.TrimSuffix(file, "."+ext))
-		if err != nil {
-			return
-		}
-		if canonical(version) {
-			_ = m.purl(version)
-			if p := m.file(version, "."+ext); !strings.HasPrefix(p, escMod+"/@v/") {
-				t.Errorf("m.file(%q) = %q", version, p)
+		if canonical(req.version) {
+			_ = req.m.purl(req.version)
+			if p := req.m.file(req.version, "."+req.ext); !strings.HasPrefix(p, req.m.esc+"/@v/") {
+				t.Errorf("m.file(%q) = %q", req.version, p)
 			}
 		}
 	})
 }
 
-// FuzzVersionList reads an upstream's version list (@v/list) as versions does, and picks @latest from it.
+// FuzzVersionList reads an upstream's version list (@v/list) as a remote does (parseList), and picks @latest from it.
 func FuzzVersionList(f *testing.F) {
 	f.Add([]byte("v1.2.0\nv1.10.0\nv2.0.0-rc1\nv1.9.9-0.20260101000000-abcdefabcdef\n"))
 	f.Add([]byte("v0.0.0-20260101000000-abcdefabcdef\r\nv2.0.0+incompatible\nmaster\n\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		var vs []string
-		for _, line := range strings.Split(string(b), "\n") {
-			if v := strings.TrimSpace(line); canonical(v) {
-				vs = append(vs, v)
-			}
-		}
+		vs := parseList(b)
 		if latest := pickLatest(vs); (latest == "") != (len(vs) == 0) || (latest != "" && !slices.Contains(vs, latest)) {
 			t.Errorf("pickLatest(%q) = %q", vs, latest)
 		}

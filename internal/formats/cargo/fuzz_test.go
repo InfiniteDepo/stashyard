@@ -25,6 +25,23 @@ const fuzzPublishMeta = `{"name":"my-crate","vers":"1.0.0+build.1","features":{"
 	{"name":"serde_json","version_req":"^1","optional":true,"default_features":true,"kind":"normal","explicit_name_in_toml":"json_lib"},
 	{"name":"tempfile","version_req":"^3","default_features":true,"kind":"dev"}],"description":"d","license":"MIT","links":null,"rust_version":"1.70"}`
 
+// FuzzIndex reads an upstream's index file for a crate as a remote does (parseIndex). testdata/fuzz/FuzzIndex
+// holds a real file from index.crates.io.
+func FuzzIndex(f *testing.F) {
+	entry := `{"name":"my_crate","vers":"1.0.0+build.1","deps":[],"cksum":"` + strings.Repeat("ab", 32) + `","features":{},"yanked":false}`
+	if ls := parseIndex([]byte(entry+"\n\n{not json}\n"), "my_crate"); len(ls) != 1 || ls[0].vers != "1.0.0" {
+		f.Fatalf("the seed index does not read: %+v", ls)
+	}
+	f.Add([]byte(entry+"\n"), "my_crate")
+	f.Fuzz(func(t *testing.T, b []byte, name string) {
+		for _, l := range parseIndex(b, name) {
+			if len(l.cksum) != 64 || l.vers == "" {
+				t.Errorf("parseIndex kept %+v", l)
+			}
+		}
+	})
+}
+
 // FuzzPublishMeta reads the JSON part of a cargo publish request as publish does.
 func FuzzPublishMeta(f *testing.F) {
 	var pm publishMeta

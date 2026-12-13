@@ -81,7 +81,9 @@ func TestRemoteIncludeExclude(t *testing.T) {
 		{"docker", "", []string{"library/blocked/**"}, func(r, host string) []filterProbe {
 			b := "/v2/" + r + "/library/blocked/"
 			return []filterProbe{get(b + "manifests/latest"),
-				{method: "GET", path: b + "tags/list", want: 200, wantBody: `"tags":[]`}, // tags/list lists cached tags
+				// A tag list answers 200 with the cached tags (none) whether or not the upstream was asked, so for
+				// this probe it is the check after the probes, that the upstream was never asked, that matters.
+				{method: "GET", path: b + "tags/list", want: 200, wantBody: `"tags":[]`},
 				get(b + "blobs/sha256:" + strings.Repeat("ab", 32))}
 		}},
 		{"apt", "", []string{"pool/main/b/blocked/**"}, func(r, host string) []filterProbe {

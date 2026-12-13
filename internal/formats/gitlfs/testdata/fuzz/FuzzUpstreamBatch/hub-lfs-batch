@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13\",\"size\":1,\"authenticated\":true,\"actions\":{\"download\":{\"href\":\"https://us.aws.cdn.hf.co/xet-bridge-us/621ffdc136468d709f17ba4c/75402e74462600f62ca4a08b91c9218f36075860d5f6d7eb07f4c29ed7fa4ad6?X-Amz-Signature=redacted\"}}},{\"oid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":1,\"error\":{\"code\":404,\"message\":\"Object does not exist\"}}]}")

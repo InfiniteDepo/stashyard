@@ -101,28 +101,18 @@ func FuzzParsePublish(f *testing.F) {
 	})
 }
 
-// FuzzPackument reads an upstream packument as remotePackument does and renders it.
+// FuzzPackument reads an upstream packument as a remote does (parseUpstreamDoc, packumentOf) and renders it.
 func FuzzPackument(f *testing.F) {
 	f.Add([]byte(`{"name":"hello","dist-tags":{"latest":"1.0.0","beta":"2.0.0-beta.1","gone":"9.9.9"},` +
 		`"versions":{"1.0.0":{"name":"hello","version":"1.0.0","dist":{"tarball":"https://registry.example.org/hello/-/hello-1.0.0.tgz"}},` +
 		`"2.0.0-beta.1":{"name":"hello","version":"2.0.0-beta.1","dist":"x"}},"time":{"created":"2026-01-01T00:00:00Z","1.0.0":"2026-01-01T00:00:00Z"}}`))
 	f.Add([]byte(`{"name":"@scope/pkg","versions":{"1.0.0":{}}}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		var doc upstreamDoc
-		if json.Unmarshal(b, &doc) != nil || !validName(doc.Name) {
+		doc, err := parseUpstreamDoc(b)
+		if err != nil || !validName(doc.Name) {
 			return
 		}
-		pk := newPackument(doc.Name)
-		for v, d := range doc.Versions {
-			pk.Versions[v] = d
-		}
-		for k, v := range doc.DistTags {
-			pk.DistTags[k] = v
-		}
-		for k, v := range doc.Time {
-			pk.Times[k] = v
-		}
-		pk.fixTags()
+		pk := packumentOf(doc.Name, doc)
 		if len(pk.Versions) > 0 && pk.Versions[pk.DistTags["latest"]] == nil {
 			t.Errorf("latest is %q, not a version", pk.DistTags["latest"])
 		}

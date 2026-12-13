@@ -101,7 +101,8 @@ func TestCleanupCriteria(t *testing.T) {
 		}
 		aged(t, "idle", map[string]int{"never.tgz": 40, "used.tgz": 40, "stale.tgz": 60})
 		download(t, "idle", "used.tgz")
-		exec(t, `UPDATE artifacts SET last_downloaded_at = now() - interval '45 days' WHERE path = 'stale.tgz'`)
+		exec(t, `UPDATE artifacts SET last_downloaded_at = now() - interval '45 days'
+			WHERE path = 'stale.tgz' AND repository_id = (SELECT id FROM repositories WHERE name = 'idle')`)
 		// fresh.tgz was never downloaded but uploaded now: idle time counts from the upload.
 		check(t, "idle", all, map[string]string{"never.tgz": "never downloaded", "stale.tgz": "not downloaded for 45d"}, nil)
 	})
