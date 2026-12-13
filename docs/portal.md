@@ -38,7 +38,8 @@ directory accounts too.
 
 ## Uploads
 
-The Upload tab sends files the way each format stores them, and checks the file type before sending:
+The Upload tab sends files the way each format stores them, and checks the file type before sending. Each format
+describes its own upload plan to the portal (`GET /api/v1/formats/{name}`):
 
 | Formats | How | What you fill in |
 | --- | --- | --- |

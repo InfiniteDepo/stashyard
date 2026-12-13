@@ -44,7 +44,7 @@ type detail struct {
 // sortVersions orders versions highest first.
 func sortVersions(vs []listed) {
 	slices.SortStableFunc(vs, func(a, b listed) int {
-		c, _ := vuln.CompareVersions(semver, b.Version, a.Version)
+		c, _ := vuln.SemVer(b.Version, a.Version) // collection versions are semantic versions
 		return c
 	})
 }

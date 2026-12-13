@@ -4,7 +4,8 @@
 // Each shows where its value comes from and can be reset to the configuration.
 import { useState, type FormEvent } from "react";
 import { api, apiPath } from "../api";
-import { Await, Badge, Check, Notice, SelectField, TextField, confirmed } from "../components";
+import { Badge, SeverityChip, severities } from "../chips";
+import { Await, Check, Notice, SelectField, TextField, confirmed } from "../components";
 import { date } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { VulnPolicy } from "../types";
@@ -28,8 +29,6 @@ export interface Settings {
   tokenPolicy: Setting<TokenPolicy>;
 }
 
-const severities = ["critical", "high", "medium", "low", "unknown"];
-
 /** Shows a Go duration ("8760h0m0s") in whole days when it is a number of days ("365d"). */
 export function days(d: string): string {
   const m = /^(\d+)h0m0s$/.exec(d);
@@ -41,13 +40,17 @@ function Source<T>({ s, onReset, busy }: { s: Setting<T>; onReset: () => void; b
   if (s.source === "config") {
     return (
       <p>
-        <Badge>from configuration</Badge> Saving here overrides the configuration file on every node.
+        <Badge icon="file">from configuration</Badge> Saving here overrides the configuration file on every
+        node.
       </p>
     );
   }
   return (
     <p>
-      <Badge kind="warn">changed at run time</Badge> by {s.updatedBy || "unknown"}
+      <Badge tone="warning" icon="settings">
+        changed at run time
+      </Badge>{" "}
+      by {s.updatedBy || "unknown"}
       {s.updatedAt && <> on {date(s.updatedAt)}</>}; it overrides the configuration file.{" "}
       <button type="button" disabled={busy} onClick={onReset}>
         Reset to configuration
@@ -277,7 +280,7 @@ function VulnPolicyForm({
         {severities.map((sev) => (
           <Check
             key={sev}
-            label={sev}
+            label={<SeverityChip severity={sev} />}
             checked={d.severities.includes(sev)}
             onChange={(e) =>
               setD({

@@ -15,13 +15,6 @@ func FuzzParsePURL(f *testing.F) {
 	f.Fuzz(func(t *testing.T, s string) { _, _ = ParsePURL(s) })
 }
 
-func FuzzParseCondaVersion(f *testing.F) {
-	for _, s := range []string{"1.2.3", "1.0rc1", "2!1.0.post1", "1.0_dev", ""} {
-		f.Add(s)
-	}
-	f.Fuzz(func(t *testing.T, s string) { _, _ = parseCondaVersion(s) })
-}
-
 // FuzzOSVRecord decodes an OSV record as the feed import does, rates it, and matches a version against each
 // affected package (Affected.Match, and through it matchRange).
 func FuzzOSVRecord(f *testing.F) {

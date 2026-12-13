@@ -3,18 +3,8 @@
 import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
-import {
-  Await,
-  Badge,
-  Check,
-  Empty,
-  Notice,
-  Page,
-  SelectField,
-  Table,
-  TextField,
-  confirmed,
-} from "../components";
+import { Badge } from "../chips";
+import { Await, Check, Empty, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
 import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import type { Token } from "../types";
@@ -57,7 +47,7 @@ function TokenTable({
               {t.readOnly && (
                 <>
                   {" "}
-                  <Badge>read-only</Badge>
+                  <Badge icon="eye">read-only</Badge>
                 </>
               )}
             </td>

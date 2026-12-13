@@ -23,4 +23,10 @@ func TestRegisteredPURLTypes(t *testing.T) {
 	if got := vuln.PURLTypes(); !maps.Equal(got, want) {
 		t.Errorf("registered package URL types = %v, want %v", got, want)
 	}
+	// Each type's ecosystem orders its versions with a comparer registered for it, not the fallback.
+	for typ, eco := range want {
+		if _, ok := vuln.LookupEcosystem(eco); eco != "release" && !ok {
+			t.Errorf("package URL type %s: ecosystem %s has no registered ordering", typ, eco)
+		}
+	}
 }

@@ -468,7 +468,7 @@ jobs:
         run: |
           docker build -q -t stashyard:ci .
           kind load docker-image stashyard:ci --name stashyard
-      - name: ct install (install with each ci/*-values.yaml in a fresh namespace, helm test, uninstall)
+      - name: ct install (each ci/*-values.yaml, Azure via Azurite and S3 via MinIO, in a fresh namespace; helm test with upload and download; uninstall)
         run: ct install --config deploy/helm/ct.yaml
       - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
         run: test/k8s/smoke.sh

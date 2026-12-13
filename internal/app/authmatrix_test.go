@@ -145,6 +145,7 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/users/{name}":                {class: adminOnly},
 	"PUT /api/v1/users/{name}/password":          {class: adminOnly},
 	"GET /api/v1/system/info":                    {class: public, note: "version and formats, for the portal and clients"},
+	"GET /api/v1/formats/{name}":                 {class: public, path: "/api/v1/formats/generic", note: "how the portal uploads, per format"},
 	"GET /api/v1/system/jobs":                    {class: adminOnly},
 	"GET /api/v1/system/nodes":                   {class: adminOnly},
 	"GET /api/v1/system/storage":                 {class: adminOnly},

@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -283,7 +282,9 @@ type Remote struct {
 	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
 }
 
-// Default returns the built-in defaults.
+// Default returns the built-in defaults. The default OSV feeds are the ecosystems the package formats register at
+// init time (vuln.DefaultFeeds), so the binary must import internal/formats/all (the app does) before calling it;
+// without the formats, only the built-in Hex feed is on.
 func Default() Config {
 	return Config{
 		Server: Server{
@@ -312,7 +313,7 @@ func Default() Config {
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
-			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
+			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: vuln.DefaultFeeds(), RefreshInterval: time.Hour},
 			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
 				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
 				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,
