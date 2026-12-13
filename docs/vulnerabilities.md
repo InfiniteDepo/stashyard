@@ -248,9 +248,16 @@ permission covers only some paths of the repository gets reports and SBOMs of th
 store themselves; open the artifact in its member.
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
-([OpenAPI](api.md)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
-report beyond that. Blocked and reported downloads (not `HEAD` requests) are recorded as events
-(`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
+([OpenAPI](api.md)). The CSV report and SBOMs cover every artifact, however many: the server streams them as it
+reads the artifacts, a page at a time, so their memory does not grow with the repository (a large CycloneDX SBOM
+keeps the components each vulnerability affects in a temporary file under `TMPDIR` until it writes the
+vulnerabilities, which come after all components). A failure before the download starts is an ordinary error
+response; one after it has started cannot change the `200` status, so the server aborts the connection (HTTP/1.1)
+or resets the stream (HTTP/2), and clients report an incomplete transfer rather than a short file that looks
+complete: curl fails with exit code 18 over HTTP/1.1 or 92 over HTTP/2, and `stashyard admin vuln report` and
+`vuln sbom` fail with `unexpected EOF` or a stream error.
+
+Blocked and reported downloads (not `HEAD` requests) are recorded as events (`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
 of a repository see its events without the user and IP address; admins and the repository's managers see those
 too. Deleting a repository deletes its exceptions. A virtual repository's report
 and SBOM cover the artifacts it stores itself (cached remote content), not its members'.

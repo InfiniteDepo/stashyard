@@ -93,7 +93,7 @@ func TestReportGolden(t *testing.T) {
 	sbomOf := func(rp *repo.Repository, format string, f ReportFilter) func(*bytes.Buffer) error {
 		return func(buf *bytes.Buffer) error { return g.WriteSBOM(ctx, buf, rp, format, f) }
 	}
-	for name, write := range map[string]func(*bytes.Buffer) error{
+	cases := map[string]func(*bytes.Buffer) error{
 		"report.csv":                     csvOf(golden, ReportFilter{}),
 		"report-failed.csv":              csvOf(golden, ReportFilter{FailedOnly: true}),
 		"report-readable.csv":            csvOf(golden, ReportFilter{Readable: notB}),
@@ -107,32 +107,45 @@ func TestReportGolden(t *testing.T) {
 		"sbom-spdx-path.json":            sbomOf(golden, SPDX, ReportFilter{Path: "a/-/a-1.0.0.tgz"}),
 		"sbom-spdx-empty.json":           sbomOf(empty, SPDX, ReportFilter{}),
 		"sbom-spdx-package-version.json": sbomOf(golden, SPDX, ReportFilter{Package: "pkg:npm/@scope/b@2.0.0"}),
-	} {
-		var buf bytes.Buffer
-		if err := write(&buf); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		file := filepath.Join("testdata", "reports", name)
-		if *updateGolden {
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, buf.Bytes(), 0o644); err != nil { //nolint:gosec // G306: test data
-				t.Fatal(err)
-			}
-			continue
-		}
-		want, err := os.ReadFile(file) //nolint:gosec // G304: a fixed test file
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(buf.Bytes(), want) {
-			t.Errorf("%s differs from the golden file:\n%s", name, buf.Bytes())
+	}
+	// Once with the affected components of CycloneDX vulnerabilities in memory, once with each in the spool file.
+	defer func(n int) { affectSpoolMemory = n }(affectSpoolMemory)
+	for _, spool := range []int{affectSpoolMemory, 1} {
+		affectSpoolMemory = spool
+		for name, write := range cases {
+			checkGolden(t, name, write)
 		}
 	}
 	for _, f := range []ReportFilter{{Package: "pkg:npm/nothing"}, {Path: "nothing.tgz"}, {Path: "@scope/b/-/b-2.0.0.tgz", Readable: notB}} {
-		if err := g.WriteSBOM(ctx, &bytes.Buffer{}, golden, CycloneDX, f); err != ErrNoMatch { //nolint:errorlint // the sentinel itself
-			t.Errorf("SBOM of %+v: %v, want ErrNoMatch", f, err)
+		var buf bytes.Buffer
+		if err := g.WriteSBOM(ctx, &buf, golden, CycloneDX, f); err != ErrNoMatch || buf.Len() != 0 { //nolint:errorlint // the sentinel itself
+			t.Errorf("SBOM of %+v: %v after %d bytes, want ErrNoMatch before any", f, err, buf.Len())
 		}
+	}
+}
+
+// checkGolden compares what write writes with testdata/reports/name, or with -update rewrites that file.
+func checkGolden(t *testing.T, name string, write func(*bytes.Buffer) error) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := write(&buf); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	file := filepath.Join("testdata", "reports", name)
+	if *updateGolden {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, buf.Bytes(), 0o644); err != nil { //nolint:gosec // G306: test data
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(file) //nolint:gosec // G304: a fixed test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("%s differs from the golden file:\n%s", name, buf.Bytes())
 	}
 }

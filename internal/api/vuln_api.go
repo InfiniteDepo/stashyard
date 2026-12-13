@@ -3,9 +3,10 @@
 package api
 
 import (
-	"bytes"
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -461,19 +462,10 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if format == "csv" {
-		all, err := a.Vuln.ReportAll(r.Context(), rp, filter)
-		if err != nil {
-			a.fail(w, err)
-			return
-		}
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
-		var buf bytes.Buffer
-		if err := vuln.WriteReportCSV(&buf, all); err != nil {
-			a.fail(w, err)
-			return
-		}
-		_, _ = w.Write(buf.Bytes())
+		a.stream(w, r, func(h http.Header) {
+			h.Set("Content-Type", "text/csv; charset=utf-8")
+			h.Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
+		}, func(out io.Writer) error { return a.Vuln.WriteReport(r.Context(), out, rp, filter) })
 		return
 	}
 	rows, err := a.Vuln.Report(r.Context(), rp, q.Get("after"), limit, filter)
@@ -578,11 +570,6 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	var buf bytes.Buffer
-	if err := a.Vuln.WriteSBOM(r.Context(), &buf, rp, format, filter); err != nil {
-		a.fail(w, err)
-		return
-	}
 	ctype := "application/vnd.cyclonedx+json"
 	if format == vuln.SPDX {
 		ctype = "application/spdx+json"
@@ -591,7 +578,52 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	if subject := filter.Path + filter.Package; subject != "" {
 		file += "-" + sbomFileName.ReplaceAllString(subject, "_")
 	}
-	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
-	_, _ = w.Write(buf.Bytes())
+	a.stream(w, r, func(h http.Header) {
+		h.Set("Content-Type", ctype)
+		h.Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
+	}, func(out io.Writer) error { return a.Vuln.WriteSBOM(r.Context(), out, rp, format, filter) })
+}
+
+// stream serves a download that write produces as it goes (a report or SBOM of any size). The status and headers
+// are sent with the first buffered bytes, so an error before then is an ordinary error response. An error after
+// them can no longer change the status: the handler aborts the response instead, so the client sees a broken
+// transfer (no final chunk with HTTP/1.1, a reset stream with HTTP/2), never a short file that looks complete.
+func (a *api) stream(w http.ResponseWriter, r *http.Request, headers func(http.Header), write func(io.Writer) error) {
+	sw := &startWriter{w: w, headers: headers}
+	bw := bufio.NewWriterSize(sw, 64<<10)
+	err := write(bw)
+	if err == nil {
+		err = bw.Flush()
+	}
+	if err == nil {
+		sw.start() // an empty body: send the headers anyway
+		return
+	}
+	if !sw.started {
+		a.fail(w, err)
+		return
+	}
+	if r.Context().Err() == nil {
+		a.Log.Warn("download aborted after it started", "path", r.URL.Path, "err", err)
+	}
+	panic(http.ErrAbortHandler)
+}
+
+// startWriter sets the response headers before its first write.
+type startWriter struct {
+	w       http.ResponseWriter
+	headers func(http.Header)
+	started bool
+}
+
+func (s *startWriter) start() {
+	if !s.started {
+		s.started = true
+		s.headers(s.w.Header())
+	}
+}
+
+func (s *startWriter) Write(p []byte) (int, error) {
+	s.start()
+	return s.w.Write(p)
 }
