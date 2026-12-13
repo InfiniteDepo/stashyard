@@ -244,7 +244,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 		return err
 	})
-	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Settings: a.Settings}
+	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Settings: a.Settings,
+		Audit: func(ctx context.Context, actor, action, target string, details map[string]any) {
+			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
+		}}
 
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
@@ -297,12 +300,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
-		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
+		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
 				return nil, err
 			}
-			return applier.Apply(ctx, d)
+			return applier.Apply(ctx, d, actor)
 		},
 	})
 	portal.Register(a.Server.Mux())
@@ -395,7 +398,7 @@ func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path strin
 		return fmt.Errorf("apply %s: %w", path, err)
 	}
 	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(*pgxpool.Conn) error {
-		res, err := ap.Apply(ctx, d)
+		res, err := ap.Apply(ctx, d, "system")
 		if err != nil {
 			return fmt.Errorf("apply %s: %w", path, err)
 		}

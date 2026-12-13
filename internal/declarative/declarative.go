@@ -85,11 +85,14 @@ type Applier struct {
 	Repos *repo.Store
 	// Settings saves the document's settings; a document with settings is refused without it.
 	Settings *settings.Store
+	// Audit records a changed setting, with the value before and after, like a change in the portal.
+	Audit func(ctx context.Context, actor, action, target string, details map[string]any)
 }
 
 // Apply applies d in dependency order: groups, service accounts, repositories (virtual ones last), permission
-// targets, then trust rules. It stops at the first error; what was applied before it stays applied.
-func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
+// targets, trust rules, then settings. It stops at the first error; what was applied before it stays applied.
+// actor names who applied it, for the audit log.
+func (a *Applier) Apply(ctx context.Context, d *Document, actor string) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
 	order, err := repositoryOrder(d.Repositories)
 	if err != nil {
@@ -185,14 +188,23 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		note(created, "ciTrust", t.Name)
 	}
 	for _, s := range sets {
-		cur, err := a.Settings.Get(s.key)
+		before, err := a.Settings.Get(s.key)
 		if err != nil {
 			return res, err
 		}
-		if err := a.Settings.Put(ctx, s.key, s.value, "config as code"); err != nil {
+		changed, err := a.Settings.Put(ctx, s.key, s.value, actor+" (config as code)")
+		if err != nil {
 			return res, fmt.Errorf("setting %s: %w", s.key, err)
 		}
-		note(cur.Source == settings.SourceConfig, "setting", s.key)
+		if !changed {
+			continue // already saved with this value: neither written nor audited
+		}
+		after, _ := a.Settings.Get(s.key)
+		if a.Audit != nil {
+			a.Audit(ctx, actor, "settings.update", s.key, map[string]any{"before": before.Value, "after": after.Value,
+				"via": "config as code"})
+		}
+		note(before.Source == settings.SourceConfig, "setting", s.key)
 	}
 	return res, nil
 }

@@ -70,12 +70,15 @@ func (a *api) putSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := a.Auth.Principal(r)
-	if err := a.Settings.Put(r.Context(), key, value, p.Name()); err != nil {
+	changed, err := a.Settings.Put(r.Context(), key, value, p.Name())
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
 	after, _ := a.Settings.Get(key)
-	a.audit(r, "settings.update", key, map[string]any{"before": before.Value, "after": after.Value})
+	if changed {
+		a.audit(r, "settings.update", key, map[string]any{"before": before.Value, "after": after.Value})
+	}
 	httpx.JSON(w, http.StatusOK, after)
 }
 

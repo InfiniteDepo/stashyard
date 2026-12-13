@@ -71,9 +71,15 @@ settings:                                # override the configuration on every n
   tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: false}
 ```
 
-A setting in the document replaces the saved value as a whole; a setting left out keeps its saved value. To go
-back to the configuration file's value, reset the setting in the portal or with
-`DELETE /api/v1/system/settings/{key}`.
+A setting in the document replaces the saved value as a whole; a setting left out keeps its saved value. A change
+is audited (`settings.update`, with the value before and after, as when an admin changes it in the portal);
+applying the value already saved writes and records nothing. To go back to the configuration file's value, reset
+the setting in the portal or with `DELETE /api/v1/system/settings/{key}`.
+
+**A setting in `apply.file` wins on every start.** The file is applied each time a node starts, so a value an admin
+saved in the portal or the API since then is replaced by the file's value (and the change is audited). If settings
+should be edited in the portal, leave them out of `apply.file`; if the file should own them, treat the portal's
+editors as read-only for them.
 
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are

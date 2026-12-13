@@ -9,11 +9,17 @@ import (
 	"github.com/infinitedepo/stashyard/internal/config"
 )
 
+type auditDetails struct {
+	Before, After map[string]any
+	Via           string
+}
+
 type settingValue struct {
 	Value     map[string]any
 	Source    string
 	Config    map[string]any
 	UpdatedBy string
+	UpdatedAt string
 }
 
 // TestEditableSettings: an admin changes the API key policy and the global vulnerability policy at run time. The
@@ -48,6 +54,9 @@ func TestEditableSettings(t *testing.T) {
 	var put settingValue
 	mustDo(t, 200, "PUT", a+"/api/v1/system/settings/tokenPolicy",
 		`{"maxLifetime":"30d","defaultLifetime":"7d","allowNonExpiring":false}`, admin).json(t, &put)
+	// Saving the same value again changes nothing and is not audited (checked below).
+	mustDo(t, 200, "PUT", a+"/api/v1/system/settings/tokenPolicy",
+		`{"maxLifetime":"720h","defaultLifetime":"7d"}`, admin)
 	if put.Source != "database" || put.Value["maxLifetime"] != "720h0m0s" || put.Config["maxLifetime"] != "8760h0m0s" {
 		t.Errorf("after PUT = %+v", put)
 	}
@@ -64,15 +73,15 @@ func TestEditableSettings(t *testing.T) {
 	var audit struct {
 		Entries []struct {
 			Action, Target string
-			Details        map[string]map[string]any
+			Details        auditDetails
 		}
 	}
 	mustDo(t, 200, "GET", a+"/api/v1/audit?action=settings.update", "", admin).json(t, &audit)
 	if len(audit.Entries) != 2 || !slices.ContainsFunc(audit.Entries, func(e struct {
 		Action, Target string
-		Details        map[string]map[string]any
+		Details        auditDetails
 	}) bool {
-		return e.Target == "tokenPolicy" && e.Details["before"]["maxLifetime"] == "8760h0m0s" && e.Details["after"]["maxLifetime"] == "720h0m0s"
+		return e.Target == "tokenPolicy" && e.Details.Before["maxLifetime"] == "8760h0m0s" && e.Details.After["maxLifetime"] == "720h0m0s"
 	}) {
 		t.Errorf("audit = %+v", audit.Entries)
 	}
@@ -85,23 +94,41 @@ func TestEditableSettings(t *testing.T) {
 	}
 	waitFor(t, func() bool { return get(b)["tokenPolicy"].Source == "config" })
 	mustDo(t, 201, "POST", b+"/api/v1/tokens", `{"name":"long3","expiresIn":"60d"}`, kim)
+	audit.Entries = nil // decode afresh, not into the previous entries
 	mustDo(t, 200, "GET", a+"/api/v1/audit?action=settings.reset", "", admin).json(t, &audit)
 	if len(audit.Entries) != 1 || audit.Entries[0].Target != "tokenPolicy" {
 		t.Errorf("reset audit = %+v", audit.Entries)
 	}
 
-	// Config as code sets settings too; a document without them leaves them alone.
-	var res struct{ Created, Updated []string }
-	mustDo(t, 200, "POST", a+"/api/v1/system/apply", `
+	// Config as code sets settings too, audited like a change in the portal; applying the same value again
+	// changes nothing and is not audited.
+	doc := `
 settings:
   tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: true}
-`, admin).json(t, &res)
+`
+	var res struct{ Created, Updated []string }
+	mustDo(t, 200, "POST", a+"/api/v1/system/apply", doc, admin).json(t, &res)
 	if !slices.Contains(res.Created, "setting/tokenPolicy") {
 		t.Errorf("apply = %+v", res)
 	}
 	waitFor(t, func() bool { return get(b)["tokenPolicy"].Value["maxLifetime"] == "2160h0m0s" })
-	if v := get(b)["tokenPolicy"]; v.Value["allowNonExpiring"] != true || v.UpdatedBy != "config as code" {
-		t.Errorf("applied tokenPolicy = %+v", v)
+	applied := get(b)["tokenPolicy"]
+	if applied.Value["allowNonExpiring"] != true || applied.UpdatedBy != "bootstrap (config as code)" {
+		t.Errorf("applied tokenPolicy = %+v", applied)
+	}
+	mustDo(t, 200, "POST", a+"/api/v1/system/apply", doc, admin).json(t, &res)
+	if len(res.Created)+len(res.Updated) != 0 {
+		t.Errorf("applying the same settings again = %+v", res)
+	}
+	if again := get(a)["tokenPolicy"]; again.UpdatedAt != applied.UpdatedAt {
+		t.Errorf("applying the same settings again rewrote them: %v -> %v", applied.UpdatedAt, again.UpdatedAt)
+	}
+	audit.Entries = nil // decode afresh, not into the previous entries
+	mustDo(t, 200, "GET", a+"/api/v1/audit?action=settings.update&target=tokenPolicy", "", admin).json(t, &audit)
+	if len(audit.Entries) != 2 || audit.Entries[0].Details.Via != "config as code" ||
+		audit.Entries[0].Details.Before["maxLifetime"] != "8760h0m0s" ||
+		audit.Entries[0].Details.After["maxLifetime"] != "2160h0m0s" {
+		t.Errorf("token policy audit after apply = %+v", audit.Entries)
 	}
 	mustDo(t, 200, "POST", a+"/api/v1/system/apply", "groups: []\n", admin)
 	if v := get(a)["tokenPolicy"]; v.Source != "database" {

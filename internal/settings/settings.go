@@ -88,7 +88,8 @@ type Value struct {
 }
 
 type row struct {
-	value     json.RawMessage
+	// value is the decoded value (repo.VulnPolicy or Tokens), or nil if this version cannot read the saved one.
+	value     any
 	updatedBy string
 	updatedAt time.Time
 }
@@ -137,10 +138,16 @@ func (s *Store) Load(ctx context.Context) error {
 	loaded := map[string]row{}
 	for rows.Next() {
 		var k string
+		var raw json.RawMessage
 		var r row
-		if err := rows.Scan(&k, &r.value, &r.updatedBy, &r.updatedAt); err != nil {
+		if err := rows.Scan(&k, &raw, &r.updatedBy, &r.updatedAt); err != nil {
 			rows.Close()
 			return err
+		}
+		if v, err := decodeSaved(k, raw); err != nil {
+			s.log.Error("a saved setting cannot be read; using the configured value", "setting", k, "err", err)
+		} else {
+			r.value = v
 		}
 		loaded[k] = r
 	}
@@ -166,32 +173,41 @@ func (s *Store) Overridden() []string {
 	return out
 }
 
+// decodeSaved reads a stored value. It is lenient about unknown fields, which a newer version may have saved.
+func decodeSaved(key string, raw []byte) (any, error) {
+	switch key {
+	case VulnerabilityPolicy:
+		var p repo.VulnPolicy
+		err := json.Unmarshal(raw, &p)
+		return p, err
+	case TokenPolicy:
+		var t Tokens
+		err := json.Unmarshal(raw, &t)
+		return t, err
+	}
+	return nil, fmt.Errorf("%w: %q", ErrUnknown, key)
+}
+
+// saved returns the decoded saved value of key, if there is one this version can read.
+func (s *Store) saved(key string) (any, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, ok := s.rows[key]
+	return r.value, ok && r.value != nil
+}
+
 // VulnPolicy returns the effective global vulnerability policy.
 func (s *Store) VulnPolicy() repo.VulnPolicy {
-	s.mu.RLock()
-	r, ok := s.rows[VulnerabilityPolicy]
-	s.mu.RUnlock()
-	if ok {
-		var p repo.VulnPolicy
-		if err := json.Unmarshal(r.value, &p); err == nil {
-			return p
-		}
-		s.log.Error("a saved vulnerability policy cannot be read; using the configured one")
+	if v, ok := s.saved(VulnerabilityPolicy); ok {
+		return v.(repo.VulnPolicy)
 	}
 	return s.vuln
 }
 
 // TokenPolicy returns the effective API key policy.
 func (s *Store) TokenPolicy() iam.TokenPolicy {
-	s.mu.RLock()
-	r, ok := s.rows[TokenPolicy]
-	s.mu.RUnlock()
-	if ok {
-		var t Tokens
-		if err := json.Unmarshal(r.value, &t); err == nil {
-			return t.apply(s.tokens)
-		}
-		s.log.Error("a saved API key policy cannot be read; using the configured one")
+	if v, ok := s.saved(TokenPolicy); ok {
+		return v.(Tokens).apply(s.tokens)
 	}
 	return s.tokens
 }
@@ -250,11 +266,17 @@ func Decode(key string, raw []byte) (any, error) {
 	return nil, fmt.Errorf("%w: %q", ErrUnknown, key)
 }
 
-// Put saves a value (from Decode) for key, which then overrides the configuration on every node.
-func (s *Store) Put(ctx context.Context, key string, value any, actor string) error {
+// Put saves a value (from Decode) for key, which then overrides the configuration on every node. It reports
+// whether anything changed: saving the value already saved writes nothing and notifies no one.
+func (s *Store) Put(ctx context.Context, key string, value any, actor string) (bool, error) {
 	b, err := json.Marshal(value)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if cur, ok := s.saved(key); ok {
+		if c, err := json.Marshal(cur); err == nil && bytes.Equal(b, c) {
+			return false, nil
+		}
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
@@ -264,9 +286,9 @@ func (s *Store) Put(ctx context.Context, key string, value any, actor string) er
 		return notify.Publish(ctx, tx, Topic, key)
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.Load(ctx)
+	return true, s.Load(ctx)
 }
 
 // Reset deletes the saved value of key, so the configured one applies again. It reports whether there was one.
@@ -281,6 +303,9 @@ func (s *Store) Reset(ctx context.Context, key string) (bool, error) {
 			return err
 		}
 		deleted = tag.RowsAffected() > 0
+		if !deleted {
+			return nil
+		}
 		return notify.Publish(ctx, tx, Topic, key)
 	})
 	if err != nil {

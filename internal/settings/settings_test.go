@@ -31,8 +31,16 @@ func TestStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(ctx, settings.TokenPolicy, v, "alice"); err != nil {
+	if changed, err := s.Put(ctx, settings.TokenPolicy, v, "alice"); err != nil || !changed {
+		t.Fatalf("put = %v, %v", changed, err)
+	}
+	// The same value, written differently, changes nothing.
+	same, err := settings.Decode(settings.TokenPolicy, []byte(`{"defaultLifetime":"168h","maxLifetime":"720h"}`))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if changed, err := s.Put(ctx, settings.TokenPolicy, same, "bob"); err != nil || changed {
+		t.Errorf("put of the same value = %v, %v", changed, err)
 	}
 	got := s.TokenPolicy()
 	if got.MaxLifetime != 30*24*time.Hour || got.DefaultLifetime != 7*24*time.Hour {

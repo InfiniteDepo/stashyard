@@ -347,7 +347,9 @@ until the saved value is reset (`DELETE`, or **Reset to configuration** in the p
 where the effective value comes from (`config` or `database`), who saved it and when, and the configured value a
 reset returns to. A node logs at startup which settings are overridden. Every change and reset is recorded in the
 audit log (`settings.update`, `settings.reset`) with the value before and after. A saved value replaces the whole
-setting: send every field. Changing a setting does not change existing API keys or past gate decisions.
+setting: send every field. Saving the value already saved changes and records nothing. A setting in the
+[config as code](config-as-code.md) `apply.file` is applied again on every start, replacing a value saved in the
+portal since. Changing a setting does not change existing API keys or past gate decisions.
 
 Every other setting is configuration-only, on purpose. They are infrastructure: the database, storage, listen
 addresses, secrets, single sign-on and LDAP connections, and timeouts. Many are needed before the database can be
