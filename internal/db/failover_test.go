@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -50,6 +52,7 @@ func TestFailoverErrors(t *testing.T) {
 		{"connect error", &pgconn.ConnectError{}, false, true, true, false},
 		{"lost after sending", &driverErr{err: io.ErrUnexpectedEOF}, false, true, true, false},
 		{"reset after sending", &driverErr{err: syscall.ECONNRESET}, false, true, true, false},
+		{"unacknowledged (TCP_USER_TIMEOUT)", &driverErr{err: &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.ETIMEDOUT)}}, false, true, true, false},
 		{"connection closed", fmt.Errorf("x: %w", pgconn.ErrConnClosed), false, true, true, false},
 		{"nothing sent", &driverErr{err: syscall.EPIPE, safe: true}, false, true, true, true},
 		{"unique violation", pgErr("23505"), false, false, false, false},
@@ -460,5 +463,54 @@ func TestLockFence(t *testing.T) {
 	// Without a lock's context, nothing is fenced.
 	if err := set(ctx, "4.0.0"); err != nil || get() != "4.0.0" {
 		t.Errorf("unfenced write: %v", err)
+	}
+}
+
+// TestLostConnectionIsUnavailable: pgx returns a failed read as it is (an unexpected EOF), which alone cannot be told
+// from an object store's error. When the connection is closed by it, the error means the database is gone: on a
+// lock's connection, in a transaction on a connection, and in one on the pool (which runs it again).
+func TestLostConnectionIsUnavailable(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	// lose cuts the connection under q, as a vanished server does, and returns what pgx returns for a failed read.
+	lose := func(q interface{ Conn() *pgx.Conn }) error {
+		_ = q.Conn().PgConn().Conn().Close()
+		_, _ = q.Conn().Exec(ctx, "SELECT 1") // pgx notices, and closes the connection
+		return fmt.Errorf("read: %w", io.ErrUnexpectedEOF)
+	}
+	err := db.WithLock(ctx, pool, db.LockKey("t", "lost"), func(_ context.Context, conn *pgxpool.Conn) error {
+		return lose(conn)
+	})
+	if !db.Unavailable(err) {
+		t.Errorf("work on a lost lock connection: %v, want unavailable", err)
+	}
+	ok, err := db.TryLock(ctx, pool, db.LockKey("t", "lost"), func(_ context.Context, conn *pgxpool.Conn) error {
+		return lose(conn)
+	})
+	if !ok || !db.Unavailable(err) {
+		t.Errorf("work on a lost try-lock connection: %v, %v, want unavailable", ok, err)
+	}
+	c, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Tx(ctx, c, func(tx pgx.Tx) error { return lose(tx) })
+	c.Release()
+	if !db.Unavailable(err) {
+		t.Errorf("transaction on a lost connection: %v, want unavailable", err)
+	}
+	attempts := 0
+	err = db.Tx(ctx, pool, func(tx pgx.Tx) error {
+		if attempts++; attempts == 1 {
+			return lose(tx)
+		}
+		return nil
+	})
+	if err != nil || attempts != 2 {
+		t.Errorf("transaction on the pool whose connection was lost: %v after %d attempts, want success after 2", err, attempts)
+	}
+	// An error that closed nothing is the caller's.
+	if err := db.Tx(ctx, pool, func(pgx.Tx) error { return io.ErrUnexpectedEOF }); db.Unavailable(err) {
+		t.Errorf("an object store's EOF: unavailable")
 	}
 }

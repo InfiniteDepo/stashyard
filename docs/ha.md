@@ -52,7 +52,9 @@ never talk to each other.
   repository's cleanup run, read-modify-write of format metadata (npm dist-tags), migrations and the bootstrap of the
   first admin ([ADR 0006](adr/0006-postgres-job-queue-and-locks.md)). A lock belongs to a database session: if its
   node dies or is cut off, the server ends the session and frees the lock. Database connections use TCP keepalives
-  on both ends, so a silent peer is dropped within about 25 seconds.
+  on both ends: the server drops a silent node within about 25 seconds, and a node drops a connection to a server
+  that vanished (a crash, a killed container) within about 5, whether it was idle or waiting for an answer (on
+  Linux, `TCP_USER_TIMEOUT` bounds unacknowledged data).
 - **Background jobs** (scans, advisory feed refreshes, scheduled cleanup, exports and webhook deliveries) are rows
   that any node claims with `FOR UPDATE SKIP LOCKED` under a one-minute lease it extends while it works. A node that
   dies stops extending its leases, and another node claims the work again. Job handlers are idempotent.
@@ -65,8 +67,8 @@ never talk to each other.
 | Failure | What clients see | What happens |
 | --- | --- | --- |
 | A node dies or is stopped | Requests in flight on that node fail; everything else continues. | The load balancer stops routing to it (connection errors, `/readyz`). An upload cut off is never committed, so no partial artifact appears; the client retries. A download cut off resumes with a range request through another node. The node's locks are freed when the database drops its sessions, and its jobs are claimed again when their leases expire (at most a minute). A node shut down cleanly first turns `/readyz` false and drains its requests (`server.shutdownTimeout`). |
-| The database restarts or crashes | Requests fail until it accepts connections again, then everything continues; no node restarts. | Broken pooled connections are discarded (a connection idle for over a second is checked before use), and a transaction that failed before its `COMMIT` is run again on a new connection. The notification listener reconnects and empties the caches. `/readyz` is false meanwhile. |
-| The database fails over to a standby | As a restart: requests fail between the demotion and the promotion, then everything continues. Nothing a node acknowledged is lost if the standby was synchronous. | Nodes connect only to a writable server. When a server that turned read-only refuses a write, the pool's connections are dropped; the notification listener also checks its server every 5 seconds and moves to the new primary. Advisory locks are only ever taken on a writable server, and work under a lock whose session ended rolls back. Reads and transactions that never committed are retried on the new primary. See [Database failover](#database-failover). |
+| The database restarts or crashes | Requests fail with `503 Service Unavailable` and `Retry-After` until it accepts connections again, then everything continues; no node restarts. | Broken pooled connections are discarded (a connection idle for over a second is checked before use), and a transaction that failed before its `COMMIT` is run again on a new connection. The notification listener reconnects and empties the caches. `/readyz` is false meanwhile. |
+| The database fails over to a standby | As a restart: requests fail with `503` between the demotion and the promotion, then everything continues. Nothing a node acknowledged is lost if the standby was synchronous. | Nodes connect only to a writable server. When a server that turned read-only refuses a write, the pool's connections are dropped; the notification listener also checks its server every 5 seconds and moves to the new primary. Advisory locks are only ever taken on a writable server, and work under a lock whose session ended rolls back. Reads and transactions that never committed are retried on the new primary. See [Database failover](#database-failover). |
 | A network partition between a node and the database | That node's requests fail; other nodes continue. | The node's `/readyz` fails, so the load balancer routes around it. The database drops the node's sessions after about 25 seconds of silence, which frees its locks (other nodes waiting for one proceed then); its jobs are claimed again after their lease. |
 | A network partition between the load balancer and a node | None, beyond requests in flight to it. | The load balancer marks the node down. The node may keep running background jobs, which is harmless: they are coordinated through the database. |
 | The object store is unavailable | Uploads and downloads of content fail; nothing is half-written. | `/readyz` is false on every node. An upload's bytes reach the object store before anything is recorded, so a failed upload commits nothing; its temporary object is removed by garbage collection. A node with a local blob cache still serves the hot blobs it holds. |
@@ -90,19 +92,28 @@ A failover moves the writable primary to a standby. Stashyard follows it on its 
   statement that checks the server is writable, and dropped again if it is not: a demoted primary still grants
   locks that nodes on the new primary would not see. A lock belongs to its database session; when that session ends
   (a failover, the server restarting, a node cut off), another node can take the lock. Work done under a lock
-  either runs on the lock's own session (single-flight downloads), so it fails with that session, or is fenced:
-  each of its transactions checks, as its last statement, that the lock is still held by the same session, and
-  rolls back if not. Either way a node that lost its lock cannot write over the work of the node that took it; a
-  download interrupted so may be fetched from the upstream again. The
-  check and the commit are not one atomic step, so the session ending in the moment between them still lets that
-  one transaction commit; a failover takes far longer than that window.
+  either runs on the lock's own session (single-flight downloads, cleanup runs, image scans), so it fails with that
+  session, or is fenced: each of its transactions checks, as its last statement, that the lock's session still
+  lives, and rolls back if not (format metadata such as npm dist-tags, vulnerability feed imports). Either way a
+  node that lost its lock cannot write over the work of the node that took it; a download interrupted so may be
+  fetched from the upstream again. The check and the commit are not one atomic step, so the session ending in the
+  moment between them still lets that one transaction commit; a failover takes far longer than that window. Two
+  startup tasks are not fenced, as they write the same result however often they run: creating the initial admin
+  (only if no enabled admin exists) and applying the configuration file.
 - **It retries what is safe.** Idempotent reads, and transactions that failed before their `COMMIT` was sent (the
   connection lost, the server read-only or shutting down), are retried a few times over about a second and a half
   on new connections. A `COMMIT` whose outcome is unknown (the connection lost after it was sent) is never retried:
-  the request fails and the client retries it. If the commit did go through, the retried upload finds the same
-  content at the same path and succeeds with the stored artifact, even where overwrites are not allowed; no second
-  event (webhook, export) is recorded. Other content at that path is still refused (`409 Conflict`). Formats that
-  refuse to publish a version twice whatever its content (npm, Helm, Go modules) still refuse such a retry.
+  the request fails and the client retries it. If the commit did go through, the retried upload finds the same file
+  at the same path (the same content, content type, metadata, package coordinates and uploader) and succeeds with
+  the stored artifact, whether or not overwrites are allowed; it changes nothing and records no second event
+  (webhook, export). A file that differs in any of these is still refused where overwrites are not allowed
+  (`409 Conflict`), and overwrites where they are. Formats that refuse to publish a version twice whatever its
+  content (npm, Helm, Go modules) still refuse such a retry.
+- **It tells clients to retry.** A request that fails because the database is unavailable (no writable server,
+  the connection lost, a lock lost with its session) is answered `503 Service Unavailable` with `Retry-After`, which
+  clients and proxies retry, and a fixed message: the error, which may name database hosts, is only logged. A
+  remote download interrupted by a failover is fetched again on the new primary, where another node may already
+  have stored it, rather than failing the clients waiting for it.
 
 What remains the database's job: promoting a standby, and fencing the old primary so it accepts no more writes. Use
 synchronous replication if an acknowledged upload must survive a failover: with asynchronous replication, the last
@@ -142,12 +153,13 @@ CI's `ha-failover` job runs the two-node stack with a streaming standby (`test/h
 `pg_basebackup` and `standby.signal`) and keeps uploading and reading back through both nodes while the database
 fails over (`TestDatabaseFailover` in `test/ha`), twice: once demoting the primary while its sessions stay open,
 promoting the standby and only then killing the old primary, and once killing the primary outright before the
-promotion. Clients retry a failed upload at the same path. The test requires the service to resume within 30
-seconds of the promotion with no failed request after it, every acknowledged upload to be readable through both
-nodes, every stored file to have exactly one webhook delivery and one queued export, the repository's usage to
-match its files, a slow single-flight download in flight across the failover to store its file once, no write to
-reach the standby before its promotion, a change on one node to reach the other's cache, and single-flight
-downloads and cleanup runs to still run once.
+promotion. Clients retry a failed upload at the same path, in a repository that allows overwrites and one that
+does not. The test requires the service to resume within 30 seconds of the promotion with no failed request after
+it, every acknowledged upload to be readable through both nodes, every stored file to have exactly one webhook
+delivery and one queued export, each repository's usage to match its files, a slow single-flight download in flight
+across the failover to serve every client and ask the upstream at most twice, no write to reach the standby before
+its promotion, a change on one node to reach the other's cache, and single-flight downloads and cleanup runs to
+still run once. It logs how many retried uploads had in fact been stored by their failed attempt.
 
 ## Scaling out
 

@@ -146,11 +146,7 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		err = fmt.Errorf("%w: %w", httpx.ErrNotFound, err)
 	}
 	status := httpx.Status(err)
-	msg := err.Error()
-	if status == http.StatusInternalServerError {
-		h.svc.Log.Error("request failed", "err", err)
-		msg = "internal error"
-	}
+	msg := httpx.Message(w, h.svc.Log, status, err)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="pub", message="add an API key with dart pub token add"`)
 	}

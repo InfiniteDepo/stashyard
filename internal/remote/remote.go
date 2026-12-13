@@ -165,27 +165,19 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
 		lock := db.LockKey("remote-fetch", key)
-		err := db.WithLockListen(sctx, f.pool, lock, flightChannel, func(conn *pgxpool.Conn, notes []string) error {
-			ok, err := done(sctx, conn)
-			if err != nil || ok {
-				if ok {
-					// Another node fetched it while this one waited for the lock.
-					metrics.UpstreamShared.WithLabelValues("cluster").Inc()
-				}
-				return err
+		flight := func() error { return f.flight(sctx, lock, done, fetch) }
+		err := flight()
+		// A database failover ended the flight (its lock's session, or the connection its result was to be stored
+		// on): fly again on the new primary, where the file may already be stored by another node.
+		for wait, until := time.Second, time.Now().Add(failoverRetry); db.Unavailable(err) && time.Now().Before(until); wait = min(2*wait, 4*time.Second) {
+			select {
+			case <-sctx.Done():
+				return nil, err
+			case <-time.After(wait):
 			}
-			if err := sharedFailure(lock, notes); err != nil {
-				// Another node's fetch, which this one waited for, failed: share its result rather than ask the
-				// upstream again. Nothing is remembered beyond this flight.
-				metrics.UpstreamShared.WithLabelValues("cluster").Inc()
-				return err
-			}
-			err = fetch(sctx, conn)
-			if err != nil && sctx.Err() == nil {
-				publishFailure(sctx, conn, lock, err)
-			}
-			return err
-		})
+			db.Retries.WithLabelValues("remote-fetch").Inc()
+			err = flight()
+		}
 		return nil, err
 	})
 	select {
@@ -197,6 +189,34 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 		}
 		return r.Err
 	}
+}
+
+// failoverRetry is how long a flight that a database failover interrupted is tried again.
+const failoverRetry = 30 * time.Second
+
+// flight runs one attempt of Once's work under the cluster-wide lock.
+func (f *Fetcher) flight(sctx context.Context, lock int64, done func(context.Context, db.Conn) (bool, error), fetch func(context.Context, db.Conn) error) error {
+	return db.WithLockListen(sctx, f.pool, lock, flightChannel, func(conn *pgxpool.Conn, notes []string) error {
+		ok, err := done(sctx, conn)
+		if err != nil || ok {
+			if ok {
+				// Another node fetched it while this one waited for the lock.
+				metrics.UpstreamShared.WithLabelValues("cluster").Inc()
+			}
+			return err
+		}
+		if err := sharedFailure(lock, notes); err != nil {
+			// Another node's fetch, which this one waited for, failed: share its result rather than ask the
+			// upstream again. Nothing is remembered beyond this flight.
+			metrics.UpstreamShared.WithLabelValues("cluster").Inc()
+			return err
+		}
+		err = fetch(sctx, conn)
+		if err != nil && sctx.Err() == nil {
+			publishFailure(sctx, conn, lock, err)
+		}
+		return err
+	})
 }
 
 // flightChannel is the PostgreSQL notification channel on which a node that failed to fetch a file tells the nodes

@@ -61,6 +61,10 @@ func ReadOnly(err error) bool {
 // ServerGone reports whether err says the connection to the database server was lost, or the server is shutting
 // down, restarting or not yet accepting connections: what a failover or a restart looks like from a node.
 func ServerGone(err error) bool {
+	var lost *connLostError
+	if errors.As(err, &lost) {
+		return true
+	}
 	var connectErr *pgconn.ConnectError
 	if errors.As(err, &connectErr) {
 		// No server could be used: down, starting, refusing sessions, or only standbys (mid-failover). Not when one
@@ -89,7 +93,43 @@ func ServerGone(err error) bool {
 	var netErr net.Error
 	return errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &netErr) && !netErr.Timeout())
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		(errors.As(err, &netErr) && !netErr.Timeout())
+}
+
+// connLostError marks an error after which the connection it came from was closed, not by the caller's context:
+// the server or the network failed. pgx returns a failed read as it is (io.ErrUnexpectedEOF, a reset), which an
+// object store's error can look like; the closed connection tells them apart.
+type connLostError struct{ err error }
+
+func (e *connLostError) Error() string { return e.err.Error() }
+func (e *connLostError) Unwrap() error { return e.err }
+
+// lostConn returns err marked as connLostError if q's connection was closed while producing it, and err otherwise.
+func lostConn(ctx context.Context, q any, err error) error {
+	var conn *pgx.Conn
+	switch c := q.(type) {
+	case interface{ Conn() *pgx.Conn }: // *pgxpool.Conn, pgx.Tx
+		conn = c.Conn()
+	case *pgx.Conn:
+		conn = c
+	}
+	if err == nil || conn == nil || !conn.IsClosed() || ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var lost *connLostError
+	if errors.As(err, &lost) {
+		return err
+	}
+	return &connLostError{err}
+}
+
+// Unavailable reports whether err means the database cannot serve the request for now: no server or only a
+// read-only one is reachable, the connection was lost, or the advisory lock the work ran under was lost with its
+// session (a failover, a restart). The request may be retried; HTTP answers 503.
+func Unavailable(err error) bool {
+	return err != nil && (errors.Is(err, ErrLockLost) || ReadOnly(err) || ServerGone(err))
 }
 
 // pgErrors returns every server error in err's tree: a failed connection to several hosts joins one error per
@@ -166,21 +206,28 @@ func Retry(ctx context.Context, q Conn, read func() error) error {
 // transaction was rolled back; the work under the lock must be done again under a new lock, or given up.
 var ErrLockLost = errors.New("the advisory lock this work ran under was lost (its database session ended); nothing was committed")
 
-// fence identifies an advisory lock and the session holding it.
+// fence identifies the database session holding an advisory lock. A session keeps a session-level advisory lock
+// until it releases it (after the work under it) or ends, so the session still living means the lock is held.
 type fence struct {
-	key   int64
 	pid   int32
 	start time.Time // the session's backend_start: a pid alone may be reused, on this server or a new primary
 }
 
 type fenceKey struct{}
 
+// withFence returns ctx carrying f. Like any context value, the fence survives context.WithoutCancel: work detached
+// from a request under a lock (the rpm metadata build, cleanup's final record) stays fenced, which is right while it
+// runs before the lock is released. Nothing started under a lock may outlive it with this context: its
+// transactions would fail with ErrLockLost once the session ends, or pass the check after the release while the
+// session lives on in the pool. No caller does; a goroutine that must is to start from a context without the
+// lock's (context.Background, or a context that is not derived from fn's).
 func withFence(ctx context.Context, f fence) context.Context {
 	return context.WithValue(ctx, fenceKey{}, f)
 }
 
 // checkFence, run as the last statement of a transaction, fails with ErrLockLost unless the session that took the
-// lock in ctx still holds it on this server. A transaction that commits after this check while the lock's session
+// lock in ctx still lives on this server (pg_stat_get_activity, with the same backend_start: a pid alone may be
+// reused, on this server or a new primary). A transaction that commits after this check while the lock's session
 // ends in between can still overlap the next holder's first read: the check narrows the window to the commit
 // itself, it does not close it.
 func checkFence(ctx context.Context, tx pgx.Tx) error {
@@ -189,10 +236,8 @@ func checkFence(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	var held bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-		WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND a.backend_start = $2
-		AND l.classid = $3 AND l.objid = $4 AND l.objsubid = 1)`,
-		f.pid, f.start, uint32(uint64(f.key)>>32), uint32(uint64(f.key))).Scan(&held) //nolint:gosec // G115: the key's halves, as pg_locks shows them
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_get_activity($1) WHERE backend_start = $2)`,
+		f.pid, f.start).Scan(&held)
 	if err != nil {
 		return err
 	}
@@ -218,7 +263,7 @@ func Tx(ctx context.Context, q Conn, fn func(tx pgx.Tx) error) error {
 		}
 	}
 	if _, ok := q.(*pgxpool.Pool); !ok {
-		return pgx.BeginFunc(ctx, q, fn)
+		return lostConn(ctx, q, pgx.BeginFunc(ctx, q, fn))
 	}
 	return retry(ctx, "tx", func() (bool, error) {
 		tx, err := q.Begin(ctx)
@@ -226,11 +271,13 @@ func Tx(ctx context.Context, q Conn, fn func(tx pgx.Tx) error) error {
 			return retryable(err), err
 		}
 		if err := fn(tx); err != nil {
+			err = lostConn(ctx, tx, err)
 			_ = tx.Rollback(ctx)
 			return retryable(err), err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return commitRetryable(err), err
+			err = lostConn(ctx, tx, err)
+			return commitRetryable(err), err // a COMMIT lost on the way may have committed: never retried
 		}
 		return false, nil
 	})

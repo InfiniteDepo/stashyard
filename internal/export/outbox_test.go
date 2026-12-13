@@ -213,10 +213,11 @@ func TestOutboxRowsCommitWithTheChange(t *testing.T) {
 	if n := e.count("op = 'put' AND path = 'a/one.txt'"); n != 4 {
 		t.Fatalf("an overwrite queued %d exports in all, want 4", n)
 	}
-	// The same content again is an overwrite too: it queues its exports again, which rewrite the same objects.
+	// The same file again (a client retrying an upload whose commit it never saw acknowledged) changes nothing and
+	// queues nothing.
 	e.put("a/one.txt", "one, again")
-	if n := e.count("op = 'put' AND path = 'a/one.txt'"); n != 6 {
-		t.Fatalf("an identical upload queued %d exports in all, want 6", n)
+	if n := e.count("op = 'put' AND path = 'a/one.txt'"); n != 4 {
+		t.Fatalf("an identical upload queued %d exports in all, want still 4", n)
 	}
 	// A deletion goes only to the target with deletes set.
 	if err := e.arts.Delete(ctx, e.rp.ID, "a/one.txt"); err != nil {

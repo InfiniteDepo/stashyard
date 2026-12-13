@@ -421,3 +421,34 @@ func TestTransportErrorRedactsSignedURL(t *testing.T) {
 		t.Errorf("error leaks the signed URL or is nil: %v", err)
 	}
 }
+
+// TestOnceFliesAgainAfterFailover: a flight whose database session ends (a failover; here the session terminates
+// itself) runs again on a new session instead of failing its callers. Other failures are not retried.
+func TestOnceFliesAgainAfterFailover(t *testing.T) {
+	f, _ := setup(t, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	var calls atomic.Int32
+	err := f.Once(context.Background(), "k", notDone, func(ctx context.Context, conn db.Conn) error {
+		if calls.Add(1) == 1 {
+			_, err := conn.Exec(ctx, "SELECT pg_terminate_backend(pg_backend_pid())")
+			if !db.Unavailable(err) {
+				t.Errorf("session ended: %v", err)
+			}
+			return fmt.Errorf("store the file: %w", err)
+		}
+		return nil
+	})
+	if err != nil || calls.Load() != 2 {
+		t.Errorf("Once = %v after %d fetches; want success after 2", err, calls.Load())
+	}
+
+	calls.Store(0)
+	boom := errors.New("disk full")
+	err = f.Once(context.Background(), "k2", notDone, func(context.Context, db.Conn) error {
+		calls.Add(1)
+		return boom
+	})
+	if !errors.Is(err, boom) || calls.Load() != 1 {
+		t.Errorf("Once = %v after %d fetches; want the error after 1", err, calls.Load())
+	}
+}

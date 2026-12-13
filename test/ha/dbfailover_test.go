@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,10 +66,12 @@ type failoverOp struct {
 //     a failed upload at the same path, so an upload whose commit went through unacknowledged must not then be
 //     refused as a conflict;
 //   - every upload that was acknowledged is readable through both nodes afterwards (no acknowledged write lost);
-//   - every stored file has exactly one webhook delivery and one queued export (events are recorded once, in the
-//     transaction of the change), and the repository's usage, once folded, matches its files;
-//   - a slow single-flight remote download in flight across the failover stores the file once, and no client is
-//     served other content;
+//   - in a repository without overwrites and one with them, every stored file has exactly one webhook delivery
+//     and one queued export (events are recorded once, in the transaction of the change), and the repository's
+//     usage, once folded, matches its files. How many retried uploads had been stored by their failed attempt
+//     (an ambiguous commit) is logged;
+//   - a slow single-flight remote download in flight across the failover serves every client, stores the file
+//     once and asks the upstream at most twice;
 //   - no node ever sends a write to the standby before it is promoted;
 //   - the notification listener follows the new primary (a change made on one node reaches the other's cache);
 //   - single-flight remote downloads and advisory-lock jobs (cleanup) still run once.
@@ -92,13 +95,20 @@ func TestDatabaseFailover(t *testing.T) {
 
 	// Uploads record a webhook delivery and a queued export in their transaction. Neither receiver is reachable,
 	// so the rows stay to be counted.
-	repo := unique("fo")
-	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true,"local":{"exportTargets":[
-		{"name":"mirror","type":"s3","bucket":"ha-export","region":"us-east-1","endpoint":%q,
-		 "credentials":{"accessKeyID":"AKIAEXAMPLE","secretAccessKey":"example-secret"}}]}}`, repo, upstreamInternal+"/s3"))
-	hook := `{"url":"https://192.0.2.1/stashyard","events":["*"]}` // a documentation address: never delivered
-	if code, b := do(t, "POST", lb+"/api/v1/repositories/"+repo+"/webhooks", strings.NewReader(hook), admin); code != http.StatusCreated {
-		t.Fatalf("create the webhook: %d %s", code, b)
+	// Two repositories, one allowing overwrites: a retried upload whose first commit went through must record
+	// nothing twice in either.
+	repo, owRepo := unique("fo"), unique("foow")
+	for _, r := range []struct {
+		name      string
+		overwrite bool
+	}{{repo, false}, {owRepo, true}} {
+		createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local","anonymousRead":true,"local":{"allowOverwrite":%v,
+			"exportTargets":[{"name":"mirror","type":"s3","bucket":"ha-export","region":"us-east-1","endpoint":%q,
+			"credentials":{"accessKeyID":"AKIAEXAMPLE","secretAccessKey":"example-secret"}}]}}`, r.name, r.overwrite, upstreamInternal+"/s3"))
+		hook := `{"url":"https://192.0.2.1/stashyard","events":["*"]}` // a documentation address: never delivered
+		if code, b := do(t, "POST", lb+"/api/v1/repositories/"+r.name+"/webhooks", strings.NewReader(hook), admin); code != http.StatusCreated {
+			t.Fatalf("create the webhook: %d %s", code, b)
+		}
 	}
 	// A slow remote file, asked for just before the failover by clients of both nodes: one node fetches it under
 	// the single-flight lock, the others wait for that lock, and the failover happens meanwhile.
@@ -117,7 +127,9 @@ func TestDatabaseFailover(t *testing.T) {
 		mu    sync.Mutex
 		ops   []failoverOp
 		acked = map[string]string{} // path -> content, for every upload a node acknowledged
-		wg    sync.WaitGroup
+		// path -> when its last failed attempt ended, for every upload acknowledged after a failed attempt
+		retried = map[string]time.Time{}
+		wg      sync.WaitGroup
 	)
 	client := &http.Client{Timeout: 10 * time.Second}
 	call := func(method, url, body string) (int, string, error) {
@@ -145,16 +157,19 @@ func TestDatabaseFailover(t *testing.T) {
 		if c%2 == 1 {
 			writer, reader = node2, node1
 		}
+		into := []string{repo, owRepo}[c/2]
 		wg.Go(func() {
 			for i := 0; !stop.Load(); i++ {
-				p := fmt.Sprintf("/generic/%s/c%d/%d.txt", repo, c, i)
+				p := fmt.Sprintf("/generic/%s/c%d/%d.txt", into, c, i)
 				want := fmt.Sprint("client ", c, " file ", i)
 				// A failed upload is retried at the same path, as a client does: its commit may have gone through.
+				var failed time.Time
 				for !stop.Load() {
 					code, b, err := call("PUT", writer+p, want)
 					if err == nil && code == http.StatusCreated {
 						break
 					}
+					failed = time.Now()
 					record(fmt.Sprintf("PUT %s%s: %d %v %.200s", writer, p, code, err, b))
 					time.Sleep(100 * time.Millisecond)
 				}
@@ -163,6 +178,9 @@ func TestDatabaseFailover(t *testing.T) {
 				}
 				mu.Lock()
 				acked[p] = want
+				if !failed.IsZero() {
+					retried[p] = failed
+				}
 				mu.Unlock()
 				record("")
 				if code, b, err := call("GET", reader+p, ""); err != nil || code != http.StatusOK || b != want {
@@ -320,6 +338,8 @@ func TestDatabaseFailover(t *testing.T) {
 	t.Logf("%d acknowledged uploads, all checked through both nodes", len(acked))
 
 	checkRecordedOnce(t, repo, acked)
+	checkRecordedOnce(t, owRepo, acked)
+	countAmbiguous(t, []string{repo, owRepo}, retried)
 	checkSlowFetch(t, slowRepo, slow, slowPayload, slowResults)
 
 	// No node ever sent a write to the standby: it would have refused it, and logged that.
@@ -360,8 +380,14 @@ func checkRecordedOnce(t *testing.T, repo string, acked map[string]string) {
 		JOIN webhooks w ON w.id = d.webhook_id WHERE w.repository_id = $repo GROUP BY 1`)
 	exports := q(`SELECT path, count(*) from export_outbox WHERE repository_id = $repo AND op = 'put' GROUP BY path`)
 	prefix := "/generic/" + repo + "/"
+	inRepo := 0
 	for p := range acked {
-		if files[strings.TrimPrefix(p, prefix)] == 0 {
+		rel, ok := strings.CutPrefix(p, prefix)
+		if !ok {
+			continue
+		}
+		inRepo++
+		if files[rel] == 0 {
 			t.Errorf("acknowledged upload %s is not stored", p)
 		}
 	}
@@ -383,8 +409,8 @@ func checkRecordedOnce(t *testing.T, repo string, acked map[string]string) {
 			}
 		}
 	}
-	t.Logf("%d files stored, %d acknowledged; %d with a webhook delivery, %d with a queued export",
-		len(files), len(acked), len(deliveries), len(exports))
+	t.Logf("%s: %d files stored, %d acknowledged; %d with a webhook delivery, %d with a queued export",
+		repo, len(files), inRepo, len(deliveries), len(exports))
 
 	waitFor(t, 30*time.Second, "the usage deltas to be folded", func() bool {
 		return psql(t, "postgres-replica", "stashyard", "SELECT count(*) from repository_usage_delta WHERE repository_id = "+
@@ -397,6 +423,32 @@ func checkRecordedOnce(t *testing.T, repo string, acked map[string]string) {
 	if _, err := fmt.Sscan(usage, &ua, &ub, &na, &nb); err != nil || ua != na || ub != nb {
 		t.Errorf("usage %d files, %d bytes; stored %d files, %d bytes (%v)", ua, ub, na, nb, err)
 	}
+}
+
+// countAmbiguous logs how many uploads acknowledged after a failed attempt had in fact been stored by that attempt
+// (a commit whose acknowledgement the failover lost): their webhook delivery, recorded in the upload's transaction,
+// predates the end of the failed attempt. checkRecordedOnce has checked they were recorded once all the same.
+func countAmbiguous(t *testing.T, repos []string, retried map[string]time.Time) {
+	t.Helper()
+	ambiguous := 0
+	for _, repo := range repos {
+		out := psql(t, "postgres-replica", "stashyard", `SELECT split_part(d.resource, ':', 3), extract(epoch from min(d.created_at))
+			from webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+			WHERE w.repository_id = (SELECT id from repositories WHERE name = '`+repo+`') GROUP BY 1`)
+		for line := range strings.SplitSeq(out, "\n") {
+			rel, epoch, _ := strings.Cut(line, "|")
+			failed, ok := retried["/generic/"+repo+"/"+rel]
+			var sec float64
+			if _, err := fmt.Sscan(epoch, &sec); !ok || err != nil {
+				continue
+			}
+			if time.Unix(0, int64(sec*1e9)).Before(failed) {
+				ambiguous++
+			}
+		}
+	}
+	t.Logf("%d uploads retried after a failed attempt; %d of them had been stored by that attempt (an ambiguous commit), and were not recorded again",
+		len(retried), ambiguous)
 }
 
 // fetchResult is what a client got.
@@ -434,6 +486,14 @@ func checkSlowFetch(t *testing.T, repo, file string, payload []byte, results cha
 	}
 	_, hits := do(t, "GET", upstream+"/_hits/"+file, nil, nil)
 	t.Logf("slow download across the failover: %d of %d clients served, upstream asked %s times", served, cap(results), hits)
+	// The flight interrupted by the failover flies again on the new primary: every client is served, and the
+	// upstream is asked at most once more.
+	if served != cap(results) {
+		t.Errorf("slow download across the failover: %d of %d clients served", served, cap(results))
+	}
+	if n, _ := strconv.Atoi(string(hits)); n < 1 || n > 2 {
+		t.Errorf("slow download across the failover: upstream asked %s times, want 1 or 2", hits)
+	}
 }
 
 // waitFor polls cond until it is true, failing the test after d.

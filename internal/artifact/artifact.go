@@ -237,6 +237,10 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 			repoID, path).Scan(&oldSize); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		// What is stored at path, compared with what this change would store: the same file again (content,
+		// content type, metadata, package coordinates, uploader) is not a change. The upsert below compares the
+		// same columns.
+		const same = `(blob_digest, content_type, metadata, purl, licenses, published_at, uploaded_by)`
 		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
 			published_at, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''))`
 		if opts.Overwrite {
@@ -244,35 +248,54 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 				size = excluded.size, content_type = excluded.content_type, metadata = excluded.metadata,
 				purl = excluded.purl, licenses = excluded.licenses, published_at = excluded.published_at,
 				uploaded_by = excluded.uploaded_by, updated_at = now()
-				WHERE NOT artifacts.legal_hold AND artifacts.release_refs = 0`
+				WHERE NOT artifacts.legal_hold AND artifacts.release_refs = 0
+				  AND (artifacts.blob_digest, artifacts.content_type, artifacts.metadata, artifacts.purl,
+				  artifacts.licenses, artifacts.published_at, artifacts.uploaded_by) IS DISTINCT FROM
+				  (excluded.blob_digest, excluded.content_type, excluded.metadata, excluded.purl, excluded.licenses,
+				  excluded.published_at, excluded.uploaded_by)`
 		} else {
-			// A file at path is checked below: the same content again is not a conflict. A client that retries an
+			// A file at path is checked below: the same file again is not a conflict. A client that retries an
 			// upload whose commit it never saw acknowledged (a failover, a dropped connection) finds it stored.
 			q += ` ON CONFLICT (repository_id, path) DO NOTHING`
 		}
 		// xmax is set on a row the upsert updated rather than inserted: the content was overwritten.
-		var overwritten bool
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns+", xmax <> 0", repoID, path, digest, size, opts.ContentType,
-			opts.Metadata, purl, licenses, pkg.PublishedAt, opts.UploadedBy)
-		got, err := scan(row, &overwritten)
-		if errors.Is(err, pgx.ErrNoRows) { // a file is at path, and it was not overwritten
-			var refs int
-			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+", release_refs FROM artifacts WHERE repository_id = $1 AND path = $2",
-				repoID, path), &refs)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var (
+			overwritten bool
+			got         *Artifact
+		)
+		for attempt := 0; ; attempt++ {
+			row := tx.QueryRow(ctx, q+" RETURNING "+columns+", xmax <> 0", repoID, path, digest, size, opts.ContentType,
+				opts.Metadata, purl, licenses, pkg.PublishedAt, opts.UploadedBy)
+			got, err = scan(row, &overwritten)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+			// A file is at path, and it was not overwritten: it is held, in a release, the same file again, or
+			// overwrites are not allowed.
+			var (
+				refs      int
+				unchanged bool
+			)
+			held, err := scan(tx.QueryRow(ctx, "SELECT "+columns+", release_refs, "+same+` IS NOT DISTINCT FROM
+				($3::text, $4::text, $5::jsonb, $6::text, $7::text[], $8::timestamptz, nullif($9::text, ''))
+				FROM artifacts WHERE repository_id = $1 AND path = $2`,
+				repoID, path, digest, opts.ContentType, opts.Metadata, purl, licenses, pkg.PublishedAt, opts.UploadedBy),
+				&refs, &unchanged)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows) && attempt == 0:
+				continue // deleted meanwhile: insert again
+			case err != nil:
 				return err
-			}
-			if err == nil && held.Digest == digest {
+			case unchanged:
 				a = held
-				return errUnchanged // the same content again: nothing to change, so roll back the new reference
-			}
-			if err == nil && !opts.Overwrite {
+				return errUnchanged // the same file again: nothing to change, so roll back the new reference
+			case !opts.Overwrite:
 				return fmt.Errorf("%w: %s", ErrExists, path)
-			}
-			if err == nil && !held.LegalHold && refs > 0 {
+			case !held.LegalHold && refs > 0:
 				return fmt.Errorf("%w: %s", ErrInRelease, path)
+			default:
+				return fmt.Errorf("%w: %s", ErrHeld, path)
 			}
-			return fmt.Errorf("%w: %s", ErrHeld, path)
 		}
 		if err != nil {
 			return err

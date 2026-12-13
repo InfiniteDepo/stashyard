@@ -467,6 +467,11 @@ func (a *App) bootstrapAdmin(ctx context.Context) error {
 		switch {
 		case errors.Is(err, iam.ErrNotFound):
 			_, err = a.IAM.CreateUser(ctx, iam.NewUser{Username: ia.Username, Password: ia.Password, Admin: true})
+			if errors.Is(err, iam.ErrExists) {
+				// Created meanwhile by another node, whose lock session ended in a failover while it worked: this
+				// work is not fenced, and needs not be.
+				return nil
+			}
 		case err == nil:
 			// The account exists but is not an enabled admin: restore it, with the configured password.
 			t := true

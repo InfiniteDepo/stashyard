@@ -73,6 +73,16 @@ const (
 	keepAliveCount    = 3
 )
 
+// This side's timing, shorter: a request waiting on a connection to a server that vanished (killed mid-failover)
+// must fail in seconds, so it can be retried on the new primary. Keepalive probes start after clientKeepAliveIdle
+// of silence, and a connection whose sent data or probes stay unacknowledged for userTimeout is dropped (Linux).
+// A live server acknowledges both at once, however long its statement runs.
+const (
+	clientKeepAliveIdle     = 2 * time.Second
+	clientKeepAliveInterval = time.Second
+	userTimeout             = 5 * time.Second
+)
+
 // serverKeepAlives sets the server's side of each connection to the same timing, and drops a connection whose sent
 // data stays unacknowledged for 30 seconds (tcp_user_timeout, PostgreSQL 12 and later). On a Unix socket the server
 // ignores them.
@@ -112,7 +122,8 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	// that node's connection, and every other node waits on it meanwhile. The server's keepalives and its limit on
 	// unacknowledged data are session settings, set on every new connection.
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: net.KeepAliveConfig{
-		Enable: true, Idle: keepAliveIdle, Interval: keepAliveInterval, Count: keepAliveCount}}
+		Enable: true, Idle: clientKeepAliveIdle, Interval: clientKeepAliveInterval, Count: keepAliveCount},
+		Control: dialControl}
 	pc.ConnConfig.DialFunc = dialer.DialContext
 	pc.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, serverKeepAlives)
@@ -189,13 +200,15 @@ func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx co
 	}
 	defer conn.Release()
 	defer unlock(conn, key)
-	return fn(withFence(ctx, f), conn)
+	// Work on the lock's connection that failed because it was lost reports the database unavailable.
+	return lostConn(ctx, conn, fn(withFence(ctx, f), conn))
 }
 
 // lockOn takes a pool connection and the advisory lock key on it: with try, only if it is free (got reports
 // whether it was), else waiting for it. A lock taken on a read-only server (a demoted primary that still accepts
 // connections, whose locks no other node sees) is given up and the pool's connections dropped; that, and a lost
-// connection, is retried on a new connection, which goes to the writable primary.
+// connection, is retried on a new connection, which goes to the writable primary. A lock waited for is checked
+// again once taken, as the server may have been fenced during the wait.
 func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn *pgxpool.Conn, got bool, f fence, err error) {
 	// The session's pid and start time identify it for the fence (Tx).
 	const session = ", current_setting('transaction_read_only'), pg_backend_pid(), " +
@@ -211,14 +224,24 @@ func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn 
 		}
 		var ok bool
 		var ro string
-		f = fence{key: key}
+		f = fence{}
 		if err := c.QueryRow(ctx, q, key).Scan(&ok, &ro, &f.pid, &f.start); err != nil {
+			err = lostConn(ctx, c, err)
 			c.Release()
 			return retryable(err), fmt.Errorf("advisory lock: %w", err)
 		}
 		if ro == "on" {
 			readOnlyConn(pool, c)
 			return true, fmt.Errorf("advisory lock: %w", ErrReadOnly)
+		}
+		if !try {
+			// The statement's transaction began before the wait: a server fenced meanwhile (read-only from its next
+			// transaction) is found only by a new statement.
+			if err := CheckWritable(ctx, c); err != nil {
+				err = lostConn(ctx, c, err)
+				readOnlyConn(pool, c) // closing the connection frees the lock
+				return retryable(err), fmt.Errorf("advisory lock: %w", err)
+			}
 		}
 		conn, got = c, ok || !try
 		return false, nil
@@ -269,7 +292,7 @@ func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel 
 	}
 	defer conn.Release()
 	defer unlock(conn, key)
-	return fn(conn, notes)
+	return lostConn(ctx, conn, fn(conn, notes))
 }
 
 // waitListening waits on conn for the advisory lock key, listening on channel meanwhile, and returns the payloads
@@ -277,6 +300,7 @@ func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel 
 func waitListening(ctx context.Context, conn *pgxpool.Conn, key int64, channel string) ([]string, error) {
 	ident := pgx.Identifier{channel}.Sanitize()
 	if _, err := conn.Exec(ctx, "LISTEN "+ident); err != nil {
+		err = lostConn(ctx, conn, err)
 		conn.Release()
 		return nil, err
 	}
@@ -285,6 +309,12 @@ func waitListening(ctx context.Context, conn *pgxpool.Conn, key int64, channel s
 	if lerr == nil && ro == "on" {
 		lerr = ErrReadOnly
 	}
+	if lerr == nil {
+		// The statement's transaction began before the wait: a server fenced meanwhile (read-only from its next
+		// transaction) is found only by a new statement.
+		lerr = CheckWritable(ctx, conn)
+	}
+	lerr = lostConn(ctx, conn, lerr) // before the connection is closed below
 	// UNLISTEN with a fresh context: a cancelled caller must not leave a listening connection in the pool.
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	_, uerr := conn.Exec(uctx, "UNLISTEN "+ident)
@@ -325,7 +355,7 @@ func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx con
 		return false, nil
 	}
 	defer unlock(conn, key)
-	return true, fn(withFence(ctx, f), conn)
+	return true, lostConn(ctx, conn, fn(withFence(ctx, f), conn))
 }
 
 func unlock(conn *pgxpool.Conn, key int64) {

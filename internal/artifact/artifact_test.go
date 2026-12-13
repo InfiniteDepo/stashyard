@@ -4,7 +4,9 @@ package artifact_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -246,8 +248,9 @@ func (h *countHook) InTx(context.Context, pgx.Tx, artifact.Change) error { h.inT
 func (h *countHook) Committed()                                          { h.committed++ }
 
 // TestPutSameContentAgain: a client that retries an upload whose commit it never saw acknowledged (a failover, a
-// dropped connection) finds it stored. In a repository that does not allow overwrites, the same content at the same
-// path is not a conflict and changes nothing: no event, no usage. Other content is still refused.
+// dropped connection) finds it stored. The same file again (content, content type, metadata, package coordinates
+// and uploader) is not a conflict and changes nothing: no event, no usage, with or without overwrites allowed. A
+// file that differs in any of them is still refused where overwrites are not allowed, and overwrites where they are.
 func TestPutSameContentAgain(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.New(t)
@@ -272,36 +275,70 @@ func TestPutSameContentAgain(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT count(*), coalesce(sum(size), 0)::bigint FROM artifacts`).Scan(&n, &size); err != nil {
 			t.Fatal(err)
 		}
-		if err := pool.QueryRow(ctx, `SELECT coalesce(sum(artifacts), 0)::bigint FROM repository_usage_delta WHERE repository_id = $1`,
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM repository_usage_delta WHERE repository_id = $1`,
 			repoID).Scan(&delta); err != nil {
 			t.Fatal(err)
 		}
 		return n, size, delta
 	}
+	opts := func(overwrite bool) artifact.PutOptions {
+		return artifact.PutOptions{Overwrite: overwrite, ContentType: "text/plain", Metadata: json.RawMessage(`{"k": 1}`),
+			Package: &artifact.Package{PURL: "pkg:generic/a@1"}, UploadedBy: "alice"}
+	}
+	differs := map[string]func(*artifact.PutOptions){
+		"content type": func(o *artifact.PutOptions) { o.ContentType = "application/zip" },
+		"metadata":     func(o *artifact.PutOptions) { o.Metadata = json.RawMessage(`{"k": 2}`) },
+		"package":      func(o *artifact.PutOptions) { o.Package = &artifact.Package{PURL: "pkg:generic/a@2"} },
+		"uploader":     func(o *artifact.PutOptions) { o.UploadedBy = "bob" },
+	}
 
-	a, err := s.Put(ctx, repoID, "a.txt", ingest("one"), artifact.PutOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	n0, size0, delta0 := state()
-	b, err := s.Put(ctx, repoID, "a.txt", ingest("one"), artifact.PutOptions{})
-	if err != nil || b.ID != a.ID || b.Digest != a.Digest {
-		t.Errorf("Put of the same content again = %+v, %v; want the stored %+v", b, err, a)
-	}
-	if _, err := s.Link(ctx, repoID, "a.txt", a.Digest, artifact.PutOptions{}); err != nil {
-		t.Errorf("Link of the same blob again: %v", err)
-	}
-	if n, size, delta := state(); n != n0 || size != size0 || delta != delta0 {
-		t.Errorf("after the same content again: %d artifacts of %d bytes, usage delta %d; want %d, %d, %d",
-			n, size, delta, n0, size0, delta0)
-	}
-	if hook.inTx != 1 || hook.committed != 1 {
-		t.Errorf("hook saw %d changes, %d commits; want the first upload only", hook.inTx, hook.committed)
-	}
-	if _, err := s.Put(ctx, repoID, "a.txt", ingest("two"), artifact.PutOptions{}); !errors.Is(err, artifact.ErrExists) {
-		t.Errorf("other content without overwrite: %v; want ErrExists", err)
-	}
-	if hook.inTx != 1 {
-		t.Errorf("hook saw %d changes; want 1", hook.inTx)
+	for _, overwrite := range []bool{false, true} {
+		path := fmt.Sprintf("a-%v.txt", overwrite)
+		a, err := s.Put(ctx, repoID, path, ingest("one"), opts(overwrite))
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := hook.inTx
+		n0, size0, delta0 := state()
+		b, err := s.Put(ctx, repoID, path, ingest("one"), opts(overwrite))
+		if err != nil || b.ID != a.ID || b.Digest != a.Digest || !b.UpdatedAt.Equal(a.UpdatedAt) {
+			t.Errorf("overwrite %v: the same file again = %+v, %v; want the stored %+v", overwrite, b, err, a)
+		}
+		o := opts(overwrite)
+		o.Metadata = json.RawMessage(`{"k":1}`) // the same JSON, written differently
+		if _, err := s.Link(ctx, repoID, path, a.Digest, o); err != nil {
+			t.Errorf("overwrite %v: Link of the same file again: %v", overwrite, err)
+		}
+		if n, size, delta := state(); n != n0 || size != size0 || delta != delta0 {
+			t.Errorf("overwrite %v: after the same file again: %d artifacts of %d bytes, %d usage deltas; want %d, %d, %d",
+				overwrite, n, size, delta, n0, size0, delta0)
+		}
+		if hook.inTx != events || hook.committed != hook.inTx {
+			t.Errorf("overwrite %v: the same file again recorded %d events", overwrite, hook.inTx-events)
+		}
+
+		for what, change := range differs {
+			o := opts(overwrite)
+			change(&o)
+			events := hook.inTx
+			_, err := s.Link(ctx, repoID, path, a.Digest, o)
+			switch {
+			case !overwrite && !errors.Is(err, artifact.ErrExists):
+				t.Errorf("same content, other %s, no overwrites: %v; want ErrExists", what, err)
+			case !overwrite && hook.inTx != events:
+				t.Errorf("same content, other %s, no overwrites: recorded an event", what)
+			case overwrite && (err != nil || hook.inTx != events+1):
+				t.Errorf("same content, other %s, overwrites allowed: %v, %d events; want an overwrite", what, err, hook.inTx-events)
+			}
+			if overwrite { // put the first file back for the next case
+				if _, err := s.Link(ctx, repoID, path, a.Digest, opts(true)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if _, err := s.Put(ctx, repoID, path, ingest("two"), opts(overwrite)); overwrite != (err == nil) ||
+			!overwrite && !errors.Is(err, artifact.ErrExists) {
+			t.Errorf("overwrite %v: other content: %v", overwrite, err)
+		}
 	}
 }

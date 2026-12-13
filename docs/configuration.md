@@ -743,7 +743,7 @@ Webhooks) or through the API (`/api/v1/repositories/{name}/webhooks` and `/api/v
 | Event | When | `data` |
 | --- | --- | --- |
 | `artifact.uploaded` | a file is stored at a new path of a local repository (also a file restored from the trash) | `path`, `digest`, `size`, `contentType`, `uploadedBy` |
-| `artifact.overwritten` | new content replaces a file of a local repository | as `artifact.uploaded` |
+| `artifact.overwritten` | new content, or new metadata, replaces a file of a local repository (not the same file uploaded again) | as `artifact.uploaded` |
 | `artifact.deleted` | a file of a local repository is deleted, by a user or by cleanup | `path` |
 | `download.blocked` | the vulnerability gate refuses a download (coalesced, see below) | `path`, `digest`, `purl`, `severity`, `advisories`, `rules`, `actor` |
 | `release.created` | a release of a virtual repository is created | `name`, `description`, `createdBy`, `artifactCount`, `artifacts` (the first 100; `artifactsTruncated` when there are more) |

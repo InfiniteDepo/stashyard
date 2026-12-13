@@ -292,11 +292,7 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, errPrecondition) {
 		status = http.StatusPreconditionFailed
 	}
-	msg := err.Error()
-	if status == http.StatusInternalServerError {
-		h.svc.Log.Error("request failed", "err", err)
-		msg = "internal error"
-	}
+	msg := httpx.Message(w, h.svc.Log, status, err)
 	var he *hubError
 	if errors.As(err, &he) {
 		w.Header().Set("X-Error-Code", he.code)
