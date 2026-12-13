@@ -172,8 +172,21 @@ func TestLoadTokenPolicyDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := 24 * time.Hour
-	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring {
+	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring ||
+		p.SSOInactivityLimit != 90*day {
 		t.Fatalf("tokens = %+v", p)
+	}
+	// The SSO inactivity limit defaults to 90 days; 0 turns it off, in the file or the environment.
+	cfg, err = Load(writeFile(t, "auth:\n  tokens:\n    ssoInactivityLimit: 0\n"), base(nil))
+	if err != nil || cfg.Auth.Tokens.SSOInactivityLimit != 0 {
+		t.Fatalf("ssoInactivityLimit 0: %v %v", cfg.Auth.Tokens.SSOInactivityLimit, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT": "30d"}))
+	if err != nil || cfg.Auth.Tokens.SSOInactivityLimit != 30*day {
+		t.Fatalf("env: %v %v", cfg.Auth.Tokens.SSOInactivityLimit, err)
+	}
+	if _, err := Load(writeFile(t, "auth:\n  tokens:\n    ssoInactivityLimit: 10m\n"), base(nil)); err == nil {
+		t.Error("a 10m inactivity limit was accepted")
 	}
 }
 

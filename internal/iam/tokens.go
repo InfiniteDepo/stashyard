@@ -21,9 +21,9 @@ type TokenPolicy struct {
 	DefaultLifetime time.Duration `yaml:"defaultLifetime"`
 	// AllowNonExpiring permits keys without an expiry date.
 	AllowNonExpiring bool `yaml:"allowNonExpiring"`
-	// SSOInactivityLimit, if positive, stops the keys of SSO and LDAP users whose identity provider has not
-	// vouched for them (a sign-in, a refreshed OIDC token, a directory sync) for this long, until they sign in
-	// again. It bounds how long the keys of a user removed at the provider keep working (User.KeyBlock).
+	// SSOInactivityLimit stops the keys of SSO and LDAP users whose identity provider has not vouched for them (a
+	// sign-in, a refreshed OIDC token, a directory sync) for this long, until they sign in again. It bounds how long
+	// the keys of a user removed at the provider keep working (User.KeyBlock). Default 90 days; 0 turns it off.
 	SSOInactivityLimit time.Duration `yaml:"ssoInactivityLimit"`
 }
 

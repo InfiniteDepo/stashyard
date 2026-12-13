@@ -16,6 +16,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
 // OIDCConfig configures an OpenID Connect provider (Entra ID, GitHub via an OIDC bridge, Google, Okta, Keycloak and
@@ -221,8 +222,11 @@ func (s *SSO) RefreshCheckEnabled() bool {
 // CheckRefreshTokens refreshes every stored OIDC refresh token (requirements §7.2, users removed at the identity
 // provider). A provider that answers invalid_grant no longer honours the user's sign-in (removed, disabled, or the
 // grant revoked or expired): the user is marked rejected, which stops their API keys and ends their sessions until
-// they sign in again. A successful refresh confirms the user and stores the rotated token. Other failures (the
-// provider down, a network error) change nothing and are returned.
+// they sign in again. A successful refresh confirms the user and stores the rotated token. Any other failure (the
+// provider down, a network error) is logged and counted (stashyard_idp_refresh_failures_total) and leaves the user
+// unconfirmed, so the inactivity limit (auth.tokens.ssoInactivityLimit) still applies to them. One user's failure
+// never stops the others; only a failure to read the stored tokens is returned, as retrying the whole run would
+// rotate everyone's tokens again.
 func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 	var keep []string
 	for _, p := range s.oidc {
@@ -237,18 +241,21 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 	var (
 		rejected  []Rejection
 		confirmed []int64
-		errs      []error
 	)
+	failed := func(t iam.RefreshToken, msg string, err error) {
+		metrics.IdPRefreshFailures.WithLabelValues(t.Provider).Inc()
+		s.opts.Logger.Warn("identity provider check: "+msg, "provider", t.Provider, "user", t.Username, "err", err)
+	}
 	for _, t := range tokens {
 		p := s.oidc[strings.TrimPrefix(t.Provider, "oidc:")]
 		refresh, err := s.opts.Secrets.Open(t.Sealed)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("refresh token of %s: %w", t.Username, err))
+			failed(t, "cannot open the stored refresh token", err)
 			continue
 		}
 		pr, err := p.discover(ctx)
 		if err != nil {
-			errs = append(errs, err)
+			failed(t, "provider discovery failed", err)
 			continue
 		}
 		tok, err := p.oauth(pr).TokenSource(p.ctx(ctx), &oauth2.Token{RefreshToken: refresh}).Token()
@@ -256,33 +263,47 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 		switch {
 		case errors.As(err, &re) && re.ErrorCode == "invalid_grant":
 			if err := s.opts.Store.RejectExternalUser(ctx, t.UserID); err != nil {
-				errs = append(errs, fmt.Errorf("reject %s: %w", t.Username, err))
+				failed(t, "cannot record the rejection", err)
 				continue
 			}
 			reason := "invalid_grant"
-			if re.ErrorDescription != "" {
-				reason += ": " + re.ErrorDescription
+			if d := sanitize(re.ErrorDescription); d != "" {
+				reason += ": " + d
 			}
 			rejected = append(rejected, Rejection{Username: t.Username, Provider: t.Provider, Reason: reason})
 		case err != nil:
-			errs = append(errs, fmt.Errorf("refresh the token of %s: %w", t.Username, err))
+			failed(t, "refresh failed", err)
 		default:
 			sealed := t.Sealed
 			if tok.RefreshToken != "" && tok.RefreshToken != refresh { // rotated: the old one no longer works
 				if sealed, err = s.opts.Secrets.Seal(tok.RefreshToken); err != nil {
-					errs = append(errs, err)
+					failed(t, "cannot seal the rotated refresh token", err)
 					continue
 				}
 			}
 			if err := s.opts.Store.PutRefreshToken(ctx, t.UserID, t.Provider, sealed); err != nil {
-				errs = append(errs, err)
+				failed(t, "cannot store the rotated refresh token", err)
 				continue
 			}
 			confirmed = append(confirmed, t.UserID)
 		}
 	}
 	if err := s.opts.Store.ConfirmExternalUsers(ctx, confirmed); err != nil {
-		errs = append(errs, err)
+		s.opts.Logger.Warn("identity provider check: cannot record confirmations", "err", err)
 	}
-	return rejected, errors.Join(errs...)
+	return rejected, nil
+}
+
+// sanitize shortens a provider's error text for logs and the audit log, dropping control characters.
+func sanitize(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return strings.TrimSpace(s)
 }

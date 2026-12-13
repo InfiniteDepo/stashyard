@@ -9,6 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
 // TestOIDCRefreshCheck: with refreshCheck, a sign-in keeps the user's refresh token, sealed; the hourly check
@@ -71,12 +76,25 @@ func TestOIDCRefreshCheck(t *testing.T) {
 
 	// The provider is down: nothing changes.
 	idp.refreshDown = true
-	if rejected, err := h.sso.CheckRefreshTokens(ctx); err == nil || len(rejected) != 0 {
+	before := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("oidc:corp"))
+	confirmedAt := func() time.Time {
+		u, _ := h.store.GetUser(ctx, "dana")
+		return *u.IdPConfirmedAt
+	}
+	was := confirmedAt()
+	if rejected, err := h.sso.CheckRefreshTokens(ctx); err != nil || len(rejected) != 0 {
 		t.Errorf("provider down: %v %v", rejected, err)
 	}
 	idp.refreshDown = false
 	if u, _ := h.store.GetUser(ctx, "dana"); u.IdPRejectedAt != nil {
 		t.Error("rejected while the provider was down")
+	}
+	// Not confirmed, so the inactivity limit keeps running; and counted.
+	if !confirmedAt().Equal(was) {
+		t.Error("a failed refresh confirmed the user")
+	}
+	if got := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("oidc:corp")); got != before+1 {
+		t.Errorf("refresh failures metric = %v, want %v", got, before+1)
 	}
 
 	// Removed at the provider: rejected, and the token is dropped.

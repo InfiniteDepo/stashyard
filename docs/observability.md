@@ -109,6 +109,7 @@ that did not go to the upstream because another client was already downloading t
 | `stashyard_vuln_gate_decisions_total` | counter | `repository`, `outcome` (`allowed`, `reported`, `blocked`, `error`) |
 | `stashyard_vuln_gate_unplaced_total` | counter | `repository`, `type` (`deb`, `apk`, `rpm`) |
 | `stashyard_vuln_image_scan_duration_seconds` | histogram | `scanner`, `result` (`ok`, `error`) |
+| `stashyard_idp_refresh_failures_total` | counter | `provider` (OIDC refresh checks that failed without the provider refusing the token) |
 
 `allowed` is a download that was checked and passed (downloads the gate does not check, such as files without
 package coordinates or repositories with the gate off, are not counted); `reported` is a failed check in

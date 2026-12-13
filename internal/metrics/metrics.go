@@ -118,6 +118,13 @@ var (
 			"package URL names no distribution release, by repository and package type. Set the distribution of the " +
 			"repository that holds them.",
 	}, []string{"repository", "type"})
+	// IdPRefreshFailures counts OIDC refresh-token checks that failed for another reason than the provider
+	// refusing the token (the provider down, a network error): those users are not confirmed, so the inactivity
+	// limit still applies to them.
+	IdPRefreshFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "idp_refresh_failures_total",
+		Help: "OIDC refresh-token checks (refreshCheck) that failed without the provider refusing the token, by provider.",
+	}, []string{"provider"})
 	// VulnScanDuration observes container image scans.
 	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
@@ -131,5 +138,5 @@ var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
-	VulnScanDuration,
+	VulnScanDuration, IdPRefreshFailures,
 }
