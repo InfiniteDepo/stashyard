@@ -1730,6 +1730,7 @@ components:
         email: {type: string}
         kind: {type: string, enum: [user, service]}
         source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>, github:<name>, ldap)"}
+        externalId: {type: string, description: "The user's id at the identity provider; absent for local users"}
         admin: {type: boolean}
         disabled: {type: boolean}
         passwordSet: {type: boolean}
