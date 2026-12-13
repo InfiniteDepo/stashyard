@@ -68,3 +68,11 @@ export function purlScopes(purl: string): { pkg: string; version: string | null 
   const at = bare.indexOf("@", bare.lastIndexOf("/") + 1);
   return at < 0 ? { pkg: bare, version: null } : { pkg: bare.slice(0, at), version: bare };
 }
+
+const severityOrder = ["unknown", "low", "medium", "high", "critical"];
+
+/** A vulnerability severity as a number for sorting (critical highest); undefined when there is none. */
+export function severityRank(s: string | null | undefined): number | undefined {
+  if (!s) return undefined;
+  return Math.max(0, severityOrder.indexOf(s.toLowerCase()));
+}

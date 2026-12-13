@@ -2,7 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
-import { Await, Empty, Field, Notice, Page, Table, TextField, confirmed } from "../components";
+import { Await, Field, Notice, Page, TextField, confirmed } from "../components";
+import { DataTable } from "../DataTable";
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
@@ -22,36 +23,43 @@ export function Groups() {
   };
   return (
     <Page title="Groups">
-      <Await state={groups}>
-        {(d) =>
-          d.groups.length === 0 ? (
-            <Empty>No groups yet.</Empty>
-          ) : (
-            <Table caption="Groups">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Description</th>
-                  <th className="num">Members</th>
-                  <th>From single sign-on</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.groups.map((g) => (
-                  <tr key={g.name}>
-                    <td>
-                      <Link to={`/groups/${g.name}`}>{g.name}</Link>
-                    </td>
-                    <td>{g.description}</td>
-                    <td className="num">{g.members.length + (g.ssoMembers?.length ?? 0)}</td>
-                    <td>{g.externalNames.join(", ")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
-      </Await>
+      <DataTable
+        caption="Groups"
+        rows={groups.data?.groups}
+        error={groups.error}
+        onRetry={groups.reload}
+        rowKey={(g) => g.name}
+        noun={["group", "groups"]}
+        empty="No groups yet."
+        initialSort={{ key: "name" }}
+        columns={[
+          {
+            key: "name",
+            header: "Name",
+            sort: (g) => g.name,
+            cell: (g) => (
+              <>
+                <Link to={`/groups/${g.name}`}>{g.name}</Link>
+                {g.description && <div className="muted">{g.description}</div>}
+              </>
+            ),
+          },
+          {
+            key: "members",
+            header: "Members",
+            num: true,
+            sort: (g) => g.members.length + (g.ssoMembers?.length ?? 0),
+            cell: (g) => g.members.length + (g.ssoMembers?.length ?? 0),
+          },
+          {
+            key: "sso",
+            header: "From single sign-on",
+            hideWhenEmpty: true,
+            sort: (g) => g.externalNames.join(", "),
+            cell: (g) => g.externalNames.join(", "),
+          },
+        ]}
+      />
       <h2>Add a group</h2>
       <Notice kind="error">{create.error}</Notice>
       <form className="toolbar" onSubmit={submit}>

@@ -504,29 +504,87 @@ progress {
   font-weight: 600;
 }
 
-/* Tables */
+/*
+ * Tables. Every table gets the dense data-table look: 14px text, 40px rows (32px compact), small uppercase muted
+ * headers that stick to the top of the table's own scroll region, a hover row, and links in body colour that
+ * underline on hover and focus (identified by position, so WCAG 1.4.1 holds). Numbers are right-aligned in tabular
+ * figures and identifiers can be set in mono.
+ */
 
 .table-wrap {
-  overflow-x: auto;
+  --cell-py: var(--row-py);
+  --cell-px: var(--sp-3);
+  overflow: auto;
+  max-height: var(--table-max-h, 75vh);
   margin-bottom: var(--sp-4);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1), var(--highlight);
+}
+
+:root[data-density="compact"] .table-wrap,
+.table-wrap.density-compact {
+  --cell-py: var(--row-py-compact);
+}
+
+.table-wrap.density-comfortable {
+  --cell-py: var(--row-py);
+}
+
+/* Keep focus rings inside the scroll region, where an outside offset would be clipped. */
+.table-wrap :focus-visible {
+  outline-offset: -3px;
 }
 
 table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
 }
 
 th,
 td {
   text-align: left;
-  padding: 0.45rem 0.6rem;
+  padding: var(--cell-py, var(--row-py)) var(--cell-px, var(--sp-3));
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
 }
 
-th {
+tbody tr:last-child > td {
+  border-bottom: 0;
+}
+
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
   font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   white-space: nowrap;
+  vertical-align: bottom;
+}
+
+tbody tr:hover > td {
+  background: var(--surface-2);
+}
+
+td a:not(.button) {
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  text-decoration: none;
+}
+
+td a:not(.button):hover,
+td a:not(.button):focus-visible {
+  text-decoration: underline;
 }
 
 td.num,
@@ -537,6 +595,97 @@ th.num {
 
 td.path {
   overflow-wrap: anywhere;
+}
+
+td.mono,
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+/* A sortable header: the whole label is the button; the icon shows the state, aria-sort tells it. */
+th button.sort {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  text-transform: inherit;
+  letter-spacing: inherit;
+}
+
+th button.sort:hover {
+  color: var(--text);
+}
+
+th button.sort:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+th.num button.sort {
+  flex-direction: row-reverse;
+}
+
+th[aria-sort] {
+  color: var(--text);
+}
+
+th button.sort .icon {
+  opacity: 0.7;
+}
+
+th[aria-sort] button.sort .icon {
+  opacity: 1;
+}
+
+.sort-asc {
+  transform: rotate(180deg);
+}
+
+/* Skeleton rows while a table loads */
+.skeleton {
+  display: block;
+  height: var(--lh-md);
+  max-width: 10rem;
+  border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-2) 50%, var(--surface-3) 75%);
+  background-size: 200% 100%;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+
+td.num .skeleton {
+  margin-left: auto;
+  max-width: 4rem;
+}
+
+@keyframes skeleton {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
+.table-foot {
+  margin: calc(-1 * var(--sp-2)) 0 var(--sp-4);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+@media (max-width: 640px) {
+  .col-optional {
+    display: none;
+  }
 }
 
 /* Stats and property lists */
@@ -619,4 +768,8 @@ dl.props dd {
 
 .rule-head h3 {
   margin: 0;
+}
+
+.nowrap {
+  white-space: nowrap;
 }

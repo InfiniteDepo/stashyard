@@ -106,6 +106,9 @@
      comes later, with the density toggle. */
   --control-h: 2.25rem;
   --control-h-sm: 1.75rem;
+  /* Table rows: a 20px line plus twice this padding gives 40px rows, or 32px compact. */
+  --row-py: 0.625rem;
+  --row-py-compact: 0.375rem;
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 64px;
   --content-max: 1440px;

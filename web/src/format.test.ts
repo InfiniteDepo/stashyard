@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { bytes, list, plural, purlScopes, relative } from "./format";
+import { bytes, list, plural, purlScopes, relative, severityRank } from "./format";
 
 describe("format", () => {
   it("formats bytes in binary units", () => {
@@ -37,5 +37,14 @@ describe("purlScopes", () => {
       version: "pkg:maven/org.example/lib@1.0",
     });
     expect(purlScopes("pkg:generic/tool")).toEqual({ pkg: "pkg:generic/tool", version: null });
+  });
+});
+
+describe("severityRank", () => {
+  it("orders critical highest and leaves no severity empty", () => {
+    expect(severityRank("CRITICAL")).toBe(4);
+    expect(severityRank("low")).toBe(1);
+    expect(severityRank("moderate")).toBe(0);
+    expect(severityRank(undefined)).toBeUndefined();
   });
 });
