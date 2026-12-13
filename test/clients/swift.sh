@@ -17,8 +17,8 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-SWIFT=swift:6.4
-NGINX=nginx:1-alpine
+SWIFT=swift:6.4@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7
+NGINX=nginx:1-alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
 HOST=registry.example.org
 PORT=8443
 PROXY=stashyard-swift-tls

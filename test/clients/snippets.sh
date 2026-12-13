@@ -28,26 +28,27 @@ ONLY="$*"
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-NODE=node:22-bookworm-slim
-PYTHON=python:3.13-slim
-UV=ghcr.io/astral-sh/uv:python3.13-bookworm-slim
-MAVEN=maven:3-eclipse-temurin-21
-GO=golang:1
-RUBY=ruby:3.3
-HELM=alpine/helm:3
-DOTNET=mcr.microsoft.com/dotnet/sdk:9.0
-RUST=rust:1-slim
-COMPOSER=composer:2
-MINIFORGE=condaforge/miniforge3:latest
-ALPINE=alpine:3.20
-DEBIAN=debian:bookworm-slim
-ROCKY=rockylinux/rockylinux:9
-R=r-base:4.6.2
-DART=dart:3.14
-SWIFT=swift:6.4
-TERRAFORM=hashicorp/terraform:1.17
-NGINX=nginx:1-alpine
-GIT=alpine:3.22
+NODE=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+PYTHON=python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+UV=ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+MAVEN=maven:3-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c # 3-eclipse-temurin-21
+GO=golang:1@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+RUBY=ruby:3.3@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9
+HELM=alpine/helm:3@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca
+DOTNET=mcr.microsoft.com/dotnet/sdk:9.0@sha256:1dfdb27e9c2c345cb598925ccf6b13719ecfebea8467bd4745c23a3c108cdf84
+RUST=rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
+COMPOSER=composer:2@sha256:7300b1d7254fa3d1db0d6b30f006f7898fc768f28db6720607cb66e59566032f
+MINIFORGE=condaforge/miniforge3:latest@sha256:006e761a6dcdb6e19e885c54616cad054c960a1191ce92fdf6fbbb9b34e9a279
+ALPINE=alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+DEBIAN=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ROCKY=rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+R=r-base:4.6.2@sha256:5e9d21c92dc45630f439aa9931212387d0852227bcfbd1615b10286c4552d12d
+DART=dart:3.14@sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222
+SWIFT=swift:6.4@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7
+TERRAFORM=hashicorp/terraform:1.17@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+NGINX=nginx:1-alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
+GIT=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+BUSYBOX=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 HUB=huggingface_hub==2.7.0
 ANSIBLE=ansible-core==2.22.1
 VAGRANT_VERSION=2.4.9
@@ -494,8 +495,8 @@ want docker && {
 	DOCKER_CONFIG=$WORK/docker
 	export DOCKER_CONFIG
 	mkdir -p "$DOCKER_CONFIG"
-	docker pull -q busybox:1.36 >/dev/null
-	docker tag busybox:1.36 app:1.0
+	docker pull -q "$BUSYBOX" >/dev/null
+	docker tag "$BUSYBOX" app:1.0
 	put docker-login snip-docker 'Log in with your username'
 	put docker-push snip-docker 'Push an image'
 	put docker-pull snip-docker 'Pull an image'

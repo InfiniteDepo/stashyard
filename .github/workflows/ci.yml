@@ -32,6 +32,8 @@ jobs:
         run: go vet ./...
       - name: License headers
         run: ./scripts/check-license-headers.sh
+      - name: Images pinned by digest (test/clients, test/live, workflows)
+        run: ./scripts/check-image-pins.sh
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
@@ -424,7 +426,7 @@ jobs:
       - name: Trivy scan of our own image (fixable high and critical vulnerabilities fail the build)
         # The same Trivy version the image bundles (Dockerfile); its database is downloaded on each run.
         run: >-
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
           image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 stashyard:ci
 
   fuzz:

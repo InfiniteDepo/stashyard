@@ -13,7 +13,8 @@ API=${STASHYARD_URL:-http://localhost:8080}
 HOST=${API#http://}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 PASSWORD=${STASHYARD_ADMIN_PASSWORD:-local-dev-password}
-PODMAN=quay.io/podman/stable:v5
+PODMAN=quay.io/podman/stable:v5@sha256:f7a17ef911a2b9b866ada8a9426a07e29a6e4f8109ef8c0e0b7010c2541b4e49
+BUSYBOX=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 
 repo() {
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
@@ -26,14 +27,14 @@ REMOTE=$(remote_of docker podman-upstream https://docker.io "")
 repo "{\"name\":\"podman-remote\",\"format\":\"docker\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"podman","format":"docker","kind":"virtual","virtual":{"members":["podman-local","podman-remote"]}}'
 # The image pulled through the remote, by its path upstream.
-if live; then UPIMG=busybox:1.36; else UPIMG=podman-upstream/busybox:1.36; fi
+if live; then UPIMG=busybox:1.36; else UPIMG=podman-upstream/busybox:1.36; fi # image-pin: tag, pulled through Stashyard
 
 # Seeded with the host's docker, so the image comes through the Docker Hub mirror CI configures for it.
 if ! live; then
 	echo "== seed the upstream with busybox:1.36"
-	docker pull -q busybox:1.36 >/dev/null
+	docker pull -q "$BUSYBOX" >/dev/null
 	echo "$PASSWORD" | docker login "$HOST" -u admin --password-stdin >/dev/null
-	docker tag busybox:1.36 "$HOST/podman-upstream/busybox:1.36"
+	docker tag "$BUSYBOX" "$HOST/podman-upstream/busybox:1.36"
 	docker push -q "$HOST/podman-upstream/busybox:1.36" >/dev/null
 	docker rmi -f "$HOST/podman-upstream/busybox:1.36" >/dev/null
 	docker logout "$HOST" >/dev/null

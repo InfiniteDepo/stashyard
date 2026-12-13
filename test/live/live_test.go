@@ -58,9 +58,9 @@ var (
 )
 
 const (
-	nodeImage   = "node:22-bookworm-slim"
-	pythonImage = "python:3.13-slim"
-	mavenImage  = "maven:3-eclipse-temurin-21"
+	nodeImage   = "node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
+	pythonImage = "python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+	mavenImage  = "maven:3-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c" // 3-eclipse-temurin-21
 	// advisoryWait bounds the wait for the advisory feeds' first import, which starts with the stack.
 	advisoryWait = 20 * time.Minute
 	// cacheTTL is the metadata TTL of the remotes the packages are installed through.

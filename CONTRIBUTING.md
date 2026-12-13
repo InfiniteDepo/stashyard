@@ -34,7 +34,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 
 | Layer | Where | Run with |
 | --- | --- | --- |
-| Static checks | gofmt, `go vet`, golangci-lint, license headers, tsc, ESLint, Prettier | `make check` |
+| Static checks | gofmt, `go vet`, golangci-lint, license headers, image pins, tsc, ESLint, Prettier | `make check` |
 | Known vulnerabilities | govulncheck for the Go module, pip-audit for the Python tooling (also nightly) | `make vulncheck`, `make pip-audit` |
 | Unit tests | `*_test.go` next to the code; `web/src/**/*.test.ts(x)` (Vitest) | `make test`, `make web-check` |
 | Integration | the same Go tests with PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit in containers | `make test-integration` |
@@ -50,6 +50,27 @@ Every behavior change comes with tests in the layer that matches it (requirement
 
 Integration tests skip when their service is not configured, so `make test` works without Docker. CI runs all of
 these on every pull request; the integration job also requires 80% total coverage.
+
+### Container images in tests and CI
+
+The images that `test/clients`, `test/live` and `.github/workflows` pull are pinned by digest, with the tag kept
+alongside for readability: `node:22-bookworm-slim@sha256:<digest>`. `scripts/check-image-pins.sh` (`make
+image-pins`, and the static checks in CI) fails on an image named by tag alone. A test that pulls a tag on purpose,
+such as an image it fetches through Stashyard, marks the line with the comment `image-pin: tag`.
+
+To bump an image, take the digest of its multi-arch index, not of one platform's manifest, so the pin works on
+every architecture:
+
+```sh
+docker buildx imagetools inspect node:22-bookworm-slim --format '{{json .Manifest}}' | jq -r .digest
+```
+
+Without buildx, ask the registry: get an anonymous pull token (for Docker Hub,
+`https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull`), then `HEAD
+https://registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` with `Accept:
+application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json`; the digest is
+the `Docker-Content-Digest` header. Replace the digest after the `@` everywhere the image appears (`git grep
+node:22-bookworm-slim@`), keep or update the tag in front of it, and run the client tests that use it.
 
 ## Known vulnerabilities in our dependencies
 

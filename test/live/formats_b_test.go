@@ -222,7 +222,7 @@ http {
 }
 `, tlsPort, tlsHost, upstream)
 	cf := writeTemp(t, "nginx.conf", []byte(conf))
-	docker(t, "run", "-d", "--name", name, "--network", "host", "-v", dir+":/certs:ro", "-v", cf+":/etc/nginx/nginx.conf:ro", "nginx:1-alpine")
+	docker(t, "run", "-d", "--name", name, "--network", "host", "-v", dir+":/certs:ro", "-v", cf+":/etc/nginx/nginx.conf:ro", "nginx:1-alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb")
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	for range 30 {
 		if exec.Command("docker", "exec", name, "wget", "-q", "-O", "/dev/null", "--no-check-certificate", "https://127.0.0.1:"+tlsPort+"/healthz").Run() == nil {
@@ -282,7 +282,7 @@ func tlsArgs(t *testing.T) []string {
 // keyring; the virtual repository re-signs with its own key.
 
 const (
-	debianImage   = "debian:bookworm-slim"
+	debianImage   = "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 	debianArchive = "https://deb.debian.org/debian"
 	debianDist    = "bookworm"
 	// debianBackports is searched for packages bookworm does not have.
@@ -425,7 +425,7 @@ sums /tmp/dl/*.deb`)...)
 // the Alpine keys; the virtual repository re-signs with its own.
 
 const (
-	alpineImage  = "alpine:3.18"
+	alpineImage  = "alpine:3.18@sha256:de0eb0b3f2a47ba1eb89389859a9bd88b28e82f5826b6969ad604979713c2d4f"
 	alpineMirror = "https://dl-cdn.alpinelinux.org/alpine"
 	alpineBranch = "v3.18"
 )
@@ -596,7 +596,7 @@ sums "/tmp/dl/$FILE"`)...)
 // key; the virtual repository re-signs repomd.xml with its own key.
 
 const (
-	rockyImage  = "rockylinux/rockylinux:9"
+	rockyImage  = "rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4"
 	rockyRepo   = "https://dl.rockylinux.org/vault/rocky/9.6/BaseOS/x86_64/os"
 	rockyKeyPth = "/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9"
 )
@@ -759,7 +759,7 @@ sums "$f"`)...)
 // Terraform: providers from registry.terraform.io through the provider network mirror protocol. The name is
 // <namespace>/<type>; the archives are on releases.hashicorp.com.
 
-const terraformImage = "hashicorp/terraform:1.17"
+const terraformImage = "hashicorp/terraform:1.17@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f"
 
 func terraformDownload(t *testing.T, p pkg) (filename, shasum string) {
 	t.Helper()
@@ -879,7 +879,7 @@ func conanFormat() *format {
 	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "conan-remote-"+run, "conan", f.remoteJSON(p)) }
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "conan-"+run, "conan") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
-		image := clientImage(t, "stashyard-live-conan:2.35.0", "FROM python:3.13-slim\nRUN pip install --no-cache-dir --root-user-action=ignore conan==2.35.0\n")
+		image := clientImage(t, "stashyard-live-conan:2.35.0", "FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7\nRUN pip install --no-cache-dir --root-user-action=ignore conan==2.35.0\n")
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "REMOTE="+lb+"/conan/"+repo, "-e", "REF="+p.Name+"/"+p.Version,
 			"-e", "SETTINGS="+strings.Join(conanSettings, " "), image, "sh", "-euc", sums+`
 conan profile detect --force >/dev/null 2>&1
@@ -1000,7 +1000,7 @@ func cocoapodsFormat() *format {
 	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "pods-remote-"+run, "cocoapods", f.remoteJSON(p)) }
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "pods-"+run, "cocoapods") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
-		image := clientImage(t, "stashyard-live-cocoapods:1.16.2", "FROM ruby:3.3\nRUN apt-get update -qq && apt-get install -y -qq rsync >/dev/null && rm -rf /var/lib/apt/lists/* && gem install --no-document cocoapods -v 1.16.2\n")
+		image := clientImage(t, "stashyard-live-cocoapods:1.16.2", "FROM ruby:3.3@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9\nRUN apt-get update -qq && apt-get install -y -qq rsync >/dev/null && rm -rf /var/lib/apt/lists/* && gem install --no-document cocoapods -v 1.16.2\n")
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "SOURCE="+lb+"/cocoapods/"+repo+"/", "-e", "POD="+p.Name,
 			"-e", "VERSION="+p.Version, image, "sh", "-euc", sums+`
 mkdir -p /tmp/app && cd /tmp/app
@@ -1070,7 +1070,7 @@ func swiftFormat() *format {
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "swift-"+run, "swift") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		scope, name, _ := strings.Cut(p.Name, "/")
-		image := clientImage(t, "stashyard-live-swift:6.4", "FROM swift:6.4\nRUN apt-get update -qq && apt-get install -y -qq curl >/dev/null && rm -rf /var/lib/apt/lists/*\n")
+		image := clientImage(t, "stashyard-live-swift:6.4", "FROM swift:6.4@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7\nRUN apt-get update -qq && apt-get install -y -qq curl >/dev/null && rm -rf /var/lib/apt/lists/*\n")
 		args := append([]string{"run", "--rm"}, tlsArgs(t)...)
 		out := docker(t, append(args, "-e", "REGISTRY="+tlsBase()+"/swift/"+repo, "-e", "ID="+scope+"."+name,
 			"-e", "VERSION="+p.Version, image, "sh", "-euc", sums+`
@@ -1155,7 +1155,7 @@ func huggingfaceFormat() *format {
 	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "hf-remote-"+run, "huggingface", f.remoteJSON(p)) }
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "hf-"+run, "huggingface") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
-		image := clientImage(t, "stashyard-live-hf:2.7.0", "FROM python:3.13-slim\nRUN pip install --no-cache-dir --root-user-action=ignore huggingface_hub==2.7.0\n")
+		image := clientImage(t, "stashyard-live-hf:2.7.0", "FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7\nRUN pip install --no-cache-dir --root-user-action=ignore huggingface_hub==2.7.0\n")
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "HF_ENDPOINT="+lb+"/huggingface/"+repo, "-e", "ID="+p.Name,
 			"-e", "REVISION="+p.Version, "-e", "FILES="+strings.Join(extra("huggingface", p).Files, ","), "-e", "HF_HUB_DISABLE_TELEMETRY=1",
 			"-e", "HF_HUB_DISABLE_PROGRESS_BARS=1", "-e", "HF_HOME=/tmp/hf", image, "python", "-c", `
@@ -1222,7 +1222,7 @@ func gitlfsFormat() *format {
 	}
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "lfs-"+run, "gitlfs") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
-		image := clientImage(t, "stashyard-live-gitlfs:3.22", "FROM alpine:3.22\nRUN apk add --no-cache git git-lfs\n")
+		image := clientImage(t, "stashyard-live-gitlfs:3.22", "FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f\nRUN apk add --no-cache git git-lfs\n")
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "LFS="+lb+"/gitlfs/"+repo, "-e", "OID="+p.Version,
 			"-e", fmt.Sprintf("SIZE=%d", extra("gitlfs", p).Size), image, "sh", "-euc", sums+`
 git config --global init.defaultBranch main
@@ -1303,7 +1303,7 @@ func ansibleFormat() *format {
 	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "ansible-remote-"+run, "ansible", f.remoteJSON(p)) }
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "ansible-"+run, "ansible") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
-		image := clientImage(t, "stashyard-live-ansible:2.22.1", "FROM python:3.13-slim\nRUN pip install --no-cache-dir --root-user-action=ignore ansible-core==2.22.1\n")
+		image := clientImage(t, "stashyard-live-ansible:2.22.1", "FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7\nRUN pip install --no-cache-dir --root-user-action=ignore ansible-core==2.22.1\n")
 		ns, name, _ := strings.Cut(p.Name, ".")
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "SERVER="+lb+"/ansible/"+repo+"/", "-e", "SPEC="+p.Name+":=="+p.Version,
 			"-e", "DIR="+ns+"/"+name, "-e", "FILE="+ns+"-"+name+"-"+p.Version+".tar.gz", image, "sh", "-euc", sums+`
@@ -1386,7 +1386,7 @@ func vagrantFormat() *format {
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "vagrant-"+run, "vagrant") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		// Vagrant from HashiCorp's release, checked against its published SHA-256.
-		image := clientImage(t, "stashyard-live-vagrant:2.4.9", `FROM debian:bookworm-slim
+		image := clientImage(t, "stashyard-live-vagrant:2.4.9", `FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null && \
     curl -fsSL -o /tmp/vagrant.deb https://releases.hashicorp.com/vagrant/2.4.9/vagrant_2.4.9-1_amd64.deb && \
     echo "42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d  /tmp/vagrant.deb" | sha256sum -c - && \

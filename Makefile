@@ -13,7 +13,7 @@ LDFLAGS  := -s -w \
 
 export CGO_ENABLED ?= 0
 
-.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check vulncheck pip-audit pip-audit-lock check clean help
+.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check image-pins vulncheck pip-audit pip-audit-lock check clean help
 
 all: check build ## Run all checks, then build
 
@@ -55,6 +55,9 @@ vet: ## Run go vet
 license-check: ## Check SPDX license headers
 	./scripts/check-license-headers.sh
 
+image-pins: ## Check that test and CI images are pinned by digest
+	./scripts/check-image-pins.sh
+
 # Pinned; the go command checks the module against the Go checksum database.
 GOVULNCHECK_VERSION := v1.11.0
 
@@ -76,7 +79,7 @@ pip-audit-lock: ## Regenerate requirements-audit.txt (with hashes) from requirem
 			-o requirements-audit.txt requirements-audit.in && \
 		sed -i "1i # SPDX-License-Identifier: Apache-2.0" requirements-audit.txt'
 
-check: vet lint license-check test web-check ## Run the checks CI runs
+check: vet lint license-check image-pins test web-check ## Run the checks CI runs
 
 clean: ## Remove build output
 	rm -f $(BIN) coverage.out
