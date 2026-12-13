@@ -35,6 +35,10 @@ theme:
         icon: material/weather-sunny
         name: Light theme
 
+# The styles of the API reference (neoteroi-mkdocs; see NOTICE). Update the file with the neoteroi-mkdocs pin.
+extra_css:
+  - css/mkdocsoad.css
+
 plugins:
   - search
   # Renders [OAD(../api/openapi.yaml)] in docs/api-reference.md into the API reference at build time (the path is

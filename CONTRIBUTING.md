@@ -35,6 +35,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Layer | Where | Run with |
 | --- | --- | --- |
 | Static checks | gofmt, `go vet`, golangci-lint, license headers, tsc, ESLint, Prettier | `make check` |
+| Known vulnerabilities | govulncheck for the Go module, pip-audit for the Python tooling (also nightly) | `make vulncheck`, `make pip-audit` |
 | Unit tests | `*_test.go` next to the code; `web/src/**/*.test.ts(x)` (Vitest) | `make test`, `make web-check` |
 | Integration | the same Go tests with PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit in containers | `make test-integration` |
 | Behavior (BDD) | Gherkin features in `test/bdd/features`, run by Godog in the Go tests | `make test-integration` |
@@ -49,6 +50,42 @@ Every behavior change comes with tests in the layer that matches it (requirement
 
 Integration tests skip when their service is not configured, so `make test` works without Docker. CI runs all of
 these on every pull request; the integration job also requires 80% total coverage.
+
+## Known vulnerabilities in our dependencies
+
+The Vulnerability scan workflow (`.github/workflows/vulncheck.yml`) runs on every pull request, on `main` and
+nightly, so a new advisory against a dependency we already use fails the nightly run without any code change:
+
+- **govulncheck** (`make vulncheck`) checks the Go module against the [Go vulnerability database](https://vuln.go.dev)
+  and fails on a vulnerability our code reaches, that is a vulnerable function the call graph shows we call.
+  Vulnerabilities only in packages we import or modules we require are listed but do not fail. The govulncheck
+  version is pinned in the `Makefile`; the go command checks it against the Go checksum database.
+- **pip-audit** (`make pip-audit`) checks the Python tooling: `requirements-docs.lock` (the docs site) and
+  `requirements-audit.txt` (pip-audit itself), both pinned with hashes. Every vulnerability it
+  reports fails. Install it with `pip install --require-hashes -r requirements-audit.txt`; that file pins every
+  package with its hashes and is generated from `requirements-audit.in` by `make pip-audit-lock`.
+
+Both need Python 3.11 or later for `scripts/vuln-gate.py`, which reads the reports and the exceptions; it rejects
+a report from a scan that did not finish. Its tests (`python3 scripts/vuln-gate_test.py`, fixtures in
+`scripts/testdata/vuln-gate`) run in the workflow before the scans.
+
+When a scan fails, update the dependency (`go get <module>@<fixed version> && go mod tidy`, or raise the pin) in
+the same pull request, or in a new one when the nightly run found it. Only when no fixed version exists yet, or
+updating needs more than a small, safe change, add an exception to `.github/vuln-exceptions.toml`:
+
+```toml
+[[exception]]
+id = "GO-2026-0000"            # the id the scan prints, or one of its aliases (CVE, GHSA, PYSEC)
+tool = "govulncheck"           # govulncheck or pip-audit
+reason = "Why it does not affect Stashyard, or what mitigates it, and what we wait for."
+reviewer = "@example-reviewer" # a maintainer other than the author, who reviewed the reason
+expires = 2027-01-31           # a TOML date, at most 90 days after the review (this one is an example)
+```
+
+Every key is required, `tool` must name the scan that reports the id, and the exception is reviewed in its own pull request like code (`.github/CODEOWNERS`). An
+expired exception fails the scan even when it no longer matches anything, so it is either reviewed again and
+extended, or removed. Remove an exception as soon as the scan says it matched nothing. Never dismiss or silence a
+scan any other way.
 
 ## Adding a package format
 
