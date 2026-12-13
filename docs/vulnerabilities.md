@@ -91,7 +91,7 @@ A version named by such a report (or by an advisory that is an alias of one, suc
   `unknown` and pass the default policy. The policy's `mode` still applies: `block` refuses the download,
   `report-only` serves and records it, `off` checks nothing (only administrators change a repository's policy);
 - an ordinary exception never accepts it, not even one for every advisory (`*`). Only an exception that waives
-  the `malicious` rule **and** names the `MAL-` id does, and only an **administrator** may create one or approve a
+  the `malicious` rule **and** names the `MAL-` id (every one, when a finding carries several) does, and only an **administrator** may create one or approve a
   request for one, whatever their permissions on the repository. A user with the `scan-exception` permission can
   revoke one (that only blocks more). Creating, approving and revoking are in the audit log with who, the reason and
   the expiry (the entry's `malicious` detail is `true`):
@@ -101,8 +101,9 @@ stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/e
   -advisories MAL-2026-1234 -rules malicious -reason "false positive confirmed by the security team" -expires 7d
 ```
 
-- the 403 message names it, says the version is reported as malware, and links to a pre-filled exception request
-  that only an administrator can approve:
+- the 403 message names it by its `MAL-` id (even when it was merged under a GHSA or CVE), says the version is
+  reported as malware, and links to a pre-filled exception request, naming those ids and the rule, that only an
+  administrator can approve:
 
 ```json
 {"error": "evil-pkg@1.0.0 is blocked by the vulnerability policy of repository npm-remote: MAL-2026-1234 (known malicious package). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... This version is reported as malware: remove it, and check any machine that installed it. Only an administrator can approve an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...&rules=malicious."}
@@ -110,7 +111,8 @@ stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/e
 
 - the API marks it with `"malicious": true` on findings (blocked responses, the check, package and report
   endpoints) and on advisories, and lists it before every other finding; blocked and reported downloads of it are
-  recorded as events with the rule `malicious`. The portal shows a `malicious` label next to the severity. See
+  recorded as events with the rule `malicious`. The portal shows a `malicious` label with the `MAL-` ids next to
+  the severity. A content scan of a package archive that names a report for an advisory already found adds its id. See
   [Reports and SBOMs](#reports-and-sboms) for the CSV report and SBOMs.
 
 ## Distribution packages (apt, apk, rpm)

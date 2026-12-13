@@ -4,6 +4,7 @@ package vuln
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -110,6 +111,62 @@ func TestMaliciousExceptions(t *testing.T) {
 	if !WaivesMalicious(good.Rules) || WaivesMalicious([]string{RuleLicense}) {
 		t.Error("WaivesMalicious")
 	}
+
+	// A finding carrying two reports is accepted only when both are named.
+	two := Finding{ID: "GHSA-aaaa-bbbb-cccc", Aliases: []string{"MAL-2026-1234", "MAL-2026-5678"}, Malicious: true}
+	if d := evaluate(Policy{Mode: repo.VulnBlock}, s, []Finding{two}, []*Exception{ok}, now); !d.Blocked {
+		t.Errorf("one of two reports accepted the finding: %+v", d)
+	}
+	both := exc([]string{"MAL-2026-1234", "MAL-2026-5678"}, []string{RuleMalicious})
+	if d := evaluate(Policy{Mode: repo.VulnBlock}, s, []Finding{two}, []*Exception{both}, now); d.Failed {
+		t.Errorf("both reports named: %+v", d)
+	}
+}
+
+// TestMaliciousAliasRequest: a report merged under a GHSA (a GitHub malware advisory) is named by the GHSA, but the
+// message and the pre-filled request name the MAL id, so the request it leads to validates and its exception
+// accepts the finding.
+func TestMaliciousAliasRequest(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	pkg := &Package{Ecosystem: "npm", Name: "evil-pkg", Version: "1.0.0", PURL: "pkg:npm/evil-pkg@1.0.0"}
+	s := Subject{Repository: "npm-remote", Package: pkg}
+	f := Finding{ID: "GHSA-aaaa-bbbb-cccc", Aliases: []string{"MAL-2026-1234"}, Severity: Critical}
+	d := evaluate(Policy{Mode: repo.VulnBlock}, s, []Finding{f}, nil, now)
+	if msg := d.Message("", ""); !strings.Contains(msg, "MAL-2026-1234 (known malicious package)") {
+		t.Errorf("message = %q", msg)
+	}
+	q := d.RequestQuery("")
+	if q.Get("advisories") != "MAL-2026-1234" || q.Get("rules") != RuleMalicious {
+		t.Fatalf("request query = %s", q.Encode())
+	}
+	e := Exception{Repository: q.Get("repository"), Package: q.Get("package"), Versions: q.Get("versions"),
+		Advisories: strings.Split(q.Get("advisories"), ", "), Rules: []string{q.Get("rules")}, Reason: "checked",
+		ExpiresAt: now.Add(time.Hour)}
+	if err := e.validate(now, 24*time.Hour); err != nil {
+		t.Fatalf("pre-filled request does not validate: %v", err)
+	}
+	e.ID = 3
+	if d := evaluate(Policy{Mode: repo.VulnBlock}, s, []Finding{f}, []*Exception{&e}, now); d.Failed {
+		t.Errorf("pre-filled exception does not accept the finding: %+v", d)
+	}
+}
+
+// TestMergeFindingsKeepsScanAliases: a content scan's finding for an advisory already held adds the aliases only
+// the scan knows, so a MAL report it names marks the finding malicious.
+func TestMergeFindingsKeepsScanAliases(t *testing.T) {
+	held := []Finding{{ID: "CVE-2026-0001", Aliases: []string{"GHSA-aaaa-bbbb-cccc"}, Severity: Low}}
+	orig := held[0].Aliases
+	scan := []Finding{{ID: "GHSA-aaaa-bbbb-cccc", Aliases: []string{"MAL-2026-1234", "CVE-2026-0001"}},
+		{ID: "MAL-2026-1234"}, {ID: "CVE-2026-0002"}}
+	out := mergeFindings(held, scan)
+	if len(out) != 2 || !slices.Equal(out[0].Aliases, []string{"GHSA-aaaa-bbbb-cccc", "MAL-2026-1234"}) ||
+		out[1].ID != "CVE-2026-0002" || len(orig) != 1 {
+		t.Fatalf("merged = %+v (original aliases %v)", out, orig)
+	}
+	d := evaluate(Policy{Mode: repo.VulnBlock, Severities: []string{}}, Subject{Repository: "r"}, out, nil, time.Now())
+	if !d.Blocked || !d.Findings[0].Malicious {
+		t.Errorf("decision = %+v", d)
+	}
 }
 
 // TestMatchMarksMalicious: an advisory merged with a MAL report is a malicious finding, listed first.
@@ -143,10 +200,14 @@ func TestMaliciousInReports(t *testing.T) {
 	if err := WriteReportCSV(&buf, rows); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 4 || !strings.HasSuffix(lines[0], ",summary,malicious") || !strings.HasSuffix(lines[1], ",true") ||
-		!strings.HasSuffix(lines[2], ",false") || !strings.HasSuffix(lines[3], ",,") {
-		t.Errorf("csv = %q", lines)
+	records, err := csv.NewReader(&buf).ReadAll()
+	if err != nil || len(records) != 4 {
+		t.Fatalf("csv = %q, %v", records, err)
+	}
+	for i, want := range []string{"malicious", "true", "false", ""} {
+		if r := records[i]; len(r) != 11 || r[10] != want {
+			t.Errorf("csv line %d = %q, want 11 cells ending in %q", i, r, want)
+		}
 	}
 
 	rp := &repo.Repository{Name: "npm-remote"}

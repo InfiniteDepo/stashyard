@@ -23,24 +23,43 @@ func isMaliciousID(id string) bool {
 	return len(id) > 4 && strings.EqualFold(id[:4], "MAL-")
 }
 
-// maliciousID returns the finding's MAL id, or "" if it has none.
+// maliciousID returns the finding's first MAL id, or "" if it has none.
 func (f *Finding) maliciousID() string {
-	if isMaliciousID(f.ID) {
-		return f.ID
-	}
-	if i := slices.IndexFunc(f.Aliases, isMaliciousID); i >= 0 {
-		return f.Aliases[i]
+	if ids := f.maliciousIDs(); len(ids) > 0 {
+		return ids[0]
 	}
 	return ""
+}
+
+// maliciousIDs returns every MAL id of the finding (its id and aliases), which an exception must name to accept it.
+// The finding is often named by a GHSA or CVE it was merged with, so its MAL ids may be aliases only.
+func (f *Finding) maliciousIDs() []string {
+	var ids []string
+	for _, id := range append([]string{f.ID}, f.Aliases...) {
+		if isMaliciousID(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // WaivesMalicious reports whether the exception (or request) is one only an administrator may grant.
 func WaivesMalicious(rules []string) bool { return slices.Contains(rules, RuleMalicious) }
 
 // acceptsMalicious reports whether the exception accepts a known malicious package: it must waive RuleMalicious
-// and name the finding's MAL id itself ("*", or another id of the finding, never accepts one).
+// and name every MAL id of the finding itself ("*", or another id of the finding, never accepts one), as accepting
+// one report must not accept another merged with it.
 func (e *Exception) acceptsMalicious(f *Finding) bool {
-	return e.waives(RuleMalicious) && slices.ContainsFunc(e.Advisories, func(id string) bool { return isMaliciousID(id) && f.HasID(id) })
+	ids := f.maliciousIDs()
+	if !e.waives(RuleMalicious) || len(ids) == 0 {
+		return false
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(e.Advisories, func(a string) bool { return strings.EqualFold(a, id) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasMalicious reports whether a counted finding of the decision is a known malicious package.

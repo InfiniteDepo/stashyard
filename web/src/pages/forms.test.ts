@@ -4,7 +4,7 @@ import type { Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
 import { draftOf, exportTargetOf, repositoryOf } from "./RepositoryForm";
-import { bodyOf, draftFrom, requestLink } from "./Security";
+import { bodyOf, draftFrom, maliciousIds, requestLink } from "./Security";
 
 describe("cleanup policy form", () => {
   it("round-trips a policy", () => {
@@ -237,6 +237,24 @@ describe("exception request form", () => {
       findings: [{ id: "MAL-2026-1", severity: "unknown", counted: true, malicious: true }],
     };
     expect(new URLSearchParams(requestLink("r", mal).split("?")[1]).get("rules")).toBe("malicious");
+    // A report merged under a GitHub malware advisory: the request names the MAL ids, which the exception needs.
+    const aliased = {
+      ...d,
+      findings: [
+        {
+          id: "GHSA-aaaa-bbbb-cccc",
+          aliases: ["MAL-2026-1", "MAL-2026-2"],
+          severity: "critical",
+          counted: true,
+          malicious: true,
+        },
+        { id: "CVE-1", severity: "high", counted: true },
+      ],
+    };
+    const q = new URLSearchParams(requestLink("r", aliased).split("?")[1]);
+    expect(q.get("advisories")).toBe("MAL-2026-1, MAL-2026-2, CVE-1");
+    expect(q.get("rules")).toBe("malicious");
+    expect(maliciousIds({ id: "MAL-2026-3", severity: "unknown" })).toEqual(["MAL-2026-3"]);
     const body = bodyOf({
       ...draftFrom(new URLSearchParams("repository=r&digest=sha256:abc&advisories=A, B")),
       reason: " why ",
