@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# chart-testing (ct lint, ct install) for the CI Kubernetes job: the chart's version follows the release, so a
+# change to the chart does not need a version bump of its own.
+chart-dirs: [deploy/helm]
+charts: [deploy/helm/stashyard]
+target-branch: main
+check-version-increment: false
+validate-maintainers: false
+helm-extra-args: --timeout 5m
