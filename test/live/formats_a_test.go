@@ -40,7 +40,7 @@ func init() {
 }
 
 const (
-	gradleImage   = "gradle:8-jdk21"
+	gradleImage   = "gradle:8-jdk21@sha256:adf6cd779c62cc08c75cf243a59a37db42a60640a78e6f87aa8e097d32441178" // 8-jdk21
 	rubyImage     = "ruby:3.3"
 	goImage       = "golang:1"
 	dotnetImage   = "mcr.microsoft.com/dotnet/sdk:9.0"

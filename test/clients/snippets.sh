@@ -31,7 +31,7 @@ TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 NODE=node:22-bookworm-slim
 PYTHON=python:3.13-slim
 UV=ghcr.io/astral-sh/uv:python3.13-bookworm-slim
-MAVEN=maven:3-eclipse-temurin-21
+MAVEN=maven:3-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c # 3-eclipse-temurin-21
 GO=golang:1
 RUBY=ruby:3.3
 HELM=alpine/helm:3
@@ -191,12 +191,16 @@ gem push rake-13.2.1.gem --host "$UP" >/dev/null' || fail "seed rake"
 # Maven runs plugins (dependency:get, the build and deploy) that it fetches through the mirror the snippet sets: they
 # are taken from Maven Central into an empty local repository here, then uploaded to the upstream with the
 # plugin groups' metadata (their prefixes), so the mirror serves them. commons-lang3 goes last: it marks a seeded
-# upstream.
+# upstream. With STASHYARD_MAVEN_TOOLS set to a directory (CI caches it), that local repository is kept there across
+# runs, so Maven Central serves the plugins once; the snippets still fetch them through Stashyard every run.
 ! live && want maven && ! has /maven/snip-maven-upstream/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.pom && {
 	echo "== seed: Maven's plugins and commons-lang3 3.17.0"
-	mkdir "$WORK/m2"
-	docker run --rm --user "$HOST_IDS" -e HOME=/tmp -v "$WORK/m2:/m2" "$MAVEN" sh -eu -c '
-mvn="mvn -B -ntp -q -Dmaven.repo.local=/m2"
+	M2=$WORK/m2
+	[ -z "${STASHYARD_MAVEN_TOOLS-}" ] || M2=$STASHYARD_MAVEN_TOOLS/snippets.sh
+	mkdir -p "$M2"
+	docker run --rm --user "$HOST_IDS" -e HOME=/tmp -v "$M2:/m2" "$MAVEN" sh -eu -c '
+mvn="mvn -B -ntp -q -Dmaven.repo.local=/m2 -Daether.transport.http.retryHandler.count=5
+-Daether.transport.http.retryHandler.serviceUnavailable=429,503"
 $mvn dependency:help >/dev/null
 mkdir -p /tmp/lib/src/main/java/org/example && cd /tmp/lib
 cat > pom.xml <<EOF
@@ -208,16 +212,16 @@ cat > pom.xml <<EOF
 EOF
 echo "package org.example; public class Lib {}" > src/main/java/org/example/Lib.java
 $mvn deploy -DaltDeploymentRepository=seed::file:///tmp/deployed' || fail "fetch Maven's plugins"
-	rm -rf "$WORK/m2/org/example-org"
-	(cd "$WORK/m2" && find . -type f \( -name '*.jar' -o -name '*.pom' -o -name 'maven-metadata-central.xml' \)) >"$WORK/m2.list"
+	rm -rf "$M2/org/example-org"
+	(cd "$M2" && find . -type f \( -name '*.jar' -o -name '*.pom' -o -name 'maven-metadata-central.xml' \)) >"$WORK/m2.list"
 	while IFS= read -r f; do
 		f=${f#./}
 		case $f in
 		*/maven-metadata-central.xml)
-			grep -q '<plugins>' "$WORK/m2/$f" || continue
-			upload "/maven/snip-maven-upstream/${f%-central.xml}.xml" "$WORK/m2/$f"
+			grep -q '<plugins>' "$M2/$f" || continue
+			upload "/maven/snip-maven-upstream/${f%-central.xml}.xml" "$M2/$f"
 			;;
-		*) upload "/maven/snip-maven-upstream/$f" "$WORK/m2/$f" ;;
+		*) upload "/maven/snip-maven-upstream/$f" "$M2/$f" ;;
 		esac
 	done <"$WORK/m2.list"
 	d=/maven/snip-maven-upstream/org/apache/commons/commons-lang3/3.17.0
