@@ -59,7 +59,11 @@ func Message(w http.ResponseWriter, log *slog.Logger, status int, err error) str
 		log.Error("request failed", "err", err)
 		return "internal error"
 	case http.StatusServiceUnavailable:
-		log.Warn("request failed: database unavailable", "err", err)
+		if db.Misconfigured(err) {
+			log.Error("request failed: cannot connect to the database (check its address, credentials and certificates)", "err", err)
+		} else {
+			log.Warn("request failed: database unavailable", "err", err)
+		}
 		w.Header().Set("Retry-After", RetryAfter)
 		return Unavailable
 	}

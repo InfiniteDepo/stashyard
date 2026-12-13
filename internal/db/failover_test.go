@@ -378,6 +378,13 @@ func TestConnectErrors(t *testing.T) {
 	if err == nil || !db.ServerGone(err) || !db.Retryable(err) {
 		t.Errorf("both hosts refuse: %v, retryable %v", err, db.Retryable(err))
 	}
+	if db.Misconfigured(err) {
+		t.Errorf("both hosts refuse (down, mid-failover): misconfigured")
+	}
+	_, err = pgx.Connect(ctx, "postgres://stashyard@db.invalid:5432/stashyard?connect_timeout=5")
+	if !db.Unavailable(err) || !db.Misconfigured(err) {
+		t.Errorf("a host that does not resolve: %v, unavailable %v, misconfigured %v", err, db.Unavailable(err), db.Misconfigured(err))
+	}
 	u, err := url.Parse(dbtest.URL(t))
 	if err != nil {
 		t.Fatal(err)
@@ -386,6 +393,9 @@ func TestConnectErrors(t *testing.T) {
 	_, err = pgx.Connect(ctx, u.String())
 	if err == nil || db.ServerGone(err) || db.Retryable(err) {
 		t.Errorf("wrong password: %v, retryable %v", err, db.Retryable(err))
+	}
+	if !db.Misconfigured(err) {
+		t.Errorf("wrong password: not misconfigured")
 	}
 }
 

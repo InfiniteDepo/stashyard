@@ -79,12 +79,13 @@ gc:
 		t.Fatal(err)
 	}
 	cfg, err := Load(path, env(map[string]string{
-		"STASHYARD_LOG_LEVEL":            "warn",
-		"STASHYARD_READ_HEADER_TIMEOUT":  "2s",
-		"STASHYARD_BOOTSTRAP_TOKEN_FILE": secretFile,
-		"STASHYARD_S3_USE_PATH_STYLE":    "false",
-		"STASHYARD_JOBS_WORKERS":         "8",
-		"STASHYARD_DATABASE_MAX_CONNS":   "64",
+		"STASHYARD_LOG_LEVEL":                 "warn",
+		"STASHYARD_READ_HEADER_TIMEOUT":       "2s",
+		"STASHYARD_BOOTSTRAP_TOKEN_FILE":      secretFile,
+		"STASHYARD_S3_USE_PATH_STYLE":         "false",
+		"STASHYARD_JOBS_WORKERS":              "8",
+		"STASHYARD_DATABASE_MAX_CONNS":        "64",
+		"STASHYARD_DATABASE_TCP_USER_TIMEOUT": "30s",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +94,7 @@ gc:
 		cfg.Server.ReadHeaderTimeout != 2*time.Second || cfg.Log.Level != "warn" || cfg.Log.Format != "text" {
 		t.Errorf("server/log = %+v %+v", cfg.Server, cfg.Log)
 	}
-	if cfg.Database.URL != "postgres://file.example.org/db" || cfg.Database.MaxConns != 64 {
+	if cfg.Database.URL != "postgres://file.example.org/db" || cfg.Database.MaxConns != 64 || cfg.Database.TCPUserTimeout != 30*time.Second {
 		t.Errorf("database = %+v", cfg.Database)
 	}
 	if cfg.Storage.Type != "s3" || cfg.Storage.S3.Bucket != "artifacts" || cfg.Storage.S3.UsePathStyle {
@@ -140,6 +141,7 @@ func TestLoadErrors(t *testing.T) {
 		{name: "short grace", env: map[string]string{"STASHYARD_GC_GRACE": "1m"}, wantErr: "gc.grace"},
 		{name: "no workers", env: map[string]string{"STASHYARD_JOBS_WORKERS": "0"}, wantErr: "jobs.workers"},
 		{name: "bad int", env: map[string]string{"STASHYARD_JOBS_WORKERS": "many"}, wantErr: "not an integer"},
+		{name: "short tcp user timeout", env: map[string]string{"STASHYARD_DATABASE_TCP_USER_TIMEOUT": "500ms"}, wantErr: "database.tcpUserTimeout"},
 		{name: "bad max conns", env: map[string]string{"STASHYARD_DATABASE_MAX_CONNS": "x"}, wantErr: "DATABASE_MAX_CONNS"},
 		{name: "bad bool", env: map[string]string{"STASHYARD_DATABASE_AUTO_MIGRATE": "maybe"}, wantErr: "not a boolean"},
 		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},

@@ -31,6 +31,9 @@ database:
                                   # several hosts (db-a.example.org,db-b.example.org): the writable one is used
   maxConns: 32                    # STASHYARD_DATABASE_MAX_CONNS
   autoMigrate: true               # STASHYARD_DATABASE_AUTO_MIGRATE
+  tcpUserTimeout: 15s             # STASHYARD_DATABASE_TCP_USER_TIMEOUT: drop a connection whose sent data stays
+                                  # unacknowledged this long (Linux), so requests waiting on a vanished server fail
+                                  # and are retried; see High availability, "Database failover"
   entraAuth: false                # STASHYARD_DATABASE_ENTRA_AUTH: sign in to Azure Database for PostgreSQL with a
                                   # Microsoft Entra token (see "Azure Database for PostgreSQL with Entra ID")
 storage:

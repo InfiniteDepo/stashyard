@@ -53,8 +53,8 @@ never talk to each other.
   first admin ([ADR 0006](adr/0006-postgres-job-queue-and-locks.md)). A lock belongs to a database session: if its
   node dies or is cut off, the server ends the session and frees the lock. Database connections use TCP keepalives
   on both ends: the server drops a silent node within about 25 seconds, and a node drops a connection to a server
-  that vanished (a crash, a killed container) within about 5, whether it was idle or waiting for an answer (on
-  Linux, `TCP_USER_TIMEOUT` bounds unacknowledged data).
+  that vanished (a crash, a killed container) within `database.tcpUserTimeout` (15 seconds by default), whether it
+  was idle or waiting for an answer (on Linux, `TCP_USER_TIMEOUT` bounds unacknowledged data).
 - **Background jobs** (scans, advisory feed refreshes, scheduled cleanup, exports and webhook deliveries) are rows
   that any node claims with `FOR UPDATE SKIP LOCKED` under a one-minute lease it extends while it works. A node that
   dies stops extending its leases, and another node claims the work again. Job handlers are idempotent.
@@ -109,6 +109,13 @@ A failover moves the writable primary to a standby. Stashyard follows it on its 
   (webhook, export). A file that differs in any of these is still refused where overwrites are not allowed
   (`409 Conflict`), and overwrites where they are. Formats that refuse to publish a version twice whatever its
   content (npm, Helm, Go modules) still refuse such a retry.
+- **It notices a vanished server.** A primary that crashes, or whose host or VM dies, closes nothing: requests
+  waiting on its connections would wait for the kernel's retransmissions, about 15 minutes. Nodes drop a connection
+  whose sent data or keepalive probes stay unacknowledged for `database.tcpUserTimeout` (15 seconds by default,
+  Linux), and the requests on it fail and are retried. Lower values notice a failover sooner, but any network stall
+  that long (a VM live migration, a load balancer's or a network path's hiccup) then drops every connection: the
+  requests on them fail with `503`, and commits in flight are left unacknowledged (clients retry them; see above).
+  Keep it above the longest stall your network has, and well below your clients' timeouts.
 - **It tells clients to retry.** A request that fails because the database is unavailable (no writable server,
   the connection lost, a lock lost with its session) is answered `503 Service Unavailable` with `Retry-After`, which
   clients and proxies retry, and a fixed message: the error, which may name database hosts, is only logged. A

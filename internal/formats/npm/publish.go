@@ -324,9 +324,17 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		if err != nil {
 			return err
 		}
+		published := &now
+		if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); err == nil && cur.Digest == s.att.upload.Digest &&
+			cur.PublishedAt != nil {
+			// The same tarball again (where overwrites are allowed; a client retrying a publish whose commit it never
+			// saw acknowledged): it keeps its publish time, so that the same file is stored again unchanged and
+			// nothing is recorded twice.
+			published = cur.PublishedAt
+		}
 		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
 			ContentType: "application/octet-stream", Overwrite: rp.Local.AllowOverwrite, Metadata: doc,
-			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: &now},
+			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: published},
 			UploadedBy: actor,
 		}); err != nil {
 			return err

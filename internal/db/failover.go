@@ -4,6 +4,8 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -95,6 +97,43 @@ func ServerGone(err error) bool {
 		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EHOSTUNREACH) ||
 		(errors.As(err, &netErr) && !netErr.Timeout())
+}
+
+// Misconfigured reports whether err is a failure to connect that configuration causes rather than a failover:
+// every server tried refused the client (pg_hba.conf, the password, the database, the role's rights), or could not
+// be resolved, or presented a certificate that does not verify. It is still a 503 (the configuration may be
+// changing, the DNS catching up), but worth an error in the log. A failover's refusals are mixed with other errors
+// (a standby, a refused connection) and are not counted.
+func Misconfigured(err error) bool {
+	var connectErr *pgconn.ConnectError
+	if !errors.As(err, &connectErr) {
+		return false
+	}
+	hosts := []error{connectErr.Unwrap()}
+	if j, ok := hosts[0].(interface{ Unwrap() []error }); ok { //nolint:errorlint // one error per host, joined
+		hosts = j.Unwrap()
+	}
+	for _, h := range hosts {
+		if !hostMisconfigured(h) {
+			return false
+		}
+	}
+	return len(hosts) > 0
+}
+
+func hostMisconfigured(err error) bool {
+	for _, e := range pgErrors(err) {
+		switch e.Code {
+		case "28000", "28P01", "3D000", "42501": // rejected by pg_hba.conf, password, database, rights
+			return true
+		}
+	}
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	return (errors.As(err, &dnsErr) && dnsErr.IsNotFound) || errors.As(err, &certErr) ||
+		errors.As(err, &unknownCA) || errors.As(err, &hostname)
 }
 
 // connLostError marks an error after which the connection it came from was closed, not by the caller's context:

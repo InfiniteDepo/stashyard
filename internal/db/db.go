@@ -4,6 +4,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -44,6 +45,12 @@ type Config struct {
 	// connection gets a fresh token from the node's Azure identity (workload identity on AKS, a managed identity on
 	// a VM).
 	EntraAuth bool `yaml:"entraAuth"`
+	// TCPUserTimeout drops a connection whose sent data stays unacknowledged this long (TCP_USER_TIMEOUT, Linux;
+	// 0 means the default, DefaultTCPUserTimeout): a request waiting on a server that vanished without closing its
+	// connections (a crash, a killed VM) fails after it, and can be retried on the new primary. Lower notices a
+	// failover sooner; but any network stall that long (a VM live migration, a load balancer's hiccup) then drops
+	// every connection, failing requests (503) and leaving commits in flight unacknowledged.
+	TCPUserTimeout time.Duration `yaml:"tcpUserTimeout"`
 	// Credential gets the Entra tokens; nil uses azidentity.DefaultAzureCredential. Tests set it.
 	Credential azcore.TokenCredential `yaml:"-"`
 }
@@ -75,12 +82,13 @@ const (
 
 // This side's timing, shorter: a request waiting on a connection to a server that vanished (killed mid-failover)
 // must fail in seconds, so it can be retried on the new primary. Keepalive probes start after clientKeepAliveIdle
-// of silence, and a connection whose sent data or probes stay unacknowledged for userTimeout is dropped (Linux).
-// A live server acknowledges both at once, however long its statement runs.
+// of silence, and a connection whose sent data or probes stay unacknowledged for Config.TCPUserTimeout is dropped
+// (Linux). A live server acknowledges both at once, however long its statement runs.
 const (
 	clientKeepAliveIdle     = 2 * time.Second
 	clientKeepAliveInterval = time.Second
-	userTimeout             = 5 * time.Second
+	// DefaultTCPUserTimeout is Config.TCPUserTimeout's default.
+	DefaultTCPUserTimeout = 15 * time.Second
 )
 
 // serverKeepAlives sets the server's side of each connection to the same timing, and drops a connection whose sent
@@ -123,7 +131,7 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	// unacknowledged data are session settings, set on every new connection.
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: net.KeepAliveConfig{
 		Enable: true, Idle: clientKeepAliveIdle, Interval: clientKeepAliveInterval, Count: keepAliveCount},
-		Control: dialControl}
+		Control: dialControl(cmp.Or(cfg.TCPUserTimeout, DefaultTCPUserTimeout))}
 	pc.ConnConfig.DialFunc = dialer.DialContext
 	pc.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, serverKeepAlives)

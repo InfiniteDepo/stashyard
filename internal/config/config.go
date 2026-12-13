@@ -352,7 +352,7 @@ func Default() Config {
 		},
 		Log:      Log{Level: "info", Format: "json"},
 		Metrics:  Metrics{Enabled: true},
-		Database: db.Config{AutoMigrate: true, MaxConns: 32},
+		Database: db.Config{AutoMigrate: true, MaxConns: 32, TCPUserTimeout: db.DefaultTCPUserTimeout},
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:  Cleanup{Enabled: true},
@@ -620,6 +620,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 
 	durations := map[string]*time.Duration{
 		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
+		"DATABASE_TCP_USER_TIMEOUT":  &cfg.Database.TCPUserTimeout,
 		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
 		"GC_INTERVAL":                &cfg.GC.Interval,
 		"EXPORT_BACKOFF":             &cfg.Exports.Backoff,
@@ -705,6 +706,9 @@ func (c Config) Validate() error {
 	}
 	if c.Server.ReadHeaderTimeout <= 0 {
 		errs = append(errs, errors.New("server.readHeaderTimeout must be positive"))
+	}
+	if t := c.Database.TCPUserTimeout; t < 0 || (t > 0 && t < time.Second) {
+		errs = append(errs, fmt.Errorf("database.tcpUserTimeout %v: must be at least 1s (or 0 for the default, %v)", t, db.DefaultTCPUserTimeout))
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":

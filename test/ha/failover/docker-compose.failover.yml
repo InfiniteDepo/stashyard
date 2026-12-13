@@ -17,6 +17,9 @@ x-node-db: &node-db
   # The test's webhook points at a documentation address (TEST-NET-1), which nothing answers: its deliveries stay
   # in the database to be counted.
   STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: 192.0.2.0/24
+  # The test kills the primary and asks every request to succeed again within seconds: nodes drop connections to
+  # it after 5 seconds of unacknowledged data rather than the default 15 (docs/ha.md weighs the two).
+  STASHYARD_DATABASE_TCP_USER_TIMEOUT: 5s
 
 services:
   postgres:
