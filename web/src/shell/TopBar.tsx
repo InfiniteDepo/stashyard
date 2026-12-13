@@ -2,7 +2,7 @@
 // The top bar: the menu button (phones), where you are, a search field ("/" focuses it), the theme menu and the
 // user menu.
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useSession } from "../auth";
 import { Icon, type IconName } from "../icons/Icon";
 import { Link, navigate } from "../router";
@@ -91,7 +91,7 @@ function SearchField() {
     input.current?.blur();
   };
   return (
-    <form role="search" className="top-search" onSubmit={submit}>
+    <form role="search" aria-label="Global" className="top-search" onSubmit={submit}>
       <label htmlFor="top-search" className="visually-hidden">
         Search artifacts
       </label>
@@ -114,14 +114,11 @@ function SearchField() {
 const themeIcons: Record<Theme, IconName> = { system: "monitor", light: "sun", dark: "moon" };
 const themeNames: Record<Theme, string> = { system: "System", light: "Light", dark: "Dark" };
 
-function ThemeMenu() {
+/** The three theme choices as menu radio items; used by the theme menu and the user menu. */
+function ThemeItems() {
   const { theme, setTheme } = useTheme();
   return (
-    <Menu
-      label={`Theme: ${themeNames[theme]}`}
-      button={<Icon name={themeIcons[theme]} size={18} />}
-      buttonClassName="icon-button"
-    >
+    <>
       {(["system", "light", "dark"] as const).map((t) => (
         <button
           key={t}
@@ -136,6 +133,19 @@ function ThemeMenu() {
           {theme === t && <Icon name="check" className="menu-check" />}
         </button>
       ))}
+    </>
+  );
+}
+
+function ThemeMenu() {
+  const { theme } = useTheme();
+  return (
+    <Menu
+      label={`Theme: ${themeNames[theme]}`}
+      button={<Icon name={themeIcons[theme]} size={18} />}
+      buttonClassName="icon-button"
+    >
+      <ThemeItems />
     </Menu>
   );
 }
@@ -167,6 +177,12 @@ function UserMenu() {
           <Icon name="key-round" />
           <span>API keys</span>
         </Link>
+        <div role="group" aria-labelledby="user-menu-theme" className="menu-group">
+          <div id="user-menu-theme" className="menu-heading" aria-hidden="true">
+            Theme
+          </div>
+          <ThemeItems />
+        </div>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => void signOut()}>
           <Icon name="log-out" />
           <span>Sign out</span>
@@ -180,17 +196,21 @@ export function TopBar({
   path,
   navId,
   menuOpen,
+  menuButton,
   onMenu,
 }: {
   path: string;
   navId: string;
   menuOpen: boolean;
+  /** The Menu button, so the drawer can return focus to it when it closes. */
+  menuButton: RefObject<HTMLButtonElement | null>;
   onMenu: () => void;
 }) {
   return (
     <header className="topbar">
       <button
         type="button"
+        ref={menuButton}
         className="menu-toggle icon-button"
         aria-expanded={menuOpen}
         aria-controls={navId}

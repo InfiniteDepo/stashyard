@@ -5,7 +5,7 @@ import { api, ApiError, setUnauthenticatedHandler } from "./api";
 import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
-import { Sidebar } from "./shell/Sidebar";
+import { NavDrawer, Sidebar, useRail } from "./shell/Sidebar";
 import { TopBar } from "./shell/TopBar";
 import { Link, match, navigate, useLocation } from "./router";
 import type { Me } from "./types";
@@ -93,16 +93,6 @@ export function App() {
   );
 }
 
-const railKey = "stashyard.sidebar";
-
-function savedRail(): boolean {
-  try {
-    return localStorage.getItem(railKey) === "rail";
-  } catch {
-    return false;
-  }
-}
-
 function Layout() {
   const { me } = useSession();
   const loc = useLocation();
@@ -110,7 +100,8 @@ function Layout() {
   // The phone drawer is open for the page it was opened on, so navigating closes it.
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const menuOpen = menuFor === loc.path;
-  const [rail, setRail] = useState(savedRail);
+  const [rail, toggleRail] = useRail();
+  const menuButton = useRef<HTMLButtonElement>(null);
 
   // Move focus to the page on navigation, so screen readers announce the new page.
   const first = useRef(true);
@@ -122,16 +113,6 @@ function Layout() {
     mainRef.current?.focus();
   }, [loc.path]);
 
-  // Escape closes the phone drawer.
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuFor(null);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [menuOpen]);
-
   let page: ReactNode = <NotFound />;
   for (const [pattern, render, adminOnly] of routes) {
     const params = match(pattern, loc.path);
@@ -140,28 +121,19 @@ function Layout() {
       break;
     }
   }
-  const toggleRail = () => {
-    const next = !rail;
-    setRail(next);
-    try {
-      if (next) localStorage.setItem(railKey, "rail");
-      else localStorage.removeItem(railKey);
-    } catch {
-      // Remembered for this page only.
-    }
-  };
   return (
     <>
       <a className="skip" href="#main">
         Skip to content
       </a>
       <div className={"app" + (rail ? " rail" : "")}>
-        <Sidebar id="main-nav" path={loc.path} open={menuOpen} rail={rail} onToggleRail={toggleRail} />
+        <Sidebar path={loc.path} rail={rail} onToggleRail={toggleRail} />
         <div className="frame">
           <TopBar
             path={loc.path}
             navId="main-nav"
             menuOpen={menuOpen}
+            menuButton={menuButton}
             onMenu={() => setMenuFor(menuOpen ? null : loc.path)}
           />
           <main id="main" ref={mainRef} tabIndex={-1}>
@@ -170,6 +142,13 @@ function Layout() {
           </main>
         </div>
       </div>
+      <NavDrawer
+        id="main-nav"
+        path={loc.path}
+        open={menuOpen}
+        onClose={() => setMenuFor(null)}
+        returnFocus={menuButton}
+      />
     </>
   );
 }

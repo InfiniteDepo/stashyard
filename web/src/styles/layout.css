@@ -34,6 +34,8 @@
   min-width: 0;
 }
 
+/* The page column starts at the sidebar rather than centring above --content-max: on wide screens the content
+   stays next to the navigation and the top bar's breadcrumbs, and the free space is on the right. */
 main {
   width: 100%;
   max-width: var(--content-max);
@@ -72,7 +74,8 @@ main:focus {
   text-decoration: none;
 }
 
-.sidebar nav {
+.sidebar nav,
+.drawer nav {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -90,7 +93,8 @@ main:focus {
   color: var(--text-muted);
 }
 
-.sidebar ul {
+.sidebar ul,
+.drawer ul {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -99,13 +103,15 @@ main:focus {
   padding: 0;
 }
 
-.sidebar ul.nav-foot {
+.sidebar ul.nav-foot,
+.drawer ul.nav-foot {
   margin-top: auto;
   padding-top: var(--sp-3);
   border-top: 1px solid var(--border-subtle);
 }
 
 .sidebar nav a,
+.drawer nav a,
 .rail-toggle {
   display: flex;
   align-items: center;
@@ -119,18 +125,21 @@ main:focus {
   overflow-wrap: anywhere;
 }
 
-.sidebar nav a:hover {
+.sidebar nav a:hover,
+.drawer nav a:hover {
   background: var(--surface-2);
   color: var(--text);
 }
 
-.sidebar nav a[aria-current="page"] {
+.sidebar nav a[aria-current="page"],
+.drawer nav a[aria-current="page"] {
   background: var(--accent-tint);
   box-shadow: inset 2px 0 0 var(--accent);
   color: var(--text);
 }
 
-.sidebar nav a[aria-current="page"] .icon {
+.sidebar nav a[aria-current="page"] .icon,
+.drawer nav a[aria-current="page"] .icon {
   color: var(--link);
 }
 
@@ -146,6 +155,50 @@ main:focus {
 .rail-toggle:hover {
   background: var(--surface-2);
   color: var(--text);
+}
+
+.node-info {
+  margin: var(--sp-3) 0 0;
+  padding: 0 var(--sp-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* The phone navigation drawer: a modal dialog along the left edge. */
+dialog.drawer {
+  inset: 0 auto 0 0;
+  width: min(85vw, 18rem);
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-3);
+}
+
+dialog.drawer::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+.drawer-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: var(--sp-3) var(--sp-3) var(--sp-4);
+}
+
+.drawer-close {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-3);
 }
 
 /* The rail keeps the names for assistive technology and shows them as tooltips. */
@@ -307,22 +360,6 @@ main:focus {
 
   .sidebar {
     display: none;
-  }
-
-  .sidebar.open {
-    display: flex;
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 20;
-    width: min(85vw, 18rem);
-    box-shadow: var(--shadow-3);
-  }
-
-  .app.rail .sidebar.open .nav-text {
-    position: static;
-    width: auto;
-    height: auto;
-    clip: auto;
   }
 
   .rail-toggle {

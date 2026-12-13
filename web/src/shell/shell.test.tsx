@@ -1,12 +1,84 @@
 // SPDX-License-Identifier: Apache-2.0
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api";
+import { SessionContext } from "../auth";
+import type { Me, SystemInfo } from "../types";
 import { Menu } from "./Menu";
-import { activeEntry } from "./Sidebar";
+import { activeEntry, Sidebar, useRail } from "./Sidebar";
 import { crumbs } from "./TopBar";
 
-afterEach(cleanup);
+const info: SystemInfo = {
+  version: "1.2.3",
+  commit: "abc1234",
+  node: "node-a",
+  schemaVersion: 1,
+  formats: [],
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(api, "get").mockResolvedValue(info);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderSidebar(admin: boolean, rail = false) {
+  const me = { username: "owner", displayName: "Owner", admin, groups: [] } as unknown as Me;
+  return render(
+    <SessionContext.Provider value={{ me, refresh: () => {}, signOut: async () => {} }}>
+      <Sidebar path="/security/requests" rail={rail} onToggleRail={() => {}} />
+    </SessionContext.Provider>,
+  );
+}
+
+describe("Sidebar", () => {
+  it("shows the Administration group and the blocked log only to admins", async () => {
+    renderSidebar(true);
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(within(nav).getByRole("link", { name: "Users" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Blocked" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Requests" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByText("node-a · 1.2.3")).toHaveAttribute("title", "Commit abc1234");
+  });
+
+  it("leaves admin entries out for everyone else", async () => {
+    renderSidebar(false);
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(within(nav).queryByText("Administration")).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole("link", { name: "Blocked" })).not.toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Requests" })).toHaveAttribute("aria-current", "page");
+    await screen.findByText("node-a · 1.2.3");
+  });
+
+  it("names the rail toggle for what it does", async () => {
+    renderSidebar(false, true);
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    cleanup();
+    renderSidebar(false, false);
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
+    await screen.findByText("node-a · 1.2.3");
+  });
+});
+
+describe("useRail", () => {
+  it("remembers the rail in this browser", () => {
+    const first = renderHook(() => useRail());
+    expect(first.result.current[0]).toBe(false);
+    act(() => first.result.current[1]());
+    expect(first.result.current[0]).toBe(true);
+    expect(localStorage.getItem("stashyard.sidebar")).toBe("rail");
+    expect(renderHook(() => useRail()).result.current[0]).toBe(true);
+    act(() => first.result.current[1]());
+    expect(localStorage.getItem("stashyard.sidebar")).toBeNull();
+    expect(renderHook(() => useRail()).result.current[0]).toBe(false);
+  });
+});
 
 describe("activeEntry", () => {
   const entries = ["/", "/repositories", "/security", "/security/exceptions", "/tokens"];

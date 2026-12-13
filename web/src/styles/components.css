@@ -152,7 +152,7 @@ button.primary:disabled:hover {
   left: 0;
 }
 
-.menu-list > [role^="menuitem"] {
+.menu-list [role^="menuitem"] {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -169,16 +169,32 @@ button.primary:disabled:hover {
   cursor: pointer;
 }
 
-.menu-list > [role^="menuitem"]:hover,
-.menu-list > [role^="menuitem"]:focus {
+.menu-list [role^="menuitem"]:hover,
+.menu-list [role^="menuitem"]:focus {
   background: var(--surface-2);
 }
 
-.menu-list > [role^="menuitem"]:focus-visible {
+.menu-list [role^="menuitem"]:focus-visible {
   outline-offset: -2px;
 }
 
-.menu-list > [role^="menuitem"] .icon {
+.menu-list [role^="menuitem"] .icon {
+  color: var(--text-muted);
+}
+
+.menu-group {
+  display: flex;
+  flex-direction: column;
+  margin: var(--sp-1) 0;
+  padding: var(--sp-1) 0;
+  border-block: 1px solid var(--border-subtle);
+}
+
+.menu-heading {
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-semibold);
   color: var(--text-muted);
 }
 

@@ -386,12 +386,31 @@ test("phone layout collapses the menu, and sign-out works", async ({ page }) => 
     .getByRole("link", { name: "Repositories", exact: true });
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await expect(repositories).toBeHidden();
+
+  // The drawer is a modal dialog: Tab stays inside it, and Escape or the close button returns focus to Menu.
+  const drawer = page.getByRole("dialog", { name: "Navigation" });
+  await menu.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(drawer.locator(":focus")).toHaveCount(1);
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await menu.click();
+  await drawer.getByRole("button", { name: "Close navigation" }).click();
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+
   await menu.click();
   await repositories.click();
   await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await expect(repositories).toBeHidden();
   await page.getByRole("button", { name: "Account menu" }).click();
+  await expect(page.getByRole("group", { name: "Theme" }).getByRole("menuitemradio")).toHaveCount(3);
+  await expectAccessible(page);
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });
