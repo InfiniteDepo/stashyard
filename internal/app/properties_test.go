@@ -122,6 +122,25 @@ func TestArtifactProperties(t *testing.T) {
 	if len(list.Items) != 2 {
 		t.Errorf("list = %+v", list.Items)
 	}
+	// Paging one entry at a time reveals nothing outside app/**, not even in the cursor: a-secret/ sorts before app/
+	// and lib/ after it.
+	mustDo(t, 201, "PUT", a+"/generic/props/a-secret/key.txt", "s", builder)
+	mustDo(t, 200, "PUT", a+"/api/v1/repositories/props/properties?path=a-secret/key.txt", `{"properties":{"qa":"x"}}`, admin)
+	for after, pages := "", 0; pages < 5; pages++ {
+		r := mustDo(t, 200, "GET", a+"/api/v1/repositories/props/properties?limit=1&after="+url.QueryEscape(after), "", partial)
+		if strings.Contains(string(r.body), "a-secret") || strings.Contains(string(r.body), "lib/") {
+			t.Fatalf("path-limited page leaks: %s", r.body)
+		}
+		var page struct {
+			Items []struct{ Path string }
+			Next  string
+		}
+		r.json(t, &page)
+		if page.Next == "" {
+			break
+		}
+		after = page.Next
+	}
 	mustDo(t, 400, "GET", a+"/api/v1/search?property=bad%20key", "", reader)
 	mustDo(t, 400, "GET", a+"/api/v1/search?q=a", "", reader)
 

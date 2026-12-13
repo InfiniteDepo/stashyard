@@ -171,29 +171,49 @@ type PropertySet struct {
 	Properties map[string]string `json:"properties"`
 }
 
-// ListProperties returns the artifacts of a repository that have properties, with their properties, ordered by
-// path, after the path `after`.
-func (s *Store) ListProperties(ctx context.Context, repoID int64, after string, limit int) ([]PropertySet, error) {
+// ListProperties returns up to limit artifacts of a repository that have properties, with their properties,
+// ordered by path, after the path `after`. readable, if not nil, keeps only the paths it accepts; rows it rejects
+// are skipped inside the store, so the page (and the cursor a caller derives from its last entry) holds nothing
+// about them. more reports whether rows remain after the page.
+func (s *Store) ListProperties(ctx context.Context, repoID int64, after string, limit int, readable func(string) bool) (sets []PropertySet, more bool, err error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.q.Query(ctx, `SELECT a.path, jsonb_object_agg(p.key, p.value) FROM artifacts a
-		JOIN artifact_properties p ON p.artifact_id = a.id
-		WHERE a.repository_id = $1 AND a.path > $2
-		GROUP BY a.id, a.path ORDER BY a.path LIMIT $3`, repoID, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []PropertySet{}
-	for rows.Next() {
-		var ps PropertySet
-		if err := rows.Scan(&ps.Path, &ps.Properties); err != nil {
-			return nil, err
+	sets = []PropertySet{}
+	for {
+		rows, err := s.q.Query(ctx, `SELECT a.path, jsonb_object_agg(p.key, p.value) FROM artifacts a
+			JOIN artifact_properties p ON p.artifact_id = a.id
+			WHERE a.repository_id = $1 AND a.path > $2
+			GROUP BY a.id, a.path ORDER BY a.path LIMIT $3`, repoID, after, limit+1)
+		if err != nil {
+			return nil, false, err
 		}
-		out = append(out, ps)
+		n := 0
+		for rows.Next() {
+			var ps PropertySet
+			if err := rows.Scan(&ps.Path, &ps.Properties); err != nil {
+				rows.Close()
+				return nil, false, err
+			}
+			n++
+			after = ps.Path
+			if readable != nil && !readable(ps.Path) {
+				continue
+			}
+			if len(sets) == limit {
+				rows.Close()
+				return sets, true, nil
+			}
+			sets = append(sets, ps)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, false, err
+		}
+		if n <= limit {
+			return sets, false, nil
+		}
 	}
-	return out, rows.Err()
 }
 
 // PropertyMatch selects artifacts by a property in Search: the key with this value, or with any value if Any.
@@ -208,6 +228,9 @@ func ParsePropertyMatch(s string) (PropertyMatch, error) {
 	k, v, ok := strings.Cut(s, "=")
 	if err := ValidatePropertyKey(k); err != nil {
 		return PropertyMatch{}, err
+	}
+	if len(v) > MaxPropertyValue {
+		return PropertyMatch{}, fmt.Errorf("%w: a value is at most %d bytes", ErrInvalidProperty, MaxPropertyValue)
 	}
 	return PropertyMatch{Key: k, Value: v, Any: !ok}, nil
 }

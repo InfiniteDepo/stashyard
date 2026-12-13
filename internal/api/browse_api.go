@@ -190,19 +190,15 @@ func (a *api) listProperties(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	sets, err := a.Artifacts.ListProperties(r.Context(), rp.ID, r.URL.Query().Get("after"), limit)
+	sets, more, err := a.Artifacts.ListProperties(r.Context(), rp.ID, r.URL.Query().Get("after"), limit, readable)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	out := propertyList{Items: []artifact.PropertySet{}}
-	if len(sets) == limit {
+	out := propertyList{Items: sets}
+	if more && len(sets) > 0 {
+		// The last readable path: the cursor says nothing about paths the caller may not read.
 		out.Next = sets[len(sets)-1].Path
-	}
-	for _, ps := range sets {
-		if readable == nil || readable(ps.Path) {
-			out.Items = append(out.Items, ps)
-		}
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }

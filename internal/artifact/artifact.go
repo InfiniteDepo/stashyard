@@ -576,19 +576,24 @@ type SearchHit struct {
 }
 
 // Search finds artifacts in the given repositories whose path or package URL contains q (case-insensitive; empty
-// matches every artifact) and that have every property in props, newest first.
+// matches every artifact) and that have every property in props, newest first. Each property filter is a lookup
+// in the artifact_properties (key, value) index, so a search by property alone does not scan every artifact.
 func (s *Store) Search(ctx context.Context, repoIDs []int64, q string, props []PropertyMatch, limit int) ([]SearchHit, error) {
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
-	keys, values, anyValue := make([]string, len(props)), make([]string, len(props)), make([]bool, len(props))
-	for i, p := range props {
-		keys[i], values[i], anyValue[i] = p.Key, p.Value, p.Any
+	args := []any{repoIDs, pattern, limit}
+	var where strings.Builder
+	for _, p := range props {
+		args = append(args, p.Key)
+		fmt.Fprintf(&where, " AND a.id IN (SELECT artifact_id FROM artifact_properties WHERE key = $%d", len(args))
+		if !p.Any {
+			args = append(args, p.Value)
+			fmt.Fprintf(&where, " AND value = $%d", len(args))
+		}
+		where.WriteString(")")
 	}
 	rows, err := s.q.Query(ctx, `SELECT repository_id, path, size, updated_at, coalesce(purl, '') FROM artifacts a
-		WHERE repository_id = ANY($1) AND ($2 = '%%' OR path ILIKE $2 OR purl ILIKE $2)
-		  AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[], $6::bool[]) m(k, v, any_value)
-			WHERE NOT EXISTS (SELECT 1 FROM artifact_properties p
-				WHERE p.artifact_id = a.id AND p.key = m.k AND (m.any_value OR p.value = m.v)))
-		ORDER BY updated_at DESC, id DESC LIMIT $3`, repoIDs, pattern, limit, keys, values, anyValue)
+		WHERE repository_id = ANY($1) AND ($2 = '%%' OR path ILIKE $2 OR purl ILIKE $2)`+where.String()+`
+		ORDER BY updated_at DESC, id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}

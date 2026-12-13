@@ -188,10 +188,38 @@ func TestProperties(t *testing.T) {
 	if _, err := artifact.ParsePropertyMatch("bad key=v"); err == nil {
 		t.Error("bad key parsed")
 	}
+	if _, err := artifact.ParsePropertyMatch("k=" + strings.Repeat("v", artifact.MaxPropertyValue+1)); !errors.Is(err, artifact.ErrInvalidProperty) {
+		t.Errorf("over-long filter value: %v", err)
+	}
 
-	list, err := s.ListProperties(ctx, repoID, "", 10)
-	if err != nil || len(list) != 1 || list[0].Path != "a.txt" {
-		t.Errorf("list = %+v, %v", list, err)
+	list, more, err := s.ListProperties(ctx, repoID, "", 10, nil)
+	if err != nil || more || len(list) != 1 || list[0].Path != "a.txt" {
+		t.Errorf("list = %+v, %v, %v", list, more, err)
+	}
+	// Paging with a filter: rows the filter rejects never reach the page, however small it is.
+	for _, p := range []string{"c1.txt", "c2.txt", "c3.txt", "c4.txt"} {
+		put(p, p)
+		if _, err := s.SetProperties(ctx, repoID, p, map[string]string{"k": "v"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	odd := func(p string) bool { return p == "c1.txt" || p == "c3.txt" }
+	var got []string
+	for after, pages := "", 0; pages < 10; pages++ {
+		page, more, err := s.ListProperties(ctx, repoID, after, 1, odd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ps := range page {
+			got = append(got, ps.Path)
+		}
+		if !more {
+			break
+		}
+		after = page[len(page)-1].Path
+	}
+	if strings.Join(got, ",") != "c1.txt,c3.txt" {
+		t.Errorf("filtered pages = %v", got)
 	}
 	// New content drops the properties; a delete removes them with the artifact.
 	put("a.txt", "a2")
@@ -205,7 +233,8 @@ func TestProperties(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM artifact_properties").Scan(&n); err != nil || n != 0 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM artifact_properties
+		WHERE artifact_id NOT IN (SELECT id FROM artifacts WHERE path LIKE 'c%')`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("rows left = %d, %v", n, err)
 	}
 }
