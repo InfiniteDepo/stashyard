@@ -432,6 +432,7 @@ test("pages are accessible in light and dark themes", async ({ page }) => {
       "/ui/system/storage",
       "/ui/system/webhooks",
       "/ui/users",
+      "/ui/ci-trust",
       "/ui/tokens",
     ]) {
       await page.goto(path);

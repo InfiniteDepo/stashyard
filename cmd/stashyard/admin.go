@@ -23,7 +23,7 @@ import (
 const adminUsage = `Usage: stashyard admin <command> [flags] [args]
 
 Commands (through the REST API, as the signed-in user or -token):
-` + exportUsage + reposUsage + `  users list
+` + exportUsage + reposUsage + ciTrustUsage + `  users list
   users get <name>
   users create <name> [-admin] [-password-stdin] [-service -owner-group <group>] [-display-name <n>] [-email <e>]
   users disable <name> | enable <name> | delete <name>
@@ -33,7 +33,11 @@ Commands (through the REST API, as the signed-in user or -token):
                                   [-token-default-lifetime 30d]
   permissions list | get <name> | delete <name>
   permissions put -f <target.json|yaml>
-  tokens list [-owner <user>] [-expiring-within 30d] [-q <name>]
+  tokens list [-owner <user>] [-expiring-within 30d] [-q <name>]   Every key (admin)
+  tokens list -service-account <account>   Keys of a service account (members of its owner group, or admins)
+  tokens create -name <n> [-service-account <account>] [-repositories a,b] [-read-only] [-expires-in 90d | -never-expires]
+                                  Create a key, yours or a service account's; prints the secret once
+  tokens rotate <id>              Replace a key's secret and renew its expiry; prints the new secret once
   tokens revoke <id>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
   vuln status                     Advisory feeds, database generation and the global policy
@@ -86,6 +90,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return adminDerivationKey(rest, stdout, stderr)
 	case "repos":
 		return adminRepos(ctx, rest, stdout, stderr, lookup)
+	case "ci-trust":
+		return adminCITrust(ctx, rest, stdout, stderr, lookup)
 	case "export":
 		return adminExport(ctx, rest, stdout, stderr, lookup)
 	case "import":
@@ -121,6 +127,12 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		defLifetime   = fs.String("token-default-lifetime", "", "groups put: default API key lifetime for members, e.g. 90d")
 		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
+		saName        = fs.String("service-account", "", "tokens list, tokens create: the service account whose keys to list or create")
+		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds")
+		repoList      = fs.String("repositories", "", "tokens create: comma-separated repositories the key is limited to")
+		readOnly      = fs.Bool("read-only", false, "tokens create: the key can only read")
+		expiresIn     = fs.String("expires-in", "", "tokens create: lifetime, e.g. 90d; default: the server's")
+		neverExpires  = fs.Bool("never-expires", false, "tokens create: a key that does not expire, if the policy allows it")
 		expiring      = fs.String("expiring-within", "", "tokens list: only keys expiring within this duration, e.g. 30d")
 		query         = fs.String("q", "", "tokens list: name contains")
 		actor         = fs.String("actor", "", "audit: only this actor")
@@ -277,6 +289,12 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		doc := append([]byte("permissions:\n  - "), indentYAML(data)...)
 		return show("POST", "/api/v1/system/apply", doc)
 	case "tokens list":
+		if *saName != "" {
+			if *owner != "" || *expiring != "" || *query != "" {
+				return errors.New("tokens list -service-account takes no other filters")
+			}
+			return show("GET", "/api/v1/tokens?"+url.Values{"serviceAccount": {*saName}}.Encode(), nil)
+		}
 		q := url.Values{}
 		for k, v := range map[string]string{"owner": *owner, "expiringWithin": *expiring, "q": *query} {
 			if v != "" {
@@ -284,6 +302,33 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			}
 		}
 		return show("GET", "/api/v1/admin/tokens?"+q.Encode(), nil)
+	case "tokens create":
+		if *tokenName == "" || fs.NArg() > 0 {
+			return errors.New("usage: stashyard admin tokens create -name <name> [-service-account <account>] [flags]")
+		}
+		in := map[string]any{"name": *tokenName, "repositories": split(*repoList), "readOnly": *readOnly}
+		if *saName != "" {
+			in["serviceAccount"] = *saName
+		}
+		if *expiresIn != "" {
+			if *neverExpires {
+				return errors.New("tokens create takes -expires-in or -never-expires, not both")
+			}
+			if _, err := iam.ParseDuration(*expiresIn); err != nil {
+				return fmt.Errorf("-expires-in: %w", err)
+			}
+			in["expiresIn"] = *expiresIn
+		}
+		if *neverExpires {
+			in["neverExpires"] = true
+		}
+		return show("POST", "/api/v1/tokens", in)
+	case "tokens rotate":
+		id, err := arg()
+		if err != nil {
+			return err
+		}
+		return show("POST", "/api/v1/tokens/"+id+"/rotate", nil)
 	case "tokens revoke":
 		id, err := arg()
 		if err != nil {

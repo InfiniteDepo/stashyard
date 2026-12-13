@@ -41,6 +41,7 @@ describe("Sidebar", () => {
     renderSidebar(true);
     const nav = screen.getByRole("navigation", { name: "Main" });
     expect(within(nav).getByRole("link", { name: "Users" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "CI trust" })).toHaveAttribute("href", "/ui/ci-trust");
     expect(within(nav).getByRole("link", { name: "Blocked" })).toBeInTheDocument();
     expect(within(nav).getByRole("link", { name: "Requests" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByText("node-a · 1.2.3")).toHaveAttribute("title", "Commit abc1234");
@@ -95,6 +96,7 @@ describe("crumbs", () => {
   it("names the section, the item and the tab", () => {
     expect(crumbs("/")).toEqual([["Home", undefined]]);
     expect(crumbs("/repositories")).toEqual([["Repositories", undefined]]);
+    expect(crumbs("/ci-trust")).toEqual([["CI trust", undefined]]);
     expect(crumbs("/repositories/my%20libs/settings")).toEqual([
       ["Repositories", "/repositories"],
       ["my libs", "/repositories/my%20libs"],

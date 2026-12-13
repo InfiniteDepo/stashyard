@@ -119,6 +119,9 @@ type meResponse struct {
 	Token *iam.Token `json:"token,omitempty"`
 	// ExpiringTokens are the user's API keys that expire within ReminderDays, for the portal's reminder banner.
 	ExpiringTokens []*iam.Token `json:"expiringTokens"`
+	// ServiceAccounts are the service accounts whose API keys the caller manages: those owned by one of their
+	// groups, or every one for an admin.
+	ServiceAccounts []string `json:"serviceAccounts"`
 }
 
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
@@ -127,9 +130,18 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
+	var groups []string
+	if p.User != nil {
+		groups = p.User.Groups
+	}
+	accounts, err := a.IAM.ServiceAccountsOwnedBy(r.Context(), groups, p.IsAdmin())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
 	if p.User == nil {
 		httpx.JSON(w, http.StatusOK, meResponse{User: &iam.User{Username: p.Name(), Admin: true, Groups: []string{}}, Method: p.Method,
-			ExpiringTokens: []*iam.Token{}})
+			ExpiringTokens: []*iam.Token{}, ServiceAccounts: accounts})
 		return
 	}
 	expiring, err := a.IAM.ListTokens(r.Context(), iam.TokenFilter{UserID: p.User.ID, Origin: iam.OriginAPI,
@@ -138,7 +150,8 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, meResponse{User: p.User, Method: p.Method, Token: p.Token, ExpiringTokens: expiring})
+	httpx.JSON(w, http.StatusOK, meResponse{User: p.User, Method: p.Method, Token: p.Token, ExpiringTokens: expiring,
+		ServiceAccounts: accounts})
 }
 
 type passwordChange struct {

@@ -182,6 +182,8 @@ export interface Me extends User {
   method: string;
   /** Your API keys that expire within 30 days. */
   expiringTokens?: Token[];
+  /** Service accounts whose API keys you manage: owned by one of your groups, or every one for admins. */
+  serviceAccounts?: string[];
 }
 
 export interface Group {
@@ -223,6 +225,22 @@ export interface Token {
   lastUsedAt?: string;
   lastUsedIP?: string;
   secret?: string;
+}
+
+/** A keyless CI trust rule (TrustRule in api/openapi.yaml). */
+export interface TrustRule {
+  name: string;
+  issuer: string;
+  audience: string;
+  /** Claim names and the glob patterns their values must match; all must match. */
+  claims: Record<string, string>;
+  serviceAccount: string;
+  repositories: string[];
+  readOnly: boolean;
+  /** A Go duration, such as "1h0m0s". */
+  tokenLifetime: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface AuditEntry {
