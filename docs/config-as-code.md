@@ -38,7 +38,7 @@ groups:
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
     tokenDefaultLifetime: 7d             # lifetime of keys created without an expiry; capped at the maximum
 
-serviceAccounts:
+serviceAccounts:                         # how-to/service-accounts.md; their keys are never declared here
   - name: ci-publisher
     displayName: CI publisher
     ownerGroup: release-bots             # cannot change once created

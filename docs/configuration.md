@@ -257,7 +257,8 @@ For example, with the global values of 365 days, a member of `contractors` (`tok
 
 API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
-date, whichever node sends it; a key created with a lifetime shorter than a threshold gets no reminder for it, and
+date, whichever node sends it, to the key's owner: for a [service account's keys](how-to/service-accounts.md#expiry-and-reminders),
+the service account's own email address; a key created with a lifetime shorter than a threshold gets no reminder for it, and
 rotating a key renews its expiry and its reminders. Users need an email address (set by an admin, or from single
 sign-on or LDAP) to get email. A node looks for due reminders every hour.
 
@@ -529,9 +530,11 @@ a private CA. Each new connection gets a current token; open connections are not
 
 ## Keyless CI
 
-A CI job can exchange its OIDC token for a short-lived key of a service account, so pipelines store no secret.
-Create a trust rule (`PUT /api/v1/ci-trust/<name>` or `ciTrust` in config as code) naming the issuer, audience,
-claim patterns that must all match, the service account and an optional scope. The job then calls
+A CI job can exchange its OIDC token for a short-lived key of a [service account](how-to/service-accounts.md), so
+pipelines store no secret. Create a trust rule naming the issuer, audience, claim patterns that must all match, the
+service account and an optional scope: in the portal (**Administration** → **CI trust**), with `stashyard admin
+ci-trust create` (and `list`, `get`, `update`, `delete`), with `PUT /api/v1/ci-trust/<name>`, or as `ciTrust` in
+config as code. The job then calls
 `POST /api/v1/auth/ci/token` with `{"token": "<OIDC token>"}`. For GitHub Actions:
 
 ```yaml
