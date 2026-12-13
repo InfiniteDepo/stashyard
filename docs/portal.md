@@ -25,7 +25,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Repository → Trash | Deleted artifacts; restore or purge | repository managers |
 | Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, SBOM of the version and of the package, legal hold, download link | readers |
 | Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
-| Security | Advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
+| Security | Blocked downloads per day over the last 7, 30 or 90 days (a chart, with the same numbers in a table; admins), advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
 | System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, audit log | admins |
 | Account | Your details and groups; change your password (local accounts) | everyone signed in |

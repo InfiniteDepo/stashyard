@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
+import { BlockedDownloads } from "../BlockedChart";
 import { apiPath, api, listLimit, qs } from "../api";
 import { useSession } from "../auth";
 import { SeverityChip, StateChip, StatusDot } from "../chips";
@@ -63,6 +64,15 @@ function Overview() {
     <Await state={status}>
       {(s) => (
         <>
+          {me.admin && (
+            <section aria-labelledby="blocked-trend">
+              <h2 id="blocked-trend">Blocked downloads</h2>
+              <BlockedDownloads />
+              <p>
+                <Link to="/security/blocked">See every blocked download</Link>
+              </p>
+            </section>
+          )}
           <h2>Server-wide policy</h2>
           <dl className="props">
             <dt>Mode</dt>

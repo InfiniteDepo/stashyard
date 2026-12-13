@@ -773,3 +773,126 @@ dl.props dd {
 .nowrap {
   white-space: nowrap;
 }
+
+/*
+ * Charts (BlockedChart.tsx): thin columns in the series colour with a rounded data end, hairline solid gridlines one step
+ * off the surface, axis text in the muted text colour, and a readout that follows the pointer or the arrow keys.
+ */
+.chart {
+  position: relative;
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-2) 0;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.chart svg {
+  display: block;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-grid line {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.chart-axis line {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.chart-grid text,
+.chart-axis text {
+  fill: var(--text-muted);
+}
+
+.chart-axis .chart-peak {
+  fill: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.chart-bars path {
+  fill: var(--chart-1);
+  transition: fill var(--dur-1) var(--ease-enter);
+}
+
+.chart-bars path.active {
+  fill: var(--chart-1-hover);
+}
+
+.chart-hover {
+  fill: var(--surface-3);
+}
+
+.chart-cursor {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  cursor: crosshair;
+}
+
+.chart-cursor:focus-visible {
+  outline-offset: -3px;
+}
+
+.chart-tip {
+  position: absolute;
+  top: var(--sp-1);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.chart-tip span {
+  color: var(--text-muted);
+}
+
+/* While another period loads, the previous one stays in place, faded. */
+.chart-stale {
+  opacity: 0.55;
+  transition: opacity var(--dur-2) var(--ease-enter);
+}
+
+/* A row of radio buttons for a small set of choices, such as a chart's period. */
+fieldset.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  align-items: center;
+  border: 0;
+  padding: 0;
+}
+
+fieldset.segmented legend {
+  float: left;
+  margin-right: var(--sp-2);
+  padding: 0;
+}
+
+fieldset.segmented label {
+  display: inline-flex;
+  gap: var(--sp-2);
+  align-items: center;
+  font-weight: var(--fw-regular);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-bars path,
+  .chart-stale {
+    transition: none;
+  }
+}

@@ -55,6 +55,11 @@
   --sev-unknown: light-dark(#5b6678, #a3aec0);
   --sev-unknown-tint: light-dark(#eef1f5, #1c232e);
 
+  /* Charts: the series colour, a teal close to the accent but stepped to sit inside the chart palette's lightness
+     band with enough chroma in each theme (OKLCH), and 3:1 against every chart surface; tokens.test.ts checks it. */
+  --chart-1: light-dark(#00826f, #14b39e);
+  --chart-1-hover: light-dark(#086a60, #5fe3d2);
+
   /* Type */
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
