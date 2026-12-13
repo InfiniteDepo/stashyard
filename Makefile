@@ -180,7 +180,7 @@ e2e-down: ## Stop the browser-test stack and delete its volumes
 
 .PHONY: docs docs-serve release-snapshot
 
-docs: ## Build the docs site into site/ with mkdocs --strict (pip install -r requirements-docs.txt)
+docs: ## Build the docs site into site/ with mkdocs --strict (pip install --require-hashes -r requirements-docs.lock)
 	mkdocs build --strict
 
 docs-serve: ## Serve the docs site with live reload on :8000
