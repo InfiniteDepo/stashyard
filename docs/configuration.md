@@ -453,9 +453,16 @@ loopback address, since a SAS or Entra token would travel in clear text.
 
 **Guarantees.** An upload, overwrite or deletion queues its exports in the database transaction that commits it,
 so a file is never visible in Stashyard without its exports queued, whichever node dies when. Any node exports
-queued files (workers claim them with `FOR UPDATE SKIP LOCKED` under a lease, like background jobs), each file
-once; a node that dies mid-export loses its lease after `exports.lease` and another node exports the file. Files
-are streamed from the object store in 8 MiB parts, never held whole in memory. Every request body carries a
+queued files (workers claim them with `FOR UPDATE SKIP LOCKED` under a lease, like background jobs). Delivery is
+at least once, and idempotent by path and digest: an export writes the file's content, identified by its sha256, to
+the key of its path, so writing it again leaves the same object. Normally each change is written once; a node that
+dies mid-export loses its lease after `exports.lease` and another node writes the file again, and a node that
+cannot reach the database to renew its lease for a whole `exports.lease` stops its exports, so two nodes rarely
+write at once. Before writing, a worker checks the export against what the repository holds now (the same content
+at the path, or for a deletion no file there) and skips it otherwise, so a failed export retried after a newer
+change of the file was exported never writes old content over it. Files are streamed from the object store in
+8 MiB parts (larger for files over 78 GiB to S3 or 390 GiB to Azure, to stay within 10,000 parts or 50,000
+blocks), never held whole in memory. Every request body carries a
 checksum the service verifies (S3: `x-amz-checksum-sha256` on the object or on each multipart part; Azure:
 `Content-MD5` on the blob or on each block, and the whole file's MD5 as the blob's `Content-MD5`), the whole content
 is checked against its sha256 before the object is completed, and the object's metadata holds the sha256
@@ -464,9 +471,17 @@ older ones not yet exported. Failed exports are retried with exponential backoff
 a missing bucket or container fail at once. After `exports.maxAttempts`, the export is marked failed and kept (with
 its content, which garbage collection then keeps too) until it is retried.
 
-**Not exported:** files that were in the repository before the target was added, files cleanup moves to the trash
-or restores, and remote or virtual repositories (a virtual repository's uploads are exported by its local default
-deploy target).
+Cleanup is exported like any other change: a file cleanup deletes (or moves to the trash) is deleted at targets
+with `deletes: true`, and a file restored from the trash is exported again. Uploading a file again with the same content
+is an overwrite like any other: it queues its exports again, which rewrite the same objects. Queued and failed exports belong to a target by its name:
+changing a target's container, bucket, prefix, endpoint or credentials in place sends its queued exports, and those
+retried later, to the new destination, while renaming a target (or removing it) drops its queued and failed
+exports, and the renamed target starts empty.
+
+**Not exported:** files that were in the repository before the target was added, a file deleted before its
+export ran (the deletion reaches only targets with `deletes`), the older content of a file overwritten before its
+export ran, and remote or virtual repositories (a virtual repository's uploads
+are exported by its local default deploy target).
 
 ## High availability
 

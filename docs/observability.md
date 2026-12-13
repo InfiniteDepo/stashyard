@@ -152,9 +152,13 @@ Copies of uploads to export targets ([Export uploads to Azure Blob or S3](how-to
 
 | Metric | Type | Labels |
 |--------|------|--------|
-| `stashyard_exports_total` | counter | `result` (`succeeded`, `skipped`: superseded by a newer change or its target removed, `retry`, `failed`, `released`, `lease_lost`) |
+| `stashyard_exports_total` | counter | `result` (`succeeded`, `skipped`: superseded by a newer change, no longer what the repository holds, or its target removed, `retry`, `failed`, `released`, `lease_lost`) |
 | `stashyard_export_queue_depth` | gauge | `state` (`pending`: waiting, running or to be retried; `failed`: out of attempts, kept until retried) |
 | `stashyard_export_lag_seconds` | gauge | age of the oldest pending export (0 when none) |
+
+`stashyard_exports_total` counts attempts on the node that made them. An export whose node died after its last
+attempt is counted as `failed` by the node that re-claims it (it is marked failed without another attempt), and
+`lease_lost` by a node that stopped an export because its lease was taken over or could not be renewed.
 
 ### Nodes and runtime
 

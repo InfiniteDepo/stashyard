@@ -75,9 +75,13 @@ is the age of the oldest pending one and `stashyard_exports_total{result}` count
 
 ## Good to know
 
-- Exports run on every node (`exports.workers`, 2 by default); each file is exported once even with many nodes,
-  and a node that dies mid-copy hands it over to another after `exports.lease`.
-- Files are streamed in 8 MiB parts and verified twice: the service checks a checksum of every part, and the whole
+- Exports run on every node (`exports.workers`, 2 by default). Delivery is at least once and idempotent by path
+  and digest: normally each change is written once, however many nodes there are; a node that dies mid-copy hands
+  it over to another after `exports.lease`, which writes the same content to the same key again.
+- Files are streamed in 8 MiB parts (larger for very large files) and verified twice: the service checks a checksum of every part, and the whole
   file must match its sha256 before the object is completed. A copy is never half-written.
-- Files uploaded before a target was added are not copied; cleanup moving files to the trash, and restoring them,
-  is not exported either.
+- Files uploaded before a target was added are not copied. Cleanup is: a file it deletes is deleted at targets
+  with `deletes: true`, and a file restored from the trash is copied again.
+- Uploading the same content again queues the exports again; they rewrite the same objects. Changing a target's bucket, container, prefix or credentials
+  sends its queued and failed exports to the new destination; renaming a target drops them.
+- Retrying a failed export never undoes a newer change: an export whose file has changed since is skipped.

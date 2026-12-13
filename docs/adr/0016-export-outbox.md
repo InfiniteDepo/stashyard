@@ -8,7 +8,8 @@
 Generic local repositories can copy every uploaded file to Azure Blob containers and S3 buckets (export targets,
 docs/how-to/export-targets.md). Several nodes share one PostgreSQL (ADR 0004), any of them can die at any moment,
 and an upload must never be visible in Stashyard while its copy is silently lost. Copies must be complete and
-verified (requirements §1.2), streamed with bounded memory (§12), and happen once per change, not once per node.
+verified (requirements §1.2), streamed with bounded memory (§12), and happen at least once per change, normally
+once, not once per node.
 
 ## Decision
 
@@ -21,7 +22,15 @@ verified (requirements §1.2), streamed with bounded memory (§12), and happen o
   marked failed and kept, with its content (a blob GC reference), until retried. Retries back off exponentially with
   jitter; errors that retrying cannot fix (refused credentials, a missing bucket) fail at once.
 - **Order.** A row is claimed only when no older unfinished row exists for the same repository, target and path, so
-  the changes of one file reach a target in order; a row with a newer one behind it is skipped.
+  the changes of one file reach a target in order; a row with a newer one behind it is skipped. Before writing, a
+  worker also checks the row against the artifact now at the path (the same digest, or none for a deletion) and
+  skips it otherwise: a failed row retried after a newer change was exported and deleted must not undo it.
+- **Leases.** The heartbeat extends the lease every third of `exports.lease`. A worker stops its export when the
+  row is no longer its own, and also when it has not renewed the lease for a whole lease (it cannot reach the
+  database), since another node may have taken the row over by then.
+- **Other changes.** Cleanup deletions and trash restores call the same hook in their transactions.
+- **Errors.** Errors are stored, logged and returned by the API only after URL queries are removed from them: a SAS
+  token travels in the container URL's query, which a failed request's error repeats.
 - **Verification.** Content streams from the blob store in 8 MiB parts. Each request carries a checksum the service
   verifies (S3 `x-amz-checksum-sha256`, Azure `Content-MD5`), and the whole content must match its sha256 before the
   object is completed (single request, `CompleteMultipartUpload` or `Put Block List`). The sha256 is stored as
@@ -31,7 +40,7 @@ verified (requirements §1.2), streamed with bounded memory (§12), and happen o
 
 ## Consequences
 
-A file is exported at least once per change and, without lease loss, exactly once; a node that loses its lease
-mid-copy may write the same content twice, which is harmless. Every upload to a repository costs one extra
+Delivery is at least once per change, idempotent by path and digest: a node that loses its lease mid-copy may
+write the same content to the same key twice, which leaves the same object. Every upload to a repository costs one extra
 `INSERT ... SELECT` in its transaction, which inserts nothing for repositories without targets. Files present
-before a target was added are not backfilled, and cleanup's trash moves are not exported.
+before a target was added are not backfilled.
