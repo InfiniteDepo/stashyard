@@ -12,7 +12,7 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-DOTNET=mcr.microsoft.com/dotnet/sdk:9.0
+DOTNET=mcr.microsoft.com/dotnet/sdk:9.0@sha256:1dfdb27e9c2c345cb598925ccf6b13719ecfebea8467bd4745c23a3c108cdf84
 
 repo() {
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \

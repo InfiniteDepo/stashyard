@@ -13,7 +13,7 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-IMAGE=debian:bookworm-slim
+IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 VAGRANT_VERSION=2.4.9
 # The SHA-256 of vagrant_2.4.9-1_amd64.deb, from releases.hashicorp.com's vagrant_2.4.9_SHA256SUMS.
 VAGRANT_SHA256=42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d
