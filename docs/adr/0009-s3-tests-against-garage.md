@@ -17,6 +17,10 @@ starts both plus PostgreSQL, configures Garage with a fixed dummy test key and b
 variables the tests read. The driver itself stays generic S3 (path-style addressing optional, newer default
 checksums disabled for compatibility).
 
+Addendum: Chainguard publishes a public MinIO build, which `up.sh` uses for export-target tests and the Helm chart
+ships as its optional bundled S3 store (`minio.enabled`, also used by the S3 install on kind in CI). The storage
+conformance and integration tests still run against Garage.
+
 ## Consequences
 
 S3 compatibility is proven against a second implementation besides AWS. If MinIO images return, adding a second

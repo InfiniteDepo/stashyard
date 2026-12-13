@@ -112,8 +112,10 @@ minio:
   # MinIO publishes no community images any more (docs/adr/0009); this is Chainguard's public build, pinned by
   # digest. Any MinIO image with mkdir on its PATH works.
   image: cgr.dev/chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5
-  # Created when the pod starts.
+  # Created when the pod starts. An S3 bucket name: 3-63 characters of a-z, 0-9, '.' and '-'.
   bucket: stashyard
+  # The region Stashyard signs requests for. MinIO accepts any region unless MINIO_REGION is set; empty: us-east-1.
+  region: ""
   persistence:
     size: 8Gi
     storageClass: ""
