@@ -51,7 +51,12 @@ const pairs: [string, string, number][] = [
     ["--border-strong", s, ui],
     ["--focus", s, ui],
     ["--accent", s, ui],
+    ["--chart-1", s, ui],
+    ["--chart-1-hover", s, ui],
   ]),
+  // A hovered chart column stands on the hover band.
+  ["--chart-1", "--surface-3", ui],
+  ["--chart-1-hover", "--surface-3", ui],
   ["--text", "--surface-3", text],
   ["--text-muted", "--surface-3", text],
   ["--accent", "--bg", text],

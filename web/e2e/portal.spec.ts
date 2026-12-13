@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The portal end to end on the compose stack: sign-in (local, OIDC, SAML), repositories, users, groups and
 // permissions, upload and browse, cleanup rules with preview, run, trash and restore, export targets, a blocked artifact, an
-// exception request and its approval, SBOM links, format-aware uploads, accessibility in both themes, and the
+// exception request and its approval, the blocked-downloads chart, SBOM links, format-aware uploads, accessibility in both themes, and the
 // phone layout.
 
 import { expect, test, type Page } from "@playwright/test";
@@ -314,6 +314,44 @@ test("a blocked artifact is served once an exception request is approved", async
   await expect(mine).toContainText("approved");
   await expect(mine).toContainText("Approved until the upgrade lands.");
   await devContext.close();
+});
+
+test("the Security overview charts blocked downloads per day, with the same numbers in a table", async ({
+  page,
+  request,
+}) => {
+  // The previous test blocked a download today, so today's count is at least one.
+  const since = new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000 - 29 * 86_400_000).toISOString();
+  const summary = (await (
+    await api(request, "GET", `/api/v1/vulnerabilities/events/summary?interval=day&since=${since}`)
+  ).json()) as { buckets: { start: string; blocked: number }[] };
+  const today = summary.buckets.at(-1)?.blocked ?? 0;
+  expect(today).toBeGreaterThan(0);
+
+  await signIn(page);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/ui/security");
+    const chart = page.getByRole("img", { name: "Blocked downloads per day, last 30 days" });
+    await expect(chart).toBeVisible();
+    await expect(page.locator(".chart-bars path").last()).toBeVisible();
+    // The table lists the same days, newest first.
+    const table = page.getByRole("table", { name: "Blocked downloads per day" });
+    await expect(table.getByRole("row")).toHaveCount(31);
+    await expect(table.getByRole("row").nth(1).getByRole("cell").last()).toHaveText(String(today));
+    // The arrow keys read each day; the readout shows the same number.
+    const day = page.getByRole("slider", { name: "Day" });
+    await day.focus();
+    await expect(day).toHaveAttribute("aria-valuetext", new RegExp(`: ${today} downloads? blocked$`));
+    await expect(page.locator(".chart-tip")).toContainText(`${today} download`);
+    await expectAccessible(page);
+  }
+  await page.getByRole("radio", { name: "Last 7 days" }).check();
+  await expect(page.getByRole("img", { name: "Blocked downloads per day, last 7 days" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Blocked downloads per day" }).getByRole("row")).toHaveCount(
+    8,
+  );
+  await page.emulateMedia({ colorScheme: null });
 });
 
 test("uploads follow each format: a Helm chart is published, npm points to its client", async ({
