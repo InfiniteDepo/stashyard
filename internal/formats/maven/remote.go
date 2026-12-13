@@ -16,6 +16,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -84,7 +85,7 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		// The file first, so a miss costs one upstream request; its checksums are computed on the way in and the
-		// upstream's .sha1 is checked afterwards.
+		// upstream's .sha256 or .sha1 is checked afterwards.
 		var md5Sum, sha1Sum, sha512Sum []byte
 		exp := blob.Expect{Size: -1, Checksums: []blob.Checksum{
 			{Name: "md5", New: newMD5, Out: &md5Sum}, {Name: "sha1", New: newSHA1, Out: &sha1Sum},
@@ -101,9 +102,9 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 			return err
 		}
 		if !isMeta {
-			if want := h.upstreamSHA1(ctx, up, src); want != nil && !bytes.Equal(want, sha1Sum) {
+			if err := h.verifyUpstream(ctx, rp, up, src, p, u.Digest, sha1Sum); err != nil {
 				u.Discard(ctx)
-				return fmt.Errorf("%w: %s does not match the upstream's sha1 %x", remote.ErrUpstream, p, want)
+				return err
 			}
 		}
 		meta, err := json.Marshal(fileSums{MD5: hex.EncodeToString(md5Sum), SHA1: hex.EncodeToString(sha1Sum),
@@ -135,21 +136,68 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 	return h.svc.Artifacts.Get(ctx, rp.ID, p)
 }
 
-// upstreamSHA1 returns the upstream's published SHA-1 of a file, so the download is verified against it; nil if
-// the upstream publishes none or it cannot be read.
-func (h *handler) upstreamSHA1(ctx context.Context, up remote.Upstream, src string) []byte {
-	body, _, err := h.svc.Fetcher.Fetch(ctx, up, src+".sha1", 1024)
-	if err != nil {
+// upstreamChecksums are the checksum files tried in turn for a downloaded file, strongest first: Maven Central
+// publishes .sha256 and .sha512 for newer releases, and .sha1 for all. Only .sha256 is tried of the SHA-2 pair, so a
+// file with no SHA-2 checksum costs one extra request.
+var upstreamChecksums = []struct {
+	ext    string
+	hexLen int
+}{{".sha256", 64}, {".sha1", 40}}
+
+// verifyUpstream checks a downloaded file against the first checksum the upstream publishes for it. A checksum file
+// the upstream answers with anything but a digest (a rate-limit or error page served as 200), or with an error, fails
+// the fetch as a transient upstream error (502), so the file is not cached; the client may retry. Only when every
+// checksum file is missing (404 or 410) is the file kept unverified, which is logged and counted.
+func (h *handler) verifyUpstream(ctx context.Context, rp *repo.Repository, up remote.Upstream, src, p, digest string, sha1Sum []byte) error {
+	var errs []error
+	for _, c := range upstreamChecksums {
+		want, err := h.upstreamChecksum(ctx, up, src+c.ext, c.hexLen)
+		if errors.Is(err, remote.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			// Another checksum may still verify the file; if none does, this error fails the fetch.
+			errs = append(errs, err)
+			continue
+		}
+		got := sha1Sum
+		if c.ext == ".sha256" {
+			got, _ = hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
+		}
+		if !bytes.Equal(want, got) {
+			return fmt.Errorf("%w: %s does not match the upstream's %s %x", remote.ErrUpstream, p, strings.TrimPrefix(c.ext, "."), want)
+		}
 		return nil
 	}
-	// The file holds the hex digest, sometimes followed by the file name.
+	if len(errs) > 0 {
+		return fmt.Errorf("%w: cannot verify %s against the upstream's checksums, not caching it: %w", remote.ErrUpstream, p, errors.Join(errs...))
+	}
+	h.svc.Log.Warn("upstream publishes no checksum for the file; caching it unverified", "repo", rp.Name, "path", p)
+	metrics.UpstreamUnverified.WithLabelValues(Name, rp.Name).Inc()
+	return nil
+}
+
+// upstreamChecksum fetches a checksum file and returns the digest it holds (hexLen hex digits, sometimes followed by
+// the file name). A missing file is remote.ErrNotFound; a body that is not a digest is remote.ErrUpstream.
+func (h *handler) upstreamChecksum(ctx context.Context, up remote.Upstream, url string, hexLen int) ([]byte, error) {
+	body, _, err := h.svc.Fetcher.Fetch(ctx, up, url, 1024)
+	if err != nil {
+		return nil, err
+	}
 	f := strings.Fields(string(body))
-	if len(f) == 0 || len(f[0]) != 40 {
-		return nil
+	if len(f) > 0 && len(f[0]) == hexLen {
+		if sum, err := hex.DecodeString(f[0]); err == nil {
+			return sum, nil
+		}
 	}
-	sum, err := hex.DecodeString(f[0])
-	if err != nil {
-		return nil
+	return nil, fmt.Errorf("%w: %s is not a checksum (%d bytes starting %q)", remote.ErrUpstream, url, len(body), preview(body))
+}
+
+// preview returns the start of an unexpected upstream body for an error message.
+func preview(b []byte) string {
+	const n = 60
+	if len(b) > n {
+		return string(b[:n]) + "…"
 	}
-	return sum
+	return string(b)
 }
