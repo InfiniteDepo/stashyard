@@ -232,8 +232,13 @@ securityContext:
     drop: [ALL]
 nodeSelector: {}
 tolerations: []
+# Empty: replicas prefer different nodes (soft pod anti-affinity on kubernetes.io/hostname), so losing one node
+# takes down as few replicas as possible. Anything set here replaces that default; to drop it, set
+# affinity: {podAntiAffinity: {}}.
 affinity: {}
-# Defaults to spreading replicas across nodes.
+# Empty: replicas spread evenly across nodes and across zones (topology.kubernetes.io/zone), both
+# whenUnsatisfiable: ScheduleAnyway, so a single-node or single-zone cluster still schedules every replica. A list
+# here replaces both.
 topologySpreadConstraints: []
 priorityClassName: ""
 
