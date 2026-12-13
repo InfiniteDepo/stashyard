@@ -107,6 +107,13 @@ apply:
   file: ""                        # STASHYARD_APPLY_FILE: config-as-code file applied at startup (docs/config-as-code.md)
 secrets:
   key: ""                         # STASHYARD_SECRETS_KEY: base64 32-byte key for stored upstream credentials and registry tokens
+  previousKeys: []                # STASHYARD_SECRETS_PREVIOUS_KEYS (comma-separated; _FILE: one per line): earlier
+                                  # keys, used only to open secrets sealed with them (see "Rotating the master key")
+  derivationKey: ""               # STASHYARD_SECRETS_DERIVATION_KEY: derivation key (stashyard admin derivation-key) that
+                                  # derived keys come from instead of key's
+  allowDerivationChange: ""       # STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE: the recorded derivation fingerprint this
+                                  # node's derived keys may replace, once (the refusal names it)
+  allowMissingKeys: false         # STASHYARD_SECRETS_ALLOW_MISSING_KEYS: start even if stored secrets need a key this node lacks
   keyVaultHostSuffix: ""          # STASHYARD_KEYVAULT_HOST_SUFFIX: one more domain for Key Vault references
 gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
@@ -173,6 +180,27 @@ With S3, add a lifecycle rule to the bucket that aborts incomplete multipart upl
 Generate a secrets key with `openssl rand -base64 32`. Keep it safe: stored upstream credentials cannot be decrypted
 without it. Single sign-on also needs it (login state is signed with a key derived from it), as do anonymous Docker
 pulls (registry tokens are sealed with it), and every node must use the same key.
+
+**Master key rotation.** Every stored secret (upstream passwords, export target credentials, webhook secrets,
+identity provider tokens, apk signing keys, Composer GitHub tokens) is encrypted with its own data key, and the data
+key is encrypted with `secrets.key`, the *current* master key; the stored value records the ID of the key that
+wrapped it. `secrets.previousKeys` lists earlier master keys: they only decrypt secrets sealed with them, and new
+secrets always use `secrets.key`. `stashyard admin rewrap` re-wraps every stored data key with the current key, and
+`stashyard_secrets_on_old_keys` counts what still needs a previous key; see
+[Rotating the master key](how-to/rotate-master-key.md). A key's ID is 8 hex digits of an HMAC keyed with the key
+(`stashyard admin key-id` prints it); nodes log the IDs of their keys at startup. A node whose configuration lacks a
+key that stored secrets need refuses to start and names the key's ID, rather than failing to decrypt them later;
+`secrets.allowMissingKeys: true` starts it anyway, for a key that is lost (the secrets sealed with it then fail
+until they are set again).
+
+apt and rpm signing keys, sign-in state, and short-lived upload and registry tokens are *derived* from the master
+key, not stored. Set `secrets.derivationKey` to keep them when `secrets.key` changes: with the old key's derivation
+key there (`stashyard admin derivation-key` prints it from the old key; it does not open anything sealed with the
+old key), apt and rpm clients keep trusting the repositories' signing keys. The cluster records a fingerprint of
+its derivation key, and a node whose derivation key differs refuses to start, naming the recorded fingerprint;
+`secrets.allowDerivationChange: <that fingerprint>` lets it replace that fingerprint, once (any node with yet
+another derivation key then refuses again). A master key given as `derivationKey` is still
+accepted, with a warning.
 
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
 credentials to another host, and never to another host that is not a public address (loopback, private,

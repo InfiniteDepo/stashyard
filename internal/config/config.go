@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/ldapauth"
 	"github.com/infinitedepo/stashyard/internal/mail"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
@@ -236,11 +238,54 @@ type InitialAdmin struct {
 
 // Secrets configures encryption of secrets stored in the database.
 type Secrets struct {
-	// Key is a base64-encoded 32-byte master key. Without it, upstream credentials cannot be stored.
+	// Key is a base64-encoded 32-byte master key. Without it, upstream credentials cannot be stored. It seals every
+	// new secret.
 	Key string `yaml:"key"`
+	// PreviousKeys are earlier master keys, base64-encoded 32 bytes each. They only open secrets sealed with them,
+	// until "stashyard admin rewrap" moves those to Key (docs/how-to/rotate-master-key.md).
+	PreviousKeys []string `yaml:"previousKeys"`
+	// DerivationKey, if set, is the derivation root derived keys (apt and rpm signing keys, sign-in state,
+	// short-lived tokens) come from instead of Key's, so they survive a rotation of Key: "stashyard admin
+	// derivation-key" prints it from the previous key. A master key here is still accepted, with a warning.
+	DerivationKey string `yaml:"derivationKey"`
+	// AllowDerivationChange names the recorded derivation fingerprint (from the error of a node that refused to
+	// start) that this node's derivation root may replace: the derived keys change, and the new fingerprint is
+	// recorded, once. A node whose root differs from the then recorded one refuses to start again.
+	AllowDerivationChange string `yaml:"allowDerivationChange"`
+	// AllowMissingKeys starts the node even if stored secrets are sealed with keys it does not have (a lost key):
+	// those secrets then fail when used. Without it, such a node refuses to start and names the keys.
+	AllowMissingKeys bool `yaml:"allowMissingKeys"`
 	// KeyVaultHostSuffix allows Key Vault references to vaults under one more domain than Azure's vault domains
 	// (keyvault.HostSuffixes), e.g. a sovereign or private cloud's.
 	KeyVaultHostSuffix string `yaml:"keyVaultHostSuffix"`
+}
+
+// Keys returns the master keys for secret.New.
+func (s Secrets) Keys() secret.Keys {
+	return secret.Keys{Current: s.Key, Previous: s.PreviousKeys, Derivation: s.DerivationKey}
+}
+
+// validate checks the keys' format; secret.New checks them again when the node starts.
+func (s Secrets) validate() []error {
+	var errs []error
+	if s.Key == "" && (len(s.PreviousKeys) > 0 || s.DerivationKey != "") {
+		errs = append(errs, errors.New("secrets.previousKeys and secrets.derivationKey need secrets.key (the current key)"))
+	}
+	check := func(name, k string) {
+		if _, err := secret.KeyID(k); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	if s.Key != "" {
+		check("secrets.key", s.Key)
+	}
+	for i, k := range s.PreviousKeys {
+		check(fmt.Sprintf("secrets.previousKeys[%d]", i), k)
+	}
+	if s.DerivationKey != "" {
+		check("secrets.derivationKey", s.DerivationKey)
+	}
+	return errs
 }
 
 // GC configures blob garbage collection.
@@ -463,52 +508,54 @@ func decodeYAML(data []byte, cfg *Config) error {
 
 func applyEnv(cfg *Config, lookup LookupEnv) error {
 	strs := map[string]*string{
-		"NODE_ID":                 &cfg.Node.ID,
-		"LISTEN":                  &cfg.Server.Listen,
-		"LOG_LEVEL":               &cfg.Log.Level,
-		"LOG_FORMAT":              &cfg.Log.Format,
-		"DATABASE_URL":            &cfg.Database.URL,
-		"STORAGE_TYPE":            &cfg.Storage.Type,
-		"STORAGE_PATH":            &cfg.Storage.Filesystem.Path,
-		"S3_BUCKET":               &cfg.Storage.S3.Bucket,
-		"S3_PREFIX":               &cfg.Storage.S3.Prefix,
-		"S3_REGION":               &cfg.Storage.S3.Region,
-		"S3_ENDPOINT":             &cfg.Storage.S3.Endpoint,
-		"S3_ACCESS_KEY_ID":        &cfg.Storage.S3.AccessKeyID,
-		"S3_SECRET_ACCESS_KEY":    &cfg.Storage.S3.SecretAccessKey,
-		"AZURE_CONNECTION_STRING": &cfg.Storage.Azure.ConnectionString,
-		"AZURE_ACCOUNT_URL":       &cfg.Storage.Azure.AccountURL,
-		"AZURE_CONTAINER":         &cfg.Storage.Azure.Container,
-		"AZURE_PREFIX":            &cfg.Storage.Azure.Prefix,
-		"BLOB_CACHE_PATH":         &cfg.Storage.Cache.Path,
-		"BOOTSTRAP_TOKEN":         &cfg.Auth.BootstrapToken,
-		"ADMIN_USERNAME":          &cfg.Auth.InitialAdmin.Username,
-		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
-		"PUBLIC_URL":              &cfg.Server.PublicURL,
-		"APPLY_FILE":              &cfg.Apply.File,
-		"OSV_URL":                 &cfg.Vulnerabilities.OSV.URL,
-		"TRIVY_PATH":              &cfg.Vulnerabilities.Trivy.Path,
-		"TRIVY_SERVER":            &cfg.Vulnerabilities.Trivy.Server,
-		"TRIVY_CACHE_DIR":         &cfg.Vulnerabilities.Trivy.CacheDir,
-		"VULN_MODE":               &cfg.Vulnerabilities.Policy.Mode,
-		"SECRETS_KEY":             &cfg.Secrets.Key,
-		"KEYVAULT_HOST_SUFFIX":    &cfg.Secrets.KeyVaultHostSuffix,
-		"METRICS_TOKEN":           &cfg.Metrics.Token,
-		"METRICS_ADDR":            &cfg.Metrics.Listen,
-		"LDAP_URL":                &cfg.Auth.LDAP.URL,
-		"LDAP_CA_FILE":            &cfg.Auth.LDAP.CAFile,
-		"LDAP_BIND_DN":            &cfg.Auth.LDAP.BindDN,
-		"LDAP_BIND_PASSWORD":      &cfg.Auth.LDAP.BindPassword,
-		"LDAP_USER_BASE_DN":       &cfg.Auth.LDAP.UserBaseDN,
-		"LDAP_USER_FILTER":        &cfg.Auth.LDAP.UserFilter,
-		"LDAP_GROUP_BASE_DN":      &cfg.Auth.LDAP.GroupBaseDN,
-		"LDAP_GROUP_FILTER":       &cfg.Auth.LDAP.GroupFilter,
-		"SMTP_HOST":               &cfg.SMTP.Host,
-		"SMTP_TLS":                &cfg.SMTP.TLS,
-		"SMTP_USERNAME":           &cfg.SMTP.Username,
-		"SMTP_PASSWORD":           &cfg.SMTP.Password,
-		"SMTP_FROM":               &cfg.SMTP.From,
-		"TRIVY_ARCHIVE_TEMP_DIR":  &cfg.Vulnerabilities.Trivy.Archives.TempDir,
+		"NODE_ID":                         &cfg.Node.ID,
+		"LISTEN":                          &cfg.Server.Listen,
+		"LOG_LEVEL":                       &cfg.Log.Level,
+		"LOG_FORMAT":                      &cfg.Log.Format,
+		"DATABASE_URL":                    &cfg.Database.URL,
+		"STORAGE_TYPE":                    &cfg.Storage.Type,
+		"STORAGE_PATH":                    &cfg.Storage.Filesystem.Path,
+		"S3_BUCKET":                       &cfg.Storage.S3.Bucket,
+		"S3_PREFIX":                       &cfg.Storage.S3.Prefix,
+		"S3_REGION":                       &cfg.Storage.S3.Region,
+		"S3_ENDPOINT":                     &cfg.Storage.S3.Endpoint,
+		"S3_ACCESS_KEY_ID":                &cfg.Storage.S3.AccessKeyID,
+		"S3_SECRET_ACCESS_KEY":            &cfg.Storage.S3.SecretAccessKey,
+		"AZURE_CONNECTION_STRING":         &cfg.Storage.Azure.ConnectionString,
+		"AZURE_ACCOUNT_URL":               &cfg.Storage.Azure.AccountURL,
+		"AZURE_CONTAINER":                 &cfg.Storage.Azure.Container,
+		"AZURE_PREFIX":                    &cfg.Storage.Azure.Prefix,
+		"BLOB_CACHE_PATH":                 &cfg.Storage.Cache.Path,
+		"BOOTSTRAP_TOKEN":                 &cfg.Auth.BootstrapToken,
+		"ADMIN_USERNAME":                  &cfg.Auth.InitialAdmin.Username,
+		"ADMIN_PASSWORD":                  &cfg.Auth.InitialAdmin.Password,
+		"PUBLIC_URL":                      &cfg.Server.PublicURL,
+		"APPLY_FILE":                      &cfg.Apply.File,
+		"OSV_URL":                         &cfg.Vulnerabilities.OSV.URL,
+		"TRIVY_PATH":                      &cfg.Vulnerabilities.Trivy.Path,
+		"TRIVY_SERVER":                    &cfg.Vulnerabilities.Trivy.Server,
+		"TRIVY_CACHE_DIR":                 &cfg.Vulnerabilities.Trivy.CacheDir,
+		"VULN_MODE":                       &cfg.Vulnerabilities.Policy.Mode,
+		"SECRETS_KEY":                     &cfg.Secrets.Key,
+		"SECRETS_DERIVATION_KEY":          &cfg.Secrets.DerivationKey,
+		"SECRETS_ALLOW_DERIVATION_CHANGE": &cfg.Secrets.AllowDerivationChange,
+		"KEYVAULT_HOST_SUFFIX":            &cfg.Secrets.KeyVaultHostSuffix,
+		"METRICS_TOKEN":                   &cfg.Metrics.Token,
+		"METRICS_ADDR":                    &cfg.Metrics.Listen,
+		"LDAP_URL":                        &cfg.Auth.LDAP.URL,
+		"LDAP_CA_FILE":                    &cfg.Auth.LDAP.CAFile,
+		"LDAP_BIND_DN":                    &cfg.Auth.LDAP.BindDN,
+		"LDAP_BIND_PASSWORD":              &cfg.Auth.LDAP.BindPassword,
+		"LDAP_USER_BASE_DN":               &cfg.Auth.LDAP.UserBaseDN,
+		"LDAP_USER_FILTER":                &cfg.Auth.LDAP.UserFilter,
+		"LDAP_GROUP_BASE_DN":              &cfg.Auth.LDAP.GroupBaseDN,
+		"LDAP_GROUP_FILTER":               &cfg.Auth.LDAP.GroupFilter,
+		"SMTP_HOST":                       &cfg.SMTP.Host,
+		"SMTP_TLS":                        &cfg.SMTP.TLS,
+		"SMTP_USERNAME":                   &cfg.SMTP.Username,
+		"SMTP_PASSWORD":                   &cfg.SMTP.Password,
+		"SMTP_FROM":                       &cfg.SMTP.From,
+		"TRIVY_ARCHIVE_TEMP_DIR":          &cfg.Vulnerabilities.Trivy.Archives.TempDir,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -531,6 +578,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"KEY_USE_NEW_NETWORK":         &cfg.Auth.KeyUse.NewNetwork,
 		"CLEANUP_ENABLED":             &cfg.Cleanup.Enabled,
 		"WEBHOOK_ALLOW_INSECURE_HTTP": &cfg.Webhooks.AllowInsecureHTTP,
+		"SECRETS_ALLOW_MISSING_KEYS":  &cfg.Secrets.AllowMissingKeys,
 		"METRICS_ENABLED":             &cfg.Metrics.Enabled,
 		"METRICS_PUBLIC":              &cfg.Metrics.Public,
 		"LDAP_START_TLS":              &cfg.Auth.LDAP.StartTLS,
@@ -602,6 +650,12 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 				}
 			}
 		}
+	}
+	// Previous keys are separated by commas or white space (base64 has neither), so a _FILE may list one per line.
+	if v, ok, err := lookupWithFile(lookup, EnvPrefix+"SECRETS_PREVIOUS_KEYS"); err != nil {
+		return err
+	} else if ok {
+		cfg.Secrets.PreviousKeys = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	}
 	if v, ok := lookup(EnvPrefix + "BLOB_CACHE_MAX_SIZE"); ok {
 		n, err := repo.ParseByteSize(v)
@@ -701,6 +755,7 @@ func (c Config) Validate() error {
 			errs = append(errs, errors.New("metrics.listen must differ from server.listen"))
 		}
 	}
+	errs = append(errs, c.Secrets.validate()...)
 	if c.Server.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("server.shutdownTimeout must be positive"))
 	}

@@ -224,7 +224,7 @@ func (h *handler) remoteObject(ctx context.Context, rp *repo.Repository, oid str
 			dl.Header.Set(k, v)
 		}
 		// The upstream's credentials go to its own host only, and not over an Authorization the action gives.
-		if u, _ := url.Parse(a.href); u != nil && u.Hostname() == hostOf(rp.Remote.URL) && dl.Header.Get("Authorization") == "" {
+		if u, err := url.Parse(a.href); err == nil && u.Hostname() == hostOf(rp.Remote.URL) && dl.Header.Get("Authorization") == "" {
 			dl.Username, dl.Password = up.Username, up.Password
 		}
 		// The client's size is part of the object's identity: an upstream that names another is not trusted.

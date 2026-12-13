@@ -84,7 +84,7 @@ func (h *handler) signingKey(ctx context.Context, rp *repo.Repository) (*rsa.Pri
 			defer upl.Discard(ctx)
 			_, err = h.svc.Artifacts.Put(ctx, rp.ID, keyPath, upl, artifact.PutOptions{ContentType: "application/octet-stream"})
 			return err
-		}, Name, "key", rp.Name)
+		}, keyLock(rp.Name)...)
 	}
 	if err != nil {
 		return nil, err
