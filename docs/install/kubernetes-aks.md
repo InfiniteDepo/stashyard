@@ -194,13 +194,14 @@ migrations run on startup. Set `image.tag` to pin a version.
 | Value | Purpose |
 | --- | --- |
 | `publicURL` | The URL clients reach Stashyard at (needed for single sign-on and the registry token service). |
-| `secrets.existingSecret` | A Secret holding every secret: `secrets-key` and `database-url`, and optionally `admin-password`, `bootstrap-token`, `azure-connection-string`, `s3-access-key-id`, `s3-secret-access-key` (and `postgres-password` with the bundled PostgreSQL). With it, secrets in values (`database.url`, storage credentials, `postgresql.password`, `secrets.*`) are refused. Without it, the chart creates a Secret from those values, generating the secrets key and admin password on first install and keeping them on upgrades and uninstall. |
+| `secrets.existingSecret` | A Secret holding every secret: `secrets-key` and `database-url`, and optionally `admin-password`, `bootstrap-token`, `azure-connection-string`, `s3-access-key-id`, `s3-secret-access-key` (`postgres-password` is required with the bundled PostgreSQL, and both `s3-*` keys with the bundled MinIO). With it, secrets in values (`database.url`, storage credentials, `postgresql.password`, `secrets.*`) are refused. Without it, the chart creates a Secret from those values, generating the secrets key and admin password on first install and keeping them on upgrades and uninstall. |
 | `database.url` | An external PostgreSQL, without `secrets.existingSecret`. |
 | `storage.type` | `azure`, `s3` or `filesystem` (a ReadWriteMany volume, or a single replica). |
 | `workloadIdentity.azure`, `.aws.roleARN`, `.gcp.serviceAccount` | Service account annotations (and the pod label for Azure) for keyless cloud access. |
 | `env`, `extraEnv`, `envFrom` | Any other setting from docs/configuration.md, as `STASHYARD_*` environment variables. |
 | `metrics.enabled`, `metrics.port`, `metrics.podAnnotations`, `metrics.serviceMonitor` | Prometheus metrics at `/metrics` on a separate `metrics` port (9090, not routed by the Ingress), `prometheus.io/*` pod annotations, and a prometheus-operator ServiceMonitor ([observability](../observability.md)). OpenTelemetry tracing is set with `OTEL_*` variables in `env`. |
-| `postgresql.enabled`, `azurite.enabled` | A bundled PostgreSQL and Azurite, for evaluation only. |
+| `postgresql.enabled`, `azurite.enabled`, `minio.enabled` | A bundled PostgreSQL, and a bundled Azurite (Azure Blob) or MinIO (S3) object store, for evaluation only. Enable at most one of Azurite and MinIO: either replaces `storage`. |
+| `tests.uploadDownload.enabled` | Make `helm test` also upload a file and download it again (see below). Off by default. |
 
 To try the chart on a laptop with the bundled PostgreSQL and Azurite:
 
@@ -209,4 +210,21 @@ helm install stashyard deploy/helm/stashyard --set postgresql.enabled=true --set
 kubectl port-forward svc/stashyard 8080:80
 ```
 
-`make test-k8s` does the same on a kind cluster with a locally built image and smoke-tests it.
+For S3 storage instead, use `--set minio.enabled=true` in place of `azurite.enabled`. Stashyard then uses the bucket
+`minio.bucket` (`stashyard`) with path-style addressing, and the bundled MinIO's root user and password are the
+Secret's `s3-access-key-id` and `s3-secret-access-key`. The chart generates them on first install (or takes
+`storage.s3.accessKeyID` and `secretAccessKey`) and keeps them on upgrades. With `secrets.existingSecret`, put both
+keys in that Secret. MinIO no longer publishes community images
+([ADR 0009](../adr/0009-s3-tests-against-garage.md)), so `minio.image` defaults to Chainguard's public build, pinned
+by digest.
+
+`helm test` always checks that the Service answers `/readyz`. With `tests.uploadDownload.enabled=true`, it also
+creates a generic repository with a unique name, uploads 1 MiB to it, downloads the file, compares the bytes, and
+deletes the repository, which proves that the database and the object store work end to end. It signs in with the
+Secret's `bootstrap-token`, or else as `admin` with its `admin-password`, so one of them must hold the actual value:
+a Key Vault reference, as in the AKS setup above, or an initial admin password that has since been changed does not
+work.
+
+`make test-k8s` installs the chart on a kind cluster with a locally built image and the bundled PostgreSQL and
+Azurite, and smoke-tests it. In CI, chart-testing (`ct install`) also installs it with each
+`deploy/helm/stashyard/ci/*-values.yaml` (Azurite, and MinIO for S3) and runs `helm test` with the upload test on.

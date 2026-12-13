@@ -33,7 +33,9 @@ envFrom: []
 #   database-url           required
 #   postgres-password      required with postgresql.enabled (and database-url must use it)
 #   azure-connection-string  required with azurite.enabled; otherwise optional (Entra ID is used without it)
-#   admin-password, bootstrap-token, s3-access-key-id, s3-secret-access-key   optional
+#   s3-access-key-id, s3-secret-access-key   required with minio.enabled (its root user and password); otherwise
+#                                            optional (the AWS default chain is used without them)
+#   admin-password, bootstrap-token   optional
 secrets:
   existingSecret: ""
   # Base64 of 32 random bytes (openssl rand -base64 32), encrypting stored upstream credentials. Generated on
@@ -97,6 +99,23 @@ storage:
 azurite:
   enabled: false
   image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+  persistence:
+    size: 8Gi
+    storageClass: ""
+  resources: {}
+
+# A bundled MinIO (S3-compatible), for evaluation and CI. Sets storage to it, as S3 with path-style addressing.
+# Its root user and password are the Secret's s3-access-key-id and s3-secret-access-key: storage.s3.accessKeyID and
+# secretAccessKey if given, else generated on first install and kept on upgrades. Cannot be combined with azurite.
+minio:
+  enabled: false
+  # MinIO publishes no community images any more (docs/adr/0009); this is Chainguard's public build, pinned by
+  # digest. Any MinIO image with mkdir on its PATH works.
+  image: cgr.dev/chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5
+  # Created when the pod starts. An S3 bucket name: 3-63 characters of a-z, 0-9, '.' and '-'.
+  bucket: stashyard
+  # The region Stashyard signs requests for. MinIO accepts any region unless MINIO_REGION is set; empty: us-east-1.
+  region: ""
   persistence:
     size: 8Gi
     storageClass: ""
@@ -217,3 +236,14 @@ affinity: {}
 # Defaults to spreading replicas across nodes.
 topologySpreadConstraints: []
 priorityClassName: ""
+
+# helm test hooks (helm test <release>; chart-testing runs them in CI). The readyz test always runs.
+tests:
+  # Also store a file and read it back: creates a generic repository with a unique name, uploads and downloads
+  # 1 MiB through it, then deletes it. It signs in with the Secret's bootstrap-token if there is one, else as
+  # "admin" with the Secret's admin-password, so it needs one of them to hold the actual value (not a Key Vault
+  # reference, and not an initial admin password changed since). Off by default because it writes to the instance.
+  uploadDownload:
+    enabled: false
+  # The test's image: curl and a shell. Chainguard's public curl build (latest-dev), pinned by digest.
+  image: cgr.dev/chainguard/curl@sha256:2ffee554546fc244ee21617d1b8f65d09da95cc65a8b014c6cc39aab9eca3eca
