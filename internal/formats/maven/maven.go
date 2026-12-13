@@ -92,6 +92,8 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// Repository metadata is not a version: cleanup rules never delete it.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// A local repository may accept releases only or snapshots only (local.versionPolicy).
+	repo.RegisterFeatures(Name, repo.FeatureVersionPolicy)
 }
 
 type handler struct {

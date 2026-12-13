@@ -4,6 +4,7 @@
 // format's plan comes from the server (GET /api/v1/formats/{name}).
 
 import { api, apiPath, artifactURL } from "./api";
+import type { DistributionSetting, Feature } from "./formatFeatures";
 
 /** A folder field: what it means, an example, and whether it is required. */
 export interface FolderField {
@@ -28,11 +29,14 @@ export type UploadPlan =
   | { kind: "post"; accept: string[]; endpoint: string; note?: string }
   | { kind: "client"; accept: string[]; tool: string; why: string };
 
-/** A format as the server describes it: how the portal uploads to its repositories, and its OSV ecosystems. */
+/** A format as the server describes it: how the portal uploads to its repositories, its OSV ecosystems, and the
+ * format-specific settings its repositories have (the repository form's table of them is formatFeatures). */
 export interface FormatDescriptor {
   name: string;
   upload: UploadPlan;
   ecosystems: string[];
+  features: Feature[];
+  distribution?: DistributionSetting;
 }
 
 /** Fetches a format's descriptor. Each format describes itself on the server, so the portal lists no formats. */

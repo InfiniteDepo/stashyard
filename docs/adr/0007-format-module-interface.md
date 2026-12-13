@@ -28,8 +28,15 @@ not require changes outside its package plus one registration line.
   distribution's source package), and a package URL type how its version is written (RPM's epoch) and its source
   package named. A format registers the file name suffixes of the package archives whose content is scanned
   (`vuln.RegisterArchiveSuffixes`), and how cleanup scopes the versions of its package URL types: per folder,
-  qualifier, architecture or not at all (`cleanup.RegisterScope`). So neither the portal, the vulnerability gate
-  nor cleanup lists formats; a test fails when a format lacks any of these.
+  qualifier, architecture or not at all (`cleanup.RegisterScope`). It registers the repository settings and
+  operations that apply to some formats only which its repositories have (`repo.RegisterFeatures`: a Maven version
+  policy, a docker remote's cloud identity, a Go remote's checksum database keys, generic export targets and build
+  promotion) and, for distribution packages, the distributions its repositories may hold and how their package
+  URLs name them (`repo.RegisterDistributions`); repository validation refuses the settings for other formats, and
+  `GET /api/v1/formats/{name}` describes them. So neither repository validation, the vulnerability gate nor cleanup
+  lists formats; a test fails when a format lacks any of these. The portal's repository form keeps the settings it
+  shows per format in one table (`web/src/formatFeatures.ts`), which an end-to-end test checks against the
+  server's descriptions.
 - Each format ships `docs/formats/<name>.md` and real-client tests.
 
 ## Consequences

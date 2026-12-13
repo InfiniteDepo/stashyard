@@ -5,18 +5,12 @@ import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
 import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../components";
 import { list } from "../format";
+import { distributionOf, hasFeature } from "../formatFeatures";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
 import type { CloudAuth, ExportTarget, Kind, Repository, SystemInfo, VulnPolicy } from "../types";
 
 const severities = ["critical", "high", "medium", "low", "unknown"];
-
-/** Example distribution settings of the formats that hold distribution packages. */
-const distributions: Record<string, string> = {
-  apt: "debian:12 or ubuntu:22.04",
-  apk: "alpine:v3.18",
-  rpm: "rocky:9 or almalinux:9",
-};
 
 /** One export target in the form. secret is a new account key, SAS token or secret access key; empty keeps the
  * stored one. */
@@ -205,9 +199,13 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     put(quota, "softBytes", d.quotaSoftBytes.trim() ? Number(d.quotaSoftBytes) : undefined);
     put(quota, "hardBytes", d.quotaHardBytes.trim() ? Number(d.quotaHardBytes) : undefined);
     put(l, "quota", Object.keys(quota).length ? quota : undefined);
-    put(l, "versionPolicy", d.format === "maven" ? d.versionPolicy : undefined);
-    put(l, "distribution", d.format in distributions ? d.distribution.trim() : undefined);
-    put(l, "exportTargets", d.format === "generic" ? d.exportTargets.map(exportTargetOf) : undefined);
+    put(l, "versionPolicy", hasFeature(d.format, "local.versionPolicy") ? d.versionPolicy : undefined);
+    put(l, "distribution", distributionOf(d.format) ? d.distribution.trim() : undefined);
+    put(
+      l,
+      "exportTargets",
+      hasFeature(d.format, "local.exportTargets") ? d.exportTargets.map(exportTargetOf) : undefined,
+    );
     r.local = l;
   } else if (d.kind === "remote") {
     const rm = { ...existing?.remote, url: d.url.trim(), offline: d.offline };
@@ -221,11 +219,12 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     put(rm, "timeout", d.timeout.trim());
     put(rm, "include", list(d.include));
     put(rm, "exclude", list(d.exclude));
-    put(rm, "distribution", d.format in distributions ? d.distribution.trim() : undefined);
+    put(rm, "distribution", distributionOf(d.format) ? d.distribution.trim() : undefined);
     put(rm, "fileHosts", list(d.fileHosts));
     // Shown, and so edited, for the formats they apply to only; otherwise kept as stored.
-    if (d.format === "go") put(rm, "sumdbKeys", list(d.sumdbKeys));
-    if (d.format === "docker") put(rm, "cloudAuth", cloudAuthOf(d, existing?.remote?.cloudAuth));
+    if (hasFeature(d.format, "remote.sumdbKeys")) put(rm, "sumdbKeys", list(d.sumdbKeys));
+    if (hasFeature(d.format, "remote.cloudAuth"))
+      put(rm, "cloudAuth", cloudAuthOf(d, existing?.remote?.cloudAuth));
     r.remote = rm;
   } else {
     const v = { ...existing?.virtual, members: d.members };
@@ -246,7 +245,7 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
   return r;
 }
 
-/** Builds a docker remote's cloud identity settings, keeping any the form does not show. */
+/** Builds a remote's cloud identity settings, keeping any the form does not show. */
 function cloudAuthOf(d: RepoDraft, stored?: CloudAuth): CloudAuth | undefined {
   if (!d.cloudAuthType) return undefined;
   const c: CloudAuth = { ...(stored?.type === d.cloudAuthType ? stored : {}), type: d.cloudAuthType };
@@ -288,6 +287,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
       "exportTargets",
       d.exportTargets.map((t, j) => (j === i ? { ...t, ...patch } : t)),
     );
+  const distribution = distributionOf(d.format);
   const candidates = (repos.data?.repositories ?? []).filter(
     (r) => r.format === d.format && r.name !== d.name,
   );
@@ -375,7 +375,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
             value={d.quotaHardBytes}
             onChange={(e) => set("quotaHardBytes", e.target.value)}
           />
-          {d.format === "maven" && (
+          {hasFeature(d.format, "local.versionPolicy") && (
             <SelectField
               label="Versions"
               value={d.versionPolicy}
@@ -390,7 +390,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
         </fieldset>
       )}
 
-      {d.kind === "local" && d.format === "generic" && (
+      {d.kind === "local" && hasFeature(d.format, "local.exportTargets") && (
         <fieldset>
           <legend>Export targets</legend>
           <p className="hint">
@@ -496,7 +496,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
                 <textarea {...p} value={d.fileHosts} onChange={(e) => set("fileHosts", e.target.value)} />
               )}
             </Field>
-            {d.format === "go" && (
+            {hasFeature(d.format, "remote.sumdbKeys") && (
               <Field
                 label="Checksum database keys"
                 hint="One per line, in GOSUMDB form (<name>+<hash>+<key>), for databases listed as file hosts."
@@ -507,7 +507,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
               </Field>
             )}
           </div>
-          {d.format === "docker" && (
+          {hasFeature(d.format, "remote.cloudAuth") && (
             <div className="grid">
               <SelectField
                 label="Registry credentials from"
@@ -622,11 +622,11 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
       <fieldset>
         <legend>Vulnerability policy</legend>
         <p className="hint">Anything left unset follows the server-wide policy.</p>
-        {d.kind !== "virtual" && d.format in distributions && (
+        {d.kind !== "virtual" && distribution && (
           <TextField
             label="Distribution"
-            placeholder={distributions[d.format]?.split(" ")[0]}
-            hint={`The release this repository's packages are for, e.g. ${distributions[d.format]}. The vulnerability gate needs it to check them${d.format === "apk" ? " (apk packages under a release branch such as v3.18/ are checked without it)" : ""}.`}
+            placeholder={distribution.example.split(" ")[0]}
+            hint={`The release this repository's packages are for, e.g. ${distribution.example}. The vulnerability gate needs it to check them${distribution.note ? ` (${distribution.note})` : ""}.`}
             value={d.distribution}
             onChange={(e) => set("distribution", e.target.value)}
           />

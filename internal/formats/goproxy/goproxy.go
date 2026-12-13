@@ -67,6 +67,8 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// Cached version lists and checksum database responses are not versions: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// A remote proxies checksum databases, verified with their keys (sumdb.go).
+	repo.RegisterFeatures(Name, repo.FeatureSumdbKeys)
 }
 
 type handler struct {

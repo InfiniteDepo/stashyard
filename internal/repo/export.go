@@ -136,8 +136,8 @@ func validateExports(r *Repository) error {
 	if len(ts) == 0 {
 		return nil
 	}
-	if r.Format != "generic" {
-		return invalid("local.exportTargets apply to generic repositories only")
+	if !HasFeature(r.Format, FeatureExportTargets) {
+		return invalid("local.exportTargets apply to %s repositories only", FormatsWithText(FeatureExportTargets))
 	}
 	if len(ts) > MaxExportTargets {
 		return invalid("local.exportTargets: at most %d targets", MaxExportTargets)

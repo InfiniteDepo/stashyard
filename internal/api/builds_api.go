@@ -73,11 +73,6 @@ func decodeBuild(r *http.Request, v any) error {
 	return nil
 }
 
-// promotableFormats are the formats whose artifacts promotion may copy or move. Promotion copies stored files; formats
-// whose clients also need server-side state changed (npm dist-tags, image tags and manifests, Maven metadata,
-// package indexes) are refused until promotion knows how to update it.
-var promotableFormats = map[string]bool{"generic": true}
-
 // repoCache looks repositories up by name once per request.
 type repoCache struct {
 	a  *api
@@ -487,10 +482,13 @@ func (a *api) promoteBuild(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 	case target.Kind != repo.Local:
 		err = fmt.Errorf("%w: promote to a local repository; %s is %s", httpx.ErrBadRequest, target.Name, target.Kind)
-	case !promotableFormats[target.Format]:
+	case !repo.HasFeature(target.Format, repo.FeaturePromotion):
+		// Promotion copies stored files; formats whose clients also need server-side state changed (npm dist-tags,
+		// image tags and manifests, Maven metadata, package indexes) do not register repo.FeaturePromotion until
+		// promotion knows how to update it.
 		err = fmt.Errorf("%w: promotion copies stored files only, which is not enough for %s repositories (their "+
 			"tags, metadata or indexes would not follow); promotion supports %s", httpx.ErrBadRequest, target.Format,
-			strings.Join(slices.Sorted(maps.Keys(promotableFormats)), ", "))
+			strings.Join(repo.FormatsWith(repo.FeaturePromotion), ", "))
 	}
 	expect := make([]builds.Pin, 0, len(b.Artifacts))
 	for _, it := range b.Artifacts {

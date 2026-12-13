@@ -24,8 +24,9 @@ func (a *api) exportRepo(w http.ResponseWriter, r *http.Request) (*repo.Reposito
 	if !ok {
 		return nil, false
 	}
-	if rp.Kind != repo.Local || rp.Format != "generic" {
-		a.fail(w, fmt.Errorf("%w: export targets apply to generic local repositories only", httpx.ErrBadRequest))
+	if rp.Kind != repo.Local || !repo.HasFeature(rp.Format, repo.FeatureExportTargets) {
+		a.fail(w, fmt.Errorf("%w: export targets apply to %s local repositories only", httpx.ErrBadRequest,
+			repo.FormatsWithText(repo.FeatureExportTargets)))
 		return nil, false
 	}
 	return rp, true

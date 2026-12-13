@@ -39,6 +39,9 @@ func init() {
 	// Files uploaded with a package URL are content-scanned if they are source tarballs or zips.
 	vuln.RegisterArchiveSuffixes(vuln.TarArchive, ".tar", ".tar.gz", ".tgz")
 	vuln.RegisterArchiveSuffixes(vuln.ZipArchive, ".zip")
+	// Uploads may be copied to export targets, and promotion copies the stored files, which is all a generic
+	// file needs.
+	repo.RegisterFeatures(Name, repo.FeatureExportTargets, repo.FeaturePromotion)
 }
 
 // maxVirtualDepth bounds nesting of virtual repositories inside virtual repositories (and breaks cycles).

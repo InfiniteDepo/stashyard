@@ -77,6 +77,15 @@ func init() {
 	cleanup.RegisterProtector(Name, protectMetadata)
 	// Cleanup keeps a package's newest versions in each distribution and component, and architecture.
 	cleanup.RegisterScope("deb", cleanup.DistroScope)
+	// The distribution setting places packages for the vulnerability gate.
+	repo.RegisterDistributions(Name, repo.Distributions{
+		Usage:   "debian:<release> (12 or bookworm) or ubuntu:<release> (22.04)",
+		Example: "debian:12 or ubuntu:22.04",
+		Families: []repo.DistroFamily{
+			{ID: "debian", Release: regexp.MustCompile(`^(\d{1,2}|buster|bullseye|bookworm|trixie|forky)$`)},
+			{ID: "ubuntu", Release: regexp.MustCompile(`^\d{2}\.\d{2}$`)},
+		},
+	})
 }
 
 type handler struct {
