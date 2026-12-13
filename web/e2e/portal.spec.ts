@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The portal end to end on the compose stack: sign-in (local, OIDC, SAML), repositories, users, groups and
-// permissions, upload and browse, cleanup rules with preview, run, trash and restore, a blocked artifact, an
+// permissions, upload and browse, cleanup rules with preview, run, trash and restore, export targets, a blocked artifact, an
 // exception request and its approval, SBOM links, format-aware uploads, accessibility in both themes, and the
 // phone layout.
 
@@ -157,6 +157,51 @@ test("cleanup rules: preview, save, run, then restore from the trash", async ({ 
 
   await page.goto("/ui/system/cleanup");
   await expect(page.getByRole("table", { name: "Cleanup policies" })).toContainText(repo);
+});
+
+test("export targets: configured in the form, the secret stays write-only, exports show their status", async ({
+  page,
+  request,
+}) => {
+  const files = `e2e-export-${run}`;
+  await signIn(page);
+  await page.goto("/ui/repositories/new");
+  await page.getByLabel("Name", { exact: true }).fill(files);
+  await page.getByRole("button", { name: "Add an export target" }).click();
+  const target = page.getByRole("group", { name: "Export target new target" });
+  await target.getByLabel("Bucket").fill("example-bucket");
+  await target.getByLabel("Region").fill("eu-west-1");
+  await target.getByLabel("Access key ID").fill("AKIDEXAMPLE");
+  await target.getByLabel("Secret access key").fill("e2e-not-a-real-secret");
+  // Nothing listens here, so the export stays pending and retries.
+  await target.getByLabel("Endpoint").fill("http://127.0.0.1:9");
+  await target.getByLabel("Target name").fill("mirror"); // last: the name is in the legend the locator matches
+  await expectAccessible(page);
+  await page.getByRole("button", { name: "Create repository" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(files);
+
+  const stored = await (await api(request, "GET", `/api/v1/repositories/${files}`)).json();
+  expect(stored.local.exportTargets[0].credentials).toMatchObject({
+    accessKeyID: "AKIDEXAMPLE",
+    secretAccessKeySet: true,
+  });
+  expect(JSON.stringify(stored)).not.toContain("e2e-not-a-real-secret");
+  await page.goto(`/ui/repositories/${files}/settings`);
+  const saved = page.getByRole("group", { name: "Export target mirror" });
+  await expect(saved.getByLabel("Secret access key")).toHaveValue("");
+  await expect(saved).toContainText("One is stored; leave empty to keep it.");
+
+  await api(request, "PUT", `/generic/${files}/a/b.txt`, "exported");
+  await page.goto(`/ui/repositories/${files}/exports`);
+  await expect(page.getByText("Uploads are copied to mirror (s3).")).toBeVisible();
+  await expect(async () => {
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await expect(page.getByText(/^Last error/)).toContainText("mirror", { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await expect(page.locator(".stat").filter({ hasText: "Pending" }).locator("dd")).toHaveText("1");
+  await expect(page.getByRole("button", { name: "Retry failed exports" })).toBeDisabled();
+  await expectAccessible(page);
+  await api(request, "DELETE", `/api/v1/repositories/${files}`);
 });
 
 test("a blocked artifact is served once an exception request is approved", async ({
