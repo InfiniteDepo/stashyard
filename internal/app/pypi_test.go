@@ -231,10 +231,7 @@ func TestPypiRepository(t *testing.T) {
 		`"summary":"Problem in my-lib","database_specific":{"severity":"HIGH"},"affected":[{"package":`+
 		`{"ecosystem":"PyPI","name":"my-lib"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=PyPI", string(feed), admin)
-	if r := do(t, "GET", b+"/pypi/py/packages/my-lib/my_lib-1.0.tar.gz", nil, nil); r.code != 403 ||
-		!strings.Contains(string(r.body), "CVE-2026-2222") {
-		t.Errorf("vulnerable sdist = %d %s", r.code, r.body)
-	}
+	eventuallyBlocked(t, b+"/pypi/py/packages/my-lib/my_lib-1.0.tar.gz", "CVE-2026-2222")
 	mustDo(t, 200, "GET", b+"/pypi/py/packages/my-lib/my_lib-1.1-py3-none-any.whl", "", nil)
 
 	// Delete needs the local repository.

@@ -181,8 +181,6 @@ func TestCargoRepository(t *testing.T) {
 		`"summary":"Problem in mine-lib","database_specific":{"severity":"HIGH"},"affected":[{"package":`+
 		`{"ecosystem":"crates.io","name":"mine-lib"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.1.0"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=crates.io", string(feed), admin)
-	if r := do(t, "GET", b+"/cargo/crates/api/v1/crates/mine-lib/1.0.0/download", nil, nil); r.code != 403 || !strings.Contains(string(r.body), "CVE-2026-6666") {
-		t.Errorf("vulnerable crate = %d %s", r.code, r.body)
-	}
+	eventuallyBlocked(t, b+"/cargo/crates/api/v1/crates/mine-lib/1.0.0/download", "CVE-2026-6666")
 	mustDo(t, 200, "GET", b+"/cargo/crates/api/v1/crates/mine-lib/1.1.0/download", "", nil)
 }

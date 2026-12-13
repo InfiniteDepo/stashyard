@@ -160,9 +160,7 @@ func TestGoRepository(t *testing.T) {
 		`"summary":"Problem in mine","database_specific":{"severity":"HIGH"},"affected":[{"package":`+
 		`{"ecosystem":"Go","name":"example.org/mine"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.1.0"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=Go", string(feed), admin)
-	if r := do(t, "GET", b+"/go/gomods/example.org/mine/@v/v1.0.0.zip", nil, nil); r.code != 403 || !strings.Contains(string(r.body), "CVE-2026-4444") {
-		t.Errorf("vulnerable zip = %d %s", r.code, r.body)
-	}
+	eventuallyBlocked(t, b+"/go/gomods/example.org/mine/@v/v1.0.0.zip", "CVE-2026-4444")
 	mustDo(t, 200, "GET", b+"/go/gomods/example.org/mine/@v/v1.0.0.mod", "", nil)
 	mustDo(t, 200, "GET", b+"/go/gomods/example.org/mine/@v/v1.1.0.zip", "", nil)
 

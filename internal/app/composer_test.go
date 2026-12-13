@@ -238,8 +238,12 @@ func TestComposerRepository(t *testing.T) {
 			Severity         *string `json:"severity"`
 		} `json:"advisories"`
 	}
-	mustDo(t, 200, "POST", b+"/composer/php/api/security-advisories/", "packages%5B0%5D=acme%2Fhello&packages%5B1%5D=vendor%2Flib",
-		map[string]string{"Authorization": admin["Authorization"], "Content-Type": "application/x-www-form-urlencoded"}).json(t, &audit)
+	// b served acme/hello before the import; the change reaches its cache through LISTEN/NOTIFY.
+	waitWithin(t, 5*time.Second, func() bool {
+		mustDo(t, 200, "POST", b+"/composer/php/api/security-advisories/", "packages%5B0%5D=acme%2Fhello&packages%5B1%5D=vendor%2Flib",
+			map[string]string{"Authorization": admin["Authorization"], "Content-Type": "application/x-www-form-urlencoded"}).json(t, &audit)
+		return len(audit.Advisories["acme/hello"]) > 0
+	})
 	adv := audit.Advisories["acme/hello"]
 	if len(adv) != 1 || adv[0].AdvisoryID != "GHSA-0000-1111-2222" || adv[0].AffectedVersions != "<1.0.1|>=2.0.0,<2.0.3" || adv[0].CVE == nil ||
 		*adv[0].CVE != "CVE-2026-0001" || adv[0].ReportedAt != "2026-10-01 00:00:00" || adv[0].Severity == nil ||

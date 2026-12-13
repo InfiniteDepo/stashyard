@@ -243,7 +243,11 @@ func TestPubRepository(t *testing.T) {
 		} `json:"advisories"`
 		AdvisoriesUpdated string `json:"advisoriesUpdated"`
 	}
-	mustDo(t, 200, "GET", b+"/pub/pubs/api/packages/remote_lib/advisories", "", admin).json(t, &advs)
+	// b answered the advisories before the import; the change reaches its cache through LISTEN/NOTIFY.
+	waitWithin(t, 5*time.Second, func() bool {
+		mustDo(t, 200, "GET", b+"/pub/pubs/api/packages/remote_lib/advisories", "", admin).json(t, &advs)
+		return len(advs.Advisories) > 0
+	})
 	if len(advs.Advisories) != 1 || advs.Advisories[0].ID != "GHSA-pub0-0000-0001" ||
 		strings.Join(advs.Advisories[0].Affected[0].Versions, ",") != "0.9.0,1.0.0" || advs.AdvisoriesUpdated != "2026-11-01T00:00:00Z" {
 		t.Errorf("advisories = %+v", advs)
