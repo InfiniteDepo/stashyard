@@ -225,15 +225,17 @@ auth:
       apiURL: https://api.github.com      # default; <url>/api/v3 for any other url
       allowedOrganizations: [example-org] # only members of one of these organizations
       allowedTeams: [example-org/platform]  # only members of one of these teams; with both, both apply
-      allowAnyAccount: false              # on github.com, required (true) to run with neither list
+      allowedUsers: ["example-user:4242"] # these accounts too, by numeric id: <login>:<id>, or <login> to resolve
+      allowAnyAccount: false              # on github.com, required (true) to run with no list
 ```
 
 Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
 scopes. The user is identified by their GitHub account id, so a renamed account stays the same Stashyard user; the
 username is the GitHub login at the first sign-in. The email address is the account's **verified primary** address:
 an account without one cannot sign in, and the public profile address is never used. On github.com, where anyone
-can create an account, a provider with neither `allowedOrganizations` nor `allowedTeams` refuses to start unless
-`allowAnyAccount: true` is set. The OAuth token is revoked as soon as the sign-in has read what it needs.
+can create an account, a provider with none of `allowedOrganizations`, `allowedTeams` and `allowedUsers` refuses
+to start unless `allowAnyAccount: true` is set. An account that fails the lists is refused before a Stashyard user
+is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs.
 
 Only allowed organizations and teams map to groups, and under the provider's own prefix, because anyone can create
 a GitHub organization of any name: `github:<provider>:<org>` for a member of an organization in
@@ -242,6 +244,27 @@ organization. A group whose `externalNames` contain `github:github:example-org` 
 organization, one with `github:github:example-org/platform` the members of that team. An organization named like
 another provider's group (say `admins`) never matches it. Organizations that restrict OAuth app access must approve
 the app, or their memberships are not visible.
+
+`allowedUsers` admits single accounts, whatever their organizations: an account must be in `allowedUsers` or pass
+the organization and team lists (with `allowedUsers` and no organization or team list, only the listed accounts
+can sign in). Accounts are matched by their numeric GitHub id, never by login, so a listed account that is renamed
+still signs in, and a new account that later takes a listed login does not. Write each entry as `<login>:<id>`;
+the login is only a reminder. An entry with just `<login>` is resolved to the id of the account holding that login
+when the server starts (`GET /users/<login>`), and the node logs the `<login>:<id>` entry to pin in the
+configuration. Until a login resolves (GitHub unreachable, no such account), it admits nobody; a node retries at
+most once a minute when someone signs in. Pin entries: an unpinned login is resolved again on every start, after
+which it would match whoever holds the login by then. Find an account's id at
+`https://api.github.com/users/<login>`.
+
+A personal server, where only your own GitHub account may sign in:
+
+```yaml
+auth:
+  github:
+    - clientID: 00000000000000000000
+      clientSecretFile: /run/secrets/github-client-secret
+      allowedUsers: ["example-user:4242"]   # your login and account id
+```
 
 ## LDAP and Active Directory
 

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/iam"
 )
@@ -38,6 +39,9 @@ type fakeGitHub struct {
 	// nextHost, if set, is the host the next-page links point at.
 	nextHost string
 	revoked  int
+	// accounts maps a login to the account id GET /users/{login} returns now.
+	accounts map[string]int64
+	lookups  int
 }
 
 const githubToken = "gho_fake_access_token"
@@ -127,6 +131,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			out = append(out, map[string]any{"slug": t[1], "organization": map[string]any{"login": t[0]}})
 		}
 		return out
+	})
+	// Public profiles need no token (Stashyard resolves allowedUsers logins without one).
+	mux.HandleFunc("GET /api/v3/users/{login}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.lookups++
+		id, ok := f.accounts[strings.ToLower(r.PathValue("login"))]
+		if !ok || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "login": r.PathValue("login"), "type": "User"})
 	})
 	mux.HandleFunc("DELETE /api/v3/applications/stashyard-app/token", func(w http.ResponseWriter, r *http.Request) {
 		user, pw, _ := r.BasicAuth()
@@ -350,6 +367,9 @@ func TestGitHubConfig(t *testing.T) {
 		"bad org":      {ClientID: "c", ClientSecret: "s", AllowedOrganizations: []string{"a/b"}},
 		"bad url":      {ClientID: "c", ClientSecret: "s", URL: "ftp://git.example.org"},
 		"bad name":     {Name: "Bad Name", ClientID: "c", ClientSecret: "s"},
+		"bad user":     {ClientID: "c", ClientSecret: "s", AllowedUsers: []string{"a/b:1"}},
+		"bad user id":  {ClientID: "c", ClientSecret: "s", AllowedUsers: []string{"example-user:x"}},
+		"zero user id": {ClientID: "c", ClientSecret: "s", AllowedUsers: []string{"example-user:0"}},
 		"no key or ok": {},
 		// On github.com, anyone can make an account: a list or an explicit allowAnyAccount is required.
 		"anyone on github.com": {ClientID: "c", ClientSecret: "s"},
@@ -357,6 +377,11 @@ func TestGitHubConfig(t *testing.T) {
 		if _, err := New(opts, nil, nil, []GitHubConfig{c}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// A personal server: only one pinned account, no organizations.
+	if _, err := New(opts, nil, nil, []GitHubConfig{{ClientID: "c", ClientSecret: "s",
+		AllowedUsers: []string{"example-user:4242"}}}); err != nil {
+		t.Errorf("allowedUsers alone: %v", err)
 	}
 	if _, err := New(opts, []OIDCConfig{{Name: "github", Issuer: "https://idp.example.org", ClientID: "c"}}, nil,
 		[]GitHubConfig{{ClientID: "c", ClientSecret: "s", AllowAnyAccount: true}}); err == nil {
@@ -367,5 +392,100 @@ func TestGitHubConfig(t *testing.T) {
 	}
 	if got := nextLink(`<https://api.github.com/user/orgs?page=1>; rel="prev"`); got != "" {
 		t.Errorf("nextLink without next = %q", got)
+	}
+}
+
+// TestGitHubAllowedUsers: allowedUsers admits accounts by numeric id, so a renamed account still signs in and a new
+// account that takes a listed login does not; a refused account is never created.
+func TestGitHubAllowedUsers(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.accounts = map[string]int64{"example-user": 4242}
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		// One login pinned to its id, one resolved at start-up.
+		AllowedUsers: []string{"old-name:7", "Example-User"}}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.orgs = []string{"example-org"}
+	if got := h.sso.github["gh"].users; len(got) != 2 || got[0].id != 7 || got[1].id != 4242 {
+		t.Fatalf("allowed users = %+v", got)
+	}
+
+	// The resolved login's account signs in; organizations do not matter.
+	gh.user = map[string]any{"id": 4242, "login": "example-user", "name": "Example User"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("allowed id: %d %s", code, body)
+	}
+	// The pinned account, since renamed: its id still matches.
+	gh.user = map[string]any{"id": 7, "login": "new-name"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("renamed account: %d %s", code, body)
+	}
+	// A new account that took a listed login has another id: refused, and never created.
+	for _, login := range []string{"old-name", "example-user"} {
+		gh.user = map[string]any{"id": 9999, "login": login}
+		if code, _ := gh.login(t, h); code != http.StatusUnauthorized {
+			t.Errorf("%s with another id: %d, want 401", login, code)
+		}
+	}
+	if !slices.Equal(h.sessions, []string{"example-user/github:gh", "new-name/github:gh"}) {
+		t.Errorf("sessions = %v", h.sessions)
+	}
+	if _, err := h.store.GetUser(ctx, "old-name"); err == nil {
+		t.Error("the refused account old-name was created")
+	}
+	if u, err := h.store.GetUser(ctx, "example-user"); err != nil || u.ExternalID() != "4242" {
+		t.Errorf("example-user = %+v, %v", u, err)
+	}
+	gh.mu.Lock()
+	lookups := gh.lookups
+	gh.mu.Unlock()
+	if lookups != 1 {
+		t.Errorf("looked up logins %d times, want once at start-up", lookups)
+	}
+}
+
+// TestGitHubAllowedUsersWithOrganizations: with both lists, an account passes either.
+func TestGitHubAllowedUsersWithOrganizations(t *testing.T) {
+	gh := newFakeGitHub(t)
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedUsers: []string{"example-user:4242"}, AllowedOrganizations: []string{"example-org"}}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.user = map[string]any{"id": 4242, "login": "example-user"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Errorf("listed user outside the organization: %d %s", code, body)
+	}
+	gh.user, gh.orgs = map[string]any{"id": 5, "login": "member"}, []string{"example-org"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Errorf("organization member: %d %s", code, body)
+	}
+	gh.user, gh.orgs = map[string]any{"id": 6, "login": "stranger"}, []string{"other-org"}
+	if code, _ := gh.login(t, h); code != http.StatusUnauthorized {
+		t.Errorf("stranger: %d, want 401", code)
+	}
+}
+
+// TestGitHubAllowedUsersUnresolved: a login that cannot be resolved admits nobody, and is retried later.
+func TestGitHubAllowedUsersUnresolved(t *testing.T) {
+	gh := newFakeGitHub(t)
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedUsers: []string{"example-user"}}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.user = map[string]any{"id": 4242, "login": "example-user"}
+	if code, _ := gh.login(t, h); code != http.StatusUnauthorized || len(h.sessions) != 0 {
+		t.Fatalf("unresolved login: %d, sessions %v", code, h.sessions)
+	}
+	// Once GitHub answers and the retry interval has passed, the login resolves.
+	gh.mu.Lock()
+	gh.accounts = map[string]int64{"example-user": 4242}
+	gh.mu.Unlock()
+	p := h.sso.github["gh"]
+	p.mu.Lock()
+	p.resolved = time.Now().Add(-githubResolveEvery)
+	p.mu.Unlock()
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Errorf("after resolving: %d %s", code, body)
 	}
 }

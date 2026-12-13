@@ -11,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -42,10 +44,28 @@ type GitHubConfig struct {
 	// AllowedTeams, if set, admits only members of one of these teams, written <org>/<team-slug>. With both lists
 	// set, a user must pass both.
 	AllowedTeams []string `yaml:"allowedTeams"`
-	// AllowAnyAccount must be set to start a github.com provider with neither list: anyone with a GitHub account
-	// could then sign in.
+	// AllowedUsers admits these accounts whatever their organizations and teams. Each entry is "<login>:<id>",
+	// pinned to the account's numeric id, or "<login>", which the server resolves to the id when it starts. Sign-in
+	// matches the id, never the login: a renamed account still matches, and a new account that later takes the
+	// login does not. With allowedUsers set, an account must be listed here or pass the organization and team
+	// lists (if any are set).
+	AllowedUsers []string `yaml:"allowedUsers"`
+	// AllowAnyAccount must be set to start a github.com provider with no list: anyone with a GitHub account could
+	// then sign in.
 	AllowAnyAccount bool `yaml:"allowAnyAccount"`
 }
+
+// githubLoginRE matches a GitHub login: letters, digits and single hyphens, at most 39 characters.
+var githubLoginRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9]|-[a-z0-9]){0,38}$`)
+
+// githubUser is an allowedUsers entry: id is 0 until the login is resolved.
+type githubUser struct {
+	login string
+	id    int64
+}
+
+// githubResolveEvery spaces attempts to resolve allowedUsers logins that could not be resolved yet.
+const githubResolveEvery = time.Minute
 
 // githubMaxPages bounds the pages of organizations or teams read per login (100 entries a page).
 const githubMaxPages = 10
@@ -53,6 +73,10 @@ const githubMaxPages = 10
 type githubProvider struct {
 	s   *SSO
 	cfg GitHubConfig
+
+	mu       sync.Mutex
+	users    []githubUser
+	resolved time.Time // the last attempt to resolve logins
 }
 
 func newGitHub(s *SSO, c GitHubConfig) (*githubProvider, error) {
@@ -99,12 +123,76 @@ func newGitHub(s *SSO, c GitHubConfig) (*githubProvider, error) {
 		}
 		teams = append(teams, org+"/"+slug)
 	}
-	c.AllowedOrganizations, c.AllowedTeams = orgs, teams
-	if c.URL == "https://github.com" && len(orgs)+len(teams) == 0 && !c.AllowAnyAccount {
-		return nil, errors.New("on github.com, set allowedOrganizations or allowedTeams, or allowAnyAccount: true to " +
-			"let anyone with a GitHub account sign in")
+	var users []githubUser
+	for _, e := range c.AllowedUsers {
+		login, id, pinned := strings.Cut(strings.ToLower(strings.TrimSpace(e)), ":")
+		u := githubUser{login: login}
+		if !githubLoginRE.MatchString(login) {
+			return nil, fmt.Errorf("allowedUsers entry %q must be <login> or <login>:<id>", e)
+		}
+		if pinned {
+			n, err := strconv.ParseInt(id, 10, 64)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("allowedUsers entry %q: the id must be a positive number", e)
+			}
+			u.id = n
+		}
+		users = append(users, u)
 	}
-	return &githubProvider{s: s, cfg: c}, nil
+	c.AllowedOrganizations, c.AllowedTeams = orgs, teams
+	if c.URL == "https://github.com" && len(orgs)+len(teams)+len(users) == 0 && !c.AllowAnyAccount {
+		return nil, errors.New("on github.com, set allowedOrganizations, allowedTeams or allowedUsers, or " +
+			"allowAnyAccount: true to let anyone with a GitHub account sign in")
+	}
+	p := &githubProvider{s: s, cfg: c, users: users}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	p.resolve(ctx)
+	return p, nil
+}
+
+// resolve looks up the ids of allowedUsers logins that have none yet, at most once a githubResolveEvery. A login
+// that cannot be resolved admits nobody until it is.
+func (p *githubProvider) resolve(ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.resolved.IsZero() && time.Since(p.resolved) < githubResolveEvery {
+		return
+	}
+	p.resolved = time.Now()
+	for i, u := range p.users {
+		if u.id != 0 {
+			continue
+		}
+		var got struct {
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		}
+		api := githubAPI{p: p, ctx: ctx}
+		if err := api.get("/users/"+url.PathEscape(u.login), &got); err != nil || got.ID <= 0 ||
+			!strings.EqualFold(got.Login, u.login) || got.Type != "User" {
+			p.s.opts.Logger.Warn("cannot resolve a GitHub allowedUsers login; it admits nobody until it is resolved",
+				"provider", p.source(), "login", u.login, "err", err, "type", githubText(got.Type, 32))
+			continue
+		}
+		p.users[i].id = got.ID
+		p.s.opts.Logger.Info("resolved a GitHub allowedUsers login; pin it in the configuration as login:id",
+			"provider", p.source(), "login", u.login, "id", got.ID, "entry", fmt.Sprintf("%s:%d", u.login, got.ID))
+	}
+}
+
+// allowedUser reports whether the account with this id is in allowedUsers.
+func (p *githubProvider) allowedUser(ctx context.Context, id int64) bool {
+	p.mu.Lock()
+	unresolved := slices.ContainsFunc(p.users, func(u githubUser) bool { return u.id == 0 })
+	p.mu.Unlock()
+	if unresolved {
+		p.resolve(ctx)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.users, func(u githubUser) bool { return u.id == id })
 }
 
 func (p *githubProvider) source() string { return "github:" + p.cfg.Name }
@@ -237,11 +325,18 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		}
 	}
 	allowedOrgs, allowedTeams := p.cfg.AllowedOrganizations, p.cfg.AllowedTeams
-	if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
-		return id, "", fmt.Errorf("%s is not a member of an allowed GitHub organization", user.Login)
-	}
-	if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
-		return id, "", fmt.Errorf("%s is not a member of an allowed GitHub team", user.Login)
+	// An account in allowedUsers is admitted by its id. Any other account must pass the organization and team
+	// lists; with allowedUsers set and neither list, there is nothing else to pass.
+	if len(p.users) == 0 || !p.allowedUser(r.Context(), user.ID) {
+		if len(p.users) > 0 && len(allowedOrgs)+len(allowedTeams) == 0 {
+			return id, "", fmt.Errorf("%s is not an allowed GitHub account", user.Login)
+		}
+		if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
+			return id, "", fmt.Errorf("%s is not a member of an allowed GitHub organization", user.Login)
+		}
+		if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
+			return id, "", fmt.Errorf("%s is not a member of an allowed GitHub team", user.Login)
+		}
 	}
 	prefix := p.source() + ":"
 	var groups []string
@@ -264,7 +359,7 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 	return id, st.ReturnTo, nil
 }
 
-// githubAPI calls the GitHub REST API as the signed-in user.
+// githubAPI calls the GitHub REST API as the signed-in user, or anonymously without a token.
 type githubAPI struct {
 	p     *githubProvider
 	ctx   context.Context //nolint:containedctx // scoped to one callback
@@ -317,7 +412,9 @@ func (a githubAPI) getPage(u string, v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	res, err := a.p.s.opts.HTTPClient.Do(req) //nolint:gosec // G704: the operator configures the API URL.

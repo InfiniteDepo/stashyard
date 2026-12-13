@@ -358,6 +358,9 @@ paths:
   /api/v1/auth/github/{name}/callback:
     get:
       summary: GitHub OAuth app callback URL
+      description: >-
+        Refuses (401), before any user is created, an account that is not in the provider's allowedUsers (matched
+        by numeric account id) and does not pass its allowedOrganizations and allowedTeams.
       security: [{}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
