@@ -330,8 +330,11 @@ func upstreamRequests(t *testing.T, since int64, suffix string) []logEntry {
 }
 
 // retryGrace allows for the proxy noticing that Stashyard dropped a request a little after Stashyard sent its retry.
-// Stashyard backs off at least 250ms before one.
 const retryGrace = time.Second
+
+// minRetryGap is Stashyard's shortest backoff before a retry (internal/remote's backoff): a retry starts at least
+// this long after the attempt it repeats did, which a duplicate fetch started alongside it does not.
+const minRetryGap = 250 * time.Millisecond
 
 // upstreamOnce checks that the upstream was asked for suffix once since seq (see singleFetch), and logs the retries
 // it allowed.
@@ -352,8 +355,9 @@ func upstreamOnce(t *testing.T, since int64, suffix, what string) {
 
 // singleFetch checks requests for one file, in the order they started, for one fetch from the upstream. Further
 // requests are Stashyard's retries, and allowed, only if each follows a request that failed (an error, an error
-// status or a short body; see logEntry.failed) and had ended when it started. Two requests with no failure between
-// them, such as two that start together, mean two fetches of one file: the single-flight violation it reports.
+// status or a short body; see logEntry.failed), had ended when it started (within retryGrace) and started at least
+// minRetryGap before it. Two requests with no failure between them, or two that start together (one cancelled),
+// mean two fetches of one file: the single-flight violation it reports.
 func singleFetch(reqs []logEntry) (retries []string, err error) {
 	if len(reqs) == 0 {
 		return nil, errors.New("upstream asked 0 times, want 1")
@@ -361,9 +365,18 @@ func singleFetch(reqs []logEntry) (retries []string, err error) {
 	for i := 1; i < len(reqs); i++ {
 		prev, cur := reqs[i-1], reqs[i]
 		why := prev.failed()
-		if why == "" || prev.End.IsZero() || prev.End.After(cur.Start.Add(retryGrace)) {
-			return retries, fmt.Errorf("upstream asked %d times, want 1: request #%d started while #%d had not failed",
-				len(reqs), cur.Seq, prev.Seq)
+		var not string
+		switch {
+		case why == "":
+			not = "had not failed"
+		case prev.End.IsZero() || prev.End.After(cur.Start.Add(retryGrace)):
+			not = "had not ended"
+		case cur.Start.Sub(prev.Start) < minRetryGap:
+			not = fmt.Sprintf("had started only %v before", cur.Start.Sub(prev.Start))
+		}
+		if not != "" {
+			return retries, fmt.Errorf("upstream asked %d times, want 1: request #%d started while #%d %s",
+				len(reqs), cur.Seq, prev.Seq, not)
 		}
 		retries = append(retries, fmt.Sprintf("#%d after #%d (%s)", cur.Seq, prev.Seq, why))
 	}
