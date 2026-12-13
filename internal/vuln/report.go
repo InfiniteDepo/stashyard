@@ -442,3 +442,12 @@ func (s *Store) PruneEvents(ctx context.Context, age time.Duration) (int64, erro
 	tag, err := s.pool.Exec(ctx, `DELETE FROM vuln_events WHERE at < now() - make_interval(secs => $1)`, age.Seconds())
 	return tag.RowsAffected(), err
 }
+
+// WriteReport writes the CSV report of rp's artifacts with package coordinates that f selects.
+func (g *Gate) WriteReport(ctx context.Context, w io.Writer, rp *repo.Repository, f ReportFilter) error {
+	rows, err := g.ReportAll(ctx, rp, f)
+	if err != nil {
+		return err
+	}
+	return WriteReportCSV(w, rows)
+}
