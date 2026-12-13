@@ -49,3 +49,7 @@ go.work.sum
 
 # Documentation site build output (mkdocs build)
 /site/
+
+# Vulnerability scan reports (make vulncheck, make pip-audit)
+/govulncheck.json
+/pip-audit-*.json

@@ -13,7 +13,6 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
-	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // listedVersion is a released version as box metadata lists it.
@@ -39,7 +38,7 @@ type listedProvider struct {
 // sortVersions orders versions highest first.
 func sortVersions[T any](vs []T, version func(T) string) {
 	slices.SortStableFunc(vs, func(a, b T) int {
-		c, _ := vuln.CompareVersions(versionOrder, version(b), version(a))
+		c, _ := compareVersions(version(b), version(a))
 		return c
 	})
 }

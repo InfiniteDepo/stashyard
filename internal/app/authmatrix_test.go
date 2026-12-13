@@ -140,6 +140,7 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/users/{name}":                {class: adminOnly},
 	"PUT /api/v1/users/{name}/password":          {class: adminOnly},
 	"GET /api/v1/system/info":                    {class: public, note: "version and formats, for the portal and clients"},
+	"GET /api/v1/formats/{name}":                 {class: public, path: "/api/v1/formats/generic", note: "how the portal uploads, per format"},
 	"GET /api/v1/system/jobs":                    {class: adminOnly},
 	"GET /api/v1/system/nodes":                   {class: adminOnly},
 	"GET /api/v1/system/storage":                 {class: adminOnly},
@@ -317,7 +318,8 @@ func TestAuthMatrix(t *testing.T) {
 		}
 	}
 
-	a := cluster(t, 1)[0].url
+	nd := cluster(t, 1)[0]
+	a := nd.url
 	createRepo(t, a, `{"name":"priv","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "PUT", a+"/generic/priv/f.txt", "content", admin)
@@ -325,6 +327,7 @@ func TestAuthMatrix(t *testing.T) {
 	for _, u := range []string{"reader", "deployer", "nobody"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
+	quickPasswords(t, nd, "reader", "deployer", "nobody")
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-read","repositories":["priv"],
 		"grants":[{"user":"reader","actions":["read"]}]}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-deploy","repositories":["priv"],

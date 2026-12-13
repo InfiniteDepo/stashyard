@@ -3,9 +3,9 @@
 import { useState, type FormEvent } from "react";
 import { apiPath, api, qs } from "../api";
 import { useSession } from "../auth";
+import { SeverityChip, StateChip, StatusDot } from "../chips";
 import {
   Await,
-  Badge,
   Check,
   Empty,
   Field,
@@ -21,7 +21,6 @@ import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
-import { severityKind } from "./RepoSecurity";
 import { VulnPolicyEditor } from "./ServerSettings";
 
 export function Security({ tab }: { tab: string }) {
@@ -126,7 +125,11 @@ function Overview() {
                     <td>{relative(f.refreshedAt)}</td>
                     <td>{relative(f.checkedAt)}</td>
                     <td>
-                      {f.error ? <span className="field-error">{f.error}</span> : <Badge kind="ok">ok</Badge>}
+                      {f.error ? (
+                        <span className="field-error">{f.error}</span>
+                      ) : (
+                        <StatusDot tone="success">ok</StatusDot>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -178,9 +181,9 @@ function Blocked() {
                       {e.actor && <div className="muted">by {e.actor}</div>}
                     </td>
                     <td>
-                      <Badge kind={e.outcome === "blocked" ? "danger" : "warn"}>{e.outcome}</Badge>
+                      <StateChip state={e.outcome} />
                     </td>
-                    <td>{e.severity ? <Badge kind={severityKind(e.severity)}>{e.severity}</Badge> : "–"}</td>
+                    <td>{e.severity ? <SeverityChip severity={e.severity} /> : "–"}</td>
                     <td>{[...(e.advisories ?? []), ...(e.rules ?? [])].join(", ")}</td>
                   </tr>
                 ))}
@@ -426,11 +429,7 @@ function Requests() {
                       </td>
                       <td>{date(q.expiresAt)}</td>
                       <td>
-                        <Badge
-                          kind={q.status === "approved" ? "ok" : q.status === "rejected" ? "danger" : "warn"}
-                        >
-                          {q.status}
-                        </Badge>
+                        <StateChip state={q.status} />
                         {q.decidedBy && (
                           <div className="muted">
                             by {q.decidedBy}

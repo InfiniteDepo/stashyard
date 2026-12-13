@@ -2,11 +2,12 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { upload } from "../api";
-import { Field, Notice, Table, TextField } from "../components";
+import { Await, Field, Notice, Table, TextField } from "../components";
 import { bytes } from "../format";
+import { useAsync } from "../hooks";
 import { Link } from "../router";
 import type { Repository } from "../types";
-import { checkFile, checkFolder, uploadPlan, uploadRequest } from "../uploads";
+import { checkFile, checkFolder, formatDescriptor, uploadRequest, type UploadPlan } from "../uploads";
 
 interface Item {
   file: File;
@@ -17,8 +18,18 @@ interface Item {
   error?: string;
 }
 
+/** The Upload tab: uploads files as the repository's format describes (its upload plan, from the server). */
 export function Upload({ rp }: { rp: Repository }) {
-  const plan = uploadPlan(rp.format);
+  const state = useAsync(() => formatDescriptor(rp.format), [rp.format]);
+  // A form per format: the previous format's plan and inputs never show while the next one loads.
+  return (
+    <Await state={state}>
+      {(d) => (d.name === rp.format ? <UploadForm key={rp.format} rp={rp} plan={d.upload} /> : null)}
+    </Await>
+  );
+}
+
+function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {
   const [folder, setFolder] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(false);

@@ -175,10 +175,6 @@ export function Tabs({
   );
 }
 
-export function Badge({ kind = "neutral", children }: { kind?: string; children: ReactNode }) {
-  return <span className={`badge badge-${kind}`}>{children}</span>;
-}
-
 /** A table that scrolls sideways on narrow screens instead of breaking the layout. */
 export function Table({ caption, children }: { caption: string; children: ReactNode }) {
   return (

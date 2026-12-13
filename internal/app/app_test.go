@@ -160,6 +160,29 @@ func TestHealthAndInfo(t *testing.T) {
 	if r := do(t, "GET", n.url+"/api/v1/nope", nil, nil); r.code != 404 {
 		t.Errorf("unknown API path = %d", r.code)
 	}
+
+	var apt struct {
+		Name   string
+		Upload struct {
+			Kind, Prefix string
+			Accept       []string
+			Folder       struct{ Segments int }
+		}
+		Ecosystems []string
+	}
+	do(t, "GET", n.url+"/api/v1/formats/apt", nil, nil).json(t, &apt)
+	if apt.Name != "apt" || apt.Upload.Kind != "path" || apt.Upload.Prefix != "upload" || apt.Upload.Folder.Segments != 2 ||
+		!slices.Equal(apt.Upload.Accept, []string{".deb"}) || !slices.Equal(apt.Ecosystems, []string{"Debian", "Ubuntu"}) {
+		t.Errorf("apt descriptor = %+v", apt)
+	}
+	var npm struct{ Upload struct{ Kind, Tool string } }
+	do(t, "GET", n.url+"/api/v1/formats/npm", nil, nil).json(t, &npm)
+	if npm.Upload.Kind != "client" || npm.Upload.Tool != "npm publish" {
+		t.Errorf("npm descriptor = %+v", npm)
+	}
+	if r := do(t, "GET", n.url+"/api/v1/formats/nope", nil, nil); r.code != 404 {
+		t.Errorf("unknown format = %d", r.code)
+	}
 }
 
 func TestRepositoryAPI(t *testing.T) {

@@ -96,7 +96,7 @@ func upstreamGet(t *testing.T, u string) []byte {
 	if !strings.HasPrefix(u, "https://") {
 		t.Fatalf("refusing to fetch %s: not https", u)
 	}
-	code, _, b := do(t, "GET", u, nil, nil)
+	code, _, b := upstreamDo(t, "GET", u, nil, nil)
 	if code != 200 {
 		t.Fatalf("GET %s: %d %.200s", u, code, b)
 	}
@@ -575,7 +575,7 @@ sums /tmp/cache/files/"$NAME"/*.zip`)
 		}
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
-		_, _, doc := do(t, "GET", lb+"/composer/"+repo+"/p2/"+p.Name+".json", nil, nil)
+		_, _, doc := stashyardDo(t, "GET", lb+"/composer/"+repo+"/p2/"+p.Name+".json", nil, nil)
 		dist := composerVersion(t, doc, p)
 		u, err := url.Parse(dist.URL)
 		if err != nil {
@@ -604,7 +604,7 @@ func condaRecords(t *testing.T, subdir, name string) map[string]condaRecord {
 	t.Helper()
 	return remember("conda:"+subdir+":"+name, func() map[string]condaRecord {
 		u := "https://conda.anaconda.org/conda-forge/" + subdir + "/repodata.json.zst"
-		res, err := client.Get(u)
+		res, err := upstreamResponse(t, "GET", u, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
