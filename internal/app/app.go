@@ -270,7 +270,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
 
-	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log})
+	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
+		Hook: a.Exports})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
 	a.Queue.Register(cleanup.DispatchJobKind, func(ctx context.Context, _ jobs.Job) error { return a.Cleanup.Dispatch(ctx) })
 	a.Queue.Register(cleanup.PurgeJobKind, func(ctx context.Context, _ jobs.Job) error {
