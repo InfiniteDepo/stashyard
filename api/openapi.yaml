@@ -798,16 +798,7 @@ paths:
                   trashBytes: {type: integer, format: int64}
                   repositories:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        repository: {type: string}
-                        format: {type: string}
-                        kind: {type: string}
-                        artifacts: {type: integer, format: int64}
-                        bytes: {type: integer, format: int64}
-                        trashItems: {type: integer, format: int64}
-                        trashBytes: {type: integer, format: int64}
+                    items: {$ref: "#/components/schemas/RepositoryUsage"}
   /api/v1/system/jobs:
     get:
       summary: Background job counts and the most recent jobs (admin)
@@ -1227,6 +1218,18 @@ paths:
                 properties:
                   runs: {type: array, items: {$ref: "#/components/schemas/CleanupRun"}}
         "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/usage:
+    get:
+      summary: Storage usage and quota of a repository (read on the repository)
+      description: >-
+        Read from counters kept in the transaction of every change, so it is exact and cheap. See
+        docs/how-to/storage-quotas.md for what the numbers count.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Usage, content: {application/json: {schema: {$ref: "#/components/schemas/RepositoryUsage"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/exports:
     get:
       summary: Export status of a generic local repository, with its failed exports (manage on the whole repository)
@@ -1683,7 +1686,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "405": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
-        "413": {$ref: "#/components/responses/Error"}
+        "413":
+          description: >-
+            Larger than local.maxUploadSize, or the upload would take the repository over a hard quota
+            (docs/how-to/storage-quotas.md).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     delete:
       summary: Delete a file (local repositories)
       responses:
@@ -1742,6 +1749,31 @@ components:
                 properties:
                   secret: {type: string, example: sy_EXAMPLEONLY}
   schemas:
+    Quota:
+      type: object
+      description: >-
+        Storage limits of a local repository (docs/how-to/storage-quotas.md); 0 or absent means no limit. Bytes are
+        logical (each artifact at its full size). An upload that leaves the repository over a soft limit is stored,
+        with an X-Stashyard-Quota-Warning response header; one that would take it over a hard limit is refused with
+        413.
+      properties:
+        softBytes: {type: integer, format: int64, minimum: 0}
+        hardBytes: {type: integer, format: int64, minimum: 0}
+        softArtifacts: {type: integer, format: int64, minimum: 0}
+        hardArtifacts: {type: integer, format: int64, minimum: 0}
+    RepositoryUsage:
+      type: object
+      properties:
+        repository: {type: string}
+        format: {type: string}
+        kind: {type: string}
+        artifacts: {type: integer, format: int64}
+        bytes: {type: integer, format: int64, description: "Logical bytes: every artifact at its full size, shared content included"}
+        trashItems: {type: integer, format: int64}
+        trashBytes: {type: integer, format: int64, description: Not counted toward the quota}
+        quota: {$ref: "#/components/schemas/Quota"}
+        softExceeded: {type: boolean, description: Over a soft limit}
+        hardReached: {type: boolean, description: At or over a hard limit; uploads that add anything are refused}
     Error:
       type: object
       properties:
@@ -1767,6 +1799,7 @@ components:
               maxItems: 8
               items: {$ref: "#/components/schemas/ExportTarget"}
               description: "Generic repositories only: copy every uploaded file to these Azure Blob containers or S3 buckets (docs/how-to/export-targets.md)."
+            quota: {$ref: "#/components/schemas/Quota"}
         remote:
           type: object
           required: [url]

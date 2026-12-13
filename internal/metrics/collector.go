@@ -46,6 +46,8 @@ var (
 	descRepoArtifacts = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
 	descRepoBytes     = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
 	descRepoTrash     = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
+	descQuotaBytes    = desc("repository_quota_bytes", "Storage quota of each repository that has one, in logical bytes, by limit (soft, hard).", "repository", "limit")
+	descQuotaFiles    = desc("repository_quota_artifacts", "Artifact-count quota of each repository that has one, by limit (soft, hard).", "repository", "limit")
 	descExportQueue   = desc("export_queue_depth", "Exports in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts).", "state")
 	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
 	descWebhookQueue  = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
@@ -75,7 +77,7 @@ func NewCollector(pool *pgxpool.Pool, log *slog.Logger) *Collector {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
 		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
-		descRepoBytes, descRepoTrash, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descRefreshed} {
+		descRepoBytes, descRepoTrash, descQuotaBytes, descQuotaFiles, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descRefreshed} {
 		ch <- d
 	}
 }
@@ -176,6 +178,18 @@ func (c *Collector) Refresh(ctx context.Context) {
 			prometheus.MustNewConstMetric(descRepoArtifacts, prometheus.GaugeValue, float64(r.Artifacts), r.Repository, r.Format, r.Kind),
 			prometheus.MustNewConstMetric(descRepoBytes, prometheus.GaugeValue, float64(r.Bytes), r.Repository, r.Format, r.Kind),
 			prometheus.MustNewConstMetric(descRepoTrash, prometheus.GaugeValue, float64(r.TrashBytes), r.Repository, r.Format, r.Kind))
+		if q := r.Quota; q != nil {
+			for _, l := range []struct {
+				d     *prometheus.Desc
+				v     int64
+				limit string
+			}{{descQuotaBytes, q.SoftBytes, "soft"}, {descQuotaBytes, q.HardBytes, "hard"},
+				{descQuotaFiles, q.SoftArtifacts, "soft"}, {descQuotaFiles, q.HardArtifacts, "hard"}} {
+				if l.v > 0 {
+					out = append(out, prometheus.MustNewConstMetric(l.d, prometheus.GaugeValue, float64(l.v), r.Repository, l.limit))
+				}
+			}
+		}
 	}
 	c.mu.Lock()
 	c.cluster, c.oldest, c.export, c.webhook, c.at = out, oldest, export, webhook, time.Now()

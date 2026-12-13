@@ -136,6 +136,12 @@ each node also logs a warning for such a repository, at most once an hour.
 | `stashyard_repository_artifacts` | gauge | `repository`, `format`, `kind` |
 | `stashyard_repository_bytes` | gauge | `repository`, `format`, `kind` (logical: shared content counts in each repository) |
 | `stashyard_repository_trash_bytes` | gauge | `repository`, `format`, `kind` |
+| `stashyard_repository_quota_bytes` | gauge | `repository`, `limit` (`soft`, `hard`): only limits that are set |
+| `stashyard_repository_quota_artifacts` | gauge | `repository`, `limit` (`soft`, `hard`): only limits that are set |
+| `stashyard_quota_refusals_total` | counter | `repository`, `limit` (`bytes`, `artifacts`): uploads and restores refused by a hard quota |
+| `stashyard_quota_warnings_total` | counter | `repository`: uploads that left the repository over a soft quota |
+
+See [Storage quotas](how-to/storage-quotas.md) for what the repository gauges count and alert examples.
 
 ### Jobs
 
@@ -187,8 +193,9 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
 The job queue, export and webhook queues, storage and repository gauges describe the whole cluster: every node reports the same values,
-read from the database in the background about every 5 minutes (never during a scrape, since it scans the artifact
-and job tables), and appear after a node's first read. Aggregate them with `max`, not `sum`.
+read from the database in the background about every 5 minutes (never during a scrape, since it scans the job
+tables and the blob table; the repository gauges come from counters kept with every change), and appear after a
+node's first read. Aggregate them with `max`, not `sum`.
 `stashyard_jobs_oldest_queued_seconds`, `stashyard_export_lag_seconds` and `stashyard_webhook_lag_seconds` are
 computed at scrape time from the last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a
 lag that keeps growing; for webhooks, on `increase(stashyard_webhook_deliveries_total{result="failed"}[1h]) > 0`.
