@@ -305,9 +305,15 @@ func withTarball(doc json.RawMessage, url string) (json.RawMessage, error) {
 	if err := json.Unmarshal(doc, &m); err != nil {
 		return nil, err
 	}
+	if m == nil { // null (from an upstream packument): unmarshaling left the map nil
+		return nil, fmt.Errorf("a version document is %s, not a JSON object", doc)
+	}
 	dist := map[string]json.RawMessage{}
 	if raw, ok := m["dist"]; ok {
 		_ = json.Unmarshal(raw, &dist)
+	}
+	if dist == nil { // "dist": null
+		dist = map[string]json.RawMessage{}
 	}
 	u, _ := json.Marshal(url)
 	dist["tarball"] = u

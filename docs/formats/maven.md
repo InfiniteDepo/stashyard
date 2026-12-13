@@ -25,9 +25,15 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"maven-central",
   "remote":{"url":"https://repo.maven.apache.org/maven2"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"gradle-plugins","format":"maven","kind":"remote",
   "remote":{"url":"https://plugins.gradle.org/m2"}}'
+curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"google-maven","format":"maven","kind":"remote",
+  "remote":{"url":"https://maven.google.com"}}'
 curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"maven","format":"maven","kind":"virtual",
-  "virtual":{"members":["maven-releases","maven-snapshots","maven-central"],"defaultDeploy":"maven-releases"}}'
+  "virtual":{"members":["maven-releases","maven-snapshots","maven-central","google-maven"],"defaultDeploy":"maven-releases"}}'
 ```
+
+Google Maven (AndroidX, the Android Gradle plugin, Firebase) redirects every file from `maven.google.com` to
+`dl.google.com`; the remote follows, so it works like any other remote. Gradle's `google()` repository is the same
+content at `https://dl.google.com/dl/android/maven2`, which also works as the URL.
 
 A remote of a private repository authenticates with `remote.username` and `remote.password` (HTTP basic auth).
 `remote.include` and `remote.exclude` match repository paths (`com/example-org/**`).
@@ -159,6 +165,12 @@ snapshot metadata is accepted and dropped; only a group's metadata (its plugin p
 for every file and for the generated metadata; uploaded checksums are compared with the stored file, and a mismatch
 fails the deploy with `400`. A deploy may also send `X-Checksum-Sha1`, `X-Checksum-Md5` or `X-Checksum-Sha256`
 headers, which are verified before the file is stored.
+
+Maven 3.10 and later fetch a repository's prefix file (`.meta/prefixes.txt`) and ask that repository only for paths
+under the prefixes it lists. A remote serves its upstream's (Maven Central publishes one). A virtual repository
+answers `404` for it and its checksums, so clients ask it for every path: a member's list covers that member only, and
+serving one would make clients refuse what the other members hold (an androidx artifact behind a virtual repository
+of Maven Central and Google Maven).
 
 ## Vulnerability gate
 

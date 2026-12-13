@@ -51,6 +51,15 @@ const Name = "maven"
 // metadataFile is the name of Maven repository metadata.
 const metadataFile = "maven-metadata.xml"
 
+// prefixesFile lists the path prefixes a repository holds. Maven 3.10 and later (Maven Resolver 2) fetch it and ask
+// that repository for nothing outside it; Maven Central and other upstreams publish one, which a remote serves.
+const prefixesFile = ".meta/prefixes.txt"
+
+// virtualServes reports whether a virtual repository serves p (without its checksum extension) from its members.
+// It does not serve a prefix file: a member's list covers that member only, so the first member's would make clients
+// refuse everything the others hold. Without one, clients ask the virtual repository for every path.
+func virtualServes(p string) bool { return p != prefixesFile }
+
 // maxVirtualDepth bounds nesting of virtual repositories (and breaks cycles).
 const maxVirtualDepth = 5
 
@@ -242,6 +251,10 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 	base, sumType, isSum := splitChecksum(p)
 	if err := h.svc.Auth.Authorize(r, rp, base, auth.Read); err != nil {
 		h.fail(w, err)
+		return
+	}
+	if rp.Kind == repo.Virtual && !virtualServes(base) {
+		h.fail(w, fmt.Errorf("%w: %s is not served by virtual repositories", artifact.ErrNotFound, p))
 		return
 	}
 	if path.Base(base) == metadataFile {

@@ -220,9 +220,10 @@ func (h *handler) remoteBlob(ctx context.Context, rp *repo.Repository, image, di
 	return h.svc.Artifacts.Get(ctx, rp.ID, path)
 }
 
-// remoteTags asks the upstream for an image's tags.
+// remoteTags asks the upstream for an image's tags, without those the remote's include and exclude patterns rule
+// out. The upstream is not asked about an image whose tag folder (<image>/_tags) they rule out.
 func (h *handler) remoteTags(ctx context.Context, rp *repo.Repository, image string) ([]string, error) {
-	if rp.Remote.Offline {
+	if rp.Remote.Offline || !allowed(rp.Remote, image+"/"+dirTags) {
 		return nil, nil
 	}
 	up, err := h.upstreamFor(ctx, rp, image)
@@ -244,7 +245,11 @@ func (h *handler) remoteTags(ctx context.Context, rp *repo.Repository, image str
 		if err := json.Unmarshal(body, &page); err != nil {
 			return names, fmt.Errorf("%w: unreadable tag list: %w", remote.ErrUpstream, err)
 		}
-		names = append(names, page.Tags...)
+		for _, n := range page.Tags {
+			if allowed(rp.Remote, manifestPath(image, n)) {
+				names = append(names, n)
+			}
+		}
 		link := linkNext(resp.Link)
 		if link == "" {
 			break
