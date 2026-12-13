@@ -35,13 +35,19 @@ stashyard admin derivation-key < old.key
 
 It is not the old master key (it cannot open anything sealed with it), so the old key can still be removed. The
 cluster records a fingerprint of its derivation key (an HMAC keyed with it) in the database, and a node whose
-derivation key differs refuses to start, saying so. After a leak, let the derived keys change instead: set
-`secrets.allowDerivationChange: true` (`STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE`) on one node's start, which
-records the new derivation key, remove the setting, and give clients the repositories' new public keys
+derivation key differs refuses to start, naming the recorded fingerprint. After a leak, let the derived keys
+change instead: set `secrets.allowDerivationChange` (`STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE`) to the recorded
+fingerprint that error names. The first node that starts with it replaces that fingerprint with its own, once:
+nodes with the new key then start, any other refuses again. Remove the setting once every node runs the new key,
+and give clients the repositories' new public keys
 ([apt](../formats/apt.md), [RPM](../formats/rpm.md)). apk signing keys are stored, not derived: they are re-wrapped
 like the other secrets and do not change.
 
 ## Steps
+
+**Upgrade first, rotate in a later roll.** The first node of a version with key rotation records the cluster's
+derivation fingerprint without anything to compare it with, so finish the upgrade to such a version with the
+current keys, and only then start rotating.
 
 Back up the old key first: database backups taken before the rotation still need it, and so do blobs the old
 values were stored in, until garbage collection removes them.

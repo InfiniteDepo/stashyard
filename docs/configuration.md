@@ -111,7 +111,8 @@ secrets:
                                   # keys, used only to open secrets sealed with them (see "Rotating the master key")
   derivationKey: ""               # STASHYARD_SECRETS_DERIVATION_KEY: derivation key (stashyard admin derivation-key) that
                                   # derived keys come from instead of key's
-  allowDerivationChange: false    # STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE: accept derived keys that differ from the cluster's
+  allowDerivationChange: ""       # STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE: the recorded derivation fingerprint this
+                                  # node's derived keys may replace, once (the refusal names it)
   allowMissingKeys: false         # STASHYARD_SECRETS_ALLOW_MISSING_KEYS: start even if stored secrets need a key this node lacks
   keyVaultHostSuffix: ""          # STASHYARD_KEYVAULT_HOST_SUFFIX: one more domain for Key Vault references
 gc:
@@ -196,8 +197,9 @@ apt and rpm signing keys, sign-in state, and short-lived upload and registry tok
 key, not stored. Set `secrets.derivationKey` to keep them when `secrets.key` changes: with the old key's derivation
 key there (`stashyard admin derivation-key` prints it from the old key; it does not open anything sealed with the
 old key), apt and rpm clients keep trusting the repositories' signing keys. The cluster records a fingerprint of
-its derivation key, and a node whose derivation key differs refuses to start unless
-`secrets.allowDerivationChange` is set, which records the new one. A master key given as `derivationKey` is still
+its derivation key, and a node whose derivation key differs refuses to start, naming the recorded fingerprint;
+`secrets.allowDerivationChange: <that fingerprint>` lets it replace that fingerprint, once (any node with yet
+another derivation key then refuses again). A master key given as `derivationKey` is still
 accepted, with a warning.
 
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's

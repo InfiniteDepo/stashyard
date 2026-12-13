@@ -603,3 +603,104 @@ func TestUnreadableFileKeepsKeys(t *testing.T) {
 		t.Errorf("metrics = %v", g)
 	}
 }
+
+// TestDerivationChangeOnce: allowDerivationChange replaces only the fingerprint it names, once; nodes with the
+// old or yet another root, started afterwards with the same setting, refuse to start.
+func TestDerivationChangeOnce(t *testing.T) {
+	ctx := context.Background()
+	k1, k2, k3 := newKey(t), newKey(t), newKey(t)
+	e := newEnv(t, k1, 0)
+	check := func(key, allow string) error {
+		return e.store(newBox(t, secret.Keys{Current: key})).CheckDerivation(ctx, allow)
+	}
+	if err := check(k1, ""); err != nil {
+		t.Fatal(err)
+	}
+	fp1 := newBox(t, secret.Keys{Current: k1}).DerivationFingerprint()
+	var dc *DerivationChangedError
+	if err := check(k2, ""); !errors.As(err, &dc) || dc.Recorded != fp1 || !strings.Contains(err.Error(), "allowDerivationChange to "+fp1) {
+		t.Fatalf("a changed root without the setting = %v", err)
+	}
+	if err := check(k2, fp1); err != nil {
+		t.Fatalf("the change the setting names = %v", err)
+	}
+	// Nodes alternate: the old root, and a third one, refuse even with the same setting.
+	for _, k := range []string{k1, k3, k1} {
+		if err := check(k, fp1); !errors.As(err, &dc) || dc.Allowed != fp1 {
+			t.Errorf("a node with another root after the change = %v", err)
+		}
+	}
+	if err := check(k2, fp1); err != nil {
+		t.Errorf("the new root again = %v", err)
+	}
+	if err := check(k2, ""); err != nil {
+		t.Errorf("the new root without the setting = %v", err)
+	}
+}
+
+// TestFileCacheBounded: the sealed-file cache keeps only the blobs the last scan saw.
+func TestFileCacheBounded(t *testing.T) {
+	ctx := context.Background()
+	k1, k2 := newKey(t), newKey(t)
+	e := newEnv(t, k1, 0)
+	s := e.store(newBox(t, secret.Keys{Current: k2, Previous: []string{k1}}))
+	count := func() int {
+		n := 0
+		s.files.Range(func(_, _ any) bool { n++; return true })
+		return n
+	}
+	for range 3 {
+		if _, err := s.Rewrap(ctx, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Status(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(); n != 2 {
+			t.Errorf("cache holds %d blobs, want the 2 sealed files", n)
+		}
+	}
+}
+
+// TestDerivationChangeRace: nodes with different new roots, all allowed to replace the same fingerprint, start at
+// once; exactly one replaces it.
+func TestDerivationChangeRace(t *testing.T) {
+	ctx := context.Background()
+	k0 := newKey(t)
+	e := newEnv(t, k0, 0)
+	if err := e.store(newBox(t, secret.Keys{Current: k0})).CheckDerivation(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	fp0 := newBox(t, secret.Keys{Current: k0}).DerivationFingerprint()
+	const nodes = 8
+	stores := make([]*Store, nodes)
+	for i := range stores {
+		stores[i] = e.store(newBox(t, secret.Keys{Current: newKey(t)}))
+	}
+	var (
+		wg    sync.WaitGroup
+		start = make(chan struct{})
+		errs  = make([]error, nodes)
+	)
+	for i := range stores {
+		wg.Go(func() {
+			<-start
+			errs[i] = stores[i].CheckDerivation(ctx, fp0)
+		})
+	}
+	close(start)
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		var dc *DerivationChangedError
+		switch {
+		case err == nil:
+			ok++
+		case !errors.As(err, &dc):
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d nodes replaced the fingerprint, want 1", ok)
+	}
+}

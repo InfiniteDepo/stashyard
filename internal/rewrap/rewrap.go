@@ -198,6 +198,7 @@ type Status struct {
 // Status reads every stored secret and counts them by key. It takes no lock and changes nothing.
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	st := Status{CurrentKey: s.box.CurrentKeyID(), ByKey: map[string]int{}}
+	seen := map[string]bool{} // sealed files' blobs: the cache keeps only these
 	for _, loc := range s.locations() {
 		var after int64
 		for {
@@ -210,6 +211,9 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			}
 			after = last
 			for _, v := range vals {
+				if v.digest != "" {
+					seen[v.digest] = true
+				}
 				if v.err != nil {
 					st.Unreadable++
 					continue
@@ -226,6 +230,12 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			}
 		}
 	}
+	s.files.Range(func(k, _ any) bool {
+		if !seen[k.(string)] {
+			s.files.Delete(k)
+		}
+		return true
+	})
 	return st, nil
 }
 
