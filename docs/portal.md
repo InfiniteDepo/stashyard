@@ -64,8 +64,10 @@ your user name and an [API key](#pages); in a shell, export them first. On a ser
 NuGet and Composer snippets add the setting each client needs to accept http. SwiftPM and Terraform reach registries
 over https only.
 
-Every snippet, for every format, is run as the page shows it with the real clients by `test/clients/snippets.sh`
-(in CI, and in `make test-registry`).
+Each format makes its own snippets; the page reads them from the API
+(`GET /api/v1/repositories/{name}/snippets?origin=<address>`), so scripts can fetch them too. Every snippet, for every
+format, is run as the page shows it with the real clients by `test/clients/snippets.sh` (in CI, and in
+`make test-registry`).
 
 ## Accessibility and devices
 

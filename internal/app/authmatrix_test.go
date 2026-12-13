@@ -92,6 +92,7 @@ var routeMatrix = map[string]matrixRoute{
 	"GET /api/v1/repositories/{name}/artifact":              {class: repoRead, path: "/api/v1/repositories/priv/artifact?path=f.txt"},
 	"GET /api/v1/repositories/{name}/artifacts":             {class: repoRead},
 	"GET /api/v1/repositories/{name}/tree":                  {class: repoRead},
+	"GET /api/v1/repositories/{name}/snippets":              {class: repoRead, path: "/api/v1/repositories/priv/snippets?origin=https://registry.example.org"},
 	"GET /api/v1/repositories/{name}/sbom":                  {class: repoRead},
 	"GET /api/v1/repositories/{name}/vulnerabilities":       {class: repoRead},
 	"GET /api/v1/repositories/{name}/vulnerabilities/check": {class: repoRead, path: "/api/v1/repositories/priv/vulnerabilities/check?path=f.txt"},

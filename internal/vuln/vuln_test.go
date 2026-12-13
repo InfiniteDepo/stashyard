@@ -397,7 +397,7 @@ func TestExceptionValidateAndConstraints(t *testing.T) {
 		t.Fatalf("valid exception: %v %+v", err, good)
 	}
 	if packageRef("npm", "@babel/core") != "pkg:npm/%40babel/core" || packageRef("Maven", "g:a") != "pkg:maven/g/a" ||
-		packageRef("Debian:12", "x") != "Debian:12/x" {
+		packageRef("Debian:12", "x") != "Debian:12/x" || packageRef("", "x") != "/x" {
 		t.Errorf("packageRef: %s %s", packageRef("npm", "@babel/core"), packageRef("Maven", "g:a"))
 	}
 	bad := []func(e *Exception){

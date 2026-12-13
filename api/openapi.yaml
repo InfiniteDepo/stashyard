@@ -117,6 +117,36 @@ paths:
                 properties:
                   artifacts: {type: array, items: {$ref: "#/components/schemas/Artifact"}}
                   next: {type: string}
+  /api/v1/repositories/{name}/snippets:
+    get:
+      summary: Client configuration for a repository (the portal's Set me up page)
+      description: >-
+        Each format makes its own snippets, for the server URL users reach (origin). Where a snippet needs a user name
+        or an API key, it names them $USER and $API_KEY.
+      security: [{}, {bearer: []}, {basic: []}, {session: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: origin, in: query, required: true, description: The server URL users reach, a scheme and host without a path, schema: {type: string, example: "https://registry.example.org"}}
+      responses:
+        "200":
+          description: Snippets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, snippets]
+                properties:
+                  url: {type: string, description: The address clients use for the repository (a registry name for container images), example: https://registry.example.org/npm/npm-local}
+                  snippets:
+                    type: array
+                    items:
+                      type: object
+                      required: [title, code]
+                      properties:
+                        title: {type: string}
+                        code: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/tree:
     get:
       summary: List the files and folders directly under a path, folders first

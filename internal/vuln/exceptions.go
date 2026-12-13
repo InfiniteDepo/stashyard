@@ -260,18 +260,22 @@ func scanException(row pgx.Row) (*Exception, error) {
 
 // packageRef rebuilds a version-less package URL for display.
 func packageRef(eco, name string) string {
-	for t, e := range purlTypes {
-		if e == eco {
+	purlMu.RLock()
+	defer purlMu.RUnlock()
+	for _, t := range purlTypes {
+		// Distribution types have no fixed ecosystem; an empty one must never match.
+		if t.Ecosystem != "" && t.Ecosystem == eco {
 			ns, n := "", name
-			switch t {
-			case "maven":
-				ns, n, _ = strings.Cut(name, ":")
-			case "npm", "golang", "composer", "swift":
+			switch t.NamespaceSep {
+			case "":
+			case "/":
 				if i := strings.LastIndex(name, "/"); i > 0 {
 					ns, n = name[:i], name[i+1:]
 				}
+			default:
+				ns, n, _ = strings.Cut(name, t.NamespaceSep)
 			}
-			return packageurl.NewPackageURL(t, ns, n, "", nil, "").ToString()
+			return packageurl.NewPackageURL(t.Type, ns, n, "", nil, "").ToString()
 		}
 	}
 	return eco + "/" + name
