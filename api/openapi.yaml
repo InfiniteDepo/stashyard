@@ -368,6 +368,12 @@ paths:
                         type: array
                         description: Your API keys that expire within 30 days (the portal's reminder banner)
                         items: {$ref: "#/components/schemas/Token"}
+                      serviceAccounts:
+                        type: array
+                        description: >-
+                          Service accounts whose API keys you manage (GET /api/v1/tokens?serviceAccount=): those
+                          owned by one of your groups, or every one for admins
+                        items: {type: string}
         "401": {$ref: "#/components/responses/Error"}
   /api/v1/auth/password:
     post:

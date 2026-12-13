@@ -72,10 +72,10 @@ var routeMatrix = map[string]matrixRoute{
 
 	"GET /api/v1/auth/me":             {class: signedIn},
 	"POST /api/v1/auth/password":      {class: signedIn, note: "refuses a wrong current password with 403"},
-	"GET /api/v1/tokens":              {class: signedIn},
-	"POST /api/v1/tokens":             {class: signedIn},
-	"DELETE /api/v1/tokens/{id}":      {class: signedIn},
-	"POST /api/v1/tokens/{id}/rotate": {class: signedIn},
+	"GET /api/v1/tokens":              {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
+	"POST /api/v1/tokens":             {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
+	"DELETE /api/v1/tokens/{id}":      {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
+	"POST /api/v1/tokens/{id}/rotate": {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
 	"GET /api/v1/repositories":        {class: public, note: "lists only what the caller may read (checked below)"},
 	"GET /api/v1/search":              {class: public, path: "/api/v1/search?q=f.txt", note: "finds only what the caller may read (checked below)"},
 	"GET /api/v1/users/{name}/permissions": {class: signedIn, path: "/api/v1/users/{self}/permissions",
@@ -525,6 +525,49 @@ func TestAuthMatrix(t *testing.T) {
 	if code := call(nobody, "GET", "/api/v1/users/reader/permissions", ""); code != 403 {
 		t.Errorf("another user's permissions as nobody: %d, want 403", code)
 	}
+	// A service account's keys are managed by the members of its owner group (the reader here) and admins: others
+	// are refused the listing and creation, and find none of its keys by id.
+	mustDo(t, 201, "POST", a+"/api/v1/groups", `{"name":"sa-owners","members":["reader"]}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"matrix-sa","kind":"service","ownerGroup":"sa-owners"}`, admin)
+	saKey := `{"name":"matrix","serviceAccount":"matrix-sa"}`
+	for _, c := range []struct {
+		r    role
+		want int
+	}{{anon, 401}, {nobody, 403}, {deployer, 403}} {
+		if code := call(c.r, "GET", "/api/v1/tokens?serviceAccount=matrix-sa", ""); code != c.want {
+			t.Errorf("GET a service account's keys as %s = %d, want %d", c.r.name, code, c.want)
+		}
+		if code := call(c.r, "POST", "/api/v1/tokens", saKey); code != c.want {
+			t.Errorf("POST a service account's key as %s = %d, want %d", c.r.name, code, c.want)
+		}
+	}
+	for _, r := range []role{reader, adm} {
+		if code := call(r, "GET", "/api/v1/tokens?serviceAccount=matrix-sa", ""); code != 200 {
+			t.Errorf("GET a service account's keys as %s = %d, want 200", r.name, code)
+		}
+	}
+	var saTok struct{ ID int64 }
+	mustDo(t, 201, "POST", a+"/api/v1/tokens", saKey, reader.hdr).json(t, &saTok)
+	keyPath := "/api/v1/tokens/" + strconv.FormatInt(saTok.ID, 10)
+	for _, r := range []role{anon, nobody, deployer} {
+		want := 404
+		if r.name == anon.name {
+			want = 401
+		}
+		if code := call(r, "POST", keyPath+"/rotate", ""); code != want {
+			t.Errorf("rotate a service account's key as %s = %d, want %d", r.name, code, want)
+		}
+		if code := call(r, "DELETE", keyPath, ""); code != want {
+			t.Errorf("revoke a service account's key as %s = %d, want %d", r.name, code, want)
+		}
+	}
+	if code := call(reader, "POST", keyPath+"/rotate", ""); code != 200 {
+		t.Errorf("rotate a service account's key as a member of its owner group = %d, want 200", code)
+	}
+	if code := call(reader, "DELETE", keyPath, ""); code != 204 {
+		t.Errorf("revoke a service account's key as a member of its owner group = %d, want 204", code)
+	}
+
 	for _, c := range adminChecks {
 		c()
 	}

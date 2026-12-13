@@ -290,6 +290,32 @@ func TestPermissionTargetsGroupsAndServiceAccounts(t *testing.T) {
 	mustDo(t, 201, "POST", u+"/api/v1/tokens", `{"name":"pipeline","serviceAccount":"builder"}`, erin).json(t, &saKey)
 	mustDo(t, 403, "POST", u+"/api/v1/tokens", `{"name":"pipeline","serviceAccount":"builder"}`, frank)
 	mustDo(t, 200, "GET", u+"/generic/shared/team-b/tool.bin", "", bearerOf(saKey.Secret))
+	// Members of the owner group see the account on their /auth/me, list its keys and rotate them; others do not.
+	var mine struct{ ServiceAccounts []string }
+	mustDo(t, 200, "GET", u+"/api/v1/auth/me", "", erin).json(t, &mine)
+	if !slices.Equal(mine.ServiceAccounts, []string{"builder"}) {
+		t.Errorf("erin's service accounts = %v", mine.ServiceAccounts)
+	}
+	mustDo(t, 200, "GET", u+"/api/v1/auth/me", "", frank).json(t, &mine)
+	if len(mine.ServiceAccounts) != 0 {
+		t.Errorf("frank's service accounts = %v", mine.ServiceAccounts)
+	}
+	mustDo(t, 200, "GET", u+"/api/v1/auth/me", "", admin).json(t, &mine)
+	if !slices.Equal(mine.ServiceAccounts, []string{"builder"}) {
+		t.Errorf("the admin's service accounts = %v", mine.ServiceAccounts)
+	}
+	var saKeys struct{ Tokens []struct{ ID int64 } }
+	mustDo(t, 200, "GET", u+"/api/v1/tokens?serviceAccount=builder", "", erin).json(t, &saKeys)
+	if len(saKeys.Tokens) != 1 || saKeys.Tokens[0].ID != saKey.ID {
+		t.Errorf("builder's keys = %+v", saKeys)
+	}
+	mustDo(t, 403, "GET", u+"/api/v1/tokens?serviceAccount=builder", "", frank)
+	mustDo(t, 400, "GET", u+"/api/v1/tokens?serviceAccount=erin", "", erin)
+	mustDo(t, 404, "POST", fmt.Sprintf("%s/api/v1/tokens/%d/rotate", u, saKey.ID), "", frank)
+	oldSecret := saKey.Secret
+	mustDo(t, 200, "POST", fmt.Sprintf("%s/api/v1/tokens/%d/rotate", u, saKey.ID), "", erin).json(t, &saKey)
+	mustDo(t, 401, "GET", u+"/generic/shared/team-b/tool.bin", "", bearerOf(oldSecret))
+	mustDo(t, 200, "GET", u+"/generic/shared/team-b/tool.bin", "", bearerOf(saKey.Secret))
 	mustDo(t, 404, "DELETE", fmt.Sprintf("%s/api/v1/tokens/%d", u, saKey.ID), "", frank)
 	mustDo(t, 204, "DELETE", fmt.Sprintf("%s/api/v1/tokens/%d", u, saKey.ID), "", erin)
 	mustDo(t, 409, "DELETE", u+"/api/v1/groups/team-a", "", admin)
