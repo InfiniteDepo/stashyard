@@ -243,14 +243,17 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		if held {
 			return fmt.Errorf("%w: release the holds before deleting %s", ErrHeld, name)
 		}
-		// Virtual repository releases pin artifacts of their members and belong to their virtual repository.
+		// Virtual repository releases pin artifacts of their members and belong to their virtual repository; builds
+		// pin the artifacts they produced.
 		var inRelease bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_releases WHERE repository_id = $1)
-			OR EXISTS (SELECT 1 FROM virtual_release_artifacts WHERE repository_id = $1)`, id).Scan(&inRelease); err != nil {
+			OR EXISTS (SELECT 1 FROM virtual_release_artifacts WHERE repository_id = $1)
+			OR EXISTS (SELECT 1 FROM build_artifacts WHERE repository_id = $1)`, id).Scan(&inRelease); err != nil {
 			return err
 		}
 		if inRelease {
-			return fmt.Errorf("%w: delete the releases of %s, or those naming its artifacts, first", ErrInRelease, name)
+			return fmt.Errorf("%w: delete the releases of %s, and the releases and builds naming its artifacts, first",
+				ErrInRelease, name)
 		}
 		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE id = $1", id)
 		if isForeignKeyViolation(err) {

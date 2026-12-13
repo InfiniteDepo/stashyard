@@ -21,7 +21,8 @@ curl -H "Authorization: Bearer $STASHYARD_TOKEN" https://registry.example.org/ap
 
 The `stashyard` binary wraps the common admin tasks against the same API: `stashyard login` saves an API key, then
 `stashyard admin` manages repositories, users, groups, permissions, keys and the audit log (`stashyard admin help`),
-and `stashyard apply -f <file>` applies [configuration as code](config-as-code.md).
+and `stashyard apply -f <file>` applies [configuration as code](config-as-code.md). `stashyard build` records
+build info and promotes builds (`stashyard build help`, and [build info and promotion](how-to/builds.md)).
 
 Package clients do not use this API: they talk to each format's own protocol under `/<format>/<repository>/`, as
 the format pages describe.

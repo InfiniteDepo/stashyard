@@ -28,8 +28,9 @@ var (
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
 	ErrHeld        = errors.New("artifact is under legal hold")
-	// ErrInRelease means the artifact is referenced by a virtual repository release, which pins its content.
-	ErrInRelease = errors.New("artifact is part of a virtual repository release; delete the release first")
+	// ErrInRelease means the artifact is referenced by a virtual repository release or a build, which pins its
+	// content.
+	ErrInRelease = errors.New("artifact is part of a virtual repository release or a build; delete those first")
 
 	errUnchanged = errors.New("artifact unchanged")
 )

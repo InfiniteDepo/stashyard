@@ -1,0 +1,110 @@
+# Build info and promotion
+
+A CI job can record a **build**: what it produced, what it consumed, the commit it built and the run that built it.
+Later, a release manager **promotes** the build: its artifacts are copied or moved to another repository (from
+`dev` to `qa` to `prod`, say) and the promotion is recorded with a status such as `staged` or `released`. The API
+reference is in [`api/openapi.yaml`](../api.md) (`/api/v1/builds`); the design is
+[ADR 0017](../adr/0017-build-info-and-promotion.md).
+
+## What a build records
+
+| Field | |
+| --- | --- |
+| `name`, `number` | identify the build: `app` #`142`. Letters, digits and `. _ + -`, up to 128 characters. |
+| `vcsRevision`, `vcsUrl` | the commit built and its repository |
+| `ciUrl` | the CI run, an `http` or `https` URL |
+| `startedAt`, `finishedAt` | RFC 3339 times; closing sets `finishedAt` to now if it is not set |
+| `properties` | string keys and values, such as environment variables worth keeping (up to 256) |
+| `artifacts` | what the build produced: `repository`, `path` and, optionally, `digest` (`sha256:<hex>`) |
+| `dependencies` | what it consumed: `path`, `digest` and, if it came from Stashyard, `repository` |
+
+**Produced artifacts are pinned.** Each must already be stored (upload it first); if the job sends a digest, the
+stored content must match it (`409 Conflict` otherwise), so a build never records something other than what the
+job uploaded. From then on, until the build is deleted, the artifact is protected like an artifact in a
+[virtual repository release](../cleanup.md#virtual-repository-releases): cleanup keeps it, it cannot be deleted or
+overwritten with other content, its repository cannot be deleted, and garbage collection keeps its blob. Metadata
+the server maintains, such as `maven-metadata.xml`, cannot be pinned.
+
+**Dependencies are recorded as reported**: neither checked nor protected.
+
+A build is **open** until it is closed. While open, its creator (or an administrator) can add artifacts and
+dependencies, for example one call per pipeline stage. Once **closed**, its record no longer changes, and only then
+can it be promoted. Record and close in one call with `"close": true`.
+
+## Record a build from CI
+
+The job needs an API key, or a [keyless CI](../configuration.md#keyless-ci) key, with `deploy` on the paths it
+publishes. With GitHub Actions and keyless CI:
+
+```yaml
+permissions:
+  id-token: write   # lets the job request its OIDC token
+steps:
+  - name: Publish and record the build
+    env:
+      STASHYARD_URL: https://registry.example.org
+    run: |
+      set -euo pipefail
+      oidc=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$STASHYARD_URL" | jq -r .value)
+      export STASHYARD_TOKEN=$(jq -n --arg t "$oidc" '{token: $t}' | curl -sSf -H 'Content-Type: application/json' \
+        -d @- "$STASHYARD_URL/api/v1/auth/ci/token" | jq -r .token)
+      dir=app/${{ github.run_number }}
+      curl -sSf -T dist/app.tgz -H "Authorization: Bearer $STASHYARD_TOKEN" "$STASHYARD_URL/generic/dev/$dir/app.tgz"
+      stashyard build record app ${{ github.run_number }} \
+        -vcs-revision ${{ github.sha }} -vcs-url ${{ github.server_url }}/${{ github.repository }} \
+        -ci-url ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} \
+        -artifact dev:$dir/app.tgz -property branch=${{ github.ref_name }} -close
+```
+
+The same with `curl`, sending digests and dependencies too:
+
+```sh
+curl -sf -X POST https://registry.example.org/api/v1/builds -H "Authorization: Bearer $STASHYARD_TOKEN" -d '{
+  "name": "app", "number": "142", "vcsRevision": "9fceb02", "ciUrl": "https://ci.example.org/runs/142",
+  "artifacts": [{"repository": "dev", "path": "app/142/app.tgz", "digest": "sha256:<sha256 of app.tgz>"}],
+  "dependencies": [{"repository": "npm-remote", "path": "left-pad/-/left-pad-1.3.0.tgz", "digest": "sha256:<...>"}],
+  "close": true}'
+```
+
+`stashyard build record -f build.yaml` reads any of these fields from a JSON or YAML file; the flags add to it.
+For a pipeline with several stages, record the build open in the first, `stashyard build add app 142 -artifact
+dev:...` in the others, and `stashyard build close app 142` at the end.
+
+## Promote a build
+
+```sh
+stashyard build promote app 142 -target qa -status staged                   # copy to qa
+stashyard build promote app 142 -target prod -status released -move -comment "CHG-1234"
+stashyard build get app 142          # artifacts, dependencies, promotions, and the latest status
+stashyard build list -name app
+```
+
+The target is a local repository of the artifacts' format; paths stay the same.
+
+- **Copy** links the stored content (no bytes are copied) with its content type, metadata and package
+  coordinates. The build keeps pinning the originals; the copies are ordinary artifacts of the target, subject to
+  its cleanup rules.
+- **Move** copies, deletes the sources, and moves the build's pins to the copies, which are then protected. It
+  refuses an artifact under legal hold or also referenced by a release or another build.
+
+Before anything is written, every artifact must still hold the content the build recorded, and every path that
+already exists in the target must hold the same content; otherwise nothing is promoted (`409 Conflict`). Promoting
+again with the same target, status and mode changes nothing and records nothing (`200` instead of `201`), except
+that copies deleted since are restored. Every promotion is in the audit log (`build.promote`), with the build's
+other events (`build.record`, `build.add`, `build.close`, `build.delete`).
+
+## Permissions
+
+| Action | Needs |
+| --- | --- |
+| record a build | to be signed in, and `deploy` on each artifact's path |
+| add to or close an open build | to be its creator or an administrator (and `deploy` on added artifacts) |
+| read or list builds | `read` on every artifact (a list shows only builds the caller may read) |
+| promote | `read` on the artifacts, `deploy` on their target paths; for a move, also `delete` on the sources |
+| delete a build | `manage` on each artifact; deleting lifts the protection |
+
+## Limits
+
+A build holds up to 10,000 artifacts and 10,000 dependencies; a request body may be 16 MiB. The portal does not
+show builds yet: use the API or the CLI.

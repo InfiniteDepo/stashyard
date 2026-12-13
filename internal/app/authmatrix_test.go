@@ -88,6 +88,18 @@ var routeMatrix = map[string]matrixRoute{
 		path: "/api/v1/vulnerabilities/exception-requests/{req1}"},
 	"POST /api/v1/vulnerabilities/exception-requests": {class: signedIn},
 
+	"GET /api/v1/builds":                 {class: public, note: "lists only builds the caller may read (checked below)"},
+	"POST /api/v1/builds":                {class: signedIn, note: "deploy on each artifact named (checked in TestBuilds)"},
+	"GET /api/v1/builds/{name}/{number}": {class: repoRead, path: "/api/v1/builds/app/1"},
+	"POST /api/v1/builds/{name}/{number}/artifacts": {class: repoManage, path: "/api/v1/builds/app/2/artifacts",
+		note: "the build's creator (the admin here) or an administrator"},
+	"POST /api/v1/builds/{name}/{number}/close": {class: repoManage, path: "/api/v1/builds/app/2/close",
+		note: "the build's creator (the admin here) or an administrator"},
+	"POST /api/v1/builds/{name}/{number}/promote": {class: repoManage, path: "/api/v1/builds/app/1/promote",
+		body: `{"target":"scratch","status":"staged"}`, note: "deploy on the target, which only the admin has"},
+	"DELETE /api/v1/builds/{name}/{number}": {class: repoManage, path: "/api/v1/builds/app/1", adminPath: "/api/v1/builds/app/3",
+		note: "manage on each artifact"},
+
 	"GET /api/v1/repositories/{name}":                       {class: repoRead},
 	"GET /api/v1/repositories/{name}/artifact":              {class: repoRead, path: "/api/v1/repositories/priv/artifact?path=f.txt"},
 	"GET /api/v1/repositories/{name}/artifacts":             {class: repoRead},
@@ -345,6 +357,11 @@ func TestAuthMatrix(t *testing.T) {
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "PUT", a+"/generic/priv/f.txt", "content", admin)
 	mustDo(t, 201, "PUT", a+"/generic/priv/gone.txt", "content", admin)
+	// Builds of priv/f.txt: 1 and 3 closed, 2 open.
+	for _, n := range []string{"1", "2", "3"} {
+		mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"`+n+`","close":`+strconv.FormatBool(n != "2")+
+			`,"artifacts":[{"repository":"priv","path":"f.txt"}]}`, admin)
+	}
 	for _, u := range []string{"reader", "deployer", "nobody"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
@@ -474,7 +491,7 @@ func TestAuthMatrix(t *testing.T) {
 	// Listings serve everyone, and show anonymous clients and users without a grant nothing of the private
 	// repository.
 	for _, r := range []role{anon, nobody} {
-		for _, p := range []string{"/api/v1/repositories", "/api/v1/search?q=f.txt"} {
+		for _, p := range []string{"/api/v1/repositories", "/api/v1/search?q=f.txt", "/api/v1/builds"} {
 			res := do(t, "GET", a+p, nil, r.hdr)
 			if res.code != 200 {
 				t.Errorf("GET %s as %s: %d, want 200", p, r.name, res.code)
@@ -489,6 +506,9 @@ func TestAuthMatrix(t *testing.T) {
 	}
 	if b := mustDo(t, 200, "GET", a+"/api/v1/search?q=f.txt", "", reader.hdr).body; !strings.Contains(string(b), "f.txt") {
 		t.Errorf("search as reader does not find f.txt: %s", b)
+	}
+	if b := mustDo(t, 200, "GET", a+"/api/v1/builds", "", reader.hdr).body; !strings.Contains(string(b), `"priv"`) {
+		t.Errorf("builds as reader do not list the builds of priv: %s", b)
 	}
 	// Someone else's permissions are for administrators (and the user themselves, checked above).
 	if code := call(nobody, "GET", "/api/v1/users/reader/permissions", ""); code != 403 {

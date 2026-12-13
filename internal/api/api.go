@@ -22,6 +22,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/builds"
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/export"
@@ -59,6 +60,8 @@ type Deps struct {
 	Cleanup *cleanup.Service
 	// Releases stores virtual repository releases; nil leaves out their endpoints.
 	Releases *release.Store
+	// Builds stores build info and promotes builds; nil leaves out their endpoints.
+	Builds *builds.Store
 	// Exports reports and retries exports to export targets; nil leaves out its endpoints.
 	Exports *export.Service
 	// Webhooks stores webhooks and their delivery logs; nil leaves out their endpoints.
@@ -97,6 +100,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerVuln(mux)
 	a.registerCleanup(mux)
 	a.registerReleases(mux)
+	a.registerBuilds(mux)
 	a.registerExports(mux)
 	a.registerWebhooks(mux)
 	a.registerSystem(mux)
