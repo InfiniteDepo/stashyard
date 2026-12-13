@@ -187,7 +187,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e.opts = Options{Workers: 4, Poll: 20 * time.Millisecond, Lease: 3 * time.Second, Timeout: 5 * time.Second,
 		MaxAttempts: 3, BackoffBase: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
-		ShutdownGrace: time.Second, AllowedNetworks: loopback}
+		ShutdownGrace: time.Second, AllowedNetworks: loopback, RepositoryAllowedNetworks: loopback}
 	e.emitter = e.service("uploader", 0)
 	e.arts.SetHook(e.emitter)
 	return e
@@ -214,7 +214,7 @@ func (e *env) hook(repoID int64, url string, events ...string) *Webhook {
 	if len(events) == 0 {
 		events = []string{AllEvents}
 	}
-	w, err := e.emitter.Create(context.Background(), repoID, Input{URL: url, Events: events, Secret: testSecret}, "admin")
+	w, _, err := e.emitter.Create(context.Background(), repoID, Input{URL: url, Events: events, Secret: testSecret}, "admin")
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestGlobalOnlyEvents(t *testing.T) {
 	if n := e.count("event = 'release.created'"); n != 2 {
 		t.Fatalf("release.created went to %d webhooks, want the repository's and the global one", n)
 	}
-	if _, err := e.emitter.Create(ctx, e.rp.ID, Input{URL: "https://registry.example.org/x", Events: []string{UserDisabled},
+	if _, _, err := e.emitter.Create(ctx, e.rp.ID, Input{URL: "https://registry.example.org/x", Events: []string{UserDisabled},
 		Secret: testSecret}, ""); !errors.Is(err, httpx.ErrBadRequest) {
 		t.Fatalf("a repository webhook for user.disabled: %v", err)
 	}
@@ -693,7 +693,7 @@ func TestSecretsAreSealedAndNeverReturned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(e.pool, noKey, Options{}).Create(ctx, 0, Input{URL: "https://registry.example.org/", Events: []string{"*"},
+	if _, _, err := New(e.pool, noKey, Options{}).Create(ctx, 0, Input{URL: "https://registry.example.org/", Events: []string{"*"},
 		Secret: testSecret}, ""); !errors.Is(err, ErrNoSecretsKey) {
 		t.Fatalf("create without a secrets key: %v", err)
 	}
@@ -706,7 +706,13 @@ func TestValidate(t *testing.T) {
 		"no events":       func(in *Input) { in.Events = nil },
 		"unknown event":   func(in *Input) { in.Events = []string{"artifact.moved"} },
 		"short secret":    func(in *Input) { in.Secret = "short" },
-		"no secret":       func(in *Input) { in.Secret = "" },
+		"decimal host":    func(in *Input) { in.URL = "https://2130706433/" },
+		"hex host":        func(in *Input) { in.URL = "https://0x7f.1/" },
+		"octal host":      func(in *Input) { in.URL = "https://0177.0.0.1/" },
+		"site-local":      func(in *Input) { in.URL = "https://[fec0::1]/" },
+		"ipv4-compatible": func(in *Input) { in.URL = "https://[::7f00:1]/" },
+		"6to4 relay":      func(in *Input) { in.URL = "https://192.88.99.1/" },
+		"public http":     func(in *Input) { in.URL = "http://registry.example.org/hook" },
 		"ftp":             func(in *Input) { in.URL = "ftp://registry.example.org/" },
 		"credentials":     func(in *Input) { in.URL = "https://user:pw@registry.example.org/" },
 		"no host":         func(in *Input) { in.URL = "https:///path" },
@@ -719,12 +725,207 @@ func TestValidate(t *testing.T) {
 	} {
 		in := ok
 		mutate(&in)
-		if _, err := s.validate(&in, true, true); !errors.Is(err, httpx.ErrBadRequest) {
+		if _, err := s.validate(context.Background(), &in, true); !errors.Is(err, httpx.ErrBadRequest) {
 			t.Errorf("%s: %v, want a bad request", name, err)
 		}
 	}
-	if ev, err := s.validate(&ok, true, true); err != nil || len(ev) != 1 {
+	if ev, err := s.validate(context.Background(), &ok, true); err != nil || len(ev) != 1 {
 		t.Fatalf("valid input: %v %v", ev, err)
+	}
+}
+
+// stubLookup makes host names resolve to addrs in ValidateURL for the rest of the test.
+func stubLookup(t *testing.T, addrs map[string]string) {
+	old := lookup
+	t.Cleanup(func() { lookup = old })
+	lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		a, ok := addrs[host]
+		if !ok {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr(a)}, nil
+	}
+}
+
+// TestPlainHTTP: http:// is only for hosts in the allowed networks, unless webhooks.allowInsecureHTTP is set; the
+// rule holds when the webhook is saved (after resolving its name) and on the dialled address.
+func TestPlainHTTP(t *testing.T) {
+	stubLookup(t, map[string]string{"hooks.internal.example.org": "10.20.0.5", "registry.example.org": "8.8.8.8"})
+	ctx := context.Background()
+	internal := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
+	g := Guard{Allowed: internal}
+	for u, ok := range map[string]bool{
+		"http://hooks.internal.example.org/x": true,
+		"http://10.20.1.1/x":                  true,
+		"http://registry.example.org/x":       false,
+		"http://8.8.8.8/x":                    false,
+		"https://registry.example.org/x":      true,
+		"http://unresolvable.example.org/x":   false,
+	} {
+		if err := g.ValidateURL(ctx, u); (err == nil) != ok {
+			t.Errorf("ValidateURL(%s) = %v, want allowed %v", u, err, ok)
+		}
+	}
+	if err := (Guard{Allowed: internal, AllowInsecureHTTP: true}).ValidateURL(ctx, "http://registry.example.org/x"); err != nil {
+		t.Errorf("http with allowInsecureHTTP: %v", err)
+	}
+	if err := g.checkPlain(netip.MustParseAddr("8.8.8.8")); !errors.Is(err, ErrAddressNotAllowed) {
+		t.Errorf("a plain connection to a public address: %v", err)
+	}
+	if err := g.checkPlain(netip.MustParseAddr("10.20.3.4")); err != nil {
+		t.Errorf("a plain connection to an allowed network: %v", err)
+	}
+	if err := g.Check(netip.MustParseAddr("8.8.8.8")); err != nil {
+		t.Errorf("a TLS connection to a public address: %v", err)
+	}
+}
+
+// TestRepositoryAllowedNetworks: the networks an administrator opens for global webhooks are not open to
+// repository webhooks, which have their own list; at save time and at delivery.
+func TestRepositoryAllowedNetworks(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	rc := newReceiver(t)
+	adminOnly := New(e.pool, e.box, Options{AllowedNetworks: loopback})
+	if _, _, err := adminOnly.Create(ctx, e.rp.ID, Input{URL: rc.srv.URL, Events: []string{"*"}, Secret: testSecret}, ""); !errors.Is(err, httpx.ErrBadRequest) {
+		t.Fatalf("a repository webhook to an admin-only network: %v", err)
+	}
+	if _, _, err := adminOnly.Create(ctx, 0, Input{URL: rc.srv.URL, Events: []string{"*"}, Secret: testSecret}, ""); err != nil {
+		t.Fatalf("a global webhook to an allowed network: %v", err)
+	}
+	// Saved while the repository list allowed it, then delivered by a node where only global webhooks may reach it.
+	repoHook := e.hook(e.rp.ID, rc.srv.URL+"/repo")
+	e.opts.RepositoryAllowedNetworks = nil
+	e.put("n.txt", "n")
+	e.start(e.service("node-a", 1))
+	e.waitDone()
+	got := rc.delivered()
+	if len(got) != 1 || got[0].Payload["repository"] != "files" {
+		t.Fatalf("deliveries: %+v, want the global webhook's only", got)
+	}
+	log, err := e.emitter.Deliveries(ctx, repoHook.ID, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := log[0]; d.State != "failed" || !strings.Contains(d.LastError, "not allowed") || strings.Contains(d.LastError, "127.0.0.1") {
+		t.Fatalf("repository webhook delivery: %+v", d)
+	}
+}
+
+// TestURLChangeNeedsNewSecret: repointing a webhook keeps no secret: signed deliveries, pending ones included,
+// must not go to a URL someone else chose with the old secret.
+func TestURLChangeNeedsNewSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	h := e.hook(e.rp.ID, "https://registry.example.org/a")
+	sc := Scope{RepositoryID: e.rp.ID}
+	if _, err := e.emitter.Update(ctx, sc, h.ID, Input{URL: "https://registry.example.org/b", Events: h.Events}); !errors.Is(err, ErrSecretRequired) {
+		t.Fatalf("change the url without a secret: %v", err)
+	}
+	if _, err := e.emitter.Update(ctx, sc, h.ID, Input{URL: h.URL, Events: []string{ArtifactDeleted}}); err != nil {
+		t.Fatalf("change the events, keeping the url and secret: %v", err)
+	}
+	var before string
+	if err := e.pool.QueryRow(ctx, "SELECT secret FROM webhooks WHERE id = $1", h.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	upd, err := e.emitter.Update(ctx, sc, h.ID, Input{URL: "https://registry.example.org/b", Events: h.Events, Secret: "a-brand-new-secret-value"})
+	if err != nil || upd.URL != "https://registry.example.org/b" {
+		t.Fatalf("change the url with a new secret: %v %v", upd, err)
+	}
+	var after string
+	if err := e.pool.QueryRow(ctx, "SELECT secret FROM webhooks WHERE id = $1", h.ID).Scan(&after); err != nil || after == before {
+		t.Fatalf("the secret did not change: %v", err)
+	}
+}
+
+// TestGeneratedSecret: a webhook created without a secret gets a random one, returned only by Create, that signs
+// its deliveries.
+func TestGeneratedSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	var sigOK []bool
+	var generated string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sigOK = append(sigOK, verify(generated, r.Header, body) == nil)
+		mu.Unlock()
+	}))
+	t.Cleanup(srv.Close)
+	h, gen, err := e.emitter.Create(ctx, e.rp.ID, Input{URL: srv.URL, Events: []string{"*"}}, "")
+	if err != nil || len(gen) != 64 {
+		t.Fatalf("create without a secret: %q %v", gen, err)
+	}
+	mu.Lock()
+	generated = gen
+	mu.Unlock()
+	if _, gen2, err := e.emitter.Create(ctx, e.rp.ID, Input{URL: srv.URL, Events: []string{"*"}}, ""); err != nil || gen2 == gen {
+		t.Fatalf("a second generated secret: %v", err)
+	}
+	if b, _ := json.Marshal(h); strings.Contains(string(b), gen) {
+		t.Fatal("the webhook carries its secret")
+	}
+	e.put("g.txt", "g")
+	e.start(e.service("node-a", 1))
+	e.waitDone()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sigOK) < 1 || !sigOK[0] {
+		t.Fatalf("deliveries signed with the generated secret: %v", sigOK)
+	}
+}
+
+// TestBlockedDownloadsCoalesce: repeated blocked downloads of one artifact queue one delivery per webhook while
+// one is pending or within BlockedCoalesce; another artifact, or the same path with other content, queue their
+// own. The resource is the artifact's, so blocked downloads are ordered with its uploads.
+func TestBlockedDownloadsCoalesce(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.hook(e.rp.ID, "https://registry.example.org/hook")
+	block := func(path, digest string) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+			return e.emitter.DownloadBlockedTx(ctx, tx, "files", BlockedData{Path: path, Digest: digest, Severity: "high"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 50 {
+		block("a.tgz", "sha256:aa")
+	}
+	if n := e.count("event = 'download.blocked'"); n != 1 {
+		t.Fatalf("50 blocked downloads queued %d deliveries, want 1", n)
+	}
+	block("b.tgz", "sha256:bb")
+	block("a.tgz", "sha256:a2")
+	if n := e.count("event = 'download.blocked'"); n != 3 {
+		t.Fatalf("other artifacts and content: %d deliveries, want 3", n)
+	}
+	// Delivered, but within the window: still coalesced. After the window: a new one.
+	if _, err := e.pool.Exec(ctx, "UPDATE webhook_deliveries SET state = 'succeeded'"); err != nil {
+		t.Fatal(err)
+	}
+	block("a.tgz", "sha256:aa")
+	if n := e.count("event = 'download.blocked'"); n != 3 {
+		t.Fatalf("a delivered event within the window: %d deliveries, want 3", n)
+	}
+	if _, err := e.pool.Exec(ctx, "UPDATE webhook_deliveries SET created_at = now() - interval '6 minutes'"); err != nil {
+		t.Fatal(err)
+	}
+	block("a.tgz", "sha256:aa")
+	if n := e.count("event = 'download.blocked'"); n != 4 {
+		t.Fatalf("after the window: %d deliveries, want 4", n)
+	}
+	e.put("a.tgz", "x")
+	var blocked, uploaded string
+	if err := e.pool.QueryRow(ctx, `SELECT (SELECT resource FROM webhook_deliveries WHERE event = 'download.blocked' LIMIT 1),
+		(SELECT resource FROM webhook_deliveries WHERE event = 'artifact.uploaded')`).Scan(&blocked, &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != uploaded || blocked != fmt.Sprintf("artifact:%d:a.tgz", e.rp.ID) {
+		t.Fatalf("resources: blocked %q, uploaded %q", blocked, uploaded)
 	}
 }
 
@@ -732,7 +933,7 @@ func TestGuard(t *testing.T) {
 	g := Guard{}
 	for _, a := range []string{"127.0.0.1", "127.1.2.3", "::1", "169.254.169.254", "fd00:ec2::254", "fe80::1", "10.0.0.1",
 		"172.16.5.4", "192.168.1.1", "100.64.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:169.254.169.254",
-		"224.0.0.1", "255.255.255.255", "64:ff9b::a9fe:a9fe"} {
+		"224.0.0.1", "255.255.255.255", "64:ff9b::a9fe:a9fe", "fec0::1", "::7f00:1", "192.88.99.1"} {
 		if err := g.Check(netip.MustParseAddr(a)); !errors.Is(err, ErrAddressNotAllowed) {
 			t.Errorf("%s allowed", a)
 		}
@@ -755,7 +956,7 @@ func TestGuard(t *testing.T) {
 // connects (the check runs on the dialled address), the receiver gets nothing, and the delivery fails at once.
 func TestSSRFRefusedAfterResolution(t *testing.T) {
 	e := newEnv(t)
-	e.opts.AllowedNetworks = nil
+	e.opts.AllowedNetworks, e.opts.RepositoryAllowedNetworks = nil, nil
 	rc := newReceiver(t)
 	_, port, _ := strings.Cut(strings.TrimPrefix(rc.srv.URL, "http://"), ":")
 	h := e.hook(e.rp.ID, "http://localhost:"+port+"/hook")
@@ -769,7 +970,8 @@ func TestSSRFRefusedAfterResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := log[0]; d.State != "failed" || d.Attempts != 1 || !strings.Contains(d.LastError, "not allowed") {
+	if d := log[0]; d.State != "failed" || d.Attempts != 1 || !strings.Contains(d.LastError, "not allowed") ||
+		strings.Contains(d.LastError, "127.0.0.1") || strings.Contains(d.LastError, "::1") {
 		t.Fatalf("delivery to a loopback name: %+v", d)
 	}
 }

@@ -101,14 +101,20 @@ func (a *api) createWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// POST /api/v1/webhooks creates a global webhook; a repository's route, one of that repository.
-	hook, err := a.Webhooks.Create(r.Context(), sc.RepositoryID, in, p.Name())
+	hook, generated, err := a.Webhooks.Create(r.Context(), sc.RepositoryID, in, p.Name())
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
 	a.audit(r, "webhook.create", webhookTarget(hook.Repository, hook.ID), map[string]any{"url": auditURL(hook.URL),
-		"events": hook.Events, "enabled": hook.Enabled})
-	httpx.JSON(w, http.StatusCreated, hook)
+		"events": hook.Events, "enabled": hook.Enabled, "secretGenerated": generated != ""})
+	httpx.JSON(w, http.StatusCreated, createdWebhook{Webhook: hook, Secret: generated})
+}
+
+// createdWebhook is a new webhook, with its secret when Stashyard generated it: the only time it is returned.
+type createdWebhook struct {
+	*webhook.Webhook
+	Secret string `json:"secret,omitempty"`
 }
 
 // webhookTarget names a webhook in the audit log: "webhook/<id>", after its repository's name if it has one.

@@ -65,6 +65,7 @@ type Options struct {
 type BlockedDownload struct {
 	Repository string
 	Path       string
+	Digest     string
 	PURL       string
 	Severity   string
 	Advisories []string
@@ -357,7 +358,7 @@ func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string
 		return "", false
 	}
 	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
-		g.record(r, d)
+		g.record(r, d, digest)
 	}
 	if !d.Blocked {
 		metrics.VulnDecisions.WithLabelValues(rp.Name, "reported").Inc()
@@ -374,7 +375,7 @@ func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string
 }
 
 // record logs a failed check in vuln_events, in the background.
-func (g *Gate) record(r *http.Request, d *Decision) {
+func (g *Gate) record(r *http.Request, d *Decision, digest string) {
 	actor, ip := "", ""
 	if g.opts.Actor != nil {
 		actor, ip = g.opts.Actor(r)
@@ -420,7 +421,7 @@ func (g *Gate) record(r *http.Request, d *Decision) {
 				return err
 			}
 			if d.Blocked && g.opts.Blocked != nil {
-				return g.opts.Blocked(ctx, tx, BlockedDownload{Repository: d.Repository, Path: d.Path, PURL: purl,
+				return g.opts.Blocked(ctx, tx, BlockedDownload{Repository: d.Repository, Path: d.Path, Digest: digest, PURL: purl,
 					Severity: sev, Advisories: nonNil(advisories), Rules: nonNil(rules), Actor: actor})
 			}
 			return nil

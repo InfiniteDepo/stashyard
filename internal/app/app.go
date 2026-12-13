@@ -145,10 +145,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	repoNets, err := cfg.Webhooks.RepositoryNetworks()
+	if err != nil {
+		return nil, err
+	}
 	a.Webhooks = webhook.New(pool, box, webhook.Options{
 		NodeID: cfg.Node.ID, Workers: cfg.Webhooks.Workers, Lease: cfg.Webhooks.Lease, Timeout: cfg.Webhooks.Timeout,
 		MaxAttempts: cfg.Webhooks.MaxAttempts, BackoffBase: cfg.Webhooks.Backoff, BackoffMax: cfg.Webhooks.MaxBackoff,
-		AllowedNetworks: nets, Logger: log,
+		AllowedNetworks: nets, RepositoryAllowedNetworks: repoNets, AllowInsecureHTTP: cfg.Webhooks.AllowInsecureHTTP,
+		Logger: log,
 	})
 	// Every artifact change queues its exports and its webhook deliveries in the transaction that commits it.
 	changeHooks := artifact.Hooks{a.Exports, a.Webhooks}
@@ -281,7 +286,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		},
 		ArchiveTempDir: cfg.Vulnerabilities.Trivy.Archives.TempDir,
 		Blocked: func(ctx context.Context, tx pgx.Tx, b vuln.BlockedDownload) error {
-			return a.Webhooks.DownloadBlockedTx(ctx, tx, b.Repository, webhook.BlockedData{Path: b.Path, PURL: b.PURL,
+			return a.Webhooks.DownloadBlockedTx(ctx, tx, b.Repository, webhook.BlockedData{Path: b.Path, Digest: b.Digest, PURL: b.PURL,
 				Severity: b.Severity, Advisories: b.Advisories, Rules: b.Rules, Actor: b.Actor})
 		},
 		OpenBlob: func(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {

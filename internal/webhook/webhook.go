@@ -14,6 +14,8 @@ package webhook
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +71,8 @@ type Input struct {
 	// Enabled defaults to true.
 	Enabled     *bool  `json:"enabled"`
 	Description string `json:"description"`
-	// Secret is the signing key: required when creating; empty when replacing keeps the current one.
+	// Secret is the signing key. Omitted when creating, one is generated and returned once; omitted when
+	// replacing, the current one is kept, unless the URL changes, which needs a new secret.
 	Secret string `json:"secret"`
 }
 
@@ -93,15 +96,12 @@ func invalid(format string, args ...any) error {
 
 // validate checks in for a webhook of a repository (global false) or a global one, and returns its events,
 // sorted and without duplicates.
-func (s *Service) validate(in *Input, global, creating bool) ([]string, error) {
-	if err := s.guard.ValidateURL(in.URL); err != nil {
+func (s *Service) validate(ctx context.Context, in *Input, global bool) ([]string, error) {
+	if err := s.guardFor(global).ValidateURL(ctx, in.URL); err != nil {
 		return nil, invalid("%s", err.Error())
 	}
 	if len(in.Description) > 500 {
 		return nil, invalid("description is longer than 500 characters")
-	}
-	if creating && in.Secret == "" {
-		return nil, invalid("secret is required")
 	}
 	if in.Secret != "" && (len(in.Secret) < MinSecret || len(in.Secret) > MaxSecret) {
 		return nil, invalid("secret must be %d-%d characters", MinSecret, MaxSecret)
@@ -189,33 +189,54 @@ func (s *Service) Get(ctx context.Context, sc Scope, id int64) (*Webhook, error)
 		sc.RepositoryID, id))
 }
 
-// Create adds a webhook to a repository (repoID), or a global one (repoID 0).
-func (s *Service) Create(ctx context.Context, repoID int64, in Input, by string) (*Webhook, error) {
-	events, err := s.validate(&in, repoID == 0, true)
+// Create adds a webhook to a repository (repoID), or a global one (repoID 0). Without a secret in in, one is
+// generated and returned as generated: the only time it is shown.
+func (s *Service) Create(ctx context.Context, repoID int64, in Input, by string) (hook *Webhook, generated string, err error) {
+	events, err := s.validate(ctx, &in, repoID == 0)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if in.Secret == "" {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return nil, "", err
+		}
+		in.Secret = hex.EncodeToString(b)
+		generated = in.Secret
 	}
 	sealed, err := s.seal(in.Secret)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	enabled := in.Enabled == nil || *in.Enabled
 	var id int64
 	if err := s.pool.QueryRow(ctx, `INSERT INTO webhooks (repository_id, url, secret, events, enabled, description, created_by)
 		VALUES (nullif($1::bigint, 0), $2, $3, $4, $5, $6, $7) RETURNING id`,
 		repoID, in.URL, sealed, events, enabled, in.Description, by).Scan(&id); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return s.Get(ctx, Scope{All: true}, id)
+	hook, err = s.Get(ctx, Scope{All: true}, id)
+	if err != nil {
+		return nil, "", err
+	}
+	return hook, generated, nil
 }
 
-// Update replaces a webhook in scope. An empty secret keeps the current one.
+// ErrSecretRequired is returned when a webhook's URL changes without a new secret: deliveries signed with the old
+// secret, pending ones included, must not go to a URL someone else chose.
+var ErrSecretRequired = fmt.Errorf("%w: changing the url needs a new secret", httpx.ErrBadRequest)
+
+// Update replaces a webhook in scope. An empty secret keeps the current one, unless the URL changes
+// (ErrSecretRequired).
 func (s *Service) Update(ctx context.Context, sc Scope, id int64, in Input) (*Webhook, error) {
 	cur, err := s.Get(ctx, sc, id)
 	if err != nil {
 		return nil, err
 	}
-	events, err := s.validate(&in, cur.RepositoryID == 0, false)
+	if in.URL != cur.URL && in.Secret == "" {
+		return nil, ErrSecretRequired
+	}
+	events, err := s.validate(ctx, &in, cur.RepositoryID == 0)
 	if err != nil {
 		return nil, err
 	}
@@ -227,13 +248,17 @@ func (s *Service) Update(ctx context.Context, sc Scope, id int64, in Input) (*We
 	}
 	enabled := in.Enabled == nil || *in.Enabled
 	tag, err := s.pool.Exec(ctx, `UPDATE webhooks SET url = $2, events = $3, enabled = $4, description = $5,
-		secret = coalesce(nullif($6, ''), secret), updated_at = now() WHERE id = $1`,
+		secret = coalesce(nullif($6, ''), secret), updated_at = now() WHERE id = $1 AND ($6 <> '' OR url = $2)`,
 		id, in.URL, events, enabled, in.Description, sealed)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
+		// Deleted meanwhile, or its URL changed meanwhile and this update would keep the secret for a new URL.
+		if _, err := s.Get(ctx, sc, id); err != nil {
+			return nil, err
+		}
+		return nil, ErrSecretRequired
 	}
 	if enabled {
 		s.Kick()
@@ -330,11 +355,19 @@ func (s *Service) Redeliver(ctx context.Context, webhookID, id int64) (int64, er
 	return newID, nil
 }
 
-// Prune deletes finished deliveries last changed before retention ago, and returns how many.
+// Prune deletes finished deliveries last changed before retention ago, in batches, and returns how many.
 func (s *Service) Prune(ctx context.Context, retention time.Duration) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state IN ('succeeded', 'failed')
-		AND updated_at < now() - make_interval(secs => $1)`, retention.Seconds())
-	return tag.RowsAffected(), err
+	const batch = 10000
+	var total int64
+	for {
+		tag, err := s.pool.Exec(ctx, `DELETE FROM webhook_deliveries WHERE id IN (
+			SELECT id FROM webhook_deliveries WHERE state IN ('succeeded', 'failed')
+			  AND updated_at < now() - make_interval(secs => $1) LIMIT $2)`, retention.Seconds(), batch)
+		total += tag.RowsAffected()
+		if err != nil || tag.RowsAffected() < batch {
+			return total, err
+		}
+	}
 }
 
 // Event is a change to announce.
@@ -349,6 +382,13 @@ type Event struct {
 	LocalOnly bool
 	// Resource orders deliveries: the deliveries of one webhook and resource are made in order.
 	Resource string
+	// ResourcePath, when Resource is empty, makes the resource the artifact at this path of the event's
+	// repository ("artifact:<repository id>:<path>"), for events that know the repository only by name.
+	ResourcePath string
+	// Coalesce, if positive, drops the event for a webhook that already has a delivery of the same type, resource
+	// and CoalesceKey (the data's digest) that is pending or running, or was queued less than Coalesce ago.
+	Coalesce    time.Duration
+	CoalesceKey string
 	// Data is the event's own part of the payload.
 	Data any
 }
@@ -368,16 +408,23 @@ func (s *Service) Emit(ctx context.Context, tx pgx.Tx, e Event) error {
 	_, err = tx.Exec(ctx, `WITH r AS (
 			SELECT id, name FROM repositories
 			WHERE ((id = $1::bigint AND $1 <> 0) OR ($1 = 0 AND name = $2::text)) AND (NOT $6::boolean OR kind = 'local')
-		), ev AS (SELECT gen_random_uuid() AS id)
+		), ev AS (SELECT gen_random_uuid() AS id),
+		k AS (SELECT coalesce(nullif($4::text, ''), 'artifact:' || (SELECT id FROM r) || ':' || $8::text) AS resource)
 		INSERT INTO webhook_deliveries (webhook_id, event, resource, payload)
-		SELECT w.id, $3::text, $4::text, jsonb_strip_nulls(jsonb_build_object('id', ev.id, 'event', $3::text,
+		SELECT w.id, $3::text, k.resource, jsonb_strip_nulls(jsonb_build_object('id', ev.id, 'event', $3::text,
 			'occurredAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'repository', r.name)) ||
 			jsonb_build_object('data', $5::jsonb)
-		FROM webhooks w CROSS JOIN ev LEFT JOIN r ON true
+		FROM webhooks w CROSS JOIN ev CROSS JOIN k LEFT JOIN r ON true
 		WHERE w.enabled AND ($3 = ANY(w.events) OR '*' = ANY(w.events))
 		  AND (NOT $7::boolean OR r.id IS NOT NULL)
-		  AND (w.repository_id IS NULL OR w.repository_id = r.id)`,
-		e.RepositoryID, e.Repository, e.Type, e.Resource, data, e.LocalOnly, byRepo)
+		  AND (w.repository_id IS NULL OR w.repository_id = r.id)
+		  AND k.resource IS NOT NULL
+		  AND NOT ($9::float8 > 0 AND EXISTS (SELECT 1 FROM webhook_deliveries x
+			WHERE x.webhook_id = w.id AND x.resource = k.resource AND x.event = $3::text
+			  AND coalesce(x.payload->'data'->>'digest', '') = $10::text
+			  AND (x.state IN ('pending', 'running') OR x.created_at > now() - make_interval(secs => $9::float8))))`,
+		e.RepositoryID, e.Repository, e.Type, e.Resource, data, e.LocalOnly, byRepo, e.ResourcePath,
+		e.Coalesce.Seconds(), e.CoalesceKey)
 	if err != nil {
 		return fmt.Errorf("queue webhook deliveries: %w", err)
 	}
@@ -420,6 +467,7 @@ var _ artifact.Hook = (*Service)(nil)
 // BlockedData is the data of download.blocked.
 type BlockedData struct {
 	Path       string   `json:"path"`
+	Digest     string   `json:"digest,omitempty"`
 	PURL       string   `json:"purl,omitempty"`
 	Severity   string   `json:"severity"`
 	Advisories []string `json:"advisories"`
@@ -427,11 +475,18 @@ type BlockedData struct {
 	Actor      string   `json:"actor,omitempty"`
 }
 
-// DownloadBlockedTx queues download.blocked. It runs in the transaction that records the event in the
-// vulnerability event log (there is no other transaction: a blocked download changes nothing).
+// BlockedCoalesce is the window in which repeated blocked downloads of one artifact are announced once per
+// webhook: anyone may repeat a download of a public repository, and every repetition is in the vulnerability
+// event log anyway.
+const BlockedCoalesce = 5 * time.Minute
+
+// DownloadBlockedTx queues download.blocked, at most once per webhook, artifact and content while one is pending
+// or within BlockedCoalesce. It runs in the transaction that records the event in the vulnerability event log
+// (there is no other transaction: a blocked download changes nothing). Its resource is the artifact's, so it is
+// ordered with the artifact's uploads and deletions.
 func (s *Service) DownloadBlockedTx(ctx context.Context, tx pgx.Tx, repository string, d BlockedData) error {
-	return s.Emit(ctx, tx, Event{Type: DownloadBlocked, Repository: repository,
-		Resource: "artifact:" + repository + ":" + d.Path, Data: d})
+	return s.Emit(ctx, tx, Event{Type: DownloadBlocked, Repository: repository, ResourcePath: d.Path, Data: d,
+		Coalesce: BlockedCoalesce, CoalesceKey: d.Digest})
 }
 
 // ReleaseData is the data of release.created.

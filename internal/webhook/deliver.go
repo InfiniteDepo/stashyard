@@ -65,8 +65,11 @@ type Options struct {
 	MaxAttempts int
 	// BackoffBase and BackoffMax bound the delay before a retry (export.Backoff: exponential, with jitter).
 	BackoffBase, BackoffMax time.Duration
-	// AllowedNetworks may be reached although they are blocked by default (loopback, private, link-local).
-	AllowedNetworks []netip.Prefix
+	// AllowedNetworks may be reached by global webhooks although they are blocked by default (loopback, private,
+	// link-local), and RepositoryAllowedNetworks by repository webhooks, which repository managers configure.
+	AllowedNetworks, RepositoryAllowedNetworks []netip.Prefix
+	// AllowInsecureHTTP lets http:// URLs reach any allowed address, not only the allowed networks.
+	AllowInsecureHTTP bool
 	// ShutdownGrace is how long running deliveries may continue after Run's context ends.
 	ShutdownGrace time.Duration
 	Logger        *slog.Logger
@@ -74,12 +77,21 @@ type Options struct {
 
 // Service stores webhooks, queues their deliveries and makes them.
 type Service struct {
-	pool   *pgxpool.Pool
-	box    *secret.Box
-	opts   Options
-	guard  Guard
-	client *http.Client
-	wake   chan struct{}
+	pool *pgxpool.Pool
+	box  *secret.Box
+	opts Options
+	// global and repo are the guards of global and repository webhooks, and globalClient and repoClient their
+	// HTTP clients.
+	global, repo             Guard
+	globalClient, repoClient *http.Client
+	wake                     chan struct{}
+}
+
+func (s *Service) guardFor(global bool) Guard {
+	if global {
+		return s.global
+	}
+	return s.repo
 }
 
 // New returns a Service. Call Emit (or use it as the artifact store's hook) in the transactions of changes, and
@@ -112,9 +124,12 @@ func New(pool *pgxpool.Pool, box *secret.Box, opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	g := Guard{Allowed: opts.AllowedNetworks}
-	return &Service{pool: pool, box: box, opts: opts, guard: g, client: g.Client(opts.Timeout),
-		wake: make(chan struct{}, 1)}
+	g := Guard{Allowed: opts.AllowedNetworks, AllowInsecureHTTP: opts.AllowInsecureHTTP,
+		Setting: "webhooks.allowedNetworks"}
+	r := Guard{Allowed: opts.RepositoryAllowedNetworks, AllowInsecureHTTP: opts.AllowInsecureHTTP,
+		Setting: "webhooks.repositoryAllowedNetworks"}
+	return &Service{pool: pool, box: box, opts: opts, global: g, repo: r, globalClient: g.Client(opts.Timeout),
+		repoClient: r.Client(opts.Timeout), wake: make(chan struct{}, 1)}
 }
 
 // Kick wakes an idle worker on this node.
@@ -193,6 +208,9 @@ func (s *Service) claim(ctx context.Context) (claimed, bool, error) {
 }
 
 var (
+	// errNotAllowedPublic is what the delivery log records for a refused address.
+	errNotAllowedPublic = fmt.Errorf("%w (the url's host is, or resolves to, an address outside the allowed networks, "+
+		"or is http:// outside them; see the webhooks settings)", ErrAddressNotAllowed)
 	errLeaseLost = errors.New("webhook delivery lease lost")
 	errShutdown  = errors.New("node shutting down")
 )
@@ -262,7 +280,9 @@ const maxResponse = 64 << 10
 // deliver makes one attempt: it posts the signed payload to the webhook's URL.
 func (s *Service) deliver(ctx context.Context, c claimed) (result, error) {
 	var url, sealed string
-	err := s.pool.QueryRow(ctx, "SELECT url, secret FROM webhooks WHERE id = $1", c.WebhookID).Scan(&url, &sealed)
+	var global bool
+	err := s.pool.QueryRow(ctx, "SELECT url, secret, repository_id IS NULL FROM webhooks WHERE id = $1", c.WebhookID).
+		Scan(&url, &sealed, &global)
 	if err != nil {
 		return result{}, err // a deleted webhook takes its deliveries with it, so this is a database error
 	}
@@ -271,7 +291,7 @@ func (s *Service) deliver(ctx context.Context, c claimed) (result, error) {
 		return result{}, jobs.Permanent(fmt.Errorf("open the webhook secret: %w", err))
 	}
 	ts := time.Now().Unix()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(c.Payload))
+	req, err := http.NewRequestWithContext(withScheme(ctx, url), http.MethodPost, url, bytes.NewReader(c.Payload))
 	if err != nil {
 		return result{}, jobs.Permanent(err)
 	}
@@ -282,11 +302,19 @@ func (s *Service) deliver(ctx context.Context, c claimed) (result, error) {
 	req.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
 	req.Header.Set(HeaderSignature, Sign(key, ts, c.DeliveryID, c.Payload))
 	start := time.Now()
-	resp, err := s.client.Do(req)
+	client := s.repoClient
+	if global {
+		client = s.globalClient
+	}
+	resp, err := client.Do(req)
 	res := result{duration: time.Since(start)}
 	if err != nil {
 		if errors.Is(err, ErrAddressNotAllowed) {
-			return res, jobs.Permanent(err)
+			// The delivery log is shown to repository managers: it says only that the address is not allowed, not
+			// which address the name resolved to. The details go to the server log.
+			s.opts.Logger.Warn("webhook delivery refused: address not allowed", "webhook", c.WebhookID,
+				"delivery", c.DeliveryID, "err", Redact(err))
+			return res, jobs.Permanent(errNotAllowedPublic)
 		}
 		return res, err
 	}

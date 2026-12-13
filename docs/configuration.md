@@ -126,7 +126,9 @@ webhooks:                         # deliveries of repository events to webhooks 
   timeout: 10s                    # STASHYARD_WEBHOOK_TIMEOUT: one attempt: connect, send, and the receiver's answer
   lease: 1m                       # STASHYARD_WEBHOOK_LEASE: a silent node's running deliveries move to another node after this
   retention: 720h                 # STASHYARD_WEBHOOK_RETENTION: how long finished deliveries stay in the delivery log
-  allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks webhooks may reach
+  allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks global webhooks may reach
+  repositoryAllowedNetworks: []   # STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: the same for repository webhooks
+  allowInsecureHTTP: false        # STASHYARD_WEBHOOK_ALLOW_INSECURE_HTTP: allow http:// outside the allowed networks
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
@@ -695,7 +697,7 @@ repository (it receives that repository's events; managed by whoever may manage 
 | `artifact.uploaded` | a file is stored at a new path of a local repository (also a file restored from the trash) | `path`, `digest`, `size`, `contentType`, `uploadedBy` |
 | `artifact.overwritten` | new content replaces a file of a local repository | as `artifact.uploaded` |
 | `artifact.deleted` | a file of a local repository is deleted, by a user or by cleanup | `path` |
-| `download.blocked` | the vulnerability gate refuses a download | `path`, `purl`, `severity`, `advisories`, `rules`, `actor` |
+| `download.blocked` | the vulnerability gate refuses a download (coalesced, see below) | `path`, `digest`, `purl`, `severity`, `advisories`, `rules`, `actor` |
 | `release.created` | a release of a virtual repository is created | `name`, `description`, `createdBy`, `artifactCount`, `artifacts` (the first 100; `artifactsTruncated` when there are more) |
 | `user.disabled` | a user is disabled (by an administrator, LDAP sync or configuration as code); global webhooks only | `username` |
 
@@ -717,9 +719,12 @@ The signed string is the timestamp, a dot, the delivery id, a dot and the raw bo
 refuse a timestamp more than five minutes from their clock, which stops a captured request from being replayed
 later; keeping the delivery ids they have seen for that window stops replays within it too.
 
-**Secrets.** Each webhook has a secret of 16-256 characters, given when it is created. It is stored encrypted with
-`secrets.key` (so webhooks need one) and never returned by the API; to rotate it, send a new `secret` with the
-update, and leave it out to keep the current one.
+**Secrets.** Each webhook has a secret of 16-256 characters. Give one when creating the webhook, or leave it out
+and Stashyard generates one (32 random bytes, hex) and returns it in the creation response, the only time it is
+shown. It is stored encrypted with `secrets.key` (so webhooks need one) and never returned otherwise. To rotate
+it, send a new `secret` with an update; leave it out to keep the current one. Changing a webhook's `url` requires
+a new `secret` in the same update (400 otherwise): otherwise anyone who may edit the webhook could point it, with
+its pending deliveries, at a server of their own and collect requests signed with a secret the receiver trusts.
 
 **Guarantees.** An upload, overwrite or deletion, a release and disabling a user queue their deliveries in the
 database transaction that commits the change, so a committed change is never left unannounced, whichever node
@@ -732,7 +737,13 @@ after `webhooks.lease` and another node sends it again, with the same delivery i
 the database to renew its lease for a whole `webhooks.lease` stops its delivery. Deliveries of one webhook and one
 resource (an artifact path, a release, a user) are made in order: a later one waits while an earlier one is
 pending or being retried, and goes ahead once the earlier one succeeded or failed for good. Different resources
-do not wait for each other. An answer other than 2xx, or none within `webhooks.timeout`, is retried with
+do not wait for each other. `download.blocked` uses the artifact's resource, so it is ordered with the artifact's
+uploads and deletions.
+
+**Repeated blocked downloads.** Anyone may repeat a download of a public repository, so `download.blocked` is
+coalesced: a webhook gets at most one per artifact (repository, path and content digest) while one is pending or
+being delivered, and then at most one every 5 minutes. Every blocked download is still in the vulnerability event
+log (`GET /api/v1/vulnerabilities/events`). An answer other than 2xx, or none within `webhooks.timeout`, is retried with
 exponential backoff and jitter; after `webhooks.maxAttempts` the delivery is marked failed. Deliveries to an
 address that is not allowed (below) fail at once.
 
@@ -743,13 +754,25 @@ succeeded or failed, can be redelivered (`POST .../deliveries/{delivery}/redeliv
 with a new delivery id and the same payload, including the event id, after the resource's other pending deliveries.
 Disabling a webhook holds its pending deliveries until it is enabled again; deleting it drops them with its log.
 
-**Network access.** Webhook URLs are `http` or `https`, without credentials (use the signature instead). Stashyard
-refuses to connect to loopback, link-local (where cloud metadata services listen, such as 169.254.169.254),
-private (RFC 1918, unique local IPv6), shared (100.64.0.0/10), multicast and other non-public addresses. The check
-runs on the address actually dialled, after DNS resolution, so a name that resolves to such an address is refused
-too; a literal address is also refused when the webhook is saved. Redirects are not followed (a 3xx answer is a
-failed attempt) and no HTTP proxy is used. To deliver to an internal service, list its network in
-`webhooks.allowedNetworks`, for example `["10.20.0.0/16"]`: only the listed networks are opened.
+**Network access.** Webhook URLs are `https`, without credentials (use the signature instead), and their host is
+a DNS name, a dotted-decimal IPv4 address or an IPv6 address (numeric forms such as `2130706433` or `0x7f.1` are
+refused). Stashyard refuses to connect to loopback, link-local (where cloud metadata services listen, such as
+169.254.169.254), private (RFC 1918, unique local and site-local IPv6), shared (100.64.0.0/10), multicast and
+other non-public addresses, including IPv6 forms that embed an IPv4 address. The check runs on the address
+actually dialled, after DNS resolution, so a name that resolves to such an address is refused too; a literal
+address is also refused when the webhook is saved. Redirects are not followed (a 3xx answer is a failed attempt)
+and no HTTP proxy is used. A refused delivery's log entry says only that the address is not allowed, not which
+address the name resolved to; the node's log has the details.
+
+To deliver to an internal service, list its network: `webhooks.allowedNetworks` for global webhooks, which only
+administrators manage, and `webhooks.repositoryAllowedNetworks` for repository webhooks, which every manager of a
+repository can point anywhere it allows. Keep the second one empty, or as narrow as possible: a network listed
+only in `allowedNetworks` stays closed to repository managers. Only the listed networks are opened.
+
+`http://` URLs are accepted only for hosts in the webhook's allowed networks, checked when the webhook is saved
+(on every address its name resolves to) and on the dialled address of each delivery: public receivers need
+`https`, so payloads and signatures are not sent in clear text over the internet. `webhooks.allowInsecureHTTP: true`
+lifts that rule (not the address rules).
 
 All webhook changes and redeliveries are in the audit log (`webhook.create`, `webhook.update`, `webhook.delete`,
 `webhook.redeliver`), with the URL's scheme and host only.

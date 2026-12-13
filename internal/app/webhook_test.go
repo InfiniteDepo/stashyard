@@ -81,6 +81,7 @@ func (h *hookReceiver) wait(t *testing.T, n int) []map[string]any {
 
 func allowLoopbackWebhooks(c *config.Config) {
 	c.Webhooks.AllowedNetworks = []string{"127.0.0.0/8"}
+	c.Webhooks.RepositoryAllowedNetworks = []string{"127.0.0.0/8"}
 	c.Webhooks.Backoff = 50 * time.Millisecond
 	c.Webhooks.MaxBackoff = 200 * time.Millisecond
 }
@@ -107,6 +108,25 @@ func TestWebhooksEndToEnd(t *testing.T) {
 	mustDo(t, 201, "POST", a+"/api/v1/webhooks", `{"url":"`+globalHook.srv.URL+`","events":["*"],"secret":"`+hookSecret+`"}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/repositories/product/webhooks",
 		`{"url":"`+repoHook.srv.URL+`/product","events":["release.created"],"secret":"`+hookSecret+`"}`, admin)
+
+	// Without a secret, one is generated and returned once; changing the URL needs a new secret.
+	var gen struct {
+		ID     int64
+		Secret string
+	}
+	mustDo(t, 201, "POST", a+"/api/v1/webhooks", `{"url":"https://registry.example.org/gen","events":["user.disabled"],"enabled":false}`, admin).json(t, &gen)
+	if len(gen.Secret) != 64 {
+		t.Fatalf("generated secret: %q", gen.Secret)
+	}
+	genURL := a + "/api/v1/webhooks/" + strconv.FormatInt(gen.ID, 10)
+	if r := mustDo(t, 200, "GET", genURL, "", admin); bytes.Contains(r.body, []byte(gen.Secret)) {
+		t.Fatal("the generated secret is returned again")
+	}
+	mustDo(t, 400, "PUT", genURL, `{"url":"https://registry.example.org/other","events":["user.disabled"],"enabled":false}`, admin)
+	mustDo(t, 200, "PUT", genURL, `{"url":"https://registry.example.org/other","events":["user.disabled"],"enabled":false,"secret":"`+hookSecret+`"}`, admin)
+	mustDo(t, 204, "DELETE", genURL, "", admin)
+	// Plain http to a host outside the allowed networks is refused.
+	mustDo(t, 400, "POST", a+"/api/v1/webhooks", `{"url":"http://192.0.2.10/hook","events":["*"],"secret":"`+hookSecret+`"}`, admin)
 
 	// Refused: a per-repository webhook for user events, a metadata address, credentials in the URL, a short secret.
 	mustDo(t, 400, "POST", a+"/api/v1/repositories/libs/webhooks", `{"url":"https://registry.example.org/","events":["user.disabled"],"secret":"`+hookSecret+`"}`, admin)

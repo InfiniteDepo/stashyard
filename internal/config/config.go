@@ -290,18 +290,40 @@ type Webhooks struct {
 	Lease time.Duration `yaml:"lease"`
 	// Retention is how long finished deliveries stay in the delivery log.
 	Retention time.Duration `yaml:"retention"`
-	// AllowedNetworks are CIDR networks webhooks may reach although they are blocked by default: loopback,
-	// link-local (cloud metadata), private and other non-public addresses.
+	// AllowedNetworks are CIDR networks global webhooks (administrators') may reach although they are blocked by
+	// default: loopback, link-local (cloud metadata), private and other non-public addresses.
 	AllowedNetworks []string `yaml:"allowedNetworks"`
+	// RepositoryAllowedNetworks are the same for repository webhooks, which repository managers configure.
+	RepositoryAllowedNetworks []string `yaml:"repositoryAllowedNetworks"`
+	// AllowInsecureHTTP lets http:// webhook URLs reach any address webhooks may reach; without it, http:// is
+	// only for the allowed networks.
+	AllowInsecureHTTP bool `yaml:"allowInsecureHTTP"`
 }
 
 // Networks parses AllowedNetworks.
 func (w Webhooks) Networks() ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(w.AllowedNetworks))
-	for _, s := range w.AllowedNetworks {
+	return parseNetworks("webhooks.allowedNetworks", w.AllowedNetworks)
+}
+
+// RepositoryNetworks parses RepositoryAllowedNetworks.
+func (w Webhooks) RepositoryNetworks() ([]netip.Prefix, error) {
+	return parseNetworks("webhooks.repositoryAllowedNetworks", w.RepositoryAllowedNetworks)
+}
+
+// parseNetworks parses CIDR networks; IPv4-mapped IPv6 networks (::ffff:a.b.c.d/n) become IPv4 ones, as the
+// addresses they are matched against are unmapped.
+func parseNetworks(key string, nets []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(nets))
+	for _, s := range nets {
 		p, err := netip.ParsePrefix(strings.TrimSpace(s))
 		if err != nil {
-			return nil, fmt.Errorf("webhooks.allowedNetworks: %q is not a CIDR network", s)
+			return nil, fmt.Errorf("%s: %q is not a CIDR network", key, s)
+		}
+		if a := p.Addr(); a.Is4In6() {
+			if p.Bits() < 96 {
+				return nil, fmt.Errorf("%s: %q is wider than the IPv4-mapped range", key, s)
+			}
+			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
 		}
 		out = append(out, p.Masked())
 	}
@@ -499,20 +521,21 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	bools := map[string]*bool{
-		"DATABASE_AUTO_MIGRATE":    &cfg.Database.AutoMigrate,
-		"S3_USE_PATH_STYLE":        &cfg.Storage.S3.UsePathStyle,
-		"TRIVY_OFFLINE":            &cfg.Vulnerabilities.Trivy.Offline,
-		"TRIVY_SCAN_ARCHIVES":      &cfg.Vulnerabilities.Trivy.Archives.Enabled,
-		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
-		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
-		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
-		"KEY_USE_NEW_NETWORK":      &cfg.Auth.KeyUse.NewNetwork,
-		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
-		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
-		"METRICS_PUBLIC":           &cfg.Metrics.Public,
-		"LDAP_START_TLS":           &cfg.Auth.LDAP.StartTLS,
-		"LDAP_ALLOW_INSECURE":      &cfg.Auth.LDAP.AllowInsecure,
-		"DATABASE_ENTRA_AUTH":      &cfg.Database.EntraAuth,
+		"DATABASE_AUTO_MIGRATE":       &cfg.Database.AutoMigrate,
+		"S3_USE_PATH_STYLE":           &cfg.Storage.S3.UsePathStyle,
+		"TRIVY_OFFLINE":               &cfg.Vulnerabilities.Trivy.Offline,
+		"TRIVY_SCAN_ARCHIVES":         &cfg.Vulnerabilities.Trivy.Archives.Enabled,
+		"AZURE_CREATE_CONTAINER":      &cfg.Storage.Azure.CreateContainer,
+		"TRUST_PROXY_HEADERS":         &cfg.Server.TrustProxyHeaders,
+		"TOKEN_ALLOW_NON_EXPIRING":    &cfg.Auth.Tokens.AllowNonExpiring,
+		"KEY_USE_NEW_NETWORK":         &cfg.Auth.KeyUse.NewNetwork,
+		"CLEANUP_ENABLED":             &cfg.Cleanup.Enabled,
+		"WEBHOOK_ALLOW_INSECURE_HTTP": &cfg.Webhooks.AllowInsecureHTTP,
+		"METRICS_ENABLED":             &cfg.Metrics.Enabled,
+		"METRICS_PUBLIC":              &cfg.Metrics.Public,
+		"LDAP_START_TLS":              &cfg.Auth.LDAP.StartTLS,
+		"LDAP_ALLOW_INSECURE":         &cfg.Auth.LDAP.AllowInsecure,
+		"DATABASE_ENTRA_AUTH":         &cfg.Database.EntraAuth,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -565,9 +588,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	lists := map[string]*[]string{
-		"OSV_FEEDS":                &cfg.Vulnerabilities.OSV.Feeds,
-		"VULN_SEVERITIES":          &cfg.Vulnerabilities.Policy.Severities,
-		"WEBHOOK_ALLOWED_NETWORKS": &cfg.Webhooks.AllowedNetworks,
+		"OSV_FEEDS":                           &cfg.Vulnerabilities.OSV.Feeds,
+		"VULN_SEVERITIES":                     &cfg.Vulnerabilities.Policy.Severities,
+		"WEBHOOK_ALLOWED_NETWORKS":            &cfg.Webhooks.AllowedNetworks,
+		"WEBHOOK_REPOSITORY_ALLOWED_NETWORKS": &cfg.Webhooks.RepositoryAllowedNetworks,
 	}
 	for key, dst := range lists {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -739,6 +763,9 @@ func (c Config) Validate() error {
 			"least 1s and webhooks.retention at least 1h"))
 	}
 	if _, err := c.Webhooks.Networks(); err != nil {
+		errs = append(errs, err)
+	}
+	if _, err := c.Webhooks.RepositoryNetworks(); err != nil {
 		errs = append(errs, err)
 	}
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {

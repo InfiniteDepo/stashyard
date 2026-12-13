@@ -50,6 +50,8 @@ CREATE INDEX webhook_deliveries_due ON webhook_deliveries (run_at, id) WHERE sta
 -- Ordering per webhook and resource.
 CREATE INDEX webhook_deliveries_resource ON webhook_deliveries (webhook_id, resource, id)
     WHERE state IN ('pending', 'running');
+-- Coalescing repeated download.blocked events of one artifact.
+CREATE INDEX webhook_deliveries_recent ON webhook_deliveries (webhook_id, resource, event, created_at);
 -- The delivery log of a webhook, newest first.
 CREATE INDEX webhook_deliveries_log ON webhook_deliveries (webhook_id, id);
 -- Pruning finished deliveries.

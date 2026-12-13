@@ -13,7 +13,9 @@ The secret signs every delivery; your receiver checks the signature with it. Use
 SECRET=$(openssl rand -hex 32)
 ```
 
-Stashyard stores it encrypted (it needs `secrets.key`) and never shows it again.
+Stashyard stores it encrypted (it needs `secrets.key`) and never shows it again. You can also leave `secret` out
+when creating the webhook: Stashyard then generates one and returns it in the response, once. Changing the
+webhook's URL later needs a new secret in the same update.
 
 ## 2. Create the webhook
 
@@ -34,10 +36,11 @@ curl -H "Authorization: Bearer $TOKEN" -X POST https://registry.example.org/api/
   "url": "https://siem.example.org/stashyard", "events": ["*"], "secret": "'"$SECRET"'"}'
 ```
 
-The URL must be reachable on a public address. If the receiver is on an internal network, an administrator lists
-that network in `webhooks.allowedNetworks` (for example `STASHYARD_WEBHOOK_ALLOWED_NETWORKS=10.20.0.0/16`); loopback,
-link-local and private addresses are refused otherwise, also when a host name resolves to one. Redirects are not
-followed, so give the final URL.
+The URL must be `https` on a public address. If the receiver is on an internal network, an administrator lists
+that network in `webhooks.allowedNetworks` for global webhooks (for example
+`STASHYARD_WEBHOOK_ALLOWED_NETWORKS=10.20.0.0/16`) or in `webhooks.repositoryAllowedNetworks` for repository
+webhooks; loopback, link-local and private addresses are refused otherwise, also when a host name resolves to
+one. Inside an allowed network, `http://` is accepted too. Redirects are not followed, so give the final URL.
 
 ## 3. Verify deliveries in the receiver
 
