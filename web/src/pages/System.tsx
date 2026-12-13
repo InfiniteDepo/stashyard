@@ -9,6 +9,7 @@ import { bytes, date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
 import { TokenPolicyEditor } from "./ServerSettings";
+import { WebhooksPanel } from "./Webhooks";
 import type { AuditEntry, JobQueue, Node, Repository, StorageUsage, SystemInfo } from "../types";
 
 export function System({ tab }: { tab: string }) {
@@ -19,6 +20,7 @@ export function System({ tab }: { tab: string }) {
     ["jobs", "Jobs", "/system/jobs"],
     ["cleanup", "Cleanup policies", "/system/cleanup"],
     ["keys", "API key policy", "/system/keys"],
+    ["webhooks", "Webhooks", "/system/webhooks"],
     ["audit", "Audit log", "/system/audit"],
   ];
   return (
@@ -29,6 +31,7 @@ export function System({ tab }: { tab: string }) {
       {tab === "jobs" && <Jobs />}
       {tab === "cleanup" && <CleanupPolicies />}
       {tab === "keys" && <TokenPolicyEditor />}
+      {tab === "webhooks" && <WebhooksPanel />}
       {tab === "audit" && <Audit />}
     </Page>
   );

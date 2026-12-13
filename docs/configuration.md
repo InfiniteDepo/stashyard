@@ -710,8 +710,8 @@ virtual repository's uploads count toward its default deploy target's).
 
 Webhooks send repository events to HTTP endpoints, as signed JSON `POST` requests. A webhook belongs to one
 repository (it receives that repository's events; managed by whoever may manage the repository) or is global
-(every event; administrators only). Create them through the API (`/api/v1/repositories/{name}/webhooks` and
-`/api/v1/webhooks`); the node settings are under `webhooks` above. The how-to
+(every event; administrators only). Create them in the web portal (a repository's Webhooks tab, and System →
+Webhooks) or through the API (`/api/v1/repositories/{name}/webhooks` and `/api/v1/webhooks`); the node settings are under `webhooks` above. The how-to
 [Send repository events to webhooks](how-to/webhooks.md) has a walkthrough and receiver code.
 
 | Event | When | `data` |
