@@ -15,6 +15,7 @@ func TestPortalAPI(t *testing.T) {
 	createRepo(t, a, `{"name":"libs","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"other","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"dev","password":"`+userPW+`"}`, admin)
+	quickPasswords(t, nodes[0], "dev")
 	dev := map[string]string{"Authorization": "Basic " + basic("dev", userPW)}
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"team-a","repositories":["libs"],"paths":["team-a/**"],
 		"grants":[{"user":"dev","actions":["read","deploy"]}]}`, admin)

@@ -318,7 +318,8 @@ func TestAuthMatrix(t *testing.T) {
 		}
 	}
 
-	a := cluster(t, 1)[0].url
+	nd := cluster(t, 1)[0]
+	a := nd.url
 	createRepo(t, a, `{"name":"priv","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "PUT", a+"/generic/priv/f.txt", "content", admin)
@@ -326,6 +327,7 @@ func TestAuthMatrix(t *testing.T) {
 	for _, u := range []string{"reader", "deployer", "nobody"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
+	quickPasswords(t, nd, "reader", "deployer", "nobody")
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-read","repositories":["priv"],
 		"grants":[{"user":"reader","actions":["read"]}]}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-deploy","repositories":["priv"],

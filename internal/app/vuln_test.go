@@ -133,6 +133,7 @@ func TestVulnerabilityGate(t *testing.T) {
 	exp := time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	excBody := `{"repository":"js","package":"pkg:npm/lodash","versions":"<4.17.21","advisories":["GHSA-35jh-r3h4-6jhm"],
 		"reason":"only used in tests","expiresAt":"` + exp + `"}`
+	quickPasswords(t, nodes[0], "dev", "sec")
 	devAuth := map[string]string{"Authorization": "Basic " + basic("dev", userPW)}
 	secAuth := map[string]string{"Authorization": "Basic " + basic("sec", userPW)}
 	mustDo(t, 403, "POST", a+"/api/v1/vulnerabilities/exceptions", excBody, devAuth)
