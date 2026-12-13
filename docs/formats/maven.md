@@ -166,6 +166,12 @@ for every file and for the generated metadata; uploaded checksums are compared w
 fails the deploy with `400`. A deploy may also send `X-Checksum-Sha1`, `X-Checksum-Md5` or `X-Checksum-Sha256`
 headers, which are verified before the file is stored.
 
+Maven 3.10 and later fetch a repository's prefix file (`.meta/prefixes.txt`) and ask that repository only for paths
+under the prefixes it lists. A remote serves its upstream's (Maven Central publishes one). A virtual repository
+answers `404` for it and its checksums, so clients ask it for every path: a member's list covers that member only, and
+serving one would make clients refuse what the other members hold (an androidx artifact behind a virtual repository
+of Maven Central and Google Maven).
+
 ## Vulnerability gate
 
 Every file of a version carries its package URL (`pkg:maven/<groupId>/<artifactId>@<version>`; a snapshot build
