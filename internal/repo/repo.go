@@ -100,7 +100,8 @@ type OverwriteRule struct {
 
 // CanOverwrite reports whether an upload may replace the artifact stored at path: the first overwrite rule whose
 // pattern matches decides, and AllowOverwrite decides for paths no rule matches. Uploading the same content again
-// is never an overwrite, and formats keep the rules of their protocols above this (docs/how-to/overwrite-rules.md).
+// is not an overwrite, except in npm, where an immutable version is published once even with the same tarball, as
+// on the npm registry; formats keep the rules of their protocols above this (docs/how-to/overwrite-rules.md).
 func (l *LocalConfig) CanOverwrite(path string) bool {
 	if l == nil {
 		return false

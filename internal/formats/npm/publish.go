@@ -315,8 +315,8 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 			return fmt.Errorf("tarball of %s: %w", v, err)
 		}
 		if !rp.Local.CanOverwrite(tarballPath(name, v)) {
-			// The same tarball again is a retried publish, not a republish: it is stored unchanged below.
-			if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, v)); err == nil && cur.Digest != att.upload.Digest {
+			// A version is published once, as on the npm registry: even the same tarball again is refused.
+			if _, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, v)); err == nil {
 				return republished(name, v)
 			}
 		}
@@ -332,8 +332,9 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		published := &now
 		if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); err == nil && cur.Digest == s.att.upload.Digest &&
 			cur.PublishedAt != nil {
-			// The same tarball again (a client retrying a publish whose commit it never saw acknowledged): it keeps
-			// its publish time, so that the same file is stored again unchanged and nothing is recorded twice.
+			// The same tarball again (where overwrites are allowed; a client retrying a publish whose commit it never
+			// saw acknowledged): it keeps its publish time, so that the same file is stored again unchanged and
+			// nothing is recorded twice.
 			published = cur.PublishedAt
 		}
 		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
@@ -341,12 +342,7 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: published},
 			UploadedBy: actor,
 		}); errors.Is(err, artifact.ErrExists) {
-			// Stored meanwhile, or the same tarball with another version document where overwrites are not allowed:
-			// the same tarball is kept as it is, other content is a republish.
-			if cur, gerr := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); gerr != nil || cur.Digest != s.att.upload.Digest {
-				return republished(name, s.version)
-			}
-			continue
+			return republished(name, s.version) // published meanwhile by another request
 		} else if err != nil {
 			return err
 		}

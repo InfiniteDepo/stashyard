@@ -122,7 +122,7 @@ func TestOverwriteRules(t *testing.T) {
 	})
 
 	t.Run("same content", func(t *testing.T) {
-		// Overwrites allowed by default, releases immutable: the same bytes again are a retry, never a conflict.
+		// Overwrites allowed by default, releases immutable: the same bytes again are a retry, not a conflict.
 		createRepo(t, a, `{"name":"same-files","format":"generic","kind":"local","local":{"allowOverwrite":true,
 			"overwriteRules":[{"pattern":"releases/**","allow":false}]}}`)
 		rel := a + "/generic/same-files/releases/x.zip"
@@ -141,8 +141,8 @@ func TestOverwriteRules(t *testing.T) {
 		tgz := []byte("lib tarball")
 		pub := a + "/npm/same-npm/same-lib"
 		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
-		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin) // a retried publish
-		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, nil), admin)
+		// npm is the exception: a version is published once, as on the npm registry, even with the same tarball.
+		mustDo(t, 409, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
 		mustDo(t, 409, "PUT", pub, npmPublish("same-lib", "1.0.0", []byte("other tarball"), nil), admin)
 		if r := mustDo(t, 200, "GET", pub+"/-/same-lib-1.0.0.tgz", "", admin); string(r.body) != string(tgz) {
 			t.Errorf("tarball = %q", r.body)

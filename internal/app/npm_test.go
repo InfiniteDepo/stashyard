@@ -110,8 +110,7 @@ func TestNpmRegistry(t *testing.T) {
 	tgz := []byte("my-lib 1.0.0 tarball")
 	mustDo(t, 401, "PUT", a+"/npm/js/my-lib", npmPublish("my-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), nil)
 	mustDo(t, 201, "PUT", a+"/npm/js/my-lib", npmPublish("my-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
-	mustDo(t, 201, "PUT", b+"/npm/js-local/my-lib", npmPublish("my-lib", "1.0.0", tgz, nil), admin) // the same tarball: a retry
-	mustDo(t, 409, "PUT", b+"/npm/js-local/my-lib", npmPublish("my-lib", "1.0.0", []byte("other tarball"), nil), admin)
+	mustDo(t, 409, "PUT", b+"/npm/js-local/my-lib", npmPublish("my-lib", "1.0.0", tgz, nil), admin)
 	bad := strings.Replace(npmPublish("my-lib", "1.0.1", tgz, nil), base64.StdEncoding.EncodeToString(tgz),
 		base64.StdEncoding.EncodeToString([]byte("other bytes")), 1)
 	mustDo(t, 400, "PUT", a+"/npm/js-local/my-lib", bad, admin)

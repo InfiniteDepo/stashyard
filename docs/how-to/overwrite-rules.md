@@ -22,9 +22,11 @@ Without rules, nothing changes: `allowOverwrite` decides as before. Put the narr
 `[{pattern: "nightly/**", allow: true}, {pattern: "nightly/keep/**", allow: false}]` the second rule never decides,
 because the first already matches everything under `nightly/`.
 
-**The same content again is never an overwrite.** Uploading exactly what is stored (a retried upload or deploy, a
+**The same content again is not an overwrite.** Uploading exactly what is stored (a retried upload or deploy, a
 tag pushed again with the manifest it already names) succeeds whatever the rules say, so retries after a dropped
-connection or a failover always work. Rules only decide whether *different* content may replace a file.
+connection or a failover always work. Rules only decide whether *different* content may replace a file. **npm is
+the exception:** where a version's tarball is immutable, a version is published once, as on the npm registry, and
+publishing it again is refused with `409` even with the same tarball.
 
 ## Patterns
 
@@ -49,7 +51,7 @@ What a pattern is matched against depends on the format:
 | Docker/OCI | each tag as `<image>/<tag>`, image names acting as folders (as in cleanup rules) | `**/latest`, `**/v*`, `team/app/dev-*` |
 | Maven | the file's path in the repository layout | `**/*-SNAPSHOT/**`, `com/example/**` |
 | Generic | the file's path | `nightly/**`, `releases/**` |
-| npm | the version's tarball (the same tarball again is a retried publish, which succeeds), `<name>/-/<name>-<version>.tgz` (`@scope/name/-/name-<version>.tgz`) | `@example-org/**` |
+| npm | the version's tarball (where it is immutable, even the same tarball again is refused), `<name>/-/<name>-<version>.tgz` (`@scope/name/-/name-<version>.tgz`) | `@example-org/**` |
 | every other format | the path the package file is stored at, as the portal's browser shows it (Helm `<chart>/<chart>-<version>.tgz`, Cargo `<crate>/<version>/<crate>-<version>.crate`, PyPI `<project>/<file>`) | `<chart>/*-rc*.tgz` |
 
 ## Rules that overwrite rules cannot change

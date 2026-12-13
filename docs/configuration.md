@@ -722,7 +722,7 @@ A local repository's `local.allowOverwrite` (default `false`) decides whether an
 artifact; `local.overwriteRules` decides it for the paths or Docker tags its patterns match, set through the API,
 the portal's repository form or [configuration as code](config-as-code.md). The rules are tried in order and the
 first whose pattern matches decides; `allowOverwrite` decides for paths no rule matches. The same content uploaded
-again is never refused. The how-to [Overwrite and immutability rules](how-to/overwrite-rules.md) has the pattern
+again is not refused, except in npm, where an immutable version is published once, as on the npm registry. The how-to [Overwrite and immutability rules](how-to/overwrite-rules.md) has the pattern
 syntax, what each format's rules match, and the format rules they cannot change.
 
 ```yaml

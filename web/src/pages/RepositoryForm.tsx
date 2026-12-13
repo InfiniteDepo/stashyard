@@ -762,7 +762,7 @@ function OverwriteRules({
         {format === "docker"
           ? "Docker rules match <image>/<tag>."
           : "Patterns match paths in the repository; ** matches any number of folders."}{" "}
-        The same content again is always accepted.
+        The same content again is accepted, except in npm, where a version is published once.
       </p>
       <ol className="plain">
         {rules.map((r, i) => {
