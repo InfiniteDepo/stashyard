@@ -64,12 +64,27 @@ export interface Repository {
     include?: string[];
     exclude?: string[];
     distribution?: string;
+    /** Hosts besides the upstream's that files may be fetched from (PyPI, npm, Go, Composer, pub). */
+    fileHosts?: string[];
+    /** Go only: verifier keys of the checksum databases named in fileHosts. */
+    sumdbKeys?: string[];
+    /** Docker only: get registry credentials from a cloud identity. Holds no secrets: those are the password. */
+    cloudAuth?: CloudAuth;
   };
   virtual?: { members: string[]; defaultDeploy?: string };
   vulnerabilities?: VulnPolicy;
   cleanup?: CleanupPolicy;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** How a docker remote gets registry credentials from Amazon ECR or Azure Container Registry. */
+export interface CloudAuth {
+  type: "ecr" | "acr";
+  region?: string;
+  roleARN?: string;
+  externalID?: string;
+  tenantID?: string;
 }
 
 /** An Azure Blob container or S3 bucket that uploads to a generic local repository are copied to. */

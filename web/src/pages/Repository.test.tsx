@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionContext } from "../auth";
 import type { Me, Repository } from "../types";
 import { RepositoryPage } from "./Repository";
+import { RepositoryForm } from "./RepositoryForm";
 
 const me = { username: "dev", displayName: "Dev", admin: false, groups: [] } as unknown as Me;
 
@@ -73,5 +75,62 @@ describe("Repository webhooks tab", () => {
     await act(async () => answer(new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })));
     expect(await screen.findByText("There is no such section.")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Webhooks" })).toBeNull();
+  });
+});
+
+describe("Repository settings tab", () => {
+  it("sends back the settings it does not change when another one is edited", async () => {
+    const stored = {
+      name: "acr-cache",
+      format: "docker",
+      kind: "remote",
+      anonymousRead: false,
+      remote: {
+        url: "https://example.azurecr.io",
+        passwordSet: false,
+        offline: false,
+        fileHosts: ["blobs.example.org"],
+        sumdbKeys: ["kept"],
+        cloudAuth: { type: "acr", tenantID: "example-tenant" },
+        futureRemote: "kept",
+      },
+      futureSetting: { kept: true },
+      cleanup: { enabled: true, default: { action: "cleanup", notDownloadedFor: "90d" } },
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    } as unknown as Repository;
+    let body: unknown;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/system/info") return json({ formats: ["docker"] });
+      if (url === "/api/v1/repositories" && !init?.method) return json({ repositories: [stored] });
+      if (url === "/api/v1/repositories/acr-cache" && init?.method === "PUT") {
+        body = JSON.parse(String(init.body));
+        return json(body);
+      }
+      return json({ error: "not found" }, 404);
+    });
+    render(<RepositoryForm existing={stored} />);
+    expect(screen.getByLabelText("Entra ID tenant")).toHaveValue("example-tenant");
+    await userEvent.type(screen.getByLabelText("Description"), "Azure images");
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(body).toEqual({
+      name: "acr-cache",
+      format: "docker",
+      kind: "remote",
+      description: "Azure images",
+      anonymousRead: false,
+      remote: {
+        url: "https://example.azurecr.io",
+        offline: false,
+        fileHosts: ["blobs.example.org"],
+        sumdbKeys: ["kept"],
+        cloudAuth: { type: "acr", tenantID: "example-tenant" },
+        futureRemote: "kept",
+      },
+      futureSetting: { kept: true },
+      cleanup: { enabled: true, default: { action: "cleanup", notDownloadedFor: "90d" } },
+    });
   });
 });
