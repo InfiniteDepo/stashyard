@@ -95,7 +95,29 @@ type Store struct {
 	blobs     *blob.Store
 	log       *slog.Logger
 	downloads *downloads // shared by the copies With makes
+	hook      Hook
 }
+
+// Change is a committed change of the artifact at a path: new content (Put, Link) or a deletion.
+type Change struct {
+	RepositoryID int64
+	Path         string
+	Deleted      bool
+	// Digest, Size and ContentType describe the new content; empty for a deletion.
+	Digest      string
+	Size        int64
+	ContentType string
+}
+
+// Hook sees every artifact change. InTx runs inside the transaction that commits it, so what it writes commits or
+// rolls back with the change (the export outbox, ADR 0016). Committed runs after the commit.
+type Hook interface {
+	InTx(ctx context.Context, tx pgx.Tx, c Change) error
+	Committed()
+}
+
+// SetHook sets the hook that sees every change. Call it before serving.
+func (s *Store) SetHook(h Hook) { s.hook = h }
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
@@ -198,11 +220,21 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 			}
 			return fmt.Errorf("%w: %s", ErrHeld, path)
 		}
+		if err != nil {
+			return err
+		}
 		a = got
-		return err
+		if s.hook != nil {
+			return s.hook.InTx(ctx, tx, Change{RepositoryID: repoID, Path: path, Digest: got.Digest, Size: got.Size,
+				ContentType: got.ContentType})
+		}
+		return nil
 	})
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
+	}
+	if err == nil && s.hook != nil {
+		s.hook.Committed()
 	}
 	return a, nil
 }
@@ -250,12 +282,26 @@ func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, 
 func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	// The hold and releases are checked by the DELETE itself, which re-reads a row a concurrent hold or release
 	// just changed.
-	tag, err := s.q.Exec(ctx, `DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold
-		AND release_refs = 0`, repoID, path)
+	var deleted bool
+	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold
+			AND release_refs = 0`, repoID, path)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		deleted = true
+		if s.hook != nil {
+			return s.hook.InTx(ctx, tx, Change{RepositoryID: repoID, Path: path, Deleted: true})
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() > 0 {
+	if deleted {
+		if s.hook != nil {
+			s.hook.Committed()
+		}
 		return nil
 	}
 	var held bool

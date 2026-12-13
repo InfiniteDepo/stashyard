@@ -109,6 +109,8 @@ var routeMatrix = map[string]matrixRoute{
 		body: `{"properties":{"k":"v"}}`, note: "needs annotate, which only admins hold here; TestArtifactProperties checks the grant"},
 	"PATCH /api/v1/repositories/{name}/properties": {class: repoManage, path: "/api/v1/repositories/priv/properties?path=f.txt",
 		body: `{"set":{"k":"v"}}`, note: "needs annotate, which only admins hold here; TestArtifactProperties checks the grant"},
+	"GET /api/v1/repositories/{name}/exports":               {class: repoManage},
+	"POST /api/v1/repositories/{name}/exports/retry":        {class: repoManage},
 	"PUT /api/v1/repositories/{name}/legal-hold":            {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
 	"DELETE /api/v1/repositories/{name}/legal-hold":         {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
 	"GET /api/v1/repositories/{name}/releases":              {class: repoRead},

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -87,6 +88,7 @@ type Service struct {
 	log   *slog.Logger
 	kick  func()
 	now   func() time.Time
+	hook  artifact.Hook
 }
 
 // Options configures a Service.
@@ -97,6 +99,8 @@ type Options struct {
 	Logger *slog.Logger
 	// Now is the clock, for tests.
 	Now func() time.Time
+	// Hook sees the deletions and restores, as the artifact store's hook sees uploads and deletions (exports).
+	Hook artifact.Hook
 }
 
 // New returns a Service.
@@ -110,7 +114,8 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 	if opts.Kick == nil {
 		opts.Kick = func() {}
 	}
-	return &Service{pool: pool, repos: repos, audit: opts.Audit, log: opts.Logger, kick: opts.Kick, now: opts.Now}
+	return &Service{pool: pool, repos: repos, audit: opts.Audit, log: opts.Logger, kick: opts.Kick, now: opts.Now,
+		hook: opts.Hook}
 }
 
 // load reads the artifacts of the repository, ordered by id: every one, or those at paths if it is not nil.
@@ -434,6 +439,7 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 		ids[i], updated[i], digests[i], rules[i] = c.ID, c.Updated, c.Digest, c.Rule
 	}
 	var deleted []int64
+	var paths []string
 	var bytes int64
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		// Lock the rows by path first, the order a release locks the rows it pins, so a release created now and
@@ -443,7 +449,7 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 			ORDER BY path FOR UPDATE`, ids, rp.ID); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `WITH c AS (
+		err := tx.QueryRow(ctx, `WITH c AS (
 				SELECT * FROM unnest($1::bigint[], $2::timestamptz[], $3::text[], $4::text[]) AS c(id, updated, digest, rule)
 			), d AS (
 				DELETE FROM artifacts a USING c
@@ -464,9 +470,22 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 					jsonb_build_object('rule', rule, 'run', $9::bigint, 'trash', $6::boolean, 'size', size)
 				FROM d
 			)
-			SELECT coalesce(array_agg(id), '{}'), coalesce(sum(size), 0) FROM d`,
-			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).Scan(&deleted, &bytes)
+			SELECT coalesce(array_agg(id), '{}'), coalesce(array_agg(path), '{}'), coalesce(sum(size), 0) FROM d`,
+			ids, updated, digests, rules, rp.ID, trash, retention.Seconds(), rec.Actor, rec.ID, rp.Name).
+			Scan(&deleted, &paths, &bytes)
+		if err != nil || s.hook == nil {
+			return err
+		}
+		for _, p := range paths {
+			if err := s.hook.InTx(ctx, tx, artifact.Change{RepositoryID: rp.ID, Path: p, Deleted: true}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+	if err == nil && s.hook != nil && len(paths) > 0 {
+		s.hook.Committed()
+	}
 	return deleted, bytes, err
 }
 

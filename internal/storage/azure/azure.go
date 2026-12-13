@@ -49,32 +49,64 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	if cfg.Container == "" {
 		return nil, errors.New("azure storage: container is required")
 	}
-	var (
-		client *azblob.Client
-		err    error
-	)
+	var cc ContainerConfig
 	switch {
 	case cfg.ConnectionString != "":
-		client, err = azblob.NewClientFromConnectionString(cfg.ConnectionString, nil)
+		cc = ContainerConfig{ConnectionString: cfg.ConnectionString, Container: cfg.Container}
 	case cfg.AccountURL != "":
-		cred, cerr := azidentity.NewDefaultAzureCredential(nil)
-		if cerr != nil {
-			return nil, fmt.Errorf("azure storage: credentials: %w", cerr)
-		}
-		client, err = azblob.NewClient(cfg.AccountURL, cred, nil)
+		cc = ContainerConfig{AccountURL: cfg.AccountURL, Container: cfg.Container}
 	default:
 		return nil, errors.New("azure storage: connectionString or accountURL is required")
 	}
+	client, err := NewContainerClient(cc)
 	if err != nil {
 		return nil, fmt.Errorf("azure storage: %w", err)
 	}
-	d := &Driver{container: client.ServiceClient().NewContainerClient(cfg.Container), prefix: cfg.Prefix, blockSize: 8 << 20}
+	d := &Driver{container: client, prefix: cfg.Prefix, blockSize: 8 << 20}
 	if cfg.CreateContainer {
 		if _, err := d.container.Create(ctx, nil); err != nil && !bloberror.HasCode(err, bloberror.ContainerAlreadyExists) {
 			return nil, fmt.Errorf("azure storage: create container: %w", err)
 		}
 	}
 	return d, nil
+}
+
+// ContainerConfig configures a client of one container, for the storage driver and for other Azure Blob
+// destinations (export targets). Set ConnectionString, or AccountURL with at most one of AccountKey (shared key, for
+// the account named Account) and SASToken; with neither, the node's Entra identity (DefaultAzureCredential) is used.
+type ContainerConfig struct {
+	ConnectionString string
+	// AccountURL is e.g. "https://account.blob.core.windows.net".
+	AccountURL string
+	Container  string
+	Account    string
+	AccountKey string
+	// SASToken is a shared access signature without the leading '?'.
+	SASToken string
+}
+
+// NewContainerClient returns a client of one container.
+func NewContainerClient(cfg ContainerConfig) (*container.Client, error) {
+	if cfg.ConnectionString != "" {
+		return container.NewClientFromConnectionString(cfg.ConnectionString, cfg.Container, nil)
+	}
+	u := strings.TrimSuffix(cfg.AccountURL, "/") + "/" + cfg.Container
+	switch {
+	case cfg.AccountKey != "":
+		cred, err := azblob.NewSharedKeyCredential(cfg.Account, cfg.AccountKey)
+		if err != nil {
+			return nil, err
+		}
+		return container.NewClientWithSharedKeyCredential(u, cred, nil)
+	case cfg.SASToken != "":
+		return container.NewClientWithNoCredential(u+"?"+strings.TrimPrefix(cfg.SASToken, "?"), nil)
+	default:
+		cred, err := azidentity.NewDefaultAzureCredential(nil)
+		if err != nil {
+			return nil, fmt.Errorf("credentials: %w", err)
+		}
+		return container.NewClient(u, cred, nil)
+	}
 }
 
 func (d *Driver) blob(key string) (*blockblob.Client, error) {
