@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api, qs } from "../api";
-import { Await, Empty, Page, Table, TextField } from "../components";
+import { api, listLimit, qs } from "../api";
+import { Page, TextField } from "../components";
+import { DataTable } from "../DataTable";
 import { bytes, relative } from "../format";
 import { useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
@@ -16,6 +17,7 @@ export function Search() {
   const property = query.get("property") ?? "";
   const [text, setText] = useState(q);
   const [prop, setProp] = useState(property);
+  // A search needs text of at least 2 characters, or a property filter alone.
   const ready = q.trim().length >= 2 || (q.trim() === "" && property !== "");
   const results = useAsync(
     () =>
@@ -23,7 +25,12 @@ export function Search() {
         ? Promise.resolve({ results: [] as SearchHit[] })
         : api.get<{ results: SearchHit[] }>(
             "/search" +
-              qs({ q: q.trim() || undefined, property: property || undefined, repository: repo, limit: 200 }),
+              qs({
+                q: q.trim() || undefined,
+                property: property || undefined,
+                repository: repo,
+                limit: listLimit,
+              }),
           ),
     [q, property, repo],
   );
@@ -55,43 +62,58 @@ export function Search() {
       </form>
       {repo && <p>Only in repository {repo}.</p>}
       {ready && (
-        <Await state={results}>
-          {(d) =>
-            d.results.length === 0 ? (
-              <Empty>Nothing found for {what}.</Empty>
-            ) : (
-              <Table caption={`Search results for ${what}`}>
-                <thead>
-                  <tr>
-                    <th>Repository</th>
-                    <th>Path</th>
-                    <th className="num">Size</th>
-                    <th>Updated</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.results.map((r) => (
-                    <tr key={r.repository + "/" + r.path}>
-                      <td>
-                        <Link to={`/repositories/${r.repository}`}>{r.repository}</Link>
-                      </td>
-                      <td className="path">
-                        <Link
-                          to={`/repositories/${r.repository}/artifact?path=${encodeURIComponent(r.path)}`}
-                        >
-                          {r.path}
-                        </Link>
-                        {r.purl && <div className="muted">{r.purl}</div>}
-                      </td>
-                      <td className="num">{bytes(r.size)}</td>
-                      <td>{relative(r.updatedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            )
+        <DataTable
+          caption={`Search results for ${what}`}
+          rows={results.data?.results}
+          error={results.error}
+          onRetry={results.reload}
+          rowKey={(r) => r.repository + "/" + r.path}
+          noun={["result", "results"]}
+          empty={`Nothing found for ${what}.`}
+          truncated={
+            results.data?.results.length === listLimit
+              ? `showing the first ${listLimit}; narrow the search`
+              : undefined
           }
-        </Await>
+          columns={[
+            {
+              key: "repository",
+              header: "Repository",
+              sort: (r) => r.repository,
+              cell: (r) => <Link to={`/repositories/${r.repository}`}>{r.repository}</Link>,
+            },
+            {
+              key: "path",
+              header: "Path",
+              wrap: true,
+              sort: (r) => r.path,
+              cell: (r) => (
+                <>
+                  <Link to={`/repositories/${r.repository}/artifact?path=${encodeURIComponent(r.path)}`}>
+                    {r.path}
+                  </Link>
+                  {r.purl && <div className="muted mono">{r.purl}</div>}
+                </>
+              ),
+            },
+            {
+              key: "size",
+              header: "Size",
+              num: true,
+              optional: true,
+              sort: (r) => r.size,
+              cell: (r) => bytes(r.size),
+            },
+            {
+              key: "updated",
+              header: "Updated",
+              optional: true,
+              date: true,
+              sort: (r) => r.updatedAt,
+              cell: (r) => relative(r.updatedAt),
+            },
+          ]}
+        />
       )}
     </Page>
   );

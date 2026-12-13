@@ -4,7 +4,8 @@ import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { Badge } from "../chips";
-import { Await, Check, Empty, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
+import { Await, Check, Notice, Page, SelectField, TextField, confirmed } from "../components";
+import { DataTable, type Column } from "../DataTable";
 import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import type { Token } from "../types";
@@ -20,58 +21,82 @@ function TokenTable({
   onRotate?: (t: Token) => void;
   owner?: boolean;
 }) {
-  if (tokens.length === 0) return <Empty>No API keys.</Empty>;
+  const columns: Column<Token>[] = [
+    {
+      key: "name",
+      header: "Name",
+      sort: (t) => t.name,
+      cell: (t) => (
+        <>
+          {t.name} <span className="muted mono">…{t.hint}</span>
+        </>
+      ),
+    },
+  ];
+  if (owner) columns.push({ key: "owner", header: "Owner", sort: (t) => t.owner, cell: (t) => t.owner });
+  columns.push(
+    {
+      key: "scope",
+      header: "Scope",
+      cell: (t) => (
+        <>
+          {t.repositories.length ? t.repositories.join(", ") : "all repositories"}
+          {t.readOnly && (
+            <>
+              {" "}
+              <Badge icon="eye">read-only</Badge>
+            </>
+          )}
+        </>
+      ),
+    },
+    {
+      key: "expires",
+      header: "Expires",
+      date: true,
+      sort: (t) => t.expiresAt,
+      cell: (t) => (t.expiresAt ? date(t.expiresAt) : "never"),
+    },
+    {
+      key: "used",
+      header: "Last used",
+      optional: true,
+      date: true,
+      sort: (t) => t.lastUsedAt,
+      cell: (t) => (
+        <>
+          {relative(t.lastUsedAt)}
+          {t.lastUsedIP && <div className="muted mono">{t.lastUsedIP}</div>}
+        </>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      hideHeader: true,
+      cell: (t) => (
+        <div className="actions">
+          {onRotate && (
+            <button type="button" onClick={() => onRotate(t)}>
+              Rotate<span className="visually-hidden"> {t.name}</span>
+            </button>
+          )}
+          <button type="button" className="danger" onClick={() => onRevoke(t)}>
+            Revoke<span className="visually-hidden"> {t.name}</span>
+          </button>
+        </div>
+      ),
+    },
+  );
   return (
-    <Table caption="API keys">
-      <thead>
-        <tr>
-          <th>Name</th>
-          {owner && <th>Owner</th>}
-          <th>Scope</th>
-          <th>Expires</th>
-          <th>Last used</th>
-          <th>
-            <span className="visually-hidden">Actions</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {tokens.map((t) => (
-          <tr key={t.id}>
-            <td>
-              {t.name} <span className="muted">…{t.hint}</span>
-            </td>
-            {owner && <td>{t.owner}</td>}
-            <td>
-              {t.repositories.length ? t.repositories.join(", ") : "all repositories"}
-              {t.readOnly && (
-                <>
-                  {" "}
-                  <Badge icon="eye">read-only</Badge>
-                </>
-              )}
-            </td>
-            <td>{t.expiresAt ? date(t.expiresAt) : "never"}</td>
-            <td>
-              {relative(t.lastUsedAt)}
-              {t.lastUsedIP && <div className="muted">{t.lastUsedIP}</div>}
-            </td>
-            <td>
-              <div className="actions">
-                {onRotate && (
-                  <button type="button" onClick={() => onRotate(t)}>
-                    Rotate<span className="visually-hidden"> {t.name}</span>
-                  </button>
-                )}
-                <button type="button" className="danger" onClick={() => onRevoke(t)}>
-                  Revoke<span className="visually-hidden"> {t.name}</span>
-                </button>
-              </div>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </Table>
+    <DataTable
+      caption="API keys"
+      rows={tokens}
+      rowKey={(t) => t.id}
+      noun={["API key", "API keys"]}
+      empty="No API keys."
+      columns={columns}
+    />
   );
 }
 

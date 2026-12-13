@@ -53,6 +53,10 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   return data as T;
 }
 
+/** The page size the portal asks list endpoints for (search, blocked downloads, trash); a full page means there may
+ * be more. */
+export const listLimit = 200;
+
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
