@@ -35,6 +35,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -317,6 +318,10 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 			ec.code = "SIZE_INVALID"
 		case errors.Is(err, blob.ErrTooLarge):
 			ec.code = "SIZE_INVALID"
+		case errors.Is(err, quota.ErrExceeded):
+			// 413 like every format (no client retries a 4xx), with DENIED so docker and containerd print the
+			// message and do not retry.
+			ec = errCode{http.StatusRequestEntityTooLarge, "DENIED", err.Error()}
 		case errors.Is(err, artifact.ErrExists), errors.Is(err, artifact.ErrHeld), errors.Is(err, artifact.ErrInRelease):
 			ec = errCode{http.StatusConflict, "DENIED", err.Error()}
 		case errors.Is(err, remote.ErrAuth), errors.Is(err, remote.ErrUpstream):

@@ -131,6 +131,7 @@ var routeMatrix = map[string]matrixRoute{
 	"GET /api/v1/repositories/{name}/webhooks/{id}/deliveries": {class: repoManage},
 	"POST /api/v1/repositories/{name}/webhooks/{id}/deliveries/{delivery}/redeliver": {class: repoManage,
 		path: "/api/v1/repositories/priv/webhooks/999999/deliveries/999999/redeliver"},
+	"GET /api/v1/repositories/{name}/usage":                 {class: repoRead},
 	"PUT /api/v1/repositories/{name}/legal-hold":            {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
 	"DELETE /api/v1/repositories/{name}/legal-hold":         {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
 	"GET /api/v1/repositories/{name}/releases":              {class: repoRead},
