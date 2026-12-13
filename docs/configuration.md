@@ -59,7 +59,7 @@ auth:
     password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
   bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
-  tokens:                         # API key policy (groups can raise maxLifetime with tokenMaxLifetime)
+  tokens:                         # API key policy (groups can raise maxLifetime with tokenMaxLifetime); editable at run time
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
@@ -118,7 +118,7 @@ remote:
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
   maxLFSObjectSize: 107374182400   # STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE: bytes (100 GiB); caps a Git LFS object from an upstream
 vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities.md)
-  policy:                         # global policy; repositories override parts of it
+  policy:                         # global policy; repositories override parts of it; editable at run time
     mode: block                   # STASHYARD_VULN_MODE: block, report-only, off
     severities: [critical, high]  # STASHYARD_VULN_SEVERITIES (comma-separated)
     fixedOnly: null               # null: true for remote repositories, false otherwise
@@ -599,6 +599,40 @@ exports, and the renamed target starts empty.
 export ran (the deletion reaches only targets with `deletes`), the older content of a file overwritten before its
 export ran, and remote or virtual repositories (a virtual repository's uploads
 are exported by its local default deploy target).
+
+## Settings changed at run time
+
+Two settings can also be changed while the server runs, by an admin in the portal (**System** for the API key
+policy, **Security** for the vulnerability policy), with the API or with [config as code](config-as-code.md):
+
+| Setting | Configuration | API key |
+|---|---|---|
+| Global vulnerability policy | `vulnerabilities.policy` | `vulnerabilityPolicy` |
+| API key policy (`maxLifetime`, `defaultLifetime`, `allowNonExpiring`; `ssoInactivityLimit` stays configuration-only) | `auth.tokens` | `tokenPolicy` |
+
+```sh
+curl -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings
+curl -X PUT -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings/tokenPolicy \
+  -d '{"maxLifetime":"90d","defaultLifetime":"30d","allowNonExpiring":false}'
+curl -X DELETE -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings/tokenPolicy
+```
+
+The configuration gives each setting's default. A value saved this way is stored in PostgreSQL and overrides the
+configuration on every node within moments; changing the configuration file or environment then has no effect
+until the saved value is reset (`DELETE`, or **Reset to configuration** in the portal). The API and the portal show
+where the effective value comes from (`config` or `database`), who saved it and when, and the configured value a
+reset returns to. A node logs at startup which settings are overridden. Every change and reset is recorded in the
+audit log (`settings.update`, `settings.reset`) with the value before and after. A saved value replaces the whole
+setting: send every field. Saving the value already saved changes and records nothing. A setting in the
+[config as code](config-as-code.md) `apply.file` is applied again on every start, replacing a value saved in the
+portal since. Changing a setting does not change existing API keys or past gate decisions.
+
+Every other setting is configuration-only, on purpose. They are infrastructure: the database, storage, listen
+addresses, secrets, single sign-on and LDAP connections, and timeouts. Many are needed before the database can be
+read, a wrong value could lock every admin out or take the server down with no way to fix it from the portal,
+and they belong with the deployment (Helm values, Terraform, the container environment) where they are reviewed
+and versioned with it. Changing one means restarting the nodes; do that one node at a time
+([high availability](#high-availability)).
 
 ## High availability
 

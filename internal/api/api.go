@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
@@ -61,11 +62,13 @@ type Deps struct {
 	Exports *export.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
-	// Tokens is the API key lifetime policy.
-	Tokens iam.TokenPolicy
-	Kick   func()
-	NodeID string
-	Log    *slog.Logger
+	// Tokens returns the current API key lifetime policy.
+	Tokens func() iam.TokenPolicy
+	// Settings holds the settings admins can change at run time; nil leaves out its endpoints.
+	Settings *settings.Store
+	Kick     func()
+	NodeID   string
+	Log      *slog.Logger
 }
 
 type api struct{ Deps }
@@ -93,6 +96,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerReleases(mux)
 	a.registerExports(mux)
 	a.registerSystem(mux)
+	a.registerSettings(mux)
 	a.registerBrowse(mux)
 	a.registerRequests(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

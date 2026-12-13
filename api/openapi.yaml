@@ -839,6 +839,45 @@ paths:
                         lastError: {type: string}
                         createdAt: {type: string, format: date-time}
                         finishedAt: {type: string, format: date-time}
+  /api/v1/system/settings:
+    get:
+      summary: Server-wide settings an admin can change at run time, with their source (admin)
+      description: >-
+        The global vulnerability policy and the API key policy. Each shows its effective value, whether that
+        comes from the configuration (config) or was saved by an admin (database), and the configured value a
+        reset returns to. Other settings are configuration-only; see docs/configuration.md.
+      responses:
+        "200":
+          description: Settings by key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  vulnerabilityPolicy: {$ref: "#/components/schemas/Setting"}
+                  tokenPolicy: {$ref: "#/components/schemas/Setting"}
+  /api/v1/system/settings/{key}:
+    parameters:
+      - {name: key, in: path, required: true, schema: {type: string, enum: [vulnerabilityPolicy, tokenPolicy]}}
+    put:
+      summary: Save a setting, overriding the configuration on every node (admin; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: "#/components/schemas/VulnPolicy"}
+                - {$ref: "#/components/schemas/TokenPolicySetting"}
+      responses:
+        "200": {$ref: "#/components/responses/Setting"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Reset a setting to the configured value (admin; audited)
+      responses:
+        "200": {$ref: "#/components/responses/Setting"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/system/gc:
     post:
       summary: Queue a garbage collection run (admin)
@@ -1414,6 +1453,11 @@ components:
     basic: {type: http, scheme: basic}
     session: {type: apiKey, in: cookie, name: stashyard_session}
   responses:
+    Setting:
+      description: The setting after the change
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Setting"}
     Purged:
       description: Entries deleted
       content:
@@ -1728,6 +1772,21 @@ components:
             allow: {type: array, items: {type: string}}
             deny: {type: array, items: {type: string}}
         minAge: {type: string, example: 72h}
+    Setting:
+      type: object
+      properties:
+        value: {description: The effective value (VulnPolicy or TokenPolicySetting)}
+        source: {type: string, enum: [config, database]}
+        config: {description: The value from the configuration file or environment, which a reset returns to}
+        updatedBy: {type: string, description: Who saved the value (database only)}
+        updatedAt: {type: string, format: date-time}
+    TokenPolicySetting:
+      type: object
+      required: [maxLifetime, defaultLifetime]
+      properties:
+        maxLifetime: {type: string, example: 365d, description: Go duration or days; groups can raise or lower it}
+        defaultLifetime: {type: string, example: 90d}
+        allowNonExpiring: {type: boolean}
     VulnEffectivePolicy:
       type: object
       properties:
