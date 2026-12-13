@@ -68,13 +68,15 @@ Whatever the rules say, a run never deletes:
   overwritten, or have their repository deleted until released;
 - artifacts referenced by a **virtual repository release** (see [below](#virtual-repository-releases)), which
   also cannot be deleted, overwritten, or have their repository deleted until every release naming them is deleted;
+- artifacts a **build** produced (see [build info and promotion](how-to/builds.md)), protected the same way until
+  the build is deleted (the preview counts them as protected by `build`);
 - the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`. Without package
   coordinates, the newest file of each folder counts as its newest version, so a rule cannot empty a folder of
   builds;
 - artifacts a format protects, such as image layers still used by a kept tag (see [container images](#container-images)).
 
-An artifact that changed after the run planned its deletion (overwritten, put under hold, or added to a release) is
-skipped.
+An artifact that changed after the run planned its deletion (overwritten, put under hold, or added to a release or
+a build) is skipped.
 
 ### Virtual repository releases
 

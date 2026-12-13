@@ -25,3 +25,4 @@ ADRs record *how* and *why*.
 | [0014](0014-web-portal.md) | Web portal: a React build embedded in the binary, served at /ui/ | accepted |
 | [0015](0015-container-registry.md) | Container registry: images as artifact folders, tag-based cleanup and Trivy scans | accepted |
 | [0016](0016-export-outbox.md) | Export targets through a transactional outbox | accepted |
+| [0017](0017-build-info-and-promotion.md) | Build info and promotion on the release pin | accepted |

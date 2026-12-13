@@ -25,6 +25,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/blobcache"
+	"github.com/infinitedepo/stashyard/internal/builds"
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -392,7 +393,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Webhooks: a.Webhooks, Releases: releases, Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
+		Webhooks: a.Webhooks, Releases: releases, Builds: builds.NewStore(pool, a.Artifacts), Tokens: a.Settings.TokenPolicy,
+		Settings: a.Settings, Kick: a.Queue.Kick,
 		NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
 			d, err := declarative.Parse(doc)

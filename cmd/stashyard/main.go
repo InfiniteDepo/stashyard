@@ -36,6 +36,7 @@ Commands:
   health [-url <url>]   Exit 0 if the node at <url> is ready (for container health checks)
   login                 Sign in to a server and save an API key for the commands below
   admin <command>       Manage repositories, users, groups, permissions, keys and the audit log (stashyard admin help)
+  build <command>       Record build info and promote builds (stashyard build help)
   apply -f <file>       Apply a configuration-as-code file (users, groups, repositories, permissions)
   version               Print version information
   help                  Show this help
@@ -71,6 +72,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup co
 		err = login(ctx, args[1:], stdout, stderr, lookup)
 	case "admin":
 		err = admin(ctx, args[1:], stdout, stderr, lookup)
+	case "build":
+		err = build(ctx, args[1:], stdout, stderr, lookup)
 	case "apply":
 		err = apply(ctx, args[1:], stdout, stderr, lookup)
 	case "version", "--version":

@@ -31,8 +31,9 @@ var (
 	ErrExists      = errors.New("artifact already exists and the repository does not allow overwrites")
 	ErrInvalidPath = errors.New("invalid artifact path")
 	ErrHeld        = errors.New("artifact is under legal hold")
-	// ErrInRelease means the artifact is referenced by a virtual repository release, which pins its content.
-	ErrInRelease = errors.New("artifact is part of a virtual repository release; delete the release first")
+	// ErrInRelease means the artifact is referenced by a virtual repository release or a build, which pins its
+	// content.
+	ErrInRelease = errors.New("artifact is part of a virtual repository release or a build; delete those first")
 
 	errUnchanged = errors.New("artifact unchanged")
 )
@@ -99,6 +100,10 @@ type Store struct {
 	log       *slog.Logger
 	downloads *downloads // shared by the copies With makes
 	hook      Hook
+	// inTx is set by InTx: the caller commits, so it calls Committed itself. afterCommit holds what Committed runs
+	// then (soft-quota logs and warnings of the changes made).
+	inTx        bool
+	afterCommit *[]func()
 }
 
 // Change is a committed change of the artifact at a path: new content (Put, Link) or a deletion.
@@ -149,6 +154,30 @@ func (hs Hooks) Committed() {
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
 	return &Store{pool: pool, q: pool, blobs: blobs, log: log, downloads: &downloads{pending: map[int64]int64{}}}
+}
+
+// InTx returns a Store whose changes are part of the caller's transaction tx (each runs in a savepoint). Nothing
+// is reported until the caller calls the returned Store's Committed after tx commits: neither the hook's Committed
+// nor soft-quota logs and warnings. If tx rolls back, drop the Store.
+func (s *Store) InTx(tx pgx.Tx) *Store {
+	c := s.With(tx)
+	c.inTx = true
+	c.afterCommit = new([]func())
+	return c
+}
+
+// Committed reports the changes made through a Store from InTx once they have committed: it tells the hook, and
+// logs and warns of soft-quota crossings.
+func (s *Store) Committed() {
+	if s.hook != nil {
+		s.hook.Committed()
+	}
+	if s.afterCommit != nil {
+		for _, f := range *s.afterCommit {
+			f()
+		}
+		*s.afterCommit = nil
+	}
 }
 
 // With returns a Store that runs its queries on conn, e.g. a connection already holding an advisory lock, so the
@@ -288,13 +317,20 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
 	}
-	if err == nil && s.hook != nil {
+	if err == nil && s.hook != nil && !s.inTx {
 		s.hook.Committed()
 	}
 	if err == nil {
-		qr.Log(s.log)
-		if qr.Warning != "" {
-			quota.Warn(ctx, qr.Warning)
+		report := func() {
+			qr.Log(s.log)
+			if qr.Warning != "" {
+				quota.Warn(ctx, qr.Warning)
+			}
+		}
+		if s.afterCommit != nil {
+			*s.afterCommit = append(*s.afterCommit, report)
+		} else {
+			report()
 		}
 	}
 	return a, nil
@@ -446,7 +482,7 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 		return err
 	}
 	if deleted {
-		if s.hook != nil {
+		if s.hook != nil && !s.inTx {
 			s.hook.Committed()
 		}
 		return nil

@@ -84,6 +84,7 @@ nav:
       - Export uploads to Azure Blob or S3: how-to/export-targets.md
       - Storage usage and quotas: how-to/storage-quotas.md
       - Send repository events to webhooks: how-to/webhooks.md
+      - Build info and promotion: how-to/builds.md
       - Observability: observability.md
       - Performance: performance.md
   - Formats:
@@ -135,4 +136,5 @@ nav:
           - adr/0014-web-portal.md
           - adr/0015-container-registry.md
           - adr/0016-export-outbox.md
+          - adr/0017-build-info-and-promotion.md
           - adr/0000-template.md

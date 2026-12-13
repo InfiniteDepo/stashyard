@@ -34,7 +34,7 @@ var (
 	ErrExists   = errors.New("repository already exists")
 	ErrInUse    = errors.New("repository is a member of a virtual repository")
 	// ErrInRelease means virtual repository releases belong to the repository or reference its artifacts.
-	ErrInRelease = errors.New("repository is used by virtual repository releases")
+	ErrInRelease = errors.New("repository is used by virtual repository releases or builds")
 	ErrInvalid   = errors.New("invalid repository")
 	ErrHeld      = errors.New("repository has artifacts under legal hold")
 )

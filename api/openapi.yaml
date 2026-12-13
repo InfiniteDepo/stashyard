@@ -97,7 +97,7 @@ paths:
       responses:
         "204": {description: Deleted}
         "404": {$ref: "#/components/responses/Error"}
-        "409": {description: "The repository is a member of a virtual repository, has artifacts under legal hold, or is used by virtual repository releases", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: "The repository is a member of a virtual repository, has artifacts under legal hold, or is used by virtual repository releases or builds", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /api/v1/repositories/{name}/artifacts:
     get:
       summary: List artifacts by path prefix, in path order
@@ -1647,6 +1647,152 @@ paths:
         "204": {description: Deleted}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/builds:
+    get:
+      summary: List the builds the caller may read (read on every artifact's path), newest first
+      description: >-
+        A page holds up to limit builds the caller may read; builds they may not read are skipped, not counted. A
+        request reads a bounded number of builds and artifacts, so a page may end early with fewer builds (even
+        none); if more may follow, next is set: pass it as before for the next page.
+      parameters:
+        - {name: name, in: query, description: Only builds of this name, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 100}}
+        - {name: before, in: query, description: "A previous page's next", schema: {type: string}}
+      responses:
+        "200":
+          description: Builds, without their artifacts, dependencies and promotions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  builds: {type: array, items: {$ref: "#/components/schemas/Build"}}
+                  next: {type: string, description: "Pass as before for the next page; absent on the last page"}
+        "400": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Record a build (signed in, with deploy on each artifact's path)
+      description: >-
+        Each artifact is pinned to its current content, which must match digest if given, and protected like a
+        virtual repository release's: from cleanup, deletion and overwrites, and its repository from deletion,
+        until the build is deleted. Dependencies are recorded as reported, neither checked nor protected. A build
+        recorded with close true is closed at once; otherwise add to it and close it later. A build recorded by
+        anyone but an administrator names at least one artifact. Text fields refuse control characters other than
+        newlines and tabs (400). An existing build is never replaced: recording its number is a 409 naming who
+        recorded it and how to go on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/BuildContents"
+                - type: object
+                  required: [name, number]
+                  properties:
+                    name: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$', example: app}
+                    number: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$', example: "142"}
+                    vcsRevision: {type: string, maxLength: 256, example: 9fceb02d0ae598e95dc970b74767f19372d61af8}
+                    vcsUrl: {type: string, format: uri, maxLength: 2048, description: An http or https URL, example: "https://git.example.org/example-org/example-repo"}
+                    ciUrl: {type: string, format: uri, maxLength: 2048, description: An http or https URL of the CI run}
+                    startedAt: {type: string, format: date-time}
+                    finishedAt: {type: string, format: date-time}
+                    properties: {type: object, maxProperties: 256, additionalProperties: {type: string, maxLength: 4096}}
+                    close: {type: boolean, description: Close the build at once}
+      responses:
+        "201": {description: The build, content: {application/json: {schema: {$ref: "#/components/schemas/Build"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {description: "The build exists (the message names who recorded it and how to go on), or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /api/v1/builds/{name}/{number}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: number, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a build with its artifacts, dependencies and promotions (read on each artifact)
+      responses:
+        "200": {description: The build, content: {application/json: {schema: {$ref: "#/components/schemas/Build"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a build, lifting its protection (manage on each artifact; the creator or an admin for a build without artifacts)
+      responses:
+        "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {description: "The build's artifacts changed while the deletion was authorized; try again", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /api/v1/builds/{name}/{number}/artifacts:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: number, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Add artifacts and dependencies to an open build (its creator, an admin, or a user with deploy on every artifact it holds; deploy on each artifact added)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BuildContents"}
+      responses:
+        "200": {description: The build, content: {application/json: {schema: {$ref: "#/components/schemas/Build"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "409": {description: "The build is closed, or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /api/v1/builds/{name}/{number}/close:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: number, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Close a build, after which its record no longer changes (its creator, an admin, or a user with deploy on every artifact it holds; closing again changes nothing)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                finishedAt: {type: string, format: date-time, description: "When the build finished (default: as recorded, or now)"}
+      responses:
+        "200": {description: The build, content: {application/json: {schema: {$ref: "#/components/schemas/Build"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/builds/{name}/{number}/promote:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: number, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Copy or move a closed build's artifacts to a local repository and record a status
+      description: >-
+        Needs read on the artifacts, deploy on the target and on the artifacts' paths in it and, for a move,
+        delete on the sources. Paths are kept. The target must be a generic repository: promotion copies stored
+        files only, which would leave other formats' tags, indexes and metadata behind (400). If the build's
+        artifacts change while the promotion is authorized, nothing is promoted (409). Every artifact must still hold the content the build recorded and every existing target
+        path the same content, or nothing is promoted (409). A move deletes the sources and moves the build's
+        protection to the copies; it refuses artifacts under legal hold or referenced by a release or another
+        build. A promotion that is new, or that restores copies deleted since, answers 201; promoting the same way
+        again with nothing to restore changes nothing and records nothing (200).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, status]
+              properties:
+                target: {type: string, description: A local generic repository}
+                status: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$', example: released}
+                mode: {type: string, enum: [copy, move], default: copy}
+                comment: {type: string, maxLength: 2048}
+      responses:
+        "200": {description: Promoted that way before and nothing to restore; nothing changed, content: {application/json: {schema: {$ref: "#/components/schemas/PromoteResult"}}}}
+        "201": {description: "Promoted: a new promotion, or copies restored", content: {application/json: {schema: {$ref: "#/components/schemas/PromoteResult"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {description: "The build is open or changed meanwhile, an artifact's checksum no longer matches, or a target path holds other content", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: "The promotion would take the target over a hard quota (docs/how-to/storage-quotas.md)", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /generic/{repo}/{path}:
     parameters:
       - {name: repo, in: path, required: true, schema: {type: string}}
@@ -2012,6 +2158,80 @@ components:
               path: {type: string}
               digest: {type: string}
               size: {type: integer, format: int64}
+    BuildContents:
+      type: object
+      properties:
+        artifacts:
+          type: array
+          maxItems: 10000
+          description: What the build produced
+          items:
+            type: object
+            required: [repository, path]
+            properties:
+              repository: {type: string, description: The local or remote repository storing the artifact}
+              path: {type: string}
+              digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$', description: The content the artifact must hold}
+        dependencies:
+          type: array
+          maxItems: 10000
+          description: What the build consumed, as reported
+          items: {$ref: "#/components/schemas/BuildDependency"}
+    BuildDependency:
+      type: object
+      required: [path, digest]
+      properties:
+        repository: {type: string, description: Where it came from; empty for outside Stashyard}
+        path: {type: string, example: org/example/dep/1.0/dep-1.0.jar}
+        digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+    Build:
+      type: object
+      description: The record of a CI build
+      properties:
+        name: {type: string}
+        number: {type: string}
+        vcsRevision: {type: string}
+        vcsUrl: {type: string}
+        ciUrl: {type: string}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        properties: {type: object, additionalProperties: {type: string}}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        closed: {type: boolean}
+        closedAt: {type: string, format: date-time}
+        statuses: {type: object, additionalProperties: {type: string}, description: "Per target repository, the status of the latest promotion there; only targets the caller may read", example: {qa: staged, prod: released}}
+        count: {type: integer, description: Number of artifacts}
+        repositories: {type: array, items: {type: string}, description: The repositories holding the artifacts}
+        artifacts:
+          type: array
+          description: Left out of build lists
+          items:
+            type: object
+            properties:
+              repository: {type: string}
+              path: {type: string}
+              digest: {type: string}
+              size: {type: integer, format: int64}
+        dependencies: {type: array, items: {$ref: "#/components/schemas/BuildDependency"}, description: Left out of build lists}
+        promotions: {type: array, items: {$ref: "#/components/schemas/Promotion"}, description: "Oldest first, to targets the caller may read; left out of build lists"}
+    Promotion:
+      type: object
+      properties:
+        target: {type: string}
+        status: {type: string}
+        mode: {type: string, enum: [copy, move]}
+        comment: {type: string}
+        promotedBy: {type: string}
+        promotedAt: {type: string, format: date-time}
+    PromoteResult:
+      type: object
+      properties:
+        promotion: {$ref: "#/components/schemas/Promotion"}
+        created: {type: boolean, description: False if the build had been promoted this way before}
+        copied: {type: integer}
+        moved: {type: integer}
+        unchanged: {type: integer, description: Artifacts already in the target with the same content}
     CleanupRule:
       type: object
       required: [action]
