@@ -17,7 +17,7 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-ROCKY=rockylinux/rockylinux:9
+ROCKY=rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
 MIRROR=https://dl.rockylinux.org/pub/rocky/9
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

@@ -17,8 +17,10 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/settings"
 )
 
 // Document is a configuration-as-code file.
@@ -29,6 +31,26 @@ type Document struct {
 	Repositories    []repo.Repository `json:"repositories"`
 	Permissions     []iam.Target      `json:"permissions"`
 	CITrust         []iam.TrustRule   `json:"ciTrust"`
+	// Settings overrides server-wide settings, as the portal does (package settings).
+	Settings *Settings `json:"settings"`
+	// ArtifactProperties sets the properties of existing artifacts.
+	ArtifactProperties []ArtifactProperties `json:"artifactProperties"`
+}
+
+// ArtifactProperties declares every property of one artifact: the artifact's properties are replaced with these.
+// Artifacts that do not exist are skipped and listed in Result.Skipped, so a document exported from one server
+// applies to another that holds only some of its artifacts.
+type ArtifactProperties struct {
+	Repository string            `json:"repository"`
+	Path       string            `json:"path"`
+	Properties map[string]string `json:"properties"`
+}
+
+// Settings are the server-wide settings a document may set. Each one set replaces the saved value; one left out
+// is unchanged.
+type Settings struct {
+	VulnerabilityPolicy json.RawMessage `json:"vulnerabilityPolicy"`
+	TokenPolicy         json.RawMessage `json:"tokenPolicy"`
 }
 
 // ServiceAccount declares a service account.
@@ -59,6 +81,8 @@ type User struct {
 type Result struct {
 	Created []string `json:"created"`
 	Updated []string `json:"updated"`
+	// Skipped lists artifactProperties entries whose artifact does not exist.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // ErrInvalid wraps problems with the document itself.
@@ -91,14 +115,26 @@ func Parse(data []byte) (*Document, error) {
 type Applier struct {
 	IAM   *iam.Store
 	Repos *repo.Store
+	// Settings saves the document's settings; a document with settings is refused without it.
+	Settings *settings.Store
+	// Artifacts sets artifact properties; documents with artifactProperties need it.
+	Artifacts *artifact.Store
+	// Audit records a changed setting, with the value before and after, and changed artifact properties, like a
+	// change in the portal.
+	Audit func(ctx context.Context, actor, action, target string, details map[string]any)
 }
 
 // Apply applies d in dependency order: groups (without their members), users and service accounts, group
-// members, repositories (virtual ones last), permission targets, then trust rules. It stops at the first error;
-// what was applied before it stays applied.
-func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
+// members, repositories (virtual ones last), permission targets, trust rules, settings, then artifact properties.
+// It stops at the first error; what was applied before it stays applied. actor names who applied it, for the audit
+// log.
+func (a *Applier) Apply(ctx context.Context, d *Document, actor string) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
 	order, err := repositoryOrder(d.Repositories)
+	if err != nil {
+		return res, err // before anything is applied
+	}
+	sets, err := a.settings(d)
 	if err != nil {
 		return res, err // before anything is applied
 	}
@@ -204,7 +240,89 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		}
 		note(created, "ciTrust", t.Name)
 	}
+	for _, s := range sets {
+		before, err := a.Settings.Get(s.key)
+		if err != nil {
+			return res, err
+		}
+		changed, err := a.Settings.Put(ctx, s.key, s.value, actor+" (config as code)")
+		if err != nil {
+			return res, fmt.Errorf("setting %s: %w", s.key, err)
+		}
+		if !changed {
+			continue // already saved with this value: neither written nor audited
+		}
+		after, _ := a.Settings.Get(s.key)
+		if a.Audit != nil {
+			a.Audit(ctx, actor, "settings.update", s.key, map[string]any{"before": before.Value, "after": after.Value,
+				"via": "config as code"})
+		}
+		note(before.Source == settings.SourceConfig, "setting", s.key)
+	}
+	for _, ap := range d.ArtifactProperties {
+		name := "artifactProperties/" + ap.Repository + "/" + ap.Path
+		if a.Artifacts == nil {
+			return res, fmt.Errorf("%w: artifactProperties cannot be applied here", ErrInvalid)
+		}
+		r, err := a.Repos.Get(ctx, ap.Repository)
+		if errors.Is(err, repo.ErrNotFound) {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("artifact properties %s/%s: %w", ap.Repository, ap.Path, err)
+		}
+		props := ap.Properties
+		if props == nil {
+			props = map[string]string{}
+		}
+		change, err := a.Artifacts.SetProperties(ctx, r.ID, ap.Path, props)
+		if errors.Is(err, artifact.ErrNotFound) {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("artifact properties %s/%s: %w", ap.Repository, ap.Path, err)
+		}
+		if !change.Empty() {
+			res.Updated = append(res.Updated, name)
+			if a.Audit != nil {
+				a.Audit(ctx, actor, "artifact.properties", ap.Repository+"/"+ap.Path,
+					map[string]any{"set": change.Set, "removed": change.Removed, "via": "config as code"})
+			}
+		}
+	}
 	return res, nil
+}
+
+type setting struct {
+	key   string
+	value any
+}
+
+// settings validates the document's settings.
+func (a *Applier) settings(d *Document) ([]setting, error) {
+	if d.Settings == nil {
+		return nil, nil
+	}
+	var out []setting
+	for _, s := range []struct {
+		key string
+		raw json.RawMessage
+	}{{settings.VulnerabilityPolicy, d.Settings.VulnerabilityPolicy}, {settings.TokenPolicy, d.Settings.TokenPolicy}} {
+		if len(s.raw) == 0 || string(s.raw) == "null" {
+			continue
+		}
+		v, err := settings.Decode(s.key, s.raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		out = append(out, setting{s.key, v})
+	}
+	if len(out) > 0 && a.Settings == nil {
+		return nil, fmt.Errorf("%w: settings cannot be applied here", ErrInvalid)
+	}
+	return out, nil
 }
 
 // applyUser creates u, or updates its profile, admin and disabled flags; it reports whether it created it. A

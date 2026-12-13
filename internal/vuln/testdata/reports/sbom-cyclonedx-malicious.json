@@ -1,0 +1,170 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:npm/evil-pkg@1.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "name": "evil-pkg",
+      "purl": "pkg:npm/evil-pkg@1.0.0",
+      "type": "library",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "pkg:npm/evil-pkg@1.0.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "name": "evil-pkg",
+      "purl": "pkg:npm/evil-pkg@1.0.1",
+      "type": "library",
+      "version": "1.0.1"
+    },
+    {
+      "bom-ref": "pkg:npm/other@2.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "name": "other",
+      "purl": "pkg:npm/other@2.0.0",
+      "type": "library",
+      "version": "2.0.0"
+    },
+    {
+      "bom-ref": "pkg:npm/safe@1.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "name": "safe",
+      "purl": "pkg:npm/safe@1.0.0",
+      "type": "library",
+      "version": "1.0.0"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "repository:evil",
+      "name": "evil",
+      "type": "application"
+    },
+    "timestamp": "2026-03-04T05:06:07Z",
+    "tools": {
+      "components": [
+        {
+          "name": "stashyard",
+          "type": "application",
+          "version": "1.2.3"
+        }
+      ]
+    }
+  },
+  "specVersion": "1.6",
+  "version": 1,
+  "vulnerabilities": [
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/evil-pkg@1.0.0"
+        },
+        {
+          "ref": "pkg:npm/evil-pkg@1.0.1"
+        }
+      ],
+      "cwes": [
+        506
+      ],
+      "description": "Malicious code in evil-pkg",
+      "id": "MAL-2026-0001",
+      "properties": [
+        {
+          "name": "stashyard:malicious",
+          "value": "true"
+        }
+      ],
+      "ratings": [
+        {
+          "score": 0,
+          "severity": "unknown"
+        }
+      ]
+    },
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/evil-pkg@1.0.0"
+        }
+      ],
+      "description": "Prototype \u003cpollution\u003e \u0026 \"escape\"",
+      "id": "CVE-2024-0001",
+      "ratings": [
+        {
+          "score": 9.8,
+          "severity": "critical"
+        }
+      ],
+      "recommendation": "Upgrade to 1.0.1 or 2.0.1",
+      "references": [
+        {
+          "id": "GHSA-aaaa-bbbb-cccc"
+        }
+      ]
+    },
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/other@2.0.0"
+        }
+      ],
+      "cwes": [
+        506
+      ],
+      "description": "Embedded malware",
+      "id": "GHSA-evil-evil-evil",
+      "properties": [
+        {
+          "name": "stashyard:malicious",
+          "value": "true"
+        }
+      ],
+      "ratings": [
+        {
+          "score": 10,
+          "severity": "critical"
+        }
+      ],
+      "references": [
+        {
+          "id": "MAL-2026-0002"
+        }
+      ]
+    },
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/safe@1.0.0"
+        }
+      ],
+      "description": "Low impact",
+      "id": "GHSA-low0-low0-low0",
+      "ratings": [
+        {
+          "score": 2.1,
+          "severity": "low"
+        }
+      ]
+    }
+  ]
+}

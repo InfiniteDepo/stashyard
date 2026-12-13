@@ -63,7 +63,7 @@ func Status(err error) int {
 		errors.Is(err, artifact.ErrInRelease), errors.Is(err, repo.ErrInRelease),
 		errors.Is(err, ErrConflict):
 		return http.StatusConflict
-	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, blob.ErrDigestMismatch),
+	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, artifact.ErrInvalidProperty), errors.Is(err, blob.ErrDigestMismatch),
 		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
 		errors.Is(err, declarative.ErrInvalid):
 		return http.StatusBadRequest

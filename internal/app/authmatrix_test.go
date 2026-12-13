@@ -104,6 +104,11 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/repositories/{name}/trash":              {class: repoManage},
 	"DELETE /api/v1/repositories/{name}/trash/{id}":         {class: repoManage},
 	"POST /api/v1/repositories/{name}/trash/restore":        {class: repoManage},
+	"GET /api/v1/repositories/{name}/properties":            {class: repoRead},
+	"PUT /api/v1/repositories/{name}/properties": {class: repoManage, path: "/api/v1/repositories/priv/properties?path=f.txt",
+		body: `{"properties":{"k":"v"}}`, note: "needs annotate, which only admins hold here; TestArtifactProperties checks the grant"},
+	"PATCH /api/v1/repositories/{name}/properties": {class: repoManage, path: "/api/v1/repositories/priv/properties?path=f.txt",
+		body: `{"set":{"k":"v"}}`, note: "needs annotate, which only admins hold here; TestArtifactProperties checks the grant"},
 	"GET /api/v1/repositories/{name}/exports":               {class: repoManage},
 	"GET /api/v1/repositories/{name}/usage":                 {class: repoRead},
 	"POST /api/v1/repositories/{name}/exports/retry":        {class: repoManage},
@@ -141,11 +146,15 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/users/{name}":                {class: adminOnly},
 	"PUT /api/v1/users/{name}/password":          {class: adminOnly},
 	"GET /api/v1/system/info":                    {class: public, note: "version and formats, for the portal and clients"},
+	"GET /api/v1/formats/{name}":                 {class: public, path: "/api/v1/formats/generic", note: "how the portal uploads, per format"},
 	"GET /api/v1/system/jobs":                    {class: adminOnly},
 	"GET /api/v1/system/nodes":                   {class: adminOnly},
 	"GET /api/v1/system/storage":                 {class: adminOnly},
 	"POST /api/v1/system/apply":                  {class: adminOnly},
 	"POST /api/v1/system/gc":                     {class: adminOnly},
+	"GET /api/v1/system/settings":                {class: adminOnly},
+	"PUT /api/v1/system/settings/{key}":          {class: adminOnly, path: "/api/v1/system/settings/tokenPolicy"},
+	"DELETE /api/v1/system/settings/{key}":       {class: adminOnly, path: "/api/v1/system/settings/tokenPolicy"},
 	"GET /api/v1/vulnerabilities/events":         {class: adminOnly},
 	"GET /api/v1/vulnerabilities/events/summary": {class: adminOnly},
 	"GET /api/v1/vulnerabilities/exceptions":     {class: signedIn, note: "lists only exceptions on repositories the caller may read"},
@@ -315,7 +324,8 @@ func TestAuthMatrix(t *testing.T) {
 		}
 	}
 
-	a := cluster(t, 1)[0].url
+	nd := cluster(t, 1)[0]
+	a := nd.url
 	createRepo(t, a, `{"name":"priv","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"scratch","format":"generic","kind":"local"}`)
 	mustDo(t, 201, "PUT", a+"/generic/priv/f.txt", "content", admin)
@@ -323,6 +333,7 @@ func TestAuthMatrix(t *testing.T) {
 	for _, u := range []string{"reader", "deployer", "nobody"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
+	quickPasswords(t, nd, "reader", "deployer", "nobody")
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-read","repositories":["priv"],
 		"grants":[{"user":"reader","actions":["read"]}]}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-deploy","repositories":["priv"],

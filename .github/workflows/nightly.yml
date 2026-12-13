@@ -107,21 +107,27 @@ jobs:
         run: $COMPOSE down -v
 
   fuzz:
-    name: Fuzz (3m per target)
+    # Every target for 3 minutes, split over shards so each job stays well inside its timeout (about 19 targets,
+    # an hour, per shard at 73 targets); add a shard when a shard passes 25 targets.
+    name: Fuzz (3m per target, shard ${{ matrix.shard }} of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Fuzz every target
-        run: FUZZTIME=3m scripts/fuzz.sh
+      - name: Fuzz this shard's targets
+        run: FUZZTIME=3m FUZZ_SHARDS=4 FUZZ_SHARD=${{ matrix.shard }} scripts/fuzz.sh
       - name: Keep failing inputs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v5
         with:
-          name: fuzz-failures
+          name: fuzz-failures-${{ matrix.shard }}
           path: "**/testdata/fuzz/**"
 
   perf:

@@ -43,9 +43,6 @@ const dirMeta = "_ansible"
 // maxVirtualDepth bounds nesting of virtual repositories (and breaks cycles).
 const maxVirtualDepth = 5
 
-// semver is the ordering collection versions follow (semantic versioning, as crates.io's).
-const semver = "crates.io"
-
 var (
 	// nameRE is a namespace or collection name: lowercase letters, digits and underscores, starting with a letter.
 	nameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)

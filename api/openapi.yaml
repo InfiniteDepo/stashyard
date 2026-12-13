@@ -191,10 +191,16 @@ paths:
         "404": {description: "Not found, or not readable by the caller"}
   /api/v1/search:
     get:
-      summary: Find artifacts whose path or package URL contains a text, in the repositories the caller may read
+      summary: Find artifacts by path or package URL text and by properties, in the repositories the caller may read
       security: [{}, {bearer: []}, {basic: []}, {session: []}]
       parameters:
-        - {name: q, in: query, required: true, schema: {type: string, minLength: 2}}
+        - {name: q, in: query, description: "Text the path or package URL contains; required without a property filter", schema: {type: string, minLength: 2}}
+        - name: property
+          in: query
+          description: "A property the artifact must have: key=value, or key for any value. Repeat for several (all must match, at most 16)."
+          schema: {type: array, items: {type: string}}
+          style: form
+          explode: true
         - {name: repository, in: query, description: Search one repository only, schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
       responses:
@@ -232,6 +238,52 @@ paths:
                   node: {type: string}
                   schemaVersion: {type: integer}
                   formats: {type: array, items: {type: string}}
+  /api/v1/formats/{name}:
+    get:
+      summary: Describe a package format
+      description: >-
+        How the portal uploads files to repositories of the format, and the OSV ecosystems its packages are checked
+        against. Each format describes itself.
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string, example: apt}}
+      responses:
+        "200":
+          description: Format descriptor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, upload, ecosystems]
+                properties:
+                  name: {type: string}
+                  upload:
+                    type: object
+                    required: [kind, accept]
+                    properties:
+                      kind:
+                        type: string
+                        enum: [path, post, client]
+                        description: >-
+                          path: PUT the file to /<format>/<repo>/<prefix>/<folder>/<file>; post: POST it to
+                          /<format>/<repo>/<endpoint>; client: only the format's own client publishes packages.
+                      accept: {type: array, items: {type: string}, description: "File extensions accepted, lower case with the dot; empty for any file", example: [.deb]}
+                      folder:
+                        type: object
+                        required: [label, hint]
+                        properties:
+                          label: {type: string}
+                          hint: {type: string}
+                          placeholder: {type: string}
+                          required: {type: boolean}
+                          segments: {type: integer, description: "Number of folders the field must have, if fixed"}
+                      prefix: {type: string, description: "Prepended to the folder in a path upload", example: upload}
+                      endpoint: {type: string, description: "A post upload's path under the repository", example: api/charts}
+                      note: {type: string}
+                      tool: {type: string, description: "The client that publishes packages (client plans)", example: npm publish}
+                      why: {type: string, description: "Why the portal does not upload them (client plans)"}
+                  ecosystems: {type: array, items: {type: string}, description: "OSV ecosystems of the format's packages", example: [Debian, Ubuntu]}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/system/apply:
     post:
       summary: Apply a configuration-as-code document (admin); see docs/config-as-code.md
@@ -784,6 +836,45 @@ paths:
                         lastError: {type: string}
                         createdAt: {type: string, format: date-time}
                         finishedAt: {type: string, format: date-time}
+  /api/v1/system/settings:
+    get:
+      summary: Server-wide settings an admin can change at run time, with their source (admin)
+      description: >-
+        The global vulnerability policy and the API key policy. Each shows its effective value, whether that
+        comes from the configuration (config) or was saved by an admin (database), and the configured value a
+        reset returns to. Other settings are configuration-only; see docs/configuration.md.
+      responses:
+        "200":
+          description: Settings by key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  vulnerabilityPolicy: {$ref: "#/components/schemas/Setting"}
+                  tokenPolicy: {$ref: "#/components/schemas/Setting"}
+  /api/v1/system/settings/{key}:
+    parameters:
+      - {name: key, in: path, required: true, schema: {type: string, enum: [vulnerabilityPolicy, tokenPolicy]}}
+    put:
+      summary: Save a setting, overriding the configuration on every node (admin; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: "#/components/schemas/VulnPolicy"}
+                - {$ref: "#/components/schemas/TokenPolicySetting"}
+      responses:
+        "200": {$ref: "#/components/responses/Setting"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Reset a setting to the configured value (admin; audited)
+      responses:
+        "200": {$ref: "#/components/responses/Setting"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/system/gc:
     post:
       summary: Queue a garbage collection run (admin)
@@ -1027,7 +1118,7 @@ paths:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: status, in: query, schema: {type: string, enum: [failed]}, description: Only artifacts failing the policy}
         - {name: package, in: query, schema: {type: string}, description: "Only this package: a package URL, with @version for one version"}
-        - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}, description: csv returns every row}
+        - {name: format, in: query, schema: {type: string, enum: [json, csv], default: json}, description: "csv returns every row, streamed: an error after the download starts aborts the connection (HTTP/1.1) or resets the stream (HTTP/2); a complete download ends with the trailer X-Report-Complete: true"}
         - {name: after, in: query, description: Page cursor (the previous page's next), schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
       responses:
@@ -1065,7 +1156,7 @@ paths:
         - {name: path, in: query, schema: {type: string}, description: Only this artifact}
       responses:
         "200":
-          description: CycloneDX 1.6 or SPDX 2.3 JSON
+          description: "CycloneDX 1.6 or SPDX 2.3 JSON, streamed: an error after the download starts aborts the connection (HTTP/1.1) or resets the stream (HTTP/2); a complete download ends with the trailer X-Report-Complete: true"
           content:
             application/vnd.cyclonedx+json: {schema: {type: object}}
             application/spdx+json: {schema: {type: object}}
@@ -1255,6 +1346,69 @@ paths:
       responses:
         "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/properties:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List the repository's artifacts that have properties, by path (read; only readable paths)
+      parameters:
+        - {name: after, in: query, description: The next value of the previous page, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 500}}
+      responses:
+        "200":
+          description: One page of artifacts with their properties
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: {type: string}
+                        properties: {type: object, additionalProperties: {type: string}}
+                  next: {type: string, description: "The ?after= value of the next page; absent on the last page"}
+        "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Replace every property of the artifact at ?path= (annotate on its path; audited as artifact.properties)
+      parameters:
+        - {name: path, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                properties:
+                  type: object
+                  description: "At most 64; keys of 1-128 letters, digits, '.', '_', ':' and '-'; values of at most 1024 bytes"
+                  additionalProperties: {type: string, maxLength: 1024}
+      responses:
+        "200": {description: The artifact with its properties, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    patch:
+      summary: Set and remove some properties of the artifact at ?path=, keeping the others (annotate on its path; audited)
+      parameters:
+        - {name: path, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                set: {type: object, additionalProperties: {type: string, maxLength: 1024}}
+                remove: {type: array, items: {type: string}}
+      responses:
+        "200": {description: The artifact with its properties, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/releases:
     parameters:
       - {name: name, in: path, required: true, description: A virtual repository, schema: {type: string}}
@@ -1371,10 +1525,25 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
-    bearer: {type: http, scheme: bearer}
-    basic: {type: http, scheme: basic}
-    session: {type: apiKey, in: cookie, name: stashyard_session}
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API key (sy_...) sent as a bearer token in the Authorization header.
+    basic:
+      type: http
+      scheme: basic
+      description: HTTP basic auth with a local or LDAP username and password, or any username and an API key as the password.
+    session:
+      type: apiKey
+      in: cookie
+      name: stashyard_session
+      description: "The portal's session cookie, stashyard_session. Requests that change state also need the header X-Stashyard-Request: 1."
   responses:
+    Setting:
+      description: The setting after the change
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Setting"}
     Purged:
       description: Entries deleted
       content:
@@ -1584,6 +1753,10 @@ components:
         publishedAt: {type: string, format: date-time}
         legalHold: {type: boolean, description: "Protected from deletion, overwrite and cleanup"}
         uploadedBy: {type: string, description: The uploading user; absent for cached remote content}
+        properties:
+          type: object
+          description: Key/value labels (single-artifact reads only); new content drops them
+          additionalProperties: {type: string}
     Release:
       type: object
       description: A named, immutable set of artifacts of a virtual repository, each pinned to its member and digest
@@ -1715,6 +1888,21 @@ components:
             allow: {type: array, items: {type: string}}
             deny: {type: array, items: {type: string}}
         minAge: {type: string, example: 72h}
+    Setting:
+      type: object
+      properties:
+        value: {description: The effective value (VulnPolicy or TokenPolicySetting)}
+        source: {type: string, enum: [config, database]}
+        config: {description: The value from the configuration file or environment, which a reset returns to}
+        updatedBy: {type: string, description: Who saved the value (database only)}
+        updatedAt: {type: string, format: date-time}
+    TokenPolicySetting:
+      type: object
+      required: [maxLifetime, defaultLifetime]
+      properties:
+        maxLifetime: {type: string, example: 365d, description: Go duration or days; groups can raise or lower it}
+        defaultLifetime: {type: string, example: 90d}
+        allowNonExpiring: {type: boolean}
     VulnEffectivePolicy:
       type: object
       properties:
@@ -1750,6 +1938,7 @@ components:
         modified: {type: string, format: date-time}
         references: {type: array, items: {type: string}}
         affected: {type: array, items: {type: object}}
+        malicious: {type: boolean, description: "A known malicious package report (MAL-*), or an alias of one"}
     VulnFinding:
       type: object
       properties:
@@ -1760,6 +1949,7 @@ components:
         score: {type: number}
         fixed: {type: array, items: {type: string}}
         references: {type: array, items: {type: string}}
+        malicious: {type: boolean, description: "A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy's severities"}
     VulnEvaluated:
       allOf:
         - {$ref: "#/components/schemas/VulnFinding"}
@@ -1797,7 +1987,10 @@ components:
         versions: {type: string, example: "<4.17.21"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}, description: 'Advisory ids or aliases, or "*"'}
-        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
+        rules:
+          type: array
+          items: {type: string, enum: [license, min-age, content-scan, malicious]}
+          description: "Waived rules. malicious, with the MAL-* advisories listed, accepts a known malicious package: administrators only"
         reason: {type: string}
         approver: {type: string, readOnly: true}
         expiresAt: {type: string, format: date-time}
@@ -1812,7 +2005,10 @@ components:
         versions: {type: string, example: "4.17.20"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}}
-        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
+        rules:
+          type: array
+          items: {type: string, enum: [license, min-age, content-scan, malicious]}
+          description: "Waived rules; only an administrator may approve a request with malicious"
         reason: {type: string}
         expiresAt: {type: string, format: date-time, description: Requested expiry; the approver may change it}
         requestedBy: {type: string, readOnly: true}
@@ -1884,7 +2080,8 @@ components:
         externalNames: {type: array, items: {type: string}, description: SSO group names or ids mapped to this group}
         members: {type: array, items: {type: string}}
         ssoMembers: {type: array, items: {type: string}, readOnly: true}
-        tokenMaxLifetime: {type: string, example: 30d}
+        tokenMaxLifetime: {type: string, example: 30d, description: "Maximum API key lifetime for members; the largest of a user's groups wins over the global value"}
+        tokenDefaultLifetime: {type: string, example: 7d, description: "Lifetime of members' keys created without an expiry; the largest of a user's groups wins over the global value, capped at the user's maximum"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
     PermissionTarget:
@@ -1919,6 +2116,7 @@ components:
         createdAt: {type: string, format: date-time}
         lastUsedAt: {type: string, format: date-time}
         lastUsedIP: {type: string}
+        knownNetworks: {type: array, items: {type: string}, description: "Networks of the key's last 16 uses, oldest first, e.g. 192.0.2.0/24; a use from another one is audited as token.use-pattern"}
     TrustRule:
       type: object
       required: [issuer, audience, claims, serviceAccount]

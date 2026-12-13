@@ -113,7 +113,9 @@ type Options struct {
 	// SSOInactivityLimit, if positive, stops the API keys of SSO and LDAP users the identity provider has not
 	// vouched for in this long (iam.User.KeyBlock).
 	SSOInactivityLimit time.Duration
-	Logger             *slog.Logger
+	// KeyUse configures how key use is recorded and audited.
+	KeyUse KeyUseOptions
+	Logger *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -128,6 +130,7 @@ type Service struct {
 	store    *iam.Store
 	opts     Options
 	dirCache *directoryCache
+	keyUse   *keyUseTracker
 }
 
 // NewService returns a Service.
@@ -135,7 +138,8 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: store, opts: opts, dirCache: newDirectoryCache()}
+	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
+		keyUse: newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 
 type memoKey struct{}
@@ -209,14 +213,13 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 		if err != nil {
 			return nil, err
 		}
-		ip := s.ClientIP(r)
-		go func() { //nolint:gosec // G118: recording use must outlive the request.
-			tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.store.TouchToken(tctx, t.ID, ip); err != nil {
-				s.opts.Logger.Debug("record key use", "err", err)
-			}
-		}()
+		if use := s.keyUse.observe(t, u.Username, s.ClientIP(r)); use != nil {
+			go func() { //nolint:gosec // G118: recording use must outlive the request.
+				tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s.keyUse.record(tctx, use)
+			}()
+		}
 		return &Principal{Method: MethodToken, User: u, Groups: groups, Token: t}, nil
 	}
 	if username == "" {

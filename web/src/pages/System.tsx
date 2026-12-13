@@ -2,10 +2,13 @@
 
 import { useState, type FormEvent } from "react";
 import { api, qs } from "../api";
-import { Await, Badge, Empty, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
+import { FormatChip, KindChip, StateChip, StatusDot } from "../chips";
+import { Await, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
+import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
+import { TokenPolicyEditor } from "./ServerSettings";
 import type { AuditEntry, JobQueue, Node, Repository, StorageUsage, SystemInfo } from "../types";
 
 export function System({ tab }: { tab: string }) {
@@ -15,6 +18,7 @@ export function System({ tab }: { tab: string }) {
     ["storage", "Storage", "/system/storage"],
     ["jobs", "Jobs", "/system/jobs"],
     ["cleanup", "Cleanup policies", "/system/cleanup"],
+    ["keys", "API key policy", "/system/keys"],
     ["audit", "Audit log", "/system/audit"],
   ];
   return (
@@ -24,6 +28,7 @@ export function System({ tab }: { tab: string }) {
       {tab === "storage" && <Storage />}
       {tab === "jobs" && <Jobs />}
       {tab === "cleanup" && <CleanupPolicies />}
+      {tab === "keys" && <TokenPolicyEditor />}
       {tab === "audit" && <Audit />}
     </Page>
   );
@@ -41,40 +46,55 @@ function Nodes() {
           {info.data.formats.join(", ")}.
         </p>
       )}
-      <Await state={nodes}>
-        {(d) => (
-          <Table caption="Nodes">
-            <thead>
-              <tr>
-                <th>Node</th>
-                <th>Health</th>
-                <th>Version</th>
-                <th>Started</th>
-                <th>Last heartbeat</th>
-              </tr>
-            </thead>
-            <tbody>
-              {d.nodes.map((n) => (
-                <tr key={n.id}>
-                  <td>{n.id}</td>
-                  <td>
-                    {n.healthy ? (
-                      <Badge kind="ok">healthy</Badge>
-                    ) : (
-                      <Badge kind="danger">not responding</Badge>
-                    )}
-                  </td>
-                  <td>
-                    {n.version} <span className="muted">({n.commit})</span>
-                  </td>
-                  <td>{date(n.startedAt)}</td>
-                  <td>{relative(n.lastSeen)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        )}
-      </Await>
+      <DataTable
+        caption="Nodes"
+        rows={nodes.data?.nodes}
+        error={nodes.error}
+        onRetry={nodes.reload}
+        rowKey={(n) => n.id}
+        noun={["node", "nodes"]}
+        initialSort={{ key: "node" }}
+        columns={[
+          { key: "node", header: "Node", mono: true, sort: (n) => n.id, cell: (n) => n.id },
+          {
+            key: "health",
+            header: "Health",
+            sort: (n) => (n.healthy ? 1 : 0),
+            cell: (n) =>
+              n.healthy ? (
+                <StatusDot tone="success">healthy</StatusDot>
+              ) : (
+                <StatusDot tone="danger">not responding</StatusDot>
+              ),
+          },
+          {
+            key: "version",
+            header: "Version",
+            mono: true,
+            sort: (n) => n.version,
+            cell: (n) => (
+              <>
+                {n.version} <span className="muted">({n.commit})</span>
+              </>
+            ),
+          },
+          {
+            key: "started",
+            header: "Started",
+            optional: true,
+            date: true,
+            sort: (n) => n.startedAt,
+            cell: (n) => date(n.startedAt),
+          },
+          {
+            key: "seen",
+            header: "Last heartbeat",
+            date: true,
+            sort: (n) => n.lastSeen,
+            cell: (n) => relative(n.lastSeen),
+          },
+        ]}
+      />
     </>
   );
 }
@@ -105,32 +125,47 @@ function Storage() {
               Run garbage collection
             </button>
           </p>
-          <Table caption="Storage by repository">
-            <thead>
-              <tr>
-                <th>Repository</th>
-                <th>Kind</th>
-                <th className="num">Artifacts</th>
-                <th className="num">Size</th>
-                <th className="num">Trash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {u.repositories.map((r) => (
-                <tr key={r.repository}>
-                  <td>
-                    <Link to={`/repositories/${r.repository}`}>{r.repository}</Link>
-                  </td>
-                  <td>
-                    {r.format} {r.kind}
-                  </td>
-                  <td className="num">{r.artifacts.toLocaleString()}</td>
-                  <td className="num">{bytes(r.bytes)}</td>
-                  <td className="num">{r.trashItems ? `${bytes(r.trashBytes)} (${r.trashItems})` : "–"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
+          <DataTable
+            caption="Storage by repository"
+            rows={u.repositories}
+            rowKey={(r) => r.repository}
+            noun={["repository", "repositories"]}
+            initialSort={{ key: "size", dir: "descending" }}
+            columns={[
+              {
+                key: "repository",
+                header: "Repository",
+                sort: (r) => r.repository,
+                cell: (r) => <Link to={`/repositories/${r.repository}`}>{r.repository}</Link>,
+              },
+              {
+                key: "kind",
+                header: "Kind",
+                sort: (r) => `${r.format} ${r.kind}`,
+                cell: (r) => (
+                  <>
+                    <FormatChip format={r.format} /> <KindChip kind={r.kind} />
+                  </>
+                ),
+              },
+              {
+                key: "artifacts",
+                header: "Artifacts",
+                num: true,
+                sort: (r) => r.artifacts,
+                cell: (r) => r.artifacts.toLocaleString(),
+              },
+              { key: "size", header: "Size", num: true, sort: (r) => r.bytes, cell: (r) => bytes(r.bytes) },
+              {
+                key: "trash",
+                header: "Trash",
+                num: true,
+                optional: true,
+                sort: (r) => r.trashBytes,
+                cell: (r) => (r.trashItems ? `${bytes(r.trashBytes)} (${r.trashItems})` : "–"),
+              },
+            ]}
+          />
         </>
       )}
     </Await>
@@ -168,47 +203,60 @@ function Jobs() {
                 {j.counts.map((c) => (
                   <tr key={c.kind + c.state}>
                     <td>{c.kind}</td>
-                    <td>{c.state}</td>
+                    <td>
+                      <StateChip state={c.state} />
+                    </td>
                     <td className="num">{c.count}</td>
                   </tr>
                 ))}
               </tbody>
             </Table>
             <h2>Recent jobs</h2>
-            {j.jobs.length === 0 ? (
-              <Empty>No jobs.</Empty>
-            ) : (
-              <Table caption="Recent jobs">
-                <thead>
-                  <tr>
-                    <th className="num">Id</th>
-                    <th>Kind</th>
-                    <th>State</th>
-                    <th>Attempts</th>
-                    <th>Created</th>
-                    <th>Finished</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {j.jobs.map((x) => (
-                    <tr key={x.id}>
-                      <td className="num">{x.id}</td>
-                      <td>{x.kind}</td>
-                      <td>
-                        {x.state}
-                        {x.lockedBy && <div className="muted">on {x.lockedBy}</div>}
-                        {x.lastError && <div className="field-error">{x.lastError}</div>}
-                      </td>
-                      <td>
-                        {x.attempts}/{x.maxAttempts}
-                      </td>
-                      <td>{relative(x.createdAt)}</td>
-                      <td>{relative(x.finishedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
+            <DataTable
+              caption="Recent jobs"
+              rows={j.jobs}
+              rowKey={(x) => x.id}
+              noun={["job", "jobs"]}
+              empty="No jobs."
+              columns={[
+                { key: "id", header: "Id", num: true, sort: (x) => x.id, cell: (x) => x.id },
+                { key: "kind", header: "Kind", sort: (x) => x.kind, cell: (x) => x.kind },
+                {
+                  key: "state",
+                  header: "State",
+                  sort: (x) => x.state,
+                  cell: (x) => (
+                    <>
+                      <StateChip state={x.state} />
+                      {x.lockedBy && <div className="muted">on {x.lockedBy}</div>}
+                      {x.lastError && <div className="field-error">{x.lastError}</div>}
+                    </>
+                  ),
+                },
+                {
+                  key: "attempts",
+                  header: "Attempts",
+                  num: true,
+                  sort: (x) => x.attempts,
+                  cell: (x) => `${x.attempts}/${x.maxAttempts}`,
+                },
+                {
+                  key: "created",
+                  header: "Created",
+                  optional: true,
+                  date: true,
+                  sort: (x) => x.createdAt,
+                  cell: (x) => relative(x.createdAt),
+                },
+                {
+                  key: "finished",
+                  header: "Finished",
+                  date: true,
+                  sort: (x) => x.finishedAt,
+                  cell: (x) => relative(x.finishedAt),
+                },
+              ]}
+            />
           </>
         )}
       </Await>
@@ -219,52 +267,70 @@ function Jobs() {
 function CleanupPolicies() {
   const repos = useAsync(() => api.get<{ repositories: Repository[] }>("/repositories"), []);
   return (
-    <Await state={repos}>
-      {(d) => {
-        const rs = d.repositories.filter((r) => r.kind !== "virtual");
-        return rs.length === 0 ? (
-          <Empty>No local or remote repositories.</Empty>
-        ) : (
-          <Table caption="Cleanup policies">
-            <thead>
-              <tr>
-                <th>Repository</th>
-                <th>Scheduled</th>
-                <th>Schedule (UTC)</th>
-                <th className="num">Rules</th>
-                <th>Default</th>
-                <th>Trash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rs.map((r) => {
-                const c = r.cleanup;
-                return (
-                  <tr key={r.name}>
-                    <td>
-                      <Link to={`/repositories/${r.name}/cleanup`}>{r.name}</Link>
-                    </td>
-                    <td>{c?.enabled ? <Badge kind="ok">on</Badge> : "off"}</td>
-                    <td>{c ? `${c.schedule?.at ?? "02:00"} every ${c.schedule?.every ?? "1d"}` : "–"}</td>
-                    <td className="num">{c?.rules?.length ?? 0}</td>
-                    <td>{c?.default ? c.default.action : "keep"}</td>
-                    <td>
-                      {c?.trash
-                        ? c.trash.enabled
-                          ? `on, ${c.trash.retention ?? "14d"}`
-                          : "off"
-                        : r.kind === "remote"
-                          ? "off"
-                          : "on, 14d"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
-        );
-      }}
-    </Await>
+    <DataTable
+      caption="Cleanup policies"
+      rows={repos.data?.repositories.filter((r) => r.kind !== "virtual")}
+      error={repos.error}
+      onRetry={repos.reload}
+      rowKey={(r) => r.name}
+      noun={["repository", "repositories"]}
+      empty="No local or remote repositories."
+      initialSort={{ key: "repository" }}
+      columns={[
+        {
+          key: "repository",
+          header: "Repository",
+          sort: (r) => r.name,
+          cell: (r) => <Link to={`/repositories/${r.name}/cleanup`}>{r.name}</Link>,
+        },
+        {
+          key: "scheduled",
+          header: "Scheduled",
+          sort: (r) => (r.cleanup?.enabled ? 1 : 0),
+          cell: (r) =>
+            r.cleanup?.enabled ? (
+              <StatusDot tone="success">on</StatusDot>
+            ) : (
+              <StatusDot tone="neutral">off</StatusDot>
+            ),
+        },
+        {
+          key: "schedule",
+          header: "Schedule (UTC)",
+          cell: (r) =>
+            r.cleanup
+              ? `${r.cleanup.schedule?.at ?? "02:00"} every ${r.cleanup.schedule?.every ?? "1d"}`
+              : "–",
+        },
+        {
+          key: "rules",
+          header: "Rules",
+          num: true,
+          sort: (r) => r.cleanup?.rules?.length ?? 0,
+          cell: (r) => r.cleanup?.rules?.length ?? 0,
+        },
+        {
+          key: "default",
+          header: "Default",
+          cell: (r) => (r.cleanup?.default ? r.cleanup.default.action : "keep"),
+        },
+        {
+          key: "trash",
+          header: "Trash",
+          optional: true,
+          cell: (r) => {
+            const c = r.cleanup;
+            return c?.trash
+              ? c.trash.enabled
+                ? `on, ${c.trash.retention ?? "14d"}`
+                : "off"
+              : r.kind === "remote"
+                ? "off"
+                : "on, 14d";
+          },
+        },
+      ]}
+    />
   );
 }
 
@@ -309,61 +375,58 @@ function Audit() {
       <p>
         <a href={"/api/v1/audit" + qs({ ...applied, format: "csv" })}>Download as CSV</a>
       </p>
-      <Await state={entries}>
-        {(d) =>
-          d.entries.length === 0 ? (
-            <Empty>No audit entries.</Empty>
-          ) : (
-            <>
-              <Table caption="Audit log">
-                <thead>
-                  <tr>
-                    <th>When</th>
-                    <th>Actor</th>
-                    <th>Action</th>
-                    <th>Target</th>
-                    <th>Result</th>
-                    <th>Details</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.entries.map((e) => (
-                    <tr key={e.id}>
-                      <td>{date(e.at)}</td>
-                      <td>
-                        {e.actor}
-                        {e.ip && <div className="muted">{e.ip}</div>}
-                      </td>
-                      <td>{e.action}</td>
-                      <td className="path">{e.target}</td>
-                      <td>{e.success ? "ok" : <Badge kind="danger">failed</Badge>}</td>
-                      <td className="path">
-                        {e.details && Object.keys(e.details).length ? (
-                          <code>{JSON.stringify(e.details)}</code>
-                        ) : (
-                          ""
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-              <div className="actions">
-                {before.length > 0 && (
-                  <button type="button" onClick={() => setBefore(before.slice(0, -1))}>
-                    Newer
-                  </button>
-                )}
-                {d.next && (
-                  <button type="button" onClick={() => setBefore([...before, d.next as number])}>
-                    Older
-                  </button>
-                )}
-              </div>
-            </>
-          )
-        }
-      </Await>
+      <DataTable
+        caption="Audit log"
+        rows={entries.data?.entries}
+        error={entries.error}
+        onRetry={entries.reload}
+        rowKey={(e) => e.id}
+        noun={["entry on this page", "entries on this page"]}
+        empty="No audit entries."
+        columns={[
+          { key: "when", header: "When", cell: (e) => <span className="nowrap">{date(e.at)}</span> },
+          {
+            key: "actor",
+            header: "Actor",
+            cell: (e) => (
+              <>
+                {e.actor}
+                {e.ip && <div className="muted mono">{e.ip}</div>}
+              </>
+            ),
+          },
+          { key: "action", header: "Action", mono: true, cell: (e) => e.action },
+          { key: "target", header: "Target", wrap: true, cell: (e) => e.target },
+          {
+            key: "result",
+            header: "Result",
+            cell: (e) =>
+              e.success ? <StatusDot tone="success">ok</StatusDot> : <StateChip state="failed" />,
+          },
+          {
+            key: "details",
+            header: "Details",
+            wrap: true,
+            optional: true,
+            cell: (e) =>
+              e.details && Object.keys(e.details).length ? <code>{JSON.stringify(e.details)}</code> : "",
+          },
+        ]}
+      />
+      {entries.data && (
+        <div className="actions">
+          {before.length > 0 && (
+            <button type="button" onClick={() => setBefore(before.slice(0, -1))}>
+              Newer
+            </button>
+          )}
+          {entries.data.next && (
+            <button type="button" onClick={() => setBefore([...before, entries.data?.next as number])}>
+              Older
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 }

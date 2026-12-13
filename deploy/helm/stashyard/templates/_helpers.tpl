@@ -62,3 +62,7 @@ app.kubernetes.io/component: server
 {{- define "stashyard.azuriteName" -}}
 {{- printf "%s-azurite" (include "stashyard.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{- define "stashyard.minioName" -}}
+{{- printf "%s-minio" (include "stashyard.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}

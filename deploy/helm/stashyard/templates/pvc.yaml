@@ -1,6 +1,6 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
 {{- $p := .Values.storage.filesystem.persistence }}
-{{- if and (eq .Values.storage.type "filesystem") (not .Values.azurite.enabled) (not $p.existingClaim) }}
+{{- if and (eq .Values.storage.type "filesystem") (not .Values.azurite.enabled) (not .Values.minio.enabled) (not $p.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

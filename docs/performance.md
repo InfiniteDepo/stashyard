@@ -89,6 +89,11 @@ for comparison, drops it to 47–52%, which fails (five runs out of five).
 | `remote-file-hit-1MiB` | cached 1 MiB file of a remote generic repository |
 | `blob-1MiB` | 1 MiB registry blob |
 | `upload-1MiB` | 1 MiB generic upload to a new path |
+| `api-key-auth` | `GET /api/v1/auth/me` with an API key: resolving the key and recording its use |
+
+`BenchmarkKeyUseObserve` (`go test -run '^$' -bench KeyUseObserve ./internal/auth/`) measures what recording key
+use adds in memory to each request authenticated by a key, and reports the share of calls that write
+(`writes/op`, near 0 once a key is recorded).
 
 ## In CI
 

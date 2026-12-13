@@ -25,8 +25,8 @@ set -eu
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 # Terraform before 1.17 sends no credentials when it downloads a provider archive from a network mirror.
-TERRAFORM=hashicorp/terraform:1.17
-NGINX=nginx:1-alpine
+TERRAFORM=hashicorp/terraform:1.17@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+NGINX=nginx:1-alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
 HOST=registry.example.org
 PORT=8443
 PROXY=stashyard-terraform-tls

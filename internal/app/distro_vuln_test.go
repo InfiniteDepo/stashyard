@@ -29,6 +29,17 @@ func distroRecord(id, alias, ecosystem, source, fixed string) string {
 func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 	n := cluster(t, 1)[0]
 	a := n.url
+	// The unplaced counter is process-wide, so earlier tests (or earlier runs with -count) may have counted these
+	// repository names too: the test checks what it adds.
+	unplaced := func() map[string]float64 {
+		text := string(mustDo(t, 200, "GET", a+"/metrics", "", admin).body)
+		out := map[string]float64{}
+		for _, k := range [][2]string{{"deb-nodist", "deb"}, {"apk-local", "apk"}} {
+			out[k[0]], _ = metric(text, "stashyard_vuln_gate_unplaced_total", `repository="`+k[0]+`"`, `type="`+k[1]+`"`)
+		}
+		return out
+	}
+	unplacedBefore := unplaced()
 	for feed, recs := range map[string][]string{
 		"Debian": {distroRecord("DEBIAN-CVE-2026-0101", "CVE-2026-0101", "Debian:12", "openssl", "3.0.11-2"),
 			// Debian advisories name source packages with source versions: gcc 4:12.2.0-3 is built from
@@ -160,11 +171,9 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 	mustDo(t, 201, "PUT", a+"/apt/deb-nodist/upload/bookworm/main/libssl3.deb",
 		string(makeDeb(t, "libssl3", "3.0.11-1", "amd64", "local", "Source: openssl (3.0.11-1)\n")), admin)
 	mustDo(t, 200, "GET", a+"/apt/deb-nodist/pool/main/o/openssl/libssl3_3.0.11-1_amd64.deb", "", nil)
-	metrics := string(mustDo(t, 200, "GET", a+"/metrics", "", admin).body)
-	for _, want := range []string{`stashyard_vuln_gate_unplaced_total{repository="deb-nodist",type="deb"} 1`,
-		`stashyard_vuln_gate_unplaced_total{repository="apk-local",type="apk"} 1`} {
-		if !strings.Contains(metrics, want) {
-			t.Errorf("metrics lack %s", want)
+	for repo, v := range unplaced() {
+		if d := v - unplacedBefore[repo]; d != 1 {
+			t.Errorf("stashyard_vuln_gate_unplaced_total for %s rose by %v, want 1", repo, d)
 		}
 	}
 

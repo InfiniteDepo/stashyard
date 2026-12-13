@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
@@ -61,11 +62,13 @@ type Deps struct {
 	Exports *export.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
-	// Tokens is the API key lifetime policy.
-	Tokens iam.TokenPolicy
-	Kick   func()
-	NodeID string
-	Log    *slog.Logger
+	// Tokens returns the current API key lifetime policy.
+	Tokens func() iam.TokenPolicy
+	// Settings holds the settings admins can change at run time; nil leaves out its endpoints.
+	Settings *settings.Store
+	Kick     func()
+	NodeID   string
+	Log      *slog.Logger
 }
 
 type api struct{ Deps }
@@ -81,6 +84,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/repositories/{name}/artifacts", a.listArtifacts)
 	mux.HandleFunc("GET /api/v1/repositories/{name}/snippets", a.snippets)
 	mux.HandleFunc("GET /api/v1/system/info", a.info)
+	mux.HandleFunc("GET /api/v1/formats/{name}", a.describeFormat)
 	mux.HandleFunc("POST /api/v1/system/gc", a.gc)
 	mux.HandleFunc("POST /api/v1/system/apply", a.apply)
 	a.registerAuth(mux)
@@ -92,6 +96,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerReleases(mux)
 	a.registerExports(mux)
 	a.registerSystem(mux)
+	a.registerSettings(mux)
 	a.registerBrowse(mux)
 	a.registerRequests(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -345,6 +350,17 @@ func (a *api) info(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, systemInfo{
 		Version: buildinfo.Version, Commit: buildinfo.Commit, Node: a.NodeID, SchemaVersion: v, Formats: formats,
 	})
+}
+
+// describeFormat returns a format's descriptor: how the portal uploads to its repositories, and the OSV ecosystems
+// of its packages. Formats are public knowledge (system info lists them), so it needs no sign-in.
+func (a *api) describeFormat(w http.ResponseWriter, r *http.Request) {
+	d, ok := format.Describe(r.PathValue("name"))
+	if !ok {
+		httpx.JSON(w, http.StatusNotFound, httpx.ErrorBody{Error: "no such format"})
+		return
+	}
+	httpx.JSON(w, http.StatusOK, d)
 }
 
 type gcResponse struct {

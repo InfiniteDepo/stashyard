@@ -1,6 +1,7 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
 {{- $secret := include "stashyard.secretName" . }}
-{{- $fs := eq .Values.storage.type "filesystem" }}
+{{- /* A filesystem volume: storage.type filesystem, unless a bundled object store replaces it. */}}
+{{- $fs := and (eq .Values.storage.type "filesystem") (not .Values.azurite.enabled) (not .Values.minio.enabled) }}
 {{- if not (or .Values.secrets.existingSecret .Values.postgresql.enabled .Values.database.url) }}
 {{- fail "set database.url (an external PostgreSQL), postgresql.enabled=true (bundled, for evaluation) or secrets.existingSecret" }}
 {{- end }}
@@ -10,10 +11,13 @@
 {{- if and $sec.existingSecret (or .Values.database.url $az.connectionString $s3.accessKeyID $s3.secretAccessKey .Values.postgresql.password $sec.secretsKey $sec.adminPassword $sec.bootstrapToken) }}
 {{- fail "with secrets.existingSecret, put secrets in that Secret (database-url, azure-connection-string, s3-access-key-id, s3-secret-access-key, postgres-password, secrets-key, admin-password, bootstrap-token), not in values" }}
 {{- end }}
-{{- if and (eq .Values.storage.type "azure") (not .Values.azurite.enabled) (not (or $az.accountURL $az.connectionString .Values.secrets.existingSecret)) }}
+{{- if and .Values.azurite.enabled .Values.minio.enabled }}
+{{- fail "enable at most one bundled object store: azurite.enabled or minio.enabled" }}
+{{- end }}
+{{- if and (eq .Values.storage.type "azure") (not .Values.azurite.enabled) (not .Values.minio.enabled) (not (or $az.accountURL $az.connectionString .Values.secrets.existingSecret)) }}
 {{- fail "set storage.azure.accountURL or storage.azure.connectionString, another storage.type, or azurite.enabled=true (bundled, for evaluation)" }}
 {{- end }}
-{{- if and $fs (not .Values.azurite.enabled) (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
+{{- if and $fs (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
 {{- fail "storage.type filesystem with more than one replica (or autoscaling) needs a ReadWriteMany volume" }}
 {{- end }}
 apiVersion: apps/v1
@@ -139,6 +143,23 @@ spec:
             - name: STASHYARD_AZURE_CONNECTION_STRING
               valueFrom:
                 secretKeyRef: {name: {{ $secret }}, key: azure-connection-string}
+            {{- else if .Values.minio.enabled }}
+            - name: STASHYARD_STORAGE_TYPE
+              value: s3
+            - name: STASHYARD_S3_ENDPOINT
+              value: http://{{ include "stashyard.minioName" . }}:9000
+            - name: STASHYARD_S3_USE_PATH_STYLE
+              value: "true"
+            - name: STASHYARD_S3_REGION
+              value: {{ .Values.minio.region | default "us-east-1" | quote }}
+            - name: STASHYARD_S3_BUCKET
+              value: {{ .Values.minio.bucket | quote }}
+            - name: STASHYARD_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: s3-access-key-id}
+            - name: STASHYARD_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $secret }}, key: s3-secret-access-key}
             {{- else }}
             - name: STASHYARD_STORAGE_TYPE
               value: {{ .Values.storage.type | quote }}
@@ -224,7 +245,7 @@ spec:
               mountPath: /tmp
             - name: cache
               mountPath: /home/nonroot/.cache
-            {{- if and $fs (not .Values.azurite.enabled) }}
+            {{- if $fs }}
             - name: data
               mountPath: {{ .Values.storage.filesystem.path }}
             {{- end }}
@@ -233,7 +254,7 @@ spec:
           emptyDir: {}
         - name: cache
           emptyDir: {}
-        {{- if and $fs (not .Values.azurite.enabled) }}
+        {{- if $fs }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.storage.filesystem.persistence.existingClaim | default (printf "%s-data" (include "stashyard.fullname" .)) }}

@@ -3,9 +3,10 @@
 package api
 
 import (
-	"bytes"
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -162,6 +163,19 @@ func (a *api) vulnPackage(w http.ResponseWriter, r *http.Request) {
 
 // mayManageExceptions checks the scan-exception permission for an exception's repository; "*" needs an admin.
 func (a *api) mayManageExceptions(r *http.Request, repository string) error {
+	return a.mayGrantExceptions(r, repository, nil)
+}
+
+// mayGrantExceptions checks that the caller may create (or approve) an exception waiving rules: as
+// mayManageExceptions, and an admin for "*" or to accept a known malicious package.
+func (a *api) mayGrantExceptions(r *http.Request, repository string, rules []string) error {
+	if vuln.WaivesMalicious(rules) {
+		err := a.Auth.Admin(r)
+		if errors.Is(err, auth.ErrForbidden) {
+			err = fmt.Errorf("%w: only an administrator may accept a known malicious package", auth.ErrForbidden)
+		}
+		return err
+	}
 	if repository == "*" {
 		return a.Auth.Admin(r)
 	}
@@ -216,7 +230,7 @@ func (a *api) createException(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	if err := a.mayManageExceptions(r, in.Repository); err != nil {
+	if err := a.mayGrantExceptions(r, in.Repository, in.Rules); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -227,7 +241,7 @@ func (a *api) createException(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "vulnerabilities.exception.create", e.Repository, map[string]any{"exception": e.ID,
 		"package": e.Package, "versions": e.Versions, "digest": e.Digest, "advisories": e.Advisories,
-		"rules": e.Rules, "reason": e.Reason, "expiresAt": e.ExpiresAt})
+		"rules": e.Rules, "reason": e.Reason, "expiresAt": e.ExpiresAt, "malicious": vuln.WaivesMalicious(e.Rules)})
 	httpx.JSON(w, http.StatusCreated, e)
 }
 
@@ -461,19 +475,11 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if format == "csv" {
-		all, err := a.Vuln.ReportAll(r.Context(), rp, filter)
-		if err != nil {
-			a.fail(w, err)
-			return
-		}
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
-		var buf bytes.Buffer
-		if err := vuln.WriteReportCSV(&buf, all); err != nil {
-			a.fail(w, err)
-			return
-		}
-		_, _ = w.Write(buf.Bytes())
+		h := w.Header()
+		h.Set("Content-Type", "text/csv; charset=utf-8")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
+		a.stream(w, r, func(out io.Writer) error { return a.Vuln.WriteReport(r.Context(), out, rp, filter) })
 		return
 	}
 	rows, err := a.Vuln.Report(r.Context(), rp, q.Get("after"), limit, filter)
@@ -578,11 +584,6 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	var buf bytes.Buffer
-	if err := a.Vuln.WriteSBOM(r.Context(), &buf, rp, format, filter); err != nil {
-		a.fail(w, err)
-		return
-	}
 	ctype := "application/vnd.cyclonedx+json"
 	if format == vuln.SPDX {
 		ctype = "application/spdx+json"
@@ -591,7 +592,56 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	if subject := filter.Path + filter.Package; subject != "" {
 		file += "-" + sbomFileName.ReplaceAllString(subject, "_")
 	}
-	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
-	_, _ = w.Write(buf.Bytes())
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
+	a.stream(w, r, func(out io.Writer) error { return a.Vuln.WriteSBOM(r.Context(), out, rp, format, filter) })
+}
+
+// reportCompleteTrailer is the HTTP trailer a streamed download ends with once all of it is written: proof of a
+// complete file where an aborted response cannot be told from a complete one (an HTTP/1.0 hop without chunks).
+const reportCompleteTrailer = "X-Report-Complete"
+
+// stream serves a download that write produces as it goes (a report or SBOM of any size), with the headers the
+// caller set (its Content-Type, X-Content-Type-Options and Content-Disposition). The status and headers are sent
+// with the first 64 KiB, so an error before then is an ordinary error response: Content-Disposition is dropped and
+// the error's own Content-Type replaces the caller's. An error after them can no longer change the status: the
+// handler aborts the response instead, so the client sees a broken transfer (no final chunk with HTTP/1.1, a
+// reset stream with HTTP/2), never a short file that looks complete. A download written in full ends with the
+// trailer X-Report-Complete: true.
+func (a *api) stream(w http.ResponseWriter, r *http.Request, write func(io.Writer) error) {
+	w.Header().Set("Trailer", reportCompleteTrailer)
+	bw := bufio.NewWriterSize(w, 64<<10)
+	cw := &countingWriter{w: bw}
+	err := write(cw)
+	if err == nil {
+		err = bw.Flush()
+	}
+	if err == nil {
+		w.Header().Set(reportCompleteTrailer, "true")
+		return
+	}
+	if cw.n == int64(bw.Buffered()) { // nothing has left the buffer: the response has not started
+		w.Header().Del("Trailer")
+		w.Header().Del("Content-Disposition")
+		a.fail(w, err)
+		return
+	}
+	if r.Context().Err() == nil {
+		a.Log.Warn("download aborted after it started", "path", r.URL.Path, "err", err)
+	}
+	panic(http.ErrAbortHandler)
+}
+
+// countingWriter counts the bytes written through it.
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }

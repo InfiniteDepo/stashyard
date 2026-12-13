@@ -66,11 +66,7 @@ func (h *handler) cachedPackument(ctx context.Context, rp *repo.Repository, name
 		if err != nil {
 			return nil, err
 		}
-		var doc upstreamDoc
-		if err := json.Unmarshal(b, &doc); err != nil {
-			return nil, err
-		}
-		return &doc, nil
+		return parseUpstreamDoc(b)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -113,8 +109,8 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, name strin
 		if err != nil {
 			return err
 		}
-		var doc upstreamDoc
-		if err := json.Unmarshal(body, &doc); err != nil || doc.Name != name {
+		doc, err := parseUpstreamDoc(body)
+		if err != nil || doc.Name != name {
 			return fmt.Errorf("%w: upstream sent an unreadable packument for %s", remote.ErrUpstream, name)
 		}
 		u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(body), blob.Expect{Size: int64(len(body))})
@@ -144,6 +140,20 @@ func (h *handler) remotePackument(ctx context.Context, rp *repo.Repository, name
 	if err != nil {
 		return nil, err
 	}
+	return packumentOf(name, doc), nil
+}
+
+// parseUpstreamDoc reads an upstream packument.
+func parseUpstreamDoc(b []byte) (*upstreamDoc, error) {
+	var doc upstreamDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+// packumentOf is the packument a remote serves for an upstream packument (doc is shared and not modified).
+func packumentOf(name string, doc *upstreamDoc) *packument {
 	pk := newPackument(name)
 	for v, d := range doc.Versions {
 		pk.Versions[v] = d
@@ -155,7 +165,7 @@ func (h *handler) remotePackument(ctx context.Context, rp *repo.Repository, name
 		pk.Times[k] = v
 	}
 	pk.fixTags()
-	return pk, nil
+	return pk
 }
 
 // versionOfFile finds the version whose tarball is file (name-1.2.3.tgz) among a packument's versions.

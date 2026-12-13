@@ -3,15 +3,15 @@
 #
 # Real-client npm tests against the compose stack (make compose-up): the npm CLI publishing through a virtual
 # repository, installing a published package and one from the upstream through the remote, dist-tags,
-# deprecation, audit and unpublish. The upstream is a seeded local repository, or npmjs with
-# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
+# deprecation, audit, unpublish, and the refusal of a known malicious package. The upstream is a seeded local
+# repository, or npmjs with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/npm.sh
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-NODE=node:22-bookworm-slim
+NODE=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 repo() {
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
@@ -79,5 +79,39 @@ npm unpublish @example-org/hello@1.1.0 --force
 if npm view @example-org/hello@1.1.0 version 2>/dev/null | grep -q 1.1.0; then fail "1.1.0 still listed"; fi
 npm unpublish @example-org/hello --force
 if npm view @example-org/hello 2>/dev/null; then fail "the package is still there"; fi
+'
+
+echo "== a known malicious package (an OSV MAL-* report, with no severity) is refused"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+python3 - "$WORK/feed.zip" <<'EOF'
+import json, sys, zipfile
+rec = {"id": "MAL-2026-99999", "modified": "2026-11-01T00:00:00Z", "summary": "Malicious code in @example-org/evil (npm)",
+       "affected": [{"package": {"ecosystem": "npm", "name": "@example-org/evil"},
+                     "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}]}],
+       "database_specific": {"malicious-packages-origins": [{"source": "stashyard-client-test"}]}}
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("MAL-2026-99999.json", json.dumps(rec))
+EOF
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" --data-binary @"$WORK/feed.zip" \
+	"$API/api/v1/vulnerabilities/import?feed=npm")
+[ "$code" = 200 ] || { echo "FAIL: import the malicious-package report: HTTP $code" >&2; exit 1; }
+sleep 2 # every node drops its cached advisories when the import's notification reaches it
+docker run --rm --network host -e TOKEN="$TOKEN" -e REG="$API/npm/npm/" "$NODE" sh -eu -c '
+export npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false
+printf "registry=%s\n//%s:_authToken=%s\n" "$REG" "${REG#http*://}" "$TOKEN" > ~/.npmrc
+fail() { echo "FAIL: $*" >&2; exit 1; }
+mkdir -p /tmp/evil && cd /tmp/evil
+echo "{\"name\":\"@example-org/evil\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"license\":\"MIT\"}" > package.json
+echo "module.exports = 1;" > index.js
+npm publish 2>/dev/null || npm view @example-org/evil@1.0.0 version >/dev/null
+rm -rf ~/.npm/_cacache # npm publish caches the tarball, and an install would take it from there
+mkdir -p /tmp/victim && cd /tmp/victim
+npm init -y >/dev/null
+if npm install @example-org/evil@1.0.0 >/tmp/install.log 2>&1; then cat /tmp/install.log; fail "a malicious package was installed"; fi
+grep -q "403" /tmp/install.log || { cat /tmp/install.log; fail "the install did not fail with 403"; }
+grep -q "MAL-2026-99999 (known malicious package)" /tmp/install.log || { cat /tmp/install.log; fail "npm does not show the report"; }
+[ ! -e node_modules/@example-org/evil ] || fail "the package is in node_modules"
+npm unpublish @example-org/evil --force
 '
 echo "npm client tests passed"

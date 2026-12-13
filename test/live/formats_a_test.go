@@ -40,16 +40,16 @@ func init() {
 }
 
 const (
-	gradleImage   = "gradle:8-jdk21"
-	rubyImage     = "ruby:3.3"
-	goImage       = "golang:1"
-	dotnetImage   = "mcr.microsoft.com/dotnet/sdk:9.0"
-	rustImage     = "rust:1-slim"
-	helmImage     = "alpine/helm:3"
-	composerImage = "composer:2"
-	condaImage    = "condaforge/miniforge3:latest"
-	rImage        = "r-base:4.6.2"
-	dartImage     = "dart:3.14"
+	gradleImage   = "gradle:8-jdk21@sha256:adf6cd779c62cc08c75cf243a59a37db42a60640a78e6f87aa8e097d32441178" // 8-jdk21
+	rubyImage     = "ruby:3.3@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9"
+	goImage       = "golang:1@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb"
+	dotnetImage   = "mcr.microsoft.com/dotnet/sdk:9.0@sha256:1dfdb27e9c2c345cb598925ccf6b13719ecfebea8467bd4745c23a3c108cdf84"
+	rustImage     = "rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578"
+	helmImage     = "alpine/helm:3@sha256:2dba0a1e8a094be67eeb5e816998dcf21d7ca3b717382f85a14263824bcc2cca"
+	composerImage = "composer:2@sha256:7300b1d7254fa3d1db0d6b30f006f7898fc768f28db6720607cb66e59566032f"
+	condaImage    = "condaforge/miniforge3:latest@sha256:006e761a6dcdb6e19e885c54616cad054c960a1191ce92fdf6fbbb9b34e9a279"
+	rImage        = "r-base:4.6.2@sha256:5e9d21c92dc45630f439aa9931212387d0852227bcfbd1615b10286c4552d12d"
+	dartImage     = "dart:3.14@sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222"
 )
 
 // runClient runs script (after the sums function) with sh in a fresh container of image, and returns its output.
@@ -96,7 +96,7 @@ func upstreamGet(t *testing.T, u string) []byte {
 	if !strings.HasPrefix(u, "https://") {
 		t.Fatalf("refusing to fetch %s: not https", u)
 	}
-	code, _, b := do(t, "GET", u, nil, nil)
+	code, _, b := upstreamDo(t, "GET", u, nil, nil)
 	if code != 200 {
 		t.Fatalf("GET %s: %d %.200s", u, code, b)
 	}
@@ -575,7 +575,7 @@ sums /tmp/cache/files/"$NAME"/*.zip`)
 		}
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
-		_, _, doc := do(t, "GET", lb+"/composer/"+repo+"/p2/"+p.Name+".json", nil, nil)
+		_, _, doc := stashyardDo(t, "GET", lb+"/composer/"+repo+"/p2/"+p.Name+".json", nil, nil)
 		dist := composerVersion(t, doc, p)
 		u, err := url.Parse(dist.URL)
 		if err != nil {
@@ -604,7 +604,7 @@ func condaRecords(t *testing.T, subdir, name string) map[string]condaRecord {
 	t.Helper()
 	return remember("conda:"+subdir+":"+name, func() map[string]condaRecord {
 		u := "https://conda.anaconda.org/conda-forge/" + subdir + "/repodata.json.zst"
-		res, err := client.Get(u)
+		res, err := upstreamResponse(t, "GET", u, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

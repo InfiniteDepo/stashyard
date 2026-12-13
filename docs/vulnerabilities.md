@@ -6,9 +6,11 @@ is refused (or only reported, in report-only mode), on every node at once, as so
 ## How it works
 
 - **Advisories** come from [OSV](https://osv.dev): each configured ecosystem's `all.zip` export is downloaded,
-  imported into PostgreSQL and refreshed every hour (only when the export changed). The default feeds cover npm,
-  PyPI, Maven, Go, crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu,
-  Alpine, AlmaLinux and Rocky Linux.
+  imported into PostgreSQL and refreshed every hour (only when the export changed). The default feeds are the
+  ecosystems of the package formats, which each format registers, refreshed in this order: npm, PyPI, Maven, Go,
+  crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu, Alpine, AlmaLinux and
+  Rocky Linux. The same
+  registration gives each ecosystem its version ordering, which range matching uses.
 - **Packages** are identified by a [package URL](https://github.com/package-url/purl-spec) stored with the
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
   record it automatically (apt, apk and rpm repositories need their `distribution` set: see
@@ -28,7 +30,8 @@ is imported. A background job also re-evaluates stored artifacts after each chan
 
 ## Policy
 
-The global policy is in the [configuration](configuration.md); each repository can override any part of it with
+The global policy is in the [configuration](configuration.md), and admins can change it at run time in the
+portal, the API or config as code ([settings changed at run time](configuration.md#settings-changed-at-run-time)); each repository can override any part of it with
 its `vulnerabilities` field (API or [config as code](config-as-code.md)):
 
 ```yaml
@@ -71,6 +74,46 @@ package managers print, naming the package, the advisories, a link to the detail
 {"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
  "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
 ```
+
+## Known malicious packages
+
+OSV's ecosystem exports also carry the reports of the [OpenSSF malicious packages](https://github.com/ossf/malicious-packages)
+project: packages published to attack whoever installs them (typosquats, dependency confusion, credential stealers),
+with ids that start with `MAL-` (`MAL-2024-1234`). The feeds import them with the other advisories, so nothing needs
+setting up, and air-gapped installs get them from the same exports. They cover the ecosystems the project
+reports on, chiefly npm, PyPI, crates.io, RubyGems, NuGet, Go and Maven.
+
+A version named by such a report (or by an advisory that is an alias of one, such as a GitHub malware advisory) is a
+**known malicious package**, and the gate treats it apart from vulnerabilities:
+
+- it fails the policy **whatever the policy's `severities` and `fixedOnly`**, even a policy that counts no severity
+  (`severities: []`) or only `critical`. These reports usually carry no severity, so they would otherwise count as
+  `unknown` and pass the default policy. The policy's `mode` still applies: `block` refuses the download,
+  `report-only` serves and records it, `off` checks nothing (only administrators change a repository's policy);
+- an ordinary exception never accepts it, not even one for every advisory (`*`). Only an exception that waives
+  the `malicious` rule **and** names the `MAL-` id (every one, when a finding carries several) does, and only an **administrator** may create one or approve a
+  request for one, whatever their permissions on the repository. A user with the `scan-exception` permission can
+  revoke one (that only blocks more). Creating, approving and revoking are in the audit log with who, the reason and
+  the expiry (the entry's `malicious` detail is `true`):
+
+```sh
+stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/evil-pkg -versions 1.0.0 \
+  -advisories MAL-2026-1234 -rules malicious -reason "false positive confirmed by the security team" -expires 7d
+```
+
+- the 403 message names it by its `MAL-` id (even when it was merged under a GHSA or CVE), says the version is
+  reported as malware, and links to a pre-filled exception request, naming those ids and the rule, that only an
+  administrator can approve:
+
+```json
+{"error": "evil-pkg@1.0.0 is blocked by the vulnerability policy of repository npm-remote: MAL-2026-1234 (known malicious package). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... This version is reported as malware: remove it, and check any machine that installed it. Only an administrator can approve an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...&rules=malicious."}
+```
+
+- the API marks it with `"malicious": true` on findings (blocked responses, the check, package and report
+  endpoints) and on advisories, and lists it before every other finding; blocked and reported downloads of it are
+  recorded as events with the rule `malicious`. The portal shows a `malicious` label with the `MAL-` ids next to
+  the severity. A content scan of a package archive that names a report for an advisory already found adds its id. See
+  [Reports and SBOMs](#reports-and-sboms) for the CSV report and SBOMs.
 
 ## Distribution packages (apt, apk, rpm)
 
@@ -189,7 +232,7 @@ An exception accepts a known risk for a while. It names:
 - a package URL without a version (`pkg:npm/lodash`) with an optional version constraint
   (`<4.17.21`, `>=1.2, <1.3`, `=1.2.3`), or an artifact digest (`sha256:...`);
 - the advisories it accepts (ids or aliases, or `*`) and/or the policy rules it waives (`license`, `min-age`,
-  `content-scan`). When a
+  `content-scan`, and `malicious`, for administrators only: see [Known malicious packages](#known-malicious-packages)). When a
   finding carries several CVE ids, every one of them must be listed: accepting one never waives another;
 - a reason, and an expiry no more than `vulnerabilities.exceptionMaxLifetime` ahead (365 days by default).
 
@@ -210,7 +253,8 @@ repository, not `*`) and the expiry they ask for. The link in a blocked download
 pre-filled with the package, version and advisories (Security, Exception requests). Requests are pending until
 someone with the `scan-exception` permission on the repository approves or rejects them, with an optional note;
 nobody decides their own request. Approving creates the exception, recorded with the approver, and may shorten or
-renew the expiry. Submitting, approving and rejecting are in the audit log. See
+renew the expiry. A request that waives the `malicious` rule is approved or rejected by an administrator only.
+Submitting, approving and rejecting are in the audit log. See
 `/api/v1/vulnerabilities/exception-requests` in the [API](api.md).
 
 ## Uploading generic files with package coordinates
@@ -240,6 +284,16 @@ stashyard admin vuln sbom npm-remote -package pkg:npm/lodash@4.17.21  # one vers
 stashyard admin vuln sbom npm-remote -path lodash/-/lodash-4.17.21.tgz  # one artifact
 ```
 
+Known malicious packages are marked in each:
+
+- the CSV report has a last column, `malicious`, that is `true` for a known malicious package's finding;
+- a CycloneDX SBOM gives such a vulnerability the weakness `"cwes": [506]` (CWE-506, Embedded Malicious Code), the
+  standard field for what it is, and the property `stashyard:malicious` set to `true`, for tools that filter on it.
+  Its `ratings` keep the report's own severity (usually `unknown`);
+- an SPDX 2.3 document has no vulnerability section, so the package gets a `SECURITY` external reference of type
+  `advisory` to each report (`https://osv.dev/vulnerability/MAL-...`) and an annotation of type `OTHER` whose
+  comment starts with `stashyard:malicious:` and names the reports.
+
 The SBOM endpoint takes the same filters (`?package=` and `?path=`), and the portal's artifact page links to the
 SBOM of the artifact's version and of every version of its package. A package is matched by its whole name, and a
 filter that matches nothing returns 404. `vuln report -package` narrows the report the same way. A user whose read
@@ -248,17 +302,34 @@ permission covers only some paths of the repository gets reports and SBOMs of th
 store themselves; open the artifact in its member.
 
 The same data is in the REST API under `/api/v1/vulnerabilities` and `/api/v1/repositories/{name}/vulnerabilities`
-([OpenAPI](api.md)). The CSV report and SBOMs cover at most 100,000 artifacts; use the paged JSON
-report beyond that. Blocked and reported downloads (not `HEAD` requests) are recorded as events
-(`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
-of a repository see its events without the user and IP address; admins and the repository's managers see those
-too. Deleting a repository deletes its exceptions. A virtual repository's report
+([OpenAPI](api.md)). The CSV report and SBOMs cover every artifact, however many: the server streams them as it
+reads the artifacts, a page at a time, so their memory does not grow with the repository (a large CycloneDX SBOM
+keeps the components each vulnerability affects in a temporary file under `TMPDIR` until it writes the
+vulnerabilities, which come after all components). A failure before the download starts is an ordinary error
+response; one after it has started cannot change the `200` status, so the server aborts the connection (HTTP/1.1)
+or resets the stream (HTTP/2), and clients report an incomplete transfer rather than a short file that looks
+complete: curl fails with exit code 18 over HTTP/1.1 or 92 over HTTP/2, and `stashyard admin vuln report` and
+`vuln sbom` fail with `unexpected EOF` or a stream error.
+
+A download written in full ends with the HTTP trailer `X-Report-Complete: true` (announced in the `Trailer`
+header); an aborted one never has it. Clients that read trailers can treat it as proof of a complete file. Not
+every proxy passes trailers on (nginx drops them), so a missing trailer alone does not mean a failed download.
+What matters behind a reverse proxy is that the proxy speaks HTTP/1.1 to Stashyard: over HTTP/1.0 the response is
+not chunked, the proxy cannot tell an aborted download from a complete one, and its client gets a short file
+that looks complete. nginx uses HTTP/1.0 by default, so set `proxy_http_version 1.1;` as the
+[example configurations](install/vm.md) do; nginx then aborts its own response when Stashyard's breaks off.
+
+Blocked and reported downloads (not `HEAD` requests) are recorded as events (`/api/v1/vulnerabilities/events`, with
+hourly or daily counts at `/events/summary`) and kept for 90 days. Readers of a repository see its events without
+the user and IP address; admins and the repository's managers see those too. Deleting a repository deletes its
+exceptions. A virtual repository's report
 and SBOM cover the artifacts it stores itself (cached remote content), not its members'.
 
 ## Air-gapped installs
 
 Copy the OSV exports (`<ecosystem>/all.zip`) to a directory on every node and set
-`vulnerabilities.osv.url: file:///var/lib/stashyard/osv`, or set the URL to empty and upload exports through the API:
+`vulnerabilities.osv.url: file:///var/lib/stashyard/osv`, or set the URL to empty and upload exports through the API
+(the exports include the [known malicious packages](#known-malicious-packages); there is nothing else to copy):
 
 ```sh
 stashyard admin vuln import -feed npm -f npm-all.zip

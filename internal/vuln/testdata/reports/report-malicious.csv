@@ -1,0 +1,6 @@
+path,purl,status,advisory,aliases,severity,fixed,counted,exception,summary,malicious
+evil-pkg/-/evil-pkg-1.0.0.tgz,pkg:npm/evil-pkg@1.0.0,failed,MAL-2026-0001,,unknown,,true,,Malicious code in evil-pkg,true
+evil-pkg/-/evil-pkg-1.0.0.tgz,pkg:npm/evil-pkg@1.0.0,failed,CVE-2024-0001,GHSA-aaaa-bbbb-cccc,critical,1.0.1 2.0.1,true,,"Prototype <pollution> & ""escape""",false
+evil-pkg/-/evil-pkg-1.0.1.tgz,pkg:npm/evil-pkg@1.0.1,failed,MAL-2026-0001,,unknown,,true,,Malicious code in evil-pkg,true
+other/-/other-2.0.0.tgz,pkg:npm/other@2.0.0,failed,GHSA-evil-evil-evil,MAL-2026-0002,critical,,true,,Embedded malware,true
+safe/-/safe-1.0.0.tgz,pkg:npm/safe@1.0.0,clean,GHSA-low0-low0-low0,,low,,false,,Low impact,false

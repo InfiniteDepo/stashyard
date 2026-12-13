@@ -216,7 +216,8 @@ func TestNpmRegistry(t *testing.T) {
 	mustDo(t, 401, "GET", a+"/npm/js/-/whoami", "", nil)
 
 	// npm audit and the gate use the advisory database.
-	feed := osvZip(t, osvRecord("GHSA-35jh-r3h4-6jhm", "CVE-2021-23337", "lodash", "HIGH", "4.17.21"))
+	feed := osvZip(t, osvRecord("GHSA-35jh-r3h4-6jhm", "CVE-2021-23337", "lodash", "HIGH", "4.17.21"),
+		malRecordJSON("MAL-2026-0001", "evil-lib"))
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=npm", string(feed), admin)
 	lodash := []byte("lodash 4.17.20")
 	mustDo(t, 201, "PUT", a+"/npm/js-local/lodash", npmPublish("lodash", "4.17.20", lodash, map[string]string{"latest": "4.17.20"}), admin)
@@ -233,6 +234,13 @@ func TestNpmRegistry(t *testing.T) {
 	r := do(t, "GET", b+"/npm/js/lodash/-/lodash-4.17.20.tgz", nil, nil)
 	if r.code != 403 || !strings.Contains(string(r.body), "CVE-2021-23337") {
 		t.Errorf("vulnerable tarball = %d %s", r.code, r.body)
+	}
+	// A known malicious package is refused through the virtual repository, though it has no severity.
+	evil := []byte("evil-lib 1.0.0")
+	mustDo(t, 201, "PUT", a+"/npm/js-local/evil-lib", npmPublish("evil-lib", "1.0.0", evil, map[string]string{"latest": "1.0.0"}), admin)
+	r = do(t, "GET", b+"/npm/js/evil-lib/-/evil-lib-1.0.0.tgz", nil, nil)
+	if r.code != 403 || !strings.Contains(string(r.body), "MAL-2026-0001 (known malicious package)") {
+		t.Errorf("malicious tarball = %d %s", r.code, r.body)
 	}
 
 	// Unpublishing the whole package needs delete.

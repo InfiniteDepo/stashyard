@@ -129,6 +129,7 @@ export interface Artifact {
   publishedAt?: string;
   legalHold?: boolean;
   uploadedBy?: string;
+  properties?: Record<string, string>;
 }
 
 export interface TreeEntry {
@@ -175,6 +176,7 @@ export interface Group {
   members: string[];
   ssoMembers?: string[];
   tokenMaxLifetime?: string;
+  tokenDefaultLifetime?: string;
 }
 
 export type Action = "read" | "annotate" | "deploy" | "delete" | "manage" | "scan-exception";
@@ -304,6 +306,8 @@ export interface Finding {
   fixed?: string[];
   counted?: boolean;
   exception?: number;
+  /** A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy. */
+  malicious?: boolean;
 }
 
 export interface Violation {

@@ -1,0 +1,66 @@
+{
+  "dependencies": [
+    {
+      "name": "requests",
+      "version": "2.19.0",
+      "vulns": [
+        {
+          "id": "PYSEC-2018-28",
+          "fix_versions": [
+            "2.20.0"
+          ],
+          "aliases": [
+            "GHSA-x84v-xcm2-53pg",
+            "CVE-2018-18074"
+          ],
+          "description": ""
+        },
+        {
+          "id": "PYSEC-2023-74",
+          "fix_versions": [
+            "2.31.0"
+          ],
+          "aliases": [
+            "CVE-2023-32681",
+            "GHSA-j8r2-6x86-q33q"
+          ],
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "idna",
+      "version": "2.7",
+      "vulns": [
+        {
+          "id": "PYSEC-2024-60",
+          "fix_versions": [
+            "3.7"
+          ],
+          "aliases": [
+            "GHSA-jjg7-2v4v-x38h",
+            "CVE-2024-3651"
+          ],
+          "description": ""
+        },
+        {
+          "id": "PYSEC-2026-215",
+          "fix_versions": [
+            "3.15"
+          ],
+          "aliases": [
+            "CVE-2026-45409",
+            "GHSA-65pc-fj4g-8rjx"
+          ],
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "vulns": []
+    }
+  ],
+  "fixes": []
+}

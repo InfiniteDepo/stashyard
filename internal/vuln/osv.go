@@ -127,11 +127,8 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 			continue // GIT ranges name commits, not versions
 		}
 		c := cmp
-		if r.Type == "SEMVER" && baseEcosystem(a.Ecosystem) != "npm" {
-			c = comparerFor("crates.io") // plain SemVer 2.0
-			if baseEcosystem(a.Ecosystem) == "Go" {
-				c = comparerFor("Go")
-			}
+		if e, ok := LookupEcosystem(a.Ecosystem); r.Type == "SEMVER" && (!ok || !e.OwnSemverRanges) {
+			c = SemVer // plain SemVer 2.0
 		}
 		if _, ok := c(version, version); !ok {
 			// A version the ecosystem's parser rejects cannot be placed in the range: report it affected (with no
@@ -159,7 +156,7 @@ func (a *Affected) Match(version string) (affected bool, fixed []string) {
 }
 
 // orderable reports whether cmp can parse every version a range's events name.
-func orderable(cmp comparer, events []RangeEvent) bool {
+func orderable(cmp Comparer, events []RangeEvent) bool {
 	for _, e := range events {
 		if v := e.version(); v != "0" && v != "" {
 			if _, ok := cmp(v, v); !ok {
@@ -173,7 +170,7 @@ func orderable(cmp comparer, events []RangeEvent) bool {
 // matchRange evaluates OSV events for version, following the schema's algorithm: events are applied in version
 // order; introduced turns the range on, fixed and versions above last_affected turn it off. It also returns the
 // fixed versions of this range that are above version.
-func matchRange(cmp comparer, events []RangeEvent, version string) (bool, []string) {
+func matchRange(cmp Comparer, events []RangeEvent, version string) (bool, []string) {
 	for _, e := range events {
 		if v := e.version(); v != "0" && v != "" {
 			if _, ok := cmp(v, v); !ok {

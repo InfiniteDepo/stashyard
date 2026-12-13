@@ -28,3 +28,9 @@ lucide-icons-1.91.0.zip, sha256 533deedc372b9b0da1c1b44254793597be2e8cee5091a1cf
   Copyright (c) 2026 Lucide Icons and Contributors, under the ISC License.
   The icons Lucide derives from Feather: Copyright (c) 2013-present Cole Bemis, under the MIT License.
   The licence texts are in web/src/icons/LICENSE-lucide.txt.
+
+The documentation site bundles the stylesheet of neoteroi-mkdocs 1.2.0 (docs/css/mkdocsoad.css), the release asset
+css-v1.2.0.css of https://github.com/Neoteroi/mkdocs-plugins/releases/tag/v1.2.0
+(sha256 f243781dc4c7910ba23e61def0a1b32cbabe59cefb8f4f727789b1066849949c), unchanged after an added header comment.
+  Copyright (c) 2022 Roberto Prevato, under the MIT License.
+  The licence text is in docs/css/LICENSE-neoteroi-mkdocs.txt.

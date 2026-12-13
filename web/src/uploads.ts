@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // How the portal uploads a file to a repository of each format: to a path (PUT), to the format's publish
-// endpoint (POST), or not at all, for formats whose packages only their own client can publish correctly.
+// endpoint (POST), or not at all, for formats whose packages only their own client can publish correctly. Each
+// format's plan comes from the server (GET /api/v1/formats/{name}).
 
-import { artifactURL } from "./api";
+import { api, apiPath, artifactURL } from "./api";
 
 /** A folder field: what it means, an example, and whether it is required. */
 export interface FolderField {
@@ -25,115 +26,18 @@ export type UploadPlan =
       note?: string;
     }
   | { kind: "post"; accept: string[]; endpoint: string; note?: string }
-  | { kind: "client"; tool: string; why: string };
+  | { kind: "client"; accept: string[]; tool: string; why: string };
 
-const anyFolder: FolderField = {
-  label: "Folder",
-  hint: "Where in the repository the files go, e.g. releases/1.0. Empty means the top level.",
-};
+/** A format as the server describes it: how the portal uploads to its repositories, and its OSV ecosystems. */
+export interface FormatDescriptor {
+  name: string;
+  upload: UploadPlan;
+  ecosystems: string[];
+}
 
-/** The upload plan of each format. Formats not listed are published with their client. */
-const plans: Record<string, UploadPlan> = {
-  generic: { kind: "path", accept: [], folder: anyFolder },
-  maven: {
-    kind: "path",
-    accept: [],
-    folder: {
-      label: "Folder",
-      hint: "The group, artifact and version as folders. Upload the POM with the artifact; checksums are added for you.",
-      placeholder: "org/example/lib/1.0.0",
-      required: true,
-    },
-  },
-  apk: {
-    kind: "path",
-    accept: [".apk"],
-    folder: {
-      label: "Branch and repository",
-      hint: "Where the package is listed; its architecture comes from the package.",
-      placeholder: "v3.20/main",
-      required: true,
-      segments: 2,
-    },
-  },
-  apt: {
-    kind: "path",
-    accept: [".deb"],
-    folder: {
-      label: "Distribution and component",
-      hint: "Where the package is listed; its architecture comes from the package.",
-      placeholder: "stable/main",
-      required: true,
-      segments: 2,
-    },
-    prefix: "upload",
-  },
-  rpm: {
-    kind: "path",
-    accept: [".rpm"],
-    folder: {
-      label: "Folder",
-      hint: "The repository directory clients point at, e.g. el9/x86_64. The file is named from its header.",
-      placeholder: "el9/x86_64",
-    },
-  },
-  conda: {
-    kind: "path",
-    accept: [".conda", ".tar.bz2"],
-    note: "The package goes in the subdir its info/index.json names.",
-  },
-  cran: {
-    kind: "path",
-    accept: [".tar.gz"],
-    prefix: "src/contrib",
-    note: "Source packages named <package>_<version>.tar.gz. Upload binary packages with the API.",
-  },
-  composer: {
-    kind: "path",
-    accept: [".zip"],
-    note: "A zip archive with composer.json; its name and version name the package.",
-  },
-  helm: {
-    kind: "post",
-    accept: [".tgz"],
-    endpoint: "api/charts",
-    note: "Chart archives from helm package; Chart.yaml names the chart and version.",
-  },
-  rubygems: {
-    kind: "post",
-    accept: [".gem"],
-    endpoint: "api/v1/gems",
-    note: "Gems built with gem build; the specification names the gem and version.",
-  },
-};
-
-/** Formats published with their own tool, and why the portal does not upload them. */
-const clients: Record<string, [tool: string, why: string]> = {
-  npm: ["npm publish", "a publish sends the package.json metadata the registry needs along with the tarball"],
-  docker: ["docker push", "an image is a manifest and its layers, pushed blob by blob"],
-  pypi: ["twine upload", "an upload carries the distribution's metadata as form fields"],
-  nuget: ["dotnet nuget push", "a push uses the NuGet client's API key and package protocol"],
-  cargo: ["cargo publish", "a publish sends the crate's metadata with the crate file"],
-  go: ["the module zip API", "a module version is a zip with its go.mod and the module path in its paths"],
-  terraform: [
-    "the module upload API",
-    "a module version's address is its namespace, name, system and version",
-  ],
-  conan: ["conan upload", "a package is a recipe, revisions and binaries uploaded file by file"],
-  pub: ["dart pub publish", "a publish is a multi-step upload the client drives"],
-  swift: ["swift package-registry publish", "a release carries its metadata and signature"],
-  vagrant: ["the box API", "a box is a version, provider and architecture"],
-  huggingface: ["huggingface-cli upload", "a model is a git-like repository of files at a revision"],
-  ansible: ["ansible-galaxy collection publish", "a collection is published through the Galaxy import API"],
-  gitlfs: ["git lfs push", "objects are uploaded by git lfs through the batch API"],
-  cocoapods: ["the pod archive API", "a pod version's archive is stored under its name and version"],
-};
-
-export function uploadPlan(format: string): UploadPlan {
-  const p = plans[format];
-  if (p) return p;
-  const [tool, why] = clients[format] ?? ["the format's client", "this format needs its own client"];
-  return { kind: "client", tool, why };
+/** Fetches a format's descriptor. Each format describes itself on the server, so the portal lists no formats. */
+export function formatDescriptor(format: string): Promise<FormatDescriptor> {
+  return api.get<FormatDescriptor>(apiPath`/formats/${format}`);
 }
 
 /** Checks a file against the plan: an error message, or null if it may be uploaded. */

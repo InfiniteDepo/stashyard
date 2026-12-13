@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -199,14 +198,31 @@ type Auth struct {
 	// InitialAdmin creates a local admin user at startup if there is no enabled admin yet.
 	InitialAdmin InitialAdmin `yaml:"initialAdmin"`
 	// SessionTTL is how long a portal session lasts.
-	SessionTTL time.Duration    `yaml:"sessionTTL"`
-	Tokens     iam.TokenPolicy  `yaml:"tokens"`
-	OIDC       []sso.OIDCConfig `yaml:"oidc"`
-	SAML       []sso.SAMLConfig `yaml:"saml"`
+	SessionTTL time.Duration   `yaml:"sessionTTL"`
+	Tokens     iam.TokenPolicy `yaml:"tokens"`
+	// KeyUse audits changes in how API keys are used (requirements §7.2).
+	KeyUse KeyUse           `yaml:"keyUse"`
+	OIDC   []sso.OIDCConfig `yaml:"oidc"`
+	SAML   []sso.SAMLConfig `yaml:"saml"`
 	// GitHub signs users in with GitHub OAuth apps (github.com or GitHub Enterprise Server).
 	GitHub []sso.GitHubConfig `yaml:"github"`
 	// LDAP signs users in with their LDAP or Active Directory password (docs/configuration.md).
 	LDAP ldapauth.Config `yaml:"ldap"`
+}
+
+// KeyUse configures the audit of API key use patterns: a key used from a new network, or again after a long idle
+// period, gets a token.use-pattern entry in the audit log.
+type KeyUse struct {
+	// NewNetwork audits uses from a network none of the key's last 16 networks was.
+	NewNetwork bool `yaml:"newNetwork"`
+	// IdleAfter audits the first use after a key was idle this long; 0 turns it off.
+	IdleAfter iam.Duration `yaml:"idleAfter"`
+	// IPv4Prefix and IPv6Prefix size the networks compared.
+	IPv4Prefix int `yaml:"ipv4Prefix"`
+	IPv6Prefix int `yaml:"ipv6Prefix"`
+	// WriteInterval spaces the writes that record a key's use: one per key per interval on each node, plus one per
+	// new network.
+	WriteInterval time.Duration `yaml:"writeInterval"`
 }
 
 // InitialAdmin is the first admin account.
@@ -266,7 +282,9 @@ type Remote struct {
 	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
 }
 
-// Default returns the built-in defaults.
+// Default returns the built-in defaults. The default OSV feeds are the ecosystems the package formats register at
+// init time (vuln.DefaultFeeds), so the binary must import internal/formats/all (the app does) before calling it;
+// without the formats, only the built-in Hex feed is on.
 func Default() Config {
 	return Config{
 		Server: Server{
@@ -285,6 +303,8 @@ func Default() Config {
 			SessionTTL:   12 * time.Hour,
 			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour,
 				SSOInactivityLimit: 90 * 24 * time.Hour},
+			KeyUse: KeyUse{NewNetwork: true, IdleAfter: iam.Duration(30 * 24 * time.Hour), IPv4Prefix: 24, IPv6Prefix: 64,
+				WriteInterval: time.Minute},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
@@ -293,7 +313,7 @@ func Default() Config {
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
-			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
+			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: vuln.DefaultFeeds(), RefreshInterval: time.Hour},
 			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
 				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
 				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,
@@ -448,6 +468,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
+		"KEY_USE_NEW_NETWORK":      &cfg.Auth.KeyUse.NewNetwork,
 		"CLEANUP_ENABLED":          &cfg.Cleanup.Enabled,
 		"METRICS_ENABLED":          &cfg.Metrics.Enabled,
 		"METRICS_PUBLIC":           &cfg.Metrics.Public,
@@ -550,6 +571,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TOKEN_MAX_LIFETIME":         &cfg.Auth.Tokens.MaxLifetime,
 		"TOKEN_DEFAULT_LIFETIME":     &cfg.Auth.Tokens.DefaultLifetime,
 		"TOKEN_SSO_INACTIVITY_LIMIT": &cfg.Auth.Tokens.SSOInactivityLimit,
+		"KEY_USE_IDLE_AFTER":         (*time.Duration)(&cfg.Auth.KeyUse.IdleAfter),
+		"KEY_USE_WRITE_INTERVAL":     &cfg.Auth.KeyUse.WriteInterval,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -678,6 +701,15 @@ func (c Config) Validate() error {
 	}
 	if l := a.Tokens.SSOInactivityLimit; l != 0 && l < time.Hour {
 		errs = append(errs, errors.New("auth.tokens.ssoInactivityLimit must be 0 (off) or at least 1h"))
+	}
+	if k := a.KeyUse; k.IdleAfter != 0 && time.Duration(k.IdleAfter) < time.Hour {
+		errs = append(errs, errors.New("auth.keyUse.idleAfter must be 0 (off) or at least 1h"))
+	}
+	if k := a.KeyUse; k.WriteInterval < time.Second || k.WriteInterval > time.Hour {
+		errs = append(errs, errors.New("auth.keyUse.writeInterval must be between 1s and 1h"))
+	}
+	if k := a.KeyUse; k.IPv4Prefix < 8 || k.IPv4Prefix > 32 || k.IPv6Prefix < 16 || k.IPv6Prefix > 128 {
+		errs = append(errs, errors.New("auth.keyUse.ipv4Prefix must be 8-32 and ipv6Prefix 16-128"))
 	}
 	if a.InitialAdmin.Password != "" {
 		if err := iam.CheckPasswordPolicy(a.InitialAdmin.Password); err != nil {

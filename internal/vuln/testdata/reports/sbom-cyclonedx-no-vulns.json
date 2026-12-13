@@ -1,0 +1,40 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:npm/d@3.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      ],
+      "name": "d",
+      "purl": "pkg:npm/d@3.0.0",
+      "type": "library",
+      "version": "3.0.0"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "repository:golden:pkg:npm/d@3.0.0",
+      "name": "d",
+      "purl": "pkg:npm/d@3.0.0",
+      "type": "library",
+      "version": "3.0.0"
+    },
+    "timestamp": "2026-03-04T05:06:07Z",
+    "tools": {
+      "components": [
+        {
+          "name": "stashyard",
+          "type": "application",
+          "version": "1.2.3"
+        }
+      ]
+    }
+  },
+  "specVersion": "1.6",
+  "version": 1,
+  "vulnerabilities": []
+}
