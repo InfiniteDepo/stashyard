@@ -67,6 +67,11 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   Blob or S3, verified, through a transactional outbox.
 - [Storage usage and quotas](docs/how-to/storage-quotas.md): usage counted per repository, with soft and hard
   limits on local repositories.
+- [Overwrite and immutability rules](docs/how-to/overwrite-rules.md): an ordered list of `{pattern, allow}` rules
+  per local repository decides, by path or tag, whether an upload may replace what is stored (the first matching
+  rule wins; `allowOverwrite` decides paths no rule matches), so a Docker `latest` tag or Maven snapshots can move
+  while releases stay immutable. Uploading the same content again always succeeds, except that npm publishes a
+  version only once, as the npm registry does.
 - [Cleanup and retention](docs/cleanup.md): per-path rules with dry-run, trash, restore and legal holds, tag-based
   for container images.
 - [High availability](docs/ha.md): stateless nodes on PostgreSQL (including Azure Database for PostgreSQL with
@@ -177,6 +182,7 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
   - [Cleanup and retention](docs/cleanup.md)
   - [Export uploads to Azure Blob or S3](docs/how-to/export-targets.md)
   - [Storage usage and quotas](docs/how-to/storage-quotas.md)
+  - [Overwrite and immutability rules](docs/how-to/overwrite-rules.md)
   - [Send repository events to webhooks](docs/how-to/webhooks.md)
   - [Build info and promotion](docs/how-to/builds.md)
   - [Service accounts and their keys](docs/how-to/service-accounts.md)

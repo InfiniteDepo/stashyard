@@ -49,7 +49,9 @@ checked against the caller's permissions on that repository and path, before the
 How it is then served depends on the repository's kind ([repository model](requirements.md#3-repository-model-like-artifactory)):
 
 - **Local** (hosted): uploads stream to the object store and are committed as described under
-  [Storage](#storage); downloads are looked up in PostgreSQL and streamed from the object store.
+  [Storage](#storage); downloads are looked up in PostgreSQL and streamed from the object store. Whether an upload
+  may replace what a path already holds is decided by the repository's
+  [overwrite rules](how-to/overwrite-rules.md) (the first matching path or tag pattern), then `allowOverwrite`.
 - **Remote** (caching proxy): a file already cached is served like a local one. A miss is fetched from the
   upstream once, however many clients and nodes ask for it at the same moment: within a node by an in-process
   single-flight, across nodes by an advisory lock keyed by the file
