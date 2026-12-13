@@ -11,6 +11,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/audit"
+	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -63,6 +64,7 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 	if ids == nil {
 		ids = []int64{} // NULL would make cardinality() NULL
 	}
+	var warning string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Lock the blobs first: garbage collection checks references while holding the blob row, so it either sees
 		// the trash row (and keeps the blob) or runs after the restore and sees the artifact.
@@ -85,6 +87,7 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 		if err != nil {
 			return err
 		}
+		var restoredBytes int64
 		for _, e := range entries {
 			var c artifact.Change
 			var contentType *string
@@ -119,11 +122,17 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 				return err
 			}
 			out.Restored = append(out.Restored, e.Path)
+			restoredBytes += c.Size
 		}
-		return nil
+		// A restore adds to the repository like an upload, so a hard quota refuses one that would exceed it.
+		warning, err = artifact.CheckQuota(ctx, tx, s.log, rp.ID, restoredBytes, int64(len(out.Restored)), actor)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	if warning != "" {
+		quota.Warn(ctx, warning)
 	}
 	if s.hook != nil && len(out.Restored) > 0 {
 		s.hook.Committed()

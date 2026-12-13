@@ -46,7 +46,9 @@ repositories:                            # same fields as the repositories API
   - name: libs-release
     format: generic
     kind: local
-    local: {allowOverwrite: false}
+    local:
+      allowOverwrite: false
+      quota: {softBytes: 80000000000, hardBytes: 100000000000}   # storage quotas (docs/how-to/storage-quotas.md)
     vulnerabilities: {mode: block, severities: [critical, high]}   # overrides the global policy (docs/vulnerabilities.md)
     cleanup:                             # cleanup and retention (docs/cleanup.md)
       enabled: true

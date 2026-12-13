@@ -599,7 +599,7 @@ func (h *handler) writeDistTags(ctx context.Context, rp *repo.Repository, name s
 		return err
 	}
 	_, err = h.svc.Artifacts.Put(ctx, rp.ID, name+"/"+dirMeta+"/"+fileDistTags, u, artifact.PutOptions{
-		ContentType: "application/json", Overwrite: true, UploadedBy: actor,
+		ContentType: "application/json", Overwrite: true, UploadedBy: actor, Internal: true,
 	})
 	return err
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
+	"github.com/infinitedepo/stashyard/internal/quota"
 )
 
 // HeartbeatInterval is how often a node refreshes its row in the node registry.
@@ -82,7 +83,10 @@ func Nodes(ctx context.Context, pool *pgxpool.Pool) ([]Node, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Node])
 }
 
-// RepoUsage is the storage one repository uses.
+// RepoUsage is the storage one repository uses (docs/how-to/storage-quotas.md). Bytes is the logical size: each
+// artifact at its full size, even when its content is shared with other artifacts or repositories, so it is what the
+// repository would take on its own and does not change when another repository adds or drops the same content.
+// The trash is counted apart, and not toward the quota; releases pin artifacts that are counted where they live.
 type RepoUsage struct {
 	Repository string `json:"repository"`
 	Format     string `json:"format"`
@@ -91,6 +95,40 @@ type RepoUsage struct {
 	Bytes      int64  `json:"bytes"`
 	TrashItems int64  `json:"trashItems"`
 	TrashBytes int64  `json:"trashBytes"`
+	// Quota is the repository's limits, if any.
+	Quota *quota.Limits `json:"quota,omitempty"`
+	// SoftExceeded and HardReached report usage against the limits: over a soft limit, and at or over a hard one
+	// (so the next upload that adds anything is refused).
+	SoftExceeded bool `json:"softExceeded" db:"-"`
+	HardReached  bool `json:"hardReached" db:"-"`
+}
+
+func (u *RepoUsage) evaluate() {
+	if u.Quota == nil {
+		return
+	}
+	q := u.Quota
+	u.SoftExceeded = q.Soft(quota.Usage{Bytes: u.Bytes, Artifacts: u.Artifacts}) != ""
+	u.HardReached = (q.HardBytes > 0 && u.Bytes >= q.HardBytes) || (q.HardArtifacts > 0 && u.Artifacts >= q.HardArtifacts)
+}
+
+// usageQuery reads the counters the usage triggers keep (migration 0015), without scanning artifacts.
+const usageQuery = `SELECT r.name, r.format, r.kind, coalesce(u.artifacts, 0), coalesce(u.bytes, 0),
+		coalesce(u.trash_items, 0), coalesce(u.trash_bytes, 0), r.config #> '{local,quota}'
+	FROM repositories r LEFT JOIN repository_usage u ON u.repository_id = r.id`
+
+// RepositoryUsage returns the usage of the repository named name, or pgx.ErrNoRows.
+func RepositoryUsage(ctx context.Context, pool *pgxpool.Pool, name string) (*RepoUsage, error) {
+	rows, err := pool.Query(ctx, usageQuery+" WHERE r.name = $1", name)
+	if err != nil {
+		return nil, err
+	}
+	u, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[RepoUsage])
+	if err != nil {
+		return nil, err
+	}
+	u.evaluate()
+	return &u, nil
 }
 
 // Storage summarizes storage use. Logical bytes count every artifact; stored bytes count each blob once, because
@@ -111,20 +149,16 @@ func StorageUsage(ctx context.Context, pool *pgxpool.Pool) (*Storage, error) {
 		Scan(&s.Blobs, &s.StoredBytes); err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT r.name, r.format, r.kind,
-			coalesce(a.n, 0), coalesce(a.bytes, 0), coalesce(t.n, 0), coalesce(t.bytes, 0)
-		FROM repositories r
-		LEFT JOIN (SELECT repository_id, count(*) AS n, sum(size)::bigint AS bytes FROM artifacts
-			GROUP BY repository_id) a ON a.repository_id = r.id
-		LEFT JOIN (SELECT repository_id, count(*) AS n, sum(size)::bigint AS bytes FROM trash
-			GROUP BY repository_id) t ON t.repository_id = r.id
-		ORDER BY coalesce(a.bytes, 0) DESC, r.name`)
+	rows, err := pool.Query(ctx, usageQuery+" ORDER BY coalesce(u.bytes, 0) DESC, r.name")
 	if err != nil {
 		return nil, err
 	}
 	s.Repositories, err = pgx.CollectRows(rows, pgx.RowToStructByPos[RepoUsage])
 	if err != nil {
 		return nil, err
+	}
+	for i := range s.Repositories {
+		s.Repositories[i].evaluate()
 	}
 	for _, r := range s.Repositories {
 		s.Artifacts += r.Artifacts

@@ -152,6 +152,16 @@ var (
 		Namespace: namespace, Name: "idp_refresh_failures_total",
 		Help: "OIDC refresh-token checks (refreshCheck) that failed without the provider refusing the token, by provider.",
 	}, []string{"provider"})
+	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
+	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "quota_refusals_total",
+		Help: "Uploads refused because they would take the repository over a hard quota, by repository and limit (bytes, artifacts).",
+	}, []string{"repository", "limit"})
+	// QuotaWarnings counts uploads that left a repository over a soft quota.
+	QuotaWarnings = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "quota_warnings_total",
+		Help: "Uploads stored that left the repository over a soft quota, by repository.",
+	}, []string{"repository"})
 	// VulnScanDuration observes container image scans.
 	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
@@ -172,5 +182,5 @@ var all = []prometheus.Collector{
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, VulnDecisions, VulnUnplaced,
-	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures,
+	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
 }

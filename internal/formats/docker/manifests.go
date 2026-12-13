@@ -576,7 +576,7 @@ func (h *handler) tagManifest(ctx context.Context, repoID int64, image, tag, dig
 		return err
 	}
 	_, err = h.svc.Artifacts.Link(ctx, repoID, image+"/"+dirTags+"/"+tag, digest, artifact.PutOptions{
-		ContentType: mediaType, Overwrite: overwrite, Metadata: tm, UploadedBy: actor,
+		ContentType: mediaType, Overwrite: overwrite, Metadata: tm, UploadedBy: actor, Internal: true,
 	})
 	return err
 }

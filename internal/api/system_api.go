@@ -3,10 +3,15 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/system"
 )
 
@@ -14,6 +19,7 @@ func (a *api) registerSystem(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/system/nodes", a.nodes)
 	mux.HandleFunc("GET /api/v1/system/storage", a.storage)
 	mux.HandleFunc("GET /api/v1/system/jobs", a.jobQueue)
+	mux.HandleFunc("GET /api/v1/repositories/{name}/usage", a.repoUsage)
 }
 
 type nodeList struct {
@@ -48,6 +54,27 @@ func (a *api) storage(w http.ResponseWriter, r *http.Request) {
 		s.Repositories = []system.RepoUsage{}
 	}
 	httpx.JSON(w, http.StatusOK, s)
+}
+
+// repoUsage reports a repository's storage usage and quota to the users who may read it.
+func (a *api) repoUsage(w http.ResponseWriter, r *http.Request) {
+	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
+	if err == nil {
+		err = a.Auth.Authorize(r, rp, "", auth.Read)
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	u, err := system.RepositoryUsage(r.Context(), a.Pool, rp.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = fmt.Errorf("%w: %s", repo.ErrNotFound, rp.Name) // deleted meanwhile
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, u)
 }
 
 func (a *api) jobQueue(w http.ResponseWriter, r *http.Request) {

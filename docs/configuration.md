@@ -600,6 +600,28 @@ export ran (the deletion reaches only targets with `deletes`), the older content
 export ran, and remote or virtual repositories (a virtual repository's uploads
 are exported by its local default deploy target).
 
+## Storage quotas
+
+A local repository can have soft and hard limits on its storage (`local.quota`), set through the API, the portal's
+repository form or [configuration as code](config-as-code.md). They take effect on every node at once. The how-to
+[Storage usage and quotas](how-to/storage-quotas.md) explains what is counted and how to watch it.
+
+```yaml
+repositories:
+  - name: team-files
+    format: generic
+    kind: local
+    local:
+      quota:
+        softBytes: 80000000000      # warn above 80 GB: stored, with a warning header, log line, audit entry and metric
+        hardBytes: 100000000000     # refuse uploads that would go above 100 GB, with 413
+        softArtifacts: 0            # optional limits on the number of files; 0 or absent is no limit
+        hardArtifacts: 500000
+```
+
+A soft limit must not be above the hard limit of the same kind. Remote and virtual repositories have no quota (a
+virtual repository's uploads count toward its default deploy target's).
+
 ## High availability
 
 Run any number of nodes with the same `database` and `storage` settings (S3 or Azure Blob, or a filesystem shared

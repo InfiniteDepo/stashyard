@@ -38,6 +38,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
+	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -346,9 +347,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	return a, nil
 }
 
-// middleware wraps every request: a trace span (when tracing is on), metrics, then the caller's identity.
+// middleware wraps every request: a trace span (when tracing is on), metrics, the caller's identity, then the
+// soft quota warning header.
 func (a *App) middleware(h http.Handler) http.Handler {
-	h = metrics.Middleware(a.Auth.Middleware(h))
+	h = metrics.Middleware(a.Auth.Middleware(quota.Middleware(h)))
 	if a.Config.Tracing {
 		h = tracing.Handler(h)
 	}
