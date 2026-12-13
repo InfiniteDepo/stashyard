@@ -463,4 +463,20 @@ func TestOpenThroughDiskCache(t *testing.T) {
 	if b, err := read(0, -1); err != nil || !bytes.Equal(b, content) {
 		t.Fatalf("read after dropping the corrupt copy %q, %v", b, err)
 	}
+
+	// OpenOnce reads in full without filling the cache.
+	other := []byte("read once")
+	put(t, s, pool, addRepo(t, pool), "y", other)
+	rc, err := s.OpenOnce(ctx, digest(other), int64(len(other)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(rc); err != nil || !bytes.Equal(b, other) {
+		t.Fatalf("OpenOnce read %q, %v", b, err)
+	}
+	_ = rc.Close()
+	if rc, ok := c.Get(digest(other), int64(len(other)), 0, -1); ok {
+		_ = rc.Close()
+		t.Error("OpenOnce filled the cache")
+	}
 }

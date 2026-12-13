@@ -207,6 +207,16 @@ func (s *Store) Exists(ctx context.Context, digest string) (bool, error) {
 // stream: if the stored bytes are corrupt, the final Read returns an error instead of io.EOF. With a disk cache,
 // reads are served from it when the blob is cached, and full reads from the object store fill it.
 func (s *Store) Open(ctx context.Context, digest string, size, offset, length int64) (io.ReadCloser, error) {
+	return s.open(ctx, digest, size, offset, length, true)
+}
+
+// OpenOnce reads a whole blob that is read once, such as an upload chunk: a cached copy is used, but reading it
+// never fills the disk cache.
+func (s *Store) OpenOnce(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
+	return s.open(ctx, digest, size, 0, -1, false)
+}
+
+func (s *Store) open(ctx context.Context, digest string, size, offset, length int64, fill bool) (io.ReadCloser, error) {
 	full := offset == 0 && (length < 0 || length == size)
 	if s.cache != nil {
 		if rc, ok := s.cache.Get(digest, size, offset, length); ok {
@@ -226,7 +236,7 @@ func (s *Store) Open(ctx context.Context, digest string, size, offset, length in
 		return nil, err
 	}
 	if full {
-		if s.cache != nil {
+		if s.cache != nil && fill {
 			rc = s.cache.Fill(digest, size, rc)
 		}
 		return &verifyingReader{rc: rc, h: sha256.New(), want: digest, size: size}, nil

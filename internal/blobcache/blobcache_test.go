@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -294,6 +295,16 @@ func TestOpenClearsEarlierRun(t *testing.T) {
 	if _, err := os.Stat(other); err != nil {
 		t.Errorf("a file the cache does not own was removed: %v", err)
 	}
+	// The earlier run's files are deleted in the background.
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		left, _ := filepath.Glob(filepath.Join(dir, oldPrefix+"*"))
+		if len(left) == 0 {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("earlier runs' files left: %v", left)
+		}
+	}
 }
 
 func TestOpenValidates(t *testing.T) {
@@ -310,5 +321,57 @@ func TestOpenValidates(t *testing.T) {
 	src := io.NopCloser(bytes.NewReader(nil))
 	if c.Fill("sha256:../x", 0, src) != src {
 		t.Error("malformed digest filled")
+	}
+}
+
+// TestFillsInProgressDoNotEvict: space held by fills in progress cannot be won by evicting entries, so a fill that
+// cannot fit beside them evicts nothing.
+func TestFillsInProgressDoNotEvict(t *testing.T) {
+	c, _ := open(t, 100)
+	small := bytes.Repeat([]byte("s"), 15)
+	fill(t, c, digest(small), small)
+	big := bytes.Repeat([]byte("b"), 80)
+	inFlight := c.Fill(digest(big), 80, io.NopCloser(bytes.NewReader(big))) // not read yet: its 80 bytes are reserved
+	mid := bytes.Repeat([]byte("m"), 30)
+	fill(t, c, digest(mid), mid) // cannot fit beside the 80: passed through, not cached
+	if _, ok := get(t, c, digest(small), 15, 0, -1); !ok {
+		t.Error("an entry was evicted for a fill that could not fit")
+	}
+	if _, ok := get(t, c, digest(mid), 30, 0, -1); ok {
+		t.Error("the 30-byte blob was cached over the reservation")
+	}
+	if _, err := io.ReadAll(inFlight); err != nil {
+		t.Fatal(err)
+	}
+	_ = inFlight.Close()
+	if _, ok := get(t, c, digest(big), 80, 0, -1); !ok {
+		t.Error("the fill in progress was not cached")
+	}
+	if c.reserved != 0 || c.used != 95 {
+		t.Errorf("reserved %d, used %d", c.reserved, c.used)
+	}
+}
+
+// TestReadErrorDropsEntry: a cached file that cannot be read is dropped, so the next read goes to the object store.
+func TestReadErrorDropsEntry(t *testing.T) {
+	c, _ := open(t, 100)
+	b := []byte("content")
+	fill(t, c, digest(b), b)
+	rc, ok := c.Get(digest(b), int64(len(b)), 0, -1)
+	if !ok {
+		t.Fatal("not cached")
+	}
+	_ = rc.(*sectionFile).f.Close() // reads now fail, as on a disk error
+	if _, err := io.ReadAll(rc); err == nil {
+		t.Fatal("read of a closed file succeeded")
+	}
+	if _, ok := get(t, c, digest(b), int64(len(b)), 0, -1); ok {
+		t.Error("an unreadable entry was kept")
+	}
+	// Dropping a stale element never removes the entry filled again since.
+	fill(t, c, digest(b), b)
+	c.drop(rc.(*sectionFile).el)
+	if _, ok := get(t, c, digest(b), int64(len(b)), 0, -1); !ok {
+		t.Error("a stale drop removed the new entry")
 	}
 }

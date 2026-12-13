@@ -112,12 +112,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a := &App{Config: cfg, Log: log, Pool: pool, Storage: driver}
 	a.Blobs = blob.NewStore(pool, metrics.Storage(driver))
 	if bc := cfg.Storage.Cache; bc.Path != "" {
-		c, err := blobcache.Open(bc.Path, int64(bc.MaxSize), log)
-		if err != nil {
-			return nil, err
+		// The cache only speeds reads up: a node whose cache directory is unusable serves without it.
+		if c, err := blobcache.Open(bc.Path, int64(bc.MaxSize), log); err != nil {
+			log.Warn("blob disk cache disabled: its directory is not usable", "path", bc.Path, "err", err)
+		} else {
+			a.Blobs.SetCache(c)
+			log.Info("blob disk cache enabled", "path", bc.Path, "maxSize", bc.MaxSize.String())
 		}
-		a.Blobs.SetCache(c)
-		log.Info("blob disk cache enabled", "path", bc.Path, "maxSize", bc.MaxSize.String())
 	}
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)

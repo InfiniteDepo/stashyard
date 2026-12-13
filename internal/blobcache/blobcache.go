@@ -5,7 +5,8 @@
 //
 // Blobs are content-addressed and immutable, so a cached copy can never go stale and every node can cache
 // independently. A blob enters the cache only after it was read in full from the object store and its sha256 and
-// size matched; readers of a cached blob verify it again as they stream (blob.Store does). The cache starts empty
+// size matched; full reads of a cached blob verify it again as they stream (blob.Store does), range reads do not. A
+// read error drops the entry. The cache starts empty
 // on every start, so a crash can never leave a half-written or unverified file to be served.
 package blobcache
 
@@ -30,6 +31,8 @@ import (
 const (
 	entriesDir = "stashyard-blob-cache"
 	partialDir = "stashyard-blob-cache-partial"
+	// oldPrefix names the directories an earlier run's files are moved to before they are deleted.
+	oldPrefix = "stashyard-blob-cache-old-"
 )
 
 // Cache is a size-capped LRU of verified blobs on local disk. It is safe for concurrent use.
@@ -39,11 +42,12 @@ type Cache struct {
 	max     int64
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	lru     *list.List               // of *entry, most recently used at the front
-	entries map[string]*list.Element // by hex digest
-	filling map[string]bool          // hex digests being filled
-	used    int64                    // bytes of entries plus space reserved by fills in progress
+	mu       sync.Mutex
+	lru      *list.List               // of *entry, most recently used at the front
+	entries  map[string]*list.Element // by hex digest
+	filling  map[string]bool          // hex digests being filled
+	used     int64                    // bytes of entries plus space reserved by fills in progress
+	reserved int64                    // space reserved by fills in progress
 }
 
 type entry struct {
@@ -51,8 +55,9 @@ type entry struct {
 	size int64
 }
 
-// Open prepares a cache under dir holding at most maxBytes. It removes whatever an earlier run left in the cache's
-// own subdirectories of dir.
+// Open prepares a cache under dir holding at most maxBytes. What an earlier run left in the cache's own
+// subdirectories of dir is moved aside at once and deleted in the background, so a large cache does not delay the
+// start.
 func Open(dir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 	if dir == "" || maxBytes <= 0 {
 		return nil, errors.New("blobcache: a directory and a positive size are required")
@@ -61,14 +66,30 @@ func Open(dir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 		dir: filepath.Join(dir, entriesDir), partial: filepath.Join(dir, partialDir), max: maxBytes, log: log,
 		lru: list.New(), entries: map[string]*list.Element{}, filling: map[string]bool{},
 	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("blobcache: %w", err)
+	}
+	old, err := os.MkdirTemp(dir, oldPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("blobcache: %w", err)
+	}
 	for _, d := range []string{c.dir, c.partial} {
-		if err := os.RemoveAll(d); err != nil {
+		if err := os.Rename(d, filepath.Join(old, filepath.Base(d))); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("blobcache: clear %s: %w", d, err)
 		}
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return nil, fmt.Errorf("blobcache: %w", err)
 		}
 	}
+	// Delete this run's leftovers, and any an earlier run had no time to delete.
+	leftovers, _ := filepath.Glob(filepath.Join(dir, oldPrefix+"*"))
+	go func() {
+		for _, l := range leftovers {
+			if err := os.RemoveAll(l); err != nil {
+				log.Warn("blob cache: delete an earlier run's files", "path", l, "err", err)
+			}
+		}
+	}()
 	metrics.BlobCacheBytes.Set(0)
 	metrics.BlobCacheEntries.Set(0)
 	return c, nil
@@ -115,7 +136,7 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 	// An eviction may remove the file after this; the open descriptor keeps reading it.
 	f, err := os.Open(c.path(hex))
 	if err != nil {
-		c.Remove(digest)
+		c.drop(el)
 		metrics.BlobCacheRequests.WithLabelValues("miss").Inc()
 		return nil, false
 	}
@@ -123,15 +144,36 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 	if length < 0 {
 		length = size - offset
 	}
-	return &sectionFile{Reader: io.NewSectionReader(f, offset, length), f: f}, true
+	return &sectionFile{r: io.NewSectionReader(f, offset, length), f: f, c: c, el: el}, true
 }
 
+// sectionFile reads a cached file. A read error other than the end drops the entry: the disk cannot be trusted for
+// it, and the next read goes to the object store.
 type sectionFile struct {
-	io.Reader
-	f *os.File
+	r  io.Reader
+	f  *os.File
+	c  *Cache
+	el *list.Element
+}
+
+func (s *sectionFile) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.c.drop(s.el)
+	}
+	return n, err
 }
 
 func (s *sectionFile) Close() error { return s.f.Close() }
+
+// drop removes el if it is still the entry of its blob, not one filled again since.
+func (c *Cache) drop(el *list.Element) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur, ok := c.entries[el.Value.(*entry).hex]; ok && cur == el {
+		c.removeLocked(el)
+	}
+}
 
 // Remove drops a blob from the cache, for example after a cached copy failed verification.
 func (c *Cache) Remove(digest string) {
@@ -163,22 +205,21 @@ func (c *Cache) updateGauges() {
 }
 
 // reserve makes room for size bytes by evicting least recently used entries, and reserves it for a fill. It
-// fails when the blob is already cached or being filled, or cannot fit.
+// fails when the blob is already cached or being filled, or cannot fit beside the fills in progress: then nothing
+// is evicted.
 func (c *Cache) reserve(hex string, size int64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if size > c.max || c.filling[hex] || c.entries[hex] != nil {
+	if size > c.max-c.reserved || c.filling[hex] || c.entries[hex] != nil {
 		return false
 	}
 	for c.used+size > c.max {
-		el := c.lru.Back()
-		if el == nil {
-			return false // the rest is reserved by fills in progress
-		}
-		c.removeLocked(el)
+		// Entries hold used-reserved bytes, more than this needs, so the list is not empty.
+		c.removeLocked(c.lru.Back())
 		metrics.BlobCacheEvictions.Inc()
 	}
 	c.used += size
+	c.reserved += size
 	c.filling[hex] = true
 	return true
 }
@@ -205,6 +246,7 @@ func (c *Cache) release(hex string, size int64) {
 	defer c.mu.Unlock()
 	delete(c.filling, hex)
 	c.used -= size
+	c.reserved -= size
 	c.updateGauges()
 }
 
@@ -224,6 +266,7 @@ func (c *Cache) commit(hex, tmp string, size int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.filling, hex)
+	c.reserved -= size
 	c.entries[hex] = c.lru.PushFront(&entry{hex: hex, size: size})
 	c.updateGauges()
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/blobcache"
 )
 
 func TestUploadSessions(t *testing.T) {
@@ -65,7 +66,21 @@ func TestUploadSessions(t *testing.T) {
 		}
 	}
 
-	// Finishing checks the digest, and the parts stream in order into one blob.
+	// Finishing checks the digest, and the parts stream in order into one blob. They are read once, so a disk
+	// cache never takes them.
+	cache, err := blobcache.Open(t.TempDir(), 1<<20, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetCache(cache)
+	defer func() {
+		for _, p := range sess.Parts {
+			if rc, ok := cache.Get(p.Digest, p.Size, 0, -1); ok {
+				_ = rc.Close()
+				t.Errorf("part %s was cached", p.Digest)
+			}
+		}
+	}()
 	if _, err := s.FinishSession(ctx, sess, blob.Expect{Digest: digest([]byte("other")), Size: -1}); !errors.Is(err, blob.ErrDigestMismatch) {
 		t.Errorf("wrong digest: %v", err)
 	}

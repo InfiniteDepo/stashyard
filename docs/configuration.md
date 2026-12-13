@@ -339,15 +339,17 @@ an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The c
 - **Size cap:** the least recently used blobs are evicted to stay under `maxSize`, counting space reserved by
   blobs being written.
 - **Verification:** full reads from the cache are hashed as they stream, like reads from the object store; a
-  cached copy that no longer matches its digest fails that download and is removed, so the retry reads the object
-  store.
+  cached copy that no longer matches its digest, or cannot be read, fails that download and is removed, so the
+  retry reads the object store. Range reads from the cache are not hashed again.
 - **Many nodes:** each node has its own cache; never point two nodes at the same directory. Blobs are
   content-addressed and never change, so a cached copy can never be stale and nodes need no coordination.
 - **Concurrent requests:** while one download fills the cache with a blob, other downloads of it read the object
   store.
-- **Restarts:** the cache starts empty. At startup the node deletes the cache's own subdirectories under `path`
-  (`stashyard-blob-cache` and `stashyard-blob-cache-partial`) and nothing else, so a crash never leaves a
-  half-written file to serve.
+- **Restarts:** the cache starts empty. At startup the node moves the cache's own subdirectories under `path`
+  (`stashyard-blob-cache` and `stashyard-blob-cache-partial`) aside into `stashyard-blob-cache-old-*` and deletes
+  them in the background, and touches nothing else, so a crash never leaves a half-written file to serve. If
+  `path` cannot be used, the node logs a warning and serves without the cache.
+- Upload chunks (container image layers pushed in parts) are read once to assemble the blob and never cached.
 - `path` must not be inside the filesystem storage directory, or contain it.
 
 Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
