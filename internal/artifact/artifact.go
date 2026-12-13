@@ -222,7 +222,10 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		a  *Artifact
 		qr QuotaResult
 	)
-	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
+	// A transaction a failover interrupts is run again: it commits nothing outside the database, and the blob is
+	// already in place.
+	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
+		a, qr = nil, QuotaResult{}
 		size, err := ref(tx)
 		if err != nil {
 			return err
@@ -417,7 +420,11 @@ func ScanWith(row pgx.Row, extra ...any) (*Artifact, error) { return scan(row, e
 
 // Get returns the artifact at path.
 func (s *Store) Get(ctx context.Context, repoID int64, path string) (*Artifact, error) {
-	a, err := scan(s.q.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path))
+	var a *Artifact
+	err := db.Retry(ctx, s.q, func() (err error) {
+		a, err = scan(s.q.QueryRow(ctx, "SELECT "+columns+" FROM artifacts WHERE repository_id = $1 AND path = $2", repoID, path))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
@@ -430,7 +437,8 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 	// The hold and releases are checked by the DELETE itself, which re-reads a row a concurrent hold or release
 	// just changed.
 	var deleted bool
-	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
+	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
+		deleted = false
 		tag, err := tx.Exec(ctx, `DELETE FROM artifacts WHERE repository_id = $1 AND path = $2 AND NOT legal_hold
 			AND release_refs = 0`, repoID, path)
 		if err != nil || tag.RowsAffected() == 0 {

@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/db"
 )
 
 // Channel is the PostgreSQL notification channel.
@@ -65,13 +67,21 @@ func (b *Bus) OnReset(fn func()) {
 // Ready is closed once the first LISTEN succeeded.
 func (b *Bus) Ready() <-chan struct{} { return b.ready }
 
+// CheckInterval is how often the listener checks that its server is still the writable primary. A failover that
+// demotes the server but leaves it running (fenced, or turned into a standby) closes no connection, and
+// notifications sent on the new primary never reach a listener on the old one.
+var CheckInterval = 5 * time.Second
+
 // Run listens until ctx ends, reconnecting with backoff after errors.
 func (b *Bus) Run(ctx context.Context) {
 	backoff := 100 * time.Millisecond
 	for ctx.Err() == nil {
-		err := b.listen(ctx)
+		listened, err := b.listen(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if listened {
+			backoff = 100 * time.Millisecond // it was connected: reconnect at once, as after a failover
 		}
 		b.log.Warn("notification listener disconnected; caches reset on reconnect", "err", err)
 		select {
@@ -83,10 +93,11 @@ func (b *Bus) Run(ctx context.Context) {
 	}
 }
 
-func (b *Bus) listen(ctx context.Context) error {
+// listen listens on one connection until an error, and reports whether it got as far as listening.
+func (b *Bus) listen(ctx context.Context) (bool, error) {
 	conn, err := b.pool.Acquire(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// LISTEN state is per connection: never return it to the pool.
 	defer func() {
@@ -94,14 +105,30 @@ func (b *Bus) listen(ctx context.Context) error {
 		conn.Release()
 	}()
 	if _, err := conn.Exec(ctx, "LISTEN "+Channel); err != nil {
-		return err
+		return false, err
 	}
 	b.reset()
 	b.once.Do(func() { close(b.ready) })
+	check := time.Now().Add(CheckInterval)
 	for {
-		n, err := conn.Conn().WaitForNotification(ctx)
+		if !time.Now().Before(check) {
+			// Check now and then that the server is still the primary.
+			if err := db.CheckWritable(ctx, conn); err != nil {
+				if db.ReadOnly(err) {
+					db.DropReadOnly(b.pool)
+				}
+				return true, err
+			}
+			check = time.Now().Add(CheckInterval)
+		}
+		wctx, cancel := context.WithDeadline(ctx, check)
+		n, err := conn.Conn().WaitForNotification(wctx)
+		cancel()
+		if err != nil && ctx.Err() == nil && wctx.Err() != nil {
+			continue // time for the check; a timeout leaves the connection usable
+		}
 		if err != nil {
-			return err
+			return true, err
 		}
 		topic, key, _ := strings.Cut(n.Payload, " ")
 		b.mu.RLock()
