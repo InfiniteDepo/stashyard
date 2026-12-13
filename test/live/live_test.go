@@ -354,7 +354,14 @@ func TestLive(t *testing.T) {
 func installAndCache(t *testing.T, f *format, p pkg) {
 	remote := f.remoteFor(t, p)
 	virtual := f.virtual(t)
+	first := proxySeq(t)
 	files := f.install(t, remote, p)
+	if pinned(p) {
+		// Nothing of this run has the image yet, so its manifest came from the upstream.
+		if n := upstreamHits(t, first, "/manifests/"+p.Version); n == 0 {
+			t.Errorf("%s@%s: the first pull did not fetch the manifest upstream", p.Name, p.Version)
+		}
+	}
 	f.verify(t, p, files)
 	stored := artifacts(t, remote)
 	for _, fl := range files {
@@ -399,10 +406,20 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 	}
 	// The remotes tried to revalidate expired metadata, and the cache answered instead.
 	t.Logf("upstream requests refused while cut off: %v", refused)
-	if len(refused) == 0 && f.metadataURL != nil {
+	switch {
+	case pinned(p):
+		// An image pinned by digest has no mutable metadata: the cache answers without asking its registry at all.
+		// (The virtual repository's other members, which do not have the image, still ask theirs.)
+		if host, _ := splitImage(p.Name); refused[host] != 0 {
+			t.Errorf("%s@%s: %s was asked %d times while cut off: not served entirely from cache", p.Name, p.Version, host, refused[host])
+		}
+	case len(refused) == 0 && f.metadataURL != nil:
 		t.Errorf("no upstream request was refused while cut off: the stale-cache fallback was not exercised")
 	}
 }
+
+// pinned reports whether p is an image pinned by digest rather than by tag.
+func pinned(p pkg) bool { return strings.HasPrefix(p.Version, "sha256:") }
 
 // acceptFor is the Accept header for f's metadata requests (image manifests need theirs).
 func acceptFor(f *format) map[string]string {
@@ -770,6 +787,14 @@ var manifestTypes = []string{
 	"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json",
 }
 
+// imageRefSep separates an image from its reference: "@" before a digest, ":" before a tag.
+func imageRefSep(p pkg) string {
+	if pinned(p) {
+		return "@"
+	}
+	return ":"
+}
+
 // splitImage splits "host/path" into the registry host and the image path.
 func splitImage(name string) (host, image string) {
 	host, image, _ = strings.Cut(name, "/")
@@ -779,7 +804,7 @@ func splitImage(name string) (host, image string) {
 func dockerFormat() *format {
 	rs := &repos{}
 	f := &format{name: "docker", cut: []string{"mcr.microsoft.com", "ghcr.io", "pkg-containers.githubusercontent.com",
-		"docker.io", "cloudflare.docker.com", "docker.com"}}
+		"docker.io", "cloudflare.docker.com", "docker.com", "public.ecr.aws", "cloudfront.net"}}
 	f.remoteJSON = func(p pkg) string {
 		host, _ := splitImage(p.Name)
 		return fmt.Sprintf(`{"url":"https://%s"}`, host)
@@ -792,7 +817,7 @@ func dockerFormat() *format {
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "dk-"+run, "docker") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		_, image := splitImage(p.Name)
-		ref := strings.TrimPrefix(lb, "http://") + "/" + repo + "/" + image + ":" + p.Version
+		ref := strings.TrimPrefix(lb, "http://") + "/" + repo + "/" + image + imageRefSep(p) + p.Version
 		_ = exec.Command("docker", "rmi", "-f", ref).Run()
 		docker(t, "pull", "-q", ref)
 		digests := docker(t, "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", ref)
@@ -808,6 +833,9 @@ func dockerFormat() *format {
 	f.verify = func(t *testing.T, p pkg, files []file) {
 		host, image := splitImage(p.Name)
 		want := upstreamDigest(t, host, image, p.Version)
+		if pinned(p) && want != p.Version {
+			t.Errorf("%s@%s: the upstream answers with digest %s", p.Name, p.Version, want)
+		}
 		if len(files) != 1 || "sha256:"+files[0].sha256 != want {
 			t.Errorf("%s:%s: digest %v, upstream %s", p.Name, p.Version, files, want)
 		}
