@@ -17,6 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -29,6 +30,17 @@ type Document struct {
 	Repositories    []repo.Repository `json:"repositories"`
 	Permissions     []iam.Target      `json:"permissions"`
 	CITrust         []iam.TrustRule   `json:"ciTrust"`
+	// ArtifactProperties sets the properties of existing artifacts.
+	ArtifactProperties []ArtifactProperties `json:"artifactProperties"`
+}
+
+// ArtifactProperties declares every property of one artifact: the artifact's properties are replaced with these.
+// Artifacts that do not exist are skipped and listed in Result.Skipped, so a document exported from one server
+// applies to another that holds only some of its artifacts.
+type ArtifactProperties struct {
+	Repository string            `json:"repository"`
+	Path       string            `json:"path"`
+	Properties map[string]string `json:"properties"`
 }
 
 // ServiceAccount declares a service account.
@@ -59,6 +71,8 @@ type User struct {
 type Result struct {
 	Created []string `json:"created"`
 	Updated []string `json:"updated"`
+	// Skipped lists artifactProperties entries whose artifact does not exist.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // ErrInvalid wraps problems with the document itself.
@@ -91,10 +105,12 @@ func Parse(data []byte) (*Document, error) {
 type Applier struct {
 	IAM   *iam.Store
 	Repos *repo.Store
+	// Artifacts sets artifact properties; documents with artifactProperties need it.
+	Artifacts *artifact.Store
 }
 
 // Apply applies d in dependency order: groups (without their members), users and service accounts, group
-// members, repositories (virtual ones last), permission targets, then trust rules. It stops at the first error;
+// members, repositories (virtual ones last), permission targets, trust rules, then artifact properties. It stops at the first error;
 // what was applied before it stays applied.
 func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
@@ -203,6 +219,35 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 			return res, fmt.Errorf("ci trust rule %s: %w", t.Name, err)
 		}
 		note(created, "ciTrust", t.Name)
+	}
+	for _, ap := range d.ArtifactProperties {
+		name := "artifactProperties/" + ap.Repository + "/" + ap.Path
+		if a.Artifacts == nil {
+			return res, fmt.Errorf("%w: artifactProperties cannot be applied here", ErrInvalid)
+		}
+		r, err := a.Repos.Get(ctx, ap.Repository)
+		if errors.Is(err, repo.ErrNotFound) {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("artifact properties %s/%s: %w", ap.Repository, ap.Path, err)
+		}
+		props := ap.Properties
+		if props == nil {
+			props = map[string]string{}
+		}
+		change, err := a.Artifacts.SetProperties(ctx, r.ID, ap.Path, props)
+		if errors.Is(err, artifact.ErrNotFound) {
+			res.Skipped = append(res.Skipped, name)
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("artifact properties %s/%s: %w", ap.Repository, ap.Path, err)
+		}
+		if !change.Empty() {
+			res.Updated = append(res.Updated, name)
+		}
 	}
 	return res, nil
 }

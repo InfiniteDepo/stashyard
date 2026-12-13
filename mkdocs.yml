@@ -61,6 +61,7 @@ nav:
       - Configuration: configuration.md
       - Configuration as code: config-as-code.md
       - Web portal: portal.md
+      - Artifact properties: properties.md
       - Vulnerability gate: vulnerabilities.md
       - Cleanup and retention: cleanup.md
       - Observability: observability.md

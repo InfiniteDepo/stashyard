@@ -72,6 +72,7 @@ export interface Artifact {
   publishedAt?: string;
   legalHold?: boolean;
   uploadedBy?: string;
+  properties?: Record<string, string>;
 }
 
 export interface TreeEntry {

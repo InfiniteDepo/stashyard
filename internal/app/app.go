@@ -260,7 +260,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 		return err
 	})
-	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
+	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Artifacts: a.Artifacts}
 
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)

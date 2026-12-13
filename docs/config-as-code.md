@@ -1,7 +1,7 @@
 # Configuration as code
 
-One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets and keyless
-CI trust rules. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
+One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets, keyless
+CI trust rules and artifact properties. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
 ```sh
 stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from `stashyard login`
@@ -80,6 +80,11 @@ ciTrust:
     repositories: [libs-release]         # optional narrower scope for the issued key
     readOnly: false
     tokenLifetime: 1h                    # 1m to 12h
+
+artifactProperties:                      # applied last; see properties.md
+  - repository: libs-release
+    path: app/1.0/app.jar
+    properties: {qa: passed, build.number: "42"}   # replaces every property of the artifact
 ```
 
 A user's `source` and `externalId` cannot change, nor can a service account become a user. A new local user has no
@@ -99,7 +104,7 @@ stored encrypted. A remote repository applied without `password` keeps the store
 
 ```sh
 stashyard admin export -o stashyard-config.yaml                # users, serviceAccounts, groups, repositories,
-                                                               # permissions and ciTrust
+                                                               # permissions, ciTrust and artifactProperties
 stashyard admin export -only groups,permissions -format json   # some sections, as JSON
 stashyard admin import -f stashyard-config.yaml                # create or replace them; idempotent
 ```
@@ -107,7 +112,8 @@ stashyard admin import -f stashyard-config.yaml                # create or repla
 An export holds no secrets: no passwords or password hashes, API keys, sessions or tokens, and no upstream
 passwords. It leaves out what the server sets (creation times, last sign-in, SSO group members). After an import on a
 new server, set the passwords of local users and of remote repositories, and have users create new API keys.
-Importing an export into the server it came from changes nothing.
+Importing an export into the server it came from changes nothing. `artifactProperties` entries for artifacts the
+server does not hold are listed as `skipped` in the result; apply the document again after uploading them.
 
 ## Repositories from the command line
 

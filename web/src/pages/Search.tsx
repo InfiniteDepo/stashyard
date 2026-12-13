@@ -13,18 +13,25 @@ export function Search() {
   const { query } = useLocation();
   const q = query.get("q") ?? "";
   const repo = query.get("repository") ?? "";
+  const property = query.get("property") ?? "";
   const [text, setText] = useState(q);
+  const [prop, setProp] = useState(property);
+  const ready = q.trim().length >= 2 || (q.trim() === "" && property !== "");
   const results = useAsync(
     () =>
-      q.trim().length < 2
+      !ready
         ? Promise.resolve({ results: [] as SearchHit[] })
-        : api.get<{ results: SearchHit[] }>("/search" + qs({ q, repository: repo, limit: 200 })),
-    [q, repo],
+        : api.get<{ results: SearchHit[] }>(
+            "/search" +
+              qs({ q: q.trim() || undefined, property: property || undefined, repository: repo, limit: 200 }),
+          ),
+    [q, property, repo],
   );
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    navigate("/search" + qs({ q: text, repository: repo }));
+    navigate("/search" + qs({ q: text, property: prop || undefined, repository: repo }));
   };
+  const what = [q && `“${q}”`, property && `property ${property}`].filter(Boolean).join(" and ");
   return (
     <Page title="Search">
       <form role="search" className="toolbar" onSubmit={submit}>
@@ -33,21 +40,27 @@ export function Search() {
           type="search"
           value={text}
           minLength={2}
-          required
+          required={prop === ""}
           onChange={(e) => setText(e.target.value)}
+        />
+        <TextField
+          label="Property"
+          placeholder="key=value or key"
+          value={prop}
+          onChange={(e) => setProp(e.target.value)}
         />
         <button type="submit" className="primary">
           Search
         </button>
       </form>
       {repo && <p>Only in repository {repo}.</p>}
-      {q.trim().length >= 2 && (
+      {ready && (
         <Await state={results}>
           {(d) =>
             d.results.length === 0 ? (
-              <Empty>Nothing found for “{q}”.</Empty>
+              <Empty>Nothing found for {what}.</Empty>
             ) : (
-              <Table caption={`Search results for ${q}`}>
+              <Table caption={`Search results for ${what}`}>
                 <thead>
                   <tr>
                     <th>Repository</th>

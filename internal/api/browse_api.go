@@ -27,6 +27,9 @@ func (a *api) registerBrowse(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/repositories/{name}/tree", a.tree)
 	mux.HandleFunc("GET /api/v1/repositories/{name}/artifact", a.artifactDetail)
 	mux.HandleFunc("GET /api/v1/search", a.search)
+	mux.HandleFunc("GET /api/v1/repositories/{name}/properties", a.listProperties)
+	mux.HandleFunc("PUT /api/v1/repositories/{name}/properties", a.setProperties)
+	mux.HandleFunc("PATCH /api/v1/repositories/{name}/properties", a.setProperties)
 }
 
 type treeList struct {
@@ -150,7 +153,134 @@ func (a *api) artifactDetail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, forCaller(p, art))
+	art = forCaller(p, art)
+	props, err := a.Artifacts.Properties(r.Context(), art.ID)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	if len(props) > 0 {
+		c := *art
+		c.Properties = props
+		art = &c
+	}
+	httpx.JSON(w, http.StatusOK, art)
+}
+
+type propertyList struct {
+	Items []artifact.PropertySet `json:"items"`
+	// Next is the ?after= value of the next page; empty on the last page.
+	Next string `json:"next,omitempty"`
+}
+
+// listProperties lists the artifacts of a repository that have properties, with their properties, by path
+// (?after= and ?limit= page through them). Only paths the caller may read are listed.
+func (a *api) listProperties(w http.ResponseWriter, r *http.Request) {
+	rp, ok := a.readableRepo(w, r)
+	if !ok {
+		return
+	}
+	limit, err := queryInt(r, "limit", 500, 1000)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	readable, err := a.readablePaths(r, rp)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	sets, err := a.Artifacts.ListProperties(r.Context(), rp.ID, r.URL.Query().Get("after"), limit)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	out := propertyList{Items: []artifact.PropertySet{}}
+	if len(sets) == limit {
+		out.Next = sets[len(sets)-1].Path
+	}
+	for _, ps := range sets {
+		if readable == nil || readable(ps.Path) {
+			out.Items = append(out.Items, ps)
+		}
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+type propertiesBody struct {
+	// Properties replaces every property (PUT).
+	Properties map[string]string `json:"properties"`
+	// Set and Remove change some properties and keep the others (PATCH).
+	Set    map[string]string `json:"set"`
+	Remove []string          `json:"remove"`
+}
+
+// setProperties replaces (PUT) or changes (PATCH) the properties of the artifact at ?path=. It needs annotate on
+// the path, and is audited as artifact.properties with what changed.
+func (a *api) setProperties(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	if err := artifact.ValidatePath(path); err != nil {
+		a.fail(w, fmt.Errorf("%w: %v", httpx.ErrBadRequest, err)) //nolint:errorlint // message only
+		return
+	}
+	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
+	if err == nil {
+		err = a.Auth.Authorize(r, rp, path, auth.Annotate)
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	if rp.Kind == repo.Virtual {
+		a.fail(w, fmt.Errorf("%w: %s is a virtual repository; set properties in the member repository that holds the artifact",
+			httpx.ErrBadRequest, rp.Name))
+		return
+	}
+	var body propertiesBody
+	if err := decode(r, &body); err != nil {
+		a.fail(w, err)
+		return
+	}
+	var change artifact.PropertyChange
+	if r.Method == http.MethodPut {
+		if body.Set != nil || body.Remove != nil {
+			a.fail(w, fmt.Errorf("%w: PUT takes properties; use PATCH with set and remove", httpx.ErrBadRequest))
+			return
+		}
+		if body.Properties == nil {
+			body.Properties = map[string]string{}
+		}
+		change, err = a.Artifacts.SetProperties(r.Context(), rp.ID, path, body.Properties)
+	} else {
+		if body.Properties != nil {
+			a.fail(w, fmt.Errorf("%w: PATCH takes set and remove; use PUT to replace every property", httpx.ErrBadRequest))
+			return
+		}
+		change, err = a.Artifacts.MergeProperties(r.Context(), rp.ID, path, body.Set, body.Remove)
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	if !change.Empty() {
+		a.audit(r, "artifact.properties", rp.Name+"/"+path, map[string]any{"set": change.Set, "removed": change.Removed})
+	}
+	art, err := a.Artifacts.Get(r.Context(), rp.ID, path)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	p, err := a.Auth.Principal(r)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	art = forCaller(p, art)
+	if art.Properties, err = a.Artifacts.Properties(r.Context(), art.ID); err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, art)
 }
 
 type searchHit struct {
@@ -165,8 +295,8 @@ type searchResult struct {
 	Results []searchHit `json:"results"`
 }
 
-// search finds artifacts whose path or package URL contains ?q=, in the repositories (?repository=, or all) the
-// caller may read.
+// search finds artifacts whose path or package URL contains ?q= and that have every ?property= (key=value, or key
+// for any value), in the repositories (?repository=, or all) the caller may read.
 func (a *api) search(w http.ResponseWriter, r *http.Request) {
 	p, err := a.Auth.Principal(r)
 	if err != nil {
@@ -174,8 +304,21 @@ func (a *api) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(q) < 2 {
-		a.fail(w, fmt.Errorf("%w: q must be at least 2 characters", httpx.ErrBadRequest))
+	var props []artifact.PropertyMatch
+	for _, s := range r.URL.Query()["property"] {
+		m, err := artifact.ParsePropertyMatch(s)
+		if err != nil {
+			a.fail(w, fmt.Errorf("%w: property: %v", httpx.ErrBadRequest, err)) //nolint:errorlint // message only
+			return
+		}
+		props = append(props, m)
+	}
+	if len(props) > 16 {
+		a.fail(w, fmt.Errorf("%w: at most 16 property filters", httpx.ErrBadRequest))
+		return
+	}
+	if len(q) < 2 && (q != "" || len(props) == 0) {
+		a.fail(w, fmt.Errorf("%w: q must be at least 2 characters, or give a property filter", httpx.ErrBadRequest))
 		return
 	}
 	limit, err := queryInt(r, "limit", 50, 500)
@@ -214,7 +357,7 @@ func (a *api) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Read extra rows so path-limited grants that hide some still leave a full page.
-	hits, err := a.Artifacts.Search(r.Context(), ids, q, limit*4)
+	hits, err := a.Artifacts.Search(r.Context(), ids, q, props, limit*4)
 	if err != nil {
 		a.fail(w, err)
 		return
