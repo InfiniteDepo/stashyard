@@ -6,6 +6,7 @@
 package sso
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -34,9 +35,17 @@ type Options struct {
 	StartSession func(w http.ResponseWriter, r *http.Request, u *iam.User, method string) error
 	// Audit records a login attempt.
 	Audit func(r *http.Request, actor, action, target string, success bool, details map[string]any)
+	// Secrets seals the OIDC refresh tokens kept for providers with refreshCheck; required by them.
+	Secrets Sealer
 	// HTTPClient reaches identity providers; nil means http.DefaultClient.
 	HTTPClient *http.Client
 	Logger     *slog.Logger
+}
+
+// Sealer encrypts secrets kept in the database (secret.Box).
+type Sealer interface {
+	Seal(plaintext string) (string, error)
+	Open(sealed string) (string, error)
 }
 
 // Provider describes a configured identity provider for the portal's login page.
@@ -85,6 +94,9 @@ func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig) (*SSO, error) {
 		p, err := newOIDC(s, c)
 		if err != nil {
 			return nil, fmt.Errorf("oidc provider %q: %w", c.Name, err)
+		}
+		if c.RefreshCheck && opts.Secrets == nil {
+			return nil, fmt.Errorf("oidc provider %q: refreshCheck needs secrets.key to keep refresh tokens", c.Name)
 		}
 		s.oidc[c.Name] = p
 		s.order = append(s.order, Provider{Name: c.Name, Type: "oidc", DisplayName: c.DisplayName,
@@ -217,11 +229,16 @@ func returnTo(r *http.Request) string {
 	return u.RequestURI()
 }
 
-// finish creates or refreshes the user and starts a session, or reports the failure.
-func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id iam.ExternalIdentity, dest string) {
+// finish creates or refreshes the user and starts a session, or reports the failure. after, if not nil, runs once
+// the user is known and enabled, before the session starts.
+func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id iam.ExternalIdentity, dest string,
+	after func(context.Context, *iam.User) error) {
 	u, err := s.opts.Store.UpsertExternalUser(r.Context(), id)
 	if err == nil && u.Disabled {
 		err = errors.New("account disabled")
+	}
+	if err == nil && after != nil {
+		err = after(r.Context(), u)
 	}
 	if err == nil {
 		err = s.opts.StartSession(w, r, u, method)

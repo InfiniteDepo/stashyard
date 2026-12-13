@@ -63,6 +63,7 @@ auth:
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
+    ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
@@ -198,6 +199,7 @@ auth:
       scopes: [openid, profile, email]    # default; add what your provider needs for group claims
       usernameClaim: preferred_username   # default; falls back to email
       groupsClaim: groups                 # default
+      refreshCheck: false                 # keep refresh tokens and check users hourly; see below
   saml:
     - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata
       displayName: ADFS
@@ -209,6 +211,38 @@ auth:
       nameAttribute: displayName
       groupsAttribute: groups
 ```
+
+### Users removed at the identity provider
+
+Stashyard learns that a user was removed (or disabled) at their identity provider only when it asks the provider.
+A removed user cannot sign in again, but API keys do not go through the provider, so Stashyard checks in three ways:
+
+- **OIDC token refresh** (`refreshCheck: true` on an OIDC provider): sign-in asks for `offline_access` and keeps
+  the user's refresh token, encrypted with `secrets.key`. Every hour one node refreshes each stored token and
+  keeps the rotated one. If the provider answers `invalid_grant` (the user is removed or disabled, or the grant was
+  revoked or expired), the user's API keys stop working and their sessions end, until they sign in again. A
+  successful refresh counts as the provider vouching for the user. Any other failure (the provider down, a network
+  error) is logged and counted in `stashyard_idp_refresh_failures_total`; it does not confirm the user, so if
+  refreshes keep failing the inactivity limit below still stops their keys: the check never fails open for good.
+  Providers that issue no refresh token are not checked; a warning is logged at sign-in.
+- **LDAP directory sync**: the hourly sync disables users the directory reports gone or disabled (see below), and
+  vouches for the others.
+- **Inactivity limit** (`auth.tokens.ssoInactivityLimit`, **90 days** by default): the API keys of SSO users (OIDC,
+  SAML, GitHub) and LDAP users stop working when nothing has vouched for them for this long: a sign-in, a
+  successful refresh, or the LDAP sync. They work again after the user signs in. Local users and service accounts
+  are not affected. A removed SAML user's keys therefore work for at most 90 days after their last sign-in; set a
+  shorter limit to narrow that, or `0` to turn the limit off (not recommended). On upgrade, existing SSO and LDAP
+  users count as confirmed at the upgrade, so no one's keys stop at once.
+
+**Remaining gap until SCIM.** For SAML providers, GitHub sign-in, and OIDC providers without `refreshCheck` or
+without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed user's keys keep working
+until the inactivity limit passes (or forever with the limit off), unless an admin disables the user. GitHub users
+are covered by the inactivity limit only: re-checking their organization and team memberships in the hourly job is
+a possible improvement (TODO). With `refreshCheck`, a
+removal can take up to an hour to be noticed, plus however long the provider keeps refresh tokens valid after a
+removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
+gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it, and disable
+departing users in Stashyard as part of offboarding.
 
 ## LDAP and Active Directory
 

@@ -1601,6 +1601,8 @@ components:
         ownerGroup: {type: string}
         groups: {type: array, items: {type: string}}
         lastLoginAt: {type: string, format: date-time}
+        idpConfirmedAt: {type: string, format: date-time, description: When the identity provider last vouched for an SSO or LDAP user}
+        idpRejectedAt: {type: string, format: date-time, description: Set when the provider refused the user's token; their API keys stop until they sign in again}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     Group:

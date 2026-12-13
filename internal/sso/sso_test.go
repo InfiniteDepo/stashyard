@@ -32,6 +32,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/secret"
 )
 
 // fakeOIDC is a minimal OpenID Connect provider: discovery, JWKS, an authorization endpoint that signs the user
@@ -43,12 +44,17 @@ type fakeOIDC struct {
 
 	mu    sync.Mutex
 	codes map[string]map[string]string // code -> authorize params
+	// refresh maps the refresh tokens issued (with offline_access) to their subject; gone subjects are refused
+	// with invalid_grant, and refreshDown answers refreshes with a server error.
+	refresh     map[string]string
+	gone        map[string]bool
+	refreshDown bool
 }
 
 func newFakeOIDC(t *testing.T) *fakeOIDC {
 	t.Helper()
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	f := &fakeOIDC{key: key, codes: map[string]map[string]string{}}
+	f := &fakeOIDC{key: key, codes: map[string]map[string]string{}, refresh: map[string]string{}, gone: map[string]bool{}}
 	mux := http.NewServeMux()
 	f.Server = httptest.NewTLSServer(mux)
 	t.Cleanup(f.Close)
@@ -66,12 +72,32 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 		code := randomString()
 		f.mu.Lock()
 		f.codes[code] = map[string]string{"nonce": q.Get("nonce"), "challenge": q.Get("code_challenge"),
-			"redirect": q.Get("redirect_uri"), "client": q.Get("client_id")}
+			"redirect": q.Get("redirect_uri"), "client": q.Get("client_id"), "scope": q.Get("scope")}
 		f.mu.Unlock()
 		http.Redirect(w, r, q.Get("redirect_uri")+"?code="+code+"&state="+url.QueryEscape(q.Get("state")), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			sub, ok := f.refresh[r.PostForm.Get("refresh_token")]
+			switch {
+			case f.refreshDown:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
+			case !ok || f.gone[sub]:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"user not found"}`)
+			default: // rotate
+				delete(f.refresh, r.PostForm.Get("refresh_token"))
+				next := randomString()
+				f.refresh[next] = sub
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "refresh_token": next})
+			}
+			return
+		}
 		f.mu.Lock()
 		req, ok := f.codes[r.PostForm.Get("code")]
 		delete(f.codes, r.PostForm.Get("code"))
@@ -86,8 +112,15 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 		for k, v := range f.claims {
 			claims[k] = v
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": f.sign(t, claims)})
+		out := map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": f.sign(t, claims)}
+		if slices.Contains(strings.Fields(req["scope"]), "offline_access") {
+			rt := randomString()
+			f.mu.Lock()
+			f.refresh[rt] = claims["sub"].(string)
+			f.mu.Unlock()
+			out["refresh_token"] = rt
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	})
 	return f
 }
@@ -120,6 +153,15 @@ type harness struct {
 
 func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig) *harness {
 	t.Helper()
+	box, err := secret.NewBox(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", 32))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newHarnessWith(t, idpClient, box, oidcs, samls)
+}
+
+func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs []OIDCConfig, samls func(base string) []SAMLConfig) *harness {
+	t.Helper()
 	h := &harness{store: iam.NewStore(dbtest.New(t), nil)}
 	mux := http.NewServeMux()
 	h.srv = httptest.NewServer(mux)
@@ -130,7 +172,7 @@ func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls 
 	}
 	var err error
 	h.sso, err = New(Options{
-		PublicURL: h.srv.URL, Key: []byte(strings.Repeat("k", 32)), Store: h.store, HTTPClient: idpClient,
+		PublicURL: h.srv.URL, Key: []byte(strings.Repeat("k", 32)), Store: h.store, HTTPClient: idpClient, Secrets: secrets,
 		StartSession: func(w http.ResponseWriter, _ *http.Request, u *iam.User, method string) error {
 			h.sessions = append(h.sessions, u.Username+"/"+method)
 			http.SetCookie(w, &http.Cookie{Name: "stashyard_session", Value: "s", Path: "/"})
