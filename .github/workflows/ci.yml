@@ -290,6 +290,20 @@ jobs:
         run: test/clients/pnpm.sh
       - name: Yarn client tests
         run: test/clients/yarn.sh
+      # Maven's own plugins, which maven.sh and snippets.sh take from Maven Central directly (it often answers 429 to
+      # runners), kept across runs per pinned Maven image and script version. Only those: what the clients resolve
+      # through Stashyard is not in this directory and is fetched every run.
+      - name: Maven plugins cache key
+        id: maven-tools
+        run: |
+          image=$(sed -n 's/^MAVEN=\([^ ]*\).*/\1/p' test/clients/maven.sh)
+          case $image in *@sha256:*) ;; *) echo "maven.sh's Maven image is not pinned by digest: $image" >&2; exit 1 ;; esac
+          echo "digest=${image#*@}" >> "$GITHUB_OUTPUT"
+          echo "STASHYARD_MAVEN_TOOLS=$RUNNER_TEMP/maven-tools" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/maven-tools
+          key: maven-tools-${{ steps.maven-tools.outputs.digest }}-${{ hashFiles('test/clients/maven.sh', 'test/clients/snippets.sh') }}
       - name: Maven and Gradle client tests
         run: test/clients/maven.sh
       - name: PyPI client tests (pip, twine, uv)
