@@ -8,7 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
-	"strings"
+	"net/url"
 	"sync"
 	"testing"
 
@@ -116,8 +116,12 @@ func FuzzSameHost(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, link string) {
 		u, err := sameHost(base, link)
-		if err == nil && !strings.HasPrefix(u, "https://galaxy.example.org/") {
-			t.Errorf("sameHost(%q) = %q", link, u)
+		if err != nil {
+			return
+		}
+		// What is fetched is the result as a URL: on the upstream's scheme and host, with any path (even none).
+		if p, perr := url.Parse(u); perr != nil || p.Scheme != "https" || p.Host != "galaxy.example.org" {
+			t.Errorf("sameHost(%q) = %q, not on https://galaxy.example.org", link, u)
 		}
 	})
 }

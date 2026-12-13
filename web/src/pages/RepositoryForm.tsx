@@ -7,7 +7,7 @@ import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../co
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
-import type { ExportTarget, Kind, Repository, SystemInfo, VulnPolicy } from "../types";
+import type { CloudAuth, ExportTarget, Kind, Repository, SystemInfo, VulnPolicy } from "../types";
 
 const severities = ["critical", "high", "medium", "low", "unknown"];
 
@@ -111,6 +111,14 @@ export interface RepoDraft {
   timeout: string;
   include: string;
   exclude: string;
+  fileHosts: string;
+  sumdbKeys: string;
+  /** Docker remotes: "" for none, or the cloud whose identity gives the registry credentials. */
+  cloudAuthType: "" | CloudAuth["type"];
+  cloudRegion: string;
+  cloudRoleARN: string;
+  cloudExternalID: string;
+  cloudTenantID: string;
   exportTargets: ExportDraft[];
   members: string[];
   defaultDeploy: string;
@@ -145,6 +153,13 @@ export function draftOf(r?: Repository): RepoDraft {
     timeout: r?.remote?.timeout ?? "",
     include: (r?.remote?.include ?? []).join("\n"),
     exclude: (r?.remote?.exclude ?? []).join("\n"),
+    fileHosts: (r?.remote?.fileHosts ?? []).join("\n"),
+    sumdbKeys: (r?.remote?.sumdbKeys ?? []).join("\n"),
+    cloudAuthType: r?.remote?.cloudAuth?.type ?? "",
+    cloudRegion: r?.remote?.cloudAuth?.region ?? "",
+    cloudRoleARN: r?.remote?.cloudAuth?.roleARN ?? "",
+    cloudExternalID: r?.remote?.cloudAuth?.externalID ?? "",
+    cloudTenantID: r?.remote?.cloudAuth?.tenantID ?? "",
     exportTargets: (r?.local?.exportTargets ?? []).map(exportDraftOf),
     members: r?.virtual?.members ?? [],
     defaultDeploy: r?.virtual?.defaultDeploy ?? "",
@@ -157,61 +172,90 @@ export function draftOf(r?: Repository): RepoDraft {
   };
 }
 
-/** Builds the API body. Settings this form does not edit (cleanup) are kept from the existing repository. */
+/** Sets obj[key] to value, or deletes it when value is empty ("", an empty list or undefined). */
+function put<T extends object, K extends keyof T>(obj: T, key: K, value: T[K] | undefined) {
+  if (value === undefined || value === "" || (Array.isArray(value) && value.length === 0))
+    Reflect.deleteProperty(obj, key);
+  else obj[key] = value;
+}
+
+/** Builds the API body. An update replaces the repository's whole configuration, so the body starts from the
+ * stored repository and the form's fields are merged into it: settings the form does not show (cleanup, the
+ * artifact-count quota, or ones a newer server added) are sent back unchanged. Output-only fields are dropped. */
 export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
+  const base: Partial<Repository> = existing ? structuredClone(existing) : {};
+  delete base.createdAt;
+  delete base.updatedAt;
+  delete base.local;
+  delete base.remote;
+  delete base.virtual;
   const r: Repository = {
+    ...base,
     name: d.name.trim(),
     format: d.format,
     kind: d.kind,
     description: d.description.trim(),
     anonymousRead: d.anonymousRead,
   };
-  if (existing?.cleanup) r.cleanup = existing.cleanup;
   if (d.kind === "local") {
-    r.local = { allowOverwrite: d.allowOverwrite };
-    if (d.maxUploadSize.trim()) r.local.maxUploadSize = Number(d.maxUploadSize);
+    const l = { ...existing?.local, allowOverwrite: d.allowOverwrite };
+    put(l, "maxUploadSize", d.maxUploadSize.trim() ? Number(d.maxUploadSize) : undefined);
     // The byte limits are edited here; artifact-count limits (API and configuration as code) are kept.
     const quota = { ...existing?.local?.quota };
-    delete quota.softBytes;
-    delete quota.hardBytes;
-    if (d.quotaSoftBytes.trim()) quota.softBytes = Number(d.quotaSoftBytes);
-    if (d.quotaHardBytes.trim()) quota.hardBytes = Number(d.quotaHardBytes);
-    if (Object.keys(quota).length) r.local.quota = quota;
-    if (d.versionPolicy && d.format === "maven") r.local.versionPolicy = d.versionPolicy;
-    if (d.distribution.trim() && d.format in distributions) r.local.distribution = d.distribution.trim();
-    if (d.format === "generic" && d.exportTargets.length)
-      r.local.exportTargets = d.exportTargets.map(exportTargetOf);
+    put(quota, "softBytes", d.quotaSoftBytes.trim() ? Number(d.quotaSoftBytes) : undefined);
+    put(quota, "hardBytes", d.quotaHardBytes.trim() ? Number(d.quotaHardBytes) : undefined);
+    put(l, "quota", Object.keys(quota).length ? quota : undefined);
+    put(l, "versionPolicy", d.format === "maven" ? d.versionPolicy : undefined);
+    put(l, "distribution", d.format in distributions ? d.distribution.trim() : undefined);
+    put(l, "exportTargets", d.format === "generic" ? d.exportTargets.map(exportTargetOf) : undefined);
+    r.local = l;
   } else if (d.kind === "remote") {
-    r.remote = { url: d.url.trim(), offline: d.offline };
-    if (d.username.trim()) r.remote.username = d.username.trim();
+    const rm = { ...existing?.remote, url: d.url.trim(), offline: d.offline };
+    delete rm.passwordSet;
+    put(rm, "username", d.username.trim());
     // The password is write-only: send it to set it, "" to clear it, or leave it out to keep the stored one.
-    if (d.password) r.remote.password = d.password;
-    else if (d.clearPassword) r.remote.password = "";
-    if (d.metadataTTL.trim()) r.remote.metadataTTL = d.metadataTTL.trim();
-    if (d.timeout.trim()) r.remote.timeout = d.timeout.trim();
-    const inc = list(d.include);
-    const exc = list(d.exclude);
-    if (inc.length) r.remote.include = inc;
-    if (exc.length) r.remote.exclude = exc;
-    if (d.distribution.trim() && d.format in distributions) r.remote.distribution = d.distribution.trim();
+    if (d.password) rm.password = d.password;
+    else if (d.clearPassword) rm.password = "";
+    else delete rm.password;
+    put(rm, "metadataTTL", d.metadataTTL.trim());
+    put(rm, "timeout", d.timeout.trim());
+    put(rm, "include", list(d.include));
+    put(rm, "exclude", list(d.exclude));
+    put(rm, "distribution", d.format in distributions ? d.distribution.trim() : undefined);
+    put(rm, "fileHosts", list(d.fileHosts));
+    // Shown, and so edited, for the formats they apply to only; otherwise kept as stored.
+    if (d.format === "go") put(rm, "sumdbKeys", list(d.sumdbKeys));
+    if (d.format === "docker") put(rm, "cloudAuth", cloudAuthOf(d, existing?.remote?.cloudAuth));
+    r.remote = rm;
   } else {
-    r.virtual = { members: d.members };
-    if (d.defaultDeploy) r.virtual.defaultDeploy = d.defaultDeploy;
+    const v = { ...existing?.virtual, members: d.members };
+    put(v, "defaultDeploy", d.defaultDeploy);
+    r.virtual = v;
   }
-  const v: VulnPolicy = {};
-  if (d.vulnMode) v.mode = d.vulnMode;
+  const v: VulnPolicy = { ...existing?.vulnerabilities };
+  put(v, "mode", d.vulnMode);
   if (d.vulnSeverities) v.severities = d.vulnSeverities;
-  if (d.vulnFixedOnly) v.fixedOnly = d.vulnFixedOnly === "true";
-  if (d.vulnMinAge.trim()) v.minAge = d.vulnMinAge.trim();
-  const allow = list(d.allowLicenses);
-  const deny = list(d.denyLicenses);
-  if (allow.length || deny.length) {
-    v.licenses = {};
-    if (allow.length) v.licenses.allow = allow;
-    if (deny.length) v.licenses.deny = deny;
-  }
-  if (Object.keys(v).length) r.vulnerabilities = v;
+  else delete v.severities;
+  put(v, "fixedOnly", d.vulnFixedOnly ? d.vulnFixedOnly === "true" : undefined);
+  put(v, "minAge", d.vulnMinAge.trim());
+  const licenses = { ...existing?.vulnerabilities?.licenses };
+  put(licenses, "allow", list(d.allowLicenses));
+  put(licenses, "deny", list(d.denyLicenses));
+  put(v, "licenses", Object.keys(licenses).length ? licenses : undefined);
+  put(r, "vulnerabilities", Object.keys(v).length ? v : undefined);
   return r;
+}
+
+/** Builds a docker remote's cloud identity settings, keeping any the form does not show. */
+function cloudAuthOf(d: RepoDraft, stored?: CloudAuth): CloudAuth | undefined {
+  if (!d.cloudAuthType) return undefined;
+  const c: CloudAuth = { ...(stored?.type === d.cloudAuthType ? stored : {}), type: d.cloudAuthType };
+  const ecr = d.cloudAuthType === "ecr";
+  put(c, "region", ecr ? d.cloudRegion.trim() : undefined);
+  put(c, "roleARN", ecr ? d.cloudRoleARN.trim() : undefined);
+  put(c, "externalID", ecr ? d.cloudExternalID.trim() : undefined);
+  put(c, "tenantID", ecr ? undefined : d.cloudTenantID.trim());
+  return c;
 }
 
 export function RepositoryForm({ existing, onSaved }: { existing?: Repository; onSaved?: () => void }) {
@@ -443,6 +487,71 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
               {(p) => <textarea {...p} value={d.exclude} onChange={(e) => set("exclude", e.target.value)} />}
             </Field>
           </div>
+          <div className="grid">
+            <Field
+              label="Other file hosts"
+              hint="One host per line. Hosts besides the upstream's that its index links files on (PyPI, npm, Go, Composer, pub)."
+            >
+              {(p) => (
+                <textarea {...p} value={d.fileHosts} onChange={(e) => set("fileHosts", e.target.value)} />
+              )}
+            </Field>
+            {d.format === "go" && (
+              <Field
+                label="Checksum database keys"
+                hint="One per line, in GOSUMDB form (<name>+<hash>+<key>), for databases listed as file hosts."
+              >
+                {(p) => (
+                  <textarea {...p} value={d.sumdbKeys} onChange={(e) => set("sumdbKeys", e.target.value)} />
+                )}
+              </Field>
+            )}
+          </div>
+          {d.format === "docker" && (
+            <div className="grid">
+              <SelectField
+                label="Registry credentials from"
+                hint="With a cloud identity, the username and password are its static credentials, or empty for the nodes' identity."
+                value={d.cloudAuthType}
+                onChange={(e) => set("cloudAuthType", e.target.value as RepoDraft["cloudAuthType"])}
+                options={[
+                  ["", "The username and password"],
+                  ["ecr", "Amazon ECR"],
+                  ["acr", "Azure Container Registry"],
+                ]}
+              />
+              {d.cloudAuthType === "ecr" && (
+                <>
+                  <TextField
+                    label="AWS region"
+                    placeholder="eu-west-1"
+                    hint="Empty takes it from the registry host."
+                    value={d.cloudRegion}
+                    onChange={(e) => set("cloudRegion", e.target.value)}
+                  />
+                  <TextField
+                    label="Role to assume (ARN)"
+                    placeholder="arn:aws:iam::123456789012:role/pull"
+                    value={d.cloudRoleARN}
+                    onChange={(e) => set("cloudRoleARN", e.target.value)}
+                  />
+                  <TextField
+                    label="External ID"
+                    value={d.cloudExternalID}
+                    onChange={(e) => set("cloudExternalID", e.target.value)}
+                  />
+                </>
+              )}
+              {d.cloudAuthType === "acr" && (
+                <TextField
+                  label="Entra ID tenant"
+                  hint="Empty uses AZURE_TENANT_ID."
+                  value={d.cloudTenantID}
+                  onChange={(e) => set("cloudTenantID", e.target.value)}
+                />
+              )}
+            </div>
+          )}
         </fieldset>
       )}
 

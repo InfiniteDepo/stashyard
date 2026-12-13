@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -297,6 +299,31 @@ func TestEffectivePolicy(t *testing.T) {
 	}
 	if p := Effective(repo.VulnPolicy{}, &repo.Repository{Kind: repo.Local}); p.Mode != repo.VulnBlock || len(p.Severities) != 2 {
 		t.Errorf("empty global = %+v", p)
+	}
+}
+
+// A blocked download's message links the portal's artifact page and a pre-filled exception request.
+func TestVerdictLinks(t *testing.T) {
+	g := NewGate(nil, nil, Options{PublicURL: "https://registry.example.org"})
+	rp := &repo.Repository{Name: "npm-remote", Kind: repo.Remote}
+	d := &Decision{Repository: rp.Name, Mode: repo.VulnBlock, Failed: true, Blocked: true,
+		Package:  &Package{Ecosystem: "npm", Name: "lodash", Version: "4.17.20", PURL: "pkg:npm/lodash@4.17.20"},
+		Findings: []Evaluated{{Finding: Finding{ID: "CVE-1", Severity: High}, Counted: true}}}
+	r := httptest.NewRequest(http.MethodHead, "/npm/npm-remote/lodash/-/lodash-4.17.20.tgz", nil)
+	msg, blocked := g.Verdict(r, rp, "lodash/-/lodash-4.17.20.tgz", "sha256:abc", d)
+	if !blocked {
+		t.Fatal("not blocked")
+	}
+	for _, want := range []string{
+		"Details: https://registry.example.org/ui/repositories/npm-remote/artifact?path=lodash%2F-%2Flodash-4.17.20.tgz.",
+		"https://registry.example.org/ui/security/requests?",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "/api/v1/") {
+		t.Errorf("message links the JSON API: %q", msg)
 	}
 }
 

@@ -170,6 +170,7 @@
     "huggingface": "OSV has no Hugging Face ecosystem.",
     "gitlfs": "Git LFS objects are not packages: no OSV ecosystem.",
     "ansible": "OSV has no Ansible Galaxy ecosystem.",
-    "vagrant": "OSV has no Vagrant box ecosystem."
+    "vagrant": "OSV has no Vagrant box ecosystem.",
+    "docker": "Images are checked by a Trivy scan of their content, not by the OSV feeds, and the live jobs run with image scans off (STASHYARD_TRIVY_PATH empty in ci.yml and nightly.yml: Trivy downloads its database, hundreds of megabytes, on first use). The gate also refuses a platform manifest, not the layer blob vulnerableBlocked fetches, so a docker fixture needs both changed. TestDockerImageScan (internal/app) covers the block with a stand-in scanner."
   }
 }

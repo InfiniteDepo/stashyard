@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -103,8 +104,13 @@ func FuzzBoxLocation(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, link string) {
 		u, err := boxLocation(rp, link)
-		if err == nil && !strings.HasPrefix(u, "https://boxes.example.org") && !strings.HasPrefix(u, "https://files.example.org") {
-			t.Errorf("boxLocation(%q) = %q", link, u)
+		if err != nil {
+			return
+		}
+		// Parsed, not a prefix: https://boxes.example.org.elsewhere.example.org/ shares the prefix but not the host.
+		if p, perr := url.Parse(u); perr != nil || p.Scheme != "https" ||
+			(p.Host != "boxes.example.org" && p.Host != "files.example.org") {
+			t.Errorf("boxLocation(%q) = %q, on neither the upstream's host nor a file host", link, u)
 		}
 	})
 }

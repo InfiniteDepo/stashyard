@@ -183,6 +183,133 @@ describe("repository form", () => {
     // Only generic repositories have export targets.
     expect(repositoryOf({ ...d, format: "npm" }).local?.exportTargets).toBeUndefined();
   });
+  it("keeps a docker remote's cloud identity and file hosts when another setting is edited", () => {
+    const ecr: Repository = {
+      name: "ecr-cache",
+      format: "docker",
+      kind: "remote",
+      anonymousRead: false,
+      description: "old",
+      remote: {
+        url: "https://123456789012.dkr.ecr.eu-west-1.amazonaws.com",
+        username: "AKIDEXAMPLE",
+        passwordSet: true,
+        offline: false,
+        fileHosts: ["blobs.example.org"],
+        cloudAuth: {
+          type: "ecr",
+          region: "eu-west-1",
+          roleARN: "arn:aws:iam::123456789012:role/pull",
+          externalID: "example",
+        },
+      },
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const r = repositoryOf({ ...draftOf(ecr), description: "new" }, ecr);
+    expect(r).toEqual({
+      name: "ecr-cache",
+      format: "docker",
+      kind: "remote",
+      anonymousRead: false,
+      description: "new",
+      remote: {
+        url: "https://123456789012.dkr.ecr.eu-west-1.amazonaws.com",
+        username: "AKIDEXAMPLE",
+        offline: false,
+        fileHosts: ["blobs.example.org"],
+        cloudAuth: {
+          type: "ecr",
+          region: "eu-west-1",
+          roleARN: "arn:aws:iam::123456789012:role/pull",
+          externalID: "example",
+        },
+      },
+    });
+    // The loaded repository is not changed.
+    expect(ecr.remote?.passwordSet).toBe(true);
+    // Switching to ACR drops the ECR-only settings, which the server would refuse; "" turns cloud auth off.
+    expect(
+      repositoryOf({ ...draftOf(ecr), cloudAuthType: "acr", cloudTenantID: " example-tenant " }, ecr).remote
+        ?.cloudAuth,
+    ).toEqual({ type: "acr", tenantID: "example-tenant" });
+    expect(repositoryOf({ ...draftOf(ecr), cloudAuthType: "" }, ecr).remote?.cloudAuth).toBeUndefined();
+    expect(repositoryOf({ ...draftOf(ecr), fileHosts: "" }, ecr).remote?.fileHosts).toBeUndefined();
+  });
+  it("keeps a Go remote's checksum database hosts and keys when another setting is edited", () => {
+    const key = "sum.example.org+12345678+AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEFGH";
+    const gocache: Repository = {
+      name: "go-cache",
+      format: "go",
+      kind: "remote",
+      anonymousRead: false,
+      remote: {
+        url: "https://proxy.example.org/",
+        offline: false,
+        metadataTTL: "10m0s",
+        fileHosts: ["sum.example.org"],
+        sumdbKeys: [key],
+      },
+    };
+    const d = draftOf(gocache);
+    expect([d.fileHosts, d.sumdbKeys]).toEqual(["sum.example.org", key]);
+    expect(repositoryOf({ ...d, offline: true }, gocache).remote).toEqual({
+      ...gocache.remote,
+      offline: true,
+    });
+    expect(
+      repositoryOf({ ...d, fileHosts: "a.example.org\nb.example.org", sumdbKeys: "" }, gocache).remote,
+    ).toEqual({
+      url: "https://proxy.example.org/",
+      offline: false,
+      metadataTTL: "10m0s",
+      fileHosts: ["a.example.org", "b.example.org"],
+    });
+  });
+  it("keeps settings the form does not show", () => {
+    // Fields a newer server added, and ones shown only for other formats, go back as they were loaded.
+    const pypi = {
+      name: "pypi-cache",
+      format: "pypi",
+      kind: "remote",
+      anonymousRead: true,
+      futureSetting: { on: true },
+      remote: { url: "https://pypi.org/", offline: false, sumdbKeys: ["k"], futureRemote: "x" },
+      vulnerabilities: {
+        mode: "block",
+        futurePolicy: 1,
+        licenses: { deny: ["GPL-3.0-only"], futureList: ["y"] },
+      },
+      cleanup: { enabled: true, default: { action: "cleanup", notDownloadedFor: "90d" } },
+    } as unknown as Repository;
+    expect(repositoryOf({ ...draftOf(pypi), description: "PyPI" }, pypi)).toEqual({
+      ...pypi,
+      description: "PyPI",
+    });
+    const files = {
+      name: "files",
+      format: "generic",
+      kind: "local",
+      anonymousRead: false,
+      local: { allowOverwrite: false, futureLocal: 2, quota: { softArtifacts: 7 } },
+    } as unknown as Repository;
+    expect(repositoryOf({ ...draftOf(files), allowOverwrite: true }, files).local).toEqual({
+      allowOverwrite: true,
+      futureLocal: 2,
+      quota: { softArtifacts: 7 },
+    });
+    const all = {
+      name: "all",
+      format: "generic",
+      kind: "virtual",
+      anonymousRead: false,
+      virtual: { members: ["files"], defaultDeploy: "files", futureVirtual: true },
+    } as unknown as Repository;
+    expect(repositoryOf({ ...draftOf(all), defaultDeploy: "" }, all).virtual).toEqual({
+      members: ["files"],
+      futureVirtual: true,
+    });
+  });
   it("builds a vulnerability override only from what is set", () => {
     const d = {
       ...draftOf(),
