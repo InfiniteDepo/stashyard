@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiPath, api, qs } from "../api";
-import { Await, Empty, Notice, Table } from "../components";
+import { Notice } from "../components";
+import { DataTable } from "../DataTable";
 import { bytes, plural, relative } from "../format";
 import { useAsync } from "../hooks";
 import { Link, useLocation } from "../router";
@@ -65,48 +66,49 @@ export function Browse({ rp }: { rp: Repository }) {
       <p>
         <Link to={`/search?repository=${encodeURIComponent(rp.name)}`}>Search this repository</Link>
       </p>
-      <Await state={tree}>
-        {(d) =>
-          d.entries.length === 0 ? (
-            <Empty>{path ? "This folder is empty." : "This repository has no artifacts yet."}</Empty>
-          ) : (
-            <>
-              {d.truncated && <Notice>Only the first entries are shown. Use search to find others.</Notice>}
-              <Table caption={`Contents of ${path || rp.name}`}>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th className="num">Size</th>
-                    <th>Updated</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.entries.map((e) => (
-                    <tr key={(e.folder ? "d:" : "f:") + e.name}>
-                      <td className="path">
-                        {e.folder ? (
-                          <>
-                            <Link to={`${base}?path=${encodeURIComponent(path + e.name + "/")}`}>
-                              {e.name}/
-                            </Link>{" "}
-                            <span className="muted">({plural(e.artifacts, "artifact")})</span>
-                          </>
-                        ) : (
-                          <Link to={`${base}/artifact?path=${encodeURIComponent(path + e.name)}`}>
-                            {e.name}
-                          </Link>
-                        )}
-                      </td>
-                      <td className="num">{bytes(e.size)}</td>
-                      <td>{relative(e.updatedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            </>
-          )
-        }
-      </Await>
+      {tree.data?.truncated && <Notice>Only the first entries are shown. Use search to find others.</Notice>}
+      <DataTable
+        caption={`Contents of ${path || rp.name}`}
+        rows={tree.data?.entries}
+        error={tree.error}
+        onRetry={tree.reload}
+        rowKey={(e) => (e.folder ? "d:" : "f:") + e.name}
+        noun={["entry", "entries"]}
+        group={(e) => (e.folder ? 0 : 1)}
+        empty={path ? "This folder is empty." : "This repository has no artifacts yet."}
+        columns={[
+          {
+            key: "name",
+            header: "Name",
+            wrap: true,
+            sort: (e) => e.name,
+            cell: (e) =>
+              e.folder ? (
+                <>
+                  <Link to={`${base}?path=${encodeURIComponent(path + e.name + "/")}`}>{e.name}/</Link>{" "}
+                  <span className="muted">({plural(e.artifacts, "artifact")})</span>
+                </>
+              ) : (
+                <Link to={`${base}/artifact?path=${encodeURIComponent(path + e.name)}`}>{e.name}</Link>
+              ),
+          },
+          {
+            key: "size",
+            header: "Size",
+            num: true,
+            optional: true,
+            sort: (e) => e.size,
+            cell: (e) => bytes(e.size),
+          },
+          {
+            key: "updated",
+            header: "Updated",
+            optional: true,
+            sort: (e) => e.updatedAt,
+            cell: (e) => relative(e.updatedAt),
+          },
+        ]}
+      />
     </>
   );
 }

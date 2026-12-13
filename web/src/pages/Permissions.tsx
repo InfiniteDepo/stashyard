@@ -2,7 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
-import { Await, Empty, Field, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
+import { Await, Field, Notice, Page, SelectField, TextField, confirmed } from "../components";
+import { DataTable } from "../DataTable";
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
@@ -24,40 +25,37 @@ export function Permissions() {
         A permission target grants users and groups actions on repositories, optionally limited to some paths.
         Manage implies every action; any action implies read.
       </p>
-      <Await state={targets}>
-        {(d) =>
-          d.permissions.length === 0 ? (
-            <Empty>No permission targets yet.</Empty>
-          ) : (
-            <Table caption="Permission targets">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Repositories</th>
-                  <th>Paths</th>
-                  <th>Grants</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.permissions.map((t) => (
-                  <tr key={t.name}>
-                    <td>
-                      <Link to={`/permissions/${t.name}`}>{t.name}</Link>
-                    </td>
-                    <td>{t.repositories.join(", ")}</td>
-                    <td>{t.paths?.join(", ") || "all"}</td>
-                    <td>
-                      {t.grants
-                        .map((g) => `${g.user ?? "group " + g.group}: ${g.actions.join(", ")}`)
-                        .join("; ")}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
-      </Await>
+      <DataTable
+        caption="Permission targets"
+        rows={targets.data?.permissions}
+        error={targets.error}
+        onRetry={targets.reload}
+        rowKey={(t) => t.name}
+        noun={["permission target", "permission targets"]}
+        empty="No permission targets yet."
+        initialSort={{ key: "name" }}
+        columns={[
+          {
+            key: "name",
+            header: "Name",
+            sort: (t) => t.name,
+            cell: (t) => <Link to={`/permissions/${t.name}`}>{t.name}</Link>,
+          },
+          {
+            key: "repositories",
+            header: "Repositories",
+            sort: (t) => t.repositories.join(", "),
+            cell: (t) => t.repositories.join(", "),
+          },
+          { key: "paths", header: "Paths", cell: (t) => t.paths?.join(", ") || "all" },
+          {
+            key: "grants",
+            header: "Grants",
+            cell: (t) =>
+              t.grants.map((g) => `${g.user ?? "group " + g.group}: ${g.actions.join(", ")}`).join("; "),
+          },
+        ]}
+      />
     </Page>
   );
 }

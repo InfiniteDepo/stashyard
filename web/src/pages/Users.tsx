@@ -14,6 +14,7 @@ import {
   TextField,
   confirmed,
 } from "../components";
+import { DataTable } from "../DataTable";
 import { relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
@@ -45,37 +46,46 @@ export function Users() {
   };
   return (
     <Page title="Users">
-      <Await state={users}>
-        {(d) => (
-          <Table caption="Users">
-            <thead>
-              <tr>
-                <th>Username</th>
-                <th>Name</th>
-                <th>Source</th>
-                <th>Groups</th>
-                <th>Last sign-in</th>
-              </tr>
-            </thead>
-            <tbody>
-              {d.users.map((u) => (
-                <tr key={u.username}>
-                  <td>
-                    <Link to={`/users/${u.username}`}>{u.username}</Link>{" "}
-                    {u.admin && <Badge kind="warn">admin</Badge>}{" "}
-                    {u.disabled && <Badge kind="danger">disabled</Badge>}{" "}
-                    {u.kind === "service" && <Badge>service</Badge>}
-                  </td>
-                  <td>{u.displayName}</td>
-                  <td>{u.source}</td>
-                  <td>{u.groups.join(", ")}</td>
-                  <td>{relative(u.lastLoginAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        )}
-      </Await>
+      <DataTable
+        caption="Users"
+        rows={users.data?.users}
+        error={users.error}
+        onRetry={users.reload}
+        rowKey={(u) => u.username}
+        noun={["user", "users"]}
+        initialSort={{ key: "username" }}
+        columns={[
+          {
+            key: "username",
+            header: "Username",
+            sort: (u) => u.username,
+            cell: (u) => (
+              <>
+                <Link to={`/users/${u.username}`}>{u.username}</Link>{" "}
+                {u.admin && <Badge kind="warn">admin</Badge>}{" "}
+                {u.disabled && <Badge kind="danger">disabled</Badge>}{" "}
+                {u.kind === "service" && <Badge>service</Badge>}
+              </>
+            ),
+          },
+          { key: "name", header: "Name", sort: (u) => u.displayName, cell: (u) => u.displayName },
+          { key: "source", header: "Source", sort: (u) => u.source, cell: (u) => u.source },
+          {
+            key: "groups",
+            header: "Groups",
+            hideWhenEmpty: true,
+            sort: (u) => u.groups.join(", "),
+            cell: (u) => u.groups.join(", "),
+          },
+          {
+            key: "login",
+            header: "Last sign-in",
+            optional: true,
+            sort: (u) => u.lastLoginAt,
+            cell: (u) => relative(u.lastLoginAt),
+          },
+        ]}
+      />
       <h2>Add a user</h2>
       <form onSubmit={submit}>
         <Notice kind="error">{create.error}</Notice>

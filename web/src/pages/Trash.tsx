@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { apiPath, api, qs } from "../api";
-import { Await, Empty, Notice, Table, TextField, confirmed } from "../components";
+import { Await, Empty, Notice, TextField, confirmed } from "../components";
+import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { Repository, TrashEntry } from "../types";
@@ -124,42 +125,56 @@ export function TrashTab({ rp }: { rp: Repository }) {
                   Empty trash
                 </button>
               </div>
-              <Table caption="Trash">
-                <thead>
-                  <tr>
-                    <th>
-                      <span className="visually-hidden">Select</span>
-                    </th>
-                    <th>Path</th>
-                    <th className="num">Size</th>
-                    <th>Deleted</th>
-                    <th>Expires</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.entries.map((e) => (
-                    <tr key={e.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${e.path}, deleted ${date(e.deletedAt)}`}
-                          checked={selected.has(e.id)}
-                          onChange={(ev) => toggle(e.id, ev.target.checked)}
-                        />
-                      </td>
-                      <td className="path">
+              <DataTable
+                caption="Trash"
+                rows={d.entries}
+                rowKey={(e) => e.id}
+                noun={["artifact on this page", "artifacts on this page"]}
+                empty="No more artifacts in the trash."
+                columns={[
+                  {
+                    key: "select",
+                    header: "Select",
+                    hideHeader: true,
+                    cell: (e) => (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${e.path}, deleted ${date(e.deletedAt)}`}
+                        checked={selected.has(e.id)}
+                        onChange={(ev) => toggle(e.id, ev.target.checked)}
+                      />
+                    ),
+                  },
+                  {
+                    key: "path",
+                    header: "Path",
+                    wrap: true,
+                    sort: (e) => e.path,
+                    cell: (e) => (
+                      <>
                         {e.path}
                         <div className="muted">
                           {e.rule ? `rule ${e.rule}` : "deleted"} by {e.deletedBy}
                         </div>
-                      </td>
-                      <td className="num">{bytes(e.size)}</td>
-                      <td>{date(e.deletedAt)}</td>
-                      <td>{relative(e.expiresAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+                      </>
+                    ),
+                  },
+                  { key: "size", header: "Size", num: true, sort: (e) => e.size, cell: (e) => bytes(e.size) },
+                  {
+                    key: "deleted",
+                    header: "Deleted",
+                    optional: true,
+                    sort: (e) => e.deletedAt,
+                    cell: (e) => date(e.deletedAt),
+                  },
+                  {
+                    key: "expires",
+                    header: "Expires",
+                    sort: (e) => e.expiresAt,
+                    cell: (e) => relative(e.expiresAt),
+                  },
+                ]}
+              />
               <div className="actions">
                 {after > 0 && (
                   <button type="button" onClick={() => setAfter(0)}>

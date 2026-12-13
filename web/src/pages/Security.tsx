@@ -17,7 +17,8 @@ import {
   TextField,
   confirmed,
 } from "../components";
-import { date, list, relative } from "../format";
+import { DataTable } from "../DataTable";
+import { date, list, relative, severityRank } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
@@ -150,43 +151,56 @@ function Blocked() {
         checked={outcome === ""}
         onChange={(e) => setOutcome(e.target.checked ? "" : "blocked")}
       />
-      <Await state={events}>
-        {(d) =>
-          d.events.length === 0 ? (
-            <Empty>No {outcome || "blocked or reported"} downloads in the last 30 days.</Empty>
-          ) : (
-            <Table caption="Blocked downloads">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Artifact</th>
-                  <th>Outcome</th>
-                  <th>Severity</th>
-                  <th>Why</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.events.map((e) => (
-                  <tr key={e.id}>
-                    <td>{date(e.at)}</td>
-                    <td className="path">
-                      <Link to={`/repositories/${e.repository}/artifact?path=${encodeURIComponent(e.path)}`}>
-                        {e.repository}/{e.path}
-                      </Link>
-                      {e.actor && <div className="muted">by {e.actor}</div>}
-                    </td>
-                    <td>
-                      <Badge kind={e.outcome === "blocked" ? "danger" : "warn"}>{e.outcome}</Badge>
-                    </td>
-                    <td>{e.severity ? <Badge kind={severityKind(e.severity)}>{e.severity}</Badge> : "–"}</td>
-                    <td>{[...(e.advisories ?? []), ...(e.rules ?? [])].join(", ")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
-      </Await>
+      <DataTable
+        caption="Blocked downloads"
+        rows={events.data?.events}
+        error={events.error}
+        onRetry={events.reload}
+        rowKey={(e) => e.id}
+        noun={["download", "downloads"]}
+        empty={`No ${outcome || "blocked or reported"} downloads in the last 30 days.`}
+        truncated={events.data?.events.length === 200 ? "the latest 200" : undefined}
+        columns={[
+          {
+            key: "when",
+            header: "When",
+            sort: (e) => e.at,
+            cell: (e) => <span className="nowrap">{date(e.at)}</span>,
+          },
+          {
+            key: "artifact",
+            header: "Artifact",
+            wrap: true,
+            sort: (e) => `${e.repository}/${e.path}`,
+            cell: (e) => (
+              <>
+                <Link to={`/repositories/${e.repository}/artifact?path=${encodeURIComponent(e.path)}`}>
+                  {e.repository}/{e.path}
+                </Link>
+                {e.actor && <div className="muted">by {e.actor}</div>}
+              </>
+            ),
+          },
+          {
+            key: "outcome",
+            header: "Outcome",
+            sort: (e) => e.outcome,
+            cell: (e) => <Badge kind={e.outcome === "blocked" ? "danger" : "warn"}>{e.outcome}</Badge>,
+          },
+          {
+            key: "severity",
+            header: "Severity",
+            sort: (e) => severityRank(e.severity),
+            cell: (e) => (e.severity ? <Badge kind={severityKind(e.severity)}>{e.severity}</Badge> : "–"),
+          },
+          {
+            key: "why",
+            header: "Why",
+            optional: true,
+            cell: (e) => [...(e.advisories ?? []), ...(e.rules ?? [])].join(", "),
+          },
+        ]}
+      />
     </>
   );
 }
