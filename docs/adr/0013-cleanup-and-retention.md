@@ -47,4 +47,6 @@ background work runs on the Postgres job queue (ADR 0006).
   format, which will plan over tags and register a protector; "referenced by a virtual repository release" waits for
   release bundles; the portal pages and their Playwright test come with the portal (requirements §8); the Gherkin
   scenario ("snapshots older than 30 days are removed, releases are kept forever") is a Go test now and moves to
-  Godog with the behaviour-test layer (requirements §13).
+  Godog with the behaviour-test layer (requirements §13). Update: all of these have since landed: tag-based image
+  cleanup in [0015](0015-container-registry.md), release protection, the portal's cleanup and trash pages with
+  their Playwright test, and the scenario in `test/bdd/features/cleanup.feature`.

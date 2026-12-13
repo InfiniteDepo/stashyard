@@ -2,3 +2,5 @@
 # The documentation site (mkdocs.yml): pip install -r requirements-docs.txt
 mkdocs==1.6.1
 mkdocs-material==9.8.2
+# Renders docs/api-reference.md from api/openapi.yaml at build time.
+neoteroi-mkdocs==1.2.0

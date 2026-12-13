@@ -1325,9 +1325,19 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
-    bearer: {type: http, scheme: bearer}
-    basic: {type: http, scheme: basic}
-    session: {type: apiKey, in: cookie, name: stashyard_session}
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API key (sy_...) sent as a bearer token in the Authorization header.
+    basic:
+      type: http
+      scheme: basic
+      description: HTTP basic auth with a local or LDAP username and password, or any username and an API key as the password.
+    session:
+      type: apiKey
+      in: cookie
+      name: stashyard_session
+      description: "The portal's session cookie, stashyard_session. Requests that change state also need the header X-Stashyard-Request: 1."
   responses:
     Purged:
       description: Entries deleted

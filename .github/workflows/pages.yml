@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - docs/**
+      - api/openapi.yaml # rendered into docs/api-reference.md
       - mkdocs.yml
       - requirements-docs.txt
       - .github/workflows/pages.yml
