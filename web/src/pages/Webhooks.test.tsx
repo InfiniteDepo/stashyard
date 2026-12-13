@@ -145,7 +145,7 @@ describe("webhook form logic", () => {
       webhookErrorOf(
         "bad request: url host must be a DNS name, a dotted-decimal IPv4 address or an IPv6 address",
       ).url,
-    ).toMatch(/^Url host must be a DNS name/);
+    ).toMatch(/^URL host must be a DNS name/);
     expect(webhookErrorOf("bad request: url uses http:// for a host outside x; use https").url).toMatch(
       /use https\.$/,
     );
@@ -170,6 +170,14 @@ describe("webhook form logic", () => {
     });
   });
 
+  it("counts lengths in UTF-8 bytes, as the server does", () => {
+    const d = { ...webhookDraft(), url: "https://ci.example.org/x", all: true };
+    // 8 characters, 16 bytes: long enough for the server.
+    expect(validateWebhook({ ...d, secret: "é".repeat(8) })).toEqual({});
+    expect(validateWebhook({ ...d, secret: "é".repeat(7) }).secret).toMatch(/16-256/);
+    expect(validateWebhook({ ...d, description: "é".repeat(251) }).description).toMatch(/500/);
+  });
+
   it("generates 64 hex characters", () => {
     const s = generateSecret();
     expect(s).toMatch(/^[0-9a-f]{64}$/);
@@ -179,10 +187,14 @@ describe("webhook form logic", () => {
 
 describe("WebhooksPanel", () => {
   it("lists webhooks with their last delivery, and leaves out user events for a repository", async () => {
-    serve((_method, url) => {
-      if (url === "/api/v1/repositories/libs/webhooks") return json({ webhooks: [hook] });
-      if (url === "/api/v1/repositories/libs/webhooks/3/deliveries?limit=1")
-        return json({ deliveries: [delivery(9, "failed")] });
+    const calls = serve((_method, url) => {
+      if (url === "/api/v1/repositories/libs/webhooks")
+        return json({
+          webhooks: [
+            { ...hook, lastDelivery: { id: 9, state: "failed", responseStatus: 500, at: hook.updatedAt } },
+            { ...hook, id: 4, url: "https://ci.example.org/hooks/quiet" },
+          ],
+        });
     });
     render(<WebhooksPanel repository="libs" />);
     const row = (await screen.findByText(hook.url)).closest("tr");
@@ -190,7 +202,12 @@ describe("WebhooksPanel", () => {
     const cells = within(row as HTMLElement);
     expect(cells.getByText("artifact.uploaded")).toBeInTheDocument();
     expect(cells.getByText("active")).toBeInTheDocument();
-    expect(await cells.findByText("failed")).toBeInTheDocument();
+    expect(cells.getByText("failed")).toBeInTheDocument();
+    expect(cells.getByText(/HTTP 500/)).toBeInTheDocument();
+    const quiet = screen.getByText("https://ci.example.org/hooks/quiet").closest("tr") as HTMLElement;
+    expect(within(quiet).getByText("none yet")).toBeInTheDocument();
+    // The list carries each webhook's last delivery: no request per webhook.
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/repositories/libs/webhooks"]);
 
     await userEvent.click(screen.getByRole("link", { name: "Add webhook" }));
     expect(await screen.findByRole("heading", { name: "Add a webhook" })).toHaveFocus();
@@ -278,6 +295,35 @@ describe("WebhooksPanel", () => {
     expect(url).toHaveAccessibleDescription(/Address not allowed for webhooks: 192\.0\.2\.10/);
     expect(url).toHaveFocus();
     expect(secret).not.toHaveAttribute("aria-invalid");
+
+    // A good URL with the new secret saves, and the result reminds that the receiver needs it.
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://ci.example.org/hooks/b");
+    await userEvent.click(screen.getByRole("button", { name: "Save webhook" }));
+    expect(
+      await screen.findByText(
+        /^Saved the webhook to https:\/\/ci\.example\.org\/hooks\/b\. .*make sure the receiver uses it\.$/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the secret as it is typed, and shows it on request or when generated", async () => {
+    serve((_method, url) => {
+      if (url === "/api/v1/repositories/libs/webhooks") return json({ webhooks: [] });
+    });
+    act(() => navigate("/repositories/libs/webhooks?edit=new"));
+    render(<WebhooksPanel repository="libs" />);
+    const secret = await screen.findByLabelText("Secret");
+    const toggle = screen.getByRole("button", { name: "Show secret" });
+    expect(secret).toHaveAttribute("type", "password");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(toggle);
+    expect(secret).toHaveAttribute("type", "text");
+    await userEvent.click(toggle);
+    expect(secret).toHaveAttribute("type", "password");
+    await userEvent.click(screen.getByRole("button", { name: "Generate a secret" }));
+    expect(secret).toHaveAttribute("type", "text");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
   });
 
   it("maps the server's secret-required 400 to the secret field", async () => {

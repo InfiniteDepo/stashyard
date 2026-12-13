@@ -477,6 +477,21 @@ func TestFailsAfterLastAttemptThenRedelivers(t *testing.T) {
 		re.DeliveryID == first.DeliveryID || !bytes.Equal(re.Payload, first.Payload) {
 		t.Fatalf("redelivery: %+v (first %+v)", re, first)
 	}
+	// The list and Get carry the newest delivery: the redelivery, which succeeded.
+	list, err := e.emitter.List(ctx, Scope{RepositoryID: e.rp.ID})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %v, %v", list, err)
+	}
+	last := list[0].LastDelivery
+	if last == nil || last.ID != newID || last.State != "succeeded" || last.ResponseStatus == nil ||
+		*last.ResponseStatus/100 != 2 || last.At.IsZero() {
+		t.Fatalf("last delivery: %+v", last)
+	}
+	// A webhook without deliveries has none.
+	quiet := e.hook(e.rp.ID, rc.srv.URL+"/quiet", ArtifactDeleted)
+	if got, err := e.emitter.Get(ctx, Scope{RepositoryID: e.rp.ID}, quiet.ID); err != nil || got.LastDelivery != nil {
+		t.Fatalf("a webhook without deliveries: %+v, %v", got, err)
+	}
 }
 
 // TestOrderPerResource: the deliveries of one file reach a webhook in the order of its changes, even with many

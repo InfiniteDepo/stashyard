@@ -451,6 +451,13 @@ export interface Webhook {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** The newest entry of the delivery log, if there is one. */
+  lastDelivery?: {
+    id: number;
+    state: WebhookDelivery["state"];
+    responseStatus?: number;
+    at: string;
+  };
 }
 
 /** The answer to creating a webhook: with the generated secret, the only time it is returned. */

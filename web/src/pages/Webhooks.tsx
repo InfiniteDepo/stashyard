@@ -66,6 +66,11 @@ const secretRequiredText =
   "Changing the URL needs a new secret, so deliveries signed with the old one never go to a URL someone else " +
   "chose. Enter one or generate one, and give it to the receiver.";
 
+/** Lengths as the server counts them: in UTF-8 bytes. */
+export function utf8Length(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
 /** The checks the portal can make before sending; the server checks the rest (addresses, allowed networks). */
 export function validateWebhook(d: WebhookDraft, existing?: Webhook): WebhookErrors {
   const errors: WebhookErrors = {};
@@ -82,9 +87,10 @@ export function validateWebhook(d: WebhookDraft, existing?: Webhook): WebhookErr
       errors.url = "Enter an https URL, such as https://ci.example.org/hooks/stashyard.";
   }
   if (!d.all && d.events.length === 0) errors.events = "Choose at least one event, or all events.";
-  if (d.description.length > 500) errors.description = "Keep the description to 500 characters.";
+  if (utf8Length(d.description) > 500) errors.description = "Keep the description to 500 characters.";
   if (d.secret) {
-    if (d.secret.length < minSecret || d.secret.length > maxSecret)
+    const n = utf8Length(d.secret);
+    if (n < minSecret || n > maxSecret)
       errors.secret = `The secret must be ${minSecret}-${maxSecret} characters.`;
   } else if (secretRequired(d, existing)) errors.secret = secretRequiredText;
   return errors;
@@ -114,7 +120,9 @@ export function webhookErrorOf(message: string): WebhookErrors {
   return { form: capitalize(m) };
 }
 
+/** Starts a server message as a sentence; its "url" is written "URL". */
 function capitalize(s: string): string {
+  if (s.startsWith("url ")) return "URL " + s.slice(4);
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
@@ -155,20 +163,6 @@ export function WebhooksPanel({ repository }: { repository?: string }) {
         .then((r) => (global ? r.webhooks.filter((w) => !w.repository) : r.webhooks)),
     [apiBase, global],
   );
-  // The newest delivery of each webhook, for the list.
-  const last = useAsync(
-    () =>
-      Promise.all(
-        (hooks.data ?? []).map((w) =>
-          api.get<{ deliveries: WebhookDelivery[] }>(`${apiBase}/${w.id}/deliveries` + qs({ limit: 1 })).then(
-            (r) => [w.id, r.deliveries[0]] as const,
-            () => [w.id, undefined] as const,
-          ),
-        ),
-      ).then((xs) => new Map(xs)),
-    [hooks.data, apiBase],
-  );
-
   // A generated secret, until its dialog closes: the only copy the portal keeps.
   const [created, setCreated] = useState<{ url: string; secret: string }>();
   const [result, setResult] = useState<Result>();
@@ -235,10 +229,14 @@ export function WebhooksPanel({ repository }: { repository?: string }) {
           apiBase={apiBase}
           heading={heading}
           onCancel={toList}
-          onSaved={(w, secret) => {
+          onSaved={(w, secret, rotated) => {
             hooks.reload();
             toList();
             if (secret) setCreated({ url: w.url, secret });
+            else if (rotated)
+              say(
+                `Saved the webhook to ${w.url}. Deliveries are now signed with the new secret: make sure the receiver uses it.`,
+              );
             else say(existing ? `Saved the webhook to ${w.url}.` : `Created the webhook to ${w.url}.`);
           }}
         />
@@ -289,14 +287,13 @@ export function WebhooksPanel({ repository }: { repository?: string }) {
         key: "last",
         header: "Last delivery",
         cell: (w) => {
-          if (!last.data) return <span className="muted">…</span>;
-          const d = last.data.get(w.id);
+          const d = w.lastDelivery;
           if (!d) return <span className="muted">none yet</span>;
           return (
             <>
               <StateChip state={d.state} />
               {d.responseStatus !== undefined && <> HTTP {d.responseStatus}</>}
-              <div className="muted">{relative(d.updatedAt)}</div>
+              <div className="muted">{relative(d.at)}</div>
             </>
           );
         },
@@ -397,12 +394,15 @@ function WebhookForm({
   global: boolean;
   apiBase: string;
   heading: RefObject<HTMLHeadingElement | null>;
-  onSaved: (w: Webhook, secret?: string) => void;
+  /** secret: the one Stashyard generated on create; rotated: an edit set a new secret. */
+  onSaved: (w: Webhook, secret?: string, rotated?: boolean) => void;
   onCancel: () => void;
 }) {
   const [d, setD] = useState(() => webhookDraft(existing));
   const [errors, setErrors] = useState<WebhookErrors>({});
   const [busy, setBusy] = useState(false);
+  // The secret is hidden as it is typed, shown on request and when generated (to copy it to the receiver).
+  const [showSecret, setShowSecret] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const eventsErr = useId();
   const set = (p: Partial<WebhookDraft>) => setD((x) => ({ ...x, ...p }));
@@ -426,7 +426,8 @@ function WebhookForm({
     }
     setBusy(true);
     try {
-      if (existing) onSaved(await api.put<Webhook>(`${apiBase}/${existing.id}`, webhookInput(d)));
+      if (existing)
+        onSaved(await api.put<Webhook>(`${apiBase}/${existing.id}`, webhookInput(d)), undefined, !!d.secret);
       else {
         const w = await api.post<CreatedWebhook>(apiBase, webhookInput(d));
         const { secret, ...hook } = w;
@@ -511,8 +512,9 @@ function WebhookForm({
           <input
             {...p}
             className="mono"
+            type={showSecret ? "text" : "password"}
             required={needSecret}
-            autoComplete="off"
+            autoComplete="new-password"
             spellCheck={false}
             value={d.secret}
             onChange={(e) => set({ secret: e.target.value })}
@@ -520,8 +522,17 @@ function WebhookForm({
         )}
       </Field>
       <div className="actions">
-        <button type="button" onClick={() => set({ secret: generateSecret() })}>
+        <button
+          type="button"
+          onClick={() => {
+            set({ secret: generateSecret() });
+            setShowSecret(true);
+          }}
+        >
           Generate a secret
+        </button>
+        <button type="button" aria-pressed={showSecret} onClick={() => setShowSecret((v) => !v)}>
+          Show secret
         </button>
       </div>
       <div className="actions">

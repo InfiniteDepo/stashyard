@@ -3,7 +3,7 @@
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { FormatChip, KindChip } from "../chips";
-import { Await, Notice, Page, Tabs, confirmed } from "../components";
+import { Await, Loading, Notice, Page, Tabs, confirmed } from "../components";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
 import type { Repository } from "../types";
@@ -25,17 +25,21 @@ export function RepositoryPage({ name, tab }: { name: string; tab: string }) {
 
 function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; reload: () => void }) {
   const { me } = useSession();
-  // Webhooks are for those who may manage the repository: admins, and whoever the list answers for.
-  const webhooks = useAsync(
+  // Webhooks are for those who may manage the repository: admins, and whoever the list answers for (no endpoint
+  // tells a non-admin what they may do). The answer names its repository, so B never shows A's while it loads.
+  const probe = useAsync(
     () =>
-      me.admin
+      (me.admin
         ? Promise.resolve(true)
         : api.get(apiPath`/repositories/${rp.name}/webhooks`).then(
             () => true,
             () => false,
-          ),
+          )
+      ).then((ok) => ({ name: rp.name, ok })),
     [rp.name, me.admin],
   );
+  const webhooks = probe.data?.name === rp.name && probe.data.ok;
+  const probing = probe.data?.name !== rp.name;
   const remove = useAction(async () => {
     await api.del(apiPath`/repositories/${rp.name}`);
     navigate("/repositories");
@@ -54,7 +58,7 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
   }
   const exports = rp.kind === "local" && (rp.local?.exportTargets?.length ?? 0) > 0;
   if (exports) tabs.push(["exports", "Exports", `${base}/exports`]);
-  if (webhooks.data) tabs.push(["webhooks", "Webhooks", `${base}/webhooks`]);
+  if (webhooks) tabs.push(["webhooks", "Webhooks", `${base}/webhooks`]);
   if (me.admin) tabs.push(["settings", "Settings", `${base}/settings`]);
 
   let body;
@@ -81,7 +85,7 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
       body = exports ? <ExportsTab rp={rp} /> : null;
       break;
     case "webhooks":
-      body = <WebhooksPanel repository={rp.name} />;
+      body = webhooks ? <WebhooksPanel repository={rp.name} /> : probing ? <Loading /> : null;
       break;
     case "settings":
       body = me.admin ? (

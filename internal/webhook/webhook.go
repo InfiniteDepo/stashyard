@@ -62,6 +62,17 @@ type Webhook struct {
 	CreatedBy   string    `json:"createdBy"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+	// LastDelivery is the newest entry of the delivery log, if there is one, for lists.
+	LastDelivery *LastDelivery `json:"lastDelivery,omitempty"`
+}
+
+// LastDelivery summarizes a webhook's newest delivery: its state, the receiver's last status, and when it last
+// changed.
+type LastDelivery struct {
+	ID             int64     `json:"id"`
+	State          string    `json:"state"`
+	ResponseStatus *int      `json:"responseStatus,omitempty"`
+	At             time.Time `json:"at"`
 }
 
 // Input creates or replaces a webhook.
@@ -136,16 +147,26 @@ func (s *Service) seal(secretText string) (string, error) {
 }
 
 const webhookColumns = `w.id, coalesce(w.repository_id, 0), coalesce(r.name, ''), w.url, w.events, w.enabled,
-	w.description, w.created_by, w.created_at, w.updated_at`
+	w.description, w.created_by, w.created_at, w.updated_at, ld.id, ld.state, ld.response_status, ld.updated_at`
 
-const webhookFrom = ` FROM webhooks w LEFT JOIN repositories r ON r.id = w.repository_id`
+// webhookFrom joins each webhook's newest delivery (webhook_deliveries_log serves it).
+const webhookFrom = ` FROM webhooks w LEFT JOIN repositories r ON r.id = w.repository_id
+	LEFT JOIN LATERAL (SELECT d.id, d.state, d.response_status, d.updated_at FROM webhook_deliveries d
+		WHERE d.webhook_id = w.id ORDER BY d.id DESC LIMIT 1) ld ON true`
 
 func scanWebhook(row pgx.Row) (*Webhook, error) {
 	var w Webhook
+	var ldID *int64
+	var ldState *string
+	var ldStatus *int
+	var ldAt *time.Time
 	err := row.Scan(&w.ID, &w.RepositoryID, &w.Repository, &w.URL, &w.Events, &w.Enabled, &w.Description,
-		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt)
+		&w.CreatedBy, &w.CreatedAt, &w.UpdatedAt, &ldID, &ldState, &ldStatus, &ldAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err == nil && ldID != nil && ldState != nil && ldAt != nil {
+		w.LastDelivery = &LastDelivery{ID: *ldID, State: *ldState, ResponseStatus: ldStatus, At: *ldAt}
 	}
 	return &w, err
 }

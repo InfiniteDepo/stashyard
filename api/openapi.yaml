@@ -1925,6 +1925,15 @@ components:
         createdBy: {type: string}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+        lastDelivery:
+          type: object
+          readOnly: true
+          description: The newest entry of the delivery log; absent when there is none
+          properties:
+            id: {type: integer, format: int64}
+            state: {type: string, enum: [pending, running, succeeded, failed]}
+            responseStatus: {type: integer, description: The HTTP status of the last answer}
+            at: {type: string, format: date-time, description: When the delivery last changed}
     CreatedWebhook:
       allOf:
         - {$ref: "#/components/schemas/Webhook"}
