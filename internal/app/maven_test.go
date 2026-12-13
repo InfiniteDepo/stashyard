@@ -65,6 +65,7 @@ func TestMavenRepository(t *testing.T) {
 		`<lastUpdated>20260101000000</lastUpdated></versioning></metadata>`)
 	// The upstream also has a version of an artifact hosted locally, as a dependency confusion attack would.
 	up.files["/org/example/lib/9.0/lib-9.0.jar"] = []byte("from the internet")
+	up.files["/.meta/prefixes.txt"] = []byte("## repository-prefixes/2.0\n/com/example\n/org/example\n")
 	up.files["/org/example/lib/maven-metadata.xml"] = []byte(`<metadata><groupId>org.example</groupId>` +
 		`<artifactId>lib</artifactId><versioning><versions><version>9.0</version></versions></versioning></metadata>`)
 
@@ -78,6 +79,16 @@ func TestMavenRepository(t *testing.T) {
 	if r := do(t, "POST", a+"/api/v1/repositories", strings.NewReader(
 		`{"name":"g","format":"generic","kind":"local","local":{"versionPolicy":"releases"}}`), admin); r.code != 400 {
 		t.Errorf("versionPolicy on a generic repository = %d %s", r.code, r.body)
+	}
+
+	// A remote serves its upstream's prefix file (Maven 3.10+), but a virtual repository serves none: its first
+	// member's would make clients refuse what the other members hold.
+	if r := mustDo(t, 200, "GET", a+"/maven/mvn-central/.meta/prefixes.txt", "", nil); !strings.Contains(string(r.body), "/org/example") {
+		t.Errorf("remote prefix file = %q", r.body)
+	}
+	for _, p := range []string{".meta/prefixes.txt", ".meta/prefixes.txt.sha1", ".meta/prefixes.txt.sha256"} {
+		mustDo(t, 404, "GET", b+"/maven/mvn/"+p, "", nil)
+		mustDo(t, 404, "HEAD", b+"/maven/mvn/"+p, "", nil)
 	}
 
 	// Deploy a release through the virtual repository, as mvn deploy does: file, then checksums.

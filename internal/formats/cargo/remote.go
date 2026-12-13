@@ -141,6 +141,12 @@ func (h *handler) remoteIndex(ctx context.Context, rp *repo.Repository, folder s
 	if err != nil {
 		return nil, false, err
 	}
+	return parseIndex(b, folder), true, nil
+}
+
+// parseIndex reads the entries of a crate's index file (one JSON object per line) that name the crate (name, in
+// any case) with a valid version and checksum; other lines are left out.
+func parseIndex(b []byte, name string) []line {
 	var ls []line
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64<<10), maxMeta)
@@ -152,7 +158,7 @@ func (h *handler) remoteIndex(ctx context.Context, rp *repo.Repository, folder s
 			Cksum  string `json:"cksum"`
 			Yanked bool   `json:"yanked"`
 		}
-		if len(raw) == 0 || json.Unmarshal(raw, &e) != nil || !strings.EqualFold(e.Name, folder) {
+		if len(raw) == 0 || json.Unmarshal(raw, &e) != nil || !strings.EqualFold(e.Name, name) {
 			continue
 		}
 		v, ok := version(e.Vers)
@@ -161,7 +167,7 @@ func (h *handler) remoteIndex(ctx context.Context, rp *repo.Repository, folder s
 		}
 		ls = append(ls, line{vers: v, full: e.Vers, cksum: strings.ToLower(e.Cksum), yanked: e.Yanked, raw: slices.Clone(raw)})
 	}
-	return ls, true, nil
+	return ls
 }
 
 // downloadURL builds the upstream's download URL for a version from its configuration's dl template, and decides

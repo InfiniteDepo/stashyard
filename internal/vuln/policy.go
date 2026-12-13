@@ -133,11 +133,20 @@ func evaluate(p Policy, s Subject, findings []Finding, excs []*Exception, now ti
 		}
 	}
 	for _, f := range findings {
+		// Stored findings evaluated before the flag existed, and content scans, are marked by their ids too.
+		f.Malicious = f.Malicious || f.maliciousID() != ""
 		ev := Evaluated{Finding: f}
-		ev.Counted = slices.Contains(p.Severities, f.Severity) && (!p.FixedOnly || len(f.Fixed) > 0)
+		// A known malicious package counts whatever the severities and fixes the policy counts, and only an
+		// exception that waives RuleMalicious accepts it.
+		accepts := (*Exception).acceptsFinding
+		if f.Malicious {
+			ev.Counted, accepts = true, (*Exception).acceptsMalicious
+		} else {
+			ev.Counted = slices.Contains(p.Severities, f.Severity) && (!p.FixedOnly || len(f.Fixed) > 0)
+		}
 		if ev.Counted {
 			for _, e := range applicable {
-				if e.acceptsFinding(&f) {
+				if accepts(e, &f) {
 					ev.Counted, ev.Exception = false, e.ID
 					break
 				}
@@ -178,19 +187,29 @@ func evaluate(p Policy, s Subject, findings []Finding, excs []*Exception, now ti
 }
 
 // mergeFindings appends to have the findings of more whose ids it does not hold yet: an archive's content scan
-// often reports the package's own advisories too.
+// often reports the package's own advisories too. A finding it holds already gains the aliases only the scan
+// knows, so a malicious-package report (MAL-*) named by the scan alone is not lost.
 func mergeFindings(have, more []Finding) []Finding {
-	seen := map[string]bool{}
-	for _, f := range have {
-		seen[f.ID] = true
+	seen := map[string]int{}
+	for i, f := range have {
+		seen[f.ID] = i
 		for _, a := range f.Aliases {
-			seen[a] = true
+			seen[a] = i
 		}
 	}
 	for _, f := range more {
-		if !seen[f.ID] {
-			seen[f.ID] = true
+		i, ok := seen[f.ID]
+		if !ok {
+			seen[f.ID] = len(have)
 			have = append(have, f)
+			continue
+		}
+		h := &have[i]
+		for _, id := range append([]string{f.ID}, f.Aliases...) {
+			if !h.HasID(id) {
+				h.Aliases = append(slices.Clone(h.Aliases), id)
+				seen[id] = i
+			}
 		}
 	}
 	return have
@@ -229,7 +248,11 @@ func (d *Decision) Message(detailsURL, requestURL string) string {
 		if len(f.Fixed) > 0 {
 			fix = "fixed in " + f.Fixed[0]
 		}
-		fmt.Fprintf(&b, " %s (%s, %s);", f.ID, f.Severity, fix)
+		if f.Malicious {
+			fmt.Fprintf(&b, " %s (known malicious package);", strings.Join(f.maliciousIDs(), ", "))
+		} else {
+			fmt.Fprintf(&b, " %s (%s, %s);", f.ID, f.Severity, fix)
+		}
 		n++
 	}
 	for _, v := range d.Violations {
@@ -240,6 +263,14 @@ func (d *Decision) Message(detailsURL, requestURL string) string {
 	s := strings.TrimSuffix(b.String(), ";") + "."
 	if detailsURL != "" {
 		s += " Details: " + detailsURL + "."
+	}
+	if d.hasMalicious() {
+		s += " This version is reported as malware: remove it, and check any machine that installed it." +
+			" Only an administrator can approve an exception"
+		if requestURL != "" {
+			s += ": " + requestURL
+		}
+		return s + "."
 	}
 	s += " Use a fixed version, or request an exception"
 	if requestURL != "" {
@@ -266,7 +297,9 @@ func (d *Decision) RequestQuery(digest string) url.Values {
 	}
 	var ids, rules []string
 	for _, f := range d.Findings {
-		if f.Counted {
+		if f.Counted && f.Malicious {
+			ids = append(ids, f.maliciousIDs()...) // the ids an exception for it must name
+		} else if f.Counted {
 			ids = append(ids, f.ID)
 		}
 	}
@@ -274,6 +307,9 @@ func (d *Decision) RequestQuery(digest string) url.Values {
 		if x.Exception == 0 {
 			rules = append(rules, x.Rule)
 		}
+	}
+	if d.hasMalicious() {
+		rules = append(rules, RuleMalicious)
 	}
 	if len(ids) > 0 {
 		v.Set("advisories", strings.Join(ids, ", "))

@@ -213,34 +213,37 @@ func (r *reportRows) each(fn func(*ReportRow) error) error {
 	}
 }
 
-// eachReportRow calls fn with every report row of rp that f selects, in path order, one page at a time.
-func (g *Gate) eachReportRow(ctx context.Context, rp *repo.Repository, f ReportFilter, fn func(*ReportRow) error) error {
-	rows, err := g.reportRows(ctx, rp, f)
-	if err != nil {
-		return err
-	}
-	return rows.each(fn)
-}
-
 // WriteReport writes the CSV report of rp's artifacts with package coordinates that f selects, one line per finding
 // (or per artifact without findings), as it reads them: a page of rows at a time, whatever the size of the
 // repository. An error may come after part of the report is written.
 func (g *Gate) WriteReport(ctx context.Context, w io.Writer, rp *repo.Repository, f ReportFilter) error {
-	cw := csv.NewWriter(w)
-	if err := cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary"}); err != nil {
+	rows, err := g.reportRows(ctx, rp, f)
+	if err != nil {
 		return err
 	}
-	err := g.eachReportRow(ctx, rp, f, func(r *ReportRow) error {
+	return writeReportCSV(w, rows.each)
+}
+
+// rowSource calls fn with each report row in turn, until fn returns an error.
+type rowSource func(fn func(*ReportRow) error) error
+
+// writeReportCSV writes the CSV report of the rows each yields.
+func writeReportCSV(w io.Writer, each rowSource) error {
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary", "malicious"}); err != nil {
+		return err
+	}
+	err := each(func(r *ReportRow) error {
 		if len(r.Findings) == 0 {
-			return cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", ""}))
+			return cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", "", ""}))
 		}
-		for _, f := range r.Findings {
+		for i, f := range r.Findings {
 			exc := ""
 			if f.Exception != 0 {
 				exc = fmt.Sprint(f.Exception)
 			}
 			if err := cw.Write(defuse([]string{r.Path, r.PURL, r.Status, f.ID, strings.Join(f.Aliases, " "), f.Severity,
-				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary})); err != nil {
+				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary, maliciousCell(&r.Findings[i])})); err != nil {
 				return err
 			}
 		}

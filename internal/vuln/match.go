@@ -18,6 +18,8 @@ type Finding struct {
 	// Fixed lists the lowest fixed version of each affected range above the version; empty if none is known.
 	Fixed []string `json:"fixed,omitempty"`
 	Refs  []string `json:"references,omitempty"`
+	// Malicious is true for a known malicious package (an OpenSSF MAL-* report): it counts whatever the policy.
+	Malicious bool `json:"malicious,omitempty"`
 }
 
 // HasID reports whether id names this finding or one of its aliases.
@@ -26,7 +28,7 @@ func (f *Finding) HasID(id string) bool {
 }
 
 // match evaluates candidates for version and merges advisories that share an id or alias. Findings are sorted by
-// severity, most severe first, then by id.
+// severity, most severe first (known malicious packages before everything), then by id.
 func match(cands []candidate, version string) []Finding {
 	type hit struct {
 		adv   Advisory
@@ -108,6 +110,7 @@ func match(cands []candidate, version string) []Finding {
 			all = append(all, id)
 		}
 		slices.Sort(all)
+		f.Malicious = slices.ContainsFunc(all, isMaliciousID)
 		f.ID = preferredID(all)
 		f.Aliases = slices.DeleteFunc(all, func(s string) bool { return s == f.ID })
 		slices.SortFunc(fixed, func(x, y string) int { c, _ := cmp(x, y); return c })
@@ -119,7 +122,13 @@ func match(cands []candidate, version string) []Finding {
 		}
 		out = append(out, f)
 	}
-	slices.SortFunc(out, func(a, b Finding) int {
+	slices.SortFunc(out, func(a, b Finding) int { // known malicious packages first
+		if a.Malicious != b.Malicious {
+			if a.Malicious {
+				return -1
+			}
+			return 1
+		}
 		if d := severityRank(b.Severity) - severityRank(a.Severity); d != 0 {
 			return d
 		}

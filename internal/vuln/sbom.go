@@ -57,9 +57,9 @@ func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, 
 	now := g.now().UTC().Format(time.RFC3339)
 	jw := &jsonWriter{w: w}
 	if format == CycloneDX {
-		return writeCycloneDX(jw, rp, rows, subject, now)
+		return writeCycloneDX(jw, rp, rows.each, subject, now)
 	}
-	return writeSPDX(jw, rp, rows, subject, now)
+	return writeSPDX(jw, rp, rows.each, subject, now)
 }
 
 // jsonWriter writes a JSON document piece by piece, as json.Encoder with SetIndent("", "  ") would write it whole.
@@ -136,7 +136,7 @@ func quote(s string) string {
 // writeCycloneDX writes a CycloneDX document; subject names the package or artifact of a filtered SBOM ("" for the
 // whole repository). Vulnerabilities come last, in the order they are first found, each with the components it
 // affects in path order.
-func writeCycloneDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, now string) error {
+func writeCycloneDX(j *jsonWriter, rp *repo.Repository, each rowSource, subject, now string) error {
 	type ref struct {
 		Ref string `json:"ref"`
 	}
@@ -151,7 +151,7 @@ func writeCycloneDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subjec
 
 	j.raw(`{` + "\n" + `  "bomFormat": "CycloneDX",` + "\n" + `  "components": `)
 	comps := j.array(1)
-	err := rows.each(func(r *ReportRow) error {
+	err := each(func(r *ReportRow) error {
 		c := map[string]any{"type": "library", "bom-ref": r.PURL, "purl": r.PURL,
 			"hashes": []map[string]string{{"alg": "SHA-256", "content": strings.TrimPrefix(r.Digest, "sha256:")}}}
 		if pkg, err := ParsePURL(r.PURL); err == nil {
@@ -160,7 +160,7 @@ func writeCycloneDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subjec
 			c["name"] = r.Path
 		}
 		comps.elem(c)
-		for _, f := range r.Findings {
+		for i, f := range r.Findings {
 			v, ok := vulns[f.ID]
 			if !ok {
 				m := map[string]any{"id": f.ID, "description": f.Summary,
@@ -175,6 +175,7 @@ func writeCycloneDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subjec
 				if len(f.Fixed) > 0 {
 					m["recommendation"] = "Upgrade to " + strings.Join(f.Fixed, " or ")
 				}
+				markCycloneDX(m, &r.Findings[i])
 				v = &vuln{fields: m, affected: affectedList{head: -1, tail: -1}}
 				vulns[f.ID] = v
 				order = append(order, v)
@@ -241,7 +242,7 @@ func sbomComponent(rp *repo.Repository, subject string) map[string]string {
 
 // writeSPDX writes an SPDX document. The document DESCRIBES each package, so the relationships follow from the
 // number of packages alone.
-func writeSPDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, now string) error {
+func writeSPDX(j *jsonWriter, rp *repo.Repository, each rowSource, subject, now string) error {
 	name := "stashyard-repository-" + rp.Name
 	if subject != "" {
 		name += "-" + subject
@@ -253,7 +254,7 @@ func writeSPDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, no
 	j.field("name", name)
 	j.raw(",\n  \"packages\": ")
 	pkgs := j.array(1)
-	err := rows.each(func(r *ReportRow) error {
+	err := each(func(r *ReportRow) error {
 		p := map[string]any{"SPDXID": spdxID(pkgs.n + 1), "name": r.Path, "downloadLocation": "NOASSERTION", "filesAnalyzed": false,
 			"checksums":    []map[string]string{{"algorithm": "SHA256", "checksumValue": strings.TrimPrefix(r.Digest, "sha256:")}},
 			"externalRefs": []map[string]string{{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": r.PURL}},
@@ -261,6 +262,7 @@ func writeSPDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, no
 		if pkg, err := ParsePURL(r.PURL); err == nil {
 			p["name"], p["versionInfo"] = pkg.Name, pkg.Version
 		}
+		markSPDX(p, r, now)
 		pkgs.elem(p)
 		return j.err
 	})

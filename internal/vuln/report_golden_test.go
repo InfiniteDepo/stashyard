@@ -79,12 +79,43 @@ func TestReportGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A repository with known malicious packages (OpenSSF MAL-* reports): one named by its MAL id, affecting two
+	// artifacts, one named by a GHSA it was merged with, and an ordinary finding beside them.
+	var evilID int64
+	if err := pool.QueryRow(ctx, "INSERT INTO repositories (name, format, kind) VALUES ('evil', 'npm', 'local') RETURNING id").Scan(&evilID); err != nil {
+		t.Fatal(err)
+	}
+	mal := Finding{ID: "MAL-2026-0001", Summary: "Malicious code in evil-pkg", Severity: Unknown, Malicious: true}
+	merged := Finding{ID: "GHSA-evil-evil-evil", Aliases: []string{"MAL-2026-0002"}, Summary: "Embedded malware",
+		Severity: Critical, Score: 10, Malicious: true}
+	for i, a := range []struct {
+		path, purl string
+		findings   []Finding
+	}{
+		{"evil-pkg/-/evil-pkg-1.0.0.tgz", "pkg:npm/evil-pkg@1.0.0", []Finding{mal, critical}},
+		{"evil-pkg/-/evil-pkg-1.0.1.tgz", "pkg:npm/evil-pkg@1.0.1", []Finding{mal}},
+		{"other/-/other-2.0.0.tgz", "pkg:npm/other@2.0.0", []Finding{merged}},
+		{"safe/-/safe-1.0.0.tgz", "pkg:npm/safe@1.0.0", []Finding{low}},
+	} {
+		var aid int64
+		if err := pool.QueryRow(ctx, "INSERT INTO artifacts (repository_id, path, blob_digest, size, purl) VALUES ($1, $2, $3, 1, $4) RETURNING id",
+			evilID, a.path, digest([]string{"a", "b", "c", "d"}[i]), a.purl).Scan(&aid); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(a.findings)
+		if _, err := pool.Exec(ctx, `INSERT INTO artifact_vulns (artifact_id, purl, generation, max_severity, findings, evaluated_at)
+			VALUES ($1, $2, 1, $3, $4, '2026-01-02T03:04:05Z')`, aid, a.purl, maxSeverity(a.findings), data); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	defer func(v string) { buildinfo.Version = v }(buildinfo.Version)
 	buildinfo.Version = "1.2.3"
 	g := NewGate(NewStore(pool), nil, Options{Policy: repo.VulnPolicy{Mode: repo.VulnBlock, Severities: []string{Critical, High}}})
 	g.now = func() time.Time { return time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC) }
 	golden := &repo.Repository{ID: id, Name: "golden", Format: "npm", Kind: repo.Local}
 	empty := &repo.Repository{ID: emptyID, Name: "empty", Format: "npm", Kind: repo.Local}
+	evil := &repo.Repository{ID: evilID, Name: "evil", Format: "npm", Kind: repo.Local}
 	notB := func(p string) bool { return !strings.HasPrefix(p, "@scope/") }
 
 	csvOf := func(rp *repo.Repository, f ReportFilter) func(*bytes.Buffer) error {
@@ -107,6 +138,9 @@ func TestReportGolden(t *testing.T) {
 		"sbom-spdx-path.json":            sbomOf(golden, SPDX, ReportFilter{Path: "a/-/a-1.0.0.tgz"}),
 		"sbom-spdx-empty.json":           sbomOf(empty, SPDX, ReportFilter{}),
 		"sbom-spdx-package-version.json": sbomOf(golden, SPDX, ReportFilter{Package: "pkg:npm/@scope/b@2.0.0"}),
+		"report-malicious.csv":           csvOf(evil, ReportFilter{}),
+		"sbom-cyclonedx-malicious.json":  sbomOf(evil, CycloneDX, ReportFilter{}),
+		"sbom-spdx-malicious.json":       sbomOf(evil, SPDX, ReportFilter{}),
 	}
 	// Once with the affected components of CycloneDX vulnerabilities in memory, once with each in the spool file.
 	defer func(n int) { affectSpoolMemory = n }(affectSpoolMemory)

@@ -163,6 +163,19 @@ func (a *api) vulnPackage(w http.ResponseWriter, r *http.Request) {
 
 // mayManageExceptions checks the scan-exception permission for an exception's repository; "*" needs an admin.
 func (a *api) mayManageExceptions(r *http.Request, repository string) error {
+	return a.mayGrantExceptions(r, repository, nil)
+}
+
+// mayGrantExceptions checks that the caller may create (or approve) an exception waiving rules: as
+// mayManageExceptions, and an admin for "*" or to accept a known malicious package.
+func (a *api) mayGrantExceptions(r *http.Request, repository string, rules []string) error {
+	if vuln.WaivesMalicious(rules) {
+		err := a.Auth.Admin(r)
+		if errors.Is(err, auth.ErrForbidden) {
+			err = fmt.Errorf("%w: only an administrator may accept a known malicious package", auth.ErrForbidden)
+		}
+		return err
+	}
 	if repository == "*" {
 		return a.Auth.Admin(r)
 	}
@@ -217,7 +230,7 @@ func (a *api) createException(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	if err := a.mayManageExceptions(r, in.Repository); err != nil {
+	if err := a.mayGrantExceptions(r, in.Repository, in.Rules); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -228,7 +241,7 @@ func (a *api) createException(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "vulnerabilities.exception.create", e.Repository, map[string]any{"exception": e.ID,
 		"package": e.Package, "versions": e.Versions, "digest": e.Digest, "advisories": e.Advisories,
-		"rules": e.Rules, "reason": e.Reason, "expiresAt": e.ExpiresAt})
+		"rules": e.Rules, "reason": e.Reason, "expiresAt": e.ExpiresAt, "malicious": vuln.WaivesMalicious(e.Rules)})
 	httpx.JSON(w, http.StatusCreated, e)
 }
 

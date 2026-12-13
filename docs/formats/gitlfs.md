@@ -52,6 +52,10 @@ host only. The upstream's batch API names where to download each object; the rem
 It fetches from other hosts over https only. An object on any other host is treated as missing, and a warning
 naming the host is logged, so it can be added to `remote.fileHosts`.
 
+`remote.include` and `remote.exclude` match object paths, `objects/<aa>/<bb>/<oid>` where `<aa>` and `<bb>` are the
+first two pairs of the object's SHA-256 (`objects/**/<oid>` names one object). An excluded object is never asked
+of the upstream: the batch API reports it as not found, unless it is already cached.
+
 ## Transfers
 
 The batch API answers an upload with a URL for each object the repository does not have (it has the rest, so

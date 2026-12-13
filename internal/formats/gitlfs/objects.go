@@ -260,7 +260,9 @@ func (h *handler) locate(r *http.Request, rp *repo.Repository, objs []object, de
 			case err == nil:
 				out[o.OID] = located{a.Size, rp.Name}
 			case errors.Is(err, artifact.ErrNotFound):
-				missing = append(missing, o)
+				if rp.Kind == repo.Local || allowed(rp, o.OID) {
+					missing = append(missing, o)
+				}
 			default:
 				return nil, nil, err
 			}

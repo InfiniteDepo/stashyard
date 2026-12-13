@@ -894,11 +894,27 @@ func mavenPath(p pkg) (dir, file string) {
 	return strings.ReplaceAll(group, ".", "/") + "/" + artifact + "/" + p.Version, file + ".jar"
 }
 
+// mavenUpstream is p's Maven repository: Maven Central unless p names another (Google Maven).
+func mavenUpstream(p pkg) string {
+	if p.Upstream != "" {
+		return p.Upstream
+	}
+	return mavenCentral
+}
+
 func mavenFormat() *format {
 	rs := &repos{}
-	f := &format{name: "maven", cut: []string{"repo.maven.apache.org"}}
-	f.remoteJSON = func(pkg) string { return `{"url":"https://repo.maven.apache.org/maven2"}` }
-	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "maven-remote-"+run, "maven", f.remoteJSON(p)) }
+	// Google Maven (maven.google.com) redirects every file to dl.google.com.
+	f := &format{name: "maven", cut: []string{"repo.maven.apache.org", "maven.google.com", "dl.google.com"}}
+	f.remoteJSON = func(p pkg) string { return fmt.Sprintf(`{"url":%q}`, mavenUpstream(p)) }
+	f.remoteFor = func(t *testing.T, p pkg) string {
+		name := "maven-remote-" + run
+		if mavenUpstream(p) != mavenCentral {
+			u, _ := url.Parse(mavenUpstream(p))
+			name = "maven-" + strings.Split(u.Hostname(), ".")[1] + "-" + run // maven-google-<run>
+		}
+		return rs.add(t, name, "maven", f.remoteJSON(p))
+	}
 	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "maven-"+run, "maven") }
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		coords := p.Name + ":" + p.Version
@@ -906,19 +922,27 @@ func mavenFormat() *format {
 			coords += ":jar:" + p.Classifier
 		}
 		dir, name := mavenPath(p)
-		out := docker(t, "run", "--rm", "--network", "host", "-e", "REPO="+lb+"/maven/"+repo+"/", "-e", "COORDS="+coords,
-			"-e", "JAR="+dir+"/"+name, mavenImage, "sh", "-euc", sums+`
+		// Maven itself (the dependency plugin and its dependencies) comes from Maven Central. For a package of another
+		// upstream (Google Maven), Central's remote is the mirror, and repo is named "upstream" and left out of the
+		// mirror, so the package comes from repo (its remote, or the virtual repository).
+		central, extra := lb+"/maven/"+repo+"/", ""
+		if mavenUpstream(p) != mavenCentral {
+			central = lb + "/maven/" + f.remoteFor(t, pkg{}) + "/"
+			extra = "upstream::default::" + lb + "/maven/" + repo + "/"
+		}
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "REPO="+central, "-e", "EXTRA="+extra,
+			"-e", "COORDS="+coords, "-e", "JAR="+dir+"/"+name, mavenImage, "sh", "-euc", sums+`
 mkdir -p ~/.m2
 cat > ~/.m2/settings.xml <<EOF
-<settings><mirrors><mirror><id>stashyard</id><mirrorOf>*</mirrorOf><url>$REPO</url></mirror></mirrors></settings>
+<settings><mirrors><mirror><id>stashyard</id><mirrorOf>*,!upstream</mirrorOf><url>$REPO</url></mirror></mirrors></settings>
 EOF
-mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact="$COORDS" >&2
+mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact="$COORDS" ${EXTRA:+-DremoteRepositories="$EXTRA"} >&2
 sums ~/.m2/repository/"$JAR"`)
 		return parseFiles(t, out)
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
 		dir, name := mavenPath(p)
-		code, _, b := upstreamDo(t, "GET", "https://repo.maven.apache.org/maven2/"+dir+"/"+name+".sha1", nil, nil)
+		code, _, b := upstreamDo(t, "GET", mavenUpstream(p)+"/"+dir+"/"+name+".sha1", nil, nil)
 		want := strings.Fields(string(b) + " ")[0]
 		if code != 200 || len(files) != 1 || files[0].sha1 != want {
 			t.Errorf("%s: sha1 %v, upstream %d %q", name, files, code, want)
@@ -960,7 +984,7 @@ func splitImage(name string) (host, image string) {
 func dockerFormat() *format {
 	rs := &repos{}
 	f := &format{name: "docker", cut: []string{"mcr.microsoft.com", "ghcr.io", "pkg-containers.githubusercontent.com",
-		"docker.io", "cloudflare.docker.com", "docker.com", "public.ecr.aws", "cloudfront.net"}}
+		"docker.io", "cloudflare.docker.com", "docker.com", "public.ecr.aws", "cloudfront.net", "quay.io"}}
 	f.remoteJSON = func(p pkg) string {
 		host, _ := splitImage(p.Name)
 		return fmt.Sprintf(`{"url":"https://%s"}`, host)
