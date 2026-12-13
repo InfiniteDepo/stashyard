@@ -18,7 +18,11 @@ The admin password (user "admin"):
 Back up the secrets key: stored upstream credentials cannot be read without it.
   kubectl get secret {{ include "stashyard.fullname" . }} -o jsonpath='{.data.secrets-key}' | base64 -d
 {{- end }}
-{{- if or .Values.postgresql.enabled .Values.azurite.enabled }}
+{{- $bundled := list }}
+{{- if .Values.postgresql.enabled }}{{ $bundled = append $bundled "PostgreSQL" }}{{ end }}
+{{- if .Values.azurite.enabled }}{{ $bundled = append $bundled "Azurite" }}{{ end }}
+{{- if .Values.minio.enabled }}{{ $bundled = append $bundled "MinIO" }}{{ end }}
+{{- if $bundled }}
 
-The bundled {{ if .Values.postgresql.enabled }}PostgreSQL{{ end }}{{ if and .Values.postgresql.enabled .Values.azurite.enabled }} and {{ end }}{{ if .Values.azurite.enabled }}Azurite{{ end }} are for evaluation only.
+The bundled {{ join " and " $bundled }} {{ if gt (len $bundled) 1 }}are{{ else }}is{{ end }} for evaluation only.
 {{- end }}
