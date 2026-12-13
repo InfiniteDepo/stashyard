@@ -171,13 +171,14 @@ jar=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/files-2.1/"$CACHE
 sums "$jar"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha1"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		dir, name := mavenPath(p)
-		u := gradleUpstream(p) + "/" + dir + "/" + name + ".sha1"
-		want := remember(u, func() string { return strings.Fields(string(upstreamGet(t, u)) + " ")[0] })
-		if fl := oneFile(t, p, files); fl.sha1 != want {
-			t.Errorf("%s: sha1 %s, upstream %s", name, fl.sha1, want)
-		}
+		return strings.Fields(string(upstreamGet(t, gradleUpstream(p)+"/"+dir+"/"+name+".sha1")) + " ")[0]
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		_, name := mavenPath(p)
+		f.check(t, p, name, oneFile(t, p, files).sha1)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		dir, name := mavenPath(p)
@@ -216,28 +217,27 @@ gem install --clear-sources --source "$SRC" --no-document --install-dir /tmp/gem
 sums /tmp/gems/cache/"$FILE"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		key := strings.TrimSuffix(strings.TrimPrefix(gemFile(p), p.Name+"-"), ".gem")
-		want := remember("gem:"+p.Name+":"+key, func() string {
-			// The compact index: "<version>[-<platform>] <deps>|checksum:<sha256>,ruby:...".
-			for line := range strings.SplitSeq(string(upstreamGet(t, "https://rubygems.org/info/"+p.Name)), "\n") {
-				ver, rest, _ := strings.Cut(line, " ")
-				if ver != key {
-					continue
-				}
-				_, reqs, _ := strings.Cut(rest, "|")
-				for r := range strings.SplitSeq(reqs, ",") {
-					if sum, ok := strings.CutPrefix(r, "checksum:"); ok {
-						return sum
-					}
+		// The compact index: "<version>[-<platform>] <deps>|checksum:<sha256>,ruby:...".
+		for line := range strings.SplitSeq(string(upstreamGet(t, "https://rubygems.org/info/"+p.Name)), "\n") {
+			ver, rest, _ := strings.Cut(line, " ")
+			if ver != key {
+				continue
+			}
+			_, reqs, _ := strings.Cut(rest, "|")
+			for r := range strings.SplitSeq(reqs, ",") {
+				if sum, ok := strings.CutPrefix(r, "checksum:"); ok {
+					return sum
 				}
 			}
-			t.Fatalf("rubygems.org lists no checksum for %s", gemFile(p))
-			return ""
-		})
-		if fl := oneFile(t, p, files); fl.sha256 != want {
-			t.Errorf("%s: sha256 %s, upstream %s", gemFile(p), fl.sha256, want)
 		}
+		t.Fatalf("rubygems.org lists no checksum for %s", gemFile(p))
+		return ""
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, gemFile(p), oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		return "/rubygems/" + repo + "/gems/" + gemFile(p), "/gems/" + gemFile(p)
@@ -283,21 +283,21 @@ sums "$zip"
 echo "EXTRA $sum $(basename "$zip")"`)
 		return withExtras(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "h1"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		mod, ver := goPath(t, p)
-		want := remember("go:"+p.Name+"@"+p.Version, func() string {
-			// The checksum database's record: "<module> <version> h1:<hash>" (the zip) and the go.mod's line.
-			for line := range strings.SplitSeq(string(upstreamGet(t, "https://sum.golang.org/lookup/"+mod+"@"+ver)), "\n") {
-				if f := strings.Fields(line); len(f) == 3 && f[0] == p.Name && f[1] == p.Version {
-					return f[2]
-				}
+		// The checksum database's record: "<module> <version> h1:<hash>" (the zip) and the go.mod's line.
+		for line := range strings.SplitSeq(string(upstreamGet(t, "https://sum.golang.org/lookup/"+mod+"@"+ver)), "\n") {
+			if f := strings.Fields(line); len(f) == 3 && f[0] == p.Name && f[1] == p.Version {
+				return f[2]
 			}
-			t.Fatalf("sum.golang.org has no hash for %s@%s", p.Name, p.Version)
-			return ""
-		})
-		if fl := oneFile(t, p, files); fl.extra != want {
-			t.Errorf("%s@%s: the go command computed %q, sum.golang.org has %s", p.Name, p.Version, fl.extra, want)
 		}
+		t.Fatalf("sum.golang.org has no hash for %s@%s", p.Name, p.Version)
+		return ""
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		// The hash the go command computed, against sum.golang.org's.
+		f.check(t, p, p.Name+"@"+p.Version, oneFile(t, p, files).extra)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		mod, ver := goPath(t, p)
@@ -337,35 +337,34 @@ dotnet restore >&2
 sums ~/.nuget/packages/"$NUPKG"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha512"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		id, ver := strings.ToLower(p.Name), strings.ToLower(p.Version)
-		want := remember("nuget:"+id+"@"+ver, func() string {
-			// The registration leaf names the catalog entry, which carries the package's hash.
-			var leaf struct {
-				CatalogEntry string `json:"catalogEntry"`
-			}
-			if err := json.Unmarshal(upstreamGet(t, "https://api.nuget.org/v3/registration5-gz-semver2/"+id+"/"+ver+".json"), &leaf); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(leaf.CatalogEntry, "https://api.nuget.org/") {
-				t.Fatalf("catalog entry %q is not on api.nuget.org", leaf.CatalogEntry)
-			}
-			var entry struct {
-				Hash      string `json:"packageHash"`
-				Algorithm string `json:"packageHashAlgorithm"`
-			}
-			if err := json.Unmarshal(upstreamGet(t, leaf.CatalogEntry), &entry); err != nil {
-				t.Fatal(err)
-			}
-			sum, err := base64.StdEncoding.DecodeString(entry.Hash)
-			if err != nil || entry.Algorithm != "SHA512" {
-				t.Fatalf("catalog entry hash %q (%s): %v", entry.Hash, entry.Algorithm, err)
-			}
-			return hex.EncodeToString(sum)
-		})
-		if fl := oneFile(t, p, files); fl.sha512 != want {
-			t.Errorf("%s %s: sha512 %s, nuget.org catalog %s", p.Name, p.Version, fl.sha512, want)
+		// The registration leaf names the catalog entry, which carries the package's hash.
+		var leaf struct {
+			CatalogEntry string `json:"catalogEntry"`
 		}
+		if err := json.Unmarshal(upstreamGet(t, "https://api.nuget.org/v3/registration5-gz-semver2/"+id+"/"+ver+".json"), &leaf); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(leaf.CatalogEntry, "https://api.nuget.org/") {
+			t.Fatalf("catalog entry %q is not on api.nuget.org", leaf.CatalogEntry)
+		}
+		var entry struct {
+			Hash      string `json:"packageHash"`
+			Algorithm string `json:"packageHashAlgorithm"`
+		}
+		if err := json.Unmarshal(upstreamGet(t, leaf.CatalogEntry), &entry); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := base64.StdEncoding.DecodeString(entry.Hash)
+		if err != nil || entry.Algorithm != "SHA512" {
+			t.Fatalf("catalog entry hash %q (%s): %v", entry.Hash, entry.Algorithm, err)
+		}
+		return hex.EncodeToString(sum)
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha512)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		id, ver := strings.ToLower(p.Name), strings.ToLower(p.Version)
@@ -415,23 +414,22 @@ cargo fetch -q >&2
 sums "$CARGO_HOME"/registry/cache/*/"$NAME-$VER.crate"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
-		want := remember("cargo:"+p.Name+"@"+p.Version, func() string {
-			for line := range strings.SplitSeq(string(upstreamGet(t, "https://index.crates.io/"+crateIndexPath(p.Name))), "\n") {
-				var e struct {
-					Vers  string `json:"vers"`
-					Cksum string `json:"cksum"`
-				}
-				if json.Unmarshal([]byte(line), &e) == nil && e.Vers == p.Version {
-					return e.Cksum
-				}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		for line := range strings.SplitSeq(string(upstreamGet(t, "https://index.crates.io/"+crateIndexPath(p.Name))), "\n") {
+			var e struct {
+				Vers  string `json:"vers"`
+				Cksum string `json:"cksum"`
 			}
-			t.Fatalf("index.crates.io does not list %s %s", p.Name, p.Version)
-			return ""
-		})
-		if fl := oneFile(t, p, files); fl.sha256 != want {
-			t.Errorf("%s %s: sha256 %s, index.crates.io %s", p.Name, p.Version, fl.sha256, want)
+			if json.Unmarshal([]byte(line), &e) == nil && e.Vers == p.Version {
+				return e.Cksum
+			}
 		}
+		t.Fatalf("index.crates.io does not list %s %s", p.Name, p.Version)
+		return ""
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		rel := "/crates/" + p.Name + "/" + p.Version + "/download"
@@ -469,7 +467,8 @@ helm pull live/"$NAME" --version "$VER" -d /tmp/dl >&2
 sums /tmp/dl/*.tgz`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		index := remember("helm:"+p.Upstream, func() map[string][]struct{ Version, Digest string } {
 			var doc struct {
 				Entries map[string][]struct{ Version, Digest string } `yaml:"entries"`
@@ -479,15 +478,16 @@ sums /tmp/dl/*.tgz`)
 			}
 			return doc.Entries
 		})
-		want := ""
 		for _, e := range index[p.Name] {
-			if e.Version == p.Version {
-				want = e.Digest
+			if e.Version == p.Version && e.Digest != "" {
+				return e.Digest
 			}
 		}
-		if fl := oneFile(t, p, files); want == "" || fl.sha256 != want {
-			t.Errorf("%s %s: sha256 %s, upstream index digest %q", p.Name, p.Version, fl.sha256, want)
-		}
+		t.Fatalf("%s/index.yaml has no digest for %s %s", p.Upstream, p.Name, p.Version)
+		return ""
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		file := "/" + p.Name + "-" + p.Version + ".tgz"
@@ -718,7 +718,8 @@ sums "$f"
 echo "EXTRA $(md5sum "$f" | cut -d" " -f1) $(basename "$f")"`)
 		return withExtras(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "md5"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		index := remember("cran:PACKAGES", func() map[string]string {
 			// "Package: x\nVersion: 1.0\n...\nMD5sum: ...\n\n" per package.
 			out := map[string]string{}
@@ -734,9 +735,13 @@ echo "EXTRA $(md5sum "$f" | cut -d" " -f1) $(basename "$f")"`)
 			return out
 		})
 		want := index[p.Name+"_"+p.Version]
-		if fl := oneFile(t, p, files); want == "" || fl.extra != want {
-			t.Errorf("%s %s: md5 %s, CRAN's PACKAGES %q (not listed: a newer version? update packages.json)", p.Name, p.Version, fl.extra, want)
+		if want == "" {
+			t.Fatalf("%s %s is not in CRAN's PACKAGES: a newer version? update packages.json", p.Name, p.Version)
 		}
+		return want
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).extra)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		rel := "/src/contrib/" + p.Name + "_" + p.Version + ".tar.gz"
@@ -766,28 +771,27 @@ dart pub get >&2
 echo "FILE - $(cat /tmp/pub-cache/hosted-hashes/*/"$NAME-$VER.sha256") - $NAME-$VER.tar.gz"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
-		want := remember("pub:"+p.Name+"@"+p.Version, func() string {
-			var doc struct {
-				Versions []struct {
-					Version string `json:"version"`
-					SHA256  string `json:"archive_sha256"`
-				} `json:"versions"`
-			}
-			if err := json.Unmarshal(upstreamGet(t, "https://pub.dev/api/packages/"+p.Name), &doc); err != nil {
-				t.Fatal(err)
-			}
-			for _, v := range doc.Versions {
-				if v.Version == p.Version {
-					return v.SHA256
-				}
-			}
-			t.Fatalf("pub.dev does not list %s %s", p.Name, p.Version)
-			return ""
-		})
-		if fl := oneFile(t, p, files); fl.sha256 != want {
-			t.Errorf("%s %s: sha256 %s, pub.dev %s", p.Name, p.Version, fl.sha256, want)
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		var doc struct {
+			Versions []struct {
+				Version string `json:"version"`
+				SHA256  string `json:"archive_sha256"`
+			} `json:"versions"`
 		}
+		if err := json.Unmarshal(upstreamGet(t, "https://pub.dev/api/packages/"+p.Name), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range doc.Versions {
+			if v.Version == p.Version {
+				return v.SHA256
+			}
+		}
+		t.Fatalf("pub.dev does not list %s %s", p.Name, p.Version)
+		return ""
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		return "/pub/" + repo + "/packages/" + p.Name + "/versions/" + p.Version + ".tar.gz", "/" + p.Name + "-" + p.Version + ".tar.gz"

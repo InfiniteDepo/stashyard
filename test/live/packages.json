@@ -1,8 +1,8 @@
 {
-  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. A docker \"version\" is a tag, or a digest (sha256:...) to pin the image: a pinned image is pulled by digest, so its cut-off pull must not reach the upstream at all. \"classifier\" is a Maven classifier, a gem platform or a conda subdir; \"upstream\" names the upstream of formats with more than one (Helm, Gradle, Maven), and \"plugin\" a Gradle plugin ID. CRAN entries must be the current versions: install.packages installs nothing else. Distribution packages come from releases that no longer change (Debian 12 and its backports, Alpine 3.18, Rocky Linux 9.6 from the vault), and their repositories set the distribution (debian:12, alpine:v3.18, rocky:9) the vulnerability gate places them by. Formats with no vulnerable fixture say why under _noVulnerable.",
+  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. A docker \"version\" is a tag, or a digest (sha256:...) to pin the image: a pinned image is pulled by digest, so its cut-off pull must not reach the upstream at all. \"classifier\" is a Maven classifier, a gem platform or a conda subdir; \"upstream\" names the upstream of formats with more than one (Helm, Gradle, Maven), and \"plugin\" a Gradle plugin ID. CRAN entries must be the current versions: install.packages installs nothing else. Distribution packages come from releases that no longer change (Debian 12 and its backports, Alpine 3.18, Rocky Linux 9.6 from the vault), and their repositories set the distribution (debian:12, alpine:v3.18, rocky:9) the vulnerability gate places them by. Formats with no vulnerable fixture say why under _noVulnerable. \"sha1\", \"sha256\", \"sha512\", \"md5\" or \"h1\" pins the checksum the format compares, as its upstream publishes it: pull-request runs compare with the pin and do not ask the upstream, the nightly run checks the upstream still publishes it. Every pull-request package of a format that pins has its pin (TestPins); write and refresh them with: go test -tags live -count=1 -run TestPins ./test/live -update. PyPI and conda (the file a client picks), Conan and Hugging Face (several files), Composer, CocoaPods and Swift (GitHub's generated archives) and Terraform (whose install asks the registry anyway) are not pinned.",
   "npm": [
-    { "name": "is-number", "version": "7.0.0", "pr": true, "why": "tiny, popular" },
-    { "name": "@types/node", "version": "22.10.2", "pr": true, "why": "scoped" },
+    { "name": "is-number", "version": "7.0.0", "sha512": "e350a27e483a7bc4f2952a5db53a5e2d532abd20445734edb47bc4443ef8d7ea6767c00dbf4d34e0c44be3740a3c394af5c1af369e8d6566540656c65d8c719e", "pr": true, "why": "tiny, popular" },
+    { "name": "@types/node", "version": "22.10.2", "sha512": "5f1afa04144200e422c6fa273b27b5f709f3c83894b537aa95d38e9a3dc291e6e5a276dc700d763c5c25b9fbd176ba635f1aa799469e894e44380fbbb3976251", "pr": true, "why": "scoped" },
     { "name": "esbuild", "version": "0.24.2", "why": "native binaries in platform packages" },
     { "name": "express", "version": "4.21.2", "why": "many dependencies" },
     { "name": "typescript", "version": "5.7.2", "why": "large" },
@@ -16,11 +16,11 @@
     { "name": "Flask", "version": "3.1.0", "why": "mixed-case name, dependencies" }
   ],
   "maven": [
-    { "name": "org.apache.commons:commons-lang3", "version": "3.17.0", "pr": true, "why": "popular" },
-    { "name": "com.google.guava:guava", "version": "33.4.0-jre", "pr": true, "why": "dependencies" },
+    { "name": "org.apache.commons:commons-lang3", "version": "3.17.0", "sha1": "b17d2136f0460dcc0d2016ceefca8723bdf4ee70", "pr": true, "why": "popular" },
+    { "name": "com.google.guava:guava", "version": "33.4.0-jre", "sha1": "03fcc0a259f724c7de54a6a55ea7e26d3d5c0cac", "pr": true, "why": "dependencies" },
     { "name": "org.lwjgl:lwjgl", "version": "3.3.4", "classifier": "natives-linux", "why": "native libraries in a classifier jar" },
     { "name": "org.jetbrains.kotlin:kotlin-compiler-embeddable", "version": "2.1.0", "why": "large" },
-    { "name": "androidx.annotation:annotation", "version": "1.3.0", "upstream": "https://maven.google.com", "pr": true, "why": "Google Maven: small, no dependencies, every file redirected to dl.google.com" }
+    { "name": "androidx.annotation:annotation", "version": "1.3.0", "upstream": "https://maven.google.com", "sha1": "021f49f5f9b85fc49de712539f79123119740595", "pr": true, "why": "Google Maven: small, no dependencies, every file redirected to dl.google.com" }
   ],
   "docker": [
     { "name": "mcr.microsoft.com/oss/kubernetes/pause", "version": "3.9", "pr": true, "why": "MCR, multi-arch" },
@@ -32,39 +32,39 @@
     { "name": "docker.io/library/busybox", "version": "1.36", "why": "Docker Hub" }
   ],
   "gradle": [
-    { "name": "org.slf4j:slf4j-api", "version": "2.0.16", "pr": true, "why": "a library from Maven Central, resolved by Gradle" },
-    { "name": "com.github.ben-manes:gradle-versions-plugin", "version": "0.52.0", "plugin": "com.github.ben-manes.versions", "upstream": "https://plugins.gradle.org/m2", "pr": true, "why": "a plugin from the Gradle Plugin Portal: its jar on the portal's file host, dependencies redirected to Maven Central" },
+    { "name": "org.slf4j:slf4j-api", "version": "2.0.16", "sha1": "0172931663a09a1fa515567af5fbef00897d3c04", "pr": true, "why": "a library from Maven Central, resolved by Gradle" },
+    { "name": "com.github.ben-manes:gradle-versions-plugin", "version": "0.52.0", "plugin": "com.github.ben-manes.versions", "upstream": "https://plugins.gradle.org/m2", "sha1": "04c2277b263f29c87094b04b71c4acb5be54dfed", "pr": true, "why": "a plugin from the Gradle Plugin Portal: its jar on the portal's file host, dependencies redirected to Maven Central" },
     { "name": "com.squareup.okhttp3:okhttp", "version": "4.12.0", "why": "Gradle module metadata, Kotlin dependencies" },
     { "name": "com.gradleup.shadow:shadow-gradle-plugin", "version": "8.3.5", "plugin": "com.gradleup.shadow", "upstream": "https://plugins.gradle.org/m2", "why": "a plugin with many dependencies" }
   ],
   "rubygems": [
-    { "name": "rainbow", "version": "3.1.1", "pr": true, "why": "tiny, pure Ruby" },
+    { "name": "rainbow", "version": "3.1.1", "sha256": "039491aa3a89f42efa1d6dec2fc4e62ede96eb6acd95e52f1ad581182b79bc6a", "pr": true, "why": "tiny, pure Ruby" },
     { "name": "rake", "version": "13.2.1", "why": "popular" },
     { "name": "activesupport", "version": "7.2.2.1", "why": "many dependencies, a four-part version" },
     { "name": "nokogiri", "version": "1.18.1", "classifier": "x86_64-linux-gnu", "why": "a platform gem with native libraries" }
   ],
   "go": [
-    { "name": "github.com/google/uuid", "version": "v1.6.0", "pr": true, "why": "small, popular" },
+    { "name": "github.com/google/uuid", "version": "v1.6.0", "h1": "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=", "pr": true, "why": "small, popular" },
     { "name": "github.com/BurntSushi/toml", "version": "v1.4.0", "why": "upper case in the path (case-encoded)" },
     { "name": "golang.org/x/text", "version": "v0.21.0", "why": "vanity path, large" },
     { "name": "github.com/spf13/cobra", "version": "v1.8.1", "why": "dependencies" },
     { "name": "github.com/dgrijalva/jwt-go", "version": "v3.2.0+incompatible", "why": "an +incompatible version" }
   ],
   "nuget": [
-    { "name": "Newtonsoft.Json", "version": "13.0.3", "pr": true, "why": "popular, mixed-case ID" },
+    { "name": "Newtonsoft.Json", "version": "13.0.3", "sha512": "99b252bc77d1c5f5f7b51fd4ea7d5653e9961d7b3061cf9207f8643a9c7cc9965eebc84d6467f2989bb4723b1a244915cc232a78f894e8b748ca882a7c89fb92", "pr": true, "why": "popular, mixed-case ID" },
     { "name": "Humanizer.Core", "version": "2.14.1", "why": "dotted ID" },
     { "name": "Microsoft.Extensions.Logging", "version": "9.0.0", "why": "dependencies" },
     { "name": "SQLitePCLRaw.lib.e_sqlite3", "version": "2.1.10", "why": "native runtimes, larger" }
   ],
   "cargo": [
-    { "name": "itoa", "version": "1.0.14", "pr": true, "why": "tiny, popular" },
+    { "name": "itoa", "version": "1.0.14", "sha256": "d75a2a4b1b190afb6f5425f10f6a8f959d2ea0b9c2b1d79553551850539e4674", "pr": true, "why": "tiny, popular" },
     { "name": "cc", "version": "1.2.10", "why": "a two-letter name (its own index folder)" },
     { "name": "syn", "version": "2.0.96", "why": "a three-letter name, dependencies" },
     { "name": "regex", "version": "1.11.1", "why": "dependencies" },
     { "name": "libc", "version": "0.2.169", "why": "large" }
   ],
   "helm": [
-    { "name": "cert-manager", "version": "v1.16.1", "upstream": "https://charts.jetstack.io", "pr": true, "why": "a chart repository serving its own charts, a v-prefixed version" },
+    { "name": "cert-manager", "version": "v1.16.1", "upstream": "https://charts.jetstack.io", "sha256": "e6bf08ee8834e6a727e38991978607ea9b729825150a20d7d10be1eb284106e6", "pr": true, "why": "a chart repository serving its own charts, a v-prefixed version" },
     { "name": "trust-manager", "version": "v0.14.0", "upstream": "https://charts.jetstack.io", "why": "another chart of the same index" },
     { "name": "ingress-nginx", "version": "4.11.3", "upstream": "https://kubernetes.github.io/ingress-nginx", "fileHosts": ["github.com"], "why": "index on GitHub Pages, charts on GitHub releases (another host: allowed by fileHosts, checked by digest)" }
   ],
@@ -78,13 +78,13 @@
     { "name": "zlib", "version": "1.3.1", "classifier": "linux-64", "why": "a linux-64 package with dependencies" }
   ],
   "cran": [
-    { "name": "praise", "version": "1.0.0", "pr": true, "why": "tiny, unchanged since 2015 (install.packages installs the current version only)" },
+    { "name": "praise", "version": "1.0.0", "md5": "9318724cec0454884b5f762bee2da6a1", "pr": true, "why": "tiny, unchanged since 2015 (install.packages installs the current version only)" },
     { "name": "assertthat", "version": "0.2.1", "why": "stable" },
     { "name": "R6", "version": "2.6.1", "why": "mixed-case name" },
     { "name": "base64enc", "version": "0.1-6", "why": "a dash in the version, compiled code" }
   ],
   "pub": [
-    { "name": "path", "version": "1.9.1", "pr": true, "why": "small, popular" },
+    { "name": "path", "version": "1.9.1", "sha256": "75cca69d1490965be98c73ceaea117e8a04dd21217b37b292c9ddbec0d955bc5", "pr": true, "why": "small, popular" },
     { "name": "collection", "version": "1.19.1", "why": "popular" },
     { "name": "http", "version": "1.2.2", "why": "dependencies" }
   ],
@@ -105,19 +105,19 @@
     "rpm": { "name": "pam", "blocked": "1.5.1-23.el9", "cve": "RLSA-2025:9526", "fixed": "1.5.1-26.el9_6", "why": "Rocky Linux 9.6's vault keeps every update of the release, so both versions stay; Rocky Linux advisories carry no CVE alias. The fixed version is still affected by RLSA-2026:64815 (medium, CVSS 4.8): it passes because the policy blocks only critical and high" }
   },
   "apt": [
-    { "name": "hello", "version": "2.10-3", "pr": true, "why": "tiny" },
-    { "name": "zlib1g", "version": "1:1.2.13.dfsg-1", "pr": true, "why": "an epoch, and a binary named apart from its source (zlib)" },
+    { "name": "hello", "version": "2.10-3", "sha256": "2e6e2f1a0007dc43bc91c273fd36e91e40a4f1c2765a03eca68b70a42103878a", "pr": true, "why": "tiny" },
+    { "name": "zlib1g", "version": "1:1.2.13.dfsg-1", "sha256": "d7dd1d1411fedf27f5e27650a6eff20ef294077b568f4c8c5e51466dc7c08ce4", "pr": true, "why": "an epoch, and a binary named apart from its source (zlib)" },
     { "name": "tree", "version": "2.1.0-1", "why": "tiny" },
     { "name": "jq", "version": "1.6-2.1+deb12u2", "why": "a '+' in the version" },
     { "name": "xz-utils", "version": "5.4.1-1+deb12u1", "why": "larger" }
   ],
   "apk": [
-    { "name": "tree", "version": "2.1.1-r0", "pr": true, "why": "tiny" },
+    { "name": "tree", "version": "2.1.1-r0", "sha256": "593d4f5c1a80adcabbdc888293f723dc9173cb6c3e52116272f1677245939a09", "pr": true, "why": "tiny" },
     { "name": "jq", "version": "1.6-r4", "why": "small" },
     { "name": "oniguruma", "version": "6.9.8-r1", "why": "a library" }
   ],
   "rpm": [
-    { "name": "tree", "version": "1.8.0-10.el9", "pr": true, "why": "tiny" },
+    { "name": "tree", "version": "1.8.0-10.el9", "sha256": "a08b806de4d0f919f23dd408f7fc8e0fd1af1fe0bf28838ae529dcb9a3245eeb", "pr": true, "why": "tiny" },
     { "name": "zip", "version": "3.0-35.el9", "why": "small" },
     { "name": "bzip2", "version": "1.0.8-10.el9_5", "why": "small" }
   ],
@@ -151,13 +151,13 @@
     { "name": "hf-internal-testing/tiny-random-gpt2", "version": "9ccb1b43b02b0ce538d412ed16bd7dcee4e91651741334a3cb3caecb33cc604c", "size": 8462256, "why": "tf_model.h5, another endpoint" }
   ],
   "ansible": [
-    { "name": "community.library_inventory_filtering_v1", "version": "1.0.0", "pr": true, "why": "tiny" },
+    { "name": "community.library_inventory_filtering_v1", "version": "1.0.0", "sha256": "d2603dbc9161530fd87246c40f5a0cd0624a743de0bb50ad94dd79bd6c98cf1b", "pr": true, "why": "tiny" },
     { "name": "ansible.posix", "version": "1.5.4", "why": "popular" },
     { "name": "ansible.utils", "version": "5.1.2", "why": "popular" },
     { "name": "community.general", "version": "9.5.0", "why": "large" }
   ],
   "vagrant": [
-    { "name": "generic/alpine318", "version": "4.3.12", "classifier": "docker", "pr": true, "why": "a small docker provider box" },
+    { "name": "generic/alpine318", "version": "4.3.12", "classifier": "docker", "sha256": "e71986e814a7a0475d990a286244454d9d324fa7edc20f6f4b296bd6deea55b7", "pr": true, "why": "a small docker provider box" },
     { "name": "generic/debian12", "version": "4.3.12", "classifier": "docker", "why": "a small docker provider box" }
   ],
   "_noVulnerable": {
