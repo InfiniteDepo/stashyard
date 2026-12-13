@@ -14,6 +14,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/declarative"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -66,7 +67,7 @@ func Status(err error) int {
 		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
 		errors.Is(err, declarative.ErrInvalid):
 		return http.StatusBadRequest
-	case errors.Is(err, blob.ErrTooLarge):
+	case errors.Is(err, blob.ErrTooLarge), errors.Is(err, quota.ErrExceeded):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, ErrMethod):
 		return http.StatusMethodNotAllowed

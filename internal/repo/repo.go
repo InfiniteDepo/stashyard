@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/mod/sumdb/note"
+
+	"github.com/infinitedepo/stashyard/internal/quota"
 )
 
 // Kind is local, remote or virtual.
@@ -77,6 +79,8 @@ type LocalConfig struct {
 	// ExportTargets copy every file uploaded to a generic repository to Azure Blob containers or S3 buckets
 	// (docs/how-to/export-targets.md).
 	ExportTargets []ExportTarget `json:"exportTargets,omitempty"`
+	// Quota limits the repository's storage (docs/how-to/storage-quotas.md); nil means no limits.
+	Quota *quota.Limits `json:"quota,omitempty"`
 }
 
 // RemoteConfig configures a caching proxy of one upstream.
@@ -297,6 +301,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		if err := validateExports(r); err != nil {
 			return err
 		}
+		if r.Local.Quota.IsZero() {
+			r.Local.Quota = nil
+		} else if err := r.Local.Quota.Validate(); err != nil {
+			return invalid("local.%s", err)
+		}
 	case Remote:
 		if r.Remote == nil {
 			return invalid("remote repositories need a remote block with a url")
@@ -474,6 +483,10 @@ func (r *Repository) Clone() *Repository {
 	if r.Local != nil {
 		l := *r.Local
 		l.ExportTargets = cloneExports(r.Local.ExportTargets)
+		if r.Local.Quota != nil {
+			q := *r.Local.Quota
+			l.Quota = &q
+		}
 		c.Local = &l
 	}
 	if r.Remote != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -71,17 +73,18 @@ func metadataTTL(rp *repo.Repository) time.Duration {
 // cached returns the upstream document src stored at p: cached, or fetched once across the cluster when missing
 // or older than ttl. A stale copy is served when the upstream is unreachable.
 func (h *handler) cached(ctx context.Context, rp *repo.Repository, p, src string, ttl time.Duration, maxSize int64,
-	opts artifact.PutOptions) (*artifact.Artifact, error) {
+	opts artifact.PutOptions, check func([]byte) error) (*artifact.Artifact, error) {
 	up, err := h.upstream(rp)
 	if err != nil {
 		return nil, err
 	}
-	return h.cachedFrom(ctx, rp, up, p, src, ttl, maxSize, opts)
+	return h.cachedFrom(ctx, rp, up, p, src, ttl, maxSize, opts, check)
 }
 
-// cachedFrom is cached with the given upstream credentials.
+// cachedFrom is cached with the given upstream credentials. If check is set, the document must pass it to be
+// cached: an upstream answering with something else (an error page sent as 200) fails with a 502.
 func (h *handler) cachedFrom(ctx context.Context, rp *repo.Repository, up remote.Upstream, p, src string, ttl time.Duration,
-	maxSize int64, opts artifact.PutOptions) (*artifact.Artifact, error) {
+	maxSize int64, opts artifact.PutOptions, check func([]byte) error) (*artifact.Artifact, error) {
 	fresh := func(a *artifact.Artifact) bool { return ttl == permanent || time.Since(a.UpdatedAt) < ttl }
 	cachedA, err := h.svc.Artifacts.Get(ctx, rp.ID, p)
 	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
@@ -105,6 +108,12 @@ func (h *handler) cachedFrom(ctx context.Context, rp *repo.Repository, up remote
 		if err != nil {
 			return err
 		}
+		if check != nil {
+			if err := checkUpload(ctx, u, check); err != nil {
+				u.Discard(ctx)
+				return fmt.Errorf("%w: %s: %w", remote.ErrUpstream, p, err)
+			}
+		}
 		opts.Overwrite = true
 		if _, err := h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, opts); err != nil {
 			return err
@@ -127,7 +136,7 @@ func (h *handler) cachedFrom(ctx context.Context, rp *repo.Repository, up remote
 
 func (h *handler) remoteList(ctx context.Context, rp *repo.Repository, m mod) ([]byte, error) {
 	a, err := h.cached(ctx, rp, m.esc+"/@v/list", upstreamURL(rp, m.esc+"/@v/list"), metadataTTL(rp), maxMeta,
-		artifact.PutOptions{ContentType: "text/plain; charset=utf-8"})
+		artifact.PutOptions{ContentType: "text/plain; charset=utf-8"}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +145,7 @@ func (h *handler) remoteList(ctx context.Context, rp *repo.Repository, m mod) ([
 
 func (h *handler) remoteLatest(ctx context.Context, rp *repo.Repository, m mod) ([]byte, error) {
 	a, err := h.cached(ctx, rp, m.esc+"/@latest", upstreamURL(rp, m.esc+"/@latest"), metadataTTL(rp), maxMeta,
-		artifact.PutOptions{ContentType: contentTypes[".info"]})
+		artifact.PutOptions{ContentType: contentTypes[".info"]}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -144,15 +153,48 @@ func (h *handler) remoteLatest(ctx context.Context, rp *repo.Repository, m mod) 
 }
 
 // remoteFile returns a version's file from the upstream, cached for good. The go command checks .mod and .zip
-// against the checksum database (through sumdb/, or directly), which also covers what this cache serves.
+// against the checksum database (through sumdb/, or directly), which also covers what this cache serves; but a
+// file cached for good must not be an upstream error page either, which would break the version for every client,
+// so .info and .mod are parsed before they are kept (the fetcher's error-page check covers .zip).
 func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, m mod, version, ext string) (*artifact.Artifact, error) {
 	limit := int64(maxMeta)
-	if ext == ".zip" {
+	var check func([]byte) error
+	switch ext {
+	case ".zip":
 		limit = maxZip
+	case ".info":
+		check = func(b []byte) error {
+			var i info
+			if json.Unmarshal(b, &i) != nil || i.Version != version {
+				return errors.New("not a .info for the version")
+			}
+			return nil
+		}
+	case ".mod":
+		check = func(b []byte) error {
+			if f, err := modfile.ParseLax("go.mod", b, nil); err != nil || f.Module == nil {
+				return errors.New("not a go.mod")
+			}
+			return nil
+		}
 	}
 	p := m.file(version, ext)
 	return h.cached(ctx, rp, p, upstreamURL(rp, p), permanent, limit,
-		artifact.PutOptions{ContentType: contentTypes[ext], Package: &artifact.Package{PURL: m.purl(version)}})
+		artifact.PutOptions{ContentType: contentTypes[ext], Package: &artifact.Package{PURL: m.purl(version)}}, check)
+}
+
+// checkUpload reads a small downloaded document and runs check on it.
+func checkUpload(ctx context.Context, u *blob.Upload, check func([]byte) error) error {
+	rc, err := u.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	b, err := io.ReadAll(io.LimitReader(rc, maxMeta+1))
+	if err != nil {
+		return err
+	}
+	return check(b)
 }
 
 // remoteQuery resolves a version query (a branch, a commit) through the upstream, uncached: its answer changes.

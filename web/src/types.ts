@@ -31,6 +31,14 @@ export interface VulnPolicy {
   minAge?: string;
 }
 
+/** Storage limits of a local repository (docs/how-to/storage-quotas.md); absent or 0 is no limit. */
+export interface Quota {
+  softBytes?: number;
+  hardBytes?: number;
+  softArtifacts?: number;
+  hardArtifacts?: number;
+}
+
 export interface Repository {
   name: string;
   format: string;
@@ -43,6 +51,7 @@ export interface Repository {
     versionPolicy?: string;
     distribution?: string;
     exportTargets?: ExportTarget[];
+    quota?: Quota;
   };
   remote?: {
     url: string;

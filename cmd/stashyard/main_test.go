@@ -71,7 +71,7 @@ func TestMigrateCommands(t *testing.T) {
 	}{
 		{[]string{"migrate", "status"}, 0, "schema version 0"},
 		{[]string{"migrate", "up"}, 0, ""},
-		{[]string{"migrate", "status"}, 0, "schema version 13"},
+		{[]string{"migrate", "status"}, 0, "schema version 15"},
 		{[]string{"migrate", "down", "1"}, 0, ""},
 		{[]string{"migrate", "status"}, 0, "schema version 1"},
 		{[]string{"migrate", "up"}, 0, ""},

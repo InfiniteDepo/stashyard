@@ -77,6 +77,19 @@ var (
 		Help: "Fetches answered by another caller's fetch of the same file, on this node (scope=node) or another (scope=cluster).",
 	}, []string{"scope"})
 
+	// UpstreamErrorPages counts HTTP 200 answers recognised as an upstream error page (such as a rate-limit page)
+	// instead of the file, which are handled like a 429 and never cached.
+	UpstreamErrorPages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_error_pages_total",
+		Help: "HTTP 200 answers recognised as an error page (such as a rate-limit page) instead of the file, by upstream (the remote repository); handled like a 429.",
+	}, []string{"upstream"})
+	// UpstreamUnverified counts immutable files cached without checking an upstream checksum because the upstream
+	// publishes none for them (it answered 404 or 410 for every checksum file).
+	UpstreamUnverified = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_unverified_total",
+		Help: "Files cached from an upstream that publishes no checksum for them (404 or 410 on every checksum file), by format and upstream (the remote repository).",
+	}, []string{"format", "upstream"})
+
 	// StorageOps counts object store operations.
 	StorageOps = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "storage_operations_total",
@@ -133,6 +146,12 @@ var (
 		Help: "Exports of files to export targets run on this node by result (succeeded, skipped, retry, failed, released, lease_lost).",
 	}, []string{"result"})
 
+	// WebhookDeliveries counts webhook delivery attempts on this node (docs/how-to/webhooks.md).
+	WebhookDeliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "webhook_deliveries_total",
+		Help: "Webhook delivery attempts made on this node by result (succeeded, retry, failed, released, lease_lost).",
+	}, []string{"result"})
+
 	// VulnDecisions counts vulnerability gate decisions on downloads.
 	VulnDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "vuln_gate_decisions_total",
@@ -152,6 +171,16 @@ var (
 		Namespace: namespace, Name: "idp_refresh_failures_total",
 		Help: "OIDC refresh-token checks (refreshCheck) that failed without the provider refusing the token, by provider.",
 	}, []string{"provider"})
+	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
+	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "quota_refusals_total",
+		Help: "Uploads refused because they would take the repository over a hard quota, by repository and limit (bytes, artifacts).",
+	}, []string{"repository", "limit"})
+	// QuotaWarnings counts uploads that left a repository over a soft quota.
+	QuotaWarnings = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "quota_warnings_total",
+		Help: "Uploads stored that left the repository over a soft quota, by repository.",
+	}, []string{"repository"})
 	// VulnScanDuration observes container image scans.
 	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
@@ -166,11 +195,20 @@ var (
 	}, []string{"scanner", "result"})
 )
 
+// ForgetRepository drops the per-repository series of counters a deleted repository no longer adds to, so a
+// repository created later under the same name starts from zero.
+func ForgetRepository(name string) {
+	l := prometheus.Labels{"repository": name}
+	QuotaRefusals.DeletePartialMatch(l)
+	QuotaWarnings.DeletePartialMatch(l)
+}
+
 // all is every process-wide metric.
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
+	UpstreamErrorPages, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
-	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, VulnDecisions, VulnUnplaced,
-	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
+	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
 }

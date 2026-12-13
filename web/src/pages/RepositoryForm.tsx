@@ -98,6 +98,8 @@ export interface RepoDraft {
   anonymousRead: boolean;
   allowOverwrite: boolean;
   maxUploadSize: string;
+  quotaSoftBytes: string;
+  quotaHardBytes: string;
   versionPolicy: string;
   distribution: string;
   url: string;
@@ -130,6 +132,8 @@ export function draftOf(r?: Repository): RepoDraft {
     anonymousRead: r?.anonymousRead ?? false,
     allowOverwrite: r?.local?.allowOverwrite ?? false,
     maxUploadSize: r?.local?.maxUploadSize ? String(r.local.maxUploadSize) : "",
+    quotaSoftBytes: r?.local?.quota?.softBytes ? String(r.local.quota.softBytes) : "",
+    quotaHardBytes: r?.local?.quota?.hardBytes ? String(r.local.quota.hardBytes) : "",
     versionPolicy: r?.local?.versionPolicy ?? "",
     distribution: r?.local?.distribution ?? r?.remote?.distribution ?? "",
     url: r?.remote?.url ?? "",
@@ -166,6 +170,13 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
   if (d.kind === "local") {
     r.local = { allowOverwrite: d.allowOverwrite };
     if (d.maxUploadSize.trim()) r.local.maxUploadSize = Number(d.maxUploadSize);
+    // The byte limits are edited here; artifact-count limits (API and configuration as code) are kept.
+    const quota = { ...existing?.local?.quota };
+    delete quota.softBytes;
+    delete quota.hardBytes;
+    if (d.quotaSoftBytes.trim()) quota.softBytes = Number(d.quotaSoftBytes);
+    if (d.quotaHardBytes.trim()) quota.hardBytes = Number(d.quotaHardBytes);
+    if (Object.keys(quota).length) r.local.quota = quota;
     if (d.versionPolicy && d.format === "maven") r.local.versionPolicy = d.versionPolicy;
     if (d.distribution.trim() && d.format in distributions) r.local.distribution = d.distribution.trim();
     if (d.format === "generic" && d.exportTargets.length)
@@ -303,6 +314,22 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
             hint="Empty means no limit."
             value={d.maxUploadSize}
             onChange={(e) => set("maxUploadSize", e.target.value)}
+          />
+          <TextField
+            label="Storage quota, soft limit in bytes"
+            type="number"
+            min={0}
+            hint="Uploads past it are stored with a warning. Empty means no limit."
+            value={d.quotaSoftBytes}
+            onChange={(e) => set("quotaSoftBytes", e.target.value)}
+          />
+          <TextField
+            label="Storage quota, hard limit in bytes"
+            type="number"
+            min={0}
+            hint="Uploads that would go past it are refused. Empty means no limit."
+            value={d.quotaHardBytes}
+            onChange={(e) => set("quotaHardBytes", e.target.value)}
           />
           {d.format === "maven" && (
             <SelectField

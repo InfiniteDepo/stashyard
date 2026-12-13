@@ -798,16 +798,7 @@ paths:
                   trashBytes: {type: integer, format: int64}
                   repositories:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        repository: {type: string}
-                        format: {type: string}
-                        kind: {type: string}
-                        artifacts: {type: integer, format: int64}
-                        bytes: {type: integer, format: int64}
-                        trashItems: {type: integer, format: int64}
-                        trashBytes: {type: integer, format: int64}
+                    items: {$ref: "#/components/schemas/RepositoryUsage"}
   /api/v1/system/jobs:
     get:
       summary: Background job counts and the most recent jobs (admin)
@@ -1228,6 +1219,18 @@ paths:
                 properties:
                   runs: {type: array, items: {$ref: "#/components/schemas/CleanupRun"}}
         "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/usage:
+    get:
+      summary: Storage usage and quota of a repository (read on the repository)
+      description: >-
+        Read from counters kept in the transaction of every change, so it is exact and cheap. See
+        docs/how-to/storage-quotas.md for what the numbers count.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Usage, content: {application/json: {schema: {$ref: "#/components/schemas/RepositoryUsage"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/exports:
     get:
       summary: Export status of a generic local repository, with its failed exports (manage on the whole repository)
@@ -1267,6 +1270,179 @@ paths:
                   retried: {type: integer, format: int64}
         "400": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/webhooks:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List webhooks of the repository (manage on the whole repository)
+      description: See docs/how-to/webhooks.md. Secrets are never returned.
+      responses:
+        "200":
+          description: Webhooks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks: {type: array, items: {$ref: "#/components/schemas/Webhook"}}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Create a webhook of the repository (manage on the whole repository; audited)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WebhookInput"}}}
+      responses:
+        "201": {description: "Created; with the secret, once, if it was generated", content: {application/json: {schema: {$ref: "#/components/schemas/CreatedWebhook"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/webhooks/{id}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    get:
+      summary: A webhook (manage on the whole repository)
+      responses:
+        "200": {description: The webhook, content: {application/json: {schema: {$ref: "#/components/schemas/Webhook"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Replace a webhook; an empty or omitted secret keeps the current one, but changing the url needs a new secret (manage on the whole repository; audited)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WebhookInput"}}}
+      responses:
+        "200": {description: The webhook, content: {application/json: {schema: {$ref: "#/components/schemas/Webhook"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a webhook with its delivery log and pending deliveries (manage on the whole repository; audited)
+      responses:
+        "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/webhooks/{id}/deliveries:
+    get:
+      summary: The delivery log of a webhook, newest first (manage on the whole repository)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 500}}
+        - {name: before, in: query, description: Page cursor (the smallest id of the previous page), schema: {type: integer, format: int64}}
+      responses:
+        "200":
+          description: Deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries: {type: array, items: {$ref: "#/components/schemas/WebhookDelivery"}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/webhooks/{id}/deliveries/{delivery}/redeliver:
+    post:
+      summary: Queue a finished delivery again, as a new delivery with the same payload (manage on the whole repository; audited)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: delivery, in: path, required: true, description: The delivery's id in the log, schema: {type: integer, format: int64}}
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer, format: int64, description: The new delivery's id}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/webhooks:
+    get:
+      summary: List webhooks (global ones; the list and the {id} routes also reach repository webhooks) (admin)
+      description: See docs/how-to/webhooks.md. Secrets are never returned.
+      responses:
+        "200":
+          description: Webhooks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks: {type: array, items: {$ref: "#/components/schemas/Webhook"}}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Create a global webhook, which receives every event (admin; audited)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WebhookInput"}}}
+      responses:
+        "201": {description: "Created; with the secret, once, if it was generated", content: {application/json: {schema: {$ref: "#/components/schemas/CreatedWebhook"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/webhooks/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    get:
+      summary: A webhook (admin)
+      responses:
+        "200": {description: The webhook, content: {application/json: {schema: {$ref: "#/components/schemas/Webhook"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Replace a webhook; an empty or omitted secret keeps the current one, but changing the url needs a new secret (admin; audited)
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/WebhookInput"}}}
+      responses:
+        "200": {description: The webhook, content: {application/json: {schema: {$ref: "#/components/schemas/Webhook"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a webhook with its delivery log and pending deliveries (admin; audited)
+      responses:
+        "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/webhooks/{id}/deliveries:
+    get:
+      summary: The delivery log of a webhook, newest first (admin)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 500}}
+        - {name: before, in: query, description: Page cursor (the smallest id of the previous page), schema: {type: integer, format: int64}}
+      responses:
+        "200":
+          description: Deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries: {type: array, items: {$ref: "#/components/schemas/WebhookDelivery"}}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/webhooks/{id}/deliveries/{delivery}/redeliver:
+    post:
+      summary: Queue a finished delivery again, as a new delivery with the same payload (admin; audited)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: delivery, in: path, required: true, description: The delivery's id in the log, schema: {type: integer, format: int64}}
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer, format: int64, description: The new delivery's id}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/trash:
     get:
       summary: Soft-deleted artifacts that can be restored (manage on the whole repository)
@@ -1511,7 +1687,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "405": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
-        "413": {$ref: "#/components/responses/Error"}
+        "413":
+          description: >-
+            Larger than local.maxUploadSize, or the upload would take the repository over a hard quota
+            (docs/how-to/storage-quotas.md).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
     delete:
       summary: Delete a file (local repositories)
       responses:
@@ -1570,6 +1750,31 @@ components:
                 properties:
                   secret: {type: string, example: sy_EXAMPLEONLY}
   schemas:
+    Quota:
+      type: object
+      description: >-
+        Storage limits of a local repository (docs/how-to/storage-quotas.md); 0 or absent means no limit. Bytes are
+        logical (each artifact at its full size). An upload that leaves the repository over a soft limit is stored,
+        with an X-Stashyard-Quota-Warning response header; one that would take it over a hard limit is refused with
+        413.
+      properties:
+        softBytes: {type: integer, format: int64, minimum: 0}
+        hardBytes: {type: integer, format: int64, minimum: 0}
+        softArtifacts: {type: integer, format: int64, minimum: 0}
+        hardArtifacts: {type: integer, format: int64, minimum: 0}
+    RepositoryUsage:
+      type: object
+      properties:
+        repository: {type: string}
+        format: {type: string}
+        kind: {type: string}
+        artifacts: {type: integer, format: int64}
+        bytes: {type: integer, format: int64, description: "Logical bytes: every artifact at its full size, shared content included"}
+        trashItems: {type: integer, format: int64}
+        trashBytes: {type: integer, format: int64, description: Not counted toward the quota}
+        quota: {$ref: "#/components/schemas/Quota"}
+        softExceeded: {type: boolean, description: Over a soft limit}
+        hardReached: {type: boolean, description: At or over a hard limit; uploads that add anything are refused}
     Error:
       type: object
       properties:
@@ -1595,6 +1800,7 @@ components:
               maxItems: 8
               items: {$ref: "#/components/schemas/ExportTarget"}
               description: "Generic repositories only: copy every uploaded file to these Azure Blob containers or S3 buckets (docs/how-to/export-targets.md)."
+            quota: {$ref: "#/components/schemas/Quota"}
         remote:
           type: object
           required: [url]
@@ -1705,6 +1911,58 @@ components:
               lastError: {type: string}
               createdAt: {type: string, format: date-time}
               updatedAt: {type: string, format: date-time}
+    Webhook:
+      type: object
+      description: A webhook. Its secret is write-only and never returned.
+      properties:
+        id: {type: integer, format: int64}
+        repository: {type: string, description: The repository it belongs to; absent for a global webhook}
+        url: {type: string, format: uri}
+        events:
+          type: array
+          items: {type: string, enum: ["*", artifact.uploaded, artifact.overwritten, artifact.deleted, download.blocked, release.created, user.disabled]}
+        enabled: {type: boolean}
+        description: {type: string}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    CreatedWebhook:
+      allOf:
+        - {$ref: "#/components/schemas/Webhook"}
+        - type: object
+          properties:
+            secret: {type: string, description: The generated secret, only when the request gave none; never shown again}
+    WebhookInput:
+      type: object
+      required: [url, events]
+      properties:
+        url: {type: string, format: uri, maxLength: 2000, description: "https, without credentials, with a DNS name or a dotted-decimal or IPv6 host. Loopback, link-local, private and other non-public addresses are refused unless webhooks.allowedNetworks (global webhooks) or webhooks.repositoryAllowedNetworks (repository webhooks) allows them, also after DNS resolution; http is accepted only for hosts in those networks, unless webhooks.allowInsecureHTTP is set; redirects are not followed.", example: "https://registry.example.org/hooks/stashyard"}
+        events:
+          type: array
+          minItems: 1
+          items: {type: string, enum: ["*", artifact.uploaded, artifact.overwritten, artifact.deleted, download.blocked, release.created, user.disabled]}
+          description: The events to receive, or "*" for all. user.disabled is for global webhooks only.
+        enabled: {type: boolean, default: true}
+        description: {type: string, maxLength: 500}
+        secret: {type: string, minLength: 16, maxLength: 256, writeOnly: true, description: "The HMAC-SHA256 signing key. Omitted on create, one is generated and returned once; empty or omitted on replace keeps the current one, but a replace that changes the url needs a new secret (400 otherwise)."}
+    WebhookDelivery:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        deliveryId: {type: string, format: uuid, description: Sent as X-Stashyard-Delivery; the same on every attempt}
+        event: {type: string}
+        resource: {type: string, description: Deliveries of one webhook and resource are made in order}
+        state: {type: string, enum: [pending, running, succeeded, failed]}
+        attempts: {type: integer}
+        nextAttemptAt: {type: string, format: date-time}
+        responseStatus: {type: integer, description: The HTTP status of the last answer}
+        durationMs: {type: integer}
+        lastError: {type: string, description: Why the last attempt failed; URLs are cut to their scheme and host}
+        redeliveryOf: {type: integer, format: int64}
+        deliveredAt: {type: string, format: date-time}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        payload: {type: object, description: The body that is sent}
     Artifact:
       type: object
       properties:

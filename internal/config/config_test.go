@@ -327,3 +327,21 @@ func TestBlobCache(t *testing.T) {
 		t.Errorf("s3 with a cache: %v", err)
 	}
 }
+
+func TestWebhookNetworks(t *testing.T) {
+	w := Webhooks{AllowedNetworks: []string{"10.20.0.0/16", "::ffff:192.168.1.0/120"},
+		RepositoryAllowedNetworks: []string{" 172.16.0.0/12 "}}
+	got, err := w.Networks()
+	if err != nil || len(got) != 2 || got[0].String() != "10.20.0.0/16" || got[1].String() != "192.168.1.0/24" {
+		t.Fatalf("Networks = %v, %v (IPv4-mapped networks must become IPv4)", got, err)
+	}
+	repo, err := w.RepositoryNetworks()
+	if err != nil || len(repo) != 1 || repo[0].String() != "172.16.0.0/12" {
+		t.Fatalf("RepositoryNetworks = %v, %v", repo, err)
+	}
+	for _, bad := range []string{"10.0.0.1", "::ffff:0:0/80", "nonsense"} {
+		if _, err := (Webhooks{RepositoryAllowedNetworks: []string{bad}}).RepositoryNetworks(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

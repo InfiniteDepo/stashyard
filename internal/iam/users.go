@@ -36,6 +36,14 @@ type Store struct {
 	// policyMu and policyGen keep a snapshot loaded before an invalidation from being cached after it.
 	policyMu  sync.Mutex
 	policyGen uint64
+	// userDisabled runs in the transaction that disables a user (webhooks).
+	userDisabled func(ctx context.Context, tx pgx.Tx, username string) error
+}
+
+// OnUserDisabled sets f to run in the transaction that disables an enabled user, so what it writes commits or
+// rolls back with the change (the webhook outbox). Call it before serving.
+func (s *Store) OnUserDisabled(f func(ctx context.Context, tx pgx.Tx, username string) error) {
+	s.userDisabled = f
 }
 
 // NewStore returns a Store. If bus is non-nil, cached permission data is dropped on changes made on any node.
@@ -251,9 +259,23 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The previous state, read under the row's lock: only a change from enabled to disabled is announced.
+		var wasDisabled bool
+		err := tx.QueryRow(ctx, "SELECT disabled FROM users WHERE id = $1 FOR UPDATE", u.ID).Scan(&wasDisabled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2, email = $3, admin = $4, disabled = $5,
 			updated_at = now() WHERE id = $1`, u.ID, u.DisplayName, u.Email, u.Admin, u.Disabled); err != nil {
 			return err
+		}
+		if u.Disabled && !wasDisabled && s.userDisabled != nil {
+			if err := s.userDisabled(ctx, tx, u.Username); err != nil {
+				return err
+			}
 		}
 		if u.Disabled {
 			if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {

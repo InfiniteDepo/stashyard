@@ -20,6 +20,9 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/metrics"
+	"github.com/infinitedepo/stashyard/internal/quota"
+	"github.com/infinitedepo/stashyard/internal/usage"
 )
 
 // Errors.
@@ -107,6 +110,10 @@ type Change struct {
 	Digest      string
 	Size        int64
 	ContentType string
+	// Overwritten is set when new content replaced content already at the path.
+	Overwritten bool
+	// UploadedBy names who stored the new content, when known.
+	UploadedBy string
 }
 
 // Hook sees every artifact change. InTx runs inside the transaction that commits it, so what it writes commits or
@@ -118,6 +125,26 @@ type Hook interface {
 
 // SetHook sets the hook that sees every change. Call it before serving.
 func (s *Store) SetHook(h Hook) { s.hook = h }
+
+// Hooks is a Hook that runs several hooks in order: in the transaction, the first error rolls the change back.
+type Hooks []Hook
+
+// InTx implements Hook.
+func (hs Hooks) InTx(ctx context.Context, tx pgx.Tx, c Change) error {
+	for _, h := range hs {
+		if err := h.InTx(ctx, tx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Committed implements Hook.
+func (hs Hooks) Committed() {
+	for _, h := range hs {
+		h.Committed()
+	}
+}
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
@@ -144,6 +171,11 @@ type PutOptions struct {
 	Package *Package
 	// UploadedBy is the uploading user, shown in the portal.
 	UploadedBy string
+	// Internal marks a file the server rewrites in place as part of a client's change it already accepted (an
+	// index, refs, repodata). Rewriting it counts toward the repository's usage but is never refused by a hard
+	// quota, so a refused rewrite cannot leave a package half stored. A new internal file is checked like any
+	// upload, so internal files cannot add files or bytes past a limit without bound.
+	Internal bool
 }
 
 // Put commits an ingested upload as the artifact at path, in one transaction: when Put returns, the artifact is
@@ -186,10 +218,21 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 	if licenses == nil {
 		licenses = []string{}
 	}
-	var a *Artifact
+	var (
+		a  *Artifact
+		qr QuotaResult
+	)
 	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
 		size, err := ref(tx)
 		if err != nil {
+			return err
+		}
+		// What the change adds to the repository's usage, for its quota. The row is locked, so it cannot be
+		// deleted or overwritten before the change below; only a file another upload creates at this path meanwhile
+		// is taken for a new one, which errs toward refusing.
+		var oldSize *int64
+		if err := tx.QueryRow(ctx, "SELECT size FROM artifacts WHERE repository_id = $1 AND path = $2 FOR UPDATE",
+			repoID, path).Scan(&oldSize); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		q := `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type, metadata, purl, licenses,
@@ -201,9 +244,11 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 				uploaded_by = excluded.uploaded_by, updated_at = now()
 				WHERE NOT artifacts.legal_hold AND artifacts.release_refs = 0`
 		}
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, digest, size, opts.ContentType, opts.Metadata,
-			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
-		got, err := scan(row)
+		// xmax is set on a row the upsert updated rather than inserted: the content was overwritten.
+		var overwritten bool
+		row := tx.QueryRow(ctx, q+" RETURNING "+columns+", xmax <> 0", repoID, path, digest, size, opts.ContentType,
+			opts.Metadata, purl, licenses, pkg.PublishedAt, opts.UploadedBy)
+		got, err := scan(row, &overwritten)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
@@ -224,9 +269,19 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 			return err
 		}
 		a = got
+		addBytes, addArtifacts := got.Size, int64(1)
+		if oldSize != nil {
+			addBytes, addArtifacts = got.Size-*oldSize, 0
+		}
+		if opts.Internal && oldSize != nil {
+			addBytes = 0 // rewritten in place: counted, but never refused
+		}
+		if qr, err = CheckQuota(ctx, tx, repoID, addBytes, addArtifacts, opts.UploadedBy); err != nil {
+			return err
+		}
 		if s.hook != nil {
 			return s.hook.InTx(ctx, tx, Change{RepositoryID: repoID, Path: path, Digest: got.Digest, Size: got.Size,
-				ContentType: got.ContentType})
+				ContentType: got.ContentType, Overwritten: overwritten, UploadedBy: got.UploadedBy})
 		}
 		return nil
 	})
@@ -236,7 +291,99 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 	if err == nil && s.hook != nil {
 		s.hook.Committed()
 	}
+	if err == nil {
+		qr.Log(s.log)
+		if qr.Warning != "" {
+			quota.Warn(ctx, qr.Warning)
+		}
+	}
 	return a, nil
+}
+
+// QuotaResult is what CheckQuota found.
+type QuotaResult struct {
+	// Warning describes the soft limit the repository is over, if any.
+	Warning string
+	// Crossed means this change took the repository over a soft limit it was under; Log reports it once the
+	// change commits.
+	Crossed    bool
+	Repository string
+	Usage      quota.Usage
+	Limits     *quota.Limits
+}
+
+// Log logs a soft-limit crossing. Call it after the change committed.
+func (q QuotaResult) Log(log *slog.Logger) {
+	if q.Crossed {
+		log.Warn("repository over its soft quota", "repo", q.Repository, "bytes", q.Usage.Bytes,
+			"artifacts", q.Usage.Artifacts, "softBytes", q.Limits.SoftBytes, "softArtifacts", q.Limits.SoftArtifacts)
+	}
+}
+
+// CheckQuota checks the repository's quota in the transaction of a change that added addBytes and addArtifacts
+// (negative when it freed space), after the change's rows are written. It returns quota.ErrExceeded (roll back) if
+// the change takes the repository over a hard limit, and a warning if the repository is over a soft limit.
+// Crossing a soft limit is audited, as actor, in the transaction.
+//
+// A repository without limits costs one primary-key read. One with a hard limit is checked exactly across nodes:
+// the check locks the repository's usage row, which every change of a repository with a hard limit does, so those
+// changes are checked one after another, each against totals that include every change committed before it (its
+// own delta was written by the usage triggers already). Repositories without a hard limit take no lock.
+func CheckQuota(ctx context.Context, tx pgx.Tx, repoID, addBytes, addArtifacts int64, actor string) (QuotaResult, error) {
+	var res QuotaResult
+	// The limits are read from the repository's stored configuration (repo.LocalConfig.Quota), so a change made
+	// on any node applies at once.
+	err := tx.QueryRow(ctx, `SELECT name, config #> '{local,quota}' FROM repositories WHERE id = $1`, repoID).
+		Scan(&res.Repository, &res.Limits)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && res.Limits.IsZero()) {
+		return QuotaResult{}, nil
+	}
+	if err != nil {
+		return res, err
+	}
+	l := res.Limits
+	if l.HardBytes > 0 || l.HardArtifacts > 0 {
+		// Locked in its own statement: usage.Of below then starts after the lock is granted, and sees every change
+		// committed by the transaction that held it.
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM repository_usage WHERE repository_id = $1 FOR UPDATE", repoID); err != nil {
+			return res, err
+		}
+	}
+	u, exceeded, err := usage.Of(ctx, tx, repoID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return QuotaResult{}, nil
+	}
+	if err != nil {
+		return res, err
+	}
+	res.Usage = quota.Usage{Bytes: u.Bytes, Artifacts: u.Artifacts}
+	if limit, err := l.Check(res.Usage, addBytes, addArtifacts); err != nil {
+		metrics.QuotaRefusals.WithLabelValues(res.Repository, limit).Inc()
+		return res, fmt.Errorf("%w (repository %s)", err, res.Repository)
+	}
+	res.Warning = l.Soft(res.Usage)
+	if over := res.Warning != ""; over != exceeded {
+		if _, err := tx.Exec(ctx, "UPDATE repository_usage SET soft_exceeded = $2 WHERE repository_id = $1",
+			repoID, over); err != nil {
+			return res, err
+		}
+		if over {
+			res.Crossed = true
+			if actor == "" {
+				actor = "system"
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO audit_log (actor, action, target, details)
+				VALUES ($1, 'repository.quota.soft', $2, $3)`, actor, res.Repository, map[string]any{
+				"bytes": res.Usage.Bytes, "artifacts": res.Usage.Artifacts, "softBytes": l.SoftBytes,
+				"softArtifacts": l.SoftArtifacts}); err != nil {
+				return res, err
+			}
+		}
+	}
+	if res.Warning != "" {
+		metrics.QuotaWarnings.WithLabelValues(res.Repository).Inc()
+	}
+	return res, nil
 }
 
 var columns = ColumnsOf("")

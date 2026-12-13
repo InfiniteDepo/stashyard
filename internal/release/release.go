@@ -75,7 +75,17 @@ type Pin struct {
 }
 
 // Store keeps releases in Postgres.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool *pgxpool.Pool
+	// created runs in the transaction that creates a release (webhooks).
+	created func(ctx context.Context, tx pgx.Tx, virtID int64, rel *Release) error
+}
+
+// OnCreated sets f to run in the transaction that creates a release, after its artifacts are pinned, so what it
+// writes commits or rolls back with the release (the webhook outbox). Call it before serving.
+func (s *Store) OnCreated(f func(ctx context.Context, tx pgx.Tx, virtID int64, rel *Release) error) {
+	s.created = f
+}
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -150,6 +160,10 @@ func (s *Store) Create(ctx context.Context, virtID int64, virtName, name, descri
 				return err
 			}
 			rel.Artifacts = append(rel.Artifacts, it)
+		}
+		if s.created != nil {
+			rel.Count = len(rel.Artifacts)
+			return s.created(ctx, tx, virtID, rel)
 		}
 		return nil
 	})

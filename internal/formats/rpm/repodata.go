@@ -558,7 +558,8 @@ func (h *handler) repoDate(ctx context.Context, rp *repo.Repository, dir string,
 			return err
 		}
 		defer upl.Discard(ctx)
-		_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
+		_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, upl, artifact.PutOptions{ContentType: "application/json", Overwrite: true,
+			Internal: true})
 		return err
 	}, Name, "date", rp.Name, dir)
 	return d, err

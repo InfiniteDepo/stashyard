@@ -26,6 +26,7 @@ const reposUsage = `  repos list [-format json|yaml]
   repos create -f <repository.json|yaml>
   repos update <name> -f <changes.json|yaml>   Merge the file's fields into the repository and save it
   repos delete <name>
+  repos usage [<name>] [-format json|yaml]       Storage usage and quota of one repository, or of every one
   repos export [-format yaml|json] [-o <file>]   Every repository as a configuration-as-code document
   repos import -f <document.yaml|json>         Create or replace the document's repositories
 `
@@ -36,14 +37,14 @@ var serverOwned = []string{"createdAt", "updatedAt", "passwordSet"}
 // adminRepos runs stashyard admin repos <verb>.
 func adminRepos(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		return errors.New("usage: stashyard admin repos <list|get|create|update|delete|export|import>; see stashyard admin help")
+		return errors.New("usage: stashyard admin repos <list|get|create|update|delete|usage|export|import>; see stashyard admin help")
 	}
 	verb, rest := args[0], args[1:] //nolint:gosec // G602: len(args) > 0 is checked above.
 	fs := flag.NewFlagSet("admin repos "+verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := addClientFlags(fs)
 	var (
-		format        = fs.String("format", "", "create: the repository format; list, get, export: json or yaml output")
+		format        = fs.String("format", "", "create: the repository format; list, get, usage, export: json or yaml output")
 		kind          = fs.String("kind", "", "create: local, remote or virtual")
 		upstream      = fs.String("upstream", "", "create: the upstream URL of a remote repository")
 		members       = fs.String("members", "", "create: comma-separated members of a virtual repository")
@@ -109,6 +110,24 @@ func adminRepos(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 			path += "/" + n
 		} else if len(positional) > 0 {
 			return errors.New("repos list takes no arguments")
+		}
+		var out any
+		if err := c.do(ctx, "GET", path, nil, &out, nil); err != nil {
+			return err
+		}
+		return write(stdout, out, asYAML)
+	case "usage":
+		asYAML, err := outFormat()
+		if err != nil {
+			return err
+		}
+		path := "/api/v1/system/storage"
+		if len(positional) > 0 {
+			n, err := name()
+			if err != nil {
+				return err
+			}
+			path = "/api/v1/repositories/" + n + "/usage"
 		}
 		var out any
 		if err := c.do(ctx, "GET", path, nil, &out, nil); err != nil {

@@ -79,6 +79,22 @@ describe("repository form", () => {
       versionPolicy: "releases",
     });
   });
+  it("edits the byte quota and keeps the artifact-count limits", () => {
+    const files: Repository = {
+      name: "files",
+      format: "generic",
+      kind: "local",
+      anonymousRead: false,
+      local: { allowOverwrite: false, quota: { softBytes: 10, hardBytes: 20, hardArtifacts: 5 } },
+    };
+    const d = draftOf(files);
+    expect([d.quotaSoftBytes, d.quotaHardBytes]).toEqual(["10", "20"]);
+    expect(repositoryOf({ ...d, quotaSoftBytes: "", quotaHardBytes: "30" }, files).local?.quota).toEqual({
+      hardBytes: 30,
+      hardArtifacts: 5,
+    });
+    expect(repositoryOf({ ...draftOf(), quotaHardBytes: "" }).local?.quota).toBeUndefined();
+  });
   it("keeps the distribution of distribution package repositories only", () => {
     const apt: Repository = {
       name: "debian-cache",

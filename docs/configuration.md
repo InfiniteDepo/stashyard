@@ -118,6 +118,17 @@ exports:                          # copies of uploads to export targets (see "Ex
   backoff: 5s                     # STASHYARD_EXPORT_BACKOFF: delay before the first retry, doubled for each later one
   maxBackoff: 1h                  # STASHYARD_EXPORT_MAX_BACKOFF
   lease: 1m                       # STASHYARD_EXPORT_LEASE: a silent node's running exports move to another node after this
+webhooks:                         # deliveries of repository events to webhooks (see "Webhooks")
+  workers: 2                      # STASHYARD_WEBHOOK_WORKERS: deliveries made at once on this node; 0: leave them to other nodes
+  maxAttempts: 10                 # STASHYARD_WEBHOOK_MAX_ATTEMPTS: tries before a delivery is marked failed
+  backoff: 10s                    # STASHYARD_WEBHOOK_BACKOFF: delay before the first retry, doubled for each later one
+  maxBackoff: 1h                  # STASHYARD_WEBHOOK_MAX_BACKOFF
+  timeout: 10s                    # STASHYARD_WEBHOOK_TIMEOUT: one attempt: connect, send, and the receiver's answer
+  lease: 1m                       # STASHYARD_WEBHOOK_LEASE: a silent node's running deliveries move to another node after this
+  retention: 720h                 # STASHYARD_WEBHOOK_RETENTION: how long finished deliveries stay in the delivery log
+  allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks global webhooks may reach
+  repositoryAllowedNetworks: []   # STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: the same for repository webhooks
+  allowInsecureHTTP: false        # STASHYARD_WEBHOOK_ALLOW_INSECURE_HTTP: allow http:// outside the allowed networks
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
@@ -166,6 +177,31 @@ at its own network. A redirect to an internal address is still followed when it 
 (any port), to a host in the remote's `remote.fileHosts`, or when the upstream itself is on an internal address:
 an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
+
+Remote repositories retry an upstream that answers `429` or `5xx` (up to `remote.attempts` tries, with backoff
+that honours `Retry-After`). Some upstreams answer a rate-limited client with `200` and an error page instead of the
+file: Maven Central sends `Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic treats
+these answers like a `429` (retried, never cached, a `502` if every try gets one) and counts them in
+`stashyard_upstream_error_pages_total`:
+
+- a body that starts with a known rate-limit text (today Maven Central's), or, for a binary archive or a checksum
+  file, holds one in its first 4 KiB (a `.pom` or other document that merely mentions the text is left alone);
+- for a file whose extension names a binary archive (`.jar`, `.war`, `.ear`, `.aar`, `.zip`, `.tgz`, `.gz`,
+  `.bz2`, `.xz`, `.zst`, `.tar`, `.whl`, `.egg`, `.nupkg`, `.snupkg`, `.gem`, `.crate`, `.deb`, `.udeb`, `.rpm`,
+  `.apk`, `.conda`, `.box`, `.rz`): a body that starts with HTML markup, or a `text/html` or `text/plain` answer
+  whose first bytes are text. Archives start with binary magic numbers, so a real archive a server labels
+  `text/plain` still passes.
+
+It is deliberately not a content sniffer. Behind it, every format whose files are kept for good checks them against
+the checksums its upstream publishes (npm `integrity`, PyPI `sha256`, Maven `.sha256` or `.sha1`, Helm and Cargo
+digests, and so on) and fails with a `502` rather than cache a file it cannot check. A Maven upstream that publishes
+no checksum for a file (`404` or `410` on each, or `401`/`403` as object stores answer for a missing object) is the exception: the file is cached unverified, logged, and counted
+in `stashyard_upstream_unverified_total`. Formats whose upstreams publish no checksum (generic, NuGet's flat
+container, Composer dists, CocoaPods sources, Terraform modules) rely on the heuristic alone.
+
+When nodes of a cluster ask for the same uncached file at once, one fetches it and the others wait; if that fetch
+fails (an upstream `404`, say), the waiting callers on every node get its result instead of asking the upstream
+again. Failures are not cached: the next request tries again.
 
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
@@ -672,6 +708,121 @@ exports, and the renamed target starts empty.
 export ran (the deletion reaches only targets with `deletes`), the older content of a file overwritten before its
 export ran, and remote or virtual repositories (a virtual repository's uploads
 are exported by its local default deploy target).
+
+## Storage quotas
+
+A local repository can have soft and hard limits on its storage (`local.quota`), set through the API, the portal's
+repository form or [configuration as code](config-as-code.md). They take effect on every node at once. The how-to
+[Storage usage and quotas](how-to/storage-quotas.md) explains what is counted and how to watch it.
+
+```yaml
+repositories:
+  - name: team-files
+    format: generic
+    kind: local
+    local:
+      quota:
+        softBytes: 80000000000      # warn above 80 GB: stored, with a warning header, log line, audit entry and metric
+        hardBytes: 100000000000     # refuse uploads that would go above 100 GB, with 413
+        softArtifacts: 0            # optional limits on the number of files; 0 or absent is no limit
+        hardArtifacts: 500000
+```
+
+A soft limit must not be above the hard limit of the same kind. Remote and virtual repositories have no quota (a
+virtual repository's uploads count toward its default deploy target's).
+
+## Webhooks
+
+Webhooks send repository events to HTTP endpoints, as signed JSON `POST` requests. A webhook belongs to one
+repository (it receives that repository's events; managed by whoever may manage the repository) or is global
+(every event; administrators only). Create them through the API (`/api/v1/repositories/{name}/webhooks` and
+`/api/v1/webhooks`); the node settings are under `webhooks` above. The how-to
+[Send repository events to webhooks](how-to/webhooks.md) has a walkthrough and receiver code.
+
+| Event | When | `data` |
+| --- | --- | --- |
+| `artifact.uploaded` | a file is stored at a new path of a local repository (also a file restored from the trash) | `path`, `digest`, `size`, `contentType`, `uploadedBy` |
+| `artifact.overwritten` | new content replaces a file of a local repository | as `artifact.uploaded` |
+| `artifact.deleted` | a file of a local repository is deleted, by a user or by cleanup | `path` |
+| `download.blocked` | the vulnerability gate refuses a download (coalesced, see below) | `path`, `digest`, `purl`, `severity`, `advisories`, `rules`, `actor` |
+| `release.created` | a release of a virtual repository is created | `name`, `description`, `createdBy`, `artifactCount`, `artifacts` (the first 100; `artifactsTruncated` when there are more) |
+| `user.disabled` | a user is disabled (by an administrator, LDAP sync or configuration as code); global webhooks only | `username` |
+
+A webhook lists the events it wants, or `*` for all. Remote repositories' caches send no artifact events.
+
+**Payload and headers.** The body is
+`{"id": <event id>, "event": <type>, "occurredAt": <RFC 3339 UTC>, "repository": <name, if any>, "data": {...}}`.
+The event id is the same in every webhook's delivery of one event. Each request carries:
+
+| Header | Value |
+| --- | --- |
+| `X-Stashyard-Event` | the event type |
+| `X-Stashyard-Delivery` | the delivery id (a UUID): the same on every retry of the delivery, so receivers can drop duplicates |
+| `X-Stashyard-Timestamp` | when this attempt was signed, in Unix seconds |
+| `X-Stashyard-Signature-256` | `sha256=` and the hex HMAC-SHA256 of the signed string, keyed with the webhook's secret |
+
+The signed string is the timestamp, a dot, the delivery id, a dot and the raw body:
+`<X-Stashyard-Timestamp>.<X-Stashyard-Delivery>.<body>`. Receivers recompute it, compare in constant time, and
+refuse a timestamp more than five minutes from their clock, which stops a captured request from being replayed
+later; keeping the delivery ids they have seen for that window stops replays within it too.
+
+**Secrets.** Each webhook has a secret of 16-256 characters. Give one when creating the webhook, or leave it out
+and Stashyard generates one (32 random bytes, hex) and returns it in the creation response, the only time it is
+shown. It is stored encrypted with `secrets.key` (so webhooks need one) and never returned otherwise. To rotate
+it, send a new `secret` with an update; leave it out to keep the current one. Changing a webhook's `url` requires
+a new `secret` in the same update (400 otherwise): otherwise anyone who may edit the webhook could point it, with
+its pending deliveries, at a server of their own and collect requests signed with a secret the receiver trusts.
+
+**Guarantees.** An upload, overwrite or deletion, a release and disabling a user queue their deliveries in the
+database transaction that commits the change, so a committed change is never left unannounced, whichever node
+dies when, and a change that rolls back announces nothing. A blocked download changes nothing, so it has no such
+transaction: it is recorded after the refusal is sent, in one transaction that writes the vulnerability event log
+entry and queues the deliveries together; if the database cannot be reached then, both are lost (and the failure
+is logged). Any node delivers queued deliveries (workers claim them with `FOR UPDATE SKIP LOCKED` under a lease
+that a heartbeat extends, like exports). Delivery is at least once: a node that dies mid-delivery loses its lease
+after `webhooks.lease` and another node sends it again, with the same delivery id, and a node that cannot reach
+the database to renew its lease for a whole `webhooks.lease` stops its delivery. Deliveries of one webhook and one
+resource (an artifact path, a release, a user) are made in order: a later one waits while an earlier one is
+pending or being retried, and goes ahead once the earlier one succeeded or failed for good. Different resources
+do not wait for each other. `download.blocked` uses the artifact's resource, so it is ordered with the artifact's
+uploads and deletions.
+
+**Repeated blocked downloads.** Anyone may repeat a download of a public repository, so `download.blocked` is
+coalesced: a webhook gets at most one per artifact (repository, path and content digest) while one is pending or
+being delivered, and then at most one every 5 minutes. Every blocked download is still in the vulnerability event
+log (`GET /api/v1/vulnerabilities/events`). An answer other than 2xx, or none within `webhooks.timeout`, is retried with
+exponential backoff and jitter; after `webhooks.maxAttempts` the delivery is marked failed. Deliveries to an
+address that is not allowed (below) fail at once.
+
+**Delivery log and redelivery.** Every delivery stays in its webhook's log (`GET .../webhooks/{id}/deliveries`)
+with its state, attempts, the last answer's status and duration, and the last error, for `webhooks.retention`.
+Errors never hold the webhook URL's path, query or credentials, only its scheme and host. A finished delivery,
+succeeded or failed, can be redelivered (`POST .../deliveries/{delivery}/redeliver`): that queues a new delivery
+with a new delivery id and the same payload, including the event id, after the resource's other pending deliveries.
+Disabling a webhook holds its pending deliveries until it is enabled again; deleting it drops them with its log.
+
+**Network access.** Webhook URLs are `https`, without credentials (use the signature instead), and their host is
+a DNS name, a dotted-decimal IPv4 address or an IPv6 address (numeric forms such as `2130706433` or `0x7f.1` are
+refused). Stashyard refuses to connect to loopback, link-local (where cloud metadata services listen, such as
+169.254.169.254), private (RFC 1918, unique local and site-local IPv6), shared (100.64.0.0/10), multicast and
+other non-public addresses, including IPv6 forms that embed an IPv4 address. The check runs on the address
+actually dialled, after DNS resolution, so a name that resolves to such an address is refused too; a literal
+address is also refused when the webhook is saved. Redirects are not followed (a 3xx answer is a failed attempt)
+and no HTTP proxy is used. A refused delivery's log entry says only that the address is not allowed, not which
+address the name resolved to; the node's log has the details.
+
+To deliver to an internal service, list its network: `webhooks.allowedNetworks` for global webhooks, which only
+administrators manage, and `webhooks.repositoryAllowedNetworks` for repository webhooks, which every manager of a
+repository can point anywhere it allows. Keep the second one empty, or as narrow as possible: a network listed
+only in `allowedNetworks` stays closed to repository managers. Only the listed networks are opened.
+
+`http://` URLs are accepted only for hosts in the webhook's allowed networks, checked when the webhook is saved
+(on every address its name resolves to) and on the dialled address of each delivery: public receivers need
+`https`, so payloads and signatures are not sent in clear text over the internet. `webhooks.allowInsecureHTTP: true`
+lifts that rule (not the address rules).
+
+All webhook changes and redeliveries are in the audit log (`webhook.create`, `webhook.update`, `webhook.delete`,
+`webhook.redeliver`), with the URL's scheme and host only.
 
 ## Settings changed at run time
 

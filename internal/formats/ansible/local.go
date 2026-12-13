@@ -190,7 +190,8 @@ func (h *handler) putJSON(ctx context.Context, rp *repo.Repository, p string, v 
 		return err
 	}
 	defer u.Discard(ctx)
-	_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
+	_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/json", Overwrite: true,
+		Internal: true})
 	return err
 }
 

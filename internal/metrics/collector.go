@@ -46,8 +46,12 @@ var (
 	descRepoArtifacts = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
 	descRepoBytes     = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
 	descRepoTrash     = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
+	descQuotaBytes    = desc("repository_quota_bytes", "Storage quota of each repository that has one, in logical bytes, by limit (soft, hard).", "repository", "limit")
+	descQuotaFiles    = desc("repository_quota_artifacts", "Artifact-count quota of each repository that has one, by limit (soft, hard).", "repository", "limit")
 	descExportQueue   = desc("export_queue_depth", "Exports in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts).", "state")
 	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
+	descWebhookQueue  = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
+	descWebhookLag    = desc("webhook_lag_seconds", "Age of the oldest webhook delivery that is pending (0 when none).")
 	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
 )
 
@@ -61,6 +65,7 @@ type Collector struct {
 	cluster []prometheus.Metric // the job queue and storage gauges
 	oldest  *time.Time          // run_at of the oldest due queued job, if any
 	export  *time.Time          // created_at of the oldest pending export, if any
+	webhook *time.Time          // created_at of the oldest pending webhook delivery, if any
 }
 
 // NewCollector returns a Collector reading pool.
@@ -72,7 +77,7 @@ func NewCollector(pool *pgxpool.Pool, log *slog.Logger) *Collector {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
 		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
-		descRepoBytes, descRepoTrash, descExportQueue, descExportLag, descRefreshed} {
+		descRepoBytes, descRepoTrash, descQuotaBytes, descQuotaFiles, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descRefreshed} {
 		ch <- d
 	}
 }
@@ -90,7 +95,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(descPoolCanceled, prometheus.CounterValue, float64(s.CanceledAcquireCount()))
 	ch <- prometheus.MustNewConstMetric(descPoolWait, prometheus.CounterValue, s.AcquireDuration().Seconds())
 	c.mu.Lock()
-	cluster, at, oldest, export := c.cluster, c.at, c.oldest, c.export
+	cluster, at, oldest, export, webhook := c.cluster, c.at, c.oldest, c.export, c.webhook
 	c.mu.Unlock()
 	if at.IsZero() {
 		return
@@ -108,6 +113,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		lag = max(time.Since(*export).Seconds(), 0)
 	}
 	ch <- prometheus.MustNewConstMetric(descExportLag, prometheus.GaugeValue, lag)
+	whLag := 0.0
+	if webhook != nil {
+		whLag = max(time.Since(*webhook).Seconds(), 0)
+	}
+	ch <- prometheus.MustNewConstMetric(descWebhookLag, prometheus.GaugeValue, whLag)
 	ch <- prometheus.MustNewConstMetric(descRefreshed, prometheus.GaugeValue, float64(at.UnixNano())/1e9)
 }
 
@@ -144,6 +154,14 @@ func (c *Collector) Refresh(ctx context.Context) {
 		return
 	}
 	jobs = append(jobs, exports...)
+	hooks, webhook, err := c.webhooks(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read webhook outbox", "err", err)
+		}
+		return
+	}
+	jobs = append(jobs, hooks...)
 	u, err := system.StorageUsage(ctx, c.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -160,9 +178,21 @@ func (c *Collector) Refresh(ctx context.Context) {
 			prometheus.MustNewConstMetric(descRepoArtifacts, prometheus.GaugeValue, float64(r.Artifacts), r.Repository, r.Format, r.Kind),
 			prometheus.MustNewConstMetric(descRepoBytes, prometheus.GaugeValue, float64(r.Bytes), r.Repository, r.Format, r.Kind),
 			prometheus.MustNewConstMetric(descRepoTrash, prometheus.GaugeValue, float64(r.TrashBytes), r.Repository, r.Format, r.Kind))
+		if q := r.Quota; q != nil {
+			for _, l := range []struct {
+				d     *prometheus.Desc
+				v     int64
+				limit string
+			}{{descQuotaBytes, q.SoftBytes, "soft"}, {descQuotaBytes, q.HardBytes, "hard"},
+				{descQuotaFiles, q.SoftArtifacts, "soft"}, {descQuotaFiles, q.HardArtifacts, "hard"}} {
+				if l.v > 0 {
+					out = append(out, prometheus.MustNewConstMetric(l.d, prometheus.GaugeValue, float64(l.v), r.Repository, l.limit))
+				}
+			}
+		}
 	}
 	c.mu.Lock()
-	c.cluster, c.oldest, c.export, c.at = out, oldest, export, time.Now()
+	c.cluster, c.oldest, c.export, c.webhook, c.at = out, oldest, export, webhook, time.Now()
 	c.mu.Unlock()
 }
 
@@ -200,6 +230,22 @@ func (c *Collector) exports(ctx context.Context) ([]prometheus.Metric, *time.Tim
 	return []prometheus.Metric{
 		prometheus.MustNewConstMetric(descExportQueue, prometheus.GaugeValue, float64(pending), "pending"),
 		prometheus.MustNewConstMetric(descExportQueue, prometheus.GaugeValue, float64(failed), "failed"),
+	}, oldest, nil
+}
+
+func (c *Collector) webhooks(ctx context.Context) ([]prometheus.Metric, *time.Time, error) {
+	var (
+		pending, failed int64
+		oldest          *time.Time
+	)
+	if err := c.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state IN ('pending', 'running')),
+		count(*) FILTER (WHERE state = 'failed'), min(created_at) FILTER (WHERE state IN ('pending', 'running'))
+		FROM webhook_deliveries WHERE state <> 'succeeded'`).Scan(&pending, &failed, &oldest); err != nil {
+		return nil, nil, err
+	}
+	return []prometheus.Metric{
+		prometheus.MustNewConstMetric(descWebhookQueue, prometheus.GaugeValue, float64(pending), "pending"),
+		prometheus.MustNewConstMetric(descWebhookQueue, prometheus.GaugeValue, float64(failed), "failed"),
 	}, oldest, nil
 }
 

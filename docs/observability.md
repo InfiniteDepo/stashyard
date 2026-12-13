@@ -95,12 +95,14 @@ sum(rate(stashyard_cache_requests_total{result="hit"}[5m])) / sum(rate(stashyard
 | `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `canceled`, `error`) |
 | `stashyard_upstream_received_bytes_total` | counter | `upstream` |
 | `stashyard_upstream_singleflight_shared_total` | counter | `scope` (`node`, `cluster`) |
+| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and handled like a 429; see [configuration](configuration.md)) |
+| `stashyard_upstream_unverified_total` | counter | `format`, `upstream` (files cached from an upstream that publishes no checksum for them) |
 
 A fetch is one download or document with all its retries; `error` there means the upstream failed after every
 attempt. `upstream` is the name of the remote repository the request was made for (not the URL's host: upstreams
 supply download links on any host, which would make the series unbounded). `singleflight_shared` counts fetches
 that did not go to the upstream because another client was already downloading the same file: on the same node
-(`node`), or on another node, found done after waiting for the cluster-wide lock (`cluster`).
+(`node`), or on another node, found done (or failed, an upstream `404` say) after waiting for the cluster-wide lock (`cluster`).
 
 ### Vulnerability gate
 
@@ -136,6 +138,12 @@ each node also logs a warning for such a repository, at most once an hour.
 | `stashyard_repository_artifacts` | gauge | `repository`, `format`, `kind` |
 | `stashyard_repository_bytes` | gauge | `repository`, `format`, `kind` (logical: shared content counts in each repository) |
 | `stashyard_repository_trash_bytes` | gauge | `repository`, `format`, `kind` |
+| `stashyard_repository_quota_bytes` | gauge | `repository`, `limit` (`soft`, `hard`): only limits that are set |
+| `stashyard_repository_quota_artifacts` | gauge | `repository`, `limit` (`soft`, `hard`): only limits that are set |
+| `stashyard_quota_refusals_total` | counter | `repository`, `limit` (`bytes`, `artifacts`): uploads and restores refused by a hard quota |
+| `stashyard_quota_warnings_total` | counter | `repository`: uploads that left the repository over a soft quota |
+
+See [Storage quotas](how-to/storage-quotas.md) for what the repository gauges count and alert examples.
 
 ### Jobs
 
@@ -160,6 +168,18 @@ Copies of uploads to export targets ([Export uploads to Azure Blob or S3](how-to
 attempt is counted as `failed` by the node that re-claims it (it is marked failed without another attempt), and
 `lease_lost` by a node that stopped an export because its lease was taken over or could not be renewed.
 
+### Webhooks
+
+Deliveries of repository events to webhooks ([Send repository events to webhooks](how-to/webhooks.md)).
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_webhook_deliveries_total` | counter | `result` (`succeeded`, `retry`, `failed`, `released`, `lease_lost`) |
+| `stashyard_webhook_queue_depth` | gauge | `state` (`pending`: waiting, running or to be retried; `failed`: out of attempts, kept in the delivery log until pruned) |
+| `stashyard_webhook_lag_seconds` | gauge | age of the oldest pending delivery (0 when none) |
+
+`stashyard_webhook_deliveries_total` counts attempts on the node that made them, like `stashyard_exports_total`.
+
 ### Nodes and runtime
 
 | Metric | Type | Labels |
@@ -174,11 +194,13 @@ attempt is counted as `failed` by the node that re-claims it (it is marked faile
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
-The job queue, export queue, storage and repository gauges describe the whole cluster: every node reports the same values,
-read from the database in the background about every 5 minutes (never during a scrape, since it scans the artifact
-and job tables), and appear after a node's first read. Aggregate them with `max`, not `sum`.
-`stashyard_jobs_oldest_queued_seconds` and `stashyard_export_lag_seconds` are computed at scrape time from the
-last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a lag that keeps growing.
+The job queue, export and webhook queues, storage and repository gauges describe the whole cluster: every node reports the same values,
+read from the database in the background about every 5 minutes (never during a scrape, since it scans the job
+tables and the blob table; the repository gauges come from counters kept with every change), and appear after a
+node's first read. Aggregate them with `max`, not `sum`.
+`stashyard_jobs_oldest_queued_seconds`, `stashyard_export_lag_seconds` and `stashyard_webhook_lag_seconds` are
+computed at scrape time from the last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a
+lag that keeps growing; for webhooks, on `increase(stashyard_webhook_deliveries_total{result="failed"}[1h]) > 0`.
 
 ## Grafana dashboard
 
