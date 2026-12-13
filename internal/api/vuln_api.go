@@ -462,10 +462,11 @@ func (a *api) repoVulnReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if format == "csv" {
-		a.stream(w, r, func(h http.Header) {
-			h.Set("Content-Type", "text/csv; charset=utf-8")
-			h.Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
-		}, func(out io.Writer) error { return a.Vuln.WriteReport(r.Context(), out, rp, filter) })
+		h := w.Header()
+		h.Set("Content-Type", "text/csv; charset=utf-8")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Disposition", `attachment; filename="`+rp.Name+`-vulnerabilities.csv"`)
+		a.stream(w, r, func(out io.Writer) error { return a.Vuln.WriteReport(r.Context(), out, rp, filter) })
 		return
 	}
 	rows, err := a.Vuln.Report(r.Context(), rp, q.Get("after"), limit, filter)
@@ -578,28 +579,39 @@ func (a *api) repoSBOM(w http.ResponseWriter, r *http.Request) {
 	if subject := filter.Path + filter.Package; subject != "" {
 		file += "-" + sbomFileName.ReplaceAllString(subject, "_")
 	}
-	a.stream(w, r, func(h http.Header) {
-		h.Set("Content-Type", ctype)
-		h.Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
-	}, func(out io.Writer) error { return a.Vuln.WriteSBOM(r.Context(), out, rp, format, filter) })
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Disposition", `attachment; filename="`+file+`-sbom-`+format+`.json"`)
+	a.stream(w, r, func(out io.Writer) error { return a.Vuln.WriteSBOM(r.Context(), out, rp, format, filter) })
 }
 
-// stream serves a download that write produces as it goes (a report or SBOM of any size). The status and headers
-// are sent with the first buffered bytes, so an error before then is an ordinary error response. An error after
-// them can no longer change the status: the handler aborts the response instead, so the client sees a broken
-// transfer (no final chunk with HTTP/1.1, a reset stream with HTTP/2), never a short file that looks complete.
-func (a *api) stream(w http.ResponseWriter, r *http.Request, headers func(http.Header), write func(io.Writer) error) {
-	sw := &startWriter{w: w, headers: headers}
-	bw := bufio.NewWriterSize(sw, 64<<10)
-	err := write(bw)
+// reportCompleteTrailer is the HTTP trailer a streamed download ends with once all of it is written: proof of a
+// complete file where an aborted response cannot be told from a complete one (an HTTP/1.0 hop without chunks).
+const reportCompleteTrailer = "X-Report-Complete"
+
+// stream serves a download that write produces as it goes (a report or SBOM of any size), with the headers the
+// caller set (its Content-Type, X-Content-Type-Options and Content-Disposition). The status and headers are sent
+// with the first 64 KiB, so an error before then is an ordinary error response: Content-Disposition is dropped and
+// the error's own Content-Type replaces the caller's. An error after them can no longer change the status: the
+// handler aborts the response instead, so the client sees a broken transfer (no final chunk with HTTP/1.1, a
+// reset stream with HTTP/2), never a short file that looks complete. A download written in full ends with the
+// trailer X-Report-Complete: true.
+func (a *api) stream(w http.ResponseWriter, r *http.Request, write func(io.Writer) error) {
+	w.Header().Set("Trailer", reportCompleteTrailer)
+	bw := bufio.NewWriterSize(w, 64<<10)
+	cw := &countingWriter{w: bw}
+	err := write(cw)
 	if err == nil {
 		err = bw.Flush()
 	}
 	if err == nil {
-		sw.start() // an empty body: send the headers anyway
+		w.Header().Set(reportCompleteTrailer, "true")
 		return
 	}
-	if !sw.started {
+	if cw.n == int64(bw.Buffered()) { // nothing has left the buffer: the response has not started
+		w.Header().Del("Trailer")
+		w.Header().Del("Content-Disposition")
 		a.fail(w, err)
 		return
 	}
@@ -609,21 +621,14 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request, headers func(http.H
 	panic(http.ErrAbortHandler)
 }
 
-// startWriter sets the response headers before its first write.
-type startWriter struct {
-	w       http.ResponseWriter
-	headers func(http.Header)
-	started bool
+// countingWriter counts the bytes written through it.
+type countingWriter struct {
+	w io.Writer
+	n int64
 }
 
-func (s *startWriter) start() {
-	if !s.started {
-		s.started = true
-		s.headers(s.w.Header())
-	}
-}
-
-func (s *startWriter) Write(p []byte) (int, error) {
-	s.start()
-	return s.w.Write(p)
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }

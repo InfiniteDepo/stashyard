@@ -162,24 +162,64 @@ func statusOf(d *Decision) string {
 // repository.
 const reportPage = 1000
 
-// eachReportRow calls fn with every report row of rp that f selects, in path order, one page at a time.
-func (g *Gate) eachReportRow(ctx context.Context, rp *repo.Repository, f ReportFilter, fn func(*ReportRow) error) error {
-	after := ""
+// reportRows reads the report rows of a repository a page at a time, in path order.
+type reportRows struct {
+	g     *Gate
+	ctx   context.Context
+	rp    *repo.Repository
+	f     ReportFilter
+	page  []ReportRow // read, not yet passed on
+	after string
+	done  bool // page is the last
+}
+
+// reportRows reads the first page of rp's report rows that f selects, so that the caller can tell whether there
+// are any before it writes anything.
+func (g *Gate) reportRows(ctx context.Context, rp *repo.Repository, f ReportFilter) (*reportRows, error) {
+	r := &reportRows{g: g, ctx: ctx, rp: rp, f: f}
+	return r, r.read()
+}
+
+func (r *reportRows) read() error {
+	page, err := r.g.Report(r.ctx, r.rp, r.after, reportPage, r.f)
+	if err != nil {
+		return err
+	}
+	r.page, r.done = page, len(page) < reportPage
+	if len(page) > 0 {
+		r.after = page[len(page)-1].Path
+	}
+	return nil
+}
+
+// empty reports whether there are no rows at all (before each).
+func (r *reportRows) empty() bool { return len(r.page) == 0 }
+
+// each calls fn with every row.
+func (r *reportRows) each(fn func(*ReportRow) error) error {
 	for {
-		page, err := g.Report(ctx, rp, after, reportPage, f)
-		if err != nil {
-			return err
-		}
-		for i := range page {
-			if err := fn(&page[i]); err != nil {
+		for i := range r.page {
+			if err := fn(&r.page[i]); err != nil {
 				return err
 			}
 		}
-		if len(page) < reportPage {
+		r.page = nil
+		if r.done {
 			return nil
 		}
-		after = page[len(page)-1].Path
+		if err := r.read(); err != nil {
+			return err
+		}
 	}
+}
+
+// eachReportRow calls fn with every report row of rp that f selects, in path order, one page at a time.
+func (g *Gate) eachReportRow(ctx context.Context, rp *repo.Repository, f ReportFilter, fn func(*ReportRow) error) error {
+	rows, err := g.reportRows(ctx, rp, f)
+	if err != nil {
+		return err
+	}
+	return rows.each(fn)
 }
 
 // WriteReport writes the CSV report of rp's artifacts with package coordinates that f selects, one line per finding

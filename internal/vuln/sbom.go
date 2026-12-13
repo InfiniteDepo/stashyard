@@ -39,13 +39,14 @@ func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, 
 		return invalid("format must be cyclonedx or spdx")
 	}
 	f.FailedOnly = false
+	// The first page is read before anything is written, and then written itself: no row costs a second query.
+	rows, err := g.reportRows(ctx, rp, f)
+	if err != nil {
+		return err
+	}
 	subject := ""
 	if f.Package != "" || f.Path != "" {
-		first, err := g.Report(ctx, rp, "", 1, f)
-		if err != nil {
-			return err
-		}
-		if len(first) == 0 {
+		if rows.empty() {
 			return ErrNoMatch
 		}
 		subject = strings.TrimSpace(f.Package)
@@ -56,9 +57,9 @@ func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, 
 	now := g.now().UTC().Format(time.RFC3339)
 	jw := &jsonWriter{w: w}
 	if format == CycloneDX {
-		return g.writeCycloneDX(ctx, jw, rp, f, subject, now)
+		return writeCycloneDX(jw, rp, rows, subject, now)
 	}
-	return g.writeSPDX(ctx, jw, rp, f, subject, now)
+	return writeSPDX(jw, rp, rows, subject, now)
 }
 
 // jsonWriter writes a JSON document piece by piece, as json.Encoder with SetIndent("", "  ") would write it whole.
@@ -135,7 +136,7 @@ func quote(s string) string {
 // writeCycloneDX writes a CycloneDX document; subject names the package or artifact of a filtered SBOM ("" for the
 // whole repository). Vulnerabilities come last, in the order they are first found, each with the components it
 // affects in path order.
-func (g *Gate) writeCycloneDX(ctx context.Context, j *jsonWriter, rp *repo.Repository, f ReportFilter, subject, now string) error {
+func writeCycloneDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, now string) error {
 	type ref struct {
 		Ref string `json:"ref"`
 	}
@@ -150,7 +151,7 @@ func (g *Gate) writeCycloneDX(ctx context.Context, j *jsonWriter, rp *repo.Repos
 
 	j.raw(`{` + "\n" + `  "bomFormat": "CycloneDX",` + "\n" + `  "components": `)
 	comps := j.array(1)
-	err := g.eachReportRow(ctx, rp, f, func(r *ReportRow) error {
+	err := rows.each(func(r *ReportRow) error {
 		c := map[string]any{"type": "library", "bom-ref": r.PURL, "purl": r.PURL,
 			"hashes": []map[string]string{{"alg": "SHA-256", "content": strings.TrimPrefix(r.Digest, "sha256:")}}}
 		if pkg, err := ParsePURL(r.PURL); err == nil {
@@ -240,7 +241,7 @@ func sbomComponent(rp *repo.Repository, subject string) map[string]string {
 
 // writeSPDX writes an SPDX document. The document DESCRIBES each package, so the relationships follow from the
 // number of packages alone.
-func (g *Gate) writeSPDX(ctx context.Context, j *jsonWriter, rp *repo.Repository, f ReportFilter, subject, now string) error {
+func writeSPDX(j *jsonWriter, rp *repo.Repository, rows *reportRows, subject, now string) error {
 	name := "stashyard-repository-" + rp.Name
 	if subject != "" {
 		name += "-" + subject
@@ -252,7 +253,7 @@ func (g *Gate) writeSPDX(ctx context.Context, j *jsonWriter, rp *repo.Repository
 	j.field("name", name)
 	j.raw(",\n  \"packages\": ")
 	pkgs := j.array(1)
-	err := g.eachReportRow(ctx, rp, f, func(r *ReportRow) error {
+	err := rows.each(func(r *ReportRow) error {
 		p := map[string]any{"SPDXID": spdxID(pkgs.n + 1), "name": r.Path, "downloadLocation": "NOASSERTION", "filesAnalyzed": false,
 			"checksums":    []map[string]string{{"algorithm": "SHA256", "checksumValue": strings.TrimPrefix(r.Digest, "sha256:")}},
 			"externalRefs": []map[string]string{{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": r.PURL}},

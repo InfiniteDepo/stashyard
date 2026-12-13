@@ -33,6 +33,9 @@ const largeHeapCeiling = 32 << 20
 // (runtime/metrics /gc/heap/live:bytes), which garbage does not inflate; the collector runs often so that the
 // reading follows the reports closely.
 func TestReportLargeRepositoryBoundedMemory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes about 160 MB of reports of 120,000 artifacts")
+	}
 	ctx := context.Background()
 	pool := dbtest.New(t)
 	var id int64

@@ -258,9 +258,18 @@ or resets the stream (HTTP/2), and clients report an incomplete transfer rather 
 complete: curl fails with exit code 18 over HTTP/1.1 or 92 over HTTP/2, and `stashyard admin vuln report` and
 `vuln sbom` fail with `unexpected EOF` or a stream error.
 
-Blocked and reported downloads (not `HEAD` requests) are recorded as events (`/api/v1/vulnerabilities/events`, with hourly or daily counts at `/events/summary`) and kept for 90 days. Readers
-of a repository see its events without the user and IP address; admins and the repository's managers see those
-too. Deleting a repository deletes its exceptions. A virtual repository's report
+A download written in full ends with the HTTP trailer `X-Report-Complete: true` (announced in the `Trailer`
+header); an aborted one never has it. Clients that read trailers can treat it as proof of a complete file. Not
+every proxy passes trailers on (nginx drops them), so a missing trailer alone does not mean a failed download.
+What matters behind a reverse proxy is that the proxy speaks HTTP/1.1 to Stashyard: over HTTP/1.0 the response is
+not chunked, the proxy cannot tell an aborted download from a complete one, and its client gets a short file
+that looks complete. nginx uses HTTP/1.0 by default, so set `proxy_http_version 1.1;` as the
+[example configurations](install/vm.md) do; nginx then aborts its own response when Stashyard's breaks off.
+
+Blocked and reported downloads (not `HEAD` requests) are recorded as events (`/api/v1/vulnerabilities/events`, with
+hourly or daily counts at `/events/summary`) and kept for 90 days. Readers of a repository see its events without
+the user and IP address; admins and the repository's managers see those too. Deleting a repository deletes its
+exceptions. A virtual repository's report
 and SBOM cover the artifacts it stores itself (cached remote content), not its members'.
 
 ## Air-gapped installs
