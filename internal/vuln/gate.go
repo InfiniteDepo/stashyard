@@ -25,8 +25,10 @@ import (
 
 // Options configures a Gate.
 type Options struct {
-	// Policy is the global policy; repositories override parts of it.
-	Policy repo.VulnPolicy
+	// Policy is the global policy; repositories override parts of it. GlobalPolicy, if set, returns the current
+	// global policy instead (one an admin can change at run time).
+	Policy       repo.VulnPolicy
+	GlobalPolicy func() repo.VulnPolicy
 	// ExceptionMaxLifetime caps how far ahead an exception may expire.
 	ExceptionMaxLifetime time.Duration
 	// PublicURL is used for links in blocked responses.
@@ -103,7 +105,13 @@ func (g *Gate) Store() *Store { return g.store }
 func (g *Gate) ExceptionMaxLifetime() time.Duration { return g.opts.ExceptionMaxLifetime }
 
 // Policy returns the effective policy of rp.
-func (g *Gate) Policy(rp *repo.Repository) Policy { return Effective(g.opts.Policy, rp) }
+func (g *Gate) Policy(rp *repo.Repository) Policy {
+	global := g.opts.Policy
+	if g.opts.GlobalPolicy != nil {
+		global = g.opts.GlobalPolicy()
+	}
+	return Effective(global, rp)
+}
 
 // Findings returns the known vulnerabilities of a package version, merged by alias, most severe first.
 func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {

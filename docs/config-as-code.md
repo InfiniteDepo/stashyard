@@ -1,7 +1,7 @@
 # Configuration as code
 
-One YAML (or JSON) document declares groups, service accounts, repositories, permission targets and keyless CI
-trust rules. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
+One YAML (or JSON) document declares groups, service accounts, repositories, permission targets, keyless CI
+trust rules and the [settings that can change at run time](configuration.md#settings-changed-at-run-time). Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
 ```sh
 stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from `stashyard login`
@@ -65,7 +65,15 @@ ciTrust:
     repositories: [libs-release]         # optional narrower scope for the issued key
     readOnly: false
     tokenLifetime: 1h                    # 1m to 12h
+
+settings:                                # override the configuration on every node, like the portal does
+  vulnerabilityPolicy: {mode: block, severities: [critical, high]}
+  tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: false}
 ```
+
+A setting in the document replaces the saved value as a whole; a setting left out keeps its saved value. To go
+back to the configuration file's value, reset the setting in the portal or with
+`DELETE /api/v1/system/settings/{key}`.
 
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are

@@ -19,6 +19,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/settings"
 )
 
 // Document is a configuration-as-code file.
@@ -28,6 +29,15 @@ type Document struct {
 	Repositories    []repo.Repository `json:"repositories"`
 	Permissions     []iam.Target      `json:"permissions"`
 	CITrust         []iam.TrustRule   `json:"ciTrust"`
+	// Settings overrides server-wide settings, as the portal does (package settings).
+	Settings *Settings `json:"settings"`
+}
+
+// Settings are the server-wide settings a document may set. Each one set replaces the saved value; one left out
+// is unchanged.
+type Settings struct {
+	VulnerabilityPolicy json.RawMessage `json:"vulnerabilityPolicy"`
+	TokenPolicy         json.RawMessage `json:"tokenPolicy"`
 }
 
 // ServiceAccount declares a service account.
@@ -73,6 +83,8 @@ func Parse(data []byte) (*Document, error) {
 type Applier struct {
 	IAM   *iam.Store
 	Repos *repo.Store
+	// Settings saves the document's settings; a document with settings is refused without it.
+	Settings *settings.Store
 }
 
 // Apply applies d in dependency order: groups, service accounts, repositories (virtual ones last), permission
@@ -80,6 +92,10 @@ type Applier struct {
 func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 	res := &Result{Created: []string{}, Updated: []string{}}
 	order, err := repositoryOrder(d.Repositories)
+	if err != nil {
+		return res, err // before anything is applied
+	}
+	sets, err := a.settings(d)
 	if err != nil {
 		return res, err // before anything is applied
 	}
@@ -168,7 +184,47 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		}
 		note(created, "ciTrust", t.Name)
 	}
+	for _, s := range sets {
+		cur, err := a.Settings.Get(s.key)
+		if err != nil {
+			return res, err
+		}
+		if err := a.Settings.Put(ctx, s.key, s.value, "config as code"); err != nil {
+			return res, fmt.Errorf("setting %s: %w", s.key, err)
+		}
+		note(cur.Source == settings.SourceConfig, "setting", s.key)
+	}
 	return res, nil
+}
+
+type setting struct {
+	key   string
+	value any
+}
+
+// settings validates the document's settings.
+func (a *Applier) settings(d *Document) ([]setting, error) {
+	if d.Settings == nil {
+		return nil, nil
+	}
+	var out []setting
+	for _, s := range []struct {
+		key string
+		raw json.RawMessage
+	}{{settings.VulnerabilityPolicy, d.Settings.VulnerabilityPolicy}, {settings.TokenPolicy, d.Settings.TokenPolicy}} {
+		if len(s.raw) == 0 || string(s.raw) == "null" {
+			continue
+		}
+		v, err := settings.Decode(s.key, s.raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		out = append(out, setting{s.key, v})
+	}
+	if len(out) > 0 && a.Settings == nil {
+		return nil, fmt.Errorf("%w: settings cannot be applied here", ErrInvalid)
+	}
+	return out, nil
 }
 
 // repositoryOrder returns the order to apply repositories in: local and remote ones first, in document order, then
