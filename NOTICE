@@ -22,3 +22,9 @@ release file, made with fonttools 4.69.1 (brotli 1.2.1):
   JetBrainsMono-2.304.zip (sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf).
   Subset sha256: Regular a28bdb2d0c8f28241bdecb727605a1c8b851621b6f66a8a278b94da6a38fcbb2,
   Bold ac430592066d492073026104c21b92a71bce77034025e3953d5a7b6522e48f58
+
+The web portal bundles a subset of the Lucide icons (web/src/icons/lucide.ts), from the 1.91.0 release archive
+lucide-icons-1.91.0.zip, sha256 533deedc372b9b0da1c1b44254793597be2e8cee5091a1cf4710db7718aac8a1.
+  Copyright (c) 2026 Lucide Icons and Contributors, under the ISC License.
+  The icons Lucide derives from Feather: Copyright (c) 2013-present Cole Bemis, under the MIT License.
+  The licence texts are in web/src/icons/LICENSE-lucide.txt.

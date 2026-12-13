@@ -1,6 +1,21 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Shared components: controls, forms, notices, badges, tabs, tables, stats and property lists. */
 
+/* Icons and the logo mark */
+
+.icon {
+  flex-shrink: 0;
+  vertical-align: -0.2em;
+}
+
+.logo-mark .logo-tile {
+  fill: var(--text-faint);
+}
+
+.logo-mark .logo-lit {
+  fill: var(--accent);
+}
+
 /* Buttons */
 
 button,

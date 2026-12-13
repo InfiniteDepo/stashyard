@@ -29,6 +29,9 @@
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
   font-weight: var(--fw-strong);
   font-size: var(--fs-lg);
   letter-spacing: -0.01em;
