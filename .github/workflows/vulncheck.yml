@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Known vulnerabilities in our own dependencies (requirements §13, layer 1): govulncheck for the Go module, which
+# fails on vulnerabilities our code reaches, and pip-audit for the Python tooling (the docs site and pip-audit itself).
+# Exceptions need a review and expire: .github/vuln-exceptions.toml (CONTRIBUTING.md). Also runs nightly, so a new
+# advisory against an unchanged dependency shows up without a pull request.
+name: Vulnerability scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulncheck-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: govulncheck (version pinned in the Makefile), then the exceptions gate
+        run: make vulncheck
+
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install pip-audit (every package pinned and checked against its hash)
+        run: pip install --require-hashes -r requirements-audit.txt
+      - name: pip-audit of requirements-docs.txt and requirements-audit.txt, then the exceptions gate
+        run: make pip-audit

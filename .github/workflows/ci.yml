@@ -500,16 +500,6 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: make build
 
-  vulncheck:
-    name: govulncheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - run: make vulncheck
-
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
