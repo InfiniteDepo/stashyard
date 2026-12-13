@@ -5,20 +5,14 @@ package vuln
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 
-	gem "github.com/aquasecurity/go-gem-version"
-	npm "github.com/aquasecurity/go-npm-version/pkg"
-	pep440 "github.com/aquasecurity/go-pep440-version"
 	semver "github.com/aquasecurity/go-version/pkg/semver"
 	genver "github.com/aquasecurity/go-version/pkg/version"
-	apk "github.com/knqyf263/go-apk-version"
-	deb "github.com/knqyf263/go-deb-version"
-	rpm "github.com/knqyf263/go-rpm-version"
-	mvn "github.com/masahiro331/go-mvn-version"
 	"github.com/package-url/packageurl-go"
 )
 
@@ -192,88 +186,90 @@ func baseEcosystem(eco string) string {
 	return b
 }
 
-// comparer compares two versions of one ecosystem. ok is false if either cannot be parsed.
-type comparer func(a, b string) (c int, ok bool)
+// Comparer compares two versions of one ecosystem: negative if a sorts before b, zero if they are equal, positive
+// after. ok is false if either version cannot be parsed.
+type Comparer func(a, b string) (c int, ok bool)
 
-func comparerFor(ecosystem string) comparer {
-	switch baseEcosystem(ecosystem) {
-	case "npm":
-		return wrap(npm.NewVersion, func(a, b npm.Version) int { return a.Compare(b) })
-	case "crates.io", "Pub", "SwiftURL", "Hex", "Terraform":
-		return wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
-	case "Go":
-		c := wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
-		return func(a, b string) (int, bool) { return c(strings.TrimPrefix(a, "v"), strings.TrimPrefix(b, "v")) }
-	case "PyPI":
-		return wrap(pep440.Parse, func(a, b pep440.Version) int { return a.Compare(b) })
-	case "Maven":
-		return mavenComparer(wrap(mvn.NewVersion, func(a, b mvn.Version) int { return a.Compare(b) }))
-	case "RubyGems":
-		return wrap(gem.NewVersion, func(a, b gem.Version) int { return a.Compare(b) })
-	case "Debian", "Ubuntu":
-		return wrap(deb.NewVersion, func(a, b deb.Version) int { return a.Compare(b) })
-	case "Alpine":
-		return wrap(apk.NewVersion, func(a, b apk.Version) int { return a.Compare(b) })
-	case "AlmaLinux", "Rocky Linux", "Red Hat":
-		return func(a, b string) (int, bool) { return rpm.NewVersion(a).Compare(rpm.NewVersion(b)), true }
-	case "conda":
-		return wrap(parseCondaVersion, func(a, b condaVersion) int { return a.Compare(b) })
-	case "Packagist":
-		c := wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
-		return func(a, b string) (int, bool) { return c(composerPatch(a), composerPatch(b)) }
-	case "CRAN":
-		return compareCRAN
-	default: // NuGet, ConanCenter and others with dotted numeric versions
-		return wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
-	}
+// Ecosystem tells the gate how one OSV ecosystem orders its versions, and whether its advisories are imported by
+// default. Each format registers the ecosystems of the packages it serves, at init time (RegisterEcosystem), next
+// to their package URL types.
+type Ecosystem struct {
+	// Name is the OSV ecosystem without a release, e.g. "npm" or "Debian" (advisories for "Debian:12" use it).
+	Name string
+	// Compare orders two versions as the ecosystem does.
+	Compare Comparer
+	// Prerelease reports whether a version (without build metadata after "+") is a pre-release, development or
+	// SNAPSHOT version in the ecosystem's scheme. Nil means none is.
+	Prerelease func(version string) bool
+	// Feed puts the ecosystem's OSV export in the default feeds (vulnerabilities.osv.feeds). Ecosystems that only
+	// order versions, for cleanup (conda, Terraform), have no OSV export.
+	Feed bool
 }
 
-// cranSep separates the numbers of an R package version.
-var cranSep = regexp.MustCompile(`[.-]`)
+var (
+	ecoMu sync.RWMutex
+	// ecosystems holds the registered ecosystems by name. Hex has no format; its package URLs come from SBOMs and
+	// generic repositories.
+	ecosystems = map[string]Ecosystem{
+		"Hex": {Name: "Hex", Compare: SemVer, Prerelease: SemVerPrerelease, Feed: true},
+	}
+)
 
-// compareCRAN compares R package versions as R does (package_version): numbers separated by "." or "-", compared
-// one by one as integers, a version that is a prefix of another sorting lower (1.0 < 1.0-1 < 1.0.2). None is a
-// pre-release.
-func compareCRAN(a, b string) (int, bool) {
-	parse := func(v string) ([]int, bool) {
-		var out []int
-		for _, p := range cranSep.Split(v, -1) {
-			n, err := strconv.Atoi(p)
-			if err != nil || p[0] < '0' || p[0] > '9' {
-				return nil, false
-			}
-			out = append(out, n)
-		}
-		return out, true
+// RegisterEcosystem adds an ecosystem. It panics on duplicates and on an ecosystem without a comparer, which are
+// programming errors.
+func RegisterEcosystem(e Ecosystem) {
+	ecoMu.Lock()
+	defer ecoMu.Unlock()
+	if e.Name == "" || e.Compare == nil || strings.Contains(e.Name, ":") {
+		panic("ecosystem registered without a name or comparer, or with a release: " + e.Name)
 	}
-	va, ok := parse(a)
-	if !ok {
-		return 0, false
+	if _, dup := ecosystems[e.Name]; dup {
+		panic("ecosystem registered twice: " + e.Name)
 	}
-	vb, ok := parse(b)
-	if !ok {
-		return 0, false
-	}
-	for i := 0; i < len(va) && i < len(vb); i++ {
-		if c := cmpInt(va[i], vb[i]); c != 0 {
-			return c, true
+	ecosystems[e.Name] = e
+}
+
+// LookupEcosystem returns the registered ecosystem of an OSV ecosystem name, with or without a release
+// ("Debian:12").
+func LookupEcosystem(name string) (Ecosystem, bool) {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	e, ok := ecosystems[baseEcosystem(name)]
+	return e, ok
+}
+
+// DefaultFeeds returns the OSV ecosystems of the package formats Stashyard serves, the registered ecosystems with
+// Feed set, in alphabetical order.
+func DefaultFeeds() []string {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	var out []string
+	for name, e := range ecosystems {
+		if e.Feed {
+			out = append(out, name)
 		}
 	}
-	return cmpInt(len(va), len(vb)), true
+	slices.Sort(out)
+	return out
 }
 
-var composerPatchRE = regexp.MustCompile(`(?i)[-.]?(?:p|patch)(\d+)$`)
+// RegisteredEcosystems returns the names of the registered ecosystems, in alphabetical order.
+func RegisteredEcosystems() []string {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	return slices.Sorted(maps.Keys(ecosystems))
+}
 
-// composerPatch turns Composer's patch suffix into an extra numeric component, so 2.4.3-p2 sorts after 2.4.3 (and
-// before 2.4.4) instead of as a pre-release.
-func composerPatch(v string) string {
-	if loc := composerPatchRE.FindStringSubmatchIndex(v); loc != nil && loc[0] > 0 {
-		return v[:loc[0]] + "." + v[loc[2]:loc[3]]
+// comparerFor returns the comparer of an ecosystem. Unregistered ecosystems compare as dotted numeric versions.
+func comparerFor(ecosystem string) Comparer {
+	if e, ok := LookupEcosystem(ecosystem); ok {
+		return e.Compare
 	}
-	return v
+	return Dotted
 }
 
-func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {
+// Wrap makes a Comparer from a version parser and a comparison of parsed versions.
+func Wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) Comparer {
 	return func(a, b string) (int, bool) {
 		va, err := parse(a)
 		if err != nil {
@@ -287,46 +283,13 @@ func wrap[V any](parse func(string) (V, error), cmp func(a, b V) int) comparer {
 	}
 }
 
-// mavenBuildRE matches a timestamped snapshot build as deployed: 1.0-20260101.120000-3.
-var mavenBuildRE = regexp.MustCompile(`^(.+)-(\d{8}\.\d{6})-(\d+)$`)
-
-// mavenComparer orders a timestamped snapshot build as its snapshot (1.0-20260101.120000-3 as 1.0-SNAPSHOT, so
-// before 1.0), and builds of one snapshot by timestamp and build number, after the snapshot's plain name.
-func mavenComparer(c comparer) comparer {
-	split := func(v string) (string, string, int) {
-		m := mavenBuildRE.FindStringSubmatch(v)
-		if m == nil {
-			return v, "", 0
-		}
-		n, err := strconv.Atoi(m[3])
-		if err != nil {
-			return v, "", 0
-		}
-		return m[1] + "-SNAPSHOT", m[2], n
-	}
-	return func(a, b string) (int, bool) {
-		ba, ta, na := split(a)
-		bb, tb, nb := split(b)
-		r, ok := c(ba, bb)
-		if !ok || r != 0 {
-			return r, ok
-		}
-		if r := strings.Compare(ta, tb); r != 0 {
-			return r, true
-		}
-		return cmpInt(na, nb), true
-	}
-}
-
-func cmpInt(a, b int) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
-}
+var (
+	// SemVer orders Semantic Versioning 2.0 versions (crates.io, Pub, Hex and OSV's SEMVER ranges).
+	SemVer = Wrap(semver.Parse, func(a, b semver.Version) int { return a.Compare(b) })
+	// Dotted orders dotted numeric versions with optional suffixes (NuGet, ConanCenter); unregistered ecosystems
+	// use it.
+	Dotted = Wrap(genver.Parse, func(a, b genver.Version) int { return a.Compare(b) })
+)
 
 // CompareVersions compares versions a and b in an ecosystem's ordering (the Ecosystem ParsePURL reports). ok is
 // false if either version cannot be parsed.
@@ -335,40 +298,29 @@ func CompareVersions(ecosystem, a, b string) (c int, ok bool) { return comparerF
 var (
 	preSemver = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)*-`)
 	prePEP440 = regexp.MustCompile(`(?i)([0-9]|[._-])(a|b|c|rc|alpha|beta|pre|preview|dev)[0-9]*($|[._+-])`)
-	// Maven: SNAPSHOT, qualifiers, and timestamped snapshots as deployed (1.0-20260101.120000-3).
-	preMaven = regexp.MustCompile(`(?i)snapshot|(^|[0-9.-])(alpha|beta|milestone|rc|cr|preview|ea|m[0-9]+)([0-9]*)([.-]|$)|-\d{8}\.\d{6}-\d+$`)
-	// Composer stability suffixes (patch releases such as -p1 are handled before this).
-	prePackagist = regexp.MustCompile(`(?i)[-.]?(alpha|beta|a|b|rc|dev)\d*$|^dev-|-dev$`)
-	preAlpine    = regexp.MustCompile(`_(alpha|beta|pre|rc)[0-9]*`)
-	preOther     = regexp.MustCompile(`(?i)snapshot|alpha|beta|preview|nightly|(^|[^a-z])(rc|pre|dev)([^a-z]|$)`)
-	hasLetter    = regexp.MustCompile(`[a-zA-Z]`)
+	preOther  = regexp.MustCompile(`(?i)snapshot|alpha|beta|preview|nightly|(^|[^a-z])(rc|pre|dev)([^a-z]|$)`)
 )
+
+// SemVerPrerelease reports whether a semantic version (with or without a "v") has a pre-release part: 1.0.0-rc.1.
+func SemVerPrerelease(v string) bool { return preSemver.MatchString(v) }
+
+// PEP440Prerelease reports whether a PEP 440 version (PyPI, conda) is a pre-release or development release.
+func PEP440Prerelease(v string) bool { return prePEP440.MatchString(v) }
+
+// WordPrerelease reports whether a version names a pre-release in words (snapshot, alpha, rc, dev and the like).
+// A "-" alone means nothing (ConanCenter's 1.2.3-1 is a revision). Unregistered ecosystems use it.
+func WordPrerelease(v string) bool { return preOther.MatchString(v) }
 
 // IsPrerelease reports whether version is a pre-release, development or SNAPSHOT version in the ecosystem's
 // scheme.
 func IsPrerelease(ecosystem, version string) bool {
 	v, _, _ := strings.Cut(version, "+") // build metadata and PEP 440 local versions do not count
-	switch baseEcosystem(ecosystem) {
-	case "npm", "crates.io", "Pub", "SwiftURL", "Hex", "Go", "NuGet", "Terraform":
-		return preSemver.MatchString(v)
-	case "PyPI", "conda":
-		return prePEP440.MatchString(v)
-	case "Maven":
-		return preMaven.MatchString(v)
-	case "RubyGems":
-		return hasLetter.MatchString(v)
-	case "Debian", "Ubuntu", "AlmaLinux", "Rocky Linux", "Red Hat":
-		return strings.Contains(v, "~")
-	case "Alpine":
-		return preAlpine.MatchString(v)
-	case "Packagist":
-		// 2.4.3-p2 is a patch release, not a pre-release.
-		return prePackagist.MatchString(composerPatch(v))
-	case "CRAN":
-		// CRAN versions are numeric; 1.2-3 is a release.
+	e, ok := LookupEcosystem(ecosystem)
+	switch {
+	case !ok:
+		return WordPrerelease(v)
+	case e.Prerelease == nil:
 		return false
-	default:
-		// A "-" alone means nothing here (ConanCenter 1.2.3-1 is a revision), so only words count.
-		return preOther.MatchString(v)
 	}
+	return e.Prerelease(v)
 }

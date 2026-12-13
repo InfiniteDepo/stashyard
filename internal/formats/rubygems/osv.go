@@ -2,7 +2,24 @@
 
 package rubygems
 
-import "github.com/infinitedepo/stashyard/internal/vuln"
+import (
+	"regexp"
 
-// The vulnerability gate checks packages against the OSV ecosystem of their package URL type.
-func init() { vuln.RegisterPURLType(vuln.PURLType{Type: "gem", Ecosystem: "RubyGems"}) }
+	gem "github.com/aquasecurity/go-gem-version"
+
+	"github.com/infinitedepo/stashyard/internal/vuln"
+)
+
+// The vulnerability gate checks packages against the OSV ecosystem of their package URL type, in Gem::Version
+// order.
+func init() {
+	vuln.RegisterPURLType(vuln.PURLType{Type: "gem", Ecosystem: "RubyGems"})
+	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "RubyGems", Feed: true, Compare: gemOrder,
+		Prerelease: hasLetter.MatchString})
+}
+
+// gemOrder orders versions as Gem::Version does.
+var gemOrder = vuln.Wrap(gem.NewVersion, func(a, b gem.Version) int { return a.Compare(b) })
+
+// hasLetter matches a gem pre-release version: any version with a letter in it.
+var hasLetter = regexp.MustCompile(`[a-zA-Z]`)

@@ -135,7 +135,7 @@ func (h *handler) moduleVersions(r *http.Request, rp *repo.Repository, m module,
 
 func sortVersions(vs []string) {
 	sort.SliceStable(vs, func(i, j int) bool {
-		c, ok := vuln.CompareVersions("Go", "v"+strings.TrimPrefix(vs[i], "v"), "v"+strings.TrimPrefix(vs[j], "v"))
+		c, ok := vuln.SemVer(strings.TrimPrefix(vs[i], "v"), strings.TrimPrefix(vs[j], "v"))
 		if !ok {
 			return vs[i] < vs[j]
 		}

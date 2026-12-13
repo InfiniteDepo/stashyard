@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -276,7 +275,7 @@ func Default() Config {
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
-			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
+			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: vuln.DefaultFeeds(), RefreshInterval: time.Hour},
 			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
 				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
 				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,

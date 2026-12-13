@@ -7,11 +7,22 @@ import (
 	"regexp"
 	"strings"
 
+	debver "github.com/knqyf263/go-deb-version"
+
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
-// The vulnerability gate checks Debian and Ubuntu packages against the advisories of their release.
-func init() { vuln.RegisterPURLType(vuln.PURLType{Type: "deb", Release: debEcosystem}) }
+// The vulnerability gate checks Debian and Ubuntu packages against the advisories of their release, in dpkg's
+// version order. A "~" sorts before everything, so marks a pre-release.
+func init() {
+	vuln.RegisterPURLType(vuln.PURLType{Type: "deb", Release: debEcosystem})
+	compare := vuln.Wrap(debver.NewVersion, func(a, b debver.Version) int { return a.Compare(b) })
+	for _, name := range []string{"Debian", "Ubuntu"} {
+		vuln.RegisterEcosystem(vuln.Ecosystem{Name: name, Feed: true, Compare: compare, Prerelease: tilde})
+	}
+}
+
+func tilde(v string) bool { return strings.Contains(v, "~") }
 
 var debianCodenames = map[string]string{
 	"buster": "10", "bullseye": "11", "bookworm": "12", "trixie": "13", "forky": "14",
