@@ -277,6 +277,14 @@ func LookupVersionOrder(purlType string) (VersionOrder, bool) {
 	return o, ok
 }
 
+// VersionOrderTypes returns the package URL types with a registered version order (RegisterVersionOrder), in
+// alphabetical order.
+func VersionOrderTypes() []string {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	return slices.Sorted(maps.Keys(versionOrders))
+}
+
 // EcosystemOrder returns the version order of an OSV ecosystem, with or without a release. Unregistered
 // ecosystems order as dotted numeric versions, with pre-releases named in words.
 func EcosystemOrder(ecosystem string) VersionOrder {

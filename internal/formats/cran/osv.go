@@ -15,6 +15,8 @@ import (
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "cran", Ecosystem: ecosystem})
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: ecosystem, Feed: true, FeedPriority: 110, Compare: compareVersions})
+	// Source packages are gzipped tars: their content is scanned.
+	vuln.RegisterArchiveSuffixes(vuln.TarArchive, ".tar.gz")
 }
 
 // versionSep separates the numbers of an R package version.

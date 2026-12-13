@@ -367,7 +367,10 @@ func TestGateAndCleanupHooksAreExplicit(t *testing.T) {
 			t.Errorf("pkg:%s registers no cleanup scope", typ)
 		}
 	}
-	for typ := range legacyFallbackEcosystems {
+	if got := vuln.VersionOrderTypes(); len(got) == 0 {
+		t.Error("no package URL type registers a version order")
+	}
+	for _, typ := range vuln.VersionOrderTypes() {
 		if _, ok := cleanup.LookupScope(typ); !ok {
 			t.Errorf("pkg:%s has a version order but no cleanup scope (cleanup.RegisterScope; Unscoped is an answer)", typ)
 		}

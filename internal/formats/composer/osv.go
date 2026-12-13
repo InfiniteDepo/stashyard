@@ -15,6 +15,8 @@ func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "composer", Ecosystem: "Packagist", NamespaceSep: "/"})
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Packagist", Feed: true, FeedPriority: 80, Compare: compareVersions,
 		Prerelease: func(v string) bool { return prerelease.MatchString(patchVersion(v)) }, Normalize: strings.ToLower})
+	// Dist archives are zips: their content is scanned.
+	vuln.RegisterArchiveSuffixes(vuln.ZipArchive, ".zip")
 }
 
 func compareVersions(a, b string) (int, bool) { return vuln.Dotted(patchVersion(a), patchVersion(b)) }

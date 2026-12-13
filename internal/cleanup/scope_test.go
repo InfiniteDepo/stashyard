@@ -81,6 +81,30 @@ func TestScopesUnchanged(t *testing.T) {
 	}
 }
 
+// TestVersionOrderWithoutScopeIsDistroScoped: a package URL type with a version order of its own but no registered
+// scope keeps its versions per folder, architecture and operating system, as cleanup did before formats
+// registered scopes, so keeping the newest arm64 build never deletes the only amd64 one.
+func TestVersionOrderWithoutScopeIsDistroScoped(t *testing.T) {
+	const typ = "x-test-unscoped-order"
+	vuln.RegisterVersionOrder(typ, vuln.VersionOrder{Compare: vuln.Dotted})
+	for _, q := range []string{"?arch=amd64", "?arch=arm64&os=linux", ""} {
+		s := "pkg:" + typ + "/ns/name@1.0" + q
+		pu, err := packageurl.FromString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		it := &Item{Path: "main/x/name-1.0.pkg", PURL: s}
+		if got, want := scopeOf(it, pu), "\x00"+strings.Join(DistroScope(it.Path, pu), "\x00"); got != want {
+			t.Errorf("scope of %s = %q, want %q", s, got, want)
+		}
+	}
+	// Without a version order, a type has no scope.
+	pu, _ := packageurl.FromString("pkg:x-test-no-order/ns/name@1.0?arch=amd64")
+	if got := scopeOf(&Item{Path: "a/b"}, pu); got != "" {
+		t.Errorf("scope without a version order = %q", got)
+	}
+}
+
 func TestRegisterScopeRefusesMistakes(t *testing.T) {
 	for _, f := range []func(){
 		func() { RegisterScope("deb", DistroScope) }, // registered by apt

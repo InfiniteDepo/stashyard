@@ -149,11 +149,17 @@ func DistroScope(p string, pu packageurl.PackageURL) []string {
 	return []string{path.Dir(p), q["arch"], q["os"]}
 }
 
-// scopeOf is the scope of an artifact's versions (RegisterScope), as a key suffix: empty for types without one.
+// scopeOf is the scope of an artifact's versions (RegisterScope), as a key suffix: empty for types without one. A
+// type with a version order of its own (vuln.RegisterVersionOrder) but no registered scope is scoped as a
+// distribution package (DistroScope), so its builds for one architecture never count against another's; formats
+// still register one explicitly, a test checks that.
 func scopeOf(it *Item, p packageurl.PackageURL) string {
 	s, ok := LookupScope(p.Type)
 	if !ok {
-		return ""
+		if _, ordered := vuln.LookupVersionOrder(p.Type); !ordered {
+			return ""
+		}
+		s = DistroScope
 	}
 	parts := s(it.Path, p)
 	if len(parts) == 0 {

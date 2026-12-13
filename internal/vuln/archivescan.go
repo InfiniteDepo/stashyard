@@ -98,7 +98,8 @@ func archiveKind(p string) ArchiveKind {
 	defer archiveMu.RUnlock()
 	kind := ArchiveKind(0)
 	for s, k := range archiveSuffixes {
-		// A zip suffix wins, as it did when the suffixes were two lists and zips were checked first.
+		// A name matches suffixes of one kind only (no suffix of one kind ends in one of the other); should that
+		// ever change, a zip suffix wins, as extraction checked zips first.
 		if strings.HasSuffix(p, s) && kind != ZipArchive {
 			kind = k
 		}
