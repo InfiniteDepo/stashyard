@@ -24,10 +24,11 @@ type cliSection struct {
 }
 
 // cliSections are the help texts docs/cli.md shows, in order. The admin commands other than repos, ci-trust,
-// export, import and reset-password share one flag set, so one of them shows it for all.
+// export, import, reset-password, rewrap, key-id and derivation-key share one flag set, so one of them shows it
+// for all.
 var cliSections = []cliSection{
 	{"stashyard", "", []string{"help"}},
-	{"stashyard serve", "Server commands (`serve`, `migrate`, `admin reset-password`) read the node configuration: " +
+	{"stashyard serve", "Server commands (`serve`, `migrate`, `admin reset-password`, `admin rewrap`) read the node configuration: " +
 		"see [Configuration](configuration.md).", []string{"serve", "-h"}},
 	{"stashyard migrate", "`stashyard migrate [up | down <version> | status]`.", []string{"migrate", "-h"}},
 	{"stashyard health", "", []string{"health", "-h"}},
@@ -41,6 +42,9 @@ var cliSections = []cliSection{
 	{"stashyard admin ci-trust", "See [Keyless CI](configuration.md#keyless-ci).", []string{"admin", "ci-trust", "list", "-h"}},
 	{"stashyard admin export", "", []string{"admin", "export", "-h"}},
 	{"stashyard admin reset-password", "", []string{"admin", "reset-password", "-h"}},
+	{"stashyard admin rewrap", "`admin key-id` and `admin derivation-key` take no flags: they read a master key " +
+		"from standard input. See [Rotating the master key](how-to/rotate-master-key.md).",
+		[]string{"admin", "rewrap", "-h"}},
 	{"stashyard build", "See [Build info and promotion](how-to/builds.md).", []string{"build", "help"}},
 	{"stashyard build flags", "", []string{"build", "record", "-h"}},
 }

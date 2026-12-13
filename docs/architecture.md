@@ -119,9 +119,15 @@ failure modes and database failover are in [High availability](ha.md#how-nodes-c
   matches package coordinates against OSV advisories imported into PostgreSQL, scans container images (and,
   optionally, package archives) with Trivy, and applies each repository's policy, exceptions and the
   known-malicious-package rule at download time.
-- **Secrets**: credentials Stashyard stores (upstream passwords, export target secrets, SSO refresh tokens) are
-  encrypted with envelope encryption under `secrets.key`. Configuration secrets can come from files, the
-  environment or Azure Key Vault ([Secrets in Azure Key Vault](configuration.md#secrets-in-azure-key-vault)).
+- **Secrets**: credentials Stashyard stores (upstream passwords, export target secrets, webhook signing secrets,
+  SSO refresh tokens, apk signing keys) are encrypted with envelope encryption: each value has its own data key,
+  wrapped by the master key `secrets.key`, and names that key by its ID. The master key can be rotated without
+  downtime: `secrets.previousKeys` still open values wrapped with older keys, `stashyard admin rewrap` re-wraps
+  every stored value under the current key, and the `stashyard_secrets_on_old_keys` and
+  `stashyard_secrets_unreadable` metrics show when an old key can be removed. Keys that are derived rather than
+  stored (apt and rpm signing keys, sign-in state, short-lived tokens) come from a separate derivation key, so they
+  survive a rotation ([Rotating the master key](how-to/rotate-master-key.md)). Configuration secrets can come from
+  files, the environment or Azure Key Vault ([Secrets in Azure Key Vault](configuration.md#secrets-in-azure-key-vault)).
 
 ## Format registration
 

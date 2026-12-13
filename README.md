@@ -73,6 +73,10 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   Entra ID), with cluster-wide single-flight downloads; nodes follow a database failover to the new primary without
   a restart. Azure Blob, S3-compatible or filesystem storage, with an optional per-node disk cache. Secrets from
   files, the environment or Azure Key Vault.
+- [Master key rotation](docs/how-to/rotate-master-key.md): stored secrets are envelope-encrypted and name their
+  master key; previous keys stay decrypt-only while `stashyard admin rewrap` moves every value to the new key, and
+  the `stashyard_secrets_on_old_keys` and `stashyard_secrets_unreadable` metrics show when the old key can go.
+  Derived keys (apt and rpm signing) survive the rotation.
 - Web portal, REST API ([OpenAPI](api/openapi.yaml)), an admin [CLI](docs/cli.md), and configuration as code with
   export and import
 - Prometheus metrics, OpenTelemetry tracing and a Grafana dashboard
@@ -176,6 +180,7 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
   - [Send repository events to webhooks](docs/how-to/webhooks.md)
   - [Build info and promotion](docs/how-to/builds.md)
   - [Service accounts and their keys](docs/how-to/service-accounts.md)
+  - [Rotate the master key](docs/how-to/rotate-master-key.md)
   - [Observability](docs/observability.md)
   - [High availability](docs/ha.md)
   - [Performance](docs/performance.md)

@@ -33,7 +33,7 @@ Server commands read their configuration from -config <file> (or STASHYARD_CONFI
 
 ## stashyard serve
 
-Server commands (`serve`, `migrate`, `admin reset-password`) read the node configuration: see [Configuration](configuration.md).
+Server commands (`serve`, `migrate`, `admin reset-password`, `admin rewrap`) read the node configuration: see [Configuration](configuration.md).
 
 ```text
 $ stashyard serve -h
@@ -159,6 +159,10 @@ Commands (through the REST API, as the signed-in user or -token):
 
 Break-glass (directly against the database, using the node configuration):
   reset-password <user>           Set a local user's password (read from stdin), enable it and make it an admin
+  rewrap [-dry-run] [-batch-size N]   Move every stored secret to the current master key (secrets.key); with
+                                  -dry-run, only report what is sealed with which key
+  key-id                          Print the ID of a master key read from stdin
+  derivation-key                  Print the derivation key (for secrets.derivationKey) of a master key read from stdin
 
 Client commands take -url and -token (env STASHYARD_URL, STASHYARD_TOKEN), defaulting to `stashyard login`.
 ```
@@ -335,6 +339,20 @@ $ stashyard admin export -h
 $ stashyard admin reset-password -h
   -config string
     	path to a YAML config file (env: STASHYARD_CONFIG)
+```
+
+## stashyard admin rewrap
+
+`admin key-id` and `admin derivation-key` take no flags: they read a master key from standard input. See [Rotating the master key](how-to/rotate-master-key.md).
+
+```text
+$ stashyard admin rewrap -h
+  -batch-size int
+    	rows read and re-wrapped per transaction (default 100)
+  -config string
+    	path to a YAML config file (env: STASHYARD_CONFIG)
+  -dry-run
+    	report what is sealed with which key; change nothing
 ```
 
 ## stashyard build

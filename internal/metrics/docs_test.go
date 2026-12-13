@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -35,6 +36,11 @@ func exported(t *testing.T) map[string]bool {
 	return names
 }
 
+// otherPackages are the name prefixes of metrics that collectors outside this package describe, which their own
+// packages' tests check against docs/observability.md (internal/rewrap: the secrets collector). Importing those
+// packages here would be an import cycle.
+var otherPackages = []string{"stashyard_secrets_"}
+
 // TestObservabilityDocumentsEveryMetric: docs/observability.md lists every exported Stashyard metric, in a table
 // row of its own, and lists no metric that is not exported.
 func TestObservabilityDocumentsEveryMetric(t *testing.T) {
@@ -53,7 +59,7 @@ func TestObservabilityDocumentsEveryMetric(t *testing.T) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(documented)) {
-		if !known[name] {
+		if !known[name] && !slices.ContainsFunc(otherPackages, func(p string) bool { return strings.HasPrefix(name, p) }) {
 			t.Errorf("docs/observability.md documents %s, which is not exported", name)
 		}
 	}
