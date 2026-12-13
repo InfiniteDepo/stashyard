@@ -75,7 +75,7 @@ func FuzzRepoRequest(f *testing.F) {
 			return
 		}
 		x, err := q.target("dev")
-		if err == nil && (!parseID(x.id) || !strings.Contains(x.id, "/") || (x.kind != "models" && x.kind != "datasets")) {
+		if err == nil && (strings.Count(x.id, "/") != 1 || strings.Contains(x.id, "..") || (x.kind != "models" && x.kind != "datasets")) {
 			t.Errorf("target(%s) = %+v", b, x)
 		}
 	})

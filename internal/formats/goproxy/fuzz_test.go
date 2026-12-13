@@ -71,8 +71,8 @@ func FuzzRequestPath(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, rest string) {
-		if db, p, ok := strings.Cut(strings.TrimPrefix(rest, "sumdb/"), "/"); strings.HasPrefix(rest, "sumdb/") && ok {
-			_ = sumdbPathRE.MatchString(p) && db != ""
+		if _, p, ok := strings.Cut(strings.TrimPrefix(rest, "sumdb/"), "/"); strings.HasPrefix(rest, "sumdb/") && ok {
+			_ = sumdbPathRE.MatchString(p)
 			return
 		}
 		var escMod, file string
