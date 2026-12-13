@@ -116,6 +116,10 @@ type Subject struct {
 	Package     *Package
 	Licenses    []string
 	PublishedAt *time.Time
+	// Archive is set for package archives, whose stored content scan is evaluated when archive scans are on.
+	Archive bool
+	// Unscanned says why a package archive could not be content-scanned; it fails RuleContentScan.
+	Unscanned string
 }
 
 // evaluate applies policy p and exceptions to the findings of subject s.
@@ -166,8 +170,30 @@ func evaluate(p Policy, s Subject, findings []Finding, excs []*Exception, now ti
 				age.Truncate(time.Minute), p.MinAge))
 		}
 	}
+	if s.Unscanned != "" {
+		addViolation(RuleContentScan, s.Unscanned)
+	}
 	d.Blocked = d.Failed && p.Mode == repo.VulnBlock
 	return d
+}
+
+// mergeFindings appends to have the findings of more whose ids it does not hold yet: an archive's content scan
+// often reports the package's own advisories too.
+func mergeFindings(have, more []Finding) []Finding {
+	seen := map[string]bool{}
+	for _, f := range have {
+		seen[f.ID] = true
+		for _, a := range f.Aliases {
+			seen[a] = true
+		}
+	}
+	for _, f := range more {
+		if !seen[f.ID] {
+			seen[f.ID] = true
+			have = append(have, f)
+		}
+	}
+	return have
 }
 
 func intersectFold(have, list []string) []string {

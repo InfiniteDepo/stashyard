@@ -24,6 +24,8 @@ import (
 const (
 	ProtectLegalHold = "legalHold"
 	ProtectNewest    = "newestVersion"
+	// ProtectRelease keeps artifacts referenced by a virtual repository release.
+	ProtectRelease = "virtualRelease"
 )
 
 // Item is an artifact as the planner sees it.
@@ -36,6 +38,8 @@ type Item struct {
 	LastDownloaded *time.Time `json:"lastDownloadedAt,omitempty"`
 	PURL           string     `json:"purl,omitempty"`
 	Hold           bool       `json:"-"`
+	// InRelease is set for artifacts a virtual repository release references.
+	InRelease bool `json:"-"`
 	// Meta is the artifact's metadata, for format planners.
 	Meta json.RawMessage `json:"-"`
 }

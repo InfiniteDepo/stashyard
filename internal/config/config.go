@@ -85,6 +85,24 @@ type Trivy struct {
 	Timeout time.Duration `yaml:"timeout"`
 	// RescanAfter is how long a scan stands before a pull rescans the image in the background.
 	RescanAfter time.Duration `yaml:"rescanAfter"`
+	// Archives configures optional content scans of package archives (docs/vulnerabilities.md).
+	Archives TrivyArchives `yaml:"archives"`
+}
+
+// TrivyArchives configures content scans of package archives (npm tarballs, jars, wheels, gems and others) with
+// trivy rootfs on their safely extracted files.
+type TrivyArchives struct {
+	// Enabled scans package archives before they are first served. It needs Trivy (path).
+	Enabled bool `yaml:"enabled"`
+	// MaxSize caps the archive, in bytes. Larger archives are not scanned, which the policy counts as a violation.
+	MaxSize int64 `yaml:"maxSize"`
+	// MaxExtractedSize caps the extracted files in total, in bytes, against zip and gzip bombs.
+	MaxExtractedSize int64 `yaml:"maxExtractedSize"`
+	// MaxFiles caps the number of entries in an archive.
+	MaxFiles int `yaml:"maxFiles"`
+	// TempDir holds each archive being scanned and its extracted files; empty means the system's temporary
+	// directory ($TMPDIR).
+	TempDir string `yaml:"tempDir"`
 }
 
 // OSV configures the OSV advisory feeds.
@@ -259,7 +277,10 @@ func Default() Config {
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
 			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: slices.Clone(vuln.DefaultFeeds), RefreshInterval: time.Hour},
-			Trivy:                Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL},
+			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
+				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
+				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,
+			}},
 		},
 	}
 }
@@ -390,6 +411,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"SMTP_USERNAME":           &cfg.SMTP.Username,
 		"SMTP_PASSWORD":           &cfg.SMTP.Password,
 		"SMTP_FROM":               &cfg.SMTP.From,
+		"TRIVY_ARCHIVE_TEMP_DIR":  &cfg.Vulnerabilities.Trivy.Archives.TempDir,
 	}
 	for key, dst := range strs {
 		v, ok, err := lookupWithFile(lookup, EnvPrefix+key)
@@ -405,6 +427,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"DATABASE_AUTO_MIGRATE":    &cfg.Database.AutoMigrate,
 		"S3_USE_PATH_STYLE":        &cfg.Storage.S3.UsePathStyle,
 		"TRIVY_OFFLINE":            &cfg.Vulnerabilities.Trivy.Offline,
+		"TRIVY_SCAN_ARCHIVES":      &cfg.Vulnerabilities.Trivy.Archives.Enabled,
 		"AZURE_CREATE_CONTAINER":   &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":      &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING": &cfg.Auth.Tokens.AllowNonExpiring,
@@ -429,9 +452,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	ints := map[string]*int{
-		"JOBS_WORKERS":    &cfg.Jobs.Workers,
-		"REMOTE_ATTEMPTS": &cfg.Remote.Attempts,
-		"SMTP_PORT":       &cfg.SMTP.Port,
+		"JOBS_WORKERS":            &cfg.Jobs.Workers,
+		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
+		"SMTP_PORT":               &cfg.SMTP.Port,
+		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
 	}
 	for key, dst := range ints {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -440,12 +464,19 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
-	if v, ok := lookup(EnvPrefix + "REMOTE_MAX_LFS_OBJECT_SIZE"); ok {
-		n, err := repo.ParseByteSize(v)
-		if err != nil {
-			return fmt.Errorf("%sREMOTE_MAX_LFS_OBJECT_SIZE: %w", EnvPrefix, err)
+	sizes := map[string]*int64{
+		"REMOTE_MAX_LFS_OBJECT_SIZE":       &cfg.Remote.MaxLFSObjectSize,
+		"TRIVY_ARCHIVE_MAX_SIZE":           &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE": &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+	}
+	for key, dst := range sizes {
+		if v, ok := lookup(EnvPrefix + key); ok {
+			n, err := repo.ParseByteSize(v)
+			if err != nil {
+				return fmt.Errorf("%s%s: %w", EnvPrefix, key, err)
+			}
+			*dst = int64(n)
 		}
-		cfg.Remote.MaxLFSObjectSize = int64(n)
 	}
 	if v, ok := lookup(EnvPrefix + "DATABASE_MAX_CONNS"); ok {
 		if _, err := fmt.Sscanf(v, "%d", &cfg.Database.MaxConns); err != nil {
@@ -646,6 +677,14 @@ func (c Config) Validate() error {
 	}
 	if v.OSV.RefreshInterval < 5*time.Minute {
 		errs = append(errs, errors.New("vulnerabilities.osv.refreshInterval must be at least 5m"))
+	}
+	if ar := v.Trivy.Archives; ar.Enabled {
+		if v.Trivy.Path == "" {
+			errs = append(errs, errors.New("vulnerabilities.trivy.archives.enabled needs vulnerabilities.trivy.path"))
+		}
+		if ar.MaxSize <= 0 || ar.MaxExtractedSize <= 0 || ar.MaxFiles < 1 {
+			errs = append(errs, errors.New("vulnerabilities.trivy.archives: maxSize, maxExtractedSize and maxFiles must be positive"))
+		}
 	}
 	if t := v.Trivy; t.Path != "" {
 		if t.Timeout <= 0 || t.RescanAfter < time.Minute {

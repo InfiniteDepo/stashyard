@@ -105,6 +105,10 @@ var routeMatrix = map[string]matrixRoute{
 	"POST /api/v1/repositories/{name}/trash/restore":        {class: repoManage},
 	"PUT /api/v1/repositories/{name}/legal-hold":            {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
 	"DELETE /api/v1/repositories/{name}/legal-hold":         {class: repoManage, path: "/api/v1/repositories/priv/legal-hold?path=f.txt"},
+	"GET /api/v1/repositories/{name}/releases":              {class: repoRead},
+	"POST /api/v1/repositories/{name}/releases":             {class: repoManage},
+	"GET /api/v1/repositories/{name}/releases/{release}":    {class: repoRead, path: "/api/v1/repositories/priv/releases/1.0"},
+	"DELETE /api/v1/repositories/{name}/releases/{release}": {class: repoManage, path: "/api/v1/repositories/priv/releases/1.0"},
 	"PUT /api/v1/repositories/{name}":                       {class: repoManage},
 	"DELETE /api/v1/repositories/{name}":                    {class: repoManage, adminPath: "/api/v1/repositories/scratch"},
 

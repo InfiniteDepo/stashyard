@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -36,6 +37,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
+	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -222,11 +224,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			}
 			return name, a.Auth.ClientIP(r)
 		},
-		Changed:     func() { a.enqueue(vuln.ReevaluateJobKind) },
-		Scanner:     scanner,
-		ScanTTL:     cfg.Vulnerabilities.Trivy.RescanAfter,
-		ScanTimeout: cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
-		Logger:      log,
+		Changed:        func() { a.enqueue(vuln.ReevaluateJobKind) },
+		Scanner:        scanner,
+		ScanTTL:        cfg.Vulnerabilities.Trivy.RescanAfter,
+		ScanTimeout:    cfg.Vulnerabilities.Trivy.Timeout + 5*time.Minute,
+		ArchiveScanner: archiveScanner(cfg.Vulnerabilities.Trivy, a.trivy, log),
+		ArchiveLimits: vuln.ArchiveLimits{
+			MaxSize:          cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+			MaxExtractedSize: cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+			MaxFiles:         cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
+		},
+		ArchiveTempDir: cfg.Vulnerabilities.Trivy.Archives.TempDir,
+		OpenBlob: func(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
+			return a.Blobs.Open(ctx, digest, size, 0, -1)
+		},
+		Logger: log,
 	})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
@@ -300,7 +312,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
-		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup,
+		Releases: release.NewStore(pool), Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
@@ -536,6 +549,19 @@ func (a *App) refreshTrivy(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// archiveScanner returns the scanner for package archives: this node's Trivy, when archive scans are on.
+func archiveScanner(t config.Trivy, trivy *vuln.Trivy, log *slog.Logger) vuln.ArchiveScanner {
+	if !t.Archives.Enabled {
+		return nil
+	}
+	if trivy == nil {
+		log.Warn("package archives are not content-scanned: vulnerabilities.trivy.archives.enabled needs Trivy " +
+			"(vulnerabilities.trivy.path)")
+		return nil
+	}
+	return trivy
 }
 
 // imageScanner returns the configured container image scanner, or nil (with a warning) when there is none.
