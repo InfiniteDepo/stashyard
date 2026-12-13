@@ -60,6 +60,18 @@ func ReadOnly(err error) bool {
 // ServerGone reports whether err says the connection to the database server was lost, or the server is shutting
 // down, restarting or not yet accepting connections: what a failover or a restart looks like from a node.
 func ServerGone(err error) bool {
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		// No server could be used: down, starting, refusing sessions, or only standbys (mid-failover). Not when one
+		// refused the credentials or the database: that is configuration, and pgx stops trying other hosts too.
+		for _, e := range pgErrors(err) {
+			switch e.Code {
+			case "28P01", "3D000", "42501": // invalid_password, invalid_catalog_name, insufficient_privilege
+				return false
+			}
+		}
+		return true
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
@@ -67,10 +79,6 @@ func ServerGone(err error) bool {
 			return true
 		}
 		return len(pgErr.Code) == 5 && pgErr.Code[:2] == "08" // connection_exception
-	}
-	var connectErr *pgconn.ConnectError
-	if errors.As(err, &connectErr) {
-		return true
 	}
 	// Only errors from the driver: an object store's network error is not a database failover.
 	var fromDriver interface{ SafeToRetry() bool }
@@ -81,6 +89,28 @@ func ServerGone(err error) bool {
 	return errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &netErr) && !netErr.Timeout())
+}
+
+// pgErrors returns every server error in err's tree: a failed connection to several hosts joins one error per
+// host.
+func pgErrors(err error) []*pgconn.PgError {
+	if err == nil {
+		return nil
+	}
+	if e, ok := err.(*pgconn.PgError); ok { //nolint:errorlint // walking the tree by hand, including joined errors
+		return []*pgconn.PgError{e}
+	}
+	switch u := err.(type) { //nolint:errorlint // walking the tree by hand, including joined errors
+	case interface{ Unwrap() []error }:
+		var all []*pgconn.PgError
+		for _, e := range u.Unwrap() {
+			all = append(all, pgErrors(e)...)
+		}
+		return all
+	case interface{ Unwrap() error }:
+		return pgErrors(u.Unwrap())
+	}
+	return nil
 }
 
 // retryable reports whether work that failed with err committed nothing and may be run again on another

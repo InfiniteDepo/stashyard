@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
@@ -337,5 +338,24 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 		t.Errorf("target_session_attrs=any: %v", err)
 	} else {
 		pool.Close()
+	}
+}
+
+// TestConnectErrors: a failed connection is retried when no server could be used (refused, only standbys), not
+// when a server refused the credentials.
+func TestConnectErrors(t *testing.T) {
+	ctx := context.Background()
+	_, err := pgx.Connect(ctx, "postgres://stashyard@127.0.0.1:1,127.0.0.1:2/stashyard?connect_timeout=5")
+	if err == nil || !db.ServerGone(err) || !db.Retryable(err) {
+		t.Errorf("both hosts refuse: %v, retryable %v", err, db.Retryable(err))
+	}
+	u, err := url.Parse(dbtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(u.User.Username(), "wrong-password")
+	_, err = pgx.Connect(ctx, u.String())
+	if err == nil || db.ServerGone(err) || db.Retryable(err) {
+		t.Errorf("wrong password: %v, retryable %v", err, db.Retryable(err))
 	}
 }
