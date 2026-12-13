@@ -1090,6 +1090,7 @@ paths:
   /api/v1/vulnerabilities/events/summary:
     get:
       summary: Counts of blocked and reported downloads per hour or day
+      description: Buckets are UTC hours or days, oldest first; hours and days without events are left out.
       parameters:
         - {name: repository, in: query, schema: {type: string}}
         - {name: interval, in: query, schema: {type: string, enum: [hour, day], default: day}}
