@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
@@ -130,5 +133,105 @@ func TestReleasesProtectArtifacts(t *testing.T) {
 		case !errors.Is(createErr, artifact.ErrNotFound) || deleteErr != nil:
 			t.Fatalf("round %d: create = %v, delete = %v", i, createErr, deleteErr)
 		}
+	}
+}
+
+// fixture is a virtual repository and a member holding the given paths, each with its own content.
+func fixture(t *testing.T, paths ...string) (context.Context, *pgxpool.Pool, *release.Store, *blob.Store, *artifact.Store, int64, func(string) release.Pin) {
+	t.Helper()
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	arts := artifact.NewStore(pool, blobs, slog.New(slog.DiscardHandler))
+	var virt, lib int64
+	if err := pool.QueryRow(ctx, `INSERT INTO repositories (name, format, kind) VALUES ('v', 'generic', 'virtual') RETURNING id`).Scan(&virt); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO repositories (name, format, kind) VALUES ('lib', 'generic', 'local') RETURNING id`).Scan(&lib); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		u, err := blobs.Ingest(ctx, strings.NewReader("content of "+p), blob.Expect{Size: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := arts.Put(ctx, lib, p, u, artifact.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ctx, pool, release.NewStore(pool), blobs, arts, virt,
+		func(p string) release.Pin { return release.Pin{RepositoryID: lib, Repository: "lib", Path: p} }
+}
+
+// TestConcurrentReleasesDoNotDeadlock creates and deletes releases of the same artifacts, listed in opposite orders,
+// at once: rows are locked in one order, so every call succeeds instead of failing with a deadlock.
+func TestConcurrentReleasesDoNotDeadlock(t *testing.T) {
+	paths := []string{"a", "b", "c", "d", "e", "f"}
+	ctx, _, s, _, _, virt, pin := fixture(t, paths...)
+	forward, backward := make([]release.Pin, len(paths)), make([]release.Pin, len(paths))
+	for i, p := range paths {
+		forward[i], backward[len(paths)-1-i] = pin(p), pin(p)
+	}
+	for round := range 10 {
+		var wg sync.WaitGroup
+		errs := make([]error, 8)
+		for i := range errs {
+			pins := forward
+			if i%2 == 1 {
+				pins = backward
+			}
+			name := "r" + string(rune('a'+round)) + string(rune('a'+i))
+			wg.Go(func() {
+				if _, err := s.Create(ctx, virt, "v", name, "", "tester", pins); err != nil {
+					errs[i] = err
+					return
+				}
+				errs[i] = s.Delete(ctx, virt, "v", name)
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d, call %d: %v", round, i, err)
+			}
+		}
+	}
+}
+
+// TestReleasedBlobSurvivesGC: a release pins content, so its blob is kept even if nothing else refers to it.
+func TestReleasedBlobSurvivesGC(t *testing.T) {
+	ctx, pool, s, blobs, arts, virt, pin := fixture(t, "a")
+	a, err := arts.Get(ctx, pin("a").RepositoryID, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, virt, "v", "1", "", "tester", []release.Pin{pin("a")}); err != nil {
+		t.Fatal(err)
+	}
+	// Only the release refers to the blob now (the protected artifact row is gone some other way, for example a
+	// manual repair).
+	if _, err := pool.Exec(ctx, "DELETE FROM artifacts WHERE id = $1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE blobs SET touched_at = now() - interval '1 year'"); err != nil {
+		t.Fatal(err)
+	}
+	gc := func() {
+		t.Helper()
+		if _, err := blobs.GC(ctx, blob.GCOptions{Grace: time.Hour}, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gc()
+	if ok, err := blobs.Exists(ctx, a.Digest); err != nil || !ok {
+		t.Fatalf("the released blob was collected: %v, %v", ok, err)
+	}
+	if err := s.Delete(ctx, virt, "v", "1"); err != nil {
+		t.Fatal(err)
+	}
+	gc()
+	if ok, err := blobs.Exists(ctx, a.Digest); err != nil || ok {
+		t.Errorf("the blob outlived its release: %v, %v", ok, err)
 	}
 }

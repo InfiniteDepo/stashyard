@@ -107,3 +107,22 @@ func TestVirtualReleases(t *testing.T) {
 		t.Errorf("audit = %+v", audit)
 	}
 }
+
+// TestReleaseRefusesMaintainedMetadata: metadata the server generates or refreshes changes as the repository does,
+// so a release cannot pin it.
+func TestReleaseRefusesMaintainedMetadata(t *testing.T) {
+	n := cluster(t, 1)[0].url
+	createRepo(t, n, `{"name":"mvn","format":"maven","kind":"local"}`)
+	createRepo(t, n, `{"name":"mvnv","format":"maven","kind":"virtual","virtual":{"members":["mvn"]}}`)
+	mustDo(t, 201, "PUT", n+"/maven/mvn/org/example/lib/1.0/lib-1.0.jar", "jar", admin)
+	// Group metadata (plugin prefixes) is the uploaded metadata the repository stores.
+	meta := `<metadata><plugins><plugin><name>Example</name><prefix>example</prefix><artifactId>example-maven-plugin</artifactId></plugin></plugins></metadata>`
+	mustDo(t, 201, "PUT", n+"/maven/mvn/org/example/maven-metadata.xml", meta, admin)
+	r := mustDo(t, 400, "POST", n+"/api/v1/repositories/mvnv/releases", `{"name":"1.0","artifacts":[
+		{"path":"org/example/lib/1.0/lib-1.0.jar"},{"path":"org/example/maven-metadata.xml"}]}`, admin)
+	if !strings.Contains(string(r.body), "mvn/org/example/maven-metadata.xml is metadata the server maintains") {
+		t.Errorf("refusal = %s", r.body)
+	}
+	mustDo(t, 201, "POST", n+"/api/v1/repositories/mvnv/releases", `{"name":"1.0","artifacts":[
+		{"path":"org/example/lib/1.0/lib-1.0.jar"}]}`, admin)
+}

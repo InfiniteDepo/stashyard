@@ -8,10 +8,13 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,8 +22,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 )
+
+// A release keeps the blobs it pinned: garbage collection never deletes one a release refers to, even if the
+// artifact row went some other way.
+func init() {
+	blob.ReferenceChecks = append(blob.ReferenceChecks,
+		"EXISTS (SELECT 1 FROM virtual_release_artifacts WHERE blob_digest = $1)")
+}
 
 // MaxArtifacts caps the artifacts in one release.
 const MaxArtifacts = 10_000
@@ -80,6 +91,13 @@ func (s *Store) Create(ctx context.Context, virtID int64, virtName, name, descri
 		return nil, fmt.Errorf("%w: a release holds 1-%d artifacts", httpx.ErrBadRequest, MaxArtifacts)
 	}
 	rel := &Release{Repository: virtName, Name: name, Description: description, CreatedBy: by, Artifacts: []Item{}}
+	// Rows are locked in one order, by repository and path, everywhere they are locked several at a time (here, in
+	// Delete and in cleanup's delete batches), so concurrent creates and deletes wait for each other instead of
+	// deadlocking.
+	pins = slices.Clone(pins)
+	slices.SortFunc(pins, func(a, b Pin) int {
+		return cmp.Or(cmp.Compare(a.RepositoryID, b.RepositoryID), strings.Compare(a.Path, b.Path))
+	})
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Share-lock the repositories involved, as a legal hold does: a concurrent repository delete, which
 		// checks for releases under an exclusive lock, either sees this release or runs first.
@@ -195,6 +213,12 @@ func (s *Store) Delete(ctx context.Context, virtID int64, virtName, name string)
 			return fmt.Errorf("%w %s of %s", ErrNotFound, name, virtName)
 		}
 		if err != nil {
+			return err
+		}
+		// Lock the referenced rows in the order Create does.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts a JOIN virtual_release_artifacts i
+			ON a.repository_id = i.repository_id AND a.path = i.path
+			WHERE i.release_id = $1 ORDER BY a.repository_id, a.path FOR UPDATE OF a`, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE artifacts a SET release_refs = a.release_refs - 1

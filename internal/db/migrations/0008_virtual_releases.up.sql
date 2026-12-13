@@ -23,6 +23,8 @@ CREATE TABLE virtual_release_artifacts (
     PRIMARY KEY (release_id, repository_id, path)
 );
 CREATE INDEX virtual_release_artifacts_artifact ON virtual_release_artifacts (repository_id, path);
+-- Blob garbage collection keeps every blob a release pins.
+CREATE INDEX virtual_release_artifacts_blob ON virtual_release_artifacts (blob_digest);
 
 -- How many releases reference each artifact. Like legal_hold it is a column of the row itself, so a delete or an
 -- overwrite racing a new release re-reads it under the row lock and never removes a referenced artifact.

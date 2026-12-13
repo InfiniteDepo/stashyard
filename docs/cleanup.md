@@ -107,6 +107,12 @@ digits and `. _ + -`. Creating one needs `manage` on the whole virtual repositor
 member, as a legal hold does; listing needs `read` on the virtual repository, and deleting `manage` on it. Both are
 in the audit log (`release.create`, `release.delete`).
 
+Metadata the server generates or refreshes itself, such as a Maven `maven-metadata.xml` or a remote's cached
+indexes, cannot be pinned (`400 Bad Request`): it changes as the repository does. A release's pins stay with the
+member they were made in: removing that member from the virtual repository leaves the release, and its protection of
+the member's artifacts, in place until the release is deleted. The blobs a release pins are also kept from garbage
+collection while it exists.
+
 ## Preview, run, restore
 
 ```sh

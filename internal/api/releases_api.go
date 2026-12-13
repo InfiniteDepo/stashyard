@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -107,6 +110,7 @@ func (a *api) createRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pins := make([]release.Pin, 0, len(req.Artifacts))
+	paths := map[*repo.Repository][]string{}
 	for _, item := range req.Artifacts {
 		if err := artifact.ValidatePath(item.Path); err != nil {
 			a.fail(w, err)
@@ -121,6 +125,22 @@ func (a *api) createRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pins = append(pins, release.Pin{RepositoryID: m.ID, Repository: m.Name, Path: item.Path})
+		paths[m] = append(paths[m], item.Path)
+	}
+	// Metadata the server generates or refreshes (indexes, a remote's cached documents) changes under a pin: it
+	// cannot be released.
+	for m, ps := range paths {
+		maintained, err := cleanup.Maintained(r.Context(), a.Pool, m, ps)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		if len(maintained) > 0 {
+			bad := slices.Sorted(maps.Keys(maintained))
+			a.fail(w, fmt.Errorf("%w: %s/%s is metadata the server maintains (%s), not an artifact a release can pin",
+				httpx.ErrBadRequest, m.Name, bad[0], maintained[bad[0]]))
+			return
+		}
 	}
 	rel, err := a.Releases.Create(r.Context(), rp.ID, rp.Name, req.Name, req.Description, a.Auth.Actor(r), pins)
 	if err != nil {

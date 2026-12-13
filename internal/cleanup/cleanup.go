@@ -113,10 +113,11 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 	return &Service{pool: pool, repos: repos, audit: opts.Audit, log: opts.Logger, kick: opts.Kick, now: opts.Now}
 }
 
-// load reads every artifact of the repository, ordered by id.
-func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
+// load reads the artifacts of the repository, ordered by id: every one, or those at paths if it is not nil.
+func load(ctx context.Context, q db.Conn, repoID int64, paths []string) ([]Item, error) {
 	rows, err := q.Query(ctx, `SELECT id, path, blob_digest, size, updated_at, last_downloaded_at, coalesce(purl, ''),
-		legal_hold, release_refs > 0, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts WHERE repository_id = $1 ORDER BY id`, repoID)
+		legal_hold, release_refs > 0, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts
+		WHERE repository_id = $1 AND ($2::text[] IS NULL OR path = ANY($2)) ORDER BY id`, repoID, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +134,7 @@ func load(ctx context.Context, q db.Conn, repoID int64) ([]Item, error) {
 }
 
 func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *repo.CleanupPolicy) (*Plan, error) {
-	items, err := load(ctx, q, rp.ID)
+	items, err := load(ctx, q, rp.ID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -143,17 +144,8 @@ func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *r
 			external[it.ID] = ProtectRelease
 		}
 	}
-	protectorsMu.RLock()
-	ps := protectors[rp.Format]
-	protectorsMu.RUnlock()
-	for _, prot := range ps {
-		m, err := prot(ctx, q, rp, items)
-		if err != nil {
-			return nil, err
-		}
-		for id, why := range m {
-			external[id] = why
-		}
+	if err := protect(ctx, q, rp, items, external); err != nil {
+		return nil, err
 	}
 	protectorsMu.RLock()
 	planner := planners[rp.Format]
@@ -162,6 +154,43 @@ func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *r
 		return planner(p, items, external, s.now()), nil
 	}
 	return Compute(p, items, external, s.now()), nil
+}
+
+// protect adds the protections of the format's protectors to external.
+func protect(ctx context.Context, q db.Conn, rp *repo.Repository, items []Item, external map[int64]string) error {
+	protectorsMu.RLock()
+	ps := protectors[rp.Format]
+	protectorsMu.RUnlock()
+	for _, prot := range ps {
+		m, err := prot(ctx, q, rp, items)
+		if err != nil {
+			return err
+		}
+		for id, why := range m {
+			external[id] = why
+		}
+	}
+	return nil
+}
+
+// Maintained returns, of the artifacts at paths in rp, those the server generates or refreshes itself (metadata a
+// format's protectors keep from cleanup, such as a remote's cached indexes), by path, with the protector's reason.
+func Maintained(ctx context.Context, q db.Conn, rp *repo.Repository, paths []string) (map[string]string, error) {
+	items, err := load(ctx, q, rp.ID, paths)
+	if err != nil {
+		return nil, err
+	}
+	external := map[int64]string{}
+	if err := protect(ctx, q, rp, items, external); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, it := range items {
+		if why, ok := external[it.ID]; ok {
+			out[it.Path] = why
+		}
+	}
+	return out, nil
 }
 
 // Preview is a dry run: what the next run would delete and the space it would free.
@@ -407,6 +436,13 @@ func (s *Service) deleteBatch(ctx context.Context, conn *pgxpool.Conn, rp *repo.
 	var deleted []int64
 	var bytes int64
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// Lock the rows by path first, the order a release locks the rows it pins, so a release created now and
+		// this batch wait for each other instead of deadlocking. The delete below then sees any release committed
+		// meanwhile.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts WHERE id = ANY($1) AND repository_id = $2
+			ORDER BY path FOR UPDATE`, ids, rp.ID); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `WITH c AS (
 				SELECT * FROM unnest($1::bigint[], $2::timestamptz[], $3::text[], $4::text[]) AS c(id, updated, digest, rule)
 			), d AS (

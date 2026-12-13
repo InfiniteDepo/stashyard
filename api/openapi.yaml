@@ -1183,7 +1183,8 @@ paths:
       description: >-
         Each path is looked up in the members in order, nested virtual repositories included, unless repository
         names the member. Referenced artifacts are protected from cleanup, deletion and overwrites, and their
-        repositories from deletion, until the release is deleted.
+        repositories from deletion, until the release is deleted. Metadata the server maintains (indexes, a
+        remote's cached documents) cannot be pinned (400).
       requestBody:
         required: true
         content:
@@ -1223,6 +1224,7 @@ paths:
       summary: Delete a release, lifting its protection (manage on the repository)
       responses:
         "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
   /generic/{repo}/{path}:
     parameters:
