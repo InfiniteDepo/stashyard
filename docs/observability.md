@@ -160,6 +160,18 @@ Copies of uploads to export targets ([Export uploads to Azure Blob or S3](how-to
 attempt is counted as `failed` by the node that re-claims it (it is marked failed without another attempt), and
 `lease_lost` by a node that stopped an export because its lease was taken over or could not be renewed.
 
+### Webhooks
+
+Deliveries of repository events to webhooks ([Send repository events to webhooks](how-to/webhooks.md)).
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_webhook_deliveries_total` | counter | `result` (`succeeded`, `retry`, `failed`, `released`, `lease_lost`) |
+| `stashyard_webhook_queue_depth` | gauge | `state` (`pending`: waiting, running or to be retried; `failed`: out of attempts, kept in the delivery log until pruned) |
+| `stashyard_webhook_lag_seconds` | gauge | age of the oldest pending delivery (0 when none) |
+
+`stashyard_webhook_deliveries_total` counts attempts on the node that made them, like `stashyard_exports_total`.
+
 ### Nodes and runtime
 
 | Metric | Type | Labels |
@@ -174,11 +186,12 @@ attempt is counted as `failed` by the node that re-claims it (it is marked faile
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
-The job queue, export queue, storage and repository gauges describe the whole cluster: every node reports the same values,
+The job queue, export and webhook queues, storage and repository gauges describe the whole cluster: every node reports the same values,
 read from the database in the background about every 5 minutes (never during a scrape, since it scans the artifact
 and job tables), and appear after a node's first read. Aggregate them with `max`, not `sum`.
-`stashyard_jobs_oldest_queued_seconds` and `stashyard_export_lag_seconds` are computed at scrape time from the
-last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a lag that keeps growing.
+`stashyard_jobs_oldest_queued_seconds`, `stashyard_export_lag_seconds` and `stashyard_webhook_lag_seconds` are
+computed at scrape time from the last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a
+lag that keeps growing; for webhooks, on `increase(stashyard_webhook_deliveries_total{result="failed"}[1h]) > 0`.
 
 ## Grafana dashboard
 

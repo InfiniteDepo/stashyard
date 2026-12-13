@@ -33,6 +33,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/vuln"
+	"github.com/infinitedepo/stashyard/internal/webhook"
 )
 
 // GCJobKind is the job that runs blob garbage collection.
@@ -59,6 +60,8 @@ type Deps struct {
 	Releases *release.Store
 	// Exports reports and retries exports to export targets; nil leaves out its endpoints.
 	Exports *export.Service
+	// Webhooks stores webhooks and their delivery logs; nil leaves out their endpoints.
+	Webhooks *webhook.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens is the API key lifetime policy.
@@ -91,6 +94,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerCleanup(mux)
 	a.registerReleases(mux)
 	a.registerExports(mux)
+	a.registerWebhooks(mux)
 	a.registerSystem(mux)
 	a.registerBrowse(mux)
 	a.registerRequests(mux)

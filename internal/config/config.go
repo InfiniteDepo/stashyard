@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,8 +54,10 @@ type Config struct {
 	Jobs    Jobs    `yaml:"jobs"`
 	// Exports configures the workers that copy uploads to export targets (docs/how-to/export-targets.md).
 	Exports Exports `yaml:"exports"`
-	Remote  Remote  `yaml:"remote"`
-	Apply   Apply   `yaml:"apply"`
+	// Webhooks configures the workers that deliver webhooks (docs/how-to/webhooks.md).
+	Webhooks Webhooks `yaml:"webhooks"`
+	Remote   Remote   `yaml:"remote"`
+	Apply    Apply    `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
@@ -256,6 +259,39 @@ type Exports struct {
 	Lease time.Duration `yaml:"lease"`
 }
 
+// Webhooks configures webhook delivery on this node.
+type Webhooks struct {
+	// Workers is the number of deliveries made at once on this node; 0 leaves delivering to the other nodes.
+	Workers int `yaml:"workers"`
+	// MaxAttempts is how often a delivery is tried before it is marked failed.
+	MaxAttempts int `yaml:"maxAttempts"`
+	// Backoff is the delay before the first retry, doubled for each later one up to MaxBackoff, with jitter.
+	Backoff    time.Duration `yaml:"backoff"`
+	MaxBackoff time.Duration `yaml:"maxBackoff"`
+	// Timeout bounds one delivery attempt.
+	Timeout time.Duration `yaml:"timeout"`
+	// Lease is how long a node may go silent before another node takes over its running deliveries.
+	Lease time.Duration `yaml:"lease"`
+	// Retention is how long finished deliveries stay in the delivery log.
+	Retention time.Duration `yaml:"retention"`
+	// AllowedNetworks are CIDR networks webhooks may reach although they are blocked by default: loopback,
+	// link-local (cloud metadata), private and other non-public addresses.
+	AllowedNetworks []string `yaml:"allowedNetworks"`
+}
+
+// Networks parses AllowedNetworks.
+func (w Webhooks) Networks() ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(w.AllowedNetworks))
+	for _, s := range w.AllowedNetworks {
+		p, err := netip.ParsePrefix(strings.TrimSpace(s))
+		if err != nil {
+			return nil, fmt.Errorf("webhooks.allowedNetworks: %q is not a CIDR network", s)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
 // Remote configures upstream downloads.
 type Remote struct {
 	Timeout      time.Duration `yaml:"timeout"`
@@ -289,6 +325,8 @@ func Default() Config {
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
 			Lease: time.Minute},
+		Webhooks: Webhooks{Workers: 2, MaxAttempts: 10, Backoff: 10 * time.Second, MaxBackoff: time.Hour,
+			Timeout: 10 * time.Second, Lease: time.Minute, Retention: 30 * 24 * time.Hour},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
@@ -472,6 +510,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"JOBS_WORKERS":            &cfg.Jobs.Workers,
 		"EXPORT_WORKERS":          &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":     &cfg.Exports.MaxAttempts,
+		"WEBHOOK_WORKERS":         &cfg.Webhooks.Workers,
+		"WEBHOOK_MAX_ATTEMPTS":    &cfg.Webhooks.MaxAttempts,
 		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
 		"SMTP_PORT":               &cfg.SMTP.Port,
 		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
@@ -504,8 +544,9 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	lists := map[string]*[]string{
-		"OSV_FEEDS":       &cfg.Vulnerabilities.OSV.Feeds,
-		"VULN_SEVERITIES": &cfg.Vulnerabilities.Policy.Severities,
+		"OSV_FEEDS":                &cfg.Vulnerabilities.OSV.Feeds,
+		"VULN_SEVERITIES":          &cfg.Vulnerabilities.Policy.Severities,
+		"WEBHOOK_ALLOWED_NETWORKS": &cfg.Webhooks.AllowedNetworks,
 	}
 	for key, dst := range lists {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -539,6 +580,11 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"EXPORT_BACKOFF":             &cfg.Exports.Backoff,
 		"EXPORT_MAX_BACKOFF":         &cfg.Exports.MaxBackoff,
 		"EXPORT_LEASE":               &cfg.Exports.Lease,
+		"WEBHOOK_BACKOFF":            &cfg.Webhooks.Backoff,
+		"WEBHOOK_MAX_BACKOFF":        &cfg.Webhooks.MaxBackoff,
+		"WEBHOOK_TIMEOUT":            &cfg.Webhooks.Timeout,
+		"WEBHOOK_LEASE":              &cfg.Webhooks.Lease,
+		"WEBHOOK_RETENTION":          &cfg.Webhooks.Retention,
 		"GC_GRACE":                   &cfg.GC.Grace,
 		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
 		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
@@ -662,6 +708,15 @@ func (c Config) Validate() error {
 	if e := c.Exports; e.Workers < 0 || e.MaxAttempts < 1 || e.Backoff <= 0 || e.MaxBackoff < e.Backoff || e.Lease < time.Second {
 		errs = append(errs, errors.New("exports.workers must not be negative, exports.maxAttempts must be at least 1, "+
 			"exports.backoff positive and at most exports.maxBackoff, and exports.lease at least 1s"))
+	}
+	if w := c.Webhooks; w.Workers < 0 || w.MaxAttempts < 1 || w.Backoff <= 0 || w.MaxBackoff < w.Backoff ||
+		w.Timeout <= 0 || w.Lease < time.Second || w.Retention < time.Hour {
+		errs = append(errs, errors.New("webhooks.workers must not be negative, webhooks.maxAttempts must be at least 1, "+
+			"webhooks.backoff positive and at most webhooks.maxBackoff, webhooks.timeout positive, webhooks.lease at "+
+			"least 1s and webhooks.retention at least 1h"))
+	}
+	if _, err := c.Webhooks.Networks(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {
 		errs = append(errs, errors.New("remote.timeout and remote.stallTimeout must be positive and remote.attempts at least 1"))
