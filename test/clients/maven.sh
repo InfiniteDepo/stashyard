@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Real-client Maven and Gradle tests against the compose stack (make compose-up): mvn deploying a release and
-# snapshot builds, a redeploy refused, resolving them with dependencies and plugins from Maven Central through the
-# remote; Gradle publishing through the virtual repository and resolving a plugin from the Gradle Plugin Portal.
+# snapshot builds, a redeploy refused, resolving them with a dependency (commons-lang3) through the Maven Central
+# remote; Gradle publishing through the virtual repository and resolving a plugin (com.github.ben-manes.versions)
+# through the Gradle Plugin Portal remote. The upstreams are local repositories seeded with commons-lang3 3.17.0 and
+# the plugin 0.52.0, Maven's own plugins coming from Maven Central directly, or Maven Central (for Maven's plugins
+# too) and the Gradle Plugin Portal with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/maven.sh
 set -eu
@@ -20,15 +23,35 @@ repo() {
 }
 repo '{"name":"maven-releases","format":"maven","kind":"local","local":{"versionPolicy":"releases"}}'
 repo '{"name":"maven-snapshots","format":"maven","kind":"local","local":{"versionPolicy":"snapshots"}}'
-repo '{"name":"maven-central","format":"maven","kind":"remote","remote":{"url":"https://repo.maven.apache.org/maven2"}}'
-repo '{"name":"gradle-plugins","format":"maven","kind":"remote","remote":{"url":"https://plugins.gradle.org/m2"}}'
+. "$(dirname "$0")/upstream.sh"
+REMOTE=$(remote_of maven maven-central-upstream https://repo.maven.apache.org/maven2)
+repo "{\"name\":\"maven-central\",\"format\":\"maven\",\"kind\":\"remote\",\"remote\":$REMOTE}"
+REMOTE=$(remote_of maven gradle-plugins-upstream https://plugins.gradle.org/m2)
+repo "{\"name\":\"gradle-plugins\",\"format\":\"maven\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 # Maven's and Gradle's own plugins depend on libraries with known vulnerabilities, so the repository the builds use
 # reports them instead of blocking (the gate itself is covered by internal/app/maven_test.go).
 repo '{"name":"maven","format":"maven","kind":"virtual","virtual":{"members":["maven-releases","maven-snapshots","maven-central","gradle-plugins"],"defaultDeploy":"maven-releases"},"vulnerabilities":{"mode":"report-only"}}'
 
 echo "== Maven"
-docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" "$MAVEN" sh -eu -c '
+docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" -e UPSTREAM="$UPSTREAM" "$MAVEN" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Hermetic, Maven'"'"'s own plugins (tools of the build) come from Maven Central directly, past the mirror.
+MIRROROF="*" TOOLS=
+if [ "$UPSTREAM" = hermetic ]; then
+	MIRROROF="*,!maven-tools"
+	TOOLS="<pluginRepositories><pluginRepository><id>maven-tools</id><url>https://repo.maven.apache.org/maven2</url></pluginRepository></pluginRepositories>"
+	if ! curl -fs -o /dev/null -u "admin:$TOKEN" "$API/maven/maven-central-upstream/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.pom"; then
+		echo "-- seed the upstream with commons-lang3 3.17.0"
+		mkdir -p /tmp/lang3/org/apache/commons/lang3 && cd /tmp/lang3
+		echo "package org.apache.commons.lang3; public class StringUtils { public static String repeat(String s, int n) { return s.repeat(n); } }" \
+			> org/apache/commons/lang3/StringUtils.java
+		javac --release 17 org/apache/commons/lang3/StringUtils.java && jar cf lang3.jar org/apache/commons/lang3/StringUtils.class
+		echo "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.17.0</version></project>" > lang3.pom
+		for f in pom jar; do
+			curl -fsS -u "admin:$TOKEN" -T "lang3.$f" "$API/maven/maven-central-upstream/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.$f"
+		done
+	fi
+fi
 mkdir -p ~/.m2
 cat > ~/.m2/settings.xml <<EOF
 <settings>
@@ -36,7 +59,7 @@ cat > ~/.m2/settings.xml <<EOF
     <server><id>stashyard</id><username>admin</username><password>$TOKEN</password></server>
   </servers>
   <mirrors>
-    <mirror><id>stashyard</id><mirrorOf>*</mirrorOf><url>$API/maven/maven/</url></mirror>
+    <mirror><id>stashyard</id><mirrorOf>$MIRROROF</mirrorOf><url>$API/maven/maven/</url></mirror>
   </mirrors>
   <profiles>
     <profile>
@@ -44,6 +67,7 @@ cat > ~/.m2/settings.xml <<EOF
       <repositories>
         <repository><id>central</id><url>https://central</url><snapshots><enabled>true</enabled></snapshots></repository>
       </repositories>
+      $TOOLS
     </profile>
   </profiles>
   <activeProfiles><activeProfile>snapshots</activeProfile></activeProfiles>
@@ -104,9 +128,25 @@ done
 '
 
 echo "== Gradle"
-docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" "$GRADLE" sh -eu -c '
+docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" -e UPSTREAM="$UPSTREAM" -e GREET="2.0.$(date +%s)" "$GRADLE" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 repo="maven { url = uri(\"$API/maven/maven/\"); isAllowInsecureProtocol = true; credentials { username = \"admin\"; password = \"$TOKEN\" } }"
+MARKER=com/github/ben-manes/versions/com.github.ben-manes.versions.gradle.plugin/0.52.0/com.github.ben-manes.versions.gradle.plugin-0.52.0.pom
+if [ "$UPSTREAM" = hermetic ] && ! curl -fs -o /dev/null -u "admin:$TOKEN" "$API/maven/gradle-plugins-upstream/$MARKER"; then
+	echo "-- seed the upstream with the com.github.ben-manes.versions plugin 0.52.0 (its marker and jar)"
+	mkdir -p /tmp/versions/src/main/java/org/example && cd /tmp/versions
+	echo "rootProject.name = \"gradle-versions-plugin\"" > settings.gradle.kts
+	cat > build.gradle.kts <<EOF
+plugins { \`java-gradle-plugin\`; \`maven-publish\` }
+group = "com.github.ben-manes"
+version = "0.52.0"
+gradlePlugin { plugins { create("versions") { id = "com.github.ben-manes.versions"; implementationClass = "org.example.Versions" } } }
+publishing { repositories { maven { url = uri("$API/maven/gradle-plugins-upstream/"); isAllowInsecureProtocol = true; credentials { username = "admin"; password = "$TOKEN" } } } }
+EOF
+	echo "package org.example; public class Versions implements org.gradle.api.Plugin<org.gradle.api.Project> { public void apply(org.gradle.api.Project p) {} }" \
+		> src/main/java/org/example/Versions.java
+	gradle -q --no-daemon publish
+fi
 mkdir -p /tmp/greet/src/main/java/org/example && cd /tmp/greet
 cat > settings.gradle.kts <<EOF
 pluginManagement { repositories { $repo } }
@@ -116,7 +156,7 @@ EOF
 cat > build.gradle.kts <<EOF
 plugins { \`java-library\`; \`maven-publish\` }
 group = "com.example-org"
-version = "2.0.0"
+version = "$GREET" // a release: a new version on each run
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 publishing {
     publications { create<MavenPublication>("lib") { from(components["java"]) } }
@@ -138,7 +178,7 @@ cat > build.gradle.kts <<EOF
 plugins { application; id("com.github.ben-manes.versions") version "0.52.0" }
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 dependencies {
-    implementation("com.example-org:greet:2.0.0")
+    implementation("com.example-org:greet:$GREET")
     implementation("com.example-org:hello:1.0.0")
 }
 application { mainClass = "org.example.Use" }

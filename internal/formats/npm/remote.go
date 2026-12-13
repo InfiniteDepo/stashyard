@@ -54,21 +54,28 @@ func allowed(cfg *repo.RemoteConfig, name string) bool {
 	return (len(cfg.Include) == 0 || pathmatch.Any(cfg.Include, p)) && !pathmatch.Any(cfg.Exclude, p)
 }
 
-// cachedPackument returns the stored upstream packument of name, if any.
+// cachedPackument returns the stored upstream packument of name, if any: parsed once per node and content (see
+// docCache). The document is shared and must not be modified.
 func (h *handler) cachedPackument(ctx context.Context, rp *repo.Repository, name string) (*artifact.Artifact, *upstreamDoc, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, name+"/"+dirMeta+"/"+filePackument)
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := h.readAll(ctx, a, maxPackument)
+	doc, err := h.docs.get(a.Digest, a.Size, func() (*upstreamDoc, error) {
+		b, err := h.readAll(ctx, a, maxPackument)
+		if err != nil {
+			return nil, err
+		}
+		var doc upstreamDoc
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return nil, err
+		}
+		return &doc, nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	var doc upstreamDoc
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, nil, err
-	}
-	return a, &doc, nil
+	return a, doc, nil
 }
 
 // remoteDoc returns the upstream packument of name: cached, or fetched once across the cluster when missing or

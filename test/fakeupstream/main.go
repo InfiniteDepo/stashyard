@@ -4,6 +4,7 @@
 // per-path request counts over a small control API; Stashyard nodes fetch the files like any upstream.
 //
 //	PUT /_seed/<path>?delay=500ms   store the request body as <path>, served after an optional delay
+//	    &status=204&header=Name:value  ... with another status, and headers (repeatable), as a registry answers
 //	GET /_hits/<path>               number of GET requests for <path>, as plain text
 //	GET /files/<path>               the seeded file (404 if not seeded)
 package main
@@ -20,8 +21,10 @@ import (
 )
 
 type file struct {
-	data  []byte
-	delay time.Duration
+	data   []byte
+	delay  time.Duration
+	status int
+	header http.Header
 }
 
 type server struct {
@@ -46,8 +49,23 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		f := file{data: data, delay: delay, status: http.StatusOK, header: http.Header{}}
+		if st := r.URL.Query().Get("status"); st != "" {
+			if _, err := fmt.Sscan(st, &f.status); err != nil || f.status < 200 || f.status > 599 {
+				http.Error(w, "invalid status", http.StatusBadRequest)
+				return
+			}
+		}
+		for _, h := range r.URL.Query()["header"] {
+			name, value, ok := strings.Cut(h, ":")
+			if !ok || name == "" {
+				http.Error(w, "header must be Name:value", http.StatusBadRequest)
+				return
+			}
+			f.header.Add(name, value)
+		}
 		s.mu.Lock()
-		s.files[p] = file{data: data, delay: delay}
+		s.files[p] = f
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/_hits/"):
@@ -67,7 +85,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		time.Sleep(f.delay)
+		for name, values := range f.header {
+			w.Header()[name] = values
+		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(f.data)))
+		w.WriteHeader(f.status)
 		_, _ = w.Write(f.data)
 	case r.URL.Path == "/healthz":
 		w.WriteHeader(http.StatusOK)

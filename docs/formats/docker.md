@@ -79,6 +79,15 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"acr","format":"
 An ACR admin user still works without `cloudAuth`, as a plain username and password. `AZURE_AUTHORITY_HOST` selects
 a sovereign cloud's Entra ID.
 
+### Tested upstreams
+
+The live upstream tests (`test/live`, run on every pull request) pull real images through a remote and a virtual
+repository, then again with the upstream cut off, from Microsoft Container Registry (`https://mcr.microsoft.com`,
+no authentication), Amazon ECR Public (`https://public.ecr.aws`, an anonymous token; layers come from CloudFront)
+and the GitHub container registry (an anonymous token); Docker Hub runs in the nightly job only, for its rate
+limits. Private ACR and ECR registries through `cloudAuth` are covered by hermetic tests against fake ECR and ACR
+services only: live tests with private-registry credentials are not run yet.
+
 ## Use it
 
 ```sh

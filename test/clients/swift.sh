@@ -6,8 +6,11 @@
 # self-signed certificate that the Swift container trusts. Covered: swift package-registry login and publish
 # through a virtual repository (once: the CLI rebuilds the source archive on each publish, and the zip's
 # timestamps differ, so a second publish is different content; the Go tests cover an unchanged republish); an app
-# depending on the published package and on apple.swift-collections from GitHub (through a remote whose upstream
-# is github.com), resolved, built and run; swift-collections through the remote alone; and a delete.
+# depending on the published package and on apple.swift-collections 1.1.4 from the upstream, resolved, built and
+# run; swift-collections through the remote alone; and a delete. The upstream is a local repository (a package
+# registry) seeded with apple.swift-collections 1.1.4 (a small package of its own, published with the CLI), or
+# GitHub (a remote whose upstream is github.com, serving swift-collections' tags) with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/swift.sh
 set -eu
@@ -28,12 +31,14 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) fail "create repository: HTTP $code" ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"swift-local","format":"swift","kind":"local"}'
-repo '{"name":"swift-remote","format":"swift","kind":"remote","remote":{"url":"https://github.com"}}'
+REMOTE=$(remote_of swift swift-upstream https://github.com)
+repo "{\"name\":\"swift-remote\",\"format\":\"swift\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"swifts","format":"swift","kind":"virtual","virtual":{"members":["swift-local","swift-remote"],"defaultDeploy":"swift-local"}}'
 
 echo "== a TLS proxy for $HOST:$PORT"
-UPSTREAM=$(echo "$API" | sed "s|^[a-z]*://||; s|/.*||")
+BACKEND=$(echo "$API" | sed "s|^[a-z]*://||; s|/.*||")
 mkdir "$WORK/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" -addext "subjectAltName=DNS:$HOST" \
 	-keyout "$WORK/certs/key.pem" -out "$WORK/certs/cert.pem" 2>/dev/null
@@ -48,7 +53,7 @@ http {
 		ssl_certificate /certs/cert.pem;
 		ssl_certificate_key /certs/key.pem;
 		location / {
-			proxy_pass http://$UPSTREAM;
+			proxy_pass http://$BACKEND;
 			proxy_set_header Host \$http_host;
 			proxy_set_header X-Forwarded-Proto https;
 			proxy_buffering off;
@@ -65,7 +70,7 @@ done
 
 VERSION=1.0.$(date +%s)
 docker run --rm --network host --add-host "$HOST:127.0.0.1" -v "$WORK/certs/cert.pem:/certs/cert.pem:ro" \
-	-e TOKEN="$TOKEN" -e VERSION="$VERSION" -e REGISTRY="https://$HOST:$PORT/swift" "$SWIFT" sh -eu -c '
+	-e TOKEN="$TOKEN" -e VERSION="$VERSION" -e REGISTRY="https://$HOST:$PORT/swift" -e UPSTREAM="$UPSTREAM" "$SWIFT" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cp /certs/cert.pem /usr/local/share/ca-certificates/stashyard-test.crt && update-ca-certificates >/dev/null 2>&1
 # swift package archive-source (run by publish) needs zip; curl checks a publish the CLI aborted after.
@@ -74,6 +79,43 @@ cp /certs/cert.pem /usr/local/share/ca-certificates/stashyard-test.crt && update
 # (Foundation on Linux can abort as login exits, after it has stored the credentials.)
 swift package-registry login "$REGISTRY/swifts" --token "$TOKEN" --no-confirm >/tmp/login.log 2>&1 ||
 	grep -q "registry.example.org" ~/.netrc || { cat /tmp/login.log; fail "login"; }
+
+# Foundation on Linux can abort (a _MultiHandle retain count) as the CLI exits, after the release is published:
+# such an abort counts as a publish if the registry has the release, and is retried (up to 3 times) if not. Any
+# other failure (a refused publish) fails at once.
+published() { # published <repository> <scope/name> <version>
+	curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.swift.registry.v1+json" "$REGISTRY/$1/$2/$3"
+}
+publish() { # publish <scratch directory> <repository> <scope.Name> <version>: the package in the current directory
+	for attempt in 1 2 3; do
+		rm -rf "$1" && mkdir -p "$1"
+		rc=0
+		swift package-registry publish "$3" "$4" --url "$REGISTRY/$2" --scratch-directory "$1" >/tmp/publish.log 2>&1 || rc=$?
+		[ "$rc" = 0 ] && return 0
+		cat /tmp/publish.log
+		if [ "$rc" -lt 128 ] && ! grep -q "non-zero retain count" /tmp/publish.log; then
+			return 1
+		fi
+		published "$2" "$(echo "$3" | tr . / | tr "[:upper:]" "[:lower:]")" "$4" &&
+			{ echo "(the CLI aborted after publishing; the release is stored)"; return 0; }
+		echo "publish aborted before the release was stored (attempt $attempt)"
+	done
+	return 1
+}
+
+if [ "$UPSTREAM" = hermetic ] && ! published swift-upstream apple/swift-collections 1.1.4; then
+	echo "== seed the upstream with apple.swift-collections 1.1.4"
+	mkdir -p /tmp/swift-collections/Sources/DequeModule && cd /tmp/swift-collections
+	cat > Package.swift <<EOF
+// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "swift-collections", products: [.library(name: "DequeModule", targets: ["DequeModule"])],
+                      targets: [.target(name: "DequeModule")])
+EOF
+	echo "public struct Deque<Element> { public init() {} }" > Sources/DequeModule/Deque.swift
+	echo "{\"description\":\"A stand-in for swift-collections\"}" > package-metadata.json
+	publish /tmp/scratch0 swift-upstream apple.swift-collections 1.1.4 || fail "seed the upstream"
+fi
 
 echo "== swift package-registry publish"
 mkdir -p /tmp/LinkedList/Sources/LinkedList && cd /tmp/LinkedList
@@ -85,26 +127,7 @@ let package = Package(name: "LinkedList", products: [.library(name: "LinkedList"
 EOF
 echo "public let hello = \"hello from stashyard\"" > Sources/LinkedList/LinkedList.swift
 echo "{\"description\":\"A test package\",\"repositoryURLs\":[\"https://github.com/mona/LinkedList.git\"]}" > package-metadata.json
-# Foundation on Linux can abort (a _MultiHandle retain count) as the CLI exits, after the release is published:
-# such an abort counts as a publish if the registry has the release, and is retried (up to 3 times) if not. Any
-# other failure (a refused publish) fails at once.
-publish() {
-	for attempt in 1 2 3; do
-		rm -rf "$1" && mkdir -p "$1"
-		rc=0
-		swift package-registry publish mona.LinkedList "$VERSION" --url "$REGISTRY/swifts" --scratch-directory "$1" >/tmp/publish.log 2>&1 || rc=$?
-		[ "$rc" = 0 ] && return 0
-		cat /tmp/publish.log
-		if [ "$rc" -lt 128 ] && ! grep -q "non-zero retain count" /tmp/publish.log; then
-			return 1
-		fi
-		curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.swift.registry.v1+json" \
-			"$REGISTRY/swifts/mona/linkedlist/$VERSION" && { echo "(the CLI aborted after publishing; the release is stored)"; return 0; }
-		echo "publish aborted before the release was stored (attempt $attempt)"
-	done
-	return 1
-}
-publish /tmp/scratch1 || fail "publish"
+publish /tmp/scratch1 swifts mona.LinkedList "$VERSION" || fail "publish"
 
 echo "== resolve, build and run an app through the virtual repository"
 mkdir -p /tmp/app/Sources/App && cd /tmp/app

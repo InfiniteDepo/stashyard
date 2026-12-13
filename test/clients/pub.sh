@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Real-client Pub tests against the compose stack (make compose-up): a package published with dart pub publish
-# through a virtual repository (twice: the same archive again succeeds), an app resolving it together with path from
-# pub.dev through the virtual repository (dart pub get, then dart run), path through the remote alone, and a delete.
+# through a virtual repository (twice: the same archive again succeeds), an app resolving it together with path
+# through the remote, via the virtual repository (dart pub get, then dart run), path through the remote alone, and a
+# delete. The upstream is a local repository seeded with path 1.9.1, or pub.dev with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/pub.sh
 set -eu
@@ -18,17 +20,35 @@ repo() {
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
 repo '{"name":"pub-local","format":"pub","kind":"local"}'
-repo '{"name":"pub-remote","format":"pub","kind":"remote","remote":{"url":"https://pub.dev"}}'
+. "$(dirname "$0")/upstream.sh"
+REMOTE=$(remote_of pub pub-upstream https://pub.dev)
+repo "{\"name\":\"pub-remote\",\"format\":\"pub\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"pubs","format":"pub","kind":"virtual","virtual":{"members":["pub-local","pub-remote"],"defaultDeploy":"pub-local"}}'
 
 VERSION=1.0.$(date +%s)
 
-docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" "$DART" sh -eu -c '
+docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" "$DART" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export PUB_CACHE=/tmp/pub-cache
 # dart pub sends the API key as a bearer token to every URL under the hosted URL it was added for.
 echo "$TOKEN" | dart pub token add "$API/pub/pubs" >/dev/null
 echo "$TOKEN" | dart pub token add "$API/pub/pub-remote" >/dev/null
+
+if [ "$UPSTREAM" = hermetic ] && ! curl -fs -o /dev/null -H "Authorization: Bearer $TOKEN" \
+	"$API/pub/pub-upstream/packages/path/versions/1.9.1.tar.gz"; then
+	echo "== seed the upstream with path 1.9.1"
+	echo "$TOKEN" | dart pub token add "$API/pub/pub-upstream" >/dev/null
+	mkdir -p /tmp/path/lib && cd /tmp/path
+	printf "%s\n" "name: path" "version: 1.9.1" \
+		"description: A stand-in for the path package, published to the upstream of the Pub client tests." \
+		"repository: https://registry.example.org/path" "publish_to: $API/pub/pub-upstream" "environment:" \
+		"  sdk: ^3.0.0" > pubspec.yaml
+	echo "String join(String a, String b) => a + \"/\" + b;" > lib/path.dart
+	echo "# path" > README.md
+	echo "## 1.9.1" > CHANGELOG.md
+	echo "BSD-3-Clause" > LICENSE
+	dart pub publish --force >/tmp/publish.log 2>&1 || { cat /tmp/publish.log; fail "seed path"; }
+fi
 
 echo "== dart pub publish"
 mkdir -p /tmp/stash_hello/lib && cd /tmp/stash_hello

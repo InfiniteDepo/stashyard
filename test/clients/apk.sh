@@ -5,7 +5,10 @@
 # signatures checked against the Alpine keys stored as the remote's trusted keys), apk update and add through a
 # virtual repository that re-signs the merged indexes with its own key, a package built with abuild and uploaded
 # through the virtual repository (a changed re-upload refused), installed and run, apk through the remote alone with
-# the Alpine keys, and a delete.
+# the Alpine keys, and a delete. The upstream is the Alpine mirror with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh); by default a local repository that signs its own indexes and is seeded with a
+# stand-in for jq 1.7.1-r0 (its key is the remote's trusted key), added through the virtual repository and fetched
+# through the remote alone. abuild and curl, which the test itself needs, then come from the Alpine mirror directly.
 #
 #   test/clients/apk.sh
 set -eu
@@ -21,13 +24,53 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"apk-local","format":"apk","kind":"local"}'
-repo '{"name":"apk-remote","format":"apk","kind":"remote","remote":{"url":"https://dl-cdn.alpinelinux.org/alpine"}}'
+REMOTE=$(remote_of apk apk-upstream https://dl-cdn.alpinelinux.org/alpine)
+repo "{\"name\":\"apk-remote\",\"format\":\"apk\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"apk","format":"apk","kind":"virtual","virtual":{"members":["apk-local","apk-remote"],"defaultDeploy":"apk-local"}}'
 
 echo "== the remote's trusted keys and the virtual repository's key"
 mkdir "$WORK/keys"
-docker run --rm "$ALPINE" tar -C /etc/apk/keys -cf - . | tar -C "$WORK/keys" -xf -
+if live; then
+	docker run --rm "$ALPINE" tar -C /etc/apk/keys -cf - . | tar -C "$WORK/keys" -xf -
+	PACKAGES="curl abuild"
+else
+	curl -fsS -H "Authorization: Bearer $TOKEN" -o "$WORK/keys/stashyard-apk-upstream.rsa.pub" "$API/apk/apk-upstream/keys/stashyard-apk-upstream.rsa.pub"
+	PACKAGES=jq
+	echo "== seed the upstream with jq 1.7.1-r0"
+	if ! curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" "$API/apk/apk-upstream/v3.20/main/noarch/jq-1.7.1-r0.apk" 2>/dev/null; then
+		mkdir "$WORK/seed"
+		# abuild from the Alpine mirror itself: it builds the stand-in.
+		docker run --rm -e IDS="$HOST_IDS" -v "$WORK/seed:/out" "$ALPINE" sh -eu -c '
+apk add -q abuild >/dev/null
+abuild-keygen -a -n >/dev/null 2>&1
+mkdir -p /tmp/build/jq && cd /tmp/build/jq
+cat > APKBUILD <<EOF
+pkgname=jq
+pkgver=1.7.1
+pkgrel=0
+pkgdesc="stands in for jq in the apk client tests"
+url="https://example.org"
+arch="noarch"
+license="MIT"
+options="!check"
+source=""
+package() {
+	mkdir -p "\$pkgdir/usr/bin"
+	printf "#!/bin/sh\necho jq stand-in\n" > "\$pkgdir/usr/bin/jq"
+	chmod 755 "\$pkgdir/usr/bin/jq"
+}
+EOF
+abuild -F -q -d rootpkg >/tmp/abuild.log 2>&1 || { cat /tmp/abuild.log; exit 1; }
+cp /root/packages/build/*/jq-1.7.1-r0.apk /out/
+chown -R "$IDS" /out
+'
+		code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$WORK/seed/jq-1.7.1-r0.apk" \
+			"$API/apk/apk-upstream/v3.20/main/jq.apk")
+		case $code in 2*) ;; *) echo "FAIL: seed jq: HTTP $code" >&2; exit 1 ;; esac
+	fi
+fi
 for k in "$WORK"/keys/*.pub; do
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$k" \
 		"$API/apk/apk-remote/trusted/$(basename "$k")")
@@ -40,14 +83,16 @@ VERSION=1.0.$(date +%s)
 BASE=$(echo "$API" | sed "s|://|://admin:$TOKEN@|")
 
 docker run --rm --network host -v "$WORK/stashyard-apk.rsa.pub:/etc/apk/keys/stashyard-apk.rsa.pub:ro" \
-	-e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e BASE="$BASE" "$ALPINE" sh -eu -c '
+	-e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e BASE="$BASE" -e PACKAGES="$PACKAGES" "$ALPINE" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Hermetic, the tools the test needs come from the Alpine mirror itself, and the remote serves the stand-in only.
+[ "$PACKAGES" = jq ] && { apk add -q curl abuild >/dev/null || fail "add curl and abuild from the Alpine mirror"; }
 echo "$BASE/apk/apk/v3.20/main" > /etc/apk/repositories
 
 echo "== apk update and add through the virtual repository"
 apk update >/tmp/update.log 2>&1 || { cat /tmp/update.log; fail "apk update"; }
 grep -qi "warning\|untrusted" /tmp/update.log && { cat /tmp/update.log; fail "apk update warned"; }
-apk add -q curl abuild >/dev/null || fail "add curl and abuild"
+apk add -q $PACKAGES >/dev/null || fail "add $PACKAGES"
 
 echo "== build and upload a package"
 abuild-keygen -a -n >/dev/null 2>&1 || fail "abuild-keygen"
@@ -90,8 +135,8 @@ mkdir /tmp/dl && apk fetch -q -o /tmp/dl hello-stash >/dev/null || fail "fetch h
 cmp -s /tmp/dl/hello-stash-$VERSION-r0.apk /tmp/hello.apk || fail "the fetched package differs"
 '
 
-echo "== apk through the remote alone, with the Alpine keys"
-docker run --rm --network host -e BASE="$BASE" "$ALPINE" sh -eu -c '
+echo "== apk through the remote alone, with the upstream's keys"
+docker run --rm --network host -v "$WORK/keys:/etc/apk/keys:ro" -e BASE="$BASE" "$ALPINE" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 echo "$BASE/apk/apk-remote/v3.20/main" > /etc/apk/repositories
 apk update -q >/dev/null || fail "apk update through the remote"

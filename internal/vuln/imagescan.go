@@ -85,11 +85,25 @@ const (
 	maxScansPerNode = 4
 )
 
-// imageScans keeps scan results in Postgres, by manifest digest.
-type imageScans struct {
-	pool    *pgxpool.Pool
-	scanner ImageScanner
-	ttl     time.Duration
+// scanOutcome is the result of one content scan.
+type scanOutcome struct {
+	Findings []Finding
+	// Skipped says why the content could not be scanned, such as an archive over the size limits; the policy
+	// counts it as a violation (RuleContentScan).
+	Skipped string
+}
+
+// scanRun scans one image or archive, returning the scanner's name and its outcome.
+type scanRun func(ctx context.Context) (scanner string, out scanOutcome, err error)
+
+// contentScans keeps content scan results in Postgres, by digest: image manifests in image_scans, package archives
+// in archive_scans. A first scan runs once per node and once across the cluster; results are shared by every
+// repository holding the content.
+type contentScans struct {
+	pool *pgxpool.Pool
+	// kind is "image" or "archive": it names the table (<kind>_scans) and the lock.
+	kind string
+	ttl  time.Duration
 	// timeout bounds a scan, including waiting for another node's.
 	timeout time.Duration
 	log     func(msg string, args ...any)
@@ -104,7 +118,7 @@ type imageScans struct {
 }
 
 // acquire takes a scan slot, returning its release.
-func (s *imageScans) acquire(ctx context.Context) (func(), error) {
+func (s *contentScans) acquire(ctx context.Context) (func(), error) {
 	select {
 	case s.slots <- struct{}{}:
 		return func() { <-s.slots }, nil
@@ -115,96 +129,101 @@ func (s *imageScans) acquire(ctx context.Context) (func(), error) {
 
 // scanFlight is a first scan in progress on this node, shared by every request for the image.
 type scanFlight struct {
-	done     chan struct{}
-	findings []Finding
-	err      error
+	done chan struct{}
+	out  scanOutcome
+	err  error
 }
 
-// stored returns the stored findings of digest and whether a background rescan is due: the scan is older than
-// the TTL and no rescan failed recently. ok is false if the image was never scanned.
-func (s *imageScans) stored(ctx context.Context, q db.Conn, digest string) (findings []Finding, stale, ok bool, err error) {
+// stored returns the stored outcome of digest and whether a background rescan is due: the scan is older than
+// the TTL and no rescan failed recently. ok is false if the content was never scanned.
+func (s *contentScans) stored(ctx context.Context, q db.Conn, digest string) (out scanOutcome, stale, ok bool, err error) {
 	var raw []byte
 	var at time.Time
 	var attempted *time.Time
-	err = q.QueryRow(ctx, "SELECT findings, scanned_at, attempted_at FROM image_scans WHERE digest = $1", digest).
-		Scan(&raw, &at, &attempted)
+	err = q.QueryRow(ctx, "SELECT findings, skipped, scanned_at, attempted_at FROM "+s.kind+"_scans WHERE digest = $1", digest).
+		Scan(&raw, &out.Skipped, &at, &attempted)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, false, nil
+		return scanOutcome{}, false, false, nil
 	}
 	if err != nil {
-		return nil, false, false, err
+		return scanOutcome{}, false, false, err
 	}
-	if err := json.Unmarshal(raw, &findings); err != nil {
-		return nil, false, false, err
+	if err := json.Unmarshal(raw, &out.Findings); err != nil {
+		return scanOutcome{}, false, false, err
 	}
 	now := s.now()
 	stale = now.Sub(at) > s.ttl && (attempted == nil || now.Sub(*attempted) > rescanBackoff)
-	return findings, stale, true, nil
+	return out, stale, true, nil
 }
 
-func (s *imageScans) scan(ctx context.Context, q db.Conn, digest string, load ImageLoader) ([]Finding, error) {
-	img, err := load(ctx)
+func (s *contentScans) scan(ctx context.Context, q db.Conn, digest string, run scanRun) (scanOutcome, error) {
+	scanner, out, err := run(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load image %s: %w", digest, err)
+		return scanOutcome{}, fmt.Errorf("scan %s %s: %w", s.kind, digest, err)
 	}
-	scanner := s.scanner.Name()
-	var findings []Finding
-	if !slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+	if out.Findings == nil {
+		out.Findings = []Finding{}
+	}
+	raw, err := json.Marshal(out.Findings)
+	if err != nil {
+		return scanOutcome{}, err
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO `+s.kind+`_scans (digest, scanner, findings, skipped) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (digest) DO UPDATE SET scanner = excluded.scanner, findings = excluded.findings,
+			skipped = excluded.skipped, scanned_at = now(), attempted_at = NULL`,
+		digest, scanner, raw, out.Skipped); err != nil {
+		return scanOutcome{}, err
+	}
+	s.log(s.kind+" scanned", "digest", digest, "scanner", scanner, "findings", len(out.Findings), "skipped", out.Skipped)
+	return out, nil
+}
+
+// imageRun scans the image load returns, unless it is an OCI artifact that is not an image.
+func imageRun(scanner ImageScanner, load ImageLoader) scanRun {
+	return func(ctx context.Context) (string, scanOutcome, error) {
+		img, err := load(ctx)
+		if err != nil {
+			return "", scanOutcome{}, fmt.Errorf("load image: %w", err)
+		}
+		if slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+			return "none", scanOutcome{}, nil // an OCI artifact, not an image: nothing to scan
+		}
 		start := time.Now()
-		findings, err = s.scanner.Scan(ctx, img)
+		findings, err := scanner.Scan(ctx, img)
 		result := "ok"
 		if err != nil {
 			result = "error"
 		}
-		metrics.VulnScanDuration.WithLabelValues(scanner, result).Observe(time.Since(start).Seconds())
-		if err != nil {
-			return nil, fmt.Errorf("scan image %s: %w", digest, err)
-		}
-	} else {
-		scanner = "none" // an OCI artifact, not an image: nothing to scan
+		metrics.VulnScanDuration.WithLabelValues(scanner.Name(), result).Observe(time.Since(start).Seconds())
+		return scanner.Name(), scanOutcome{Findings: findings}, err
 	}
-	if findings == nil {
-		findings = []Finding{}
-	}
-	raw, err := json.Marshal(findings)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := q.Exec(ctx, `INSERT INTO image_scans (digest, scanner, findings) VALUES ($1, $2, $3)
-		ON CONFLICT (digest) DO UPDATE SET scanner = excluded.scanner, findings = excluded.findings, scanned_at = now(),
-			attempted_at = NULL`,
-		digest, scanner, raw); err != nil {
-		return nil, err
-	}
-	s.log("image scanned", "digest", digest, "scanner", scanner, "findings", len(findings))
-	return findings, nil
 }
 
-// findings returns the image's findings: the stored scan, or a first scan made now. A stale scan is returned and
-// refreshed in the background.
-func (s *imageScans) findings(ctx context.Context, digest string, load ImageLoader) ([]Finding, error) {
-	f, stale, ok, err := s.stored(ctx, s.pool, digest)
+// outcome returns the stored scan of digest, or a first scan made now. A stale scan is returned and refreshed in
+// the background.
+func (s *contentScans) outcome(ctx context.Context, digest string, run scanRun) (scanOutcome, error) {
+	out, stale, ok, err := s.stored(ctx, s.pool, digest)
 	if err != nil {
-		return nil, err
+		return scanOutcome{}, err
 	}
 	if ok {
 		if stale {
-			s.refresh(digest, load)
+			s.refresh(digest, run)
 		}
-		return f, nil
+		return out, nil
 	}
-	fl := s.flight(digest, load)
+	fl := s.flight(digest, run)
 	select {
 	case <-fl.done:
-		return fl.findings, fl.err
+		return fl.out, fl.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return scanOutcome{}, ctx.Err()
 	}
 }
 
 // flight starts, or joins, this node's first scan of digest. The scan runs on its own context, so a client giving
 // up does not cancel it for the others.
-func (s *imageScans) flight(digest string, load ImageLoader) *scanFlight {
+func (s *contentScans) flight(digest string, run scanRun) *scanFlight {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if fl := s.flights[digest]; fl != nil {
@@ -221,15 +240,15 @@ func (s *imageScans) flight(digest string, load ImageLoader) *scanFlight {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 		defer cancel()
-		fl.findings, fl.err = s.scanOnce(ctx, digest, load)
+		fl.out, fl.err = s.scanOnce(ctx, digest, run)
 	}()
 	return fl
 }
 
 // scanOnce scans digest unless another node is, in which case it waits for that node's result. Waiting holds no
 // database connection: it polls a try-lock.
-func (s *imageScans) scanOnce(ctx context.Context, digest string, load ImageLoader) ([]Finding, error) {
-	key := db.LockKey("imagescan", digest)
+func (s *contentScans) scanOnce(ctx context.Context, digest string, run scanRun) (scanOutcome, error) {
+	key := db.LockKey(s.kind+"scan", digest)
 	for {
 		f, _, ok, err := s.stored(ctx, s.pool, digest)
 		if err != nil || ok {
@@ -237,14 +256,14 @@ func (s *imageScans) scanOnce(ctx context.Context, digest string, load ImageLoad
 		}
 		release, err := s.acquire(ctx)
 		if err != nil {
-			return nil, err
+			return scanOutcome{}, err
 		}
 		acquired, err := db.TryLock(ctx, s.pool, key, func(conn *pgxpool.Conn) error {
 			var ok bool
 			if f, _, ok, err = s.stored(ctx, conn, digest); err != nil || ok {
 				return err
 			}
-			f, err = s.scan(ctx, conn, digest, load)
+			f, err = s.scan(ctx, conn, digest, run)
 			return err
 		})
 		release()
@@ -254,14 +273,14 @@ func (s *imageScans) scanOnce(ctx context.Context, digest string, load ImageLoad
 		select {
 		case <-time.After(scanPoll):
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return scanOutcome{}, ctx.Err()
 		}
 	}
 }
 
 // refresh rescans digest in the background unless a rescan is already running somewhere. A failed rescan is
 // recorded, so the next one waits rescanBackoff.
-func (s *imageScans) refresh(digest string, load ImageLoader) {
+func (s *contentScans) refresh(digest string, run scanRun) {
 	s.mu.Lock()
 	if s.pending[digest] {
 		s.mu.Unlock()
@@ -282,17 +301,17 @@ func (s *imageScans) refresh(digest string, load ImageLoader) {
 			return
 		}
 		defer release()
-		if _, err := db.TryLock(ctx, s.pool, db.LockKey("imagescan", digest), func(conn *pgxpool.Conn) error {
+		if _, err := db.TryLock(ctx, s.pool, db.LockKey(s.kind+"scan", digest), func(conn *pgxpool.Conn) error {
 			if _, stale, ok, err := s.stored(ctx, conn, digest); err != nil || (ok && !stale) {
 				return err
 			}
-			_, err := s.scan(ctx, conn, digest, load)
+			_, err := s.scan(ctx, conn, digest, run)
 			if err != nil {
-				_, _ = conn.Exec(ctx, "UPDATE image_scans SET attempted_at = now() WHERE digest = $1", digest)
+				_, _ = conn.Exec(ctx, "UPDATE "+s.kind+"_scans SET attempted_at = now() WHERE digest = $1", digest)
 			}
 			return err
 		}); err != nil {
-			s.log("image rescan failed; the previous scan stands", "digest", digest, "err", err)
+			s.log(s.kind+" rescan failed; the previous scan stands", "digest", digest, "err", err)
 		}
 	}()
 }
@@ -304,7 +323,7 @@ func (g *Gate) CheckImage(ctx context.Context, rp *repo.Repository, path, digest
 	if g.scans == nil || g.Policy(rp).Mode == repo.VulnOff || !IsScannedImage(mediaType) {
 		return nil, nil
 	}
-	findings, err := g.scans.findings(ctx, digest, load)
+	out, err := g.scans.outcome(ctx, digest, imageRun(g.opts.Scanner, load))
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +331,7 @@ func (g *Gate) CheckImage(ctx context.Context, rp *repo.Repository, path, digest
 	if err != nil {
 		return nil, err
 	}
-	return evaluate(g.Policy(rp), Subject{Repository: rp.Name, Path: path, Digest: digest}, findings, excs, g.now()), nil
+	return evaluate(g.Policy(rp), Subject{Repository: rp.Name, Path: path, Digest: digest}, out.Findings, excs, g.now()), nil
 }
 
 // storedImageFindings returns the stored scan of an image manifest, without scanning, for reports and checks.
@@ -320,8 +339,8 @@ func (g *Gate) storedImageFindings(ctx context.Context, digest, mediaType string
 	if g.scans == nil || !IsScannedImage(mediaType) {
 		return nil, false, nil
 	}
-	f, _, ok, err := g.scans.stored(ctx, g.store.pool, digest)
-	return f, ok, err
+	out, _, ok, err := g.scans.stored(ctx, g.store.pool, digest)
+	return out.Findings, ok, err
 }
 
 // Trivy scans images with the Trivy command line, in standalone mode with its own database (optionally offline)
@@ -428,6 +447,28 @@ func (t *Trivy) RefreshDB(ctx context.Context) error {
 
 // Scan implements ImageScanner: it writes the image as an OCI layout to a temporary directory and scans that.
 func (t *Trivy) Scan(ctx context.Context, img *Image) ([]Finding, error) {
+	return t.scan(ctx, "image", func(ctx context.Context) (string, func(), error) {
+		dir, err := os.MkdirTemp("", "stashyard-scan-")
+		if err != nil {
+			return "", nil, err
+		}
+		cleanup := func() { _ = os.RemoveAll(dir) }
+		if err := writeLayout(ctx, dir, img); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		return dir, cleanup, nil
+	}, "--input")
+}
+
+// ScanDir implements ArchiveScanner: it scans the files under dir as a root filesystem, so packages installed or
+// vendored there (package.json, jars, Python metadata, gemspecs, Go and Rust binaries) are found.
+func (t *Trivy) ScanDir(ctx context.Context, dir string) ([]Finding, error) {
+	return t.scan(ctx, "rootfs", func(context.Context) (string, func(), error) { return dir, func() {}, nil })
+}
+
+// scan runs `trivy <command>` on the target prepare returns (after flag, if set) and parses its report.
+func (t *Trivy) scan(ctx context.Context, command string, prepare func(context.Context) (string, func(), error), flag ...string) ([]Finding, error) {
 	if t.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
@@ -436,16 +477,12 @@ func (t *Trivy) Scan(ctx context.Context, img *Image) ([]Finding, error) {
 	if err := t.RefreshDB(ctx); err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "stashyard-scan-")
+	target, cleanup, err := prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := writeLayout(ctx, dir, img); err != nil {
-		return nil, err
-	}
-	args := []string{"image", "--input", dir, "--format", "json", "--scanners", "vuln", "--skip-db-update",
-		"--cache-backend", "memory"}
+	defer cleanup()
+	args := []string{command, "--format", "json", "--scanners", "vuln", "--skip-db-update", "--cache-backend", "memory"}
 	if t.Server != "" {
 		// The server holds the databases: nothing to share or protect here.
 		args = append(args, "--server", t.Server)
@@ -457,7 +494,7 @@ func (t *Trivy) Scan(ctx context.Context, img *Image) ([]Finding, error) {
 		t.dbMu.RLock()
 		defer t.dbMu.RUnlock()
 	}
-	out, err := t.run(ctx, args...)
+	out, err := t.run(ctx, append(append(args, flag...), target)...)
 	if err != nil {
 		return nil, err
 	}

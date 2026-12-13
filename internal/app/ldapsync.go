@@ -57,10 +57,18 @@ func (a *App) syncDirectoryUsers(ctx context.Context) error {
 		return fmt.Errorf("check directory users: %w", err)
 	}
 	var gone []int
+	var active []int64
 	for i, s := range statuses {
-		if s == ldapauth.Gone || s == ldapauth.Disabled {
+		switch s {
+		case ldapauth.Gone, ldapauth.Disabled:
 			gone = append(gone, i)
+		case ldapauth.Active:
+			active = append(active, users[i].ID)
 		}
+	}
+	// The directory vouches for the others, as a sign-in would (auth.tokens.ssoInactivityLimit).
+	if err := a.IAM.ConfirmExternalUsers(ctx, active); err != nil {
+		return err
 	}
 	if tooManyGone(len(users), len(gone)) {
 		// Permanent: retrying will not change the answer before the next scheduled run.

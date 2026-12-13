@@ -317,7 +317,7 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 			ec.code = "SIZE_INVALID"
 		case errors.Is(err, blob.ErrTooLarge):
 			ec.code = "SIZE_INVALID"
-		case errors.Is(err, artifact.ErrExists), errors.Is(err, artifact.ErrHeld):
+		case errors.Is(err, artifact.ErrExists), errors.Is(err, artifact.ErrHeld), errors.Is(err, artifact.ErrInRelease):
 			ec = errCode{http.StatusConflict, "DENIED", err.Error()}
 		case errors.Is(err, remote.ErrAuth), errors.Is(err, remote.ErrUpstream):
 			ec.code = "UNAVAILABLE"

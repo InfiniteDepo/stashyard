@@ -4,8 +4,10 @@
 # Real-client Hugging Face tests against the compose stack (make compose-up), with the hf CLI and huggingface_hub:
 # a model (a small file and a large one, through the LFS batch API) uploaded with hf upload (Xet off) through a virtual
 # repository (twice: an unchanged upload succeeds), downloaded with hf download and hf_hub_download, a dataset
-# uploaded and downloaded, a model from huggingface.co through the remote alone (checked against the Hub's SHA-256),
-# and a delete.
+# uploaded and downloaded, a model from the upstream through the remote alone (checked against the upstream's
+# SHA-256), and a delete. The upstream is a local repository seeded with hf-internal-testing/tiny-random-bert (a
+# small config.json and pytorch_model.bin of its own), or huggingface.co with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/huggingface.sh
 set -eu
@@ -20,13 +22,15 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"hf-local","format":"huggingface","kind":"local"}'
-repo '{"name":"hf-remote","format":"huggingface","kind":"remote","remote":{"url":"https://huggingface.co"}}'
+REMOTE=$(remote_of huggingface hf-upstream https://huggingface.co)
+repo "{\"name\":\"hf-remote\",\"format\":\"huggingface\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"hfs","format":"huggingface","kind":"virtual","virtual":{"members":["hf-local","hf-remote"],"defaultDeploy":"hf-local"}}'
 
 NAME=stash-tiny-$(date +%s)
 
-docker run --rm --network host -e API="$API" -e HF_TOKEN="$TOKEN" -e NAME="$NAME" -e HUB="$HUB" "$PYTHON" sh -eu -c '
+docker run --rm --network host -e API="$API" -e HF_TOKEN="$TOKEN" -e NAME="$NAME" -e HUB="$HUB" -e UPSTREAM="$UPSTREAM" "$PYTHON" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pip install -q --root-user-action=ignore "$HUB" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "pip install"; }
 export HF_ENDPOINT="$API/huggingface/hfs" HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_PROGRESS_BARS=1 HF_HOME=/tmp/hf
@@ -65,7 +69,18 @@ hf download "corp/$NAME-data" train.csv --repo-type dataset --local-dir /tmp/dld
 	{ cat /tmp/download.log; fail "hf download dataset"; }
 cmp /tmp/data/train.csv /tmp/dldata/train.csv || fail "train.csv differs"
 
-echo "== a model from huggingface.co through the remote alone"
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with hf-internal-testing/tiny-random-bert"
+	# pytorch_model.bin is binary, so it is uploaded as a large file (LFS), as on the Hub. The same files on every
+	# run: a rerun is an unchanged upload.
+	mkdir -p /tmp/seed
+	echo "{\"model_type\":\"bert\",\"hidden_size\":32}" > /tmp/seed/config.json
+	python -c "open(\"/tmp/seed/pytorch_model.bin\", \"wb\").write(bytes(range(256)) * 64)"
+	HF_ENDPOINT="$API/huggingface/hf-upstream" HF_HUB_DISABLE_XET=1 hf upload hf-internal-testing/tiny-random-bert /tmp/seed . \
+		>/tmp/upload.log 2>&1 || { cat /tmp/upload.log; fail "seed the upstream"; }
+fi
+
+echo "== a model from the upstream through the remote alone"
 rm -rf /tmp/hf/hub
 HF_ENDPOINT="$API/huggingface/hf-remote" python - <<EOF || fail "download from the remote"
 import hashlib

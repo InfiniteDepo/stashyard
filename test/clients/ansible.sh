@@ -3,8 +3,10 @@
 #
 # Real-client Ansible Galaxy tests against the compose stack (make compose-up), with ansible-galaxy: two versions of
 # a collection built and published through a virtual repository (one twice: an unchanged publish succeeds), the
-# newest installed with a dependency from galaxy.ansible.com through the same virtual repository, an older version
-# installed by its version, and a collection installed from galaxy.ansible.com through the remote alone.
+# newest installed with a dependency from the upstream through the same virtual repository, an older version
+# installed by its version, and a collection installed from the upstream through the remote alone. The upstream is
+# a local repository seeded with community.library_inventory_filtering_v1 1.0.0, or galaxy.ansible.com with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/ansible.sh
 set -eu
@@ -19,13 +21,15 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"ansible-local","format":"ansible","kind":"local"}'
-repo '{"name":"ansible-remote","format":"ansible","kind":"remote","remote":{"url":"https://galaxy.ansible.com/api/"}}'
+REMOTE=$(remote_of ansible ansible-upstream https://galaxy.ansible.com/api/ /ansible/ansible-upstream/api/)
+repo "{\"name\":\"ansible-remote\",\"format\":\"ansible\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"ansibles","format":"ansible","kind":"virtual","virtual":{"members":["ansible-local","ansible-remote"],"defaultDeploy":"ansible-local"}}'
 
 NS=stash$(date +%s)
 
-docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e NS="$NS" -e ANSIBLE="$ANSIBLE" "$PYTHON" sh -eu -c '
+docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e NS="$NS" -e ANSIBLE="$ANSIBLE" -e UPSTREAM="$UPSTREAM" "$PYTHON" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pip install -q --root-user-action=ignore "$ANSIBLE" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "pip install"; }
 mkdir -p /tmp/work && cd /tmp/work
@@ -43,6 +47,17 @@ token = $TOKEN
 EOF
 export ANSIBLE_CONFIG=/tmp/work/ansible.cfg
 
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with community.library_inventory_filtering_v1 1.0.0"
+	ansible-galaxy collection init community.library_inventory_filtering_v1 --init-path /tmp/seed >/dev/null
+	sed -i "s/^version: .*/version: 1.0.0/" /tmp/seed/community/library_inventory_filtering_v1/galaxy.yml
+	ansible-galaxy collection build --output-path /tmp/seed /tmp/seed/community/library_inventory_filtering_v1 >/dev/null
+	# A rerun builds another archive of 1.0.0: the upstream keeps the first.
+	ansible-galaxy collection publish --server "$API/ansible/ansible-upstream/" --token "$TOKEN" /tmp/seed/community-library_inventory_filtering_v1-1.0.0.tar.gz >/tmp/seed.log 2>&1 ||
+		ansible-galaxy collection download --server "$API/ansible/ansible-upstream/" --token "$TOKEN" -p /tmp/seed/got "community.library_inventory_filtering_v1:==1.0.0" >>/tmp/seed.log 2>&1 ||
+		{ cat /tmp/seed.log; fail "seed the upstream"; }
+fi
+
 echo "== ansible-galaxy collection build and publish"
 ansible-galaxy collection init "$NS.tools" >/dev/null
 cd "$NS/tools"
@@ -59,7 +74,7 @@ for v in 1.0.0 1.1.0 1.1.0; do
 done
 grep -q "imported" /tmp/publish.log || { cat /tmp/publish.log; fail "the import was not reported"; }
 
-echo "== ansible-galaxy collection install (the newest, with a dependency from galaxy.ansible.com)"
+echo "== ansible-galaxy collection install (the newest, with a dependency from the upstream)"
 ansible-galaxy collection install --server stash -p /tmp/c1 "$NS.tools" >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "install"; }
 grep -q "\"version\": \"1.1.0\"" "/tmp/c1/ansible_collections/$NS/tools/MANIFEST.json" || fail "1.1.0 not installed"
 test -f /tmp/c1/ansible_collections/community/library_inventory_filtering_v1/MANIFEST.json || { cat /tmp/install.log; fail "the dependency was not installed"; }
@@ -70,7 +85,7 @@ grep -q "\"version\": \"1.0.0\"" "/tmp/c2/ansible_collections/$NS/tools/MANIFEST
 ANSIBLE_COLLECTIONS_PATH=/tmp/c2 ansible localhost -m debug -a "msg={{ 21 | $NS.tools.double }}" 2>/dev/null | grep -q "\"msg\": 42" ||
 	fail "the installed filter does not work"
 
-echo "== a collection from galaxy.ansible.com through the remote alone"
+echo "== a collection from the upstream through the remote alone"
 ansible-galaxy collection install --server remote -p /tmp/c3 "community.library_inventory_filtering_v1:==1.0.0" >/tmp/install.log 2>&1 ||
 	{ cat /tmp/install.log; fail "install from the remote"; }
 test -f /tmp/c3/ansible_collections/community/library_inventory_filtering_v1/MANIFEST.json || fail "not installed from the remote"

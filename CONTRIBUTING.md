@@ -19,7 +19,7 @@ Or open the repository in a dev container or GitHub Codespaces (`.devcontainer/`
 ```sh
 make build    # bin/stashyard, with the portal built in
 make run      # build and run one node on :8080 (needs PostgreSQL: see docs/configuration.md)
-make dev      # the portal's dev server with hot reload on :5173, against the node on :8080
+make dev      # hot reload: the node on :8080 rebuilt and restarted on Go changes, the portal's dev server on :5173
 make docs-serve        # the documentation site on :8000 (pip install -r requirements-docs.txt)
 make release-snapshot  # dry-run the release with GoReleaser into dist/, without publishing or signing
 make help     # every target
@@ -39,11 +39,11 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Integration | the same Go tests with PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit in containers | `make test-integration` |
 | Behavior (BDD) | Gherkin features in `test/bdd/features`, run by Godog in the Go tests | `make test-integration` |
 | Authorization matrix | every route and every `api/openapi.yaml` operation needs a row in `internal/app/authmatrix_test.go` | `make test-integration` |
-| Real clients | `test/clients/<format>.sh` and the OCI conformance suite, against the compose stack | `make compose-up test-registry` |
+| Real clients | `test/clients/<format>.sh` and the OCI conformance suite, against the compose stack; remotes proxy seeded local upstreams, or the public registries with `STASHYARD_CLIENT_UPSTREAM=live` (nightly) | `make compose-up test-registry` |
 | Live upstreams | `test/live/packages.json`, through a recording proxy | `make live-up test-live` |
 | HA | `test/ha`, two nodes on the compose stack | `make compose-up test-ha` |
 | Browser | Playwright in `web/e2e`, with Keycloak for OIDC and SAML | `make e2e` |
-| Helm | chart lint and an install on kind | `make test-k8s` |
+| Helm | `helm lint`, chart-testing and a smoke test on kind | `make test-k8s`; `ct lint` and `ct install --config deploy/helm/ct.yaml` |
 | Fuzzing | `Fuzz*` functions in `fuzz_test.go` files | `make fuzz` |
 | Performance | load, memory and benchmarks | `make perf`, `make bench` |
 
@@ -57,7 +57,10 @@ Each format is a package under `internal/formats/<name>` that implements `format
 
 - `docs/formats/<name>.md`, with the "set me up" snippets for its clients;
 - unit tests with a fake upstream (`test/fakeupstream` serves the protocols the remote tests need);
-- a real-client script `test/clients/<name>.sh` wired into `make test-registry` and the CI job;
+- a real-client script `test/clients/<name>.sh` wired into `make test-registry`, the CI job and the nightly
+  `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`. What only a live
+  upstream can show stays in the live run, and the script says so: Terraform providers through a remote (Terraform
+  cannot name a provider on the fake upstream's host:port), the Go checksum database, Composer's GitHub archives;
 - live packages in `test/live/packages.json` for the live upstream tests;
 - a row per new route in the authorization matrix, and fuzz targets for any parser it adds.
 

@@ -67,7 +67,9 @@ func (Format) Name() string { return Name }
 func (Format) HiddenFolders() []string { return []string{dirMeta} }
 
 // Handler implements format.Format.
-func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: svc} }
+func (Format) Handler(svc *format.Services) http.Handler {
+	return &handler{svc: svc, docs: newDocCache(docCacheBytes)}
+}
 
 func init() {
 	// Registry metadata is not a version: cleanup rules never delete it.
@@ -76,6 +78,8 @@ func init() {
 
 type handler struct {
 	svc *format.Services
+	// docs holds parsed upstream packuments of remote repositories.
+	docs *docCache
 }
 
 // validName reports whether name is a package name the registry serves.

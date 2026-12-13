@@ -25,6 +25,15 @@ export async function signIn(page: Page, user = adminUser, password = adminPassw
 
 /** Fails on WCAG 2.1 A/AA violations on the current page. */
 export async function expectAccessible(page: Page) {
+  // Let entry animations (a menu fading in) finish, so contrast is measured on the settled colours.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();

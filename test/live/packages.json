@@ -1,5 +1,5 @@
 {
-  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. \"classifier\" is a Maven classifier, a gem platform or a conda subdir; \"upstream\" names the upstream of formats with more than one (Helm, Gradle), and \"plugin\" a Gradle plugin ID. CRAN entries must be the current versions: install.packages installs nothing else. Distribution packages come from releases that no longer change (Debian 12, Alpine 3.18, Rocky Linux 9.6 from the vault). Formats with no vulnerable fixture say why under _noVulnerable.",
+  "_comment": "Real packages for the live upstream tests (requirements §13, layer 6). Entries with \"pr\": true run on every pull request; the nightly job runs them all. Each format's first entry is also used for the single-flight and metadata refresh checks. Docker Hub stays nightly-only and small, for its anonymous rate limits. A docker \"version\" is a tag, or a digest (sha256:...) to pin the image: a pinned image is pulled by digest, so its cut-off pull must not reach the upstream at all. \"classifier\" is a Maven classifier, a gem platform or a conda subdir; \"upstream\" names the upstream of formats with more than one (Helm, Gradle), and \"plugin\" a Gradle plugin ID. CRAN entries must be the current versions: install.packages installs nothing else. Distribution packages come from releases that no longer change (Debian 12 and its backports, Alpine 3.18, Rocky Linux 9.6 from the vault), and their repositories set the distribution (debian:12, alpine:v3.18, rocky:9) the vulnerability gate places them by. Formats with no vulnerable fixture say why under _noVulnerable.",
   "npm": [
     { "name": "is-number", "version": "7.0.0", "pr": true, "why": "tiny, popular" },
     { "name": "@types/node", "version": "22.10.2", "pr": true, "why": "scoped" },
@@ -24,6 +24,8 @@
   "docker": [
     { "name": "mcr.microsoft.com/oss/kubernetes/pause", "version": "3.9", "pr": true, "why": "MCR, multi-arch" },
     { "name": "ghcr.io/containerd/busybox", "version": "1.36", "pr": true, "why": "ghcr.io anonymous token, multi-arch" },
+    { "name": "mcr.microsoft.com/azurelinux/busybox", "version": "sha256:ea12e467dac59a1876be921efe1e5474183be0f402a289aa3fb85b4345700217", "pr": true, "why": "MCR, pinned by digest (tag 1.36.1-azl3.0.20261207), tiny, multi-arch" },
+    { "name": "public.ecr.aws/docker/library/busybox", "version": "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662", "pr": true, "why": "ECR Public anonymous token (layers redirected to CloudFront), pinned by digest (tag 1.36.1), multi-arch" },
     { "name": "mcr.microsoft.com/azurelinux/base/core", "version": "3.0", "why": "larger image" },
     { "name": "docker.io/library/busybox", "version": "1.36", "why": "Docker Hub" }
   ],
@@ -96,7 +98,9 @@
     "cargo": { "name": "smallvec", "blocked": "1.6.0", "cve": "CVE-2021-25900", "fixed": "1.13.2" },
     "composer": { "name": "phpmailer/phpmailer", "blocked": "v6.4.0", "cve": "CVE-2021-34551", "fixed": "v6.10.0" },
     "cran": { "name": "commonmark", "blocked": "1.8.0", "cve": "RSEC-2023-8", "fixed": "2.0.0", "severities": ["critical", "high", "medium", "low", "unknown"], "why": "CRAN advisories (RSEC) carry no severity, so the repository blocks unknown too" },
-    "pub": { "name": "archive", "blocked": "3.3.7", "cve": "CVE-2023-39139", "fixed": "3.6.1" }
+    "pub": { "name": "archive", "blocked": "3.3.7", "cve": "CVE-2023-39139", "fixed": "3.6.1" },
+    "apt": { "name": "lemonldap-ng", "blocked": "2.16.1+ds-deb12u8", "cve": "DEBIAN-CVE-2026-19349", "fixed": "2.21.3+ds-1~bpo12+1", "why": "bookworm's last point release has the vulnerable version (fixed later in bookworm-security only); the fixed one is bookworm-backports', from the same archive" },
+    "rpm": { "name": "pam", "blocked": "1.5.1-23.el9", "cve": "RLSA-2025:9526", "fixed": "1.5.1-26.el9_6", "why": "Rocky Linux 9.6's vault keeps every update of the release, so both versions stay; Rocky Linux advisories carry no CVE alias. The fixed version is still affected by RLSA-2026:64815 (medium, CVSS 4.8): it passes because the policy blocks only critical and high" }
   },
   "apt": [
     { "name": "hello", "version": "2.10-3", "pr": true, "why": "tiny" },
@@ -157,11 +161,9 @@
   "_noVulnerable": {
     "helm": "Charts have no OSV ecosystem: the vulnerability gate holds no advisories for them (docs/formats/helm.md).",
     "conda": "conda packages have no OSV ecosystem: the vulnerability gate holds no advisories for them (docs/formats/conda.md).",
-    "apt": "Stashyard names .deb packages without a distribution release (pkg:deb/debian/<name>@<version>), as an apt repository does not say which it is for, so the gate cannot place them in OSV's Debian:<release> ecosystem.",
-    "apk": "Packages carry no distribution release either (pkg:apk), so OSV's Alpine:v<release> ecosystem cannot be matched; Alpine mirrors also keep only the latest build of each package.",
-    "rpm": "Packages carry no distribution release (pkg:rpm without a distro qualifier), so OSV's Rocky Linux and AlmaLinux ecosystems cannot be matched.",
+    "apk": "Alpine mirrors keep only the latest build of each package, and OSV's Alpine advisories list only versions fixed in the branch: a branch that no longer changes (v3.18) has no vulnerable build left to download, and a supported branch's builds are vulnerable only until their fix lands.",
     "terraform": "OSV has no Terraform provider ecosystem.",
-    "conan": "OSV's ConanCenter ecosystem is empty.",
+    "conan": "OSV publishes no ConanCenter advisories (its ecosystem list has none).",
     "cocoapods": "OSV has no CocoaPods ecosystem.",
     "huggingface": "OSV has no Hugging Face ecosystem.",
     "gitlfs": "Git LFS objects are not packages: no OSV ecosystem.",
