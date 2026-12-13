@@ -310,7 +310,7 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		if err := checkIntegrity(att, vd.Dist.Shasum, vd.Dist.Integrity); err != nil {
 			return fmt.Errorf("tarball of %s: %w", v, err)
 		}
-		if !rp.Local.AllowOverwrite {
+		if !rp.Local.CanOverwrite(tarballPath(name, v)) {
 			if _, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, v)); err == nil {
 				return fmt.Errorf("%w: %s@%s is already published; publish a new version", httpx.ErrConflict, name, v)
 			}
@@ -333,7 +333,7 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 			published = cur.PublishedAt
 		}
 		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
-			ContentType: "application/octet-stream", Overwrite: rp.Local.AllowOverwrite, Metadata: doc,
+			ContentType: "application/octet-stream", Overwrite: rp.Local.CanOverwrite(tarballPath(name, s.version)), Metadata: doc,
 			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: published},
 			UploadedBy: actor,
 		}); err != nil {

@@ -223,7 +223,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
 		return
 	}
-	if !rp.Local.AllowOverwrite {
+	if !rp.Local.CanOverwrite(path) {
 		// Fail fast before reading the body.
 		if _, err := h.svc.Artifacts.Get(r.Context(), rp.ID, path); err == nil {
 			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: %s", artifact.ErrExists, path))
@@ -249,7 +249,7 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{
 		ContentType: r.Header.Get("Content-Type"),
-		Overwrite:   rp.Local.AllowOverwrite,
+		Overwrite:   rp.Local.CanOverwrite(path),
 		Package:     pkg,
 		UploadedBy:  h.svc.Auth.Actor(r),
 	})

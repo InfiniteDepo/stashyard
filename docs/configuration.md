@@ -716,6 +716,29 @@ export ran (the deletion reaches only targets with `deletes`), the older content
 export ran, and remote or virtual repositories (a virtual repository's uploads
 are exported by its local default deploy target).
 
+## Overwrite rules
+
+A local repository's `local.allowOverwrite` (default `false`) decides whether an upload may replace an existing
+artifact; `local.overwriteRules` decides it for the paths or Docker tags its patterns match, set through the API,
+the portal's repository form or [configuration as code](config-as-code.md). The rules are tried in order and the
+first whose pattern matches decides; `allowOverwrite` decides for paths no rule matches. The same content uploaded
+again is never refused. The how-to [Overwrite and immutability rules](how-to/overwrite-rules.md) has the pattern
+syntax, what each format's rules match, and the format rules they cannot change.
+
+```yaml
+repositories:
+  - name: containers
+    format: docker
+    kind: local
+    local:
+      allowOverwrite: false           # for tags no rule matches
+      overwriteRules:                 # first match wins
+        - {pattern: "**/latest", allow: true}    # docker rules see <image>/<tag>
+        - {pattern: "**/v*", allow: false}
+```
+
+A pattern that is empty, absolute (`/a/**`) or has `**` inside a segment (`**.jar`) is refused with `400`.
+
 ## Storage quotas
 
 A local repository can have soft and hard limits on its storage (`local.quota`), set through the API, the portal's

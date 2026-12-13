@@ -97,12 +97,12 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		case err == nil && old.Digest == upl.Digest:
 			a = old // the same file again: a retried upload
 			return nil
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: %s already exists with other content", artifact.ErrExists, p)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
-		if err != nil && file != manifest && !target.Local.AllowOverwrite {
+		if err != nil && file != manifest && !target.Local.CanOverwrite(p) {
 			// A completed revision (its manifest stored) takes no new files.
 			if _, merr := h.svc.Artifacts.Get(ctx, target.ID, s.dir()+manifest); merr == nil {
 				return fmt.Errorf("%w: %s is complete; a new file changes the revision", artifact.ErrExists, s.dir())
@@ -111,7 +111,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			}
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: contentTypeOf(file),
-			Overwrite: target.Local.AllowOverwrite, Package: &artifact.Package{PURL: s.purl()}, UploadedBy: h.svc.Auth.Actor(r)})
+			Overwrite: target.Local.CanOverwrite(p), Package: &artifact.Package{PURL: s.purl()}, UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)
 	if err != nil {

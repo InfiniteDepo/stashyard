@@ -118,7 +118,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		switch {
 		case exists && old.Digest == chartUpl.Digest:
 			a = old // the same chart again: a retried upload (adding its provenance file if sent)
-		case exists && !target.Local.AllowOverwrite:
+		case exists && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: chart %s %s already exists", artifact.ErrExists, name, version)
 		case !exists && !errors.Is(err, artifact.ErrNotFound):
 			return err
@@ -135,7 +135,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 				return err
 			}
 			if _, err := h.svc.Artifacts.Put(ctx, target.ID, p+".prov", provUpl, artifact.PutOptions{
-				ContentType: "application/pgp-signature", Overwrite: target.Local.AllowOverwrite || !exists,
+				ContentType: "application/pgp-signature", Overwrite: target.Local.CanOverwrite(p) || !exists,
 				Package: pkg, UploadedBy: h.svc.Auth.Actor(r)}); err != nil {
 				return err
 			}
@@ -149,7 +149,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			return nil
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, chartUpl, artifact.PutOptions{ContentType: "application/gzip",
-			Overwrite: target.Local.AllowOverwrite, Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
+			Overwrite: target.Local.CanOverwrite(p), Metadata: meta, Package: pkg, UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, p)
 	if err != nil {

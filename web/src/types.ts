@@ -39,6 +39,13 @@ export interface Quota {
   hardArtifacts?: number;
 }
 
+/** Decides, for the paths its pattern matches, whether an upload may replace an existing artifact
+ * (docs/how-to/overwrite-rules.md). */
+export interface OverwriteRule {
+  pattern: string;
+  allow: boolean;
+}
+
 export interface Repository {
   name: string;
   format: string;
@@ -47,6 +54,8 @@ export interface Repository {
   anonymousRead: boolean;
   local?: {
     allowOverwrite: boolean;
+    /** Tried in order before allowOverwrite; the first whose pattern matches decides. */
+    overwriteRules?: OverwriteRule[];
     maxUploadSize?: number;
     versionPolicy?: string;
     distribution?: string;

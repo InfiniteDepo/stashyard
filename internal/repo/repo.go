@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/mod/sumdb/note"
 
+	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/quota"
 )
 
@@ -67,8 +69,12 @@ type Repository struct {
 
 // LocalConfig configures a hosted repository.
 type LocalConfig struct {
-	// AllowOverwrite lets an upload replace an existing artifact at the same path.
+	// AllowOverwrite lets an upload replace an existing artifact at the same path. It is the default for paths no
+	// overwrite rule matches.
 	AllowOverwrite bool `json:"allowOverwrite"`
+	// OverwriteRules decide for the paths they match whether an upload may replace an existing artifact, before
+	// AllowOverwrite: the first rule whose pattern matches decides (see CanOverwrite).
+	OverwriteRules []OverwriteRule `json:"overwriteRules,omitempty"`
 	// MaxUploadSize caps a single upload in bytes; 0 means no limit.
 	MaxUploadSize int64 `json:"maxUploadSize,omitempty"`
 	// VersionPolicy restricts the versions a Maven repository accepts: "releases", "snapshots", or "" for both.
@@ -81,6 +87,43 @@ type LocalConfig struct {
 	ExportTargets []ExportTarget `json:"exportTargets,omitempty"`
 	// Quota limits the repository's storage (docs/how-to/storage-quotas.md); nil means no limits.
 	Quota *quota.Limits `json:"quota,omitempty"`
+}
+
+// OverwriteRule lets uploads replace the artifacts at the paths its pattern matches, or makes them immutable.
+type OverwriteRule struct {
+	// Pattern is a path pattern (see internal/pathmatch), e.g. "nightly/**". Docker repositories match it against
+	// "<image>/<tag>", as cleanup rules do: "**/latest", "team/app/v*".
+	Pattern string `json:"pattern"`
+	// Allow lets an upload replace what is stored at a matching path; false makes it immutable.
+	Allow bool `json:"allow"`
+}
+
+// CanOverwrite reports whether an upload may replace the artifact stored at path: the first overwrite rule whose
+// pattern matches decides, and AllowOverwrite decides for paths no rule matches. Uploading the same content again
+// is never an overwrite, and formats keep the rules of their protocols above this (docs/how-to/overwrite-rules.md).
+func (l *LocalConfig) CanOverwrite(path string) bool {
+	if l == nil {
+		return false
+	}
+	for _, r := range l.OverwriteRules {
+		if pathmatch.Match(r.Pattern, path) {
+			return r.Allow
+		}
+	}
+	return l.AllowOverwrite
+}
+
+func validateOverwriteRules(rules []OverwriteRule) error {
+	for i, r := range rules {
+		where := fmt.Sprintf("local.overwriteRules[%d]", i)
+		if r.Pattern == "" || strings.HasPrefix(r.Pattern, "/") {
+			return invalid("%s: pattern %q must be non-empty and relative (e.g. \"nightly/**\")", where, r.Pattern)
+		}
+		if err := pathmatch.Validate(r.Pattern); err != nil {
+			return invalid("%s: %v", where, err)
+		}
+	}
+	return nil
 }
 
 // RemoteConfig configures a caching proxy of one upstream.
@@ -298,6 +341,9 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		if _, msg := parseDistribution(r.Format, r.Local.Distribution); msg != "" {
 			return invalid("local.%s", msg)
 		}
+		if err := validateOverwriteRules(r.Local.OverwriteRules); err != nil {
+			return err
+		}
 		if err := validateExports(r); err != nil {
 			return err
 		}
@@ -483,6 +529,7 @@ func (r *Repository) Clone() *Repository {
 	if r.Local != nil {
 		l := *r.Local
 		l.ExportTargets = cloneExports(r.Local.ExportTargets)
+		l.OverwriteRules = slices.Clone(r.Local.OverwriteRules)
 		if r.Local.Quota != nil {
 			q := *r.Local.Quota
 			l.Quota = &q

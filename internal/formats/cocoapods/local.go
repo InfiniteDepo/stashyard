@@ -112,7 +112,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			case old.Path == p && old.Digest == upl.Digest:
 				a = old // the same archive again: a retried upload
 				return nil
-			case !target.Local.AllowOverwrite:
+			case !target.Local.CanOverwrite(p):
 				return fmt.Errorf("%w: %s %s already has an archive (%s)", artifact.ErrExists, name, version, path.Base(old.Path))
 			case old.Path != p:
 				if err := h.svc.Artifacts.Delete(ctx, target.ID, old.Path); err != nil && !errors.Is(err, artifact.ErrNotFound) {
@@ -121,7 +121,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			}
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: contentTypeOf(file),
-			Overwrite: target.Local.AllowOverwrite, Metadata: meta,
+			Overwrite: target.Local.CanOverwrite(p), Metadata: meta,
 			Package: &artifact.Package{PURL: "pkg:cocoapods/" + name + "@" + version}, UploadedBy: h.svc.Auth.Actor(r)})
 		return err
 	}, Name, "upload", target.Name, name, version)
