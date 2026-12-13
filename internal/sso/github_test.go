@@ -20,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
 // fakeGitHub is a GitHub OAuth app endpoint and the REST API calls a sign-in makes, as GitHub Enterprise Server
@@ -650,5 +653,93 @@ func TestGitHubMembershipCheck(t *testing.T) {
 	if _, err := New(Options{PublicURL: "https://registry.example.org", Key: []byte(strings.Repeat("k", 32)), Store: h.store},
 		nil, nil, []GitHubConfig{cfg}); err == nil || !strings.Contains(err.Error(), "membershipCheck needs secrets.key") {
 		t.Errorf("without secrets: %v", err)
+	}
+}
+
+// TestGitHubMembershipCheckUnresolvedUser: after a restart in which an allowedUsers login could not be resolved
+// (GitHub rate limits anonymous lookups), the membership check must not reject the users that login admits: not
+// knowing is a failed check, which leaves the inactivity limit to apply. Once the login resolves, they are confirmed.
+func TestGitHubMembershipCheckUnresolvedUser(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.accounts = map[string]int64{"example-user": 4242}
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedUsers: []string{"example-user"}, MembershipCheck: true}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.user = map[string]any{"id": 4242, "login": "example-user"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("login: %d %s", code, body)
+	}
+
+	// A restart while GitHub refuses anonymous lookups: the login is unresolved again.
+	p := h.sso.github["gh"]
+	gh.mu.Lock()
+	gh.accounts = nil
+	gh.mu.Unlock()
+	p.mu.Lock()
+	p.users[0].id, p.resolved = 0, time.Time{}
+	p.mu.Unlock()
+	if _, err := h.store.Pool().Exec(ctx, `UPDATE users SET idp_confirmed_at = now() - interval '10 days'`); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("github:gh"))
+	r, err := h.sso.CheckRefreshTokens(ctx)
+	if err != nil || len(r) != 0 {
+		t.Fatalf("unresolved login rejected its user: %+v %v", r, err)
+	}
+	u, _ := h.store.GetUser(ctx, "example-user")
+	if u.IdPRejectedAt != nil || time.Since(*u.IdPConfirmedAt) < 9*24*time.Hour {
+		t.Errorf("unresolved check changed the user: %+v", u)
+	}
+	if got := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("github:gh")); got != before+1 {
+		t.Errorf("failures %v -> %v, want one more", before, got)
+	}
+
+	// GitHub answers again: the login resolves and the user is confirmed.
+	gh.mu.Lock()
+	gh.accounts = map[string]int64{"example-user": 4242}
+	gh.mu.Unlock()
+	p.mu.Lock()
+	p.resolved = time.Time{}
+	p.mu.Unlock()
+	if r, err := h.sso.CheckRefreshTokens(ctx); err != nil || len(r) != 0 {
+		t.Fatalf("after resolving: %+v %v", r, err)
+	}
+	u, _ = h.store.GetUser(ctx, "example-user")
+	if u.IdPConfirmedAt == nil || time.Since(*u.IdPConfirmedAt) > time.Minute {
+		t.Errorf("not confirmed after resolving: %+v", u)
+	}
+}
+
+// TestGitHubMembershipCheckFailedSignIn: when a sign-in fails after the token exchange (here, a disabled account),
+// the token is revoked rather than kept or left valid at GitHub.
+func TestGitHubMembershipCheckFailedSignIn(t *testing.T) {
+	gh := newFakeGitHub(t)
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedOrganizations: []string{"example-org"}, MembershipCheck: true}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.user = map[string]any{"id": 4242, "login": "octo-cat"}
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.orgs = []string{"example-org"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("login: %d %s", code, body)
+	}
+	disabled := true
+	if _, err := h.store.UpdateUser(ctx, "octo-cat", iam.UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	gh.mu.Lock()
+	before := gh.revoked
+	gh.mu.Unlock()
+	if code, _ := gh.login(t, h); code != http.StatusUnauthorized {
+		t.Fatalf("disabled account signed in: %d", code)
+	}
+	gh.mu.Lock()
+	after := gh.revoked
+	gh.mu.Unlock()
+	if after != before+1 {
+		t.Errorf("revocations %d -> %d, want the failed sign-in's token revoked", before, after)
 	}
 }

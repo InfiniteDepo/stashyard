@@ -680,3 +680,42 @@ func TestRecordTokenUse(t *testing.T) {
 		t.Errorf("revoked = %+v", ch)
 	}
 }
+
+// TestRefreshTokenCompareAndSwap: a periodic check rejects a user, or stores the token it rotated, only if the
+// token it checked is still the stored one, so a sign-in during the check wins.
+func TestRefreshTokenCompareAndSwap(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "sub-1", Username: "jo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRefreshToken(ctx, u.ID, "oidc:corp", "sealed-new"); err != nil { // a sign-in stored a new token
+		t.Fatal(err)
+	}
+	if ok, err := s.ReplaceRefreshToken(ctx, u.ID, "sealed-old", "sealed-rotated"); ok || err != nil {
+		t.Errorf("replace of a stale token = %v, %v", ok, err)
+	}
+	if ok, err := s.RejectExternalUserToken(ctx, u.ID, "sealed-old"); ok || err != nil {
+		t.Errorf("reject on a stale token = %v, %v", ok, err)
+	}
+	got, err := s.GetRefreshToken(ctx, u.ID)
+	if err != nil || got.Sealed != "sealed-new" {
+		t.Errorf("stored = %+v, %v", got, err)
+	}
+	if u, _ := s.GetUser(ctx, "jo"); u.IdPRejectedAt != nil {
+		t.Error("rejected on a stale token")
+	}
+	if ok, err := s.ReplaceRefreshToken(ctx, u.ID, "sealed-new", "sealed-rotated"); !ok || err != nil {
+		t.Errorf("replace = %v, %v", ok, err)
+	}
+	if ok, err := s.RejectExternalUserToken(ctx, u.ID, "sealed-rotated"); !ok || err != nil {
+		t.Errorf("reject = %v, %v", ok, err)
+	}
+	if u, _ := s.GetUser(ctx, "jo"); u.IdPRejectedAt == nil {
+		t.Error("not rejected")
+	}
+	if _, err := s.GetRefreshToken(ctx, u.ID); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("token kept after rejection: %v", err)
+	}
+}

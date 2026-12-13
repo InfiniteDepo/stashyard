@@ -256,13 +256,31 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 		metrics.IdPRefreshFailures.WithLabelValues(t.Provider).Inc()
 		s.opts.Logger.Warn("identity provider check: "+msg, "provider", t.Provider, "user", t.Username, "err", err)
 	}
+	// The user may sign in while their token is being checked, which stores a new token: the check's verdict on
+	// the old one then neither rejects them nor overwrites the new one.
 	reject := func(t iam.RefreshToken, reason string) bool {
-		if err := s.opts.Store.RejectExternalUser(ctx, t.UserID); err != nil {
+		ok, err := s.opts.Store.RejectExternalUserToken(ctx, t.UserID, t.Sealed)
+		if err != nil {
 			failed(t, "cannot record the rejection", err)
+			return false
+		}
+		if !ok {
+			s.opts.Logger.Info("identity provider check: the user signed in during the check; not rejected",
+				"provider", t.Provider, "user", t.Username)
 			return false
 		}
 		rejected = append(rejected, Rejection{Username: t.Username, Provider: t.Provider, Reason: reason})
 		return true
+	}
+	confirm := func(t iam.RefreshToken, sealed string) {
+		ok, err := s.opts.Store.ReplaceRefreshToken(ctx, t.UserID, t.Sealed, sealed)
+		if err != nil {
+			failed(t, "cannot store the checked token", err)
+			return
+		}
+		if ok { // otherwise a sign-in just confirmed the user and stored its own token
+			confirmed = append(confirmed, t.UserID)
+		}
 	}
 	for _, t := range tokens {
 		if name, ok := strings.CutPrefix(t.Provider, "github:"); ok {
@@ -281,11 +299,7 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 					githubAPI{p: p, ctx: ctx, token: token}.revoke()
 				}
 			default:
-				if err := s.opts.Store.PutRefreshToken(ctx, t.UserID, t.Provider, t.Sealed); err != nil { // marks it checked
-					failed(t, "cannot record the check", err)
-					continue
-				}
-				confirmed = append(confirmed, t.UserID)
+				confirm(t, t.Sealed)
 			}
 			continue
 		}
@@ -319,11 +333,7 @@ func (s *SSO) CheckRefreshTokens(ctx context.Context) ([]Rejection, error) {
 					continue
 				}
 			}
-			if err := s.opts.Store.PutRefreshToken(ctx, t.UserID, t.Provider, sealed); err != nil {
-				failed(t, "cannot store the rotated refresh token", err)
-				continue
-			}
-			confirmed = append(confirmed, t.UserID)
+			confirm(t, sealed)
 		}
 	}
 	if err := s.opts.Store.ConfirmExternalUsers(ctx, confirmed); err != nil {

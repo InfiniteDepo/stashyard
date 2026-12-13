@@ -190,6 +190,29 @@ func (p *githubProvider) resolve(ctx context.Context) {
 	}
 }
 
+// unresolved reports whether an allowedUsers login has no account id yet.
+func (p *githubProvider) unresolved() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.users, func(u githubUser) bool { return u.id == 0 })
+}
+
+// passesLists reports whether an account fails the organization and team lists (with allowedUsers set and neither
+// list, every account not in allowedUsers fails them); nil if it passes.
+func (p *githubProvider) passesLists(user githubAccount, orgs, teams []string) error {
+	allowedOrgs, allowedTeams := p.cfg.AllowedOrganizations, p.cfg.AllowedTeams
+	if len(p.users) > 0 && len(allowedOrgs)+len(allowedTeams) == 0 {
+		return fmt.Errorf("%s is %w: not an allowed GitHub account", user.Login, errNotAllowed)
+	}
+	if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
+		return fmt.Errorf("%s is %w: not a member of an allowed GitHub organization", user.Login, errNotAllowed)
+	}
+	if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
+		return fmt.Errorf("%s is %w: not a member of an allowed GitHub team", user.Login, errNotAllowed)
+	}
+	return nil
+}
+
 // allowedUser reports whether the account with this id is in allowedUsers.
 func (p *githubProvider) allowedUser(ctx context.Context, id int64) bool {
 	p.mu.Lock()
@@ -243,7 +266,16 @@ func (s *SSO) githubCallback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, p.source(), id.Username, err)
 		return
 	}
-	s.finish(w, r, p.source(), id, dest, func(ctx context.Context, u *iam.User) error { return p.keepToken(ctx, u, token) })
+	kept := false
+	s.finish(w, r, p.source(), id, dest, func(ctx context.Context, u *iam.User) error {
+		err := p.keepToken(ctx, u, token)
+		kept = err == nil
+		return err
+	})
+	if !kept && p.cfg.MembershipCheck {
+		// The sign-in failed before the token could be stored (a disabled account, say): it is of no further use.
+		githubAPI{p: p, ctx: r.Context(), token: token}.revoke()
+	}
 }
 
 // keepToken stores the user's new OAuth token, sealed, for the membership check, and revokes the one it replaces.
@@ -403,14 +435,14 @@ func (p *githubProvider) admit(api githubAPI, user githubAccount) ([]string, err
 	// An account in allowedUsers is admitted by its id. Any other account must pass the organization and team
 	// lists; with allowedUsers set and neither list, there is nothing else to pass.
 	if len(p.users) == 0 || !p.allowedUser(api.ctx, user.ID) {
-		if len(p.users) > 0 && len(allowedOrgs)+len(allowedTeams) == 0 {
-			return nil, fmt.Errorf("%s is %w: not an allowed GitHub account", user.Login, errNotAllowed)
-		}
-		if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
-			return nil, fmt.Errorf("%s is %w: not a member of an allowed GitHub organization", user.Login, errNotAllowed)
-		}
-		if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
-			return nil, fmt.Errorf("%s is %w: not a member of an allowed GitHub team", user.Login, errNotAllowed)
+		// While an allowedUsers login is unresolved (GitHub unreachable or rate limited), the account may be the one
+		// it names: that is not a verdict. Sign-in is refused, and the membership check counts a failure, so the
+		// inactivity limit applies instead of a rejection.
+		if err := p.passesLists(user, orgs, teams); err != nil {
+			if p.unresolved() {
+				return nil, fmt.Errorf("cannot tell whether %s is allowed: an allowedUsers login is not resolved yet", user.Login)
+			}
+			return nil, err
 		}
 	}
 	prefix := p.source() + ":"

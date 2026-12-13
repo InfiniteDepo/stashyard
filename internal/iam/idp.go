@@ -73,6 +73,34 @@ func (s *Store) RejectExternalUser(ctx context.Context, userID int64) error {
 	})
 }
 
+// RejectExternalUserToken is RejectExternalUser for a periodic check: it rejects the user only if the token the
+// check used, sealed, is still the stored one. A sign-in that stored a new token meanwhile wins, and false is
+// returned.
+func (s *Store) RejectExternalUserToken(ctx context.Context, userID int64, sealed string) (bool, error) {
+	rejected := false
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "DELETE FROM idp_refresh_tokens WHERE user_id = $1 AND sealed = $2", userID, sealed)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE users SET idp_rejected_at = now() WHERE id = $1 AND source <> 'local'", userID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", userID)
+		rejected = err == nil
+		return err
+	})
+	return rejected && err == nil, err
+}
+
+// ReplaceRefreshToken stores next, sealed, in place of old and marks the token checked, only if old is still the
+// stored one; it reports whether it did. A periodic check uses it so a token stored by a sign-in meanwhile is kept.
+func (s *Store) ReplaceRefreshToken(ctx context.Context, userID int64, old, next string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE idp_refresh_tokens SET sealed = $3, checked_at = now()
+		WHERE user_id = $1 AND sealed = $2`, userID, old, next)
+	return tag.RowsAffected() == 1, err
+}
+
 // RefreshToken is a user's stored OIDC refresh token or GitHub OAuth token, sealed with the secrets key.
 type RefreshToken struct {
 	UserID   int64
