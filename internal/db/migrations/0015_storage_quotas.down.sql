@@ -11,4 +11,5 @@ DROP FUNCTION repository_usage_artifacts_resize();
 DROP FUNCTION repository_usage_artifacts_delete();
 DROP FUNCTION repository_usage_artifacts_insert();
 DROP FUNCTION repository_usage_create();
+DROP TABLE repository_usage_delta;
 DROP TABLE repository_usage;

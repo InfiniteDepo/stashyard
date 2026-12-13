@@ -56,11 +56,12 @@ func (a *api) storage(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, s)
 }
 
-// repoUsage reports a repository's storage usage and quota to the users who may read it.
+// repoUsage reports a repository's storage usage and quota to the users who may read all of it.
 func (a *api) repoUsage(w http.ResponseWriter, r *http.Request) {
 	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
 	if err == nil {
-		err = a.Auth.Authorize(r, rp, "", auth.Read)
+		// Totals cover every path, so a reader limited to some paths may not see them.
+		err = a.Auth.AuthorizeEverywhere(r, rp, auth.Read)
 	}
 	if err != nil {
 		a.fail(w, err)

@@ -4,7 +4,6 @@ package cleanup
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -64,7 +63,7 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 	if ids == nil {
 		ids = []int64{} // NULL would make cardinality() NULL
 	}
-	var warning string
+	var qr artifact.QuotaResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Lock the blobs first: garbage collection checks references while holding the blob row, so it either sees
 		// the trash row (and keeps the blob) or runs after the restore and sees the artifact.
@@ -87,52 +86,73 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 		if err != nil {
 			return err
 		}
-		var restoredBytes int64
-		for _, e := range entries {
-			var c artifact.Change
-			var contentType *string
-			err := tx.QueryRow(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type,
+		chosen := make([]int64, len(entries))
+		for i, e := range entries {
+			chosen[i] = e.ID
+		}
+		// One statement restores them all, then the quota is checked, as for an upload: the same lock order as
+		// Put (the artifact rows, then the repository's usage row if it has a hard limit), so a restore and an
+		// upload racing on a path wait for each other instead of deadlocking.
+		rows, err = tx.Query(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type,
 				metadata, purl, licenses, published_at, created_at, updated_at, last_downloaded_at, download_count,
-					uploaded_by)
-				SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
-					created_at, now(), last_downloaded_at, download_count, uploaded_by FROM trash WHERE id = $1
-				ON CONFLICT (repository_id, path) DO NOTHING
-				RETURNING repository_id, path, blob_digest, size, content_type`, e.ID).
-				Scan(&c.RepositoryID, &c.Path, &c.Digest, &c.Size, &contentType)
-			if errors.Is(err, pgx.ErrNoRows) {
+				uploaded_by)
+			SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
+				created_at, now(), last_downloaded_at, download_count, uploaded_by FROM trash WHERE id = ANY($1)
+			ON CONFLICT (repository_id, path) DO NOTHING
+			RETURNING repository_id, path, blob_digest, size, coalesce(content_type, ''), coalesce(uploaded_by, '')`, chosen)
+		if err != nil {
+			return err
+		}
+		restored, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (artifact.Change, error) {
+			var c artifact.Change
+			err := r.Scan(&c.RepositoryID, &c.Path, &c.Digest, &c.Size, &c.ContentType, &c.UploadedBy)
+			return c, err
+		})
+		if err != nil {
+			return err
+		}
+		var restoredBytes int64
+		done := map[string]bool{}
+		for _, c := range restored {
+			restoredBytes += c.Size
+			done[c.Path] = true
+		}
+		var restoredIDs []int64
+		for _, e := range entries {
+			if done[e.Path] {
+				out.Restored = append(out.Restored, e.Path)
+				restoredIDs = append(restoredIDs, e.ID)
+			} else {
 				out.Conflicts = append(out.Conflicts, e.Path)
-				continue
 			}
-			if err != nil {
-				return err
-			}
-			if contentType != nil {
-				c.ContentType = *contentType
-			}
-			// A restored file is uploaded again, as far as exports are concerned.
-			if s.hook != nil {
+		}
+		// A restore adds to the repository like an upload, so a hard quota refuses one that would exceed it.
+		if qr, err = artifact.CheckQuota(ctx, tx, rp.ID, restoredBytes, int64(len(restored)), actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE blobs SET touched_at = now() WHERE digest IN (SELECT blob_digest FROM trash
+			WHERE id = ANY($1))`, restoredIDs); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM trash WHERE id = ANY($1)`, restoredIDs); err != nil {
+			return err
+		}
+		// A restored file is uploaded again, as far as exports and webhooks are concerned.
+		if s.hook != nil {
+			for _, c := range restored {
 				if err := s.hook.InTx(ctx, tx, c); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.Exec(ctx, `UPDATE blobs SET touched_at = now() WHERE digest = (SELECT blob_digest FROM trash WHERE id = $1)`, e.ID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM trash WHERE id = $1`, e.ID); err != nil {
-				return err
-			}
-			out.Restored = append(out.Restored, e.Path)
-			restoredBytes += c.Size
 		}
-		// A restore adds to the repository like an upload, so a hard quota refuses one that would exceed it.
-		warning, err = artifact.CheckQuota(ctx, tx, s.log, rp.ID, restoredBytes, int64(len(out.Restored)), actor)
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if warning != "" {
-		quota.Warn(ctx, warning)
+	qr.Log(s.log)
+	if qr.Warning != "" {
+		quota.Warn(ctx, qr.Warning)
 	}
 	if s.hook != nil && len(out.Restored) > 0 {
 		s.hook.Committed()

@@ -162,6 +162,15 @@ func TestQuotas(t *testing.T) {
 	if _, ok := metric(m, "stashyard_repository_quota_bytes", `repository="files"`, `limit="soft"`); ok {
 		t.Error("a soft limit that was removed is still reported")
 	}
+
+	// Deleting the repository drops its quota counters on every node.
+	mustDo(t, 204, "DELETE", a+"/api/v1/repositories/files", "", admin)
+	waitFor(t, func() bool {
+		m := string(mustDo(t, 200, "GET", b+"/metrics", "", admin).body)
+		_, refusals := metric(m, "stashyard_quota_refusals_total", `repository="files"`)
+		_, warnings := metric(m, "stashyard_quota_warnings_total", `repository="files"`)
+		return !refusals && !warnings
+	})
 }
 
 // TestQuotaRefusalPerFormat: each client protocol answers an upload over a hard quota with 413 and stores nothing.
@@ -223,4 +232,127 @@ func TestQuotaConcurrentUploadsTwoNodes(t *testing.T) {
 	if codes[201] != 10 || codes[413] != uploads-10 || u.Bytes != 1000 || u.Artifacts != 10 {
 		t.Errorf("codes %v, usage %+v", codes, u)
 	}
+}
+
+// TestQuotaRestoreRacesUploads: a trash restore and uploads of the same paths, racing in opposite orders on two
+// nodes in a repository with a hard limit, finish without deadlocks: each path ends up restored or uploaded.
+func TestQuotaRestoreRacesUploads(t *testing.T) {
+	nodes := cluster(t, 2)
+	a, b := nodes[0].url, nodes[1].url
+	ctx := context.Background()
+	createRepo(t, a, `{"name":"race","format":"generic","kind":"local","local":{"quota":{"hardBytes":1000000}}}`)
+	const files = 20
+	conflicts := 0
+	for round := range 5 {
+		dir := fmt.Sprintf("r%d/", round)
+		for i := range files {
+			mustDo(t, 201, "PUT", fmt.Sprintf("%s/generic/race/%sf%02d", a, dir, i), "trashed", admin)
+		}
+		// Into the trash, as a cleanup run would move them.
+		if _, err := nodes[0].app.Pool.Exec(ctx, `WITH d AS (DELETE FROM artifacts WHERE starts_with(path, $1) RETURNING *)
+			INSERT INTO trash (repository_id, path, blob_digest, size, content_type, metadata, created_at, updated_at,
+				expires_at, deleted_by) SELECT repository_id, path, blob_digest, size, content_type, metadata, created_at,
+				updated_at, now() + interval '1 day', 'test' FROM d`, dir); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var restored struct{ Restored, Conflicts []string }
+		wg.Go(func() {
+			r := do(t, "POST", b+"/api/v1/repositories/race/trash/restore", strings.NewReader(`{"prefix":"`+dir+`"}`), admin)
+			if r.code != 200 {
+				t.Errorf("restore = %d %s", r.code, r.body)
+				return
+			}
+			r.json(t, &restored)
+		})
+		uploaded := make([]bool, files)
+		for i := files - 1; i >= 0; i-- {
+			wg.Go(func() {
+				r := do(t, "PUT", fmt.Sprintf("%s/generic/race/%sf%02d", a, dir, i), strings.NewReader("uploaded"), admin)
+				switch r.code {
+				case 201:
+					uploaded[i] = true
+				case 409: // restored first
+				default:
+					t.Errorf("upload = %d %s", r.code, r.body)
+				}
+			})
+		}
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+		n := 0
+		for _, u := range uploaded {
+			if u {
+				n++
+			}
+		}
+		if len(restored.Restored)+n != files || len(restored.Conflicts) != n {
+			t.Fatalf("round %d: restored %d, conflicts %d, uploaded %d", round, len(restored.Restored), len(restored.Conflicts), n)
+		}
+		conflicts += n // their trash entries are kept
+	}
+	if u := usageOf(t, a, "race"); u.Artifacts != 5*files || u.TrashItems != int64(conflicts) {
+		t.Errorf("usage = %+v", u)
+	}
+}
+
+// setQuota replaces a local repository's quota, keeping nothing else (the tests' repositories have no other
+// local settings).
+func setQuota(t *testing.T, base, name, quota string) {
+	t.Helper()
+	mustDo(t, 200, "PUT", base+"/api/v1/repositories/"+name, `{"local":{"quota":`+quota+`}}`, admin)
+}
+
+// TestQuotaTagsAndDistTags: files a client adds by naming existing content (a Docker tag, an npm dist-tag) are
+// checked like uploads, so they cannot add files or bytes past a hard limit.
+func TestQuotaTagsAndDistTags(t *testing.T) {
+	n := cluster(t, 1)[0]
+
+	createRepo(t, n.url, `{"name":"images","format":"docker","kind":"local"}`)
+	config := []byte(`{"architecture":"amd64","os":"linux"}`)
+	cfg := pushBlob(t, n.url, "images/app", config, admin)
+	layer := bytes.Repeat([]byte("layer"), 100)
+	l := pushBlob(t, n.url, "images/app", layer, admin)
+	man := imageManifest(cfg, len(config), map[string]int{l: len(layer)}, nil)
+	md := "sha256:" + sum(man)
+	r := do(t, "PUT", n.url+"/v2/images/app/manifests/v1", bytes.NewReader(man), with(admin, "Content-Type", ociManifest))
+	if r.code != 201 {
+		t.Fatalf("push = %d %s", r.code, r.body)
+	}
+	u := usageOf(t, n.url, "images")
+	setQuota(t, n.url, "images", fmt.Sprintf(`{"hardArtifacts":%d}`, u.Artifacts))
+	r = do(t, "PUT", n.url+"/v2/images/app/manifests/v2", bytes.NewReader(man), with(admin, "Content-Type", ociManifest))
+	if r.code != 413 || !strings.Contains(string(r.body), `"DENIED"`) {
+		t.Errorf("another tag over the limit = %d %s", r.code, r.body)
+	}
+	mustDo(t, 404, "GET", n.url+"/v2/images/app/manifests/v2", "", admin)
+	mustDo(t, 200, "GET", n.url+"/v2/images/app/manifests/"+md, "", admin) // the manifest stays
+	if got := usageOf(t, n.url, "images"); got.Artifacts != u.Artifacts {
+		t.Errorf("usage after a refused tag = %+v, before %+v", got, u)
+	}
+
+	createRepo(t, n.url, `{"name":"js","format":"npm","kind":"local"}`)
+	mustDo(t, 201, "PUT", n.url+"/npm/js/lib", npmPublish("lib", "1.0.0", []byte("lib"), map[string]string{"latest": "1.0.0"}), admin)
+	setQuota(t, n.url, "js", fmt.Sprintf(`{"hardBytes":%d}`, usageOf(t, n.url, "js").Bytes))
+	if r := do(t, "PUT", n.url+"/npm/js/-/package/lib/dist-tags/stable", strings.NewReader(`"1.0.0"`), admin); r.code != 413 {
+		t.Errorf("dist-tag over the limit = %d %s", r.code, r.body)
+	}
+	setQuota(t, n.url, "js", `{}`)
+	mustDo(t, 200, "PUT", n.url+"/npm/js/-/package/lib/dist-tags/stable", `"1.0.0"`, admin)
+}
+
+// TestQuotaUsageNeedsTheWholeRepository: a reader limited to some paths may not see repository totals.
+func TestQuotaUsageNeedsTheWholeRepository(t *testing.T) {
+	n := cluster(t, 1)[0]
+	createRepo(t, n.url, `{"name":"files","format":"generic","kind":"local"}`)
+	mustDo(t, 201, "POST", n.url+"/api/v1/users", `{"username":"part","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", n.url+"/api/v1/users", `{"username":"whole","password":"`+userPW+`"}`, admin)
+	mustDo(t, 201, "POST", n.url+"/api/v1/permissions", `{"name":"part","repositories":["files"],"paths":["pub/**"],
+		"grants":[{"user":"part","actions":["read"]}]}`, admin)
+	mustDo(t, 201, "POST", n.url+"/api/v1/permissions", `{"name":"whole","repositories":["files"],
+		"grants":[{"user":"whole","actions":["read"]}]}`, admin)
+	mustDo(t, 403, "GET", n.url+"/api/v1/repositories/files/usage", "", map[string]string{"Authorization": "Basic " + basic("part", userPW)})
+	mustDo(t, 200, "GET", n.url+"/api/v1/repositories/files/usage", "", map[string]string{"Authorization": "Basic " + basic("whole", userPW)})
 }

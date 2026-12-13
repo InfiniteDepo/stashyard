@@ -13,6 +13,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
 	"github.com/infinitedepo/stashyard/internal/quota"
+	"github.com/infinitedepo/stashyard/internal/usage"
 )
 
 // HeartbeatInterval is how often a node refreshes its row in the node registry.
@@ -112,10 +113,13 @@ func (u *RepoUsage) evaluate() {
 	u.HardReached = (q.HardBytes > 0 && u.Bytes >= q.HardBytes) || (q.HardArtifacts > 0 && u.Artifacts >= q.HardArtifacts)
 }
 
-// usageQuery reads the counters the usage triggers keep (migration 0015), without scanning artifacts.
-const usageQuery = `SELECT r.name, r.format, r.kind, coalesce(u.artifacts, 0), coalesce(u.bytes, 0),
-		coalesce(u.trash_items, 0), coalesce(u.trash_bytes, 0), r.config #> '{local,quota}'
-	FROM repositories r LEFT JOIN repository_usage u ON u.repository_id = r.id`
+// usageQuery reads the usage kept by the usage triggers (internal/usage): the folded counters plus the deltas not
+// folded yet, in one statement, without scanning artifacts.
+const usageQuery = `SELECT r.name, r.format, r.kind, coalesce(u.artifacts, 0) + coalesce(d.artifacts, 0),
+		coalesce(u.bytes, 0) + coalesce(d.bytes, 0), coalesce(u.trash_items, 0) + coalesce(d.trash_items, 0),
+		coalesce(u.trash_bytes, 0) + coalesce(d.trash_bytes, 0), r.config #> '{local,quota}'
+	FROM repositories r LEFT JOIN repository_usage u ON u.repository_id = r.id
+	LEFT JOIN (` + usage.Pending + `) d ON d.repository_id = r.id`
 
 // RepositoryUsage returns the usage of the repository named name, or pgx.ErrNoRows.
 func RepositoryUsage(ctx context.Context, pool *pgxpool.Pool, name string) (*RepoUsage, error) {
@@ -149,7 +153,7 @@ func StorageUsage(ctx context.Context, pool *pgxpool.Pool) (*Storage, error) {
 		Scan(&s.Blobs, &s.StoredBytes); err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, usageQuery+" ORDER BY coalesce(u.bytes, 0) DESC, r.name")
+	rows, err := pool.Query(ctx, usageQuery+" ORDER BY 5 DESC, r.name")
 	if err != nil {
 		return nil, err
 	}

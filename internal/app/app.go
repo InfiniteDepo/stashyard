@@ -53,6 +53,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/storage/s3"
 	"github.com/infinitedepo/stashyard/internal/system"
 	"github.com/infinitedepo/stashyard/internal/tracing"
+	"github.com/infinitedepo/stashyard/internal/usage"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 	"github.com/infinitedepo/stashyard/internal/webhook"
 )
@@ -138,6 +139,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
+	// Every node forgets the quota counters of a repository deleted on any node.
+	a.Bus.Subscribe(repo.Topic, func(name string) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := a.Repos.Get(metrics.WithoutRequest(ctx), name); errors.Is(err, repo.ErrNotFound) {
+				metrics.ForgetRepository(name)
+			}
+		}()
+	})
 	a.Exports = export.New(pool, a.Repos, a.Blobs, export.Options{
 		NodeID: cfg.Node.ID, Workers: cfg.Exports.Workers, Lease: cfg.Exports.Lease, MaxAttempts: cfg.Exports.MaxAttempts,
 		BackoffBase: cfg.Exports.Backoff, BackoffMax: cfg.Exports.MaxBackoff, Logger: log,
@@ -418,6 +429,9 @@ func (a *App) middleware(h http.Handler) http.Handler {
 
 const pruneJobKind = "jobs.prune"
 
+// usageFoldInterval is how often each node tries to fold repository usage deltas (internal/usage).
+const usageFoldInterval = 10 * time.Second
+
 // vulnEventRetention is how long blocked and reported download events are kept.
 const vulnEventRetention = 90 * 24 * time.Hour
 
@@ -534,6 +548,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 		wg.Go(func() { a.refreshTrivy(bgCtx) })
 	}
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
+	wg.Go(func() { usage.Run(bgCtx, a.Pool, usageFoldInterval, a.Log) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
 	if a.directory != nil {

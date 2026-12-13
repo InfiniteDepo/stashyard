@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -18,19 +19,17 @@ import (
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
+	repousage "github.com/infinitedepo/stashyard/internal/usage"
 )
 
 type usage struct{ artifacts, bytes, trashItems, trashBytes int64 }
 
-// counted returns the usage counters of the repository, and checks them against a full recount.
+// counted returns the usage of the repository, checked against a full recount, before and after folding the
+// pending deltas.
 func counted(t *testing.T, pool *pgxpool.Pool, repoID int64) usage {
 	t.Helper()
-	var u, want usage
 	ctx := context.Background()
-	if err := pool.QueryRow(ctx, `SELECT artifacts, bytes, trash_items, trash_bytes FROM repository_usage
-		WHERE repository_id = $1`, repoID).Scan(&u.artifacts, &u.bytes, &u.trashItems, &u.trashBytes); err != nil {
-		t.Fatal(err)
-	}
+	var want usage
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM artifacts WHERE repository_id = $1),
 		(SELECT coalesce(sum(size), 0) FROM artifacts WHERE repository_id = $1),
 		(SELECT count(*) FROM trash WHERE repository_id = $1),
@@ -38,10 +37,36 @@ func counted(t *testing.T, pool *pgxpool.Pool, repoID int64) usage {
 		Scan(&want.artifacts, &want.bytes, &want.trashItems, &want.trashBytes); err != nil {
 		t.Fatal(err)
 	}
-	if u != want {
-		t.Fatalf("counters %+v, recount %+v", u, want)
+	read := func(when string) {
+		t.Helper()
+		got, _, err := repousage.Of(ctx, pool, repoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u := (usage{got.Artifacts, got.Bytes, got.TrashItems, got.TrashBytes}); u != want {
+			t.Fatalf("usage %s %+v, recount %+v", when, u, want)
+		}
 	}
-	return u
+	read("before folding")
+	// Another fold may hold the lock for a moment (Fold then returns at once); fold until none is pending.
+	for i := 0; ; i++ {
+		if _, err := repousage.Fold(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		var pending int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM repository_usage_delta`).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			break
+		}
+		if i == 100 {
+			t.Fatalf("%d deltas left after folding", pending)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	read("after folding")
+	return want
 }
 
 func newRepo(t *testing.T, pool *pgxpool.Pool, name, config string) int64 {
@@ -108,6 +133,15 @@ func TestUsageCounters(t *testing.T) {
 	}
 	if u := counted(t, pool, r1); u != (usage{artifacts: 2, bytes: 13}) {
 		t.Errorf("after downloads and holds = %+v", u)
+	}
+	// A row moved to another repository moves both its size and its count.
+	for _, move := range [][2]int64{{r1, r2}, {r2, r1}} {
+		if _, err := pool.Exec(ctx, `UPDATE artifacts SET repository_id = $2 WHERE repository_id = $1 AND path = 'b'`,
+			move[0], move[1]); err != nil {
+			t.Fatal(err)
+		}
+		counted(t, pool, r1)
+		counted(t, pool, r2)
 	}
 	// Moving to the trash and purging it, as cleanup does, in one statement each.
 	if _, err := pool.Exec(ctx, `WITH d AS (DELETE FROM artifacts WHERE repository_id = $1 AND path = 'b' RETURNING *)
@@ -179,10 +213,20 @@ func TestHardQuota(t *testing.T) {
 	if err := put("d", "1", artifact.PutOptions{}); !errors.Is(err, quota.ErrExceeded) {
 		t.Errorf("over the artifact limit: %v", err)
 	}
-	if err := put("index", "12345678", artifact.PutOptions{Internal: true}); err != nil {
-		t.Errorf("internal write refused: %v", err)
+	// A new internal file is checked like an upload; rewriting one in place is counted but never refused.
+	if err := put("index", "12345678", artifact.PutOptions{Internal: true}); !errors.Is(err, quota.ErrExceeded) {
+		t.Errorf("new internal file over the limit: %v", err)
 	}
-	if u := counted(t, pool, r); u != (usage{artifacts: 4, bytes: 15}) {
+	if err := s.Delete(ctx, r, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("index", "1", artifact.PutOptions{Internal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("index", "12345678", artifact.PutOptions{Internal: true, Overwrite: true}); err != nil {
+		t.Errorf("internal rewrite refused: %v", err)
+	}
+	if u := counted(t, pool, r); u != (usage{artifacts: 3, bytes: 14}) {
 		t.Errorf("usage = %+v", u)
 	}
 	// Over the limits now (the internal file), a delete and a smaller overwrite still work; growth does not.
@@ -204,8 +248,8 @@ func TestHardQuota(t *testing.T) {
 	}
 }
 
-// TestHardQuotaConcurrentNodes: uploads racing on two nodes (two pools on one database) never take a repository
-// over its hard limit, however they interleave.
+// TestHardQuotaConcurrentNodes: uploads racing on two nodes (two pools on one database), while the usage deltas
+// are folded, never take a repository over its hard limit, however they interleave.
 func TestHardQuotaConcurrentNodes(t *testing.T) {
 	ctx := context.Background()
 	url := dbtest.New(t).Config().ConnString() // migrated
@@ -231,6 +275,17 @@ func TestHardQuotaConcurrentNodes(t *testing.T) {
 		mu              sync.Mutex
 		stored, refused int
 	)
+	// Folding runs throughout, as the usage job would on either node.
+	foldCtx, stopFolding := context.WithCancel(ctx)
+	folded := make(chan struct{})
+	go func() {
+		defer close(folded)
+		for i := 0; foldCtx.Err() == nil; i++ {
+			if _, err := repousage.Fold(foldCtx, pools[i%2]); err != nil && foldCtx.Err() == nil {
+				t.Error(err)
+			}
+		}
+	}()
 	for i := range uploads {
 		wg.Add(1)
 		go func() {
@@ -255,6 +310,8 @@ func TestHardQuotaConcurrentNodes(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	stopFolding()
+	<-folded
 	u := counted(t, pools[0], r)
 	if stored != limit/size || refused != uploads-limit/size || u.bytes != limit {
 		t.Errorf("stored %d, refused %d, usage %+v", stored, refused, u)

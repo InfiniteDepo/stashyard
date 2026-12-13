@@ -153,7 +153,7 @@ func (h *handler) createLock(w http.ResponseWriter, r *http.Request, rp *repo.Re
 		}
 		defer u.Discard(ctx)
 		_, err = h.svc.Artifacts.Put(ctx, target.ID, lockPath(l.ID), u, artifact.PutOptions{ContentType: "application/json",
-			UploadedBy: l.Owner.Name, Internal: true})
+			UploadedBy: l.Owner.Name})
 		return err
 	}, Name, "locks", target.Name)
 	if err != nil {

@@ -182,6 +182,14 @@ var (
 	}, []string{"scanner", "result"})
 )
 
+// ForgetRepository drops the per-repository series of counters a deleted repository no longer adds to, so a
+// repository created later under the same name starts from zero.
+func ForgetRepository(name string) {
+	l := prometheus.Labels{"repository": name}
+	QuotaRefusals.DeletePartialMatch(l)
+	QuotaWarnings.DeletePartialMatch(l)
+}
+
 // all is every process-wide metric.
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,

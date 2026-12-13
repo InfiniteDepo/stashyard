@@ -33,8 +33,11 @@ Usage does not try to split shared content between them:
   them, not in the virtual repository, which stores nothing.
 - Docker tags and manifests are artifacts too, each counted at the manifest's size.
 
-The numbers come from counters updated in the transaction of every change (upload, overwrite, delete, cleanup,
-trash restore and purge), so reading them never scans a repository, and an upload costs one row update.
+The numbers come from counters kept in the transaction of every change (upload, overwrite, delete, cleanup,
+trash restore and purge), so reading them never scans a repository. Each change appends a small delta row instead
+of updating a shared total, so uploads to one repository do not wait on each other; a background job on one node
+folds the deltas into the totals every 10 seconds, and every read adds the deltas not yet folded, so usage is
+always current.
 
 ## Set limits
 
@@ -66,15 +69,26 @@ The hard limit applies to what an upload adds:
 - An overwrite counts only the difference in size, and a change that adds no bytes (deleting, overwriting with a
   file no larger) is never refused, even over the limit.
 - A trash restore is refused like an upload when it would go over; free space or raise the limit first.
-- Files the server writes itself for an upload it accepted (npm dist-tags, Docker tags, repository indexes,
-  Git LFS locks) count toward usage but are never refused, so a refused publish cannot leave half a package. They
-  can take a repository slightly over its limit; the next upload that adds anything is then refused.
+- Docker tags, npm dist-tags and Git LFS locks are checked like any upload: tagging a manifest or adding a
+  dist-tag that would go over is refused.
+- Index files the server rewrites in place after an upload it accepted (repository metadata such as RPM
+  `repodata` or Ansible and Hugging Face indexes) count toward usage but a rewrite is never refused, so a refused
+  publish cannot leave a stale index. A rewrite can take a repository slightly over its limit; the next upload
+  that adds anything is then refused. A new index file is checked like any upload.
 
-**Several nodes.** The check is exact across the cluster. An upload's change and the check run in one
-transaction holding the repository's usage row, so uploads to one repository on any node are checked one after
-another against exact totals: two uploads can never both squeeze under the limit. Only the final commit of an
-upload is serialized, not the transfer of its content. The one inexact case is a path deleted and uploaded again at the
-same moment: that upload can be taken for an overwrite and pass the limit by its own size.
+**Several nodes.** The hard check is exact across the cluster. For a repository with a hard limit, the final
+commit of an upload locks the repository's usage row and checks the totals plus every pending delta, so uploads to
+that repository on any node are checked one after another against exact totals: two uploads can never both
+squeeze under the limit. Only that final commit is serialized, not the transfer of the content. Repositories
+without a hard limit take no lock at all.
+
+## Upgrading
+
+The upgrade that adds quotas (database migration 15) counts every existing repository once. While it counts, it
+holds locks that pause uploads, deletes and trash changes for a moment; reads are not affected. It waits at most
+10 seconds for those locks (`lock_timeout`). If writes keep it waiting longer, the migration fails without a
+change, the node logs the error and does not start, and the next start retries; with a rolling upgrade the old
+nodes keep serving meanwhile. On a very busy server, upgrade at a quieter time.
 
 ## Watch usage
 
