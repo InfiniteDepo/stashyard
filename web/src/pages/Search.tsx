@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { api, qs } from "../api";
+import { api, listLimit, qs } from "../api";
 import { Page, TextField } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, relative } from "../format";
@@ -19,7 +19,7 @@ export function Search() {
     () =>
       q.trim().length < 2
         ? Promise.resolve({ results: [] as SearchHit[] })
-        : api.get<{ results: SearchHit[] }>("/search" + qs({ q, repository: repo, limit: 200 })),
+        : api.get<{ results: SearchHit[] }>("/search" + qs({ q, repository: repo, limit: listLimit })),
     [q, repo],
   );
   const submit = (e: FormEvent) => {
@@ -52,7 +52,9 @@ export function Search() {
           noun={["result", "results"]}
           empty={`Nothing found for “${q}”.`}
           truncated={
-            results.data?.results.length === 200 ? "showing the first 200; narrow the search" : undefined
+            results.data?.results.length === listLimit
+              ? `showing the first ${listLimit}; narrow the search`
+              : undefined
           }
           columns={[
             {
@@ -87,6 +89,7 @@ export function Search() {
               key: "updated",
               header: "Updated",
               optional: true,
+              date: true,
               sort: (r) => r.updatedAt,
               cell: (r) => relative(r.updatedAt),
             },

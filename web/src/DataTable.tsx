@@ -4,7 +4,7 @@
 // identifiers, columns that drop out on narrow screens, and one place for the loading, error and empty states.
 
 import { useState, type ReactNode } from "react";
-import { Empty, Notice } from "./components";
+import { Notice } from "./components";
 import { Icon } from "./icons/Icon";
 
 export type SortValue = string | number | null | undefined;
@@ -22,6 +22,8 @@ export interface Column<T> {
   num?: boolean;
   /** Monospace, for digests, versions and other identifiers. */
   mono?: boolean;
+  /** The sort value is a timestamp: sort by time, not text (fractional seconds vary in length). */
+  date?: boolean;
   /** Long values (paths) wrap anywhere rather than widening the table. */
   wrap?: boolean;
   /** Dropped below 640px, for secondary columns such as Updated and Size. */
@@ -30,7 +32,17 @@ export interface Column<T> {
   hideWhenEmpty?: boolean;
 }
 
-const isEmpty = (v: SortValue) => v === null || v === undefined || v === "";
+const isEmpty = (v: SortValue) => v === null || v === undefined || v === "" || Number.isNaN(v);
+
+/** The sort function of a column, with timestamps turned into milliseconds. */
+function sorter<T>(c: Column<T>): ((row: T) => SortValue) | undefined {
+  const by = c.sort;
+  if (!by || !c.date) return by;
+  return (row) => {
+    const v = by(row);
+    return isEmpty(v) ? undefined : typeof v === "number" ? v : Date.parse(v as string);
+  };
+}
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -96,28 +108,18 @@ export function DataTable<T>({
     initialSort && { key: initialSort.key, dir: initialSort.dir ?? "ascending" },
   );
 
-  if (error) {
-    return (
-      <Notice kind="error">
-        {typeof error === "string" ? error : error.message}
-        {onRetry && (
-          <>
-            {" "}
-            <button type="button" onClick={onRetry}>
-              Retry
-            </button>
-          </>
-        )}
-      </Notice>
-    );
-  }
-  if (rows && rows.length === 0) return <Empty>{empty ?? `No ${noun[1]}.`}</Empty>;
+  const failed = error !== undefined && error !== "";
+  const loading = !failed && rows === undefined;
+  const none = !failed && rows?.length === 0;
+  // One status region for every state, so "Loading…" turning into "No items." or "12 items" is announced.
+  const status = failed ? "" : loading ? "Loading…" : none ? (empty ?? `No ${noun[1]}.`) : undefined;
 
   const cols = columns.filter(
     (c) => !(c.hideWhenEmpty && c.sort && rows && rows.every((r) => isEmpty(c.sort?.(r)))),
   );
   const sortCol = sort && columns.find((c) => c.key === sort.key && c.sort);
-  const shown = rows && sortCol?.sort && sort ? sortRows(rows, sortCol.sort, sort.dir, group) : rows;
+  const sortBy = sortCol && sorter(sortCol);
+  const shown = rows && sortBy && sort ? sortRows(rows, sortBy, sort.dir, group) : rows;
   const toggle = (key: string) =>
     setSort((s) =>
       s?.key === key
@@ -128,78 +130,90 @@ export function DataTable<T>({
     [c.num && "num", c.mono && "mono", c.wrap && "path", c.optional && "col-optional"]
       .filter(Boolean)
       .join(" ") || undefined;
-  const loading = rows === undefined;
 
   return (
     <>
-      <div
-        className={`table-wrap data-table${density ? ` density-${density}` : ""}`}
-        // The region scrolls both ways; it is focusable so keyboard users can scroll it.
-        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-        tabIndex={0}
-        role="region"
-        aria-label={caption}
-        aria-busy={loading || undefined}
-      >
-        <table>
-          <caption className="visually-hidden">{caption}</caption>
-          <thead>
-            <tr>
-              {cols.map((c) => {
-                const active = sort?.key === c.key && !!c.sort;
-                const label = c.hideHeader ? <span className="visually-hidden">{c.header}</span> : c.header;
-                return (
-                  <th key={c.key} scope="col" className={cls(c)} aria-sort={active ? sort?.dir : undefined}>
-                    {c.sort && !loading ? (
-                      <button type="button" className="sort" onClick={() => toggle(c.key)}>
-                        {label}
-                        <Icon
-                          name={active ? "chevron-down" : "arrow-up-down"}
-                          size={12}
-                          className={active && sort?.dir === "ascending" ? "sort-asc" : undefined}
-                        />
-                      </button>
-                    ) : (
-                      label
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {loading
-              ? Array.from({ length: skeletonRows }, (_, i) => (
-                  <tr key={i} className="skeleton-row" aria-hidden="true">
-                    {cols.map((c) => (
-                      <td key={c.key} className={cls(c)}>
-                        <span className="skeleton" />
-                      </td>
-                    ))}
-                  </tr>
-                ))
-              : shown?.map((row) => (
-                  <tr key={rowKey(row)}>
-                    {cols.map((c) => (
-                      <td key={c.key} className={cls(c)}>
-                        {c.cell(row)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-          </tbody>
-        </table>
-      </div>
-      {loading ? (
-        <p className="visually-hidden" role="status">
-          Loading…
-        </p>
-      ) : (
-        <p className="table-foot" role="status">
-          {rows.length.toLocaleString()} {rows.length === 1 ? noun[0] : noun[1]}
-          {truncated && <> · {truncated}</>}
-        </p>
+      {failed && (
+        <Notice kind="error">
+          {typeof error === "string" ? error : error.message}
+          {onRetry && (
+            <>
+              {" "}
+              <button type="button" onClick={onRetry}>
+                Retry
+              </button>
+            </>
+          )}
+        </Notice>
       )}
+      {!failed && !none && (
+        <div
+          className={`table-wrap data-table${density ? ` density-${density}` : ""}`}
+          // The region scrolls both ways; it is focusable so keyboard users can scroll it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          role="region"
+          aria-label={caption}
+          aria-busy={loading || undefined}
+        >
+          <table>
+            <caption className="visually-hidden">{caption}</caption>
+            <thead>
+              <tr>
+                {cols.map((c) => {
+                  const active = sort?.key === c.key && !!c.sort;
+                  const label = c.hideHeader ? <span className="visually-hidden">{c.header}</span> : c.header;
+                  return (
+                    <th key={c.key} scope="col" className={cls(c)} aria-sort={active ? sort?.dir : undefined}>
+                      {c.sort && !loading ? (
+                        <button type="button" className="sort" onClick={() => toggle(c.key)}>
+                          {label}
+                          <Icon
+                            name={active ? "chevron-down" : "arrow-up-down"}
+                            size={12}
+                            className={active && sort?.dir === "ascending" ? "sort-asc" : undefined}
+                          />
+                        </button>
+                      ) : (
+                        label
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {loading
+                ? Array.from({ length: skeletonRows }, (_, i) => (
+                    <tr key={i} className="skeleton-row" aria-hidden="true">
+                      {cols.map((c) => (
+                        <td key={c.key} className={cls(c)}>
+                          <span className="skeleton" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                : shown?.map((row) => (
+                    <tr key={rowKey(row)}>
+                      {cols.map((c) => (
+                        <td key={c.key} className={cls(c)}>
+                          {c.cell(row)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className={status === undefined ? "table-foot" : none ? "empty" : "visually-hidden"} role="status">
+        {status ?? (
+          <>
+            {rows?.length.toLocaleString()} {rows?.length === 1 ? noun[0] : noun[1]}
+            {truncated && <> · {truncated}</>}
+          </>
+        )}
+      </p>
     </>
   );
 }

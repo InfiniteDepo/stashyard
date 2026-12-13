@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import { apiPath, api, qs } from "../api";
+import { apiPath, api, listLimit, qs } from "../api";
 import { Await, Empty, Notice, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
@@ -18,7 +18,7 @@ export function TrashTab({ rp }: { rp: Repository }) {
   const trash = useAsync(
     () =>
       api.get<{ entries: TrashEntry[]; next?: number }>(
-        apiPath`/repositories/${rp.name}/trash` + qs({ limit: 200, after }),
+        apiPath`/repositories/${rp.name}/trash` + qs({ limit: listLimit, after }),
       ),
     [rp.name, after],
   );
@@ -125,6 +125,7 @@ export function TrashTab({ rp }: { rp: Repository }) {
                   Empty trash
                 </button>
               </div>
+              {/* The server pages the trash, so its columns are not sortable: sorting one page would mislead. */}
               <DataTable
                 caption="Trash"
                 rows={d.entries}
@@ -149,7 +150,6 @@ export function TrashTab({ rp }: { rp: Repository }) {
                     key: "path",
                     header: "Path",
                     wrap: true,
-                    sort: (e) => e.path,
                     cell: (e) => (
                       <>
                         {e.path}
@@ -159,18 +159,17 @@ export function TrashTab({ rp }: { rp: Repository }) {
                       </>
                     ),
                   },
-                  { key: "size", header: "Size", num: true, sort: (e) => e.size, cell: (e) => bytes(e.size) },
+                  { key: "size", header: "Size", num: true, cell: (e) => bytes(e.size) },
                   {
                     key: "deleted",
                     header: "Deleted",
                     optional: true,
-                    sort: (e) => e.deletedAt,
                     cell: (e) => date(e.deletedAt),
                   },
                   {
                     key: "expires",
                     header: "Expires",
-                    sort: (e) => e.expiresAt,
+                    date: true,
                     cell: (e) => relative(e.expiresAt),
                   },
                 ]}

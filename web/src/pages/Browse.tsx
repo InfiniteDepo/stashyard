@@ -104,6 +104,7 @@ export function Browse({ rp }: { rp: Repository }) {
             key: "updated",
             header: "Updated",
             optional: true,
+            date: true,
             sort: (e) => e.updatedAt,
             cell: (e) => relative(e.updatedAt),
           },

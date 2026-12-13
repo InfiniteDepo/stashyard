@@ -81,6 +81,7 @@ export function Users() {
             key: "login",
             header: "Last sign-in",
             optional: true,
+            date: true,
             sort: (u) => u.lastLoginAt,
             cell: (u) => relative(u.lastLoginAt),
           },

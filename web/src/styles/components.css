@@ -421,7 +421,7 @@ progress {
  */
 
 .table-wrap {
-  --cell-py: 0.625rem; /* 20px line + 2 × 10px = 40px rows */
+  --cell-py: var(--row-py);
   --cell-px: var(--sp-3);
   overflow: auto;
   max-height: var(--table-max-h, 75vh);
@@ -434,11 +434,11 @@ progress {
 
 :root[data-density="compact"] .table-wrap,
 .table-wrap.density-compact {
-  --cell-py: 0.375rem; /* 32px rows */
+  --cell-py: var(--row-py-compact);
 }
 
 .table-wrap.density-comfortable {
-  --cell-py: 0.625rem;
+  --cell-py: var(--row-py);
 }
 
 /* Keep focus rings inside the scroll region, where an outside offset would be clipped. */
@@ -457,7 +457,7 @@ table {
 th,
 td {
   text-align: left;
-  padding: var(--cell-py, 0.625rem) var(--cell-px, var(--sp-3));
+  padding: var(--cell-py, var(--row-py)) var(--cell-px, var(--sp-3));
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
 }

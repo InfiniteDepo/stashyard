@@ -52,14 +52,15 @@ function TokenTable({
     {
       key: "expires",
       header: "Expires",
-      // Keys that never expire sort after every date.
-      sort: (t) => t.expiresAt ?? "9999",
+      date: true,
+      sort: (t) => t.expiresAt,
       cell: (t) => (t.expiresAt ? date(t.expiresAt) : "never"),
     },
     {
       key: "used",
       header: "Last used",
       optional: true,
+      date: true,
       sort: (t) => t.lastUsedAt,
       cell: (t) => (
         <>

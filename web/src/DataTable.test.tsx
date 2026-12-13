@@ -136,6 +136,64 @@ describe("DataTable", () => {
     expect(screen.queryByRole("button", { name: /Name/ })).toBeNull();
   });
 
+  it("sorts date columns by time, whatever the fractional seconds", async () => {
+    interface Ev {
+      at: string;
+    }
+    const evs: Ev[] = [
+      { at: "2026-12-13T08:00:47.5Z" },
+      { at: "2026-12-13T08:00:47Z" },
+      { at: "2026-12-13T08:00:47.123Z" },
+      { at: "2026-12-13T09:00:47+02:00" },
+    ];
+    render(
+      <DataTable
+        caption="Events"
+        rows={evs}
+        rowKey={(e) => e.at}
+        columns={[{ key: "at", header: "When", date: true, sort: (e) => e.at, cell: (e) => e.at }]}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /When/ }));
+    expect(names()).toEqual([
+      "2026-12-13T09:00:47+02:00",
+      "2026-12-13T08:00:47Z",
+      "2026-12-13T08:00:47.123Z",
+      "2026-12-13T08:00:47.5Z",
+    ]);
+  });
+
+  it("keeps one status region from loading to empty, so the change is announced", () => {
+    const { rerender } = render(
+      <DataTable
+        caption="Things"
+        columns={columns}
+        rows={undefined}
+        rowKey={(r) => r.name}
+        empty="Nothing here."
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Loading…");
+    rerender(
+      <DataTable caption="Things" columns={columns} rows={[]} rowKey={(r) => r.name} empty="Nothing here." />,
+    );
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent("Nothing here.");
+    expect(status).toHaveClass("empty");
+    rerender(
+      <DataTable
+        caption="Things"
+        columns={columns}
+        rows={rows}
+        rowKey={(r) => r.name}
+        empty="Nothing here."
+      />,
+    );
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent("3 items");
+  });
+
   it("shows the empty message instead of a table", () => {
     render(
       <DataTable caption="Things" columns={columns} rows={[]} rowKey={(r) => r.name} empty="Nothing here." />,

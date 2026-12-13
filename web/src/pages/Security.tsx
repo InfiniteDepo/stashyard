@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { apiPath, api, qs } from "../api";
+import { apiPath, api, listLimit, qs } from "../api";
 import { useSession } from "../auth";
 import {
   Await,
@@ -141,7 +141,7 @@ function Overview() {
 function Blocked() {
   const [outcome, setOutcome] = useState("blocked");
   const events = useAsync(
-    () => api.get<{ events: VulnEvent[] }>("/vulnerabilities/events" + qs({ outcome, limit: 200 })),
+    () => api.get<{ events: VulnEvent[] }>("/vulnerabilities/events" + qs({ outcome, limit: listLimit })),
     [outcome],
   );
   return (
@@ -159,11 +159,12 @@ function Blocked() {
         rowKey={(e) => e.id}
         noun={["download", "downloads"]}
         empty={`No ${outcome || "blocked or reported"} downloads in the last 30 days.`}
-        truncated={events.data?.events.length === 200 ? "the latest 200" : undefined}
+        truncated={events.data?.events.length === listLimit ? `the latest ${listLimit}` : undefined}
         columns={[
           {
             key: "when",
             header: "When",
+            date: true,
             sort: (e) => e.at,
             cell: (e) => <span className="nowrap">{date(e.at)}</span>,
           },
