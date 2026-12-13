@@ -856,13 +856,21 @@ func mavenFormat() *format {
 			coords += ":jar:" + p.Classifier
 		}
 		dir, name := mavenPath(p)
-		out := docker(t, "run", "--rm", "--network", "host", "-e", "REPO="+lb+"/maven/"+repo+"/", "-e", "COORDS="+coords,
-			"-e", "JAR="+dir+"/"+name, mavenImage, "sh", "-euc", sums+`
+		// Maven itself (the dependency plugin and its dependencies) comes from Maven Central. For a package of another
+		// upstream (Google Maven), Central's remote is the mirror, and repo is named "upstream" and left out of the
+		// mirror, so the package comes from repo (its remote, or the virtual repository).
+		central, extra := lb+"/maven/"+repo+"/", ""
+		if mavenUpstream(p) != mavenCentral {
+			central = lb + "/maven/" + f.remoteFor(t, pkg{}) + "/"
+			extra = "upstream::default::" + lb + "/maven/" + repo + "/"
+		}
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "REPO="+central, "-e", "EXTRA="+extra,
+			"-e", "COORDS="+coords, "-e", "JAR="+dir+"/"+name, mavenImage, "sh", "-euc", sums+`
 mkdir -p ~/.m2
 cat > ~/.m2/settings.xml <<EOF
-<settings><mirrors><mirror><id>stashyard</id><mirrorOf>*</mirrorOf><url>$REPO</url></mirror></mirrors></settings>
+<settings><mirrors><mirror><id>stashyard</id><mirrorOf>*,!upstream</mirrorOf><url>$REPO</url></mirror></mirrors></settings>
 EOF
-mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact="$COORDS" >&2
+mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact="$COORDS" ${EXTRA:+-DremoteRepositories="$EXTRA"} >&2
 sums ~/.m2/repository/"$JAR"`)
 		return parseFiles(t, out)
 	}
