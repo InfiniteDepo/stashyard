@@ -50,6 +50,9 @@ storage:
     accountURL: https://account.blob.core.windows.net   # STASHYARD_AZURE_ACCOUNT_URL (Entra ID / workload identity)
     connectionString: ""          # STASHYARD_AZURE_CONNECTION_STRING (alternative to accountURL)
     createContainer: false        # STASHYARD_AZURE_CREATE_CONTAINER
+  cache:                          # optional local disk cache of hot blobs on each node (see "Blob disk cache")
+    path: ""                      # STASHYARD_BLOB_CACHE_PATH: a local directory; empty (default) turns the cache off
+    maxSize: 0                    # STASHYARD_BLOB_CACHE_MAX_SIZE: e.g. 50GiB or 500MB; required with a path
 auth:
   initialAdmin:                   # created at startup when no enabled admin exists
     username: admin               # STASHYARD_ADMIN_USERNAME
@@ -323,6 +326,34 @@ ciTrust:
     repositories: [libs-release]
     tokenLifetime: 1h
 ```
+
+## Blob disk cache
+
+With S3 or Azure Blob storage, every download reads its bytes from the object store. A node can keep the blobs it
+serves most in a local disk cache instead: set `storage.cache.path` to a directory on a local disk (a fast SSD or
+an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The cache is off by default.
+
+- **What is cached:** a blob enters the cache the first time this node serves it in full from the object store,
+  and only if its sha256 and size match. Range requests are served from the cache when the blob is there, but do
+  not fill it. Blobs larger than `maxSize` are never cached.
+- **Size cap:** the least recently used blobs are evicted to stay under `maxSize`, counting space reserved by
+  blobs being written.
+- **Verification:** full reads from the cache are hashed as they stream, like reads from the object store; a
+  cached copy that no longer matches its digest, or cannot be read, fails that download and is removed, so the
+  retry reads the object store. Range reads from the cache are not hashed again.
+- **Many nodes:** each node has its own cache; never point two nodes at the same directory. Blobs are
+  content-addressed and never change, so a cached copy can never be stale and nodes need no coordination.
+- **Concurrent requests:** while one download fills the cache with a blob, other downloads of it read the object
+  store.
+- **Restarts:** the cache starts empty. At startup the node moves the cache's own subdirectories under `path`
+  (`stashyard-blob-cache` and `stashyard-blob-cache-partial`) aside into `stashyard-blob-cache-old-*` and deletes
+  them in the background, and touches nothing else, so a crash never leaves a half-written file to serve. If
+  `path` cannot be used, the node logs a warning and serves without the cache.
+- Upload chunks (container image layers pushed in parts) are read once to assemble the blob and never cached.
+- `path` must not be inside the filesystem storage directory, or contain it.
+
+Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
+`stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
 
 ## High availability
 

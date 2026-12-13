@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -153,6 +154,16 @@ type Storage struct {
 	Filesystem Filesystem   `yaml:"filesystem"`
 	S3         s3.Config    `yaml:"s3"`
 	Azure      azure.Config `yaml:"azure"`
+	// Cache is an optional local disk cache of hot blobs in front of the object store, per node.
+	Cache BlobCache `yaml:"cache"`
+}
+
+// BlobCache configures the per-node disk cache of blobs (docs/configuration.md). It is off unless Path is set.
+type BlobCache struct {
+	// Path is a local directory for the cache, never shared between nodes. Empty turns the cache off.
+	Path string `yaml:"path"`
+	// MaxSize caps the disk space the cache uses; least recently used blobs are evicted to stay under it.
+	MaxSize repo.ByteSize `yaml:"maxSize"`
 }
 
 // Filesystem configures the filesystem driver.
@@ -335,6 +346,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AZURE_ACCOUNT_URL":       &cfg.Storage.Azure.AccountURL,
 		"AZURE_CONTAINER":         &cfg.Storage.Azure.Container,
 		"AZURE_PREFIX":            &cfg.Storage.Azure.Prefix,
+		"BLOB_CACHE_PATH":         &cfg.Storage.Cache.Path,
 		"BOOTSTRAP_TOKEN":         &cfg.Auth.BootstrapToken,
 		"ADMIN_USERNAME":          &cfg.Auth.InitialAdmin.Username,
 		"ADMIN_PASSWORD":          &cfg.Auth.InitialAdmin.Password,
@@ -439,6 +451,13 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			}
 		}
 	}
+	if v, ok := lookup(EnvPrefix + "BLOB_CACHE_MAX_SIZE"); ok {
+		n, err := repo.ParseByteSize(v)
+		if err != nil {
+			return fmt.Errorf("%sBLOB_CACHE_MAX_SIZE: %w", EnvPrefix, err)
+		}
+		cfg.Storage.Cache.MaxSize = n
+	}
 	if v, ok := lookup(EnvPrefix + "VULN_EXCEPTION_MAX_LIFETIME"); ok {
 		d, err := iam.ParseDuration(v)
 		if err != nil {
@@ -472,6 +491,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 	return nil
+}
+
+// pathsOverlap reports whether one directory is the other or inside it.
+func pathsOverlap(a, b string) bool {
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	inside := func(x, y string) bool {
+		rel, err := filepath.Rel(y, x)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return inside(a, b) || inside(b, a)
 }
 
 // lookupWithFile reads KEY, or the file named by KEY_FILE. Setting both is an error.
@@ -541,6 +574,14 @@ func (c Config) Validate() error {
 		}
 	default:
 		errs = append(errs, fmt.Errorf("storage.type %q: must be filesystem, s3 or azure", c.Storage.Type))
+	}
+	if bc := c.Storage.Cache; bc.Path != "" {
+		if bc.MaxSize <= 0 {
+			errs = append(errs, errors.New("storage.cache.maxSize must be positive when storage.cache.path is set"))
+		}
+		if c.Storage.Type == "filesystem" && pathsOverlap(bc.Path, c.Storage.Filesystem.Path) {
+			errs = append(errs, errors.New("storage.cache.path must be outside storage.filesystem.path, and the other way round"))
+		}
 	}
 	if c.GC.Interval <= 0 || c.GC.Grace < time.Hour || c.GC.UploadGrace < time.Hour {
 		errs = append(errs, errors.New("gc.interval must be positive, and gc.grace and gc.uploadGrace at least 1h"))
