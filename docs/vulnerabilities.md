@@ -28,7 +28,8 @@ is imported. A background job also re-evaluates stored artifacts after each chan
 
 ## Policy
 
-The global policy is in the [configuration](configuration.md); each repository can override any part of it with
+The global policy is in the [configuration](configuration.md), and admins can change it at run time in the
+portal, the API or config as code ([settings changed at run time](configuration.md#settings-changed-at-run-time)); each repository can override any part of it with
 its `vulnerabilities` field (API or [config as code](config-as-code.md)):
 
 ```yaml
