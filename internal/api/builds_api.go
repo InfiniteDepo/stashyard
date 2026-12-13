@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -72,44 +73,82 @@ func decodeBuild(r *http.Request, v any) error {
 	return nil
 }
 
-// buildRepos returns the repositories of a build's artifacts, by name.
-func (a *api) buildRepos(r *http.Request, b *builds.Build) (map[string]*repo.Repository, error) {
-	out := map[string]*repo.Repository{}
-	for _, name := range b.Repositories {
-		rp, err := a.Repos.Get(r.Context(), name)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = rp
+// promotableFormats are the formats whose artifacts promotion may copy or move. Promotion copies stored files; formats
+// whose clients also need server-side state changed (npm dist-tags, image tags and manifests, Maven metadata,
+// package indexes) are refused until promotion knows how to update it.
+var promotableFormats = map[string]bool{"generic": true}
+
+// repoCache looks repositories up by name once per request.
+type repoCache struct {
+	a  *api
+	r  *http.Request
+	by map[string]*repo.Repository
+}
+
+func (a *api) repoCache(r *http.Request) *repoCache {
+	return &repoCache{a: a, r: r, by: map[string]*repo.Repository{}}
+}
+
+func (c *repoCache) get(name string) (*repo.Repository, error) {
+	if rp, ok := c.by[name]; ok {
+		return rp, nil
 	}
-	return out, nil
+	rp, err := c.a.Repos.Get(c.r.Context(), name)
+	if err != nil {
+		return nil, err
+	}
+	c.by[name] = rp
+	return rp, nil
+}
+
+// artifactRepo returns the repository of a build's artifact. The build was read in one snapshot, so it exists
+// unless it was deleted since (which a build's pins prevent): then the build changed meanwhile.
+func (c *repoCache) artifactRepo(name string) (*repo.Repository, error) {
+	rp, err := c.get(name)
+	if errors.Is(err, repo.ErrNotFound) {
+		return nil, fmt.Errorf("%w: the build changed meanwhile; try again", httpx.ErrConflict)
+	}
+	return rp, err
 }
 
 // mayReadBuild checks that the caller may read every artifact of the build; a build without artifacts is for its
-// creator and administrators.
-func (a *api) mayReadBuild(r *http.Request, b *builds.Build) error {
-	repos, err := a.buildRepos(r, b)
-	if err != nil {
-		return err
-	}
+// creator and administrators. For a listing (no artifacts loaded), a repository the caller may read everywhere
+// needs no per-path checks; the paths in the others are loaded and checked.
+func (a *api) mayReadBuild(r *http.Request, b *builds.Build, c *repoCache) error {
 	if len(b.Artifacts) == 0 && b.Count == 0 {
 		return a.creatorOrAdmin(r, b)
 	}
-	if b.Artifacts == nil { // a listing: repository-wide read
-		for _, rp := range repos {
-			if err := a.Auth.Authorize(r, rp, "", auth.Read); err != nil {
-				return err
-			}
+	if b.Artifacts != nil {
+		return a.authorizeArtifacts(r, b, c, auth.Read)
+	}
+	partial := false
+	for _, name := range b.Repositories {
+		rp, err := c.artifactRepo(name)
+		if err != nil {
+			return err
 		}
+		if a.Auth.AuthorizeEverywhere(r, rp, auth.Read) != nil {
+			partial = true
+		}
+	}
+	if !partial {
 		return nil
 	}
-	return a.authorizeArtifacts(r, b, repos, auth.Read)
+	items, err := a.Builds.Artifacts(r.Context(), b.ID)
+	if err != nil {
+		return err
+	}
+	return a.authorizeArtifacts(r, &builds.Build{Artifacts: items}, c, auth.Read)
 }
 
 // authorizeArtifacts checks action on each artifact of the build.
-func (a *api) authorizeArtifacts(r *http.Request, b *builds.Build, repos map[string]*repo.Repository, action auth.Action) error {
+func (a *api) authorizeArtifacts(r *http.Request, b *builds.Build, c *repoCache, action auth.Action) error {
 	for _, it := range b.Artifacts {
-		if err := a.Auth.Authorize(r, repos[it.Repository], it.Path, action); err != nil {
+		rp, err := c.artifactRepo(it.Repository)
+		if err == nil {
+			err = a.Auth.Authorize(r, rp, it.Path, action)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -127,27 +166,77 @@ func (a *api) creatorOrAdmin(r *http.Request, b *builds.Build) error {
 	return fmt.Errorf("%w: only %s, who recorded the build, or an administrator may change it", auth.ErrForbidden, b.CreatedBy)
 }
 
+// mayChangeBuild checks that the caller may add to or close the build: its creator, an administrator, or anyone who
+// may deploy to every artifact it already holds (such as the CI job of another run, or the team owning the
+// repositories when someone else recorded the build number first).
+func (a *api) mayChangeBuild(r *http.Request, b *builds.Build, c *repoCache) error {
+	err := a.creatorOrAdmin(r, b)
+	if err == nil || !errors.Is(err, auth.ErrForbidden) || len(b.Artifacts) == 0 {
+		return err
+	}
+	if a.authorizeArtifacts(r, b, c, auth.Deploy) == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: only %s, who recorded the build, an administrator, or someone who may deploy to all of its "+
+		"artifacts may change it", auth.ErrForbidden, b.CreatedBy)
+}
+
+// hidePrivateTargets removes the promotions to repositories the caller may not read from what it is shown.
+func (a *api) hidePrivateTargets(r *http.Request, b *builds.Build, c *repoCache) {
+	visible := func(target string) bool {
+		rp, err := c.get(target)
+		if err != nil {
+			return a.Auth.Admin(r) == nil
+		}
+		return a.Auth.Authorize(r, rp, "", auth.Read) == nil
+	}
+	for t := range b.Statuses {
+		if !visible(t) {
+			delete(b.Statuses, t)
+		}
+	}
+	if len(b.Statuses) == 0 {
+		b.Statuses = nil
+	}
+	if b.Promotions != nil {
+		b.Promotions = slices.DeleteFunc(b.Promotions, func(p builds.Promotion) bool { return !visible(p.Target) })
+	}
+}
+
 // readableBuild loads the build in the path if the caller may read it.
-func (a *api) readableBuild(w http.ResponseWriter, r *http.Request) (*builds.Build, bool) {
+func (a *api) readableBuild(w http.ResponseWriter, r *http.Request) (*builds.Build, *repoCache, bool) {
+	c := a.repoCache(r)
 	b, err := a.Builds.Get(r.Context(), r.PathValue("name"), r.PathValue("number"))
 	if err == nil {
-		err = a.mayReadBuild(r, b)
+		err = a.mayReadBuild(r, b, c)
 	}
 	if err != nil {
 		a.fail(w, err)
-		return nil, false
+		return nil, nil, false
 	}
-	return b, true
+	return b, c, true
+}
+
+// show writes a build as the caller may see it.
+func (a *api) show(w http.ResponseWriter, r *http.Request, status int, b *builds.Build, c *repoCache) {
+	a.hidePrivateTargets(r, b, c)
+	httpx.JSON(w, status, b)
 }
 
 type buildList struct {
 	Builds []*builds.Build `json:"builds"`
+	// Next, if set, is the before value for the next page.
+	Next string `json:"next,omitempty"`
 }
 
-// listBuilds lists the builds the caller may read, newest first.
+// maxListScan bounds the builds one listing reads while skipping those the caller may not read.
+const maxListScan = 5000
+
+// listBuilds lists the builds the caller may read, newest first, a page at a time.
 func (a *api) listBuilds(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	limit := 100
-	if s := r.URL.Query().Get("limit"); s != "" {
+	if s := q.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > 1000 {
 			a.fail(w, fmt.Errorf("%w: limit must be 1-1000", httpx.ErrBadRequest))
@@ -155,24 +244,54 @@ func (a *api) listBuilds(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	all, err := a.Builds.List(r.Context(), r.URL.Query().Get("name"), limit)
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	out := make([]*builds.Build, 0, len(all))
-	for _, b := range all {
-		err := a.mayReadBuild(r, b)
-		if err == nil {
-			out = append(out, b)
-			continue
+	var before int64
+	if s := q.Get("before"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 1 {
+			a.fail(w, fmt.Errorf("%w: before must be a positive integer from a previous page's next", httpx.ErrBadRequest))
+			return
 		}
-		if httpx.Status(err) >= 500 {
+		before = n
+	}
+	c := a.repoCache(r)
+	out := buildList{Builds: []*builds.Build{}}
+	for scanned := 0; len(out.Builds) < limit; {
+		page, err := a.Builds.List(r.Context(), q.Get("name"), before, limit)
+		if err != nil {
 			a.fail(w, err)
 			return
 		}
+		for _, b := range page {
+			before = b.ID
+			err := a.mayReadBuild(r, b, c)
+			if err != nil && httpx.Status(err) >= 500 {
+				a.fail(w, err)
+				return
+			}
+			if err == nil {
+				a.hidePrivateTargets(r, b, c)
+				out.Builds = append(out.Builds, b)
+				if len(out.Builds) == limit {
+					break
+				}
+			}
+		}
+		scanned += len(page)
+		if len(out.Builds) == limit {
+			break // more may follow from before
+		}
+		if len(page) < limit {
+			before = 0 // read to the end
+			break
+		}
+		if scanned >= maxListScan {
+			break
+		}
 	}
-	httpx.JSON(w, http.StatusOK, buildList{Builds: out})
+	if before != 0 {
+		out.Next = strconv.FormatInt(before, 10)
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 // pins resolves the artifacts of a request in their repositories, checking that the caller may deploy to each
@@ -220,7 +339,8 @@ func (a *api) pins(r *http.Request, items []buildArtifact) ([]builds.Pin, error)
 	return pins, nil
 }
 
-// recordBuild records a build. Any signed-in user may, with deploy on each artifact it names.
+// recordBuild records a build. Any signed-in user may, with deploy on each artifact it names; a build must name at
+// least one artifact (administrators excepted), so a build number cannot be taken without deploying anything.
 func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
 	if _, err := a.Auth.Authenticated(r); err != nil {
 		a.fail(w, err)
@@ -233,7 +353,14 @@ func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	b := &builds.Build{Name: req.Name, Number: req.Number, VCSRevision: req.VCSRevision, VCSURL: req.VCSURL,
 		CIURL: req.CIURL, StartedAt: req.StartedAt, FinishedAt: req.FinishedAt, Properties: req.Properties}
-	if err := b.Validate(); err != nil {
+	err := b.Validate()
+	if err == nil && len(req.Artifacts) == 0 && a.Auth.Admin(r) != nil {
+		err = fmt.Errorf("%w: a build names at least one artifact it produced", httpx.ErrBadRequest)
+	}
+	if err == nil && len(req.Dependencies) > builds.MaxDependencies {
+		err = fmt.Errorf("%w: a build holds at most %d dependencies", httpx.ErrBadRequest, builds.MaxDependencies)
+	}
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -253,19 +380,19 @@ func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getBuild(w http.ResponseWriter, r *http.Request) {
-	if b, ok := a.readableBuild(w, r); ok {
-		httpx.JSON(w, http.StatusOK, b)
+	if b, c, ok := a.readableBuild(w, r); ok {
+		a.show(w, r, http.StatusOK, b, c)
 	}
 }
 
-// addToBuild adds artifacts and dependencies to an open build: its creator or an administrator may, with deploy on
-// each artifact.
+// addToBuild adds artifacts and dependencies to an open build (see mayChangeBuild), with deploy on each new
+// artifact.
 func (a *api) addToBuild(w http.ResponseWriter, r *http.Request) {
-	b, ok := a.readableBuild(w, r)
+	b, c, ok := a.readableBuild(w, r)
 	if !ok {
 		return
 	}
-	if err := a.creatorOrAdmin(r, b); err != nil {
+	if err := a.mayChangeBuild(r, b, c); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -286,16 +413,16 @@ func (a *api) addToBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "build.add", b.Name+"/"+b.Number, map[string]any{"artifacts": len(req.Artifacts),
 		"dependencies": len(req.Dependencies)})
-	httpx.JSON(w, http.StatusOK, out)
+	a.show(w, r, http.StatusOK, out, c)
 }
 
-// closeBuild closes a build: its creator or an administrator may.
+// closeBuild closes a build (see mayChangeBuild).
 func (a *api) closeBuild(w http.ResponseWriter, r *http.Request) {
-	b, ok := a.readableBuild(w, r)
+	b, c, ok := a.readableBuild(w, r)
 	if !ok {
 		return
 	}
-	if err := a.creatorOrAdmin(r, b); err != nil {
+	if err := a.mayChangeBuild(r, b, c); err != nil {
 		a.fail(w, err)
 		return
 	}
@@ -314,7 +441,7 @@ func (a *api) closeBuild(w http.ResponseWriter, r *http.Request) {
 	if !b.Closed {
 		a.audit(r, "build.close", b.Name+"/"+b.Number, nil)
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	a.show(w, r, http.StatusOK, out, c)
 }
 
 type promoteRequest struct {
@@ -325,9 +452,10 @@ type promoteRequest struct {
 }
 
 // promoteBuild copies or moves a closed build's artifacts to a local repository of their format. The caller needs
-// read on the artifacts, deploy on their paths in the target, and for a move delete on the sources.
+// read on the artifacts, deploy on the target (on each artifact's path in it), and for a move delete on the
+// sources. The store refuses the promotion if the build's artifacts changed after these checks.
 func (a *api) promoteBuild(w http.ResponseWriter, r *http.Request) {
-	b, ok := a.readableBuild(w, r)
+	b, c, ok := a.readableBuild(w, r)
 	if !ok {
 		return
 	}
@@ -340,19 +468,28 @@ func (a *api) promoteBuild(w http.ResponseWriter, r *http.Request) {
 		req.Mode = builds.Copy
 	}
 	target, err := a.Repos.Get(r.Context(), req.Target)
-	if err != nil {
-		a.fail(w, err)
-		return
+	if err == nil {
+		err = a.Auth.Authorize(r, target, "", auth.Deploy)
 	}
-	repos, err := a.buildRepos(r, b)
-	if err == nil && target.Kind != repo.Local {
+	switch {
+	case err != nil:
+	case target.Kind != repo.Local:
 		err = fmt.Errorf("%w: promote to a local repository; %s is %s", httpx.ErrBadRequest, target.Name, target.Kind)
+	case !promotableFormats[target.Format]:
+		err = fmt.Errorf("%w: promotion copies stored files only, which is not enough for %s repositories (their "+
+			"tags, metadata or indexes would not follow); promotion supports %s", httpx.ErrBadRequest, target.Format,
+			strings.Join(slices.Sorted(maps.Keys(promotableFormats)), ", "))
 	}
+	expect := make([]builds.Pin, 0, len(b.Artifacts))
 	for _, it := range b.Artifacts {
 		if err != nil {
 			break
 		}
-		src := repos[it.Repository]
+		var src *repo.Repository
+		if src, err = c.artifactRepo(it.Repository); err != nil {
+			break
+		}
+		expect = append(expect, builds.Pin{RepositoryID: src.ID, Repository: src.Name, Path: it.Path, Digest: it.Digest})
 		switch {
 		case src.Format != target.Format:
 			err = fmt.Errorf("%w: %s/%s is a %s artifact; %s is a %s repository", httpx.ErrBadRequest, src.Name, it.Path,
@@ -369,7 +506,7 @@ func (a *api) promoteBuild(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	res, err := a.Builds.Promote(r.Context(), b.Name, b.Number, builds.Target{ID: target.ID, Name: target.Name},
+	res, err := a.Builds.Promote(r.Context(), b.Name, b.Number, expect, builds.Target{ID: target.ID, Name: target.Name},
 		req.Status, req.Mode, req.Comment, a.Auth.Actor(r))
 	if err != nil {
 		a.fail(w, err)
@@ -387,17 +524,15 @@ func (a *api) promoteBuild(w http.ResponseWriter, r *http.Request) {
 // deleteBuild deletes a build, lifting its protection: the caller needs manage on each artifact (the build's
 // creator or an administrator for a build without artifacts).
 func (a *api) deleteBuild(w http.ResponseWriter, r *http.Request) {
-	b, ok := a.readableBuild(w, r)
+	b, c, ok := a.readableBuild(w, r)
 	if !ok {
 		return
 	}
-	repos, err := a.buildRepos(r, b)
-	if err == nil {
-		if len(b.Artifacts) == 0 {
-			err = a.creatorOrAdmin(r, b)
-		} else {
-			err = a.authorizeArtifacts(r, b, repos, auth.Manage)
-		}
+	var err error
+	if len(b.Artifacts) == 0 {
+		err = a.creatorOrAdmin(r, b)
+	} else {
+		err = a.authorizeArtifacts(r, b, c, auth.Manage)
 	}
 	if err == nil {
 		err = a.Builds.Delete(r.Context(), b.Name, b.Number)

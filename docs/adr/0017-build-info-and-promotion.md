@@ -17,6 +17,8 @@ protection mechanism.
 - **Builds are global records**, named by a build name and number (`app` #142), not owned by a repository: a build
   may produce artifacts in several repositories. A build holds its descriptive fields (VCS revision and URL, CI run
   URL, start and finish times, string properties), the artifacts it produced and the dependencies it consumed.
+  Text fields are plain text: control characters are refused (`400`), and the VCS and CI URLs must be `http` or
+  `https` links, since clients render them as links.
 - **Produced artifacts are pinned like a release's.** Each is identified by repository, path and sha256 digest; the
   digest the CI job sends must match the stored content. The pin increments the same `artifacts.release_refs`
   counter, so every existing check (artifact delete and overwrite, cleanup's delete batches, repository delete)
@@ -24,15 +26,25 @@ protection mechanism.
   name the protection `build` when no release also pins the artifact.
 - **Dependencies are a record only**, as the CI job reports them (repository optional, path, digest). They are not
   checked or protected: pinning every dependency of every build would keep remote caches forever.
-- **Open, then closed.** A build may be recorded open and added to (by its creator or an administrator), or closed
-  at once. Once closed its record no longer changes; only promotion may change where its artifacts are. Only closed
+- **Open, then closed.** A build may be recorded open and added to, or closed at once. Once closed its record no longer changes; only promotion may change where its artifacts are. Only closed
   builds can be promoted.
 - **Promotion copies or moves** the artifacts, at the same paths, to a local repository of the same format. A copy
   links the blob (no bytes are copied) with the source's content type, metadata and package coordinates; the
   build keeps pinning the originals. A move also deletes the sources and moves the build's pins to the copies; it
   refuses artifacts under legal hold or referenced by anything else. Copies go through the artifact store like
-  uploads, so the target's storage quota, export targets and webhooks see them. Each promotion records a status (`staged`,
-  `released`, any name), mode, comment, user and time; the build's status is its latest promotion's.
+  uploads, so the target's storage quota, export targets and webhooks see them; the artifact hook (replication,
+  events) hears of them once the promotion has committed. Each promotion records a status (`staged`, `released`, any
+  name), mode, comment, user and time. A build has a status per target, that target's latest promotion: `released`
+  in `prod` says nothing about `qa`. Callers see the statuses and promotions of targets they may read only.
+- **Generic repositories only, for now.** Promotion copies stored files and nothing else. For most formats that is
+  not a promotion: an npm package's dist-tags and packument, a Docker image's tags and manifest lists, a Maven
+  `maven-metadata.xml`, a Helm or Debian index live outside the files or are built by the server from them, so a
+  copied file would be invisible to clients or inconsistent with the target's metadata. Promotion to any other
+  format is refused (`400`) until it is implemented per format, rather than half-done.
+- **Authorized against what runs.** The API authorizes a promotion against the build's artifacts as it read them,
+  then passes that set to the store, which refuses (`409`) if the build pins anything else by the time it holds the
+  build's lock: permissions are never checked against one set of artifacts and applied to another. Promotion always
+  needs deploy on the target, even where the artifacts are already there.
 - **All or nothing, idempotent.** Every source must still hold the digest the build recorded and every existing
   target path the same content, or nothing is written (409). Promoting again with the same target, status and mode
   records nothing new and changes nothing, except restoring copies deleted since.
@@ -41,14 +53,20 @@ protection mechanism.
   then the repositories (`FOR SHARE`, as releases do), then artifact rows by repository and path, the order
   releases and cleanup lock them in. Uploads lock a blob before its artifact row, so blobs come before rows.
 - **Permissions** follow the artifacts: recording or adding needs deploy on each artifact (its deployer may pin
-  it), reading needs read on each, promotion needs deploy on the target paths and, for a move, delete on the
-  sources, and deleting a build (which lifts its protection) needs manage on each artifact, as a release does.
-  Keyless CI keys work like any other key.
+  it), reading needs read on each (path by path: a reader limited to some paths of a repository sees only builds
+  whose artifacts are all on those paths), promotion needs deploy on the target and its paths and, for a move,
+  delete on the sources, and deleting a build (which lifts its protection) needs manage on each artifact, as a
+  release does. Keyless CI keys work like any other key.
+- **Build numbers cannot be squatted.** Names and numbers are global, so a user could otherwise record `app` #143
+  before the real pipeline does. A non-administrator's build must name at least one artifact they deployed, and an
+  open build may be added to or closed by its creator, an administrator, or anyone who may deploy every artifact
+  it already holds (another job of the same pipeline, with its own key), so the pipeline can take over a number
+  recorded by someone else. Deleting such a build takes manage on its artifacts.
 
 ## Consequences
 
 A deployer can protect artifacts they may deploy to until someone with manage deletes the build; that is the price
-of build info that cannot be silently broken by cleanup. Promotion is a file-level copy: formats whose clients read
-indexes the server builds from stored artifacts see promoted files like uploads, but server-maintained metadata
-cannot be pinned by a build, as it cannot by a release. The portal has no build view yet; the API and CLI
+of build info that cannot be silently broken by cleanup. Promotion is a file-level copy and is therefore limited to
+generic repositories; other formats need per-format promotion (tags, indexes, metadata), a follow-up. Server-maintained
+metadata cannot be pinned by a build, as it cannot by a release. The portal has no build view yet; the API and CLI
 (`stashyard build`) cover it.

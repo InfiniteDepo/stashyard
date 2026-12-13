@@ -100,6 +100,8 @@ type Store struct {
 	log       *slog.Logger
 	downloads *downloads // shared by the copies With makes
 	hook      Hook
+	// inTx is set by InTx: the caller commits, so it calls Committed itself.
+	inTx bool
 }
 
 // Change is a committed change of the artifact at a path: new content (Put, Link) or a deletion.
@@ -150,6 +152,21 @@ func (hs Hooks) Committed() {
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
 	return &Store{pool: pool, q: pool, blobs: blobs, log: log, downloads: &downloads{pending: map[int64]int64{}}}
+}
+
+// InTx returns a Store whose changes are part of the caller's transaction tx (each runs in a savepoint). The hook's
+// Committed is not called: call the Store's Committed after tx commits.
+func (s *Store) InTx(tx pgx.Tx) *Store {
+	c := s.With(tx)
+	c.inTx = true
+	return c
+}
+
+// Committed tells the hook that changes made through InTx have committed.
+func (s *Store) Committed() {
+	if s.hook != nil {
+		s.hook.Committed()
+	}
 }
 
 // With returns a Store that runs its queries on conn, e.g. a connection already holding an advisory lock, so the
@@ -289,7 +306,7 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
 	}
-	if err == nil && s.hook != nil {
+	if err == nil && s.hook != nil && !s.inTx {
 		s.hook.Committed()
 	}
 	if err == nil {
@@ -447,7 +464,7 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 		return err
 	}
 	if deleted {
-		if s.hook != nil {
+		if s.hook != nil && !s.inTx {
 			s.hook.Committed()
 		}
 		return nil

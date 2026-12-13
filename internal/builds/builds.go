@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -87,8 +89,9 @@ type Build struct {
 	CreatedAt   time.Time         `json:"createdAt"`
 	Closed      bool              `json:"closed"`
 	ClosedAt    *time.Time        `json:"closedAt,omitempty"`
-	// Status is the status of the latest promotion, if any.
-	Status string `json:"status,omitempty"`
+	// Statuses maps each promotion target to the status of the latest promotion there. A status says where a build
+	// was promoted, by someone who may deploy there; it is not a status of the build as a whole.
+	Statuses map[string]string `json:"statuses,omitempty"`
 	// Count is the number of artifacts.
 	Count int `json:"count"`
 	// Repositories are the repositories holding the artifacts, for permission checks.
@@ -153,24 +156,50 @@ func (b *Build) Validate() error {
 	case len(b.Properties) > MaxProperties:
 		return fmt.Errorf("%w: at most %d properties", httpx.ErrBadRequest, MaxProperties)
 	}
-	if b.CIURL != "" {
-		u, err := url.Parse(b.CIURL)
+	for field, v := range map[string]string{"vcsRevision": b.VCSRevision, "vcsUrl": b.VCSURL, "ciUrl": b.CIURL} {
+		if err := plainText(field, v); err != nil {
+			return err
+		}
+	}
+	for field, v := range map[string]string{"vcsUrl": b.VCSURL, "ciUrl": b.CIURL} {
+		if v == "" {
+			continue
+		}
+		u, err := url.Parse(v)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("%w: ciUrl must be an http or https URL", httpx.ErrBadRequest)
+			return fmt.Errorf("%w: %s must be an http or https URL", httpx.ErrBadRequest, field)
 		}
 	}
 	for k, v := range b.Properties {
 		if k == "" || len(k) > 256 || len(v) > maxValue {
 			return fmt.Errorf("%w: property names are 1-256 bytes and values at most %d", httpx.ErrBadRequest, maxValue)
 		}
+		if err := plainText("property "+k, k+v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// plainText refuses control characters (NUL above all, which PostgreSQL text and jsonb cannot store) and invalid
+// UTF-8 in a field.
+func plainText(field, v string) error {
+	if !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+		return fmt.Errorf("%w: %s contains a control character or invalid UTF-8", httpx.ErrBadRequest, field)
 	}
 	return nil
 }
 
 func validDependencies(deps []Dependency) error {
+	if len(deps) > MaxDependencies {
+		return fmt.Errorf("%w: a build holds at most %d dependencies", httpx.ErrBadRequest, MaxDependencies)
+	}
 	for _, d := range deps {
 		if d.Path == "" || len(d.Path) > 1024 || len(d.Repository) > 256 {
 			return fmt.Errorf("%w: a dependency needs a path of 1-1024 bytes", httpx.ErrBadRequest)
+		}
+		if err := plainText("dependency", d.Repository+d.Path); err != nil {
+			return err
 		}
 		if !ValidDigest(d.Digest) {
 			return fmt.Errorf("%w: dependency %s: digest must be sha256:<64 hex digits>", httpx.ErrBadRequest, d.Path)
@@ -310,18 +339,33 @@ func add(ctx context.Context, tx pgx.Tx, id int64, pins []Pin, deps []Dependency
 			return err
 		}
 	}
-	for _, d := range deps {
+	if len(deps) > 0 {
+		repos, paths, digests := make([]string, len(deps)), make([]string, len(deps)), make([]string, len(deps))
+		for i, d := range deps {
+			repos[i], paths[i], digests[i] = d.Repository, d.Path, d.Digest
+		}
+		// Count what the build would hold before writing anything.
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM build_dependencies WHERE build_id = $1) +
+			(SELECT count(*) FROM (SELECT DISTINCT r, p FROM unnest($2::text[], $3::text[]) AS u(r, p)
+				WHERE NOT EXISTS (SELECT 1 FROM build_dependencies d WHERE d.build_id = $1 AND d.repository = u.r
+					AND d.path = u.p)) n)`, id, repos, paths).Scan(&n); err != nil {
+			return err
+		}
+		if n > MaxDependencies {
+			return fmt.Errorf("%w: a build holds at most %d dependencies", httpx.ErrBadRequest, MaxDependencies)
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO build_dependencies (build_id, repository, path, digest)
-			VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, id, d.Repository, d.Path, d.Digest); err != nil {
+			SELECT $1, r, p, d FROM unnest($2::text[], $3::text[], $4::text[]) AS u(r, p, d)
+			ON CONFLICT DO NOTHING`, id, repos, paths, digests); err != nil {
 			return err
 		}
 	}
-	var nArts, nDeps int
-	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM build_artifacts WHERE build_id = $1),
-		(SELECT count(*) FROM build_dependencies WHERE build_id = $1)`, id).Scan(&nArts, &nDeps); err != nil {
+	var nArts int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM build_artifacts WHERE build_id = $1`, id).Scan(&nArts); err != nil {
 		return err
 	}
-	if nArts > MaxArtifacts || nDeps > MaxDependencies {
+	if nArts > MaxArtifacts {
 		return fmt.Errorf("%w: a build holds at most %d artifacts and %d dependencies", httpx.ErrBadRequest,
 			MaxArtifacts, MaxDependencies)
 	}
@@ -340,7 +384,8 @@ func (s *Store) Close(ctx context.Context, name, number string, finishedAt *time
 
 const buildColumns = `b.id, b.name, b.number, b.vcs_revision, b.vcs_url, b.ci_url, b.started_at, b.finished_at,
 	b.properties, b.created_by, b.created_at, b.closed_at,
-	coalesce((SELECT p.status FROM build_promotions p WHERE p.build_id = b.id ORDER BY p.promoted_at DESC, p.id DESC LIMIT 1), ''),
+	coalesce((SELECT jsonb_object_agg(s.target, s.status) FROM (SELECT DISTINCT ON (p.target) p.target, p.status
+		FROM build_promotions p WHERE p.build_id = b.id ORDER BY p.target, p.promoted_at DESC, p.id DESC) s), '{}'),
 	(SELECT count(*) FROM build_artifacts i WHERE i.build_id = b.id),
 	array(SELECT DISTINCT r.name FROM build_artifacts i JOIN repositories r ON r.id = i.repository_id
 		WHERE i.build_id = b.id ORDER BY r.name)`
@@ -348,7 +393,7 @@ const buildColumns = `b.id, b.name, b.number, b.vcs_revision, b.vcs_url, b.ci_ur
 func scanBuild(row pgx.Row) (*Build, error) {
 	var b Build
 	err := row.Scan(&b.ID, &b.Name, &b.Number, &b.VCSRevision, &b.VCSURL, &b.CIURL, &b.StartedAt, &b.FinishedAt,
-		&b.Properties, &b.CreatedBy, &b.CreatedAt, &b.ClosedAt, &b.Status, &b.Count, &b.Repositories)
+		&b.Properties, &b.CreatedBy, &b.CreatedAt, &b.ClosedAt, &b.Statuses, &b.Count, &b.Repositories)
 	if err != nil {
 		return nil, err
 	}
@@ -356,51 +401,79 @@ func scanBuild(row pgx.Row) (*Build, error) {
 	if len(b.Properties) == 0 {
 		b.Properties = nil
 	}
+	if len(b.Statuses) == 0 {
+		b.Statuses = nil
+	}
 	return &b, nil
 }
 
 // Get returns a build with its artifacts (in repository and path order), dependencies and promotions (oldest
-// first).
+// first), all read from one snapshot.
 func (s *Store) Get(ctx context.Context, name, number string) (*Build, error) {
-	b, err := scanBuild(s.pool.QueryRow(ctx, "SELECT "+buildColumns+" FROM builds b WHERE b.name = $1 AND b.number = $2",
-		name, number))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if !ValidName(name) || !ValidName(number) {
 		return nil, fmt.Errorf("%w %s #%s", ErrNotFound, name, number)
 	}
+	var b *Build
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) error {
+			var err error
+			b, err = scanBuild(tx.QueryRow(ctx, "SELECT "+buildColumns+" FROM builds b WHERE b.name = $1 AND b.number = $2",
+				name, number))
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w %s #%s", ErrNotFound, name, number)
+			}
+			if err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, `SELECT r.name, i.path, i.blob_digest, i.size FROM build_artifacts i
+				JOIN repositories r ON r.id = i.repository_id WHERE i.build_id = $1 ORDER BY r.name, i.path`, b.ID)
+			if err != nil {
+				return err
+			}
+			if b.Artifacts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Item]); err != nil {
+				return err
+			}
+			rows, err = tx.Query(ctx, `SELECT repository, path, digest FROM build_dependencies WHERE build_id = $1
+				ORDER BY repository, path`, b.ID)
+			if err != nil {
+				return err
+			}
+			if b.Dependencies, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Dependency]); err != nil {
+				return err
+			}
+			rows, err = tx.Query(ctx, `SELECT target, status, mode, comment, promoted_by, promoted_at FROM build_promotions
+				WHERE build_id = $1 ORDER BY promoted_at, id`, b.ID)
+			if err != nil {
+				return err
+			}
+			b.Promotions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Promotion])
+			return err
+		})
 	if err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT r.name, i.path, i.blob_digest, i.size FROM build_artifacts i
-		JOIN repositories r ON r.id = i.repository_id WHERE i.build_id = $1 ORDER BY r.name, i.path`, b.ID)
-	if err != nil {
-		return nil, err
-	}
-	if b.Artifacts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Item]); err != nil {
-		return nil, err
-	}
-	rows, err = s.pool.Query(ctx, `SELECT repository, path, digest FROM build_dependencies WHERE build_id = $1
-		ORDER BY repository, path`, b.ID)
-	if err != nil {
-		return nil, err
-	}
-	if b.Dependencies, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Dependency]); err != nil {
-		return nil, err
-	}
-	rows, err = s.pool.Query(ctx, `SELECT target, status, mode, comment, promoted_by, promoted_at FROM build_promotions
-		WHERE build_id = $1 ORDER BY promoted_at, id`, b.ID)
-	if err != nil {
-		return nil, err
-	}
-	if b.Promotions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Promotion]); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// List returns builds, newest first, without their artifacts: those named name if it is set, at most limit.
-func (s *Store) List(ctx context.Context, name string, limit int) ([]*Build, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+buildColumns+` FROM builds b WHERE $1 = '' OR b.name = $1
-		ORDER BY b.created_at DESC, b.id DESC LIMIT $2`, name, limit)
+// Artifacts returns the artifacts of the build with the given id, without their digests: for permission checks on
+// a listing.
+func (s *Store) Artifacts(ctx context.Context, id int64) ([]Item, error) {
+	rows, err := s.pool.Query(ctx, `SELECT r.name, i.path, i.blob_digest, i.size FROM build_artifacts i
+		JOIN repositories r ON r.id = i.repository_id WHERE i.build_id = $1 ORDER BY r.name, i.path`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
+}
+
+// List returns builds without their artifacts, newest first: those named name if it is set, with an id below
+// before if it is not zero, at most limit.
+func (s *Store) List(ctx context.Context, name string, before int64, limit int) ([]*Build, error) {
+	if name != "" && !ValidName(name) {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, "SELECT "+buildColumns+` FROM builds b WHERE ($1 = '' OR b.name = $1)
+		AND ($2 = 0 OR b.id < $2) ORDER BY b.id DESC LIMIT $3`, name, before, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +544,10 @@ type row struct {
 // new; a path already in the target with the same content counts as unchanged. A move deletes the source
 // artifacts and moves the build's pins to the copies; it refuses an artifact under legal hold or referenced by a
 // release or another build.
-func (s *Store) Promote(ctx context.Context, name, number string, target Target, status, mode, comment, by string) (*PromoteResult, error) {
+//
+// expect is the build's artifacts as the caller authorized them; if the build holds other artifacts when it is
+// locked (a concurrent move changed them), Promote refuses with httpx.ErrConflict.
+func (s *Store) Promote(ctx context.Context, name, number string, expect []Pin, target Target, status, mode, comment, by string) (*PromoteResult, error) {
 	if !ValidName(status) {
 		return nil, fmt.Errorf("%w: invalid status %q", httpx.ErrBadRequest, status)
 	}
@@ -480,6 +556,9 @@ func (s *Store) Promote(ctx context.Context, name, number string, target Target,
 	}
 	if len(comment) > maxText {
 		return nil, fmt.Errorf("%w: the comment is too long", httpx.ErrBadRequest)
+	}
+	if err := plainText("comment", strings.NewReplacer("\n", "", "\t", "").Replace(comment)); err != nil {
+		return nil, err
 	}
 	res := &PromoteResult{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -506,6 +585,10 @@ func (s *Store) Promote(ctx context.Context, name, number string, target Target,
 		})
 		if err != nil {
 			return err
+		}
+		if !sameItems(items, expect) {
+			return fmt.Errorf("%w: build %s #%s changed while the promotion was authorized; try again", httpx.ErrConflict,
+				name, number)
 		}
 		digests := make([]string, 0, len(items))
 		repoIDs := []int64{target.ID}
@@ -578,7 +661,7 @@ func (s *Store) Promote(ctx context.Context, name, number string, target Target,
 					httpx.ErrConflict, repoName(it.repoID), it.path)
 			}
 		}
-		arts := s.arts.With(tx)
+		arts := s.arts.InTx(tx)
 		for _, it := range items {
 			if it.repoID == target.ID {
 				res.Unchanged++
@@ -632,7 +715,27 @@ func (s *Store) Promote(ctx context.Context, name, number string, target Target,
 	if err != nil {
 		return nil, err
 	}
+	if res.Copied+res.Moved > 0 {
+		s.arts.Committed()
+	}
 	return res, nil
+}
+
+// sameItems reports whether the build's locked artifacts are the ones the caller expected.
+func sameItems(items []item, expect []Pin) bool {
+	if len(items) != len(expect) {
+		return false
+	}
+	want := make(map[key]string, len(expect))
+	for _, p := range expect {
+		want[key{p.RepositoryID, p.Path}] = p.Digest
+	}
+	for _, it := range items {
+		if d, ok := want[key{it.repoID, it.path}]; !ok || d != it.digest {
+			return false
+		}
+	}
+	return true
 }
 
 // moveOne moves the build's pin of it from its repository to the copy in target, then deletes the source.

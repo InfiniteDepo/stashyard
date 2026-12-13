@@ -91,10 +91,10 @@ var routeMatrix = map[string]matrixRoute{
 	"GET /api/v1/builds":                 {class: public, note: "lists only builds the caller may read (checked below)"},
 	"POST /api/v1/builds":                {class: signedIn, note: "deploy on each artifact named (checked in TestBuilds)"},
 	"GET /api/v1/builds/{name}/{number}": {class: repoRead, path: "/api/v1/builds/app/1"},
-	"POST /api/v1/builds/{name}/{number}/artifacts": {class: repoManage, path: "/api/v1/builds/app/2/artifacts",
-		note: "the build's creator (the admin here) or an administrator"},
-	"POST /api/v1/builds/{name}/{number}/close": {class: repoManage, path: "/api/v1/builds/app/2/close",
-		note: "the build's creator (the admin here) or an administrator"},
+	"POST /api/v1/builds/{name}/{number}/artifacts": {class: repoDeploy, path: "/api/v1/builds/app/2/artifacts",
+		note: "the build's creator, an administrator, or a user who may deploy every artifact it holds"},
+	"POST /api/v1/builds/{name}/{number}/close": {class: repoDeploy, path: "/api/v1/builds/app/2/close",
+		note: "the build's creator, an administrator, or a user who may deploy every artifact it holds"},
 	"POST /api/v1/builds/{name}/{number}/promote": {class: repoManage, path: "/api/v1/builds/app/1/promote",
 		body: `{"target":"scratch","status":"staged"}`, note: "deploy on the target, which only the admin has"},
 	"DELETE /api/v1/builds/{name}/{number}": {class: repoManage, path: "/api/v1/builds/app/1", adminPath: "/api/v1/builds/app/3",
@@ -511,6 +511,16 @@ func TestAuthMatrix(t *testing.T) {
 	if b := mustDo(t, 200, "GET", a+"/api/v1/builds", "", reader.hdr).body; !strings.Contains(string(b), `"priv"`) {
 		t.Errorf("builds as reader do not list the builds of priv: %s", b)
 	}
+	// A reader limited to other paths of priv sees neither the builds of f.txt nor any one of them.
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"narrow","password":"`+userPW+`"}`, admin)
+	quickPasswords(t, nd, "narrow")
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"priv-narrow","repositories":["priv"],"paths":["gone.txt"],
+		"grants":[{"user":"narrow","actions":["read"]}]}`, admin)
+	narrow := map[string]string{"Authorization": "Basic " + basic("narrow", userPW)}
+	if b := mustDo(t, 200, "GET", a+"/api/v1/builds", "", narrow).body; strings.Contains(string(b), "priv") {
+		t.Errorf("builds as a reader of other paths list the builds of priv/f.txt: %s", b)
+	}
+	mustDo(t, 403, "GET", a+"/api/v1/builds/app/1", "", narrow)
 	// Someone else's permissions are for administrators (and the user themselves, checked above).
 	if code := call(nobody, "GET", "/api/v1/users/reader/permissions", ""); code != 403 {
 		t.Errorf("another user's permissions as nobody: %d, want 403", code)

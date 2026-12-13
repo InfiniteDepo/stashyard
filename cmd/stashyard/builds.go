@@ -22,7 +22,7 @@ Record what a CI build produced and consumed, and promote its artifacts (through
   build add <name> <number> [-f contents.json|yaml] [-artifact repo:path]...   Add to an open build
   build close <name> <number>
   build get <name> <number>
-  build list [-name n] [-limit N]
+  build list [-name n] [-limit N] [-before next]
   build promote <name> <number> -target <repository> -status <status> [-move] [-comment c]
   build delete <name> <number>
 
@@ -60,6 +60,7 @@ func build(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		closeNow    = fs.Bool("close", false, "record: close the build at once")
 		name        = fs.String("name", "", "list: only builds of this name")
 		limit       = fs.Int("limit", 0, "list: at most this many builds")
+		before      = fs.String("before", "", "list: the next page, from a previous page's next")
 		target      = fs.String("target", "", "promote: the target repository")
 		status      = fs.String("status", "", "promote: the status to record, e.g. staged or released")
 		move        = fs.Bool("move", false, "promote: move the artifacts instead of copying them")
@@ -90,6 +91,9 @@ func build(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		}
 		if *limit > 0 {
 			q.Set("limit", fmt.Sprint(*limit))
+		}
+		if *before != "" {
+			q.Set("before", *before)
 		}
 		var out any
 		if err := c.do(ctx, "GET", "/api/v1/builds?"+q.Encode(), nil, &out, nil); err != nil {

@@ -64,6 +64,9 @@ dependencies:
 	if out := c.ok("", "build", "list", "-name", "app"); !strings.Contains(out, `"7"`) {
 		t.Errorf("list = %s", out)
 	}
+	if out := c.ok("", "build", "list", "-limit", "1", "-before", "1"); strings.Contains(out, `"7"`) {
+		t.Errorf("list before the first build = %s", out)
+	}
 	out := c.ok("", "build", "promote", "app", "7", "-target", "prod", "-status", "released", "-move", "-comment", "ship it")
 	if !strings.Contains(out, `"moved": 2`) {
 		t.Errorf("promote = %s", out)

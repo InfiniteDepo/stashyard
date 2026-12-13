@@ -11,7 +11,7 @@ reference is in [`api/openapi.yaml`](../api.md) (`/api/v1/builds`); the design i
 | Field | |
 | --- | --- |
 | `name`, `number` | identify the build: `app` #`142`. Letters, digits and `. _ + -`, up to 128 characters. |
-| `vcsRevision`, `vcsUrl` | the commit built and its repository |
+| `vcsRevision`, `vcsUrl` | the commit built and its repository (an `http` or `https` URL) |
 | `ciUrl` | the CI run, an `http` or `https` URL |
 | `startedAt`, `finishedAt` | RFC 3339 times; closing sets `finishedAt` to now if it is not set |
 | `properties` | string keys and values, such as environment variables worth keeping (up to 256) |
@@ -27,8 +27,13 @@ the server maintains, such as `maven-metadata.xml`, cannot be pinned.
 
 **Dependencies are recorded as reported**: neither checked nor protected.
 
-A build is **open** until it is closed. While open, its creator (or an administrator) can add artifacts and
-dependencies, for example one call per pipeline stage. Once **closed**, its record no longer changes, and only then
+Text fields are plain text: a value with a control character (other than a newline or tab in a promotion comment)
+is refused with `400 Bad Request`. A build recorded by anyone but an administrator must name at least one artifact,
+so build numbers cannot be reserved without publishing anything.
+
+A build is **open** until it is closed. While open, its creator, an administrator, or anyone who may deploy every
+artifact it holds can add artifacts and dependencies, for example one call per pipeline stage, each with its own
+key. Once **closed**, its record no longer changes, and only then
 can it be promoted. Record and close in one call with `"close": true`.
 
 ## Record a build from CI
@@ -76,11 +81,14 @@ dev:...` in the others, and `stashyard build close app 142` at the end.
 ```sh
 stashyard build promote app 142 -target qa -status staged                   # copy to qa
 stashyard build promote app 142 -target prod -status released -move -comment "CHG-1234"
-stashyard build get app 142          # artifacts, dependencies, promotions, and the latest status
-stashyard build list -name app
+stashyard build get app 142          # artifacts, dependencies, promotions, and the status in each target
+stashyard build list -name app       # newest first; -limit N, and -before <next> for the next page
 ```
 
-The target is a local repository of the artifacts' format; paths stay the same. The promoted files count toward
+The target is a local **generic** repository; paths stay the same. Other formats are refused (`400`): promotion
+copies files only, and an npm package's dist-tags, a Docker image's tags or a Maven repository's
+`maven-metadata.xml` would not follow, so the copies would be invisible to clients or disagree with the target's
+metadata. Per-format promotion is planned. The promoted files count toward
 the target's [storage quota](storage-quotas.md) like uploads: a promotion that would take it over a hard limit is
 refused as a whole (`413`).
 
@@ -91,19 +99,23 @@ refused as a whole (`413`).
   refuses an artifact under legal hold or also referenced by a release or another build.
 
 Before anything is written, every artifact must still hold the content the build recorded, and every path that
-already exists in the target must hold the same content; otherwise nothing is promoted (`409 Conflict`). Promoting
+already exists in the target must hold the same content; otherwise nothing is promoted (`409 Conflict`). A build
+that gains artifacts while a promotion is being authorized is not promoted either (`409`: try again). Promoting
 again with the same target, status and mode changes nothing and records nothing (`200` instead of `201`), except
 that copies deleted since are restored. Every promotion is in the audit log (`build.promote`), with the build's
 other events (`build.record`, `build.add`, `build.close`, `build.delete`).
+
+A build has a **status per target**: the status of its latest promotion there, in `statuses` (`{"qa": "staged",
+"prod": "released"}`). Callers see the statuses and promotions of the targets they may read only.
 
 ## Permissions
 
 | Action | Needs |
 | --- | --- |
 | record a build | to be signed in, and `deploy` on each artifact's path |
-| add to or close an open build | to be its creator or an administrator (and `deploy` on added artifacts) |
-| read or list builds | `read` on every artifact (a list shows only builds the caller may read) |
-| promote | `read` on the artifacts, `deploy` on their target paths; for a move, also `delete` on the sources |
+| add to or close an open build | to be its creator or an administrator, or `deploy` on every artifact it holds (and `deploy` on added artifacts) |
+| read or list builds | `read` on every artifact's path (a list shows only builds the caller may read) |
+| promote | `read` on the artifacts, `deploy` on the target and their target paths; for a move, also `delete` on the sources |
 | delete a build | `manage` on each artifact; deleting lifts the protection |
 
 ## Limits

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -99,6 +100,24 @@ func (e *env) refs(rp *repo.Repository, path string) int {
 
 func pin(rp *repo.Repository, path string) builds.Pin {
 	return builds.Pin{RepositoryID: rp.ID, Repository: rp.Name, Path: path}
+}
+
+// expect is build app #n's artifacts as a caller authorizing a promotion sees them.
+func (e *env) expect(n string) []builds.Pin {
+	e.t.Helper()
+	b, err := e.s.Get(e.ctx, "app", n)
+	if err != nil {
+		return nil
+	}
+	var out []builds.Pin
+	for _, it := range b.Artifacts {
+		rp, err := e.repos.Get(e.ctx, it.Repository)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, builds.Pin{RepositoryID: rp.ID, Repository: rp.Name, Path: it.Path, Digest: it.Digest})
+	}
+	return out
 }
 
 func target(rp *repo.Repository) builds.Target { return builds.Target{ID: rp.ID, Name: rp.Name} }
@@ -201,7 +220,7 @@ func TestRecordAndClose(t *testing.T) {
 		t.Errorf("close a missing build: %v", err)
 	}
 
-	list, err := e.s.List(e.ctx, "", 10)
+	list, err := e.s.List(e.ctx, "", 0, 10)
 	if err != nil || len(list) != 1 || list[0].Count != 3 || list[0].Artifacts != nil {
 		t.Errorf("list = %+v, %v", list, err)
 	}
@@ -240,20 +259,20 @@ func TestPromote(t *testing.T) {
 		[]builds.Pin{pin(lib, "app/1/app.jar"), pin(lib, "app/1/app.pom")}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.Promote(e.ctx, "app", "1", target(qa), "staged", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Fatalf("promote an open build: %v", err)
 	}
 	if _, err := e.s.Close(e.ctx, "app", "1", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range [][2]string{{"../x", builds.Copy}, {"staged", "teleport"}} {
-		if _, err := e.s.Promote(e.ctx, "app", "1", target(qa), bad[0], bad[1], "", "rm"); !errors.Is(err, httpx.ErrBadRequest) {
+		if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), bad[0], bad[1], "", "rm"); !errors.Is(err, httpx.ErrBadRequest) {
 			t.Errorf("promote %v: %v", bad, err)
 		}
 	}
 
 	// Copy: the copies keep the content and its metadata; the build still pins the originals.
-	res, err := e.s.Promote(e.ctx, "app", "1", target(qa), "staged", builds.Copy, "for QA", "rm")
+	res, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "for QA", "rm")
 	if err != nil || !res.Created || res.Copied != 2 || res.Unchanged != 0 || res.Promotion.PromotedBy != "rm" {
 		t.Fatalf("copy = %+v, %v", res, err)
 	}
@@ -264,20 +283,20 @@ func TestPromote(t *testing.T) {
 		t.Errorf("after copy refs lib=%d qa=%d", e.refs(lib, "app/1/app.jar"), e.refs(qa, "app/1/app.jar"))
 	}
 	// Idempotent: the same promotion again copies and records nothing; a copy deleted since is copied again.
-	res, err = e.s.Promote(e.ctx, "app", "1", target(qa), "staged", builds.Copy, "again", "someone")
+	res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "again", "someone")
 	if err != nil || res.Created || res.Copied != 0 || res.Unchanged != 2 || res.Promotion.Comment != "for QA" {
 		t.Fatalf("copy again = %+v, %v", res, err)
 	}
 	if err := e.arts.Delete(e.ctx, qa.ID, "app/1/app.pom"); err != nil {
 		t.Fatal(err)
 	}
-	if res, err = e.s.Promote(e.ctx, "app", "1", target(qa), "staged", builds.Copy, "", "rm"); err != nil || res.Copied != 1 || res.Unchanged != 1 {
+	if res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); err != nil || res.Copied != 1 || res.Unchanged != 1 {
 		t.Fatalf("copy after a delete = %+v, %v", res, err)
 	}
 
 	// A target path holding other content refuses the whole promotion: nothing is copied or moved.
 	e.put(prod, "app/1/app.pom", "a different pom")
-	if _, err := e.s.Promote(e.ctx, "app", "1", target(prod), "released", builds.Move, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Fatalf("move onto other content: %v", err)
 	}
 	if e.get(prod, "app/1/app.jar") != nil || e.get(lib, "app/1/app.jar") == nil {
@@ -288,7 +307,7 @@ func TestPromote(t *testing.T) {
 	}
 	// An artifact another build also pins cannot be moved away from it.
 	e.closedBuild("other", lib, "app/1/app.pom")
-	if _, err := e.s.Promote(e.ctx, "app", "1", target(prod), "released", builds.Move, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Fatalf("move of a shared artifact: %v", err)
 	}
 	if err := e.s.Delete(e.ctx, "app", "other"); err != nil {
@@ -296,7 +315,7 @@ func TestPromote(t *testing.T) {
 	}
 
 	// Move: the sources go, the build pins the copies, which are now protected.
-	res, err = e.s.Promote(e.ctx, "app", "1", target(prod), "released", builds.Move, "", "rm")
+	res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm")
 	if err != nil || !res.Created || res.Moved != 2 {
 		t.Fatalf("move = %+v, %v", res, err)
 	}
@@ -310,15 +329,17 @@ func TestPromote(t *testing.T) {
 		t.Errorf("delete of a moved build artifact: %v", err)
 	}
 	b, err := e.s.Get(e.ctx, "app", "1")
-	if err != nil || b.Status != "released" || len(b.Promotions) != 2 || b.Artifacts[0].Repository != "prod" ||
+	// The status is per target: the build is still staged in qa.
+	if err != nil || b.Statuses["prod"] != "released" || b.Statuses["qa"] != "staged" || len(b.Statuses) != 2 ||
+		len(b.Promotions) != 2 || b.Artifacts[0].Repository != "prod" ||
 		len(b.Repositories) != 1 || b.Repositories[0] != "prod" {
 		t.Fatalf("build after move = %+v, %v", b, err)
 	}
-	if res, err = e.s.Promote(e.ctx, "app", "1", target(prod), "released", builds.Move, "", "rm"); err != nil || res.Created || res.Unchanged != 2 {
+	if res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); err != nil || res.Created || res.Unchanged != 2 {
 		t.Errorf("move again = %+v, %v", res, err)
 	}
 	// Moving back where a copy already is: the copy is kept and pinned.
-	if res, err = e.s.Promote(e.ctx, "app", "1", target(qa), "rollback", builds.Move, "", "rm"); err != nil || res.Moved != 2 {
+	if res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "rollback", builds.Move, "", "rm"); err != nil || res.Moved != 2 {
 		t.Fatalf("move to qa = %+v, %v", res, err)
 	}
 	if e.refs(qa, "app/1/app.jar") != 1 || e.get(prod, "app/1/app.jar") != nil {
@@ -340,7 +361,7 @@ func TestPromoteRefusesChecksumMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{builds.Copy, builds.Move} {
-		_, err := e.s.Promote(e.ctx, "app", "1", target(prod), "released", mode, "", "rm")
+		_, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", mode, "", "rm")
 		if !errors.Is(err, builds.ErrChecksum) || !strings.Contains(err.Error(), "lib/b") {
 			t.Errorf("%s: %v", mode, err)
 		}
@@ -441,7 +462,7 @@ func TestConcurrentPromoteAndCleanup(t *testing.T) {
 		var wg sync.WaitGroup
 		var errs [6]error
 		wg.Go(func() {
-			_, errs[0] = e.s.Promote(e.ctx, "app", "1", target(to), "s"+fmt.Sprint(round), builds.Move, "", "rm")
+			_, errs[0] = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(to), "s"+fmt.Sprint(round), builds.Move, "", "rm")
 		})
 		wg.Go(func() { _, errs[1] = svc.Run(e.ctx, from, cleanup.TriggerManual, "tester") })
 		wg.Go(func() { _, errs[2] = svc.Run(e.ctx, to, cleanup.TriggerManual, "tester") })
@@ -462,7 +483,7 @@ func TestConcurrentPromoteAndCleanup(t *testing.T) {
 		})
 		wg.Go(func() {
 			// A copy to the same target, which may find either the source or the moved artifacts.
-			_, err := e.s.Promote(e.ctx, "app", "1", target(to), "c"+fmt.Sprint(round), builds.Copy, "", "rm")
+			_, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(to), "c"+fmt.Sprint(round), builds.Copy, "", "rm")
 			if err != nil && !errors.Is(err, httpx.ErrConflict) {
 				errs[4] = err
 			}
@@ -527,7 +548,7 @@ func TestPromoteWaitsForCleanupBatch(t *testing.T) {
 	lib, qa := e.repo("lib"), e.repo("qa")
 	a := e.put(lib, "a", "content of a")
 	e.closedBuild("1", lib, "a")
-	if _, err := e.s.Promote(e.ctx, "app", "1", target(qa), "staged", builds.Copy, "", "rm"); err != nil {
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := e.pool.Begin(e.ctx)
@@ -543,7 +564,7 @@ func TestPromoteWaitsForCleanupBatch(t *testing.T) {
 	var res *builds.PromoteResult
 	go func() {
 		var err error
-		res, err = e.s.Promote(e.ctx, "app", "1", target(qa), "released", builds.Move, "", "rm")
+		res, err = e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "released", builds.Move, "", "rm")
 		done <- err
 	}()
 	for i := 0; ; i++ {
@@ -591,7 +612,7 @@ func TestPromoteSamePathTwice(t *testing.T) {
 		[]builds.Pin{pin(lib, "same"), pin(qa, "same")}, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := e.s.Promote(e.ctx, "app", "1", target(prod), "released", builds.Move, "", "rm"); err != nil || res.Moved != 2 {
+	if res, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); err != nil || res.Moved != 2 {
 		t.Fatalf("move = %+v, %v", res, err)
 	}
 	if b, _ := e.s.Get(e.ctx, "app", "1"); len(b.Artifacts) != 1 || e.refs(prod, "same") != 1 || e.get(lib, "same") != nil || e.get(qa, "same") != nil {
@@ -601,7 +622,7 @@ func TestPromoteSamePathTwice(t *testing.T) {
 		[]builds.Pin{pin(lib, "differs"), pin(qa, "differs")}, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.Promote(e.ctx, "app", "2", target(prod), "released", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
+	if _, err := e.s.Promote(e.ctx, "app", "2", e.expect("2"), target(prod), "released", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Errorf("copy of two contents to one path: %v", err)
 	}
 }
@@ -620,7 +641,7 @@ func TestPromoteRespectsQuota(t *testing.T) {
 	e.put(lib, "b", "content of b")
 	e.closedBuild("1", lib, "a", "b")
 	for _, mode := range []string{builds.Copy, builds.Move} {
-		if _, err := e.s.Promote(e.ctx, "app", "1", target(small), "released", mode, "", "rm"); !errors.Is(err, quota.ErrExceeded) {
+		if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(small), "released", mode, "", "rm"); !errors.Is(err, quota.ErrExceeded) {
 			t.Errorf("%s past the hard quota: %v", mode, err)
 		}
 	}
@@ -629,5 +650,156 @@ func TestPromoteRespectsQuota(t *testing.T) {
 	}
 	if b, _ := e.s.Get(e.ctx, "app", "1"); len(b.Promotions) != 0 || b.Artifacts[0].Repository != "lib" {
 		t.Errorf("a refused promotion was recorded: %+v", b)
+	}
+}
+
+// TestPromoteRefusesChangedArtifacts: the caller authorizes a promotion against the artifacts it read; if the build
+// pins others by the time it runs, it is refused and nothing changes.
+func TestPromoteRefusesChangedArtifacts(t *testing.T) {
+	e := setup(t)
+	lib, qa := e.repo("lib"), e.repo("qa")
+	e.put(lib, "a.txt", "a")
+	e.put(lib, "b.txt", "b")
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", []builds.Pin{pin(lib, "a.txt")}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	stale := e.expect("1")
+	if _, err := e.s.Add(e.ctx, "app", "1", []builds.Pin{pin(lib, "b.txt")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Close(e.ctx, "app", "1", nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, expect := range map[string][]builds.Pin{"fewer": stale, "none": nil,
+		"another digest": {e.expect("1")[0], {RepositoryID: lib.ID, Repository: "lib", Path: "b.txt", Digest: "sha256:" + strings.Repeat("0", 64)}}} {
+		if _, err := e.s.Promote(e.ctx, "app", "1", expect, target(qa), "staged", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
+			t.Errorf("promote with %s artifacts: %v", name, err)
+		}
+	}
+	if e.get(qa, "a.txt") != nil || e.get(qa, "b.txt") != nil {
+		t.Fatal("a refused promotion copied something")
+	}
+	if b, _ := e.s.Get(e.ctx, "app", "1"); len(b.Promotions) != 0 {
+		t.Errorf("a refused promotion was recorded: %+v", b.Promotions)
+	}
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); err != nil {
+		t.Errorf("promote with the current artifacts: %v", err)
+	}
+}
+
+// TestDependencyLimitBeforeWriting: a build over the dependency limit is refused before anything is written.
+func TestDependencyLimitBeforeWriting(t *testing.T) {
+	e := setup(t)
+	deps := func(from, n int) []builds.Dependency {
+		out := make([]builds.Dependency, n)
+		for i := range out {
+			out[i] = builds.Dependency{Repository: "central", Path: fmt.Sprintf("dep/%d.jar", from+i),
+				Digest: "sha256:" + strings.Repeat("1", 64)}
+		}
+		return out
+	}
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", nil, deps(0, builds.MaxDependencies-1), false); err != nil {
+		t.Fatal(err)
+	}
+	// Ones already recorded do not count twice; one more new one is one too many.
+	if _, err := e.s.Add(e.ctx, "app", "1", nil, deps(0, 10)); err != nil {
+		t.Fatalf("add recorded dependencies again: %v", err)
+	}
+	if _, err := e.s.Add(e.ctx, "app", "1", nil, deps(builds.MaxDependencies-2, 3)); !errors.Is(err, httpx.ErrBadRequest) {
+		t.Fatalf("add over the limit: %v", err)
+	}
+	var n int
+	if err := e.pool.QueryRow(e.ctx, "SELECT count(*) FROM build_dependencies").Scan(&n); err != nil || n != builds.MaxDependencies-1 {
+		t.Fatalf("dependencies after a refused add = %d, %v", n, err)
+	}
+	if _, err := e.s.Add(e.ctx, "app", "1", nil, deps(builds.MaxDependencies-2, 2)); err != nil {
+		t.Fatalf("add up to the limit: %v", err)
+	}
+}
+
+// TestGetIsASnapshot: a build read while it is moved between repositories is consistent: its repositories are
+// those of its artifacts.
+func TestGetIsASnapshot(t *testing.T) {
+	e := setup(t)
+	a, b := e.repo("a"), e.repo("b")
+	var paths []string
+	for i := range 20 {
+		paths = append(paths, fmt.Sprintf("f%02d.txt", i))
+		e.put(a, paths[i], paths[i])
+	}
+	e.closedBuild("1", a, paths...)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer close(done)
+		for i := range 40 {
+			to := target(b)
+			if i%2 == 1 {
+				to = target(a)
+			}
+			if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), to, fmt.Sprintf("s%d", i), builds.Move, "", "rm"); err != nil {
+				t.Errorf("move %d: %v", i, err)
+				return
+			}
+		}
+	})
+	reads := 0
+	for stop := false; !stop; reads++ {
+		select {
+		case <-done:
+			stop = true
+		default:
+		}
+		got, err := e.s.Get(e.ctx, "app", "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := map[string]bool{}
+		for _, r := range got.Repositories {
+			in[r] = true
+		}
+		for _, it := range got.Artifacts {
+			if !in[it.Repository] {
+				t.Fatalf("read %d: artifact in %s, repositories %v", reads, it.Repository, got.Repositories)
+			}
+		}
+		if got.Count != len(got.Artifacts) || len(got.Repositories) != 1 {
+			t.Fatalf("read %d: count %d, %d artifacts, repositories %v", reads, got.Count, len(got.Artifacts), got.Repositories)
+		}
+	}
+	wg.Wait()
+}
+
+// committedHook records, each time it is told changes committed, whether the promoted copy is visible to others.
+type committedHook struct {
+	e       *env
+	rp      *repo.Repository
+	visible []bool
+}
+
+func (h *committedHook) InTx(context.Context, pgx.Tx, artifact.Change) error { return nil }
+
+func (h *committedHook) Committed() {
+	var n int
+	if err := h.e.pool.QueryRow(h.e.ctx, "SELECT count(*) FROM artifacts WHERE repository_id = $1", h.rp.ID).Scan(&n); err != nil {
+		h.e.t.Error(err)
+	}
+	h.visible = append(h.visible, n > 0)
+}
+
+// TestPromoteTellsHookAfterCommit: the artifact hook (replication, events) hears of promoted copies once they have
+// committed, not when their savepoint is released.
+func TestPromoteTellsHookAfterCommit(t *testing.T) {
+	e := setup(t)
+	lib, qa := e.repo("lib"), e.repo("qa")
+	e.put(lib, "a.txt", "a")
+	e.closedBuild("1", lib, "a.txt")
+	h := &committedHook{e: e, rp: qa}
+	e.arts.SetHook(h)
+	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.visible) != 1 || !h.visible[0] {
+		t.Errorf("hook told %d times, copy visible each time: %v", len(h.visible), h.visible)
 	}
 }
