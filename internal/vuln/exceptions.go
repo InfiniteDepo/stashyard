@@ -260,7 +260,8 @@ func packageRef(eco, name string) string {
 	purlMu.RLock()
 	defer purlMu.RUnlock()
 	for _, t := range purlTypes {
-		if t.Ecosystem == eco {
+		// Distribution types have no fixed ecosystem; an empty one must never match.
+		if t.Ecosystem != "" && t.Ecosystem == eco {
 			ns, n := "", name
 			switch t.NamespaceSep {
 			case "":
