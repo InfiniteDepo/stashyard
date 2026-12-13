@@ -1,0 +1,29 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- /* helm test (and chart-testing's ct install): the Service answers /readyz, checked with the server image's own
+health command, so the test pulls nothing else. */}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "stashyard.fullname" . }}-test-readyz
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: readyz
+      image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args: ["health", "-url", "http://{{ include "stashyard.fullname" . }}:{{ .Values.service.port }}/readyz"]
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}

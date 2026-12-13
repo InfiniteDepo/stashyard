@@ -231,7 +231,7 @@ func (s *SSO) githubCallback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, p.source(), id.Username, err)
 		return
 	}
-	s.finish(w, r, p.source(), id, dest)
+	s.finish(w, r, p.source(), id, dest, nil)
 }
 
 func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, error) {

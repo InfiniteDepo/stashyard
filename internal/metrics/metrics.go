@@ -94,6 +94,27 @@ var (
 		Help: "Bytes written to the object store.",
 	})
 
+	// BlobCacheRequests counts blob reads looked up in the local disk cache, by result (hit or miss).
+	BlobCacheRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "blob_cache_requests_total",
+		Help: "Blob reads looked up in this node's disk cache by result (hit, miss).",
+	}, []string{"result"})
+	// BlobCacheEvictions counts blobs evicted from the local disk cache to stay under its size cap.
+	BlobCacheEvictions = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "blob_cache_evictions_total",
+		Help: "Blobs evicted from this node's disk cache to stay under its size cap.",
+	})
+	// BlobCacheBytes is the disk space the local blob cache uses, including space reserved by fills in progress.
+	BlobCacheBytes = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "blob_cache_bytes",
+		Help: "Bytes in this node's disk cache, including space reserved by fills in progress.",
+	})
+	// BlobCacheEntries is the number of blobs in the local disk cache.
+	BlobCacheEntries = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "blob_cache_entries",
+		Help: "Blobs in this node's disk cache.",
+	})
+
 	// JobRuns counts background job runs on this node.
 	JobRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "job_runs_total",
@@ -118,6 +139,13 @@ var (
 			"package URL names no distribution release, by repository and package type. Set the distribution of the " +
 			"repository that holds them.",
 	}, []string{"repository", "type"})
+	// IdPRefreshFailures counts OIDC refresh-token checks that failed for another reason than the provider
+	// refusing the token (the provider down, a network error): those users are not confirmed, so the inactivity
+	// limit still applies to them.
+	IdPRefreshFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "idp_refresh_failures_total",
+		Help: "OIDC refresh-token checks (refreshCheck) that failed without the provider refusing the token, by provider.",
+	}, []string{"provider"})
 	// VulnScanDuration observes container image scans.
 	VulnScanDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "vuln_image_scan_duration_seconds",
@@ -130,6 +158,7 @@ var (
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
-	StorageOps, StorageDuration, StorageWrittenBytes, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
-	VulnScanDuration,
+	StorageOps, StorageDuration, StorageWrittenBytes,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
+	VulnScanDuration, IdPRefreshFailures,
 }
