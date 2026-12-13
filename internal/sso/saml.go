@@ -194,7 +194,7 @@ func (s *SSO) samlACS(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, method, id.Username, err)
 		return
 	}
-	s.finish(w, r, method, id, dest)
+	s.finish(w, r, method, id, dest, nil)
 }
 
 func (p *samlProvider) acs(w http.ResponseWriter, r *http.Request) (iam.ExternalIdentity, string, error) {

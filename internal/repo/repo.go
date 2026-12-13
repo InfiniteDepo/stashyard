@@ -31,8 +31,10 @@ var (
 	ErrNotFound = errors.New("repository not found")
 	ErrExists   = errors.New("repository already exists")
 	ErrInUse    = errors.New("repository is a member of a virtual repository")
-	ErrInvalid  = errors.New("invalid repository")
-	ErrHeld     = errors.New("repository has artifacts under legal hold")
+	// ErrInRelease means virtual repository releases belong to the repository or reference its artifacts.
+	ErrInRelease = errors.New("repository is used by virtual repository releases")
+	ErrInvalid   = errors.New("invalid repository")
+	ErrHeld      = errors.New("repository has artifacts under legal hold")
 )
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)

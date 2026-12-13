@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs the portal's Set me up snippets with the real clients against the compose stack (make compose-up), for every
-# format: the snippets come from web/src/snippets.ts (through web/scripts/export-snippets.ts) for repositories
-# created here, and each one is used as the portal shows it, with a user's name and API key where it asks for them.
+# format: the snippets come from the API the portal reads them from (GET /api/v1/repositories/{name}/snippets) for
+# repositories created here, and each one is used as the portal shows it, with a user's name and API key where it
+# asks for them.
 # A snippet's placeholder names (my-package, MyLib.1.0.0.nupkg, ...) are the names of the packages built here, or are
 # replaced where the snippet names a public package. Terraform and SwiftPM reach registries over https only, so their
 # snippets are made for https://registry.example.org:8443, an nginx container that terminates TLS with a throwaway
@@ -27,7 +28,6 @@ ONLY="$*"
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NODE=node:22-bookworm-slim
 PYTHON=python:3.13-slim
 UV=ghcr.io/astral-sh/uv:python3.13-bookworm-slim
@@ -240,22 +240,20 @@ key=$(curl -fsS -u "$USER:$PASSWORD" -H 'Content-Type: application/json' -d '{"n
 API_KEY=$(printf '%s' "$key" | jq -er .secret) && [ -n "$API_KEY" ] || fail "no API key in the response"
 export USER API_KEY
 
-# The snippets, as the portal builds them for these repositories: served at $API, and for Terraform and SwiftPM at
+# The snippets, as the portal shows them for these repositories: served at $API, and for Terraform and SwiftPM at
 # the TLS proxy.
-export_snippets() { # export_snippets <origin> <repository>...: the snippets as JSON, on standard output
-	origin=$1
+export_snippets() { # export_snippets <origin> <repository>...: the snippets as JSON ({"<name>": [...]}), on standard output
+	origin=$(printf '%s' "$1" | jq -sRr @uri) || fail "encode $1"
 	shift
-	in=$WORK/export-in.json
-	printf '{"origin":"%s","repositories":[' "$origin" >"$in"
-	sep=
+	out=$WORK/export.json
+	echo '{}' >"$out"
 	for r in "$@"; do
-		printf '%s' "$sep" >>"$in"
-		api GET "/api/v1/repositories/$r" >>"$in" || fail "get repository $r"
-		sep=,
+		api GET "/api/v1/repositories/$r/snippets?origin=$origin" >"$WORK/export-one.json" || fail "get the snippets of $r"
+		jq --arg r "$r" --slurpfile s "$WORK/export-one.json" '.[$r] = $s[0].snippets' "$out" >"$out.new" ||
+			fail "export the snippets of $r"
+		mv "$out.new" "$out"
 	done
-	printf ']}' >>"$in"
-	docker run --rm -i -v "$ROOT/web:/web:ro" "$NODE" node --no-warnings /web/scripts/export-snippets.ts <"$in" ||
-		fail "export the snippets"
+	cat "$out"
 }
 names=
 for r in snip-npm snip-pypi snip-maven snip-go snip-gems snip-helm snip-docker snip-generic; do

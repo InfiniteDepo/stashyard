@@ -9,7 +9,7 @@ Each repository is a registry at `/npm/<repository>/`: `https://registry.example
 | Kind | Behaviour |
 | --- | --- |
 | local | Publish and install. A published version is immutable unless `local.allowOverwrite` is `true`; publishing it again is refused with `409`. `local.maxUploadSize` caps a tarball (default 128 MiB). |
-| remote | Install through a cache of an upstream registry. Package documents (packuments) are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down; tarballs are fetched once and checked against the upstream's `integrity` and `shasum`. |
+| remote | Install through a cache of an upstream registry. Package documents (packuments) are cached for `remote.metadataTTL` (default 10 minutes) and served from cache if the upstream is down (each node keeps recently used ones parsed in memory, by content, so a cache hit does not parse the document again; the cache holds up to 64 MiB of packument JSON, counted by the documents' size, and the parsed form takes more memory than that); tarballs are fetched once and checked against the upstream's `integrity` and `shasum`. |
 | virtual | Install searches the members: a package's versions and dist-tags are merged, and for each version or tag the first member that has it wins. A package that a local member hosts is served from local members only: remote members' versions of the same name are left out (see below). Publish goes to the default deploy target. |
 
 ## Create repositories
@@ -106,5 +106,4 @@ always kept.
 
 ## Known gaps
 
-- A remote's cached packument is parsed again on each request (no parsed cache yet); very large packuments cost CPU.
 - The `package.json` inside a published tarball is not compared with the version document the client sent.

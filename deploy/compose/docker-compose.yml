@@ -86,6 +86,10 @@ services:
     environment:
       <<: *node-env
       STASHYARD_NODE_ID: node-2
+      # node-2 keeps a local disk cache of hot blobs (docs/configuration.md), so the HA tests cover a node with
+      # one and a node without.
+      STASHYARD_BLOB_CACHE_PATH: /tmp/stashyard-blob-cache
+      STASHYARD_BLOB_CACHE_MAX_SIZE: 1GiB
     ports:
       - "127.0.0.1:8082:8080"
 

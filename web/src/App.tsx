@@ -5,8 +5,9 @@ import { api, ApiError, setUnauthenticatedHandler } from "./api";
 import { SessionContext, useSession, type Session } from "./auth";
 import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
+import { NavDrawer, Sidebar, useRail } from "./shell/Sidebar";
+import { TopBar } from "./shell/TopBar";
 import { Link, match, navigate, useLocation } from "./router";
-import { applyTheme, savedTheme, type Theme } from "./theme";
 import type { Me } from "./types";
 import { Login } from "./pages/Login";
 import { Home } from "./pages/Home";
@@ -93,13 +94,14 @@ export function App() {
 }
 
 function Layout() {
-  const { me, signOut } = useSession();
+  const { me } = useSession();
   const loc = useLocation();
   const mainRef = useRef<HTMLElement>(null);
-  // The mobile menu is open for the page it was opened on, so navigating closes it.
+  // The phone drawer is open for the page it was opened on, so navigating closes it.
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const menuOpen = menuFor === loc.path;
-  const [theme, setTheme] = useState<Theme>(savedTheme());
+  const [rail, toggleRail] = useRail();
+  const menuButton = useRef<HTMLButtonElement>(null);
 
   // Move focus to the page on navigation, so screen readers announce the new page.
   const first = useRef(true);
@@ -119,71 +121,34 @@ function Layout() {
       break;
     }
   }
-  const section = "/" + (loc.path.split("/")[1] ?? "");
-  const nav: [string, string, boolean?][] = [
-    ["/repositories", "Repositories"],
-    ["/search", "Search"],
-    ["/security", "Security"],
-    ["/users", "Users", true],
-    ["/groups", "Groups", true],
-    ["/permissions", "Permissions", true],
-    ["/system", "System", true],
-    ["/tokens", "API keys"],
-  ];
-  const cycle: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
   return (
     <>
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <header className="top">
-        <Link to="/" className="brand">
-          Stashyard
-        </Link>
-        <button
-          type="button"
-          className="menu-toggle"
-          aria-expanded={menuOpen}
-          aria-controls="main-nav"
-          onClick={() => setMenuFor(menuOpen ? null : loc.path)}
-        >
-          Menu
-        </button>
-        <nav id="main-nav" aria-label="Main" className={menuOpen ? "open" : undefined}>
-          <ul>
-            {nav
-              .filter(([, , adminOnly]) => !adminOnly || me.admin)
-              .map(([to, text]) => (
-                <li key={to}>
-                  <Link to={to} aria-current={section === to ? "page" : undefined}>
-                    {text}
-                  </Link>
-                </li>
-              ))}
-          </ul>
-          <div className="user">
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                const next = cycle[theme];
-                applyTheme(next);
-                setTheme(next);
-              }}
-            >
-              Theme: {theme}
-            </button>
-            <Link to="/account">{me.username}</Link>
-            <button type="button" className="link" onClick={() => void signOut()}>
-              Sign out
-            </button>
-          </div>
-        </nav>
-      </header>
-      <main id="main" ref={mainRef} tabIndex={-1}>
-        <ExpiryBanner tokens={me.expiringTokens} />
-        {page}
-      </main>
+      <div className={"app" + (rail ? " rail" : "")}>
+        <Sidebar path={loc.path} rail={rail} onToggleRail={toggleRail} />
+        <div className="frame">
+          <TopBar
+            path={loc.path}
+            navId="main-nav"
+            menuOpen={menuOpen}
+            menuButton={menuButton}
+            onMenu={() => setMenuFor(menuOpen ? null : loc.path)}
+          />
+          <main id="main" ref={mainRef} tabIndex={-1}>
+            <ExpiryBanner tokens={me.expiringTokens} />
+            {page}
+          </main>
+        </div>
+      </div>
+      <NavDrawer
+        id="main-nav"
+        path={loc.path}
+        open={menuOpen}
+        onClose={() => setMenuFor(null)}
+        returnFocus={menuButton}
+      />
     </>
   );
 }

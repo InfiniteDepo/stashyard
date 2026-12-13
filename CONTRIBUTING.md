@@ -19,7 +19,7 @@ Or open the repository in a dev container or GitHub Codespaces (`.devcontainer/`
 ```sh
 make build    # bin/stashyard, with the portal built in
 make run      # build and run one node on :8080 (needs PostgreSQL: see docs/configuration.md)
-make dev      # the portal's dev server with hot reload on :5173, against the node on :8080
+make dev      # hot reload: the node on :8080 rebuilt and restarted on Go changes, the portal's dev server on :5173
 make docs-serve        # the documentation site on :8000 (pip install -r requirements-docs.txt)
 make release-snapshot  # dry-run the release with GoReleaser into dist/, without publishing or signing
 make help     # every target
@@ -43,7 +43,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Live upstreams | `test/live/packages.json`, through a recording proxy | `make live-up test-live` |
 | HA | `test/ha`, two nodes on the compose stack | `make compose-up test-ha` |
 | Browser | Playwright in `web/e2e`, with Keycloak for OIDC and SAML | `make e2e` |
-| Helm | chart lint and an install on kind | `make test-k8s` |
+| Helm | `helm lint`, chart-testing and a smoke test on kind | `make test-k8s`; `ct lint` and `ct install --config deploy/helm/ct.yaml` |
 | Fuzzing | `Fuzz*` functions in `fuzz_test.go` files | `make fuzz` |
 | Performance | load, memory and benchmarks | `make perf`, `make bench` |
 

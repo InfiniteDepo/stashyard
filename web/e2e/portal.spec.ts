@@ -357,20 +357,60 @@ test("pages are accessible in light and dark themes", async ({ page }) => {
   }
 });
 
+test("a theme chosen against the system applies before the first paint and stays accessible", async ({
+  page,
+}) => {
+  await signIn(page);
+  for (const [system, chosen] of [
+    ["light", "dark"],
+    ["dark", "light"],
+  ] as const) {
+    await page.emulateMedia({ colorScheme: system });
+    await page.evaluate((t) => localStorage.setItem("stashyard.theme", t), chosen);
+    // public/theme-init.js sets data-theme while the document loads, before the app bundle runs.
+    await page.goto("/ui/repositories", { waitUntil: "commit" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", chosen);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+    await expectAccessible(page);
+  }
+  await page.evaluate(() => localStorage.removeItem("stashyard.theme"));
+});
+
 test("phone layout collapses the menu, and sign-out works", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  const menu = page.getByRole("button", { name: "Menu" });
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
   const repositories = page
     .getByRole("navigation", { name: "Main" })
     .getByRole("link", { name: "Repositories", exact: true });
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await expect(repositories).toBeHidden();
+
+  // The drawer is a modal dialog: Tab stays inside it, and Escape or the close button returns focus to Menu.
+  const drawer = page.getByRole("dialog", { name: "Navigation" });
+  await menu.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(drawer.locator(":focus")).toHaveCount(1);
+  await expectAccessible(page);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await menu.click();
+  await drawer.getByRole("button", { name: "Close navigation" }).click();
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+
   await menu.click();
   await repositories.click();
   await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
   await expect(menu).toHaveAttribute("aria-expanded", "false");
-  await menu.click();
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(repositories).toBeHidden();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await expect(page.getByRole("group", { name: "Theme" }).getByRole("menuitemradio")).toHaveCount(3);
+  await expectAccessible(page);
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });

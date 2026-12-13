@@ -160,7 +160,7 @@ func (s *Store) CreateUser(ctx context.Context, in NewUser) (*User, error) {
 
 const userColumns = `u.id, u.username, u.display_name, u.email, u.kind, u.source, coalesce(u.external_id, ''),
 	coalesce(u.password_hash, ''), u.admin, u.disabled, u.owner_group_id, coalesce(og.name, ''), u.last_login_at,
-	u.created_at, u.updated_at,
+	u.idp_confirmed_at, u.idp_rejected_at, u.created_at, u.updated_at,
 	coalesce((SELECT array_agg(g.name ORDER BY g.name) FROM group_members m JOIN groups g ON g.id = m.group_id
 		WHERE m.user_id = u.id), '{}')`
 
@@ -168,8 +168,9 @@ const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id 
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.externalID,
-		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.CreatedAt,
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.Subject,
+		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.IdPConfirmedAt,
+		&u.IdPRejectedAt, &u.CreatedAt,
 		&u.UpdatedAt, &u.Groups)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("user %w", ErrNotFound)
@@ -357,6 +358,41 @@ type ExternalIdentity struct {
 	Groups []string
 }
 
+// ValidSource reports whether s names where users come from: local, ldap, oidc:<provider>, saml:<provider> or
+// github:<provider>.
+func ValidSource(s string) bool {
+	if s == SourceLocal || s == "ldap" {
+		return true
+	}
+	kind, provider, ok := strings.Cut(s, ":")
+	return ok && (kind == "oidc" || kind == "saml" || kind == "github") && provider != ""
+}
+
+// CreateExternalUser creates an SSO or LDAP user before their first sign-in here, as configuration as code restores
+// them on another server; that sign-in finds the user by source and external id. Unlike UpsertExternalUser it never
+// changes an existing user.
+func (s *Store) CreateExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
+	if id.Source == SourceLocal || !ValidSource(id.Source) || id.ExternalID == "" {
+		return nil, invalid("external users need a source (ldap, oidc:<provider>, saml:<provider> or github:<provider>) and an externalId")
+	}
+	id.Username = strings.ToLower(id.Username)
+	if err := validateProfile(id.Username, id.DisplayName, id.Email); err != nil {
+		return nil, err
+	}
+	if len(id.ExternalID) > 1024 {
+		return nil, invalid("externalId is longer than 1024 bytes")
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO users (username, display_name, email, source, external_id)
+		VALUES ($1, $2, $3, $4, $5)`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID)
+	if isUniqueViolation(err) {
+		return nil, fmt.Errorf("user %s %w, or another user has the same source and externalId", id.Username, ErrExists)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, id.Username)
+}
+
 // UpsertExternalUser finds or creates the user for an SSO identity, refreshes their profile, and replaces their
 // SSO group memberships with the groups whose external names match the identity's groups.
 func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
@@ -369,11 +405,12 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 	}
 	var userID int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now()
+		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now(),
+			idp_confirmed_at = now(), idp_rejected_at = NULL
 			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id)
-				VALUES ($1, $2, $3, $4, $5) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
+			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id, idp_confirmed_at)
+				VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
 			if isUniqueViolation(err) {
 				return invalid("username %q is already taken by another account", id.Username)
 			}
