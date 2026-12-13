@@ -82,11 +82,21 @@ func (d *sumdbRemote) path(p string) string { return dirSumdb + "/" + d.name + "
 // full or the first W hashes of a partial one, never changes in an append-only log), others for the metadata TTL.
 func (d *sumdbRemote) cached(ctx context.Context, p string) (*artifact.Artifact, error) {
 	ttl := metadataTTL(d.rp)
+	var check func([]byte) error
 	if strings.HasPrefix(p, "tile/") {
 		ttl = permanent
+		// A hash tile kept for good must hold its W hashes: anything else (an error page) would never be replaced.
+		if t, err := tlog.ParseTilePath(p); err == nil && t.L >= 0 {
+			check = func(b []byte) error {
+				if len(b) != t.W*tlog.HashSize {
+					return fmt.Errorf("a tile of %d hashes is %d bytes", t.W, len(b))
+				}
+				return nil
+			}
+		}
 	}
 	return d.h.cachedFrom(ctx, d.rp, d.up, d.path(p), d.scheme+"://"+d.name+"/"+p, ttl, maxMeta,
-		artifact.PutOptions{ContentType: "application/octet-stream"})
+		artifact.PutOptions{ContentType: "application/octet-stream"}, check)
 }
 
 // get is cached, read.

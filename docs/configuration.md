@@ -178,6 +178,31 @@ at its own network. A redirect to an internal address is still followed when it 
 an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
 
+Remote repositories retry an upstream that answers `429` or `5xx` (up to `remote.attempts` tries, with backoff
+that honours `Retry-After`). Some upstreams answer a rate-limited client with `200` and an error page instead of the
+file: Maven Central sends `Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic treats
+these answers like a `429` (retried, never cached, a `502` if every try gets one) and counts them in
+`stashyard_upstream_error_pages_total`:
+
+- a body that starts with a known rate-limit text (today Maven Central's), or, for a binary archive or a checksum
+  file, holds one in its first 4 KiB (a `.pom` or other document that merely mentions the text is left alone);
+- for a file whose extension names a binary archive (`.jar`, `.war`, `.ear`, `.aar`, `.zip`, `.tgz`, `.gz`,
+  `.bz2`, `.xz`, `.zst`, `.tar`, `.whl`, `.egg`, `.nupkg`, `.snupkg`, `.gem`, `.crate`, `.deb`, `.udeb`, `.rpm`,
+  `.apk`, `.conda`, `.box`, `.rz`): a body that starts with HTML markup, or a `text/html` or `text/plain` answer
+  whose first bytes are text. Archives start with binary magic numbers, so a real archive a server labels
+  `text/plain` still passes.
+
+It is deliberately not a content sniffer. Behind it, every format whose files are kept for good checks them against
+the checksums its upstream publishes (npm `integrity`, PyPI `sha256`, Maven `.sha256` or `.sha1`, Helm and Cargo
+digests, and so on) and fails with a `502` rather than cache a file it cannot check. A Maven upstream that publishes
+no checksum for a file (`404` or `410` on each, or `401`/`403` as object stores answer for a missing object) is the exception: the file is cached unverified, logged, and counted
+in `stashyard_upstream_unverified_total`. Formats whose upstreams publish no checksum (generic, NuGet's flat
+container, Composer dists, CocoaPods sources, Terraform modules) rely on the heuristic alone.
+
+When nodes of a cluster ask for the same uncached file at once, one fetches it and the others wait; if that fetch
+fails (an upstream `404`, say), the waiting callers on every node get its result instead of asking the upstream
+again. Failures are not cached: the next request tries again.
+
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
 OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on

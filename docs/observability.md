@@ -95,12 +95,14 @@ sum(rate(stashyard_cache_requests_total{result="hit"}[5m])) / sum(rate(stashyard
 | `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `canceled`, `error`) |
 | `stashyard_upstream_received_bytes_total` | counter | `upstream` |
 | `stashyard_upstream_singleflight_shared_total` | counter | `scope` (`node`, `cluster`) |
+| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and handled like a 429; see [configuration](configuration.md)) |
+| `stashyard_upstream_unverified_total` | counter | `format`, `upstream` (files cached from an upstream that publishes no checksum for them) |
 
 A fetch is one download or document with all its retries; `error` there means the upstream failed after every
 attempt. `upstream` is the name of the remote repository the request was made for (not the URL's host: upstreams
 supply download links on any host, which would make the series unbounded). `singleflight_shared` counts fetches
 that did not go to the upstream because another client was already downloading the same file: on the same node
-(`node`), or on another node, found done after waiting for the cluster-wide lock (`cluster`).
+(`node`), or on another node, found done (or failed, an upstream `404` say) after waiting for the cluster-wide lock (`cluster`).
 
 ### Vulnerability gate
 

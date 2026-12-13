@@ -93,6 +93,9 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, up remote.Ups
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		u, _, err := h.svc.Fetcher.Download(ctx, up, src, exp)
+		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrSizeMismatch) {
+			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, p, err) //nolint:errorlint // a 502, not a 400
+		}
 		if err != nil {
 			return err
 		}
@@ -255,8 +258,9 @@ func (h *handler) remoteChart(ctx context.Context, rp *repo.Repository, name, ve
 		link, _ = urls[0].(string)
 	}
 	digest, _ := fields["digest"].(string)
-	if digest = strings.TrimPrefix(strings.ToLower(digest), "sha256:"); !digestRE.MatchString(digest) {
-		digest = ""
+	if digest = strings.TrimPrefix(strings.ToLower(digest), "sha256:"); digest != "" && !digestRE.MatchString(digest) {
+		// Fail closed: a chart is kept for good, and without its digest it could be an upstream error page.
+		return nil, fmt.Errorf("%w: the upstream lists chart %s %s with an invalid digest", remote.ErrUpstream, name, version)
 	}
 	if link == "" {
 		return nil, fmt.Errorf("%w: the upstream lists chart %s %s without a URL", remote.ErrUpstream, name, version)

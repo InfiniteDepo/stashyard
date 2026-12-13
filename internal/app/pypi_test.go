@@ -59,7 +59,7 @@ const simpleAccept = "application/vnd.pypi.simple.v1+json"
 func TestPypiRepository(t *testing.T) {
 	wheel := []byte("requests 2.0 wheel")
 	var fileHits atomic.Int32
-	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	files := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/f/requests-2.0-py3-none-any.whl":
 			fileHits.Add(1)
@@ -74,7 +74,7 @@ func TestPypiRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer files.Close()
 	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

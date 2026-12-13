@@ -74,7 +74,7 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 	release := fmt.Sprintf("Origin: Upstream\nSuite: stable\nCodename: bookworm\nDate: Sat, 09 Nov 2026 10:00:00 UTC\n"+
 		"Architectures: amd64\nComponents: main\nSHA256:\n %s %d main/binary-amd64/Packages.gz\n",
 		sha256Hex(packagesGz.Bytes()), packagesGz.Len())
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/debian/dists/bookworm/Release":
 			_, _ = w.Write([]byte(release))
@@ -87,7 +87,7 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 	createRepo(t, a, `{"name":"deb-remote","format":"apt","kind":"remote","anonymousRead":true,
 		"remote":{"url":"`+up.URL+`/debian","distribution":"debian:12"},"vulnerabilities":{"mode":"block","fixedOnly":true}}`)
@@ -142,7 +142,7 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 		tags := append(rpmtest.Tags("openssl-libs", "3.0.7", release, "x86_64"), rpmtest.Tag{Tag: 1003, Val: []int32{1}})
 		return rpmtest.Build(tags, []byte("payload "+release))
 	}
-	rpmUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rpmUp := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/rocky/Packages/openssl-libs-3.0.7-28.el9.x86_64.rpm":
 			_, _ = w.Write(rpmOf("28.el9"))
@@ -151,7 +151,7 @@ func TestDistributionPackagesVulnerabilityGate(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer rpmUp.Close()
 	createRepo(t, a, `{"name":"rocky-remote","format":"rpm","kind":"remote","anonymousRead":true,
 		"remote":{"url":"`+rpmUp.URL+`/rocky","distribution":"rocky:9"},"vulnerabilities":{"mode":"block"}}`)
