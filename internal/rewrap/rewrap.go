@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -45,6 +46,8 @@ type Store struct {
 	blobs     *blob.Store
 	artifacts *artifact.Store
 	log       *slog.Logger
+	// files caches sealed files by blob digest: blobs are immutable, so Status reads each one once.
+	files sync.Map
 }
 
 // New returns a Store. Formats must be registered (sealed files are found through them).
@@ -237,6 +240,10 @@ func (st Status) OnOldKeys() map[string]int {
 	return out
 }
 
+// Removable reports whether nothing needs a previous key: no value is on another key, and none is unreadable (an
+// unreadable value may need one).
+func (st Status) Removable() bool { return len(st.OnOldKeys()) == 0 && st.Unreadable == 0 }
+
 // Missing returns the IDs of the keys values need that box does not have, sorted (UnknownKey included).
 func (st Status) Missing(box *secret.Box) []string {
 	var out []string
@@ -276,8 +283,12 @@ func (e *MissingKeysError) Error() string {
 func (s *Store) Check(ctx context.Context, allowMissing bool) error {
 	st, err := s.Status(ctx)
 	if err != nil {
-		s.log.Warn("secrets: could not check which master keys stored secrets need", "err", err)
+		s.log.Error("secrets: could not check which master keys stored secrets need; starting anyway", "err", err)
 		return nil
+	}
+	if st.Unreadable > 0 {
+		s.log.Error("secrets: some stored secrets could not be read, so the keys they need are not known; "+
+			"`stashyard admin rewrap -dry-run` lists them", "unreadable", st.Unreadable)
 	}
 	if missing := st.Missing(s.box); len(missing) > 0 {
 		e := &MissingKeysError{Counts: map[string]int{}}

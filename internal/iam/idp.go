@@ -101,9 +101,11 @@ func (s *Store) RejectExternalUserToken(ctx context.Context, userID int64, seale
 // ReplaceRefreshToken stores next, sealed, in place of old and marks the token checked, only if old is still the
 // stored one (re-wrapped or not); it reports whether it did. A periodic check uses it so a token stored by a
 // sign-in meanwhile is kept, while the token the provider issued in exchange for old is not lost to a rewrap.
+// When next is old (the provider kept the token), the stored value is kept as it is: it may have been re-wrapped
+// since old was read, and writing old back would undo that.
 func (s *Store) ReplaceRefreshToken(ctx context.Context, userID int64, old, next string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE idp_refresh_tokens SET sealed = $3, checked_at = now()
-		WHERE user_id = $1 AND `+sameSealed, userID, old, next)
+	tag, err := s.pool.Exec(ctx, `UPDATE idp_refresh_tokens SET sealed = CASE WHEN $3 = $2 THEN sealed ELSE $3 END,
+		checked_at = now() WHERE user_id = $1 AND `+sameSealed, userID, old, next)
 	return tag.RowsAffected() == 1, err
 }
 

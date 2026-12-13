@@ -61,6 +61,7 @@ Break-glass (directly against the database, using the node configuration):
   rewrap [-dry-run] [-batch-size N]   Move every stored secret to the current master key (secrets.key); with
                                   -dry-run, only report what is sealed with which key
   key-id                          Print the ID of a master key read from stdin
+  derivation-key                  Print the derivation key (for secrets.derivationKey) of a master key read from stdin
 
 Client commands take -url and -token (env STASHYARD_URL, STASHYARD_TOKEN), defaulting to ` + "`stashyard login`" + `.
 `
@@ -81,6 +82,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return adminRewrap(ctx, rest, stdout, stderr, lookup)
 	case "key-id":
 		return adminKeyID(rest, stdout, stderr)
+	case "derivation-key":
+		return adminDerivationKey(rest, stdout, stderr)
 	case "repos":
 		return adminRepos(ctx, rest, stdout, stderr, lookup)
 	case "export":

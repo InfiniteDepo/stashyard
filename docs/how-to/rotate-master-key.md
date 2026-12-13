@@ -4,8 +4,7 @@
 
 Stashyard encrypts the secrets it stores with envelope encryption: each secret has its own random data key, and
 the data key is encrypted (wrapped) with the master key, `secrets.key`. Rotating the master key re-wraps the data
-keys; the secrets themselves are not decrypted. The settings are described in
-[Configuration](../configuration.md).
+keys; the secrets themselves are not decrypted. The settings are described in [Configuration](../configuration.md).
 
 What is stored encrypted:
 
@@ -15,53 +14,71 @@ What is stored encrypted:
 - OIDC refresh tokens and GitHub OAuth tokens kept for the identity provider checks;
 - apk repositories' signing keys and Composer remotes' GitHub tokens, stored as files in the repositories.
 
-Each stored value names the master key that wrapped its data key by the key's ID: the first 8 hex digits of a hash
-of the key. Values stored before key IDs were recorded name none; they are opened with whichever configured key
+Each stored value names the master key that wrapped its data key by the key's ID: 8 hex digits of an HMAC keyed
+with the key. Values stored before key IDs were recorded name none; they are opened with whichever configured key
 fits, and `rewrap` records their key. To print the ID of a key:
 
 ```sh
 stashyard admin key-id < old.key       # or paste the key at the prompt
 ```
 
-## Before you start
+## Derived keys
 
-- **Keep apt and rpm signing keys.** apt and rpm signing keys, single sign-on state and short-lived upload and
-  registry tokens are derived from the master key, not stored, so they change with it. Unless you rotate because
-  the key leaked, set `secrets.derivationKey` to the current key first (one rolling restart): clients keep
-  trusting the repositories' signing keys. After a leak, let them change, and give clients the new public keys
-  ([apt](../formats/apt.md), [RPM](../formats/rpm.md)). apk signing keys are stored, not derived: they are
-  re-wrapped like the other secrets and do not change.
-- **Back up the old key.** Database backups taken before the rotation still need it, and so do blobs the old
-  values were stored in until garbage collection removes them.
+apt and rpm signing keys, single sign-on state and short-lived upload and registry tokens are not stored: they are
+derived from a *derivation key*, which by default comes from `secrets.key`. Changing `secrets.key` alone would
+change them all, and apt and rpm clients would reject the repositories. To keep them, set `secrets.derivationKey`
+to the old key's derivation key, which `stashyard admin derivation-key` prints:
+
+```sh
+stashyard admin derivation-key < old.key
+```
+
+It is not the old master key (it cannot open anything sealed with it), so the old key can still be removed. The
+cluster records a fingerprint of its derivation key (an HMAC keyed with it) in the database, and a node whose
+derivation key differs refuses to start, saying so. After a leak, let the derived keys change instead: set
+`secrets.allowDerivationChange: true` (`STASHYARD_SECRETS_ALLOW_DERIVATION_CHANGE`) on one node's start, which
+records the new derivation key, remove the setting, and give clients the repositories' new public keys
+([apt](../formats/apt.md), [RPM](../formats/rpm.md)). apk signing keys are stored, not derived: they are re-wrapped
+like the other secrets and do not change.
 
 ## Steps
+
+Back up the old key first: database backups taken before the rotation still need it, and so do blobs the old
+values were stored in, until garbage collection removes them.
 
 1. **Generate the new key**: `openssl rand -base64 32`. Store it where the current key is (a Kubernetes secret,
    Azure Key Vault, a file).
 
-2. **Make it the current key and move the old one to the previous keys**, on every node:
+2. **Add the new key as a previous key and roll the nodes.** On every node, keep `secrets.key` and add the new key
+    to `secrets.previousKeys`, then restart the nodes one at a time. Every node can now open values sealed with
+    the new key, before any node seals with it.
 
     ```yaml
     secrets:
-      key: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key-2   # the new key
+      key: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key       # the old key
       previousKeys:
-        - keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key     # the old key
-      derivationKey: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key
+        - keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key-2   # the new key
     ```
 
-    Or with environment variables: `STASHYARD_SECRETS_KEY`, and `STASHYARD_SECRETS_PREVIOUS_KEYS` (comma-separated,
-    or `STASHYARD_SECRETS_PREVIOUS_KEYS_FILE` naming a file with one key per line).
+    With environment variables: `STASHYARD_SECRETS_PREVIOUS_KEYS` (comma-separated, or
+    `STASHYARD_SECRETS_PREVIOUS_KEYS_FILE` naming a file with one key per line).
 
-3. **Roll the nodes.** Restart them one at a time. Each logs its keys' IDs at startup (`secrets master keys`).
-    While the roll is under way, a node that has not restarted yet cannot open a secret a restarted node stored
-    with the new key (a password changed, a webhook created). To avoid even that, roll twice: first add the new key
-    to `previousKeys` only, then make it the current key as above.
+3. **Make the new key current and roll the nodes again.** Swap the two keys, and set `secrets.derivationKey` to the
+    old key's derivation key (see [Derived keys](#derived-keys)). Each node logs its keys' IDs at startup
+    (`secrets master keys`).
+
+    ```yaml
+    secrets:
+      key: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key-2      # the new key
+      previousKeys:
+        - keyvault:https://example-vault.vault.azure.net/secrets/stashyard-secrets-key     # the old key
+      derivationKey: keyvault:https://example-vault.vault.azure.net/secrets/stashyard-derivation-key
+    ```
 
 4. **Run the rewrap**, on any machine with the node configuration (a node's container will do), while the nodes
     serve traffic:
 
     ```sh
-    stashyard admin rewrap -dry-run     # what is sealed with which key; changes nothing
     stashyard admin rewrap
     ```
 
@@ -72,11 +89,19 @@ stashyard admin key-id < old.key       # or paste the key at the prompt
     it cannot re-wrap (sealed with a key that is not configured, or unreadable) are listed, and the command exits
     with status 1 after re-wrapping the others.
 
-5. **Watch the metric.** `stashyard_secrets_on_old_keys{key_id="<old key ID>"}` falls to 0 within about 5 minutes
-    of the rewrap ([Observability](../observability.md#secrets)); the end of `stashyard admin rewrap` says the same.
-    If it does not reach 0, run the rewrap again and look at the values it lists.
+5. **Check that nothing needs the old key.** `stashyard admin rewrap -dry-run` must show nothing on other keys and
+    nothing unreadable, and end with "No stored secret needs a previous key". On every node,
+    `stashyard_secrets_on_old_keys{key_id="<old key ID>"}` and `stashyard_secrets_unreadable` must read 0
+    ([Observability](../observability.md#secrets)); nodes refresh them about every 5 minutes. A value that cannot
+    be read (a sealed file whose blob storage could not return) may need any key: find out why before going on.
 
-6. **Remove the old key** from `previousKeys` and roll the nodes again. Keep `derivationKey` if you set it.
+6. **Remove the old key** from `previousKeys` and roll the nodes again. Keep `derivationKey`.
+
+Steps 2 and 3 can be one roll if a short window of errors is acceptable: while it is under way, a node that has not
+restarted yet cannot open a secret that a restarted node stored with the new key (a password changed, a webhook
+created).
+
+## A node that lacks a key
 
 A node started without a key that stored secrets still need refuses to start, with an error naming the key's ID
 and how many secrets need it:

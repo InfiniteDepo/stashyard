@@ -76,9 +76,14 @@ func adminRewrap(ctx context.Context, args []string, stdout, stderr io.Writer, l
 		return err
 	}
 	old := st.OnOldKeys()
+	if st.Unreadable > 0 {
+		_, _ = fmt.Fprintf(stdout, "\n%d stored secrets could not be read, so the keys they need are unknown: keep every "+
+			"previous key until they can be read (see the failures above).\n", st.Unreadable)
+	}
 	switch {
-	case len(old) == 0:
+	case st.Removable():
 		_, _ = fmt.Fprintln(stdout, "\nNo stored secret needs a previous key: they can be removed from secrets.previousKeys.")
+	case len(old) == 0: // only unreadable values, reported above
 	case dryRun:
 		_, _ = fmt.Fprintf(stdout, "\nStill on other keys: %s. Run without -dry-run to re-wrap them.\n", formatCounts(old))
 	default:
@@ -125,5 +130,23 @@ func adminKeyID(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(stdout, id)
+	return nil
+}
+
+// adminDerivationKey prints the derivation root of a master key read from stdin, for secrets.derivationKey: it keeps
+// the keys derived from that master key (apt and rpm signing keys, ...) without keeping the master key.
+func adminDerivationKey(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		return errors.New("usage: stashyard admin derivation-key (the base64 master key on stdin)")
+	}
+	k, err := readSecret("Master key (base64): ", stderr)
+	if err != nil {
+		return err
+	}
+	root, err := secret.DerivationRoot(k)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(stdout, root)
 	return nil
 }

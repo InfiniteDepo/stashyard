@@ -292,6 +292,9 @@ func (s *Store) filePage(ctx context.Context, after int64, limit int) ([]value, 
 }
 
 func (s *Store) readFile(ctx context.Context, digest string, size int64) (string, error) {
+	if v, ok := s.files.Load(digest); ok {
+		return v.(string), nil
+	}
 	if size > maxSealedFile {
 		return "", fmt.Errorf("%d bytes: too large for a sealed file", size)
 	}
@@ -301,7 +304,12 @@ func (s *Store) readFile(ctx context.Context, digest string, size int64) (string
 	}
 	defer func() { _ = rc.Close() }()
 	b, err := io.ReadAll(io.LimitReader(rc, maxSealedFile))
-	return strings.TrimSpace(string(b)), err
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(b))
+	s.files.Store(digest, v)
+	return v, nil
 }
 
 // fileWrite stores each re-wrapped file as a new blob, under the file's lock, which its writers hold too, and only

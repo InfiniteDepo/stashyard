@@ -4,6 +4,8 @@ package rewrap
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -48,6 +50,35 @@ func newBox(t testing.TB, k secret.Keys) *secret.Box {
 
 func ptr(s string) *string { return &s }
 
+// sealV1 seals the way releases before key IDs did, with the master key key: "v1:<wrapped data key>:<ciphertext>",
+// each AES-256-GCM with the nonce first and no additional data.
+func sealV1(t *testing.T, key, plaintext string) string {
+	t.Helper()
+	gcm := func(k []byte) cipher.AEAD {
+		block, err := aes.NewCipher(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := cipher.NewGCM(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	seal := func(a cipher.AEAD, pt []byte) string {
+		nonce := make([]byte, a.NonceSize())
+		_, _ = rand.Read(nonce)
+		return base64.RawStdEncoding.EncodeToString(a.Seal(nonce, nonce, pt, nil))
+	}
+	master, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dk := make([]byte, 32)
+	_, _ = rand.Read(dk)
+	return "v1:" + seal(gcm(master), dk) + ":" + seal(gcm(dk), []byte(plaintext))
+}
+
 // env is a database and storage holding secrets sealed with one key.
 type env struct {
 	pool      *pgxpool.Pool
@@ -67,8 +98,9 @@ func (e *env) repos(box *secret.Box) *repo.Store {
 // newEnv stores secrets of every kind, sealed with box: remote passwords and export credentials in repository
 // definitions, webhook secrets, identity provider tokens, an apk signing key and a Composer GitHub token, and one
 // value in the format from before key IDs.
-func newEnv(t *testing.T, box *secret.Box, remotes int) *env {
+func newEnv(t *testing.T, key string, remotes int) *env {
 	t.Helper()
+	box := newBox(t, secret.Keys{Current: key})
 	all.Register()
 	ctx := context.Background()
 	pool := dbtest.New(t)
@@ -108,8 +140,7 @@ func newEnv(t *testing.T, box *secret.Box, remotes int) *env {
 		}
 		if i == 2 {
 			// A value sealed before key IDs were recorded: "v1:<wrapped>:<ciphertext>".
-			parts := strings.Split(sealed, ":")
-			sealed = "v1:" + parts[2] + ":" + parts[3]
+			sealed = sealV1(t, key, fmt.Sprintf("webhook-secret-%d", i))
 		}
 		var id int64
 		if err := pool.QueryRow(ctx, `INSERT INTO webhooks (url, secret, events) VALUES ($1, $2, '{*}') RETURNING id`,
@@ -226,6 +257,10 @@ func gauge(t *testing.T, c *Collector) map[string]float64 {
 	out := map[string]float64{}
 	for _, mf := range mfs {
 		for _, m := range mf.GetMetric() {
+			if mf.GetName() == "stashyard_secrets_unreadable" {
+				out["unreadable"] = m.GetGauge().GetValue()
+				continue
+			}
 			out[label(m, "key_id")] = m.GetGauge().GetValue()
 		}
 	}
@@ -256,7 +291,7 @@ func TestRewrap(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
 	old := newBox(t, secret.Keys{Current: k1})
-	e := newEnv(t, old, 7)
+	e := newEnv(t, k1, 7)
 	id1 := old.CurrentKeyID()
 
 	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
@@ -270,7 +305,7 @@ func TestRewrap(t *testing.T) {
 	}
 	c := s.Collector()
 	c.Refresh(ctx)
-	if g := gauge(t, c); g[id1] != float64(e.total) || len(g) != 1 {
+	if g := gauge(t, c); g[id1] != float64(e.total) || len(g) != 2 || g["unreadable"] != 0 {
 		t.Fatalf("gauge before = %v", g)
 	}
 
@@ -320,7 +355,7 @@ func TestRewrap(t *testing.T) {
 		t.Fatalf("second run = %+v, %v", rep, err)
 	}
 	c.Refresh(ctx)
-	if g := gauge(t, c); g[id1] != 0 || len(g) != 1 {
+	if g := gauge(t, c); g[id1] != 0 || len(g) != 2 {
 		t.Errorf("gauge after = %v, want %s at 0", g, id1)
 	}
 
@@ -339,7 +374,7 @@ func TestRewrap(t *testing.T) {
 func TestRewrapReportsUnknownKeys(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
-	e := newEnv(t, newBox(t, secret.Keys{Current: k1}), 2)
+	e := newEnv(t, k1, 2)
 	// Neither key opens the values: the v2 ones name k1, the v1 one names nothing.
 	s := e.store(newBox(t, secret.Keys{Current: k2}))
 	rep, err := s.Rewrap(ctx, Options{})
@@ -359,7 +394,7 @@ func TestRewrapConcurrentWithWrites(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
 	const remotes = 12
-	e := newEnv(t, newBox(t, secret.Keys{Current: k1}), remotes)
+	e := newEnv(t, k1, remotes)
 	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
 	repos := e.repos(rotated)
 	want := map[string]string{}
@@ -422,7 +457,7 @@ func TestRewrapConcurrentWithWrites(t *testing.T) {
 func TestWriteOnlyIfUnchanged(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
-	e := newEnv(t, newBox(t, secret.Keys{Current: k1}), 1)
+	e := newEnv(t, k1, 1)
 	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
 	s := e.store(rotated)
 	for _, loc := range s.locations() {
@@ -448,7 +483,7 @@ func TestWriteOnlyIfUnchanged(t *testing.T) {
 func TestUpdateKeepsSecretOnNewKey(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
-	e := newEnv(t, newBox(t, secret.Keys{Current: k1}), 1)
+	e := newEnv(t, k1, 1)
 	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
 	repos := e.repos(rotated)
 	for _, name := range []string{"remote-0", "files"} {
@@ -475,7 +510,7 @@ func TestUpdateKeepsSecretOnNewKey(t *testing.T) {
 func TestRefreshTokenCheckSurvivesRewrap(t *testing.T) {
 	ctx := context.Background()
 	k1, k2 := newKey(t), newKey(t)
-	e := newEnv(t, newBox(t, secret.Keys{Current: k1}), 0)
+	e := newEnv(t, k1, 0)
 	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
 	users := iam.NewStore(e.pool, nil)
 	var read []*iam.RefreshToken
@@ -504,5 +539,67 @@ func TestRefreshTokenCheckSurvivesRewrap(t *testing.T) {
 	other, _ := rotated.Seal("refresh-from-a-sign-in")
 	if ok, err := users.ReplaceRefreshToken(ctx, read[0].UserID, read[0].Sealed, other); err != nil || ok {
 		t.Errorf("replace of a token that is no longer stored = %v, %v", ok, err)
+	}
+}
+
+// TestUnchangedTokenCheckKeepsRewrap: a check whose provider kept the token confirms it with the value it read
+// before a rewrap; that must not write the old-key value back.
+func TestUnchangedTokenCheckKeepsRewrap(t *testing.T) {
+	ctx := context.Background()
+	k1, k2 := newKey(t), newKey(t)
+	e := newEnv(t, k1, 0)
+	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
+	users := iam.NewStore(e.pool, nil)
+	u, err := users.GetUser(ctx, "user-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := users.GetRefreshToken(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store(rotated).Rewrap(ctx, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := users.ReplaceRefreshToken(ctx, read.UserID, read.Sealed, read.Sealed); err != nil || !ok {
+		t.Fatalf("confirm after a rewrap = %v, %v", ok, err)
+	}
+	after, err := users.GetRefreshToken(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newBox(t, secret.Keys{Current: k2}).Open(after.Sealed); err != nil || got != "refresh-0" {
+		t.Errorf("after the confirm, the new key alone opens %q, %v: the rewrap was undone", got, err)
+	}
+}
+
+// TestUnreadableFileKeepsKeys: a sealed file that cannot be read is counted and reported, so its key is not taken
+// for unneeded.
+func TestUnreadableFileKeepsKeys(t *testing.T) {
+	ctx := context.Background()
+	k1, k2 := newKey(t), newKey(t)
+	e := newEnv(t, k1, 1)
+	rotated := newBox(t, secret.Keys{Current: k2, Previous: []string{k1}})
+	// The apk signing key's blob goes missing from storage.
+	missing := "sha256:" + strings.Repeat("ab", 32)
+	if _, err := e.pool.Exec(ctx, `INSERT INTO blobs (digest, size) VALUES ($1, 10)`, missing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE artifacts SET blob_digest = $1, size = 10 WHERE path = '_apk/key'`, missing); err != nil {
+		t.Fatal(err)
+	}
+	s := e.store(rotated)
+	rep, err := s.Rewrap(ctx, Options{})
+	if !errors.Is(err, ErrFailed) || len(rep.Failures) != 1 || !strings.Contains(rep.Failures[0].Ref, "_apk/key") {
+		t.Fatalf("rewrap = %+v, %v", rep, err)
+	}
+	st, err := s.Status(ctx)
+	if err != nil || st.Unreadable != 1 || len(st.OnOldKeys()) != 0 || st.Removable() {
+		t.Fatalf("status = %+v (removable %v), %v", st, st.Removable(), err)
+	}
+	c := s.Collector()
+	c.Refresh(ctx)
+	if g := gauge(t, c); g["unreadable"] != 1 {
+		t.Errorf("metrics = %v", g)
 	}
 }

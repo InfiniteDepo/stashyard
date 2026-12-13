@@ -4,6 +4,7 @@ package secret
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"slices"
@@ -20,15 +21,18 @@ func mustNew(t *testing.T, k Keys) *Box {
 	return b
 }
 
-// sealV1 seals the way releases before key IDs did: "v1:<wrapped>:<ciphertext>" with the current key.
+// sealV1 seals the way releases before key IDs did: "v1:<wrapped>:<ciphertext>" with the current key, the data
+// key wrapped without additional data.
 func sealV1(t *testing.T, b *Box, plaintext string) string {
 	t.Helper()
-	s, err := b.Seal(plaintext)
+	dk := make([]byte, 32)
+	_, _ = rand.Read(dk)
+	aead, err := newGCM(dk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := strings.Split(s, ":")
-	return "v1:" + parts[2] + ":" + parts[3]
+	enc := base64.RawStdEncoding
+	return "v1:" + enc.EncodeToString(seal(b.current.aead, dk, nil)) + ":" + enc.EncodeToString(seal(aead, []byte(plaintext), nil))
 }
 
 func TestSealNamesCurrentKey(t *testing.T) {
@@ -200,16 +204,75 @@ func TestNewKeys(t *testing.T) {
 
 func TestDerivationKeySurvivesRotation(t *testing.T) {
 	k1, k2 := newKey(t), newKey(t)
-	before := mustNew(t, Keys{Current: k1}).DeriveKey("apt-signing:1")
+	old := mustNew(t, Keys{Current: k1})
+	before := old.DeriveKey("apt-signing:1")
 	rotated := mustNew(t, Keys{Current: k2, Previous: []string{k1}})
-	if bytes.Equal(rotated.DeriveKey("apt-signing:1"), before) {
+	if bytes.Equal(rotated.DeriveKey("apt-signing:1"), before) || rotated.DerivationFingerprint() == old.DerivationFingerprint() {
 		t.Error("without a derivation key, derived keys follow the current key")
 	}
-	pinned := mustNew(t, Keys{Current: k2, Previous: []string{k1}, Derivation: k1})
-	if !bytes.Equal(pinned.DeriveKey("apt-signing:1"), before) {
-		t.Error("a derivation key equal to the old key must derive the same keys as before the rotation")
+	root, err := DerivationRoot(k1)
+	if err != nil || root == k1 {
+		t.Fatalf("DerivationRoot = %v", err)
+	}
+	pinned := mustNew(t, Keys{Current: k2, Derivation: root})
+	if !bytes.Equal(pinned.DeriveKey("apt-signing:1"), before) || pinned.LegacyDerivation() ||
+		pinned.DerivationFingerprint() != old.DerivationFingerprint() {
+		t.Error("the old key's derivation root must derive the same keys as before the rotation")
 	}
 	if bytes.Equal(pinned.DeriveKey("apt-signing:2"), before) {
 		t.Error("purposes must derive different keys")
+	}
+	// The old master key itself is still accepted: as a configured key, it is recognised...
+	legacy := mustNew(t, Keys{Current: k2, Previous: []string{k1}, Derivation: k1})
+	if !legacy.LegacyDerivation() || !bytes.Equal(legacy.DeriveKey("apt-signing:1"), before) {
+		t.Error("a configured master key as the derivation key must derive as before, flagged legacy")
+	}
+	// ...and otherwise it is read as a root, with the master-key reading as the alternative.
+	unlisted := mustNew(t, Keys{Current: k2, Derivation: k1})
+	if unlisted.LegacyDerivation() || unlisted.AltDerivationFingerprint() != old.DerivationFingerprint() {
+		t.Error("the alternative reading of the derivation key")
+	}
+	unlisted.UseAltDerivation()
+	if !unlisted.LegacyDerivation() || !bytes.Equal(unlisted.DeriveKey("apt-signing:1"), before) {
+		t.Error("UseAltDerivation must read the derivation key as a master key")
+	}
+	if mustNew(t, Keys{Current: k1}).AltDerivationFingerprint() != "" || mustNew(t, Keys{}).DerivationFingerprint() != "" {
+		t.Error("fingerprints without a derivation key or any key")
+	}
+}
+
+// TestKeyIDCollision: two keys with the same 8-hex ID are refused, not silently merged.
+func TestKeyIDCollision(t *testing.T) {
+	seen := map[string]string{}
+	for range 1 << 22 {
+		k := newKey(t)
+		id, _ := KeyID(k)
+		if other, ok := seen[id]; ok {
+			_, err := New(Keys{Current: newKey(t), Previous: []string{other, k}})
+			if err == nil || !strings.Contains(err.Error(), id) {
+				t.Errorf("colliding previous keys = %v", err)
+			}
+			return
+		}
+		seen[id] = k
+	}
+	t.Skip("no collision found")
+}
+
+// TestWrappedKeyBoundToItsID: a value relabelled with another configured key's ID does not open.
+func TestWrappedKeyBoundToItsID(t *testing.T) {
+	k1, k2 := newKey(t), newKey(t)
+	b := mustNew(t, Keys{Current: k1, Previous: []string{k2}})
+	s, _ := b.Seal("x")
+	id2, _ := KeyID(k2)
+	parts := strings.Split(s, ":")
+	parts[1] = id2
+	if _, err := b.Open(strings.Join(parts, ":")); err == nil {
+		t.Error("a relabelled value opened")
+	}
+	// The AAD is part of the wrapping: unwrapping without it fails.
+	p, _ := parse(s)
+	if _, err := open(b.current.aead, p.wrapped, nil); err == nil {
+		t.Error("the wrapped data key is not bound to its label")
 	}
 }

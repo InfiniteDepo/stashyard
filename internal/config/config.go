@@ -244,9 +244,13 @@ type Secrets struct {
 	// PreviousKeys are earlier master keys, base64-encoded 32 bytes each. They only open secrets sealed with them,
 	// until "stashyard admin rewrap" moves those to Key (docs/how-to/rotate-master-key.md).
 	PreviousKeys []string `yaml:"previousKeys"`
-	// DerivationKey, if set, is the key derived keys (apt and rpm signing keys, sign-in state, short-lived
-	// tokens) come from instead of Key, so they survive a rotation of Key.
+	// DerivationKey, if set, is the derivation root derived keys (apt and rpm signing keys, sign-in state,
+	// short-lived tokens) come from instead of Key's, so they survive a rotation of Key: "stashyard admin
+	// derivation-key" prints it from the previous key. A master key here is still accepted, with a warning.
 	DerivationKey string `yaml:"derivationKey"`
+	// AllowDerivationChange lets a node start although its derivation root differs from the one recorded in the
+	// database (Key changed without DerivationKey): the derived keys change, and the new root is recorded.
+	AllowDerivationChange bool `yaml:"allowDerivationChange"`
 	// AllowMissingKeys starts the node even if stored secrets are sealed with keys it does not have (a lost key):
 	// those secrets then fail when used. Without it, such a node refuses to start and names the keys.
 	AllowMissingKeys bool `yaml:"allowMissingKeys"`
@@ -562,22 +566,23 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	bools := map[string]*bool{
-		"DATABASE_AUTO_MIGRATE":       &cfg.Database.AutoMigrate,
-		"S3_USE_PATH_STYLE":           &cfg.Storage.S3.UsePathStyle,
-		"TRIVY_OFFLINE":               &cfg.Vulnerabilities.Trivy.Offline,
-		"TRIVY_SCAN_ARCHIVES":         &cfg.Vulnerabilities.Trivy.Archives.Enabled,
-		"AZURE_CREATE_CONTAINER":      &cfg.Storage.Azure.CreateContainer,
-		"TRUST_PROXY_HEADERS":         &cfg.Server.TrustProxyHeaders,
-		"TOKEN_ALLOW_NON_EXPIRING":    &cfg.Auth.Tokens.AllowNonExpiring,
-		"KEY_USE_NEW_NETWORK":         &cfg.Auth.KeyUse.NewNetwork,
-		"CLEANUP_ENABLED":             &cfg.Cleanup.Enabled,
-		"WEBHOOK_ALLOW_INSECURE_HTTP": &cfg.Webhooks.AllowInsecureHTTP,
-		"SECRETS_ALLOW_MISSING_KEYS":  &cfg.Secrets.AllowMissingKeys,
-		"METRICS_ENABLED":             &cfg.Metrics.Enabled,
-		"METRICS_PUBLIC":              &cfg.Metrics.Public,
-		"LDAP_START_TLS":              &cfg.Auth.LDAP.StartTLS,
-		"LDAP_ALLOW_INSECURE":         &cfg.Auth.LDAP.AllowInsecure,
-		"DATABASE_ENTRA_AUTH":         &cfg.Database.EntraAuth,
+		"DATABASE_AUTO_MIGRATE":           &cfg.Database.AutoMigrate,
+		"S3_USE_PATH_STYLE":               &cfg.Storage.S3.UsePathStyle,
+		"TRIVY_OFFLINE":                   &cfg.Vulnerabilities.Trivy.Offline,
+		"TRIVY_SCAN_ARCHIVES":             &cfg.Vulnerabilities.Trivy.Archives.Enabled,
+		"AZURE_CREATE_CONTAINER":          &cfg.Storage.Azure.CreateContainer,
+		"TRUST_PROXY_HEADERS":             &cfg.Server.TrustProxyHeaders,
+		"TOKEN_ALLOW_NON_EXPIRING":        &cfg.Auth.Tokens.AllowNonExpiring,
+		"KEY_USE_NEW_NETWORK":             &cfg.Auth.KeyUse.NewNetwork,
+		"CLEANUP_ENABLED":                 &cfg.Cleanup.Enabled,
+		"WEBHOOK_ALLOW_INSECURE_HTTP":     &cfg.Webhooks.AllowInsecureHTTP,
+		"SECRETS_ALLOW_MISSING_KEYS":      &cfg.Secrets.AllowMissingKeys,
+		"SECRETS_ALLOW_DERIVATION_CHANGE": &cfg.Secrets.AllowDerivationChange,
+		"METRICS_ENABLED":                 &cfg.Metrics.Enabled,
+		"METRICS_PUBLIC":                  &cfg.Metrics.Public,
+		"LDAP_START_TLS":                  &cfg.Auth.LDAP.StartTLS,
+		"LDAP_ALLOW_INSECURE":             &cfg.Auth.LDAP.AllowInsecure,
+		"DATABASE_ENTRA_AUTH":             &cfg.Database.EntraAuth,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {

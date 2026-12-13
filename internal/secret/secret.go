@@ -7,7 +7,9 @@
 // value to the current key (stashyard admin rewrap does it for every stored value).
 //
 // A sealed value names the master key that wrapped its data key: "v2:<key ID>:<wrapped data key>:<ciphertext>".
-// A key's ID is derived from the key itself (KeyID), so it needs no configuration and is the same on every node.
+// A key's ID is derived from the key itself (KeyID, an HMAC keyed with it), so it needs no configuration and is the
+// same on every node. The wrapped data key is authenticated together with "v2:<key ID>", so a value cannot be
+// relabelled with another key's ID.
 // Values sealed before key IDs were recorded, "v1:<wrapped data key>:<ciphertext>", are opened with whichever
 // configured key unwraps them, the current key first.
 package secret
@@ -61,14 +63,17 @@ type Keys struct {
 	Current string
 	// Previous keys only open values sealed with them, until they are re-wrapped.
 	Previous []string
-	// Derivation, if set, is the key DeriveKey derives from instead of Current, so derived keys (signing keys,
-	// short-lived tokens) survive a rotation of the master key.
+	// Derivation, if set, is the derivation root (DerivationRoot of an earlier master key, 32 bytes base64) that
+	// DeriveKey derives from instead of the current key's, so derived keys (signing keys, short-lived tokens)
+	// survive a rotation of the master key. A configured master key given here is still accepted, as the root
+	// derived from it (LegacyDerivation reports it).
 	Derivation string
 }
 
 // masterKey is one configured master key.
 type masterKey struct {
 	id   string
+	raw  []byte
 	aead cipher.AEAD
 }
 
@@ -77,7 +82,11 @@ type Box struct {
 	current *masterKey
 	keys    map[string]*masterKey // every configured key by ID, the current one included
 	order   []*masterKey          // the current key, then the previous ones: the order a v1 value is tried in
-	derive  []byte                // HMAC key for DeriveKey, itself derived from the derivation or current key
+	derive  []byte                // the derivation root: HMAC key for DeriveKey
+	// alt is the other reading of Keys.Derivation (as a master key when it is read as a root), for
+	// UseAltDerivation; nil without Keys.Derivation.
+	alt    []byte
+	legacy bool // Keys.Derivation was a master key
 }
 
 // NewBox returns a Box with one master key, base64-encoded 32 bytes. An empty key returns a Box that refuses to
@@ -111,21 +120,28 @@ func New(k Keys) (*Box, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, dup := b.keys[mk.id]; dup {
+		if other, dup := b.keys[mk.id]; dup {
+			if !hmac.Equal(other.raw, mk.raw) {
+				return nil, fmt.Errorf("previous key %d: its key ID %s is the same as another key's; generate a new key", i+1, mk.id)
+			}
 			continue
 		}
 		b.keys[mk.id] = mk
 		b.order = append(b.order, mk)
 	}
-	root := raw
+	b.derive = DerivationRootOf(raw)
 	if k.Derivation != "" {
-		if root, err = decodeKey(k.Derivation); err != nil {
+		d, err := decodeKey(k.Derivation)
+		if err != nil {
 			return nil, fmt.Errorf("derivation key: %w", err)
 		}
+		b.derive, b.alt = d, DerivationRootOf(d)
+		for _, mk := range b.order {
+			if hmac.Equal(mk.raw, d) {
+				b.derive, b.alt, b.legacy = DerivationRootOf(d), d, true
+			}
+		}
 	}
-	d := hmac.New(sha256.New, root)
-	d.Write([]byte("stashyard derive root v1"))
-	b.derive = d.Sum(nil)
 	return b, nil
 }
 
@@ -142,16 +158,15 @@ func newMasterKey(raw []byte) (*masterKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &masterKey{id: keyID(raw), aead: aead}, nil
+	return &masterKey{id: keyID(raw), raw: raw, aead: aead}, nil
 }
 
-// keyID is the first 8 hex digits of a hash of the key: enough to tell an operator's few keys apart, and nothing
-// about the key.
+// keyID is the first 8 hex digits of an HMAC keyed with the key: enough to tell an operator's few keys apart, and
+// nothing about the key.
 func keyID(raw []byte) string {
-	h := sha256.New()
-	h.Write([]byte("stashyard master key id v1\x00"))
-	h.Write(raw)
-	return hex.EncodeToString(h.Sum(nil))[:8]
+	m := hmac.New(sha256.New, raw)
+	m.Write([]byte("stashyard master key id v1"))
+	return hex.EncodeToString(m.Sum(nil))[:8]
 }
 
 // KeyID returns the ID of a base64-encoded master key, as sealed values and error messages name it.
@@ -171,8 +186,52 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// DeriveKey returns a 32-byte key for purpose, derived from the derivation key (Keys.Derivation) or else the
-// current master key, or nil if there is no master key. Every node derives the same key, so it can sign values
+// DerivationRootOf returns the derivation root of a raw master key: the HMAC key DeriveKey uses.
+func DerivationRootOf(raw []byte) []byte {
+	d := hmac.New(sha256.New, raw)
+	d.Write([]byte("stashyard derive root v1"))
+	return d.Sum(nil)
+}
+
+// DerivationRoot returns the derivation root of a base64-encoded master key, base64-encoded, for
+// secrets.derivationKey: it keeps the keys derived from that master key without keeping the key itself.
+func DerivationRoot(b64Key string) (string, error) {
+	raw, err := decodeKey(b64Key)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(DerivationRootOf(raw)), nil
+}
+
+// LegacyDerivation reports whether Keys.Derivation was a master key rather than a derivation root.
+func (b *Box) LegacyDerivation() bool { return b.legacy }
+
+// DerivationFingerprint identifies the derivation root, without revealing it: 16 hex digits of an HMAC keyed with
+// it. "" without a master key.
+func (b *Box) DerivationFingerprint() string { return fingerprint(b.derive) }
+
+// AltDerivationFingerprint is DerivationFingerprint for the other reading of Keys.Derivation ("" if none).
+func (b *Box) AltDerivationFingerprint() string { return fingerprint(b.alt) }
+
+// UseAltDerivation switches to the other reading of Keys.Derivation: as a master key if it was read as a root, as
+// a root if it was read as a master key.
+func (b *Box) UseAltDerivation() {
+	if b.alt != nil {
+		b.derive, b.alt, b.legacy = b.alt, b.derive, !b.legacy
+	}
+}
+
+func fingerprint(root []byte) string {
+	if root == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, root)
+	m.Write([]byte("stashyard derivation fingerprint v1"))
+	return hex.EncodeToString(m.Sum(nil))[:16]
+}
+
+// DeriveKey returns a 32-byte key for purpose, derived from the derivation root (Keys.Derivation, or else the
+// current master key's), or nil if there is no master key. Every node derives the same key, so it can sign values
 // that any node verifies.
 func (b *Box) DeriveKey(purpose string) []byte {
 	if b.current == nil {
@@ -223,7 +282,12 @@ func (b *Box) Seal(plaintext string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return b.format(seal(b.current.aead, dataKey), seal(aead, []byte(plaintext))), nil
+	return b.format(b.wrap(dataKey), seal(aead, []byte(plaintext), nil)), nil
+}
+
+// wrap wraps a data key with the current key, authenticated with "v2:<key ID>".
+func (b *Box) wrap(dataKey []byte) []byte {
+	return seal(b.current.aead, dataKey, []byte(versionV2+":"+b.current.id))
 }
 
 func (b *Box) format(wrapped, ct []byte) string {
@@ -281,7 +345,7 @@ func (b *Box) unwrap(p parsed) ([]byte, *masterKey, error) {
 		if !ok {
 			return nil, nil, &UnknownKeyError{KeyID: p.keyID}
 		}
-		dk, err := open(k.aead, p.wrapped)
+		dk, err := open(k.aead, p.wrapped, []byte(versionV2+":"+k.id))
 		if err != nil {
 			return nil, nil, fmt.Errorf("secret: unwrap data key with master key %s: %w", k.id, err)
 		}
@@ -289,7 +353,7 @@ func (b *Box) unwrap(p parsed) ([]byte, *masterKey, error) {
 	}
 	// A v1 value: GCM's authentication tells which key wrapped it.
 	for _, k := range b.order {
-		if dk, err := open(k.aead, p.wrapped); err == nil {
+		if dk, err := open(k.aead, p.wrapped, nil); err == nil {
 			return dk, k, nil
 		}
 	}
@@ -314,7 +378,7 @@ func (b *Box) Open(sealed string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pt, err := open(aead, p.ct)
+	pt, err := open(aead, p.ct, nil)
 	if err != nil {
 		return "", fmt.Errorf("secret: decrypt: %w", err)
 	}
@@ -356,7 +420,7 @@ func (b *Box) Rewrap(sealed string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	return b.format(seal(b.current.aead, dataKey), p.ct), true, nil
+	return b.format(b.wrap(dataKey), p.ct), true, nil
 }
 
 // Upgrade returns sealed re-wrapped with the current key if it can be, else sealed unchanged. Code that writes a
@@ -372,15 +436,15 @@ func (b *Box) Upgrade(sealed string) string {
 	return sealed
 }
 
-func seal(aead cipher.AEAD, pt []byte) []byte {
+func seal(aead cipher.AEAD, pt, aad []byte) []byte {
 	nonce := make([]byte, aead.NonceSize())
 	_, _ = rand.Read(nonce)
-	return aead.Seal(nonce, nonce, pt, nil)
+	return aead.Seal(nonce, nonce, pt, aad)
 }
 
-func open(aead cipher.AEAD, ct []byte) ([]byte, error) {
+func open(aead cipher.AEAD, ct, aad []byte) ([]byte, error) {
 	if len(ct) < aead.NonceSize() {
 		return nil, errors.New("ciphertext too short")
 	}
-	return aead.Open(nil, ct[:aead.NonceSize()], ct[aead.NonceSize():], nil)
+	return aead.Open(nil, ct[:aead.NonceSize()], ct[aead.NonceSize():], aad)
 }

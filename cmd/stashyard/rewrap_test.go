@@ -62,6 +62,9 @@ func TestCLIRewrap(t *testing.T) {
 	if out := c.ok(k1+"\n", "admin", "key-id"); strings.TrimSpace(out) != id1 {
 		t.Errorf("key-id = %q, want %s", out, id1)
 	}
+	if root, _ := secret.DerivationRoot(k1); strings.TrimSpace(c.ok(k1+"\n", "admin", "derivation-key")) != root {
+		t.Error("derivation-key")
+	}
 
 	// With neither key, the value is reported and the command fails.
 	c.env["STASHYARD_SECRETS_KEY"], c.env["STASHYARD_SECRETS_PREVIOUS_KEYS"] = k3, ""

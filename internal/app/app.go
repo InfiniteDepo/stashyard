@@ -149,6 +149,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if box.Enabled() {
 		log.Info("secrets master keys", "current", box.CurrentKeyID(), "previous", box.PreviousKeyIDs())
 	}
+	if err := a.Secrets.CheckDerivation(ctx, cfg.Secrets.AllowDerivationChange); err != nil {
+		return nil, err
+	}
 	if err := a.Secrets.Check(ctx, cfg.Secrets.AllowMissingKeys); err != nil {
 		return nil, err
 	}
