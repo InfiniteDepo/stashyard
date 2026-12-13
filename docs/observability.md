@@ -146,6 +146,20 @@ each node also logs a warning for such a repository, at most once an hour.
 | `stashyard_job_runs_total` | counter | `kind`, `result` (`succeeded`, `retry`, `failed`, `released`, `lease_lost`) |
 | `stashyard_job_duration_seconds` | histogram | `kind` |
 
+### Exports
+
+Copies of uploads to export targets ([Export uploads to Azure Blob or S3](how-to/export-targets.md)).
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_exports_total` | counter | `result` (`succeeded`, `skipped`: superseded by a newer change, no longer what the repository holds, or its target removed, `retry`, `failed`, `released`, `lease_lost`) |
+| `stashyard_export_queue_depth` | gauge | `state` (`pending`: waiting, running or to be retried; `failed`: out of attempts, kept until retried) |
+| `stashyard_export_lag_seconds` | gauge | age of the oldest pending export (0 when none) |
+
+`stashyard_exports_total` counts attempts on the node that made them. An export whose node died after its last
+attempt is counted as `failed` by the node that re-claims it (it is marked failed without another attempt), and
+`lease_lost` by a node that stopped an export because its lease was taken over or could not be renewed.
+
 ### Nodes and runtime
 
 | Metric | Type | Labels |
@@ -160,10 +174,11 @@ each node also logs a warning for such a repository, at most once an hour.
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
-The job queue, storage and repository gauges describe the whole cluster: every node reports the same values,
+The job queue, export queue, storage and repository gauges describe the whole cluster: every node reports the same values,
 read from the database in the background about every 5 minutes (never during a scrape, since it scans the artifact
 and job tables), and appear after a node's first read. Aggregate them with `max`, not `sum`.
-`stashyard_jobs_oldest_queued_seconds` is computed at scrape time from the last read.
+`stashyard_jobs_oldest_queued_seconds` and `stashyard_export_lag_seconds` are computed at scrape time from the
+last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a lag that keeps growing.
 
 ## Grafana dashboard
 

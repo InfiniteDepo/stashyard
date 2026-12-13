@@ -133,6 +133,9 @@ func (s *Store) List(ctx context.Context) ([]*Repository, error) {
 
 // Create stores a new repository.
 func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) {
+	if err := sealExports(r, nil, s.box.Seal); err != nil {
+		return nil, err
+	}
 	if err := r.validate(s.formatKnown); err != nil {
 		return nil, err
 	}
@@ -181,6 +184,9 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 		if r.Format != cur.Format || r.Kind != cur.Kind {
 			return invalid("format and kind cannot be changed; create a new repository instead")
 		}
+		if err := sealExports(r, cur, s.box.Seal); err != nil {
+			return err
+		}
 		if err := r.validate(s.formatKnown); err != nil {
 			return err
 		}
@@ -194,6 +200,15 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM virtual_members WHERE virtual_id = $1", r.ID); err != nil {
+			return err
+		}
+		// Exports queued for, or failed at, targets that were removed have nowhere to go.
+		names := []string{}
+		for _, t := range r.ExportTargets() {
+			names = append(names, t.Name)
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM export_outbox WHERE repository_id = $1 AND NOT (target = ANY($2))",
+			r.ID, names); err != nil {
 			return err
 		}
 		if err := s.writeMembers(ctx, tx, r); err != nil {

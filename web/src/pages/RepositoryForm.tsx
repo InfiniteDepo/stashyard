@@ -7,7 +7,7 @@ import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../co
 import { list } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
-import type { Kind, Repository, SystemInfo, VulnPolicy } from "../types";
+import type { ExportTarget, Kind, Repository, SystemInfo, VulnPolicy } from "../types";
 
 const severities = ["critical", "high", "medium", "low", "unknown"];
 
@@ -17,6 +17,77 @@ const distributions: Record<string, string> = {
   apk: "alpine:v3.18",
   rpm: "rocky:9 or almalinux:9",
 };
+
+/** One export target in the form. secret is a new account key, SAS token or secret access key; empty keeps the
+ * stored one. */
+export interface ExportDraft {
+  name: string;
+  type: "azure" | "s3";
+  account: string;
+  container: string;
+  bucket: string;
+  region: string;
+  prefix: string;
+  endpoint: string;
+  deletes: boolean;
+  /** How an Azure target signs in. */
+  azureAuth: "identity" | "key" | "sas";
+  accessKeyID: string;
+  roleARN: string;
+  externalID: string;
+  secret: string;
+  /** Whether a secret of the chosen kind is stored. */
+  secretSet: boolean;
+}
+
+export function exportDraftOf(t?: ExportTarget): ExportDraft {
+  const c = t?.credentials;
+  const azureAuth = c?.accountKeySet ? "key" : c?.sasTokenSet ? "sas" : "identity";
+  return {
+    name: t?.name ?? "",
+    type: t?.type ?? "s3",
+    account: t?.account ?? "",
+    container: t?.container ?? "",
+    bucket: t?.bucket ?? "",
+    region: t?.region ?? "",
+    prefix: t?.prefix ?? "",
+    endpoint: t?.endpoint ?? "",
+    deletes: t?.deletes ?? false,
+    azureAuth,
+    accessKeyID: c?.accessKeyID ?? "",
+    roleARN: c?.roleARN ?? "",
+    externalID: c?.externalID ?? "",
+    secret: "",
+    secretSet: t?.type === "azure" ? azureAuth !== "identity" : !!c?.secretAccessKeySet,
+  };
+}
+
+/** Builds an export target for the API. Secrets are write-only: a new one is sent, "" clears one that no longer
+ * applies, and one left out is kept. */
+export function exportTargetOf(d: ExportDraft): ExportTarget {
+  const t: ExportTarget = { name: d.name.trim(), type: d.type, deletes: d.deletes };
+  if (d.prefix.trim()) t.prefix = d.prefix.trim();
+  if (d.endpoint.trim()) t.endpoint = d.endpoint.trim();
+  if (d.type === "azure") {
+    t.account = d.account.trim();
+    t.container = d.container.trim();
+    t.credentials = {};
+    if (d.azureAuth !== "key") t.credentials.accountKey = "";
+    else if (d.secret) t.credentials.accountKey = d.secret;
+    if (d.azureAuth !== "sas") t.credentials.sasToken = "";
+    else if (d.secret) t.credentials.sasToken = d.secret;
+  } else {
+    t.bucket = d.bucket.trim();
+    if (d.region.trim()) t.region = d.region.trim();
+    t.credentials = {};
+    if (d.accessKeyID.trim()) t.credentials.accessKeyID = d.accessKeyID.trim();
+    if (d.roleARN.trim()) t.credentials.roleARN = d.roleARN.trim();
+    if (d.externalID.trim()) t.credentials.externalID = d.externalID.trim();
+    if (d.secret) t.credentials.secretAccessKey = d.secret;
+    else if (!d.accessKeyID.trim()) t.credentials.secretAccessKey = "";
+  }
+  return t;
+}
 
 /** The form's editable state, as strings and flags. */
 export interface RepoDraft {
@@ -38,6 +109,7 @@ export interface RepoDraft {
   timeout: string;
   include: string;
   exclude: string;
+  exportTargets: ExportDraft[];
   members: string[];
   defaultDeploy: string;
   vulnMode: string;
@@ -69,6 +141,7 @@ export function draftOf(r?: Repository): RepoDraft {
     timeout: r?.remote?.timeout ?? "",
     include: (r?.remote?.include ?? []).join("\n"),
     exclude: (r?.remote?.exclude ?? []).join("\n"),
+    exportTargets: (r?.local?.exportTargets ?? []).map(exportDraftOf),
     members: r?.virtual?.members ?? [],
     defaultDeploy: r?.virtual?.defaultDeploy ?? "",
     vulnMode: v?.mode ?? "",
@@ -95,6 +168,8 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     if (d.maxUploadSize.trim()) r.local.maxUploadSize = Number(d.maxUploadSize);
     if (d.versionPolicy && d.format === "maven") r.local.versionPolicy = d.versionPolicy;
     if (d.distribution.trim() && d.format in distributions) r.local.distribution = d.distribution.trim();
+    if (d.format === "generic" && d.exportTargets.length)
+      r.local.exportTargets = d.exportTargets.map(exportTargetOf);
   } else if (d.kind === "remote") {
     r.remote = { url: d.url.trim(), offline: d.offline };
     if (d.username.trim()) r.remote.username = d.username.trim();
@@ -153,6 +228,11 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
     e.preventDefault();
     void save.run();
   };
+  const setTarget = (i: number, patch: Partial<ExportDraft>) =>
+    set(
+      "exportTargets",
+      d.exportTargets.map((t, j) => (j === i ? { ...t, ...patch } : t)),
+    );
   const candidates = (repos.data?.repositories ?? []).filter(
     (r) => r.format === d.format && r.name !== d.name,
   );
@@ -235,6 +315,34 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
                 ["snapshots", "Snapshots only"],
               ]}
             />
+          )}
+        </fieldset>
+      )}
+
+      {d.kind === "local" && d.format === "generic" && (
+        <fieldset>
+          <legend>Export targets</legend>
+          <p className="hint">
+            Every uploaded file is also copied to these Azure Blob containers or S3 buckets, under the same
+            path.
+          </p>
+          {d.exportTargets.map((t, i) => (
+            <ExportTargetFields
+              key={i}
+              t={t}
+              onChange={(patch) => setTarget(i, patch)}
+              onRemove={() =>
+                set(
+                  "exportTargets",
+                  d.exportTargets.filter((_, j) => j !== i),
+                )
+              }
+            />
+          ))}
+          {d.exportTargets.length < 8 && (
+            <button type="button" onClick={() => set("exportTargets", [...d.exportTargets, exportDraftOf()])}>
+              Add an export target
+            </button>
           )}
         </fieldset>
       )}
@@ -464,4 +572,160 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
     </form>
   );
   return existing ? form : <Page title="Create repository">{form}</Page>;
+}
+
+function ExportTargetFields({
+  t,
+  onChange,
+  onRemove,
+}: {
+  t: ExportDraft;
+  onChange: (patch: Partial<ExportDraft>) => void;
+  onRemove: () => void;
+}) {
+  const label = t.name || "new target";
+  const stored = t.secretSet
+    ? "One is stored; leave empty to keep it."
+    : "Stored encrypted; never shown again.";
+  return (
+    <fieldset>
+      <legend>Export target {label}</legend>
+      <div className="grid">
+        <TextField
+          label="Target name"
+          required
+          pattern="[a-z0-9][a-z0-9\-]{0,62}"
+          hint="Lower-case letters, digits and '-'."
+          value={t.name}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+        <SelectField
+          label="Type"
+          value={t.type}
+          onChange={(e) =>
+            onChange({ type: e.target.value as ExportDraft["type"], secret: "", secretSet: false })
+          }
+          options={[
+            ["s3", "Amazon S3 or S3-compatible"],
+            ["azure", "Azure Blob Storage"],
+          ]}
+        />
+      </div>
+      {t.type === "azure" ? (
+        <div className="grid">
+          <TextField
+            label="Storage account"
+            required
+            value={t.account}
+            onChange={(e) => onChange({ account: e.target.value })}
+          />
+          <TextField
+            label="Container"
+            required
+            value={t.container}
+            onChange={(e) => onChange({ container: e.target.value })}
+          />
+          <SelectField
+            label="Sign in with"
+            value={t.azureAuth}
+            onChange={(e) =>
+              onChange({
+                azureAuth: e.target.value as ExportDraft["azureAuth"],
+                secret: "",
+                secretSet: false,
+              })
+            }
+            options={[
+              ["identity", "The nodes' Azure identity"],
+              ["key", "An account key"],
+              ["sas", "A SAS token"],
+            ]}
+          />
+          {t.azureAuth !== "identity" && (
+            <TextField
+              label={t.azureAuth === "key" ? "Account key" : "SAS token"}
+              type="password"
+              autoComplete="new-password"
+              required={!t.secretSet}
+              hint={stored}
+              value={t.secret}
+              onChange={(e) => onChange({ secret: e.target.value })}
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="grid">
+            <TextField
+              label="Bucket"
+              required
+              value={t.bucket}
+              onChange={(e) => onChange({ bucket: e.target.value })}
+            />
+            <TextField
+              label="Region"
+              placeholder="eu-west-1"
+              value={t.region}
+              onChange={(e) => onChange({ region: e.target.value })}
+            />
+          </div>
+          <div className="grid">
+            <TextField
+              label="Access key ID"
+              autoComplete="off"
+              hint="Empty uses the nodes' AWS identity."
+              value={t.accessKeyID}
+              onChange={(e) => onChange({ accessKeyID: e.target.value })}
+            />
+            <TextField
+              label="Secret access key"
+              type="password"
+              autoComplete="new-password"
+              hint={stored}
+              value={t.secret}
+              onChange={(e) => onChange({ secret: e.target.value })}
+            />
+            <TextField
+              label="Role to assume (ARN)"
+              placeholder="arn:aws:iam::123456789012:role/export"
+              value={t.roleARN}
+              onChange={(e) => onChange({ roleARN: e.target.value })}
+            />
+            <TextField
+              label="External ID"
+              value={t.externalID}
+              onChange={(e) => onChange({ externalID: e.target.value })}
+            />
+          </div>
+        </>
+      )}
+      <div className="grid">
+        <TextField
+          label="Prefix"
+          placeholder="releases/"
+          value={t.prefix}
+          onChange={(e) => onChange({ prefix: e.target.value })}
+        />
+        <TextField
+          label="Endpoint"
+          type="url"
+          hint={
+            t.type === "azure"
+              ? "Default: https://<account>.blob.core.windows.net"
+              : "For S3-compatible stores."
+          }
+          value={t.endpoint}
+          onChange={(e) => onChange({ endpoint: e.target.value })}
+        />
+      </div>
+      <Check
+        label="Also delete the copy when a file is deleted"
+        checked={t.deletes}
+        onChange={(e) => onChange({ deletes: e.target.checked })}
+      />
+      <button type="button" className="danger" aria-label={`Remove target ${label}`} onClick={onRemove}>
+        Remove target
+      </button>
+    </fieldset>
+  );
 }

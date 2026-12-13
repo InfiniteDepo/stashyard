@@ -127,6 +127,12 @@ var (
 		Buckets: durationBuckets,
 	}, []string{"kind"})
 
+	// Exports counts export attempts on this node (docs/how-to/export-targets.md).
+	Exports = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "exports_total",
+		Help: "Exports of files to export targets run on this node by result (succeeded, skipped, retry, failed, released, lease_lost).",
+	}, []string{"result"})
+
 	// VulnDecisions counts vulnerability gate decisions on downloads.
 	VulnDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "vuln_gate_decisions_total",
@@ -165,6 +171,6 @@ var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	StorageOps, StorageDuration, StorageWrittenBytes,
-	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, VulnDecisions, VulnUnplaced,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures,
 }
