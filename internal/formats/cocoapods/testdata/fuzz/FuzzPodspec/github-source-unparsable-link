@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"source\":{\"git\":\"https://github.com/%0000000000/000\",\"Commit\":\"00\"}}")

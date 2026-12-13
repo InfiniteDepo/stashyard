@@ -293,7 +293,7 @@ func (h *handler) remoteBox(ctx context.Context, rp *repo.Repository, b box, v, 
 	if err != nil {
 		return nil, err
 	}
-	if u, _ := url.Parse(lp.URL); u == nil || u.Host != hostOf(rp.Remote.URL) {
+	if u, err := url.Parse(lp.URL); err != nil || u.Host != hostOf(rp.Remote.URL) {
 		up.Username, up.Password = "", "" // the upstream's credentials go to its own host only
 	}
 	done := func(ctx context.Context, conn db.Conn) (bool, error) {

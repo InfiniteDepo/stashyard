@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -321,11 +322,19 @@ func githubSource(spec []byte) (string, bool) {
 		return "", false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if len(parts) != 2 {
 		return "", false
 	}
-	return "https://codeload.github.com/" + parts[0] + "/" + strings.TrimSuffix(parts[1], ".git") + "/tar.gz/" + url.PathEscape(ref), true
+	owner, name := parts[0], strings.TrimSuffix(parts[1], ".git")
+	if !githubNameRE.MatchString(owner) || !githubNameRE.MatchString(name) || owner == "." || owner == ".." ||
+		name == "." || name == ".." {
+		return "", false
+	}
+	return "https://codeload.github.com/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/tar.gz/" + url.PathEscape(ref), true
 }
+
+// githubNameRE matches the characters a GitHub owner or repository name can have.
+var githubNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // remoteArchiveName is the file name a remote's cached tarball is served and stored as; its path is also what read
 // permissions are checked on for a remote version.
@@ -363,7 +372,10 @@ func sourceOf(rp *repo.Repository, name, version string, spec []byte) (remoteSou
 		return false, slices.Contains(fileHosts(rp), u.Host)
 	}
 	if link, ok := githubSource(spec); ok {
-		u, _ := url.Parse(link)
+		u, err := url.Parse(link)
+		if err != nil {
+			return remoteSource{}, false // the client fetches the source itself
+		}
 		up, allowed := hostOK(u)
 		return remoteSource{link: link, file: remoteArchiveName(name, version), upstreamHost: up, hostAllowed: allowed}, true
 	}

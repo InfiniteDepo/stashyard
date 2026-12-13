@@ -26,6 +26,14 @@ func TestGithubSource(t *testing.T) {
 		{`{"source":{"git":"http://github.com/example-org/Lib.git","tag":"1.0.0"}}`, ""},
 		{`{"source":{"git":"https://github.com/example-org/Lib.git","tag":"a/b"}}`, ""},
 		{`{"source":{"http":"https://files.example.org/lib.zip"}}`, ""},
+		// An owner or name GitHub cannot have: once unescaped it made a link url.Parse rejects (found by FuzzPodspec).
+		{`{"source":{"git":"https://github.com/%0000000000/000","Commit":"00"}}`, ""},
+		{`{"source":{"git":"https://github.com/example-org/a%20b.git","tag":"1.0.0"}}`, ""},
+		{`{"source":{"git":"https://github.com/../Lib.git","tag":"1.0.0"}}`, ""},
+		{`{"source":{"git":"https://github.com/example-org/..","tag":"1.0.0"}}`, ""},
+		{`{"source":{"git":"https://github.com/example-org/.git","tag":"1.0.0"}}`, ""},
+		{`{"source":{"git":"https://github.com/example-org/Lib.swift_2-x.git","tag":"v1.0"}}`,
+			"https://codeload.github.com/example-org/Lib.swift_2-x/tar.gz/v1.0"},
 	} {
 		got, ok := githubSource([]byte(c.spec))
 		if got != c.want || ok != (c.want != "") {
@@ -108,6 +116,8 @@ func TestSourceOf(t *testing.T) {
 		{own, `{"source":{"http":"https://files.example.org/lib.zip","headers":["X: y"]}}`, "", "", false, false},
 		{own, `{"source":{"http":"https://files.example.org/lib.dmg"}}`, "", "", false, false},
 		{own, `{"source":{"svn":"https://files.example.org/lib"}}`, "", "", false, false},
+		// Found by FuzzPodspec: it panicked on a GitHub source whose link does not parse; the client fetches it.
+		{rp, `{"source":{"git":"https://github.com/%0000000000/000","Commit":"00"}}`, "", "", false, false},
 	} {
 		src, ok := sourceOf(c.rp, "Lib", "1.0.0", []byte(c.spec))
 		if ok != (c.file != "") || src.file != c.file || src.link != c.link || src.hostAllowed != c.hostAllowed || src.upstreamHost != c.upstream {
