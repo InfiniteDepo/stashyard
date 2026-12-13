@@ -37,6 +37,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/portal"
+	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -311,7 +312,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
-		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
+		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup,
+		Releases: release.NewStore(pool), Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {

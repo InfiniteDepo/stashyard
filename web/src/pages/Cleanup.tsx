@@ -59,6 +59,13 @@ function ruleDraft(r: CleanupRule): RuleDraft {
   };
 }
 
+// Readable names of the protections a preview counts; others are shown as the server names them.
+const protectionLabels: Record<string, string> = {
+  legalHold: "under legal hold",
+  newestVersion: "newest versions",
+  virtualRelease: "in a virtual repository release",
+};
+
 export function policyDraft(p?: CleanupPolicy): PolicyDraft {
   return {
     enabled: p?.enabled ?? false,
@@ -445,10 +452,7 @@ function PreviewView({ p, repo }: { p: CleanupPreview; repo: string }) {
         <p className="hint">
           Protected:{" "}
           {Object.entries(p.protected)
-            .map(
-              ([k, n]) =>
-                `${n} ${k === "legalHold" ? "under legal hold" : k === "newestVersion" ? "newest versions" : k}`,
-            )
+            .map(([k, n]) => `${n} ${protectionLabels[k] ?? k}`)
             .join(", ")}
           .
         </p>
