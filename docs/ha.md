@@ -1,0 +1,177 @@
+# High availability
+
+Stashyard runs as any number of identical nodes behind an HTTP load balancer, without sticky sessions. Nodes keep no
+state of their own: PostgreSQL holds every piece of metadata and coordination, and the object store holds the
+content. Losing a node loses nothing; the database and the object store carry the availability of the whole
+service. This page covers how nodes coordinate, what happens when each part fails, how to set up database failover,
+and how to scale out and upgrade. For installation, see [Kubernetes (AKS)](install/kubernetes-aks.md),
+[VM (systemd)](install/vm.md) and [Proxmox VE](install/proxmox.md); for node settings, see
+[Configuration](configuration.md#high-availability).
+
+## Topology
+
+```text
+               clients (npm, docker, mvn, pip, ...)
+                              |
+                   HTTP load balancer          health check: GET /readyz
+                /             |             \
+        stashyard-1     stashyard-2  ...  stashyard-N      identical, stateless; optional local blob cache
+            |      \          |          /      |
+            |       PostgreSQL (primary)        |          all metadata, locks, jobs, notifications
+            |       + standby for failover      |
+             \                                 /
+              object store (Azure Blob, S3, shared filesystem)  content, addressed by sha256
+```
+
+- **Nodes**: two or more, on different hosts and, where there are any, different zones. Give each a distinct
+  `node.id`. The Helm chart spreads replicas across nodes and zones by default (see [Scaling out](#scaling-out)).
+- **Load balancer**: any, as long as it streams request and response bodies without buffering them, routes on
+  `/readyz`, and retries a request on another node only when the connection to a node failed (not on an HTTP error,
+  which may be an upstream registry's answer). `deploy/compose/nginx.conf` is a working example.
+- **PostgreSQL 16 or later**: a primary, with a standby and a way to promote it for failover (see
+  [Database failover](#database-failover)).
+- **Object store**: Azure Blob, an S3-compatible store, or a filesystem every node mounts (CephFS, NFS). Its own
+  redundancy (zone-redundant storage, erasure coding) is its availability.
+
+## How nodes coordinate
+
+PostgreSQL is the single source of truth ([ADR 0004](adr/0004-postgres-source-of-truth-stateless-nodes.md)). Nodes
+never talk to each other.
+
+- **Uploads** stream to the object store under a temporary key while their sha256 is computed, move to their
+  content-addressed key, and are recorded in one transaction ([ADR 0005](adr/0005-content-addressed-blob-storage.md)).
+  The commit is the moment an upload exists: when the upload request returns success, every node serves it.
+- **Cache invalidation**: changes that nodes cache (repository settings, users and permissions, vulnerability
+  policy, run-time settings) publish a `NOTIFY` in the transaction that makes them, so it is delivered only if the
+  change commits. Each node keeps one `LISTEN` connection and drops the cached entry. Correctness never depends on
+  the notification: cached entries also expire (repositories after 30 seconds), and whenever the listener
+  reconnects every cache is emptied, since notifications may have been missed. Format metadata (npm packuments,
+  `maven-metadata.xml`, OCI tag lists) is generated from the database on each request and is always current.
+- **Advisory locks** serialize work that must not run twice at once: a cold download of the same remote file
+  (single-flight across the cluster: one node fetches, the others wait and then serve the stored result), a
+  repository's cleanup run, read-modify-write of format metadata (npm dist-tags), migrations and the bootstrap of the
+  first admin ([ADR 0006](adr/0006-postgres-job-queue-and-locks.md)). A lock belongs to a database session: if its
+  node dies or is cut off, the server ends the session and frees the lock. Database connections use TCP keepalives
+  on both ends, so a silent peer is dropped within about 25 seconds.
+- **Background jobs** (scans, advisory feed refreshes, scheduled cleanup, exports and webhook deliveries) are rows
+  that any node claims with `FOR UPDATE SKIP LOCKED` under a one-minute lease it extends while it works. A node that
+  dies stops extending its leases, and another node claims the work again. Job handlers are idempotent.
+- **Blob garbage collection** deletes a blob only after nothing has referenced it for the grace period (`gc.grace`,
+  24 hours by default), so uploads in flight and multi-step pushes (an image's layers before its manifest) are never
+  collected, whichever node handles them.
+
+## Failure modes
+
+| Failure | What clients see | What happens |
+| --- | --- | --- |
+| A node dies or is stopped | Requests in flight on that node fail; everything else continues. | The load balancer stops routing to it (connection errors, `/readyz`). An upload cut off is never committed, so no partial artifact appears; the client retries. A download cut off resumes with a range request through another node. The node's locks are freed when the database drops its sessions, and its jobs are claimed again when their leases expire (at most a minute). A node shut down cleanly first turns `/readyz` false and drains its requests (`server.shutdownTimeout`). |
+| The database restarts or crashes | Requests fail until it accepts connections again, then everything continues; no node restarts. | Broken pooled connections are discarded (a connection idle for over a second is checked before use), and a transaction that failed before its `COMMIT` is run again on a new connection. The notification listener reconnects and empties the caches. `/readyz` is false meanwhile. |
+| The database fails over to a standby | As a restart: requests fail between the demotion and the promotion, then everything continues. Nothing a node acknowledged is lost if the standby was synchronous. | Nodes connect only to a writable server. A connection whose server turned read-only is closed at its first refused write, together with the rest of the pool; the notification listener also checks its server every 5 seconds and moves to the new primary. Advisory locks are only ever taken on a writable server. Reads and transactions that never committed are retried on the new primary. See [Database failover](#database-failover). |
+| A network partition between a node and the database | That node's requests fail; other nodes continue. | The node's `/readyz` fails, so the load balancer routes around it. The database drops the node's sessions after about 25 seconds of silence, which frees its locks (other nodes waiting for one proceed then); its jobs are claimed again after their lease. |
+| A network partition between the load balancer and a node | None, beyond requests in flight to it. | The load balancer marks the node down. The node may keep running background jobs, which is harmless: they are coordinated through the database. |
+| The object store is unavailable | Uploads and downloads of content fail; nothing is half-written. | `/readyz` is false on every node. An upload's bytes reach the object store before anything is recorded, so a failed upload commits nothing; its temporary object is removed by garbage collection. A node with a local blob cache still serves the hot blobs it holds. |
+| The load balancer fails | Everything, until it is back. | Run it redundantly: a cloud load balancer, or two instances with a floating address (keepalived). |
+
+## Database failover
+
+A failover moves the writable primary to a standby. Stashyard follows it on its own, without a restart:
+
+- **It only uses a writable server.** Every new connection checks the server accepts writes
+  (`target_session_attrs=read-write`; Stashyard sets it when the URL does not). A URL may list several hosts, and the
+  first writable one is used: `postgres://stashyard@db-a.example.org:5432,db-b.example.org:5432/stashyard`. A standby
+  is never used, so no write ever reaches one.
+- **It leaves a demoted primary.** When a write is refused because the server is read-only (`SQLSTATE 25006`), that
+  connection and the rest of the pool are dropped, and new connections go to whichever server is now writable. The
+  notification listener checks its server every 5 seconds, so it also moves when a demotion closes no connection.
+  Advisory locks are taken only after checking the server is writable: a demoted primary still grants locks that
+  nodes on the new primary would not see.
+- **It retries what is safe.** Idempotent reads, and transactions that failed before their `COMMIT` was sent (the
+  connection lost, the server read-only or shutting down), are retried a few times over about a second and a half
+  on new connections. A `COMMIT` whose outcome is unknown (the connection lost after it was sent) is never retried:
+  the request fails and the client retries it.
+
+What remains the database's job: promoting a standby, and fencing the old primary so it accepts no more writes. Use
+synchronous replication if an acknowledged upload must survive a failover: with asynchronous replication, the last
+transactions before the primary failed may be missing on the standby.
+
+### Azure Database for PostgreSQL flexible server
+
+Enable high availability (zone-redundant, or same-zone) on the server. The standby is synchronous, and on a failover
+the server's host name moves to the new primary, so the usual single-host URL is enough:
+
+```sh
+az postgres flexible-server update -g $RG -n $PG --high-availability ZoneRedundant
+```
+
+Connections drop during the failover (typically one to two minutes); nodes reconnect on their own and `/readyz` is
+false meanwhile. Test it with a planned failover: `az postgres flexible-server restart -g $RG -n $PG --failover
+Planned`. Entra authentication ([Configuration](configuration.md#azure-database-for-postgresql-with-entra-id)) works
+across failovers: each new connection gets its own token.
+
+### Patroni (VMs, Proxmox, bare metal)
+
+Patroni promotes a standby and demotes the old primary, with a consensus store (etcd, Consul) so that only one
+server is ever writable. Either list every member in the URL, so nodes find the primary themselves:
+
+```text
+postgres://stashyard:secret@pg-1.example.org:5432,pg-2.example.org:5432,pg-3.example.org:5432/stashyard?sslmode=verify-full
+```
+
+or point nodes at an address that always leads to the primary: HAProxy health-checking Patroni's REST API
+(`GET /primary` on port 8008), or a virtual IP managed by Patroni's callbacks or vip-manager. Turn on
+`synchronous_mode` in Patroni for no loss of acknowledged changes. On Kubernetes, operators such as CloudNativePG
+give a `-rw` service that follows the primary; use it as the host.
+
+### Testing failover
+
+CI's `ha-failover` job runs the two-node stack with a streaming standby (`test/ha/failover`, built with
+`pg_basebackup` and `standby.signal`), keeps uploading and reading back through both nodes, demotes the primary
+while its sessions stay open, promotes the standby, then kills the old primary (`TestDatabaseFailover` in
+`test/ha`). It requires the service to resume within 30 seconds of the promotion with no failed request after it,
+every acknowledged upload to be readable through both nodes, no write to reach the standby before its promotion, a
+change on one node to reach the other's cache, and single-flight downloads and cleanup runs to still run once.
+
+## Scaling out
+
+Add nodes: each one serves every request, so capacity grows with the node count until the database or the object
+store is the limit.
+
+- **Database connections**: each node opens up to `database.maxConns` connections (32 by default) plus one for
+  notifications. Keep `maxConns` times the node count, plus headroom for administration, below the server's
+  `max_connections`, or put PgBouncer in session mode in between (transaction mode breaks advisory locks and
+  `LISTEN`).
+- **Kubernetes**: the chart runs `replicaCount` replicas (two by default), with a
+  PodDisruptionBudget (`maxUnavailable: 1`) and an optional HorizontalPodAutoscaler (`autoscaling.enabled`). Replicas
+  prefer different nodes (soft pod anti-affinity on `kubernetes.io/hostname`) and spread evenly across nodes and
+  zones (`topology.kubernetes.io/zone`), without ever blocking scheduling on a small cluster. Setting `affinity` or
+  `topologySpreadConstraints` in values replaces the respective default; `affinity: {podAntiAffinity: {}}` turns the
+  anti-affinity off.
+- **Blob cache**: a node-local disk cache (`storage.cache`, [Configuration](configuration.md#blob-disk-cache)) takes
+  hot downloads off the object store. Each node fills its own.
+
+See [Performance](performance.md) for measured throughput.
+
+## Rolling upgrades
+
+Upgrade one node at a time; the old and new versions serve side by side meanwhile. Migrations run on startup under
+an advisory lock, so only one node applies them, and they are expand/contract: a release's schema keeps working for
+the previous minor release ([ADR 0008](adr/0008-own-migration-runner.md)).
+`helm upgrade` replaces one pod at a time and never takes a ready replica away first (`maxUnavailable: 0`); on VMs,
+upgrade each node behind the load balancer in turn ([VM upgrades](install/vm.md#upgrades)). CI's `ha-upgrade` job
+replaces the nodes of a two-node stack from the latest release to the new version under steady reads and writes and
+fails on any failed request.
+
+## Metrics
+
+All on `/metrics` ([Observability](observability.md)):
+
+| Metric | Watch for |
+| --- | --- |
+| `/readyz` (load balancer health check) | A node out of rotation: its database or object store is unreachable, or it is draining. |
+| `stashyard_http_requests_total{code=~"5.."}` | Failed requests, by node and handler. |
+| `stashyard_db_pool_connections`, `stashyard_db_pool_empty_acquires_total` | A pool at its limit: raise `database.maxConns` or add nodes. |
+| `stashyard_db_retries_total` | Database work retried after a failover, a restart or a lost connection. Bursts at a failover are expected; a steady rate is not. |
+| `stashyard_db_pool_resets_total{reason="read_only"}` | A node found its database server read-only and reconnected: a failover, or a node pointed at a standby. |
+| `stashyard_job_runs_total{result="lease_lost"}` | Jobs taken over after their node stopped extending the lease. |
+| `stashyard_upstream_singleflight_shared_total{scope="cluster"}` | Downloads that waited for another node's fetch of the same file instead of fetching it again. |
+| `stashyard_jobs_oldest_queued_seconds` | Jobs waiting for a worker: too few nodes, or a stuck queue. |

@@ -27,7 +27,8 @@ metrics:                          # Prometheus metrics (docs/observability.md)
   public: false                   # STASHYARD_METRICS_PUBLIC: on the main port, let anyone scrape (default: token or admin)
   token: ""                       # STASHYARD_METRICS_TOKEN: bearer token for scrapes (required on the metrics port if set)
 database:
-  url: postgres://stashyard:secret@db.example.org:5432/stashyard   # STASHYARD_DATABASE_URL (required)
+  url: postgres://stashyard:secret@db.example.org:5432/stashyard   # STASHYARD_DATABASE_URL (required); may list
+                                  # several hosts (db-a.example.org,db-b.example.org): the writable one is used
   maxConns: 32                    # STASHYARD_DATABASE_MAX_CONNS
   autoMigrate: true               # STASHYARD_DATABASE_AUTO_MIGRATE
   entraAuth: false                # STASHYARD_DATABASE_ENTRA_AUTH: sign in to Azure Database for PostgreSQL with a
@@ -865,3 +866,7 @@ by every node) behind any HTTP load balancer, without sticky sessions. Give each
 load balancer should stream request and response bodies (no buffering) and fail over quickly to healthy nodes;
 `deploy/compose/nginx.conf` is a working example. Use `/healthz` for liveness and `/readyz` for readiness: readiness
 turns false while a node drains during shutdown.
+
+Nodes connect only to a writable PostgreSQL server (`target_session_attrs=read-write` unless the URL sets
+`target_session_attrs`) and follow a database failover on their own. [High availability](ha.md) describes how nodes
+coordinate, the failure modes, database failover setups, scaling out and rolling upgrades.

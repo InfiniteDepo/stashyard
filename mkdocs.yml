@@ -85,6 +85,7 @@ nav:
       - Storage usage and quotas: how-to/storage-quotas.md
       - Send repository events to webhooks: how-to/webhooks.md
       - Observability: observability.md
+      - High availability: ha.md
       - Performance: performance.md
   - Formats:
       - Generic files: formats/generic.md

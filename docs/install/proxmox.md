@@ -85,7 +85,8 @@ balancer in front (docs/install/vm.md, "Reverse proxy and TLS"). Filesystem stor
 only if the mount is a real shared filesystem (CephFS, NFS): local disks are not shared between guests.
 
 Proxmox HA (restarting a guest on another node) and several Stashyard nodes complement each other: Proxmox HA brings a
-failed guest back, while several nodes keep serving during the restart.
+failed guest back, while several nodes keep serving during the restart. [High availability](../ha.md) covers the failure modes and a
+PostgreSQL that fails over (Patroni).
 
 ## Backups
 
