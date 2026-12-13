@@ -32,11 +32,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # The module and build caches, govulncheck included (go run downloads and builds it).
+          cache: true
+          cache-dependency-path: go.sum
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - name: Tests of the exceptions gate (scripts/vuln-gate.py)
+        run: python3 scripts/vuln-gate_test.py
       - name: govulncheck (version pinned in the Makefile), then the exceptions gate
-        run: make vulncheck
+        # One retry of the whole scan, for a network blip fetching modules or the vulnerability database.
+        run: make vulncheck || { echo "::warning::govulncheck failed; retrying once"; sleep 30; make vulncheck; }
 
   pip-audit:
     name: pip-audit
@@ -48,7 +54,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-audit.txt
       - name: Install pip-audit (every package pinned and checked against its hash)
         run: pip install --require-hashes -r requirements-audit.txt
       - name: pip-audit of requirements-docs.txt and requirements-audit.txt, then the exceptions gate
-        run: make pip-audit
+        # One retry of the whole scan, for a network blip reaching PyPI or the vulnerability database.
+        run: make pip-audit || { echo "::warning::pip-audit failed; retrying once"; sleep 30; make pip-audit; }

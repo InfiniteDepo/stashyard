@@ -32,6 +32,9 @@ def load_exceptions(path, today):
     if not isinstance(entries, list):
         return {}, [f"{path}: [[exception]] must be an array of tables"]
     for n, e in enumerate(entries, 1):
+        if not isinstance(e, dict):
+            problems.append(f"{path}: exception {n}: must be a table ([[exception]] with keys)")
+            continue
         where = f"{path}: exception {n} ({e.get('id', 'no id')})"
         missing = [k for k in FIELDS if not e.get(k)]
         if missing:
@@ -73,16 +76,25 @@ def govulncheck_findings(paths):
     """Returns ({id: (aliases, summary, fixed, where)} for reachable vulnerabilities, the same for unreachable ones)."""
     reachable, other = {}, {}
     for path in paths:
-        osv, findings, config = {}, [], False
+        osv, findings, config, sbom, checked = {}, [], False, False, False
         for msg in read_json_stream(path):
             if "config" in msg:
                 config = True
+            if "SBOM" in msg:
+                sbom = True
+            # The last stage: govulncheck prints this after loading the packages and the database. It prints no
+            # message when it finishes, so a scan that failed during this stage is caught only by its exit code
+            # (make vulncheck stops on it).
+            if msg.get("progress", {}).get("message", "").startswith("Checking the code against the vulnerabilities"):
+                checked = True
             if "osv" in msg:
                 osv[msg["osv"]["id"]] = msg["osv"]
             if "finding" in msg:
                 findings.append(msg["finding"])
         if not config:
             raise ValueError(f"{path}: not a govulncheck -format json report")
+        if not (sbom and checked):
+            raise ValueError(f"{path}: the scan did not finish (no SBOM or no check of the code in the report)")
         for f in findings:
             entry = osv.get(f["osv"], {})
             trace = f.get("trace") or [{}]
@@ -112,12 +124,17 @@ def pip_audit_findings(paths):
     for path in paths:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
-        if "dependencies" not in doc:
+        if not isinstance(doc, dict) or "dependencies" not in doc or "fixes" not in doc:
             raise ValueError(f"{path}: not a pip-audit -f json report")
+        if not doc["dependencies"]:
+            # Every requirement file we audit lists packages, so an empty report is a scan that went wrong.
+            raise ValueError(f"{path}: the report lists no dependencies")
         for dep in doc["dependencies"]:
             if "skip_reason" in dep:
                 raise ValueError(f"{path}: {dep['name']} was not audited: {dep['skip_reason']}")
-            for v in dep.get("vulns", []):
+            if "vulns" not in dep:
+                raise ValueError(f"{path}: {dep.get('name', 'a dependency')} has no vulns list")
+            for v in dep["vulns"]:
                 where = f"{dep['name']}=={dep['version']}"
                 if v["id"] in found and where not in found[v["id"]][3].split(", "):
                     # The same advisory in two packages: name both.
@@ -131,15 +148,19 @@ def pip_audit_findings(paths):
     return found, {}
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exceptions", default=".github/vuln-exceptions.toml")
     p.add_argument("tool", choices=TOOLS)
     p.add_argument("reports", nargs="+")
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     today = datetime.datetime.now(datetime.timezone.utc).date()
-    exceptions, problems = load_exceptions(args.exceptions, today)
+    try:
+        exceptions, problems = load_exceptions(args.exceptions, today)
+    except (OSError, ValueError) as e:
+        print(f"vuln-gate: cannot read the exceptions: {e}", file=sys.stderr)
+        return 2
     try:
         if args.tool == "govulncheck":
             failing, informational = govulncheck_findings(args.reports)
@@ -158,6 +179,9 @@ def main():
         if match and match["tool"] == args.tool:
             used.add(match["id"])
             print(f"excepted until {match['expires']} ({match['reviewer']}): {line}")
+        elif match:
+            problems.append(f"tool mismatch: exception {match['id']} is for {match['tool']}, "
+                            f"but {args.tool} reports it: {line}")
         else:
             problems.append(f"vulnerable: {line}")
     for vid, (aliases, summary, fixed, where) in sorted(informational.items()):

@@ -70,7 +70,7 @@ pip-audit: ## Fail on known vulnerabilities in the Python tooling (pip install -
 	scripts/vuln-gate.py pip-audit pip-audit-docs.json pip-audit-tools.json
 
 pip-audit-lock: ## Regenerate requirements-audit.txt (with hashes) from requirements-audit.in, in a container
-	docker run --rm -e CUSTOM_COMPILE_COMMAND="make pip-audit-lock" -v "$(CURDIR):/src" -w /src python:3.13-slim sh -euc '\
+	docker run --rm -e CUSTOM_COMPILE_COMMAND="make pip-audit-lock" -v "$(CURDIR):/src" -w /src python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 sh -euc '\
 		pip install -q --root-user-action=ignore pip-tools==7.7.0 && \
 		pip-compile -q --generate-hashes --strip-extras --allow-unsafe --no-emit-index-url \
 			-o requirements-audit.txt requirements-audit.in && \

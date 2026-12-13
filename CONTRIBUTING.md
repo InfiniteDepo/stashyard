@@ -65,7 +65,9 @@ nightly, so a new advisory against a dependency we already use fails the nightly
   reports fails. Install it with `pip install --require-hashes -r requirements-audit.txt`; that file pins every
   package with its hashes and is generated from `requirements-audit.in` by `make pip-audit-lock`.
 
-Both need Python 3.11 or later for `scripts/vuln-gate.py`, which reads the reports and the exceptions.
+Both need Python 3.11 or later for `scripts/vuln-gate.py`, which reads the reports and the exceptions; it rejects
+a report from a scan that did not finish. Its tests (`python3 scripts/vuln-gate_test.py`, fixtures in
+`scripts/testdata/vuln-gate`) run in the workflow before the scans.
 
 When a scan fails, update the dependency (`go get <module>@<fixed version> && go mod tidy`, or raise the pin) in
 the same pull request, or in a new one when the nightly run found it. Only when no fixed version exists yet, or
@@ -77,10 +79,10 @@ id = "GO-2026-0000"            # the id the scan prints, or one of its aliases (
 tool = "govulncheck"           # govulncheck or pip-audit
 reason = "Why it does not affect Stashyard, or what mitigates it, and what we wait for."
 reviewer = "@example-reviewer" # a maintainer other than the author, who reviewed the reason
-expires = 2027-03-31           # a TOML date, at most 90 days ahead
+expires = 2027-01-31           # a TOML date, at most 90 days after the review (this one is an example)
 ```
 
-Every key is required, and the exception is reviewed in its own pull request like code (`.github/CODEOWNERS`). An
+Every key is required, `tool` must name the scan that reports the id, and the exception is reviewed in its own pull request like code (`.github/CODEOWNERS`). An
 expired exception fails the scan even when it no longer matches anything, so it is either reviewed again and
 extended, or removed. Remove an exception as soon as the scan says it matched nothing. Never dismiss or silence a
 scan any other way.
