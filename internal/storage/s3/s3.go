@@ -16,8 +16,10 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
 	"github.com/infinitedepo/stashyard/internal/storage"
@@ -64,6 +66,29 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	if cfg.Bucket == "" {
 		return nil, errors.New("s3 storage: bucket is required")
 	}
+	client, err := NewClient(ctx, ClientConfig{Region: cfg.Region, Endpoint: cfg.Endpoint, UsePathStyle: cfg.UsePathStyle,
+		AccessKeyID: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey})
+	if err != nil {
+		return nil, fmt.Errorf("s3 storage: %w", err)
+	}
+	return &Driver{client: client, bucket: cfg.Bucket, prefix: cfg.Prefix, partSize: defaultPartSize}, nil
+}
+
+// ClientConfig configures an S3 client.
+type ClientConfig struct {
+	Region       string
+	Endpoint     string
+	UsePathStyle bool
+	// AccessKeyID and SecretAccessKey are static keys; empty uses the AWS default credential chain.
+	AccessKeyID, SecretAccessKey string
+	// RoleARN, if set, is assumed with STS using the credentials above, with ExternalID if set.
+	RoleARN, ExternalID string
+}
+
+// NewClient returns an S3 client, for the storage driver and for other S3 destinations (export targets). It
+// computes no request checksums of its own: S3-compatible stores do not all support the newer default ones, so
+// callers send the checksums they want explicitly.
+func NewClient(ctx context.Context, cfg ClientConfig) (*s3.Client, error) {
 	opts := []func(*config.LoadOptions) error{}
 	if cfg.Region != "" {
 		opts = append(opts, config.WithRegion(cfg.Region))
@@ -74,18 +99,25 @@ func New(ctx context.Context, cfg Config) (*Driver, error) {
 	}
 	awsCfg, err := config.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("s3 storage: %w", err)
+		return nil, err
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+	if cfg.RoleARN != "" {
+		awsCfg.Credentials = aws.NewCredentialsCache(stscreds.NewAssumeRoleProvider(sts.NewFromConfig(awsCfg), cfg.RoleARN,
+			func(o *stscreds.AssumeRoleOptions) {
+				o.RoleSessionName = "stashyard"
+				if cfg.ExternalID != "" {
+					o.ExternalID = aws.String(cfg.ExternalID)
+				}
+			}))
+	}
+	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		if cfg.Endpoint != "" {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 		o.UsePathStyle = cfg.UsePathStyle
-		// S3-compatible stores do not all support the newer default checksums.
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
-	})
-	return &Driver{client: client, bucket: cfg.Bucket, prefix: cfg.Prefix, partSize: defaultPartSize}, nil
+	}), nil
 }
 
 func (d *Driver) name(key string) (string, error) {

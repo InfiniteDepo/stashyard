@@ -76,6 +76,7 @@ nav:
       - Web portal: portal.md
       - Vulnerability gate: vulnerabilities.md
       - Cleanup and retention: cleanup.md
+      - Export uploads to Azure Blob or S3: how-to/export-targets.md
       - Observability: observability.md
       - Performance: performance.md
   - Formats:
@@ -126,4 +127,5 @@ nav:
           - adr/0013-cleanup-and-retention.md
           - adr/0014-web-portal.md
           - adr/0015-container-registry.md
+          - adr/0016-export-outbox.md
           - adr/0000-template.md

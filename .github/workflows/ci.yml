@@ -117,7 +117,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Start PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit (SMTP)
+      - name: Start PostgreSQL, Garage and MinIO (S3), Azurite, OpenLDAP and Mailpit (SMTP)
         run: test/services/up.sh --plain >> "$GITHUB_ENV"
       - name: go test -race (unit + integration)
         run: go test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
@@ -263,7 +263,7 @@ jobs:
         run: $COMPOSE down -v
 
   registry:
-    name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod, dart pub, swift, R, hf, git lfs, ansible-galaxy, vagrant)
+    name: Registry clients (OCI conformance, docker CLI, Trivy, podman, oras, npm, pnpm, yarn, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod, dart pub, swift, R, hf, git lfs, ansible-galaxy, vagrant)
     # Each remote repository proxies a seeded local repository on the same stack, or the fake upstream for
     # Terraform (test/clients/upstream.sh), so pull requests don't depend on the public registries. The nightly
     # clients-live job runs the same scripts against the real ones.
@@ -280,8 +280,16 @@ jobs:
           STASHYARD_OSV_URL: ""
       - name: Registry tests
         run: test/registry/run.sh
+      - name: Podman client tests (podman login, build, push, pull)
+        run: test/clients/podman.sh
+      - name: ORAS client tests (artifacts, referrers, copy)
+        run: test/clients/oras.sh
       - name: npm client tests
         run: test/clients/npm.sh
+      - name: pnpm client tests
+        run: test/clients/pnpm.sh
+      - name: Yarn client tests
+        run: test/clients/yarn.sh
       - name: Maven and Gradle client tests
         run: test/clients/maven.sh
       - name: PyPI client tests (pip, twine, uv)
