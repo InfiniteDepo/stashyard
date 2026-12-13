@@ -3,6 +3,7 @@
 package sso
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -40,6 +42,9 @@ type GitHubConfig struct {
 	// AllowedTeams, if set, admits only members of one of these teams, written <org>/<team-slug>. With both lists
 	// set, a user must pass both.
 	AllowedTeams []string `yaml:"allowedTeams"`
+	// AllowAnyAccount must be set to start a github.com provider with neither list: anyone with a GitHub account
+	// could then sign in.
+	AllowAnyAccount bool `yaml:"allowAnyAccount"`
 }
 
 // githubMaxPages bounds the pages of organizations or teams read per login (100 entries a page).
@@ -95,6 +100,10 @@ func newGitHub(s *SSO, c GitHubConfig) (*githubProvider, error) {
 		teams = append(teams, org+"/"+slug)
 	}
 	c.AllowedOrganizations, c.AllowedTeams = orgs, teams
+	if c.URL == "https://github.com" && len(orgs)+len(teams) == 0 && !c.AllowAnyAccount {
+		return nil, errors.New("on github.com, set allowedOrganizations or allowedTeams, or allowAnyAccount: true to " +
+			"let anyone with a GitHub account sign in")
+	}
 	return &githubProvider{s: s, cfg: c}, nil
 }
 
@@ -145,7 +154,13 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		return id, "", fmt.Errorf("GitHub returned %s: %s", e, q.Get("error_description"))
+		// The description is GitHub's (or an attacker's) text: logged, shortened, never echoed in the response.
+		p.s.opts.Logger.Info("GitHub sign-in not completed", "provider", p.source(), "error", githubText(e, 64),
+			"description", githubText(q.Get("error_description"), 200))
+		if e == "access_denied" {
+			return id, "", errors.New("access to the GitHub account was not granted")
+		}
+		return id, "", errors.New("GitHub did not complete the sign-in")
 	}
 	if q.Get("state") != st.State {
 		return id, "", errors.New("state mismatch")
@@ -156,6 +171,7 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		return id, "", fmt.Errorf("exchange code: %w", err)
 	}
 	api := githubAPI{p: p, ctx: r.Context(), token: tok.AccessToken}
+	defer api.revoke()
 
 	var user struct {
 		ID    int64  `json:"id"`
@@ -172,12 +188,12 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 
 	// Only the verified primary address: the profile's public email and unverified addresses are chosen by the
 	// user and prove nothing.
-	var emails []struct {
+	emails, err := pages[struct {
 		Email    string `json:"email"`
 		Primary  bool   `json:"primary"`
 		Verified bool   `json:"verified"`
-	}
-	if err := api.get("/user/emails", &emails); err != nil {
+	}](api, "/user/emails")
+	if err != nil {
 		return id, "", err
 	}
 	for _, e := range emails {
@@ -189,18 +205,21 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		return id, "", errors.New("the GitHub account has no verified primary email address")
 	}
 
-	// Organizations and teams become group names, "<org>" and "<org>/<team-slug>", for groups' externalNames.
-	var groups []string
-	orgs, err := pages[struct {
+	// Organizations and teams are read to check the allowed lists, and only allowed ones become group names, under
+	// the provider's own namespace: "github:<provider>:<org>" and "github:<provider>:<org>/<team-slug>". Group
+	// external names are shared with OIDC, SAML and LDAP, and anyone can create a GitHub organization of any name,
+	// so neither a foreign org nor a bare org name may ever match another provider's group.
+	orgList, err := pages[struct {
 		Login string `json:"login"`
 	}](api, "/user/orgs")
 	if err != nil {
 		return id, "", err
 	}
-	for _, o := range orgs {
-		groups = append(groups, strings.ToLower(o.Login))
+	var orgs []string
+	for _, o := range orgList {
+		orgs = append(orgs, strings.ToLower(o.Login))
 	}
-	teams, err := pages[struct {
+	teamList, err := pages[struct {
 		Slug         string `json:"slug"`
 		Organization struct {
 			Login string `json:"login"`
@@ -209,25 +228,39 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 	if err != nil {
 		return id, "", err
 	}
-	var teamNames []string
-	for _, t := range teams {
+	var teams []string
+	for _, t := range teamList {
 		org := strings.ToLower(t.Organization.Login)
-		teamNames = append(teamNames, org+"/"+strings.ToLower(t.Slug))
-		if !slices.Contains(groups, org) {
-			groups = append(groups, org)
+		teams = append(teams, org+"/"+strings.ToLower(t.Slug))
+		if !slices.Contains(orgs, org) {
+			orgs = append(orgs, org)
 		}
 	}
-	if a := p.cfg.AllowedOrganizations; len(a) > 0 && !slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(a, g) }) {
+	allowedOrgs, allowedTeams := p.cfg.AllowedOrganizations, p.cfg.AllowedTeams
+	if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
 		return id, "", fmt.Errorf("%s is not a member of an allowed GitHub organization", user.Login)
 	}
-	if a := p.cfg.AllowedTeams; len(a) > 0 && !slices.ContainsFunc(teamNames, func(t string) bool { return slices.Contains(a, t) }) {
+	if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
 		return id, "", fmt.Errorf("%s is not a member of an allowed GitHub team", user.Login)
+	}
+	prefix := p.source() + ":"
+	var groups []string
+	for _, o := range orgs {
+		if slices.Contains(allowedOrgs, o) {
+			groups = append(groups, prefix+o)
+		}
+	}
+	for _, t := range teams {
+		org, _, _ := strings.Cut(t, "/")
+		if slices.Contains(allowedTeams, t) || slices.Contains(allowedOrgs, org) {
+			groups = append(groups, prefix+t)
+		}
 	}
 
 	id.Source = p.source()
 	id.ExternalID = strconv.FormatInt(user.ID, 10) // logins can be renamed and reused; ids cannot
 	id.DisplayName = user.Name
-	id.Groups = append(groups, teamNames...)
+	id.Groups = groups
 	return id, st.ReturnTo, nil
 }
 
@@ -236,6 +269,46 @@ type githubAPI struct {
 	p     *githubProvider
 	ctx   context.Context //nolint:containedctx // scoped to one callback
 	token string
+}
+
+// revoke deletes the OAuth token, which is needed for one sign-in only. Best effort: GitHub expires unused tokens
+// anyway.
+func (a githubAPI) revoke() {
+	body, _ := json.Marshal(map[string]string{"access_token": a.token})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+		a.p.cfg.APIURL+"/applications/"+url.PathEscape(a.p.cfg.ClientID)+"/token", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.SetBasicAuth(a.p.cfg.ClientID, a.p.cfg.ClientSecret)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	res, err := a.p.s.opts.HTTPClient.Do(req) //nolint:gosec // G704: the operator configures the API URL.
+	if err != nil {
+		a.p.s.opts.Logger.Debug("revoke GitHub token", "err", err)
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		a.p.s.opts.Logger.Debug("revoke GitHub token", "status", res.Status)
+	}
+}
+
+// githubText shortens text from GitHub for logs and drops control characters.
+func githubText(s string, limit int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > limit {
+		s = string(r[:limit]) + "…"
+	}
+	return s
 }
 
 // getPage decodes the JSON at u into v and returns the next page's URL from the Link header, if any.

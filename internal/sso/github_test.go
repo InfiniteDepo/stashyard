@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,8 +35,9 @@ type fakeGitHub struct {
 	emails []map[string]any
 	orgs   []string
 	teams  [][2]string // org, slug
-	// nextHost, if set, is the host the orgs page's next link points at.
+	// nextHost, if set, is the host the next-page links point at.
 	nextHost string
+	revoked  int
 }
 
 const githubToken = "gho_fake_access_token"
@@ -83,33 +86,60 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		})
 	}
 	api("/user", func(http.ResponseWriter, *http.Request) any { return f.user })
-	api("/user/emails", func(http.ResponseWriter, *http.Request) any { return f.emails })
-	api("/user/orgs", func(w http.ResponseWriter, r *http.Request) any {
-		// One organization a page, to exercise paging.
-		page := 1
-		if r.URL.Query().Get("page") == "2" {
-			page = 2
-		}
-		out := []map[string]any{}
-		if page <= len(f.orgs) {
-			out = append(out, map[string]any{"login": f.orgs[page-1]})
-		}
-		if page == 1 && len(f.orgs) > 1 {
-			host := r.Host
-			if f.nextHost != "" {
-				host = f.nextHost
+	// Lists come one entry a page, with RFC 8288 next links, to exercise paging.
+	paged := func(path string, items func() []any) {
+		api(path, func(w http.ResponseWriter, r *http.Request) any {
+			all := items()
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			page = max(page, 1)
+			out := []any{}
+			if page <= len(all) {
+				out = append(out, all[page-1])
 			}
-			w.Header().Set("Link", `<https://`+host+`/api/v3/user/orgs?per_page=100&page=2>; rel="next", <https://`+
-				host+`/api/v3/user/orgs?per_page=100&page=2>; rel="last"`)
+			if page < len(all) {
+				host := r.Host
+				if f.nextHost != "" {
+					host = f.nextHost
+				}
+				next := fmt.Sprintf("https://%s/api/v3%s?per_page=100&page=%d", host, path, page+1)
+				w.Header().Set("Link", `<`+next+`>; rel="next"`)
+			}
+			return out
+		})
+	}
+	paged("/user/emails", func() []any {
+		out := []any{}
+		for _, e := range f.emails {
+			out = append(out, e)
 		}
 		return out
 	})
-	api("/user/teams", func(http.ResponseWriter, *http.Request) any {
-		out := []map[string]any{}
+	paged("/user/orgs", func() []any {
+		out := []any{}
+		for _, o := range f.orgs {
+			out = append(out, map[string]any{"login": o})
+		}
+		return out
+	})
+	paged("/user/teams", func() []any {
+		out := []any{}
 		for _, t := range f.teams {
 			out = append(out, map[string]any{"slug": t[1], "organization": map[string]any{"login": t[0]}})
 		}
 		return out
+	})
+	mux.HandleFunc("DELETE /api/v3/applications/stashyard-app/token", func(w http.ResponseWriter, r *http.Request) {
+		user, pw, _ := r.BasicAuth()
+		var body struct {
+			AccessToken string `json:"access_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if user == "stashyard-app" && pw == "app-secret" && body.AccessToken == githubToken {
+			f.mu.Lock()
+			f.revoked++
+			f.mu.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	return f
 }
@@ -131,7 +161,10 @@ func TestGitHubLogin(t *testing.T) {
 		AllowedOrganizations: []string{"Example-Org"}, AllowedTeams: []string{"example-org/platform"}}
 	h := newHarness(t, gh.Client(), nil, nil, cfg)
 	ctx := context.Background()
-	for name, ext := range map[string]string{"everyone": "example-org", "platform": "example-org/platform"} {
+	for name, ext := range map[string]string{"everyone": "github:gh:example-org", "platform": "github:gh:example-org/platform",
+		// A group mapped from another provider, and a GitHub org nobody allowed: an org of the same name must not
+		// join either.
+		"admins": "admins", "gh-admins": "github:gh:admins"} {
 		if _, err := h.store.CreateGroup(ctx, &iam.Group{Name: name, ExternalNames: []string{ext}}); err != nil {
 			t.Fatal(err)
 		}
@@ -141,8 +174,8 @@ func TestGitHubLogin(t *testing.T) {
 		{"email": "public@example.org", "primary": false, "verified": true},
 		{"email": "owner@example.com", "primary": true, "verified": true},
 	}
-	gh.orgs = []string{"other-org", "Example-Org"} // the allowed one is on the second page
-	gh.teams = [][2]string{{"Example-Org", "platform"}, {"other-org", "ops"}}
+	gh.orgs = []string{"admins", "other-org", "Example-Org"} // the allowed one is on the third page
+	gh.teams = [][2]string{{"admins", "admins"}, {"other-org", "ops"}, {"Example-Org", "platform"}}
 
 	if code, body := gh.login(t, h); code != http.StatusOK || body != "portal /ui/repos" {
 		t.Fatalf("login ended with %d %q", code, body)
@@ -228,15 +261,78 @@ func TestGitHubLogin(t *testing.T) {
 		t.Errorf("forged state = %d %s", res.StatusCode, body)
 	}
 
-	// The last good login still works.
+	// The user denies consent: refused, and GitHub's (attacker-controllable) description is not echoed.
+	res, err = noRedirect.Get(h.srv.URL + "/api/v1/auth/github/gh/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	authorize, _ := url.Parse(res.Header.Get("Location"))
+	res, err = noRedirect.Get(h.srv.URL + "/api/v1/auth/github/gh/callback?" + url.Values{"error": {"access_denied"},
+		"error_description": {"<script>alert(1)</script>"}, "state": {authorize.Query().Get("state")}}.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), "not granted") ||
+		strings.Contains(string(body), "script") {
+		t.Errorf("denied consent = %d %s", res.StatusCode, body)
+	}
+
+	// A used state cookie replayed with its callback URL is refused.
+	res, err = noRedirect.Get(h.srv.URL + "/api/v1/auth/github/gh/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	var state *http.Cookie
+	for _, c := range res.Cookies() {
+		if c.Name == stateCookie {
+			state = c
+		}
+	}
+	res, err = noRedirect.Get(res.Header.Get("Location")) // GitHub approves and redirects back
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	callback := res.Header.Get("Location")
+	res, err = noRedirect.Get(callback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusFound || state == nil {
+		t.Fatalf("stepwise login = %d", res.StatusCode)
+	}
+	n := len(h.sessions)
+	replay, _ := http.NewRequestWithContext(ctx, http.MethodGet, callback, nil)
+	replay.AddCookie(state)
+	res, err = bare.Do(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized || len(h.sessions) != n {
+		t.Errorf("replayed callback = %d, sessions %d -> %d", res.StatusCode, n, len(h.sessions))
+	}
+
+	// The last good login still works, and every token used was revoked.
 	if code, body := gh.login(t, h); code != http.StatusOK {
 		t.Errorf("final login: %d %s", code, body)
+	}
+	gh.mu.Lock()
+	revoked := gh.revoked
+	gh.mu.Unlock()
+	if revoked < len(h.sessions) {
+		t.Errorf("revoked %d tokens for %d sign-ins", revoked, len(h.sessions))
 	}
 }
 
 func TestGitHubConfig(t *testing.T) {
 	opts := Options{Key: []byte(strings.Repeat("k", 32)), PublicURL: "https://registry.example.org"}
-	s, err := New(opts, nil, nil, []GitHubConfig{{ClientID: "c", ClientSecret: "s"}})
+	s, err := New(opts, nil, nil, []GitHubConfig{{ClientID: "c", ClientSecret: "s", AllowAnyAccount: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,13 +351,15 @@ func TestGitHubConfig(t *testing.T) {
 		"bad url":      {ClientID: "c", ClientSecret: "s", URL: "ftp://git.example.org"},
 		"bad name":     {Name: "Bad Name", ClientID: "c", ClientSecret: "s"},
 		"no key or ok": {},
+		// On github.com, anyone can make an account: a list or an explicit allowAnyAccount is required.
+		"anyone on github.com": {ClientID: "c", ClientSecret: "s"},
 	} {
 		if _, err := New(opts, nil, nil, []GitHubConfig{c}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	if _, err := New(opts, []OIDCConfig{{Name: "github", Issuer: "https://idp.example.org", ClientID: "c"}}, nil,
-		[]GitHubConfig{{ClientID: "c", ClientSecret: "s"}}); err == nil {
+		[]GitHubConfig{{ClientID: "c", ClientSecret: "s", AllowAnyAccount: true}}); err == nil {
 		t.Error("a name used twice was accepted")
 	}
 	if got := nextLink(`<https://api.github.com/user/orgs?page=2>; rel="next", <https://api.github.com/user/orgs?page=5>; rel="last"`); got != "https://api.github.com/user/orgs?page=2" {

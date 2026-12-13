@@ -223,17 +223,25 @@ auth:
       clientSecretFile: /run/secrets/github-client-secret   # or clientSecret; either may be a keyvault: reference
       url: https://github.com             # default; your GitHub Enterprise Server address otherwise
       apiURL: https://api.github.com      # default; <url>/api/v3 for any other url
-      allowedOrganizations: [example-org] # optional: only members of one of these organizations
-      allowedTeams: [example-org/platform]  # optional: only members of one of these teams; with both, both apply
+      allowedOrganizations: [example-org] # only members of one of these organizations
+      allowedTeams: [example-org/platform]  # only members of one of these teams; with both, both apply
+      allowAnyAccount: false              # on github.com, required (true) to run with neither list
 ```
 
 Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
 scopes. The user is identified by their GitHub account id, so a renamed account stays the same Stashyard user; the
 username is the GitHub login at the first sign-in. The email address is the account's **verified primary** address:
-an account without one cannot sign in, and the public profile address is never used. The user's organizations and
-teams map to groups like SSO groups: a group whose `externalNames` contain `example-org` gets every member of that
-organization, and one with `example-org/platform` the members of that team. Organizations that restrict OAuth app
-access must approve the app, or their memberships are not visible.
+an account without one cannot sign in, and the public profile address is never used. On github.com, where anyone
+can create an account, a provider with neither `allowedOrganizations` nor `allowedTeams` refuses to start unless
+`allowAnyAccount: true` is set. The OAuth token is revoked as soon as the sign-in has read what it needs.
+
+Only allowed organizations and teams map to groups, and under the provider's own prefix, because anyone can create
+a GitHub organization of any name: `github:<provider>:<org>` for a member of an organization in
+`allowedOrganizations`, and `github:<provider>:<org>/<team-slug>` for a team in `allowedTeams` or in an allowed
+organization. A group whose `externalNames` contain `github:github:example-org` gets every member of that
+organization, one with `github:github:example-org/platform` the members of that team. An organization named like
+another provider's group (say `admins`) never matches it. Organizations that restrict OAuth app access must approve
+the app, or their memberships are not visible.
 
 ## LDAP and Active Directory
 

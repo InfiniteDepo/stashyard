@@ -18,6 +18,8 @@ groups:
   - name: developers
     description: Everyone who builds software
     externalNames: [developers, 00000000-0000-0000-0000-000000000001]  # SSO group names or ids that map here
+    # GitHub sign-in maps allowed orgs and teams as github:<provider>:<org>[/<team-slug>], e.g.
+    # github:github:example-org/platform (see configuration.md, "Sign in with GitHub")
     members: [alice]                     # local members; SSO members are synced at sign-in
   - name: release-bots
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
