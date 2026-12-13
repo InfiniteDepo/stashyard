@@ -22,6 +22,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/buildinfo"
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/export"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
@@ -54,6 +55,8 @@ type Deps struct {
 	Cleanup *cleanup.Service
 	// Releases stores virtual repository releases; nil leaves out their endpoints.
 	Releases *release.Store
+	// Exports reports and retries exports to export targets; nil leaves out its endpoints.
+	Exports *export.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens is the API key lifetime policy.
@@ -84,6 +87,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerVuln(mux)
 	a.registerCleanup(mux)
 	a.registerReleases(mux)
+	a.registerExports(mux)
 	a.registerSystem(mux)
 	a.registerBrowse(mux)
 	a.registerRequests(mux)

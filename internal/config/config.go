@@ -51,6 +51,8 @@ type Config struct {
 	// Cleanup configures scheduled cleanup and retention runs (docs/cleanup.md).
 	Cleanup Cleanup `yaml:"cleanup"`
 	Jobs    Jobs    `yaml:"jobs"`
+	// Exports configures the workers that copy uploads to export targets (docs/how-to/export-targets.md).
+	Exports Exports `yaml:"exports"`
 	Remote  Remote  `yaml:"remote"`
 	Apply   Apply   `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
@@ -239,6 +241,19 @@ type Jobs struct {
 	Workers int `yaml:"workers"`
 }
 
+// Exports configures the export workers on this node.
+type Exports struct {
+	// Workers is the number of exports run at once on this node; 0 leaves exporting to the other nodes.
+	Workers int `yaml:"workers"`
+	// MaxAttempts is how often an export is tried before it is marked failed.
+	MaxAttempts int `yaml:"maxAttempts"`
+	// Backoff is the delay before the first retry, doubled for each later one up to MaxBackoff, with jitter.
+	Backoff    time.Duration `yaml:"backoff"`
+	MaxBackoff time.Duration `yaml:"maxBackoff"`
+	// Lease is how long a node may go silent before another node takes over its running exports.
+	Lease time.Duration `yaml:"lease"`
+}
+
 // Remote configures upstream downloads.
 type Remote struct {
 	Timeout      time.Duration `yaml:"timeout"`
@@ -269,7 +284,9 @@ func Default() Config {
 			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour,
 				SSOInactivityLimit: 90 * 24 * time.Hour},
 		},
-		Jobs:   Jobs{Workers: 4},
+		Jobs: Jobs{Workers: 4},
+		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
+			Lease: time.Minute},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
@@ -438,6 +455,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 
 	ints := map[string]*int{
 		"JOBS_WORKERS":            &cfg.Jobs.Workers,
+		"EXPORT_WORKERS":          &cfg.Exports.Workers,
+		"EXPORT_MAX_ATTEMPTS":     &cfg.Exports.MaxAttempts,
 		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
 		"SMTP_PORT":               &cfg.SMTP.Port,
 		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
@@ -502,6 +521,9 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
 		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
 		"GC_INTERVAL":                &cfg.GC.Interval,
+		"EXPORT_BACKOFF":             &cfg.Exports.Backoff,
+		"EXPORT_MAX_BACKOFF":         &cfg.Exports.MaxBackoff,
+		"EXPORT_LEASE":               &cfg.Exports.Lease,
 		"GC_GRACE":                   &cfg.GC.Grace,
 		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
 		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
@@ -621,6 +643,10 @@ func (c Config) Validate() error {
 	}
 	if c.Jobs.Workers < 1 {
 		errs = append(errs, errors.New("jobs.workers must be at least 1"))
+	}
+	if e := c.Exports; e.Workers < 0 || e.MaxAttempts < 1 || e.Backoff <= 0 || e.MaxBackoff < e.Backoff || e.Lease < time.Second {
+		errs = append(errs, errors.New("exports.workers must not be negative, exports.maxAttempts must be at least 1, "+
+			"exports.backoff positive and at most exports.maxBackoff, and exports.lease at least 1s"))
 	}
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {
 		errs = append(errs, errors.New("remote.timeout and remote.stallTimeout must be positive and remote.attempts at least 1"))
