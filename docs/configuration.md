@@ -64,6 +64,12 @@ auth:
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
     ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
+  keyUse:                         # audit API key use pattern changes; see "API key use patterns"
+    newNetwork: true              # STASHYARD_KEY_USE_NEW_NETWORK: a use from a network none of the key's last 16 was
+    idleAfter: 30d                # STASHYARD_KEY_USE_IDLE_AFTER: the first use after this long idle; 0 turns it off
+    ipv4Prefix: 24                # network sizes compared (8-32 and 16-128)
+    ipv6Prefix: 64
+    writeInterval: 1m             # STASHYARD_KEY_USE_WRITE_INTERVAL: one "last used" write per key per interval per node
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
@@ -208,6 +214,23 @@ and, with `smtp` configured, get an email 30 days and 7 days before. Each remind
 date, whichever node sends it; a key created with a lifetime shorter than a threshold gets no reminder for it, and
 rotating a key renews its expiry and its reminders. Users need an email address (set by an admin, or from single
 sign-on or LDAP) to get email. A node looks for due reminders every hour.
+
+### API key use patterns
+
+Each key records when it was last used, from which address, and the networks of its last 16 uses (IPv4 /24 and IPv6
+/64 by default; admins see them in `GET /api/v1/admin/tokens` and `GET /api/v1/tokens`). A change in how a key is
+used gets a `token.use-pattern` entry in the audit log, with the key's owner as actor and target, the client
+address, and in `details` the key (`token`, `name`), the `reasons` and the key's previous state:
+
+- `new-network`: the key was used from a network none of its last 16 uses came from (`network`, `knownNetworks`,
+  `lastUsedIP`). A key's first use only records its network.
+- `idle`: the key was used after being idle for `auth.keyUse.idleAfter` (30 days by default; `lastUsedAt`,
+  `idleFor`).
+
+Find them with `GET /api/v1/audit?action=token.use-pattern` or the portal's audit log. Recording use costs requests
+nothing: each node keeps in memory when it last recorded each key and from which network, and writes to the
+database in the background, at most once per key per `writeInterval` (one minute) plus once for each new network.
+When several nodes see the same change at once, the database decides, so it is audited once.
 
 ## Single sign-on
 

@@ -148,6 +148,9 @@ type Token struct {
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastUsedAt   *time.Time `json:"lastUsedAt,omitempty"`
 	LastUsedIP   string     `json:"lastUsedIP,omitempty"`
+	// KnownNetworks are the networks (e.g. 192.0.2.0/24) of the key's recent uses, oldest first; a use from any other
+	// network is a use pattern change (RecordTokenUse).
+	KnownNetworks []string `json:"knownNetworks,omitempty"`
 
 	userID int64
 }

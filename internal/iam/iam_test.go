@@ -5,6 +5,7 @@ package iam_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -339,7 +340,7 @@ func TestTokens(t *testing.T) {
 		t.Errorf("new secret: %v", err)
 	}
 
-	if err := s.TouchToken(ctx, tok.ID, "192.0.2.10"); err != nil {
+	if _, err := s.RecordTokenUse(ctx, tok.ID, iam.TokenUse{IP: "192.0.2.10", Network: "192.0.2.0/24", Interval: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.ListTokens(ctx, iam.TokenFilter{Owner: "frank", Query: "LAP"})
@@ -581,5 +582,101 @@ func TestDefaultLifetimes(t *testing.T) {
 	g, err := s.GetGroup(ctx, "bots")
 	if err != nil || g.TokenDefaultLifetime == nil || *g.TokenDefaultLifetime != *days(7) {
 		t.Errorf("bots = %+v, %v", g, err)
+	}
+}
+
+// TestRecordTokenUse covers key use patterns: the first use seeds the known networks without a change, a new
+// network and a long idle period are changes reported once however many nodes see them, and a key remembers its
+// last 16 networks.
+func TestRecordTokenUse(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := mustUser(t, s, iam.NewUser{Username: "hal"})
+	pol := iam.TokenPolicy{MaxLifetime: 24 * time.Hour, DefaultLifetime: time.Hour}
+	_, tok, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "k"}, pol, iam.OriginAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := func(ip, network string, reasons ...string) iam.TokenUseChange {
+		t.Helper()
+		ch, err := s.RecordTokenUse(ctx, tok.ID, iam.TokenUse{IP: ip, Network: network, Reasons: reasons,
+			Interval: time.Minute, IdleAfter: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	// The first use, even when the caller suspects a change, is not one.
+	if ch := use("192.0.2.1", "192.0.2.0/24", iam.UseNewNetwork); len(ch.Reasons) != 0 {
+		t.Errorf("first use = %+v", ch)
+	}
+	got, _ := s.GetToken(ctx, tok.ID)
+	if !slices.Equal(got.KnownNetworks, []string{"192.0.2.0/24"}) || got.LastUsedIP != "192.0.2.1" {
+		t.Errorf("after first use: %+v", got)
+	}
+	// Several nodes see the same new network at once: exactly one reports it.
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		changes int
+	)
+	for range 8 {
+		wg.Go(func() {
+			ch, err := s.RecordTokenUse(ctx, tok.ID, iam.TokenUse{IP: "198.51.100.9", Network: "198.51.100.0/24",
+				Reasons: []string{iam.UseNewNetwork}, Interval: time.Minute})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if slices.Contains(ch.Reasons, iam.UseNewNetwork) {
+				mu.Lock()
+				changes++
+				mu.Unlock()
+				if ch.LastUsedIP != "192.0.2.1" || !slices.Equal(ch.KnownNetworks, []string{"192.0.2.0/24"}) {
+					t.Errorf("change = %+v", ch)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if changes != 1 {
+		t.Errorf("%d nodes reported the new network, want 1", changes)
+	}
+	// A known network is not a change, whatever the caller expected.
+	if ch := use("192.0.2.200", "192.0.2.0/24", iam.UseNewNetwork); len(ch.Reasons) != 0 {
+		t.Errorf("known network = %+v", ch)
+	}
+	// Idle: the first use after IdleAfter is a change, once.
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET last_used_at = now() - interval '2 hours' WHERE id = $1", tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	ch := use("192.0.2.1", "192.0.2.0/24", iam.UseIdle)
+	if !slices.Equal(ch.Reasons, []string{iam.UseIdle}) || ch.LastUsedAt == nil || time.Since(*ch.LastUsedAt) < 2*time.Hour-time.Minute {
+		t.Errorf("idle = %+v", ch)
+	}
+	if ch := use("192.0.2.1", "192.0.2.0/24", iam.UseIdle); len(ch.Reasons) != 0 {
+		t.Errorf("idle again = %+v", ch)
+	}
+	// An ordinary use writes only after the interval or from another address.
+	before, _ := s.GetToken(ctx, tok.ID)
+	use("192.0.2.1", "192.0.2.0/24")
+	after, _ := s.GetToken(ctx, tok.ID)
+	if !after.LastUsedAt.Equal(*before.LastUsedAt) {
+		t.Error("an ordinary use within the interval wrote")
+	}
+	// At most 16 networks, the newest kept.
+	for i := range 20 {
+		use(fmt.Sprintf("10.0.%d.1", i), fmt.Sprintf("10.0.%d.0/24", i))
+	}
+	got, _ = s.GetToken(ctx, tok.ID)
+	if len(got.KnownNetworks) != 16 || got.KnownNetworks[15] != "10.0.19.0/24" || got.KnownNetworks[0] != "10.0.4.0/24" {
+		t.Errorf("known networks = %v", got.KnownNetworks)
+	}
+	// A revoked key records nothing.
+	if err := s.RevokeToken(ctx, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ch := use("203.0.113.1", "203.0.113.0/24", iam.UseNewNetwork); len(ch.Reasons) != 0 {
+		t.Errorf("revoked = %+v", ch)
 	}
 }

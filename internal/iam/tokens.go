@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,12 +215,12 @@ func (s *Store) CreateCIToken(ctx context.Context, userID int64, name string, re
 
 //nolint:gosec // G101: column names, not credentials.
 const tokenColumns = `t.id, u.username, t.name, t.hint, t.repositories, t.read_only, t.origin, t.expires_at,
-	t.created_at, t.last_used_at, coalesce(t.last_used_ip, ''), t.user_id`
+	t.created_at, t.last_used_at, coalesce(t.last_used_ip, ''), t.known_networks, t.user_id`
 
 func scanToken(row pgx.Row) (*Token, error) {
 	var t Token
 	err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Hint, &t.Repositories, &t.ReadOnly, &t.Origin, &t.ExpiresAt,
-		&t.CreatedAt, &t.LastUsedAt, &t.LastUsedIP, &t.userID)
+		&t.CreatedAt, &t.LastUsedAt, &t.LastUsedIP, &t.KnownNetworks, &t.userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("token %w", ErrNotFound)
 	}
@@ -337,12 +338,82 @@ func (s *Store) ResolveToken(ctx context.Context, secret string) (*Token, *User,
 	return t, u, nil
 }
 
-// TouchToken records a key's use, at most once a minute per key unless the client address changed.
-func (s *Store) TouchToken(ctx context.Context, id int64, ip string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE tokens SET last_used_at = now(), last_used_ip = $2
-		WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute'
-			OR last_used_ip IS DISTINCT FROM $2)`, id, ip)
-	return err
+// Reasons a key's use is a use pattern change.
+const (
+	// UseNewNetwork is a use from a network none of the key's recent uses came from.
+	UseNewNetwork = "new-network"
+	// UseIdle is the first use after the key was idle for a long time.
+	UseIdle = "idle"
+)
+
+// maxKnownNetworks is how many networks of recent uses a key remembers.
+const maxKnownNetworks = 16
+
+// TokenUse is one use of a key, for RecordTokenUse.
+type TokenUse struct {
+	IP string
+	// Network is the network of IP that use patterns compare, e.g. 192.0.2.0/24.
+	Network string
+	// Reasons are the changes the caller expects from the key it read: UseNewNetwork, UseIdle. Empty for an
+	// ordinary use.
+	Reasons []string
+	// Interval skips an ordinary use's write if the key was recorded as used from the same address less than this
+	// long ago (by another node).
+	Interval time.Duration
+	// IdleAfter is the idle time that makes a use a change; 0 means never.
+	IdleAfter time.Duration
+}
+
+// TokenUseChange is a use pattern change RecordTokenUse found, with the key's state before the use.
+type TokenUseChange struct {
+	// Reasons is empty when the use changed nothing, including when another node recorded the change first.
+	Reasons       []string
+	LastUsedAt    *time.Time
+	LastUsedIP    string
+	KnownNetworks []string
+}
+
+// appendNetwork adds $3 to a key's known networks unless it is there, keeping the newest maxKnownNetworks.
+var appendNetwork = fmt.Sprintf(`CASE WHEN $3 = ANY(t.known_networks) THEN t.known_networks
+	ELSE (t.known_networks || $3::text)[greatest(1, cardinality(t.known_networks) + 2 - %d):] END`, maxKnownNetworks)
+
+// RecordTokenUse records a key's use: when and from which address it was last used, and the networks of its recent
+// uses. An ordinary use (no Reasons) is one conditional update, skipped when the key was recorded from the same
+// address within the interval. A use the caller expects to change the pattern locks the key's row and compares
+// with the stored state, so that of several nodes seeing the same change, exactly one reports it. The first use of
+// a key is not a change: it has no known networks and no last use yet.
+func (s *Store) RecordTokenUse(ctx context.Context, id int64, use TokenUse) (TokenUseChange, error) {
+	if len(use.Reasons) == 0 {
+		_, err := s.pool.Exec(ctx, `UPDATE tokens t SET last_used_at = now(), last_used_ip = $2, known_networks = `+appendNetwork+`
+			WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - make_interval(secs => $4)
+				OR last_used_ip IS DISTINCT FROM $2 OR NOT ($3 = ANY(known_networks)))`,
+			id, use.IP, use.Network, use.Interval.Seconds())
+		return TokenUseChange{}, err
+	}
+	var (
+		ch   TokenUseChange
+		now  time.Time
+		next []string
+	)
+	err := s.pool.QueryRow(ctx, `WITH old AS (
+			SELECT id, last_used_at, coalesce(last_used_ip, '') AS ip, known_networks FROM tokens WHERE id = $1 FOR UPDATE)
+		UPDATE tokens t SET last_used_at = now(), last_used_ip = $2, known_networks = `+appendNetwork+`
+		FROM old WHERE t.id = old.id
+		RETURNING old.last_used_at, old.ip, old.known_networks, t.known_networks, now()`,
+		id, use.IP, use.Network).Scan(&ch.LastUsedAt, &ch.LastUsedIP, &ch.KnownNetworks, &next, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ch, nil // revoked meanwhile
+	}
+	if err != nil {
+		return ch, err
+	}
+	if len(ch.KnownNetworks) > 0 && !slices.Contains(ch.KnownNetworks, use.Network) && slices.Contains(use.Reasons, UseNewNetwork) {
+		ch.Reasons = append(ch.Reasons, UseNewNetwork)
+	}
+	if use.IdleAfter > 0 && ch.LastUsedAt != nil && now.Sub(*ch.LastUsedAt) >= use.IdleAfter && slices.Contains(use.Reasons, UseIdle) {
+		ch.Reasons = append(ch.Reasons, UseIdle)
+	}
+	return ch, nil
 }
 
 // Sessions.

@@ -181,12 +181,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Auth = auth.NewService(a.IAM, auth.Options{
 		Directory:          directory,
 		SSOInactivityLimit: cfg.Auth.Tokens.SSOInactivityLimit,
-		BootstrapToken:     cfg.Auth.BootstrapToken,
-		TrustProxyHeaders:  cfg.Server.TrustProxyHeaders,
-		Audit:              a.Audit,
-		SessionTTL:         cfg.Auth.SessionTTL,
-		SecureCookies:      strings.HasPrefix(cfg.Server.PublicURL, "https://"),
-		Logger:             log,
+		KeyUse: auth.KeyUseOptions{Interval: cfg.Auth.KeyUse.WriteInterval, IdleAfter: time.Duration(cfg.Auth.KeyUse.IdleAfter),
+			NewNetwork: cfg.Auth.KeyUse.NewNetwork, IPv4Prefix: cfg.Auth.KeyUse.IPv4Prefix, IPv6Prefix: cfg.Auth.KeyUse.IPv6Prefix},
+		BootstrapToken:    cfg.Auth.BootstrapToken,
+		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
+		Audit:             a.Audit,
+		SessionTTL:        cfg.Auth.SessionTTL,
+		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:            log,
 	})
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")

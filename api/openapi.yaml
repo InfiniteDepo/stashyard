@@ -1859,6 +1859,7 @@ components:
         createdAt: {type: string, format: date-time}
         lastUsedAt: {type: string, format: date-time}
         lastUsedIP: {type: string}
+        knownNetworks: {type: array, items: {type: string}, description: "Networks of the key's last 16 uses, oldest first, e.g. 192.0.2.0/24; a use from another one is audited as token.use-pattern"}
     TrustRule:
       type: object
       required: [issuer, audience, claims, serviceAccount]
