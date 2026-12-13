@@ -1,0 +1,8 @@
+path,purl,status,advisory,aliases,severity,fixed,counted,exception,summary,malicious
+'@scope/b/-/b-2.0.0.tgz,pkg:npm/%40scope/b@2.0.0,failed,CVE-2024-0001,GHSA-aaaa-bbbb-cccc,critical,1.0.1 2.0.1,true,,"Prototype <pollution> & ""escape""",false
+'@scope/b/-/b-2.0.0.tgz,pkg:npm/%40scope/b@2.0.0,failed,CVE-2024-0002,,high,,true,,"'=HYPERLINK(""http://192.0.2.1"")",false
+a/-/a-1.0.0.tgz,pkg:npm/a@1.0.0,excepted,CVE-2024-0001,GHSA-aaaa-bbbb-cccc,critical,1.0.1 2.0.1,false,1,"Prototype <pollution> & ""escape""",false
+a/-/a-1.0.0.tgz,pkg:npm/a@1.0.0,excepted,GHSA-low0-low0-low0,,low,,false,,Low impact,false
+a/-/a-1.0.1.tgz,pkg:npm/a@1.0.1,clean,GHSA-low0-low0-low0,,low,,false,,Low impact,false
+c/-/c-1.0.0.tgz,pkg:npm/c@1.0.0,pending,,,,,,,,
+"d/-/d ""quoted"" é.tgz",pkg:npm/d@3.0.0,clean,,,,,,,,

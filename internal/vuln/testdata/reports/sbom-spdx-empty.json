@@ -1,0 +1,15 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "created": "2026-03-04T05:06:07Z",
+    "creators": [
+      "Tool: stashyard-1.2.3"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentNamespace": "https://stashyard.invalid/spdx/empty//2026-03-04T05:06:07Z",
+  "name": "stashyard-repository-empty",
+  "packages": [],
+  "relationships": [],
+  "spdxVersion": "SPDX-2.3"
+}
