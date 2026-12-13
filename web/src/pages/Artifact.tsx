@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiPath, api, artifactURL, qs, request } from "../api";
-import { Await, Badge, Empty, Notice, Page, Table, confirmed } from "../components";
+import { Badge, SeverityChip } from "../chips";
+import { Await, Empty, Notice, Page, Table, confirmed } from "../components";
 import { bytes, date, purlScopes, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { Artifact, Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
-import { severityKind } from "./RepoSecurity";
-import { requestLink } from "./Security";
+import { Properties } from "./Properties";
+import { maliciousIds, requestLink } from "./Security";
 
 export function ArtifactPage({ name }: { name: string }) {
   const { query } = useLocation();
@@ -143,6 +144,14 @@ export function ArtifactPage({ name }: { name: string }) {
                 {a.downloadCount.toLocaleString()}, last {relative(a.lastDownloadedAt)}
               </dd>
             </dl>
+            <h2>Properties</h2>
+            <Properties
+              repo={name}
+              path={path}
+              artifact={a}
+              editable={!!rp.data && rp.data.kind !== "virtual"}
+              onSaved={art.reload}
+            />
             {a.metadata && Object.keys(a.metadata).length > 0 && (
               <>
                 <h2>Metadata</h2>
@@ -160,11 +169,17 @@ export function ArtifactPage({ name }: { name: string }) {
           <>
             <p>
               {d.blocked ? (
-                <Badge kind="danger">blocked</Badge>
+                <Badge tone="danger" icon="shield-exclamation-point">
+                  blocked
+                </Badge>
               ) : d.failed ? (
-                <Badge kind="warn">fails the policy</Badge>
+                <Badge tone="warning" icon="triangle-exclamation-point">
+                  fails the policy
+                </Badge>
               ) : (
-                <Badge kind="ok">passes the policy</Badge>
+                <Badge tone="success" icon="shield-check">
+                  passes the policy
+                </Badge>
               )}{" "}
               Policy mode: {d.mode}.{" "}
               {(d.failed || (d.findings?.length ?? 0) > 0) && (
@@ -198,7 +213,19 @@ export function ArtifactPage({ name }: { name: string }) {
                         {f.aliases && <div className="muted">{f.aliases.join(", ")}</div>}
                       </td>
                       <td>
-                        <Badge kind={severityKind(f.severity)}>{f.severity}</Badge>
+                        <SeverityChip severity={f.severity} />
+                        {f.malicious && (
+                          <>
+                            {" "}
+                            <Badge
+                              tone="danger"
+                              icon="shield-exclamation-point"
+                              title="A known malicious package: only an administrator can accept it"
+                            >
+                              malicious {maliciousIds(f).join(", ")}
+                            </Badge>
+                          </>
+                        )}
                       </td>
                       <td>{f.fixed?.join(", ") || "no fix known"}</td>
                       <td>

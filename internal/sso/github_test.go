@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
 // fakeGitHub is a GitHub OAuth app endpoint and the REST API calls a sign-in makes, as GitHub Enterprise Server
@@ -42,6 +46,8 @@ type fakeGitHub struct {
 	// accounts maps a login to the account id GET /users/{login} returns now.
 	accounts map[string]int64
 	lookups  int
+	// dead makes the API refuse the access token (revoked by the user); down makes it fail with 503.
+	dead, down bool
 }
 
 const githubToken = "gho_fake_access_token"
@@ -81,7 +87,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	})
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request) any) {
 		mux.HandleFunc("GET /api/v3"+path, func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "Bearer "+githubToken {
+			f.mu.Lock()
+			dead, down := f.dead, f.down
+			f.mu.Unlock()
+			if down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer "+githubToken || dead {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -487,5 +500,246 @@ func TestGitHubAllowedUsersUnresolved(t *testing.T) {
 	p.mu.Unlock()
 	if code, body := gh.login(t, h); code != http.StatusOK {
 		t.Errorf("after resolving: %d %s", code, body)
+	}
+}
+
+// TestGitHubMembershipCheck (issue #51): with membershipCheck, a sign-in keeps the OAuth token, sealed, instead of
+// revoking it; the hourly check confirms users who still pass the allowed lists, and rejects (and revokes the token
+// of) users who left the allowed organization or revoked the token. GitHub being down changes nothing, so the
+// inactivity limit applies. Signing in again clears the rejection.
+func TestGitHubMembershipCheck(t *testing.T) {
+	gh := newFakeGitHub(t)
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedOrganizations: []string{"example-org"}, MembershipCheck: true}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.user = map[string]any{"id": 4242, "login": "octo-cat", "name": "Octo Cat"}
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.orgs = []string{"example-org"}
+	revoked := func() int {
+		gh.mu.Lock()
+		defer gh.mu.Unlock()
+		return gh.revoked
+	}
+	user := func() *iam.User {
+		t.Helper()
+		u, err := h.store.GetUser(ctx, "octo-cat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	stored := func() *iam.RefreshToken {
+		t.Helper()
+		tok, err := h.store.GetRefreshToken(ctx, user().ID)
+		if errors.Is(err, iam.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	check := func() []Rejection {
+		t.Helper()
+		r, err := h.sso.CheckRefreshTokens(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	signIn := func() {
+		t.Helper()
+		if code, body := gh.login(t, h); code != http.StatusOK {
+			t.Fatalf("login: %d %s", code, body)
+		}
+	}
+
+	signIn()
+	if !h.sso.RefreshCheckEnabled() {
+		t.Error("check not enabled")
+	}
+	tok := stored()
+	if tok == nil || tok.Provider != "github:gh" || strings.Contains(tok.Sealed, githubToken) || tok.ExternalID != "4242" {
+		t.Fatalf("stored token = %+v", tok)
+	}
+	if revoked() != 0 {
+		t.Error("the kept token was revoked")
+	}
+
+	// Still a member: confirmed.
+	if _, err := h.store.Pool().Exec(ctx, `UPDATE users SET idp_confirmed_at = now() - interval '10 days',
+		last_login_at = now() - interval '10 days', created_at = now() - interval '10 days'`); err != nil {
+		t.Fatal(err)
+	}
+	if r := check(); len(r) != 0 {
+		t.Errorf("member rejected: %+v", r)
+	}
+	if u := user(); u.IdPConfirmedAt == nil || time.Since(*u.IdPConfirmedAt) > time.Minute || u.IdPRejectedAt != nil {
+		t.Errorf("member not confirmed: %+v", u)
+	}
+
+	// GitHub down: nothing changes, and the user is not confirmed, so the inactivity limit still counts.
+	if _, err := h.store.Pool().Exec(ctx, `UPDATE users SET idp_confirmed_at = now() - interval '10 days',
+		last_login_at = now() - interval '10 days', created_at = now() - interval '10 days'`); err != nil {
+		t.Fatal(err)
+	}
+	gh.mu.Lock()
+	gh.down = true
+	gh.mu.Unlock()
+	if r := check(); len(r) != 0 || stored() == nil {
+		t.Errorf("GitHub down: %+v", r)
+	}
+	if u := user(); u.IdPRejectedAt != nil || time.Since(*u.IdPConfirmedAt) < 9*24*time.Hour {
+		t.Errorf("GitHub down changed the user: %+v", u)
+	}
+	if why := user().KeyBlock(5*24*time.Hour, time.Now()); why == "" {
+		t.Error("the inactivity limit does not apply while GitHub is down")
+	}
+	gh.mu.Lock()
+	gh.down = false
+	gh.mu.Unlock()
+
+	// Removed from the allowed organization: rejected, the token revoked and forgotten.
+	gh.orgs = []string{"other-org"}
+	r := check()
+	if len(r) != 1 || r[0].Username != "octo-cat" || r[0].Provider != "github:gh" ||
+		!strings.Contains(r[0].Reason, "not a member of an allowed GitHub organization") {
+		t.Fatalf("rejections = %+v", r)
+	}
+	if u := user(); u.IdPRejectedAt == nil || u.KeyBlock(0, time.Now()) == "" {
+		t.Errorf("rejected user's keys still work: %+v", u)
+	}
+	if stored() != nil || revoked() != 1 {
+		t.Errorf("after rejection: stored %+v, revoked %d", stored(), revoked())
+	}
+	if r := check(); len(r) != 0 {
+		t.Errorf("rejected twice: %+v", r)
+	}
+
+	// Back in the organization, signing in clears the mark; a token revoked at GitHub is a rejection too.
+	gh.orgs = []string{"example-org"}
+	signIn()
+	if u := user(); u.IdPRejectedAt != nil || stored() == nil {
+		t.Errorf("after signing in again: %+v", u)
+	}
+	gh.mu.Lock()
+	gh.dead = true
+	gh.mu.Unlock()
+	if r := check(); len(r) != 1 || r[0].Reason != "the GitHub token was revoked" {
+		t.Errorf("revoked token: %+v", r)
+	}
+
+	// Turning the check off forgets the stored tokens at the next run.
+	gh.mu.Lock()
+	gh.dead = false
+	gh.mu.Unlock()
+	signIn()
+	h.sso.github["gh"].cfg.MembershipCheck = false
+	if h.sso.RefreshCheckEnabled() {
+		t.Error("check still enabled")
+	}
+	if r := check(); len(r) != 0 || stored() != nil {
+		t.Errorf("check off: %+v, stored %+v", r, stored())
+	}
+	// Without the check, the token is revoked right after sign-in.
+	before := revoked()
+	signIn()
+	if revoked() != before+1 || stored() != nil {
+		t.Errorf("without the check: revoked %d -> %d, stored %+v", before, revoked(), stored())
+	}
+
+	// The check needs secrets.key.
+	if _, err := New(Options{PublicURL: "https://registry.example.org", Key: []byte(strings.Repeat("k", 32)), Store: h.store},
+		nil, nil, []GitHubConfig{cfg}); err == nil || !strings.Contains(err.Error(), "membershipCheck needs secrets.key") {
+		t.Errorf("without secrets: %v", err)
+	}
+}
+
+// TestGitHubMembershipCheckUnresolvedUser: after a restart in which an allowedUsers login could not be resolved
+// (GitHub rate limits anonymous lookups), the membership check must not reject the users that login admits: not
+// knowing is a failed check, which leaves the inactivity limit to apply. Once the login resolves, they are confirmed.
+func TestGitHubMembershipCheckUnresolvedUser(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.accounts = map[string]int64{"example-user": 4242}
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedUsers: []string{"example-user"}, MembershipCheck: true}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.user = map[string]any{"id": 4242, "login": "example-user"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("login: %d %s", code, body)
+	}
+
+	// A restart while GitHub refuses anonymous lookups: the login is unresolved again.
+	p := h.sso.github["gh"]
+	gh.mu.Lock()
+	gh.accounts = nil
+	gh.mu.Unlock()
+	p.mu.Lock()
+	p.users[0].id, p.resolved = 0, time.Time{}
+	p.mu.Unlock()
+	if _, err := h.store.Pool().Exec(ctx, `UPDATE users SET idp_confirmed_at = now() - interval '10 days'`); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("github:gh"))
+	r, err := h.sso.CheckRefreshTokens(ctx)
+	if err != nil || len(r) != 0 {
+		t.Fatalf("unresolved login rejected its user: %+v %v", r, err)
+	}
+	u, _ := h.store.GetUser(ctx, "example-user")
+	if u.IdPRejectedAt != nil || time.Since(*u.IdPConfirmedAt) < 9*24*time.Hour {
+		t.Errorf("unresolved check changed the user: %+v", u)
+	}
+	if got := testutil.ToFloat64(metrics.IdPRefreshFailures.WithLabelValues("github:gh")); got != before+1 {
+		t.Errorf("failures %v -> %v, want one more", before, got)
+	}
+
+	// GitHub answers again: the login resolves and the user is confirmed.
+	gh.mu.Lock()
+	gh.accounts = map[string]int64{"example-user": 4242}
+	gh.mu.Unlock()
+	p.mu.Lock()
+	p.resolved = time.Time{}
+	p.mu.Unlock()
+	if r, err := h.sso.CheckRefreshTokens(ctx); err != nil || len(r) != 0 {
+		t.Fatalf("after resolving: %+v %v", r, err)
+	}
+	u, _ = h.store.GetUser(ctx, "example-user")
+	if u.IdPConfirmedAt == nil || time.Since(*u.IdPConfirmedAt) > time.Minute {
+		t.Errorf("not confirmed after resolving: %+v", u)
+	}
+}
+
+// TestGitHubMembershipCheckFailedSignIn: when a sign-in fails after the token exchange (here, a disabled account),
+// the token is revoked rather than kept or left valid at GitHub.
+func TestGitHubMembershipCheckFailedSignIn(t *testing.T) {
+	gh := newFakeGitHub(t)
+	cfg := GitHubConfig{Name: "gh", ClientID: "stashyard-app", ClientSecret: "app-secret", URL: gh.URL,
+		AllowedOrganizations: []string{"example-org"}, MembershipCheck: true}
+	h := newHarness(t, gh.Client(), nil, nil, cfg)
+	ctx := context.Background()
+	gh.user = map[string]any{"id": 4242, "login": "octo-cat"}
+	gh.emails = []map[string]any{{"email": "owner@example.com", "primary": true, "verified": true}}
+	gh.orgs = []string{"example-org"}
+	if code, body := gh.login(t, h); code != http.StatusOK {
+		t.Fatalf("login: %d %s", code, body)
+	}
+	disabled := true
+	if _, err := h.store.UpdateUser(ctx, "octo-cat", iam.UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	gh.mu.Lock()
+	before := gh.revoked
+	gh.mu.Unlock()
+	if code, _ := gh.login(t, h); code != http.StatusUnauthorized {
+		t.Fatalf("disabled account signed in: %d", code)
+	}
+	gh.mu.Lock()
+	after := gh.revoked
+	gh.mu.Unlock()
+	if after != before+1 {
+		t.Errorf("revocations %d -> %d, want the failed sign-in's token revoked", before, after)
 	}
 }

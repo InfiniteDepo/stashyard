@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# pip-audit, for make pip-audit and the Vulnerability scan workflow. After changing this file, run make pip-audit-lock
+# to regenerate requirements-audit.txt with hashes.
+pip-audit==2.10.1

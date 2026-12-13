@@ -13,7 +13,7 @@ LDFLAGS  := -s -w \
 
 export CGO_ENABLED ?= 0
 
-.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check vulncheck check clean help
+.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check vulncheck pip-audit pip-audit-lock check clean help
 
 all: check build ## Run all checks, then build
 
@@ -38,7 +38,7 @@ run: build ## Build and run a node on :8080
 	./$(BIN) serve
 
 test: ## Run unit tests with the race detector
-	CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+	CGO_ENABLED=1 $(GO) test -race -timeout 25m -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
 
 cover: test ## Show test coverage per function
 	$(GO) tool cover -func=coverage.out
@@ -55,8 +55,26 @@ vet: ## Run go vet
 license-check: ## Check SPDX license headers
 	./scripts/check-license-headers.sh
 
-vulncheck: ## Check dependencies for known vulnerabilities
-	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
+# Pinned; the go command checks the module against the Go checksum database.
+GOVULNCHECK_VERSION := v1.11.0
+
+vulncheck: ## Fail on reachable known vulnerabilities in the Go module (exceptions: .github/vuln-exceptions.toml)
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -format json ./... > govulncheck.json
+	scripts/vuln-gate.py govulncheck govulncheck.json
+
+# pip-audit exits 1 both on findings and on errors, so the gate decides: it fails on a missing or partial report.
+pip-audit: ## Fail on known vulnerabilities in the Python tooling (pip install --require-hashes -r requirements-audit.txt)
+	rm -f pip-audit-docs.json pip-audit-tools.json
+	-pip-audit --strict --progress-spinner off -f json -o pip-audit-docs.json --require-hashes -r requirements-docs.lock
+	-pip-audit --strict --progress-spinner off -f json -o pip-audit-tools.json --require-hashes -r requirements-audit.txt
+	scripts/vuln-gate.py pip-audit pip-audit-docs.json pip-audit-tools.json
+
+pip-audit-lock: ## Regenerate requirements-audit.txt (with hashes) from requirements-audit.in, in a container
+	docker run --rm -e CUSTOM_COMPILE_COMMAND="make pip-audit-lock" -v "$(CURDIR):/src" -w /src python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 sh -euc '\
+		pip install -q --root-user-action=ignore pip-tools==7.7.0 && \
+		pip-compile -q --generate-hashes --strip-extras --allow-unsafe --no-emit-index-url \
+			-o requirements-audit.txt requirements-audit.in && \
+		sed -i "1i # SPDX-License-Identifier: Apache-2.0" requirements-audit.txt'
 
 check: vet lint license-check test web-check ## Run the checks CI runs
 
@@ -84,7 +102,7 @@ services: ## Start PostgreSQL, Garage (S3) and Azurite for integration tests
 	@test/services/up.sh > .test-services.env && echo "wrote .test-services.env; run: . ./.test-services.env"
 
 test-integration: services ## Run all tests including integration tests against real services
-	set -a && . ./.test-services.env && set +a && CGO_ENABLED=1 $(GO) test -race -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
+	set -a && . ./.test-services.env && set +a && CGO_ENABLED=1 $(GO) test -race -timeout 25m -coverpkg=./internal/...,./cmd/... -coverprofile=coverage.out ./...
 
 compose-up: ## Start the two-node docker compose stack on :8080 (with the test upstream)
 	docker compose -f deploy/compose/docker-compose.yml --profile test up -d --build --wait
@@ -162,7 +180,7 @@ e2e-down: ## Stop the browser-test stack and delete its volumes
 
 .PHONY: docs docs-serve release-snapshot
 
-docs: ## Build the docs site into site/ with mkdocs --strict (pip install -r requirements-docs.txt)
+docs: ## Build the docs site into site/ with mkdocs --strict (pip install --require-hashes -r requirements-docs.lock)
 	mkdocs build --strict
 
 docs-serve: ## Serve the docs site with live reload on :8000

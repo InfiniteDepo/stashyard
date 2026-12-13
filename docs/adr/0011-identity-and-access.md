@@ -42,12 +42,20 @@ node at once.
 
 ## Consequences
 
-- Every request with credentials costs one indexed query for the session or key and its owner. Key "last used"
-  updates are throttled to once a minute per key.
-- Not yet implemented, tracked against §7: LDAP/Active Directory sign-in, the expiry reminder emails and portal
-  banners (they need the portal and mail settings), the "set me up" page (portal and formats areas), and SCIM
-  (phase 2). A user removed in the identity provider keeps working keys until an admin disables them, because OIDC
-  and SAML only tell Stashyard about users when they sign in; SCIM or LDAP sync will close that gap.
+- Every request with credentials costs one indexed query for the session or key and its owner. Recording a key's
+  use (last used, from which network) happens in the background, at most once per key per minute on each node,
+  plus once per new network; use pattern changes (a new network, use after a long idle period) are audited.
+- Not implemented when this record was accepted, tracked against §7: LDAP/Active Directory sign-in, the expiry
+  reminder emails and portal banners, the "set me up" page, and SCIM (phase 2). A user removed in the identity
+  provider kept working keys until an admin disabled them, because OIDC and SAML only tell Stashyard about users
+  when they sign in.
+- Update: LDAP and Active Directory sign-in with an hourly directory sync, GitHub sign-in, expiry reminders (portal
+  banner, and email with `smtp`), the "set me up" page, per-group default and maximum key lifetimes, and artifact
+  properties (the `annotate` action, see [artifact properties](../properties.md)) have since shipped. The
+  removed-user gap is narrowed by the LDAP sync, OIDC token refresh checks (`refreshCheck`), GitHub membership
+  checks (`membershipCheck`) and an inactivity limit on SSO and LDAP users' keys (see
+  [configuration](../configuration.md#users-api-keys-and-permissions)). For SAML, and for OIDC and GitHub providers
+  without those checks, Stashyard learns of a removal only at sign-in. SCIM is still phase 2.
 - Follow-up: a group's `externalNames` are not bound to an identity provider, so with several providers a group
   name asserted by one provider also maps for the others. Bind mappings to a provider before supporting
   identity providers that different organizations control.

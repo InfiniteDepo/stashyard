@@ -140,7 +140,7 @@ func (a *api) createToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: %s is disabled", iam.ErrInvalid, owner.Username))
 		return
 	}
-	secret, t, err := a.IAM.CreateToken(r.Context(), owner.ID, in.NewToken, a.Tokens, "api")
+	secret, t, err := a.IAM.CreateToken(r.Context(), owner.ID, in.NewToken, a.Tokens(), "api")
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -191,7 +191,7 @@ func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: a scoped or CI key can rotate only itself; sign in or use an unrestricted key", auth.ErrForbidden))
 		return
 	}
-	secret, nt, err := a.IAM.RotateToken(r.Context(), t.ID, a.Tokens)
+	secret, nt, err := a.IAM.RotateToken(r.Context(), t.ID, a.Tokens())
 	if err != nil {
 		a.fail(w, err)
 		return

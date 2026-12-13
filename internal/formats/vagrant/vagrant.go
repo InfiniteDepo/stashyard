@@ -43,9 +43,6 @@ const dirMeta = "_vagrant"
 // maxVirtualDepth bounds nesting of virtual repositories (and breaks cycles).
 const maxVirtualDepth = 5
 
-// versionOrder is the ordering box versions follow (vagrant compares them with Gem::Version).
-const versionOrder = "RubyGems"
-
 var (
 	// nameRE is an organization or box name.
 	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

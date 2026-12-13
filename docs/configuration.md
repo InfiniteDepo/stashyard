@@ -59,11 +59,17 @@ auth:
     password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
   bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
-  tokens:                         # API key policy (groups can raise maxLifetime with tokenMaxLifetime)
+  tokens:                         # API key policy, editable at run time; groups override both lifetimes (see "API key lifetimes")
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
     ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
+  keyUse:                         # audit API key use pattern changes; see "API key use patterns"
+    newNetwork: true              # STASHYARD_KEY_USE_NEW_NETWORK: a use from a network none of the key's last 16 was
+    idleAfter: 30d                # STASHYARD_KEY_USE_IDLE_AFTER: the first use after this long idle; 0 turns it off
+    ipv4Prefix: 24                # network sizes compared (8-32 and 16-128)
+    ipv6Prefix: 64
+    writeInterval: 1m             # STASHYARD_KEY_USE_WRITE_INTERVAL: one "last used" write per key per interval per node
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
@@ -127,7 +133,7 @@ remote:
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
   maxLFSObjectSize: 107374182400   # STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE: bytes (100 GiB); caps a Git LFS object from an upstream
 vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities.md)
-  policy:                         # global policy; repositories override parts of it
+  policy:                         # global policy; repositories override parts of it; editable at run time
     mode: block                   # STASHYARD_VULN_MODE: block, report-only, off
     severities: [critical, high]  # STASHYARD_VULN_SEVERITIES (comma-separated)
     fixedOnly: null               # null: true for remote repositories, false otherwise
@@ -137,7 +143,7 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
   osv:
     url: https://osv-vulnerabilities.storage.googleapis.com   # STASHYARD_OSV_URL: OSV export base, a mirror,
                                   # file:///dir for air-gapped installs, or empty to only import through the API
-    feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: all supported)
+    feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: every format's)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
   trivy:                          # container image scans (docs/vulnerabilities.md#container-images)
     path: ""                      # STASHYARD_TRIVY_PATH: the trivy executable; empty turns image scans off
@@ -199,11 +205,65 @@ repository sets `anonymousRead: true`. Grant access with permission targets (`/a
 `stashyard admin permissions put`, or [config as code](config-as-code.md)). Actions are `read`, `annotate`,
 `deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`.
 
+### API key lifetimes
+
+A key expires when its creator says (`expiresAt` or `expiresIn`), up to the creator's maximum lifetime, or after
+their default lifetime when they do not say. Both come from the global policy (`auth.tokens.maxLifetime` and
+`defaultLifetime`, one year each by default) unless a group overrides them with `tokenMaxLifetime` and
+`tokenDefaultLifetime` (portal Groups page, `stashyard admin groups put -token-max-lifetime 90d
+-token-default-lifetime 30d`, or [config as code](config-as-code.md)):
+
+1. The groups that count are the user's groups, manual and from single sign-on, and for a service account its owner
+   group.
+2. Maximum: the largest `tokenMaxLifetime` among those groups, if any sets one; otherwise the global maximum. A group
+   can lower the maximum as well as raise it.
+3. Default: the largest `tokenDefaultLifetime` among those groups, if any sets one; otherwise the global default.
+4. The default is capped at the maximum. A group's own default may not exceed its own maximum.
+
+For example, with the global values of 365 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
+(`tokenDefaultLifetime: 30d`) may choose up to 90 days and gets 30 days by default. Non-expiring keys follow
+`allowNonExpiring` only. Changing a group's lifetimes affects keys created afterwards, not existing ones.
+
 API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
 date, whichever node sends it; a key created with a lifetime shorter than a threshold gets no reminder for it, and
 rotating a key renews its expiry and its reminders. Users need an email address (set by an admin, or from single
 sign-on or LDAP) to get email. A node looks for due reminders every hour.
+
+### API key use patterns
+
+Each key records when it was last used, from which address, and the networks of its last 16 uses (IPv4 /24 and IPv6
+/64 by default; admins see them in `GET /api/v1/admin/tokens` and `GET /api/v1/tokens`). A change in how a key is
+used gets a `token.use-pattern` entry in the audit log, with the key's owner as actor and target, the client
+address, and in `details` the key (`token`, `name`), the `reasons` and the key's previous state:
+
+- `new-network`: the key was used from a network none of its last 16 uses came from (`network`, `knownNetworks`,
+  `lastUsedIP`). A key's first use only records its network.
+- `idle`: the key was used after being idle for `auth.keyUse.idleAfter` (30 days by default; `lastUsedAt`,
+  `idleFor`).
+
+Find them with `GET /api/v1/audit?action=token.use-pattern` or the portal's audit log. Recording use costs requests
+nothing: each node keeps in memory when it last recorded each key and from which network, and writes to the
+database in the background, at most once per key per `writeInterval` (one minute) plus once for each new network.
+When several nodes see the same change at once, the database decides, so it is audited once.
+
+**What is kept, and for how long.** These are personal data in many jurisdictions; plan retention accordingly.
+
+| Data | Where | Kept until |
+| --- | --- | --- |
+| A key's last client address (`lastUsedIP`) and last use time | `tokens` | the key is revoked, or 30 days after it expires |
+| The networks of a key's last 16 uses (`knownNetworks`, e.g. `192.0.2.0/24`) | `tokens` | the same; older networks drop out as new ones are added |
+| The client address of every audited action, including `token.use-pattern` | `audit_log` (`ip`) | never deleted by Stashyard |
+| A use pattern change's details: network, `knownNetworks`, `lastUsedIP`, `lastUsedAt`, `idleFor` | `audit_log` (`details`) | never deleted by Stashyard |
+| A portal session's client address and user agent | `sessions` | the session ends or expires |
+| Which networks a node recently recorded each key's use from | each node's memory | one `writeInterval`; lost on restart |
+
+The audit log is append-only: Stashyard never deletes from it, so its entries, with their addresses, stay until you
+remove them. Export it (`GET /api/v1/audit?format=jsonl`) to your archive and delete old rows from `audit_log`
+directly in PostgreSQL if your retention policy requires it. Smaller `ipv4Prefix` and `ipv6Prefix` values make
+`knownNetworks` and the audited networks less precise; they do not change `lastUsedIP` or the audit `ip`. With
+`newNetwork: false` and `idleAfter: 0`, no `token.use-pattern` entries are written, though keys still record their
+networks.
 
 ## Single sign-on
 
@@ -253,6 +313,7 @@ auth:
       allowedTeams: [example-org/platform]  # only members of one of these teams; with both, both apply
       allowedUsers: ["example-user:4242"] # these accounts too, by numeric id: <login>:<id>, or <login> to resolve
       allowAnyAccount: false              # on github.com, required (true) to run with no list
+      membershipCheck: false              # keep the OAuth token and re-check the lists hourly (needs secrets.key)
 ```
 
 Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
@@ -261,7 +322,8 @@ username is the GitHub login at the first sign-in. The email address is the acco
 an account without one cannot sign in, and the public profile address is never used. On github.com, where anyone
 can create an account, a provider with none of `allowedOrganizations`, `allowedTeams` and `allowedUsers` refuses
 to start unless `allowAnyAccount: true` is set. An account that fails the lists is refused before a Stashyard user
-is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs.
+is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs, unless
+`membershipCheck` is on (see "Users removed at the identity provider").
 
 Only allowed organizations and teams map to groups, and under the provider's own prefix, because anyone can create
 a GitHub organization of any name: `github:<provider>:<org>` for a member of an organization in
@@ -305,23 +367,34 @@ A removed user cannot sign in again, but API keys do not go through the provider
   error) is logged and counted in `stashyard_idp_refresh_failures_total`; it does not confirm the user, so if
   refreshes keep failing the inactivity limit below still stops their keys: the check never fails open for good.
   Providers that issue no refresh token are not checked; a warning is logged at sign-in.
+- **GitHub membership check** (`membershipCheck: true` on a GitHub provider): sign-in keeps the user's OAuth token,
+  encrypted with `secrets.key`, instead of revoking it (signing in again replaces and revokes the previous one).
+  Every hour one node reads each user's organizations and teams with their token and applies `allowedOrganizations`,
+  `allowedTeams` and `allowedUsers` as at sign-in. A user who no longer passes them, or whose token GitHub refuses
+  (they revoked the app's authorization, or the account is gone), is rejected: their API keys stop working and
+  their sessions end until they sign in again, and their token is revoked. A user who passes counts as vouched for.
+  GitHub being down, rate limiting or any other error is logged and counted in
+  `stashyard_idp_refresh_failures_total`, and does not confirm the user, so the inactivity limit still applies: the
+  check fails closed. The audit log records a rejection as `user.idp-rejected` by `system`, with the reason. Group
+  memberships still change only at sign-in. Organizations that require SAML single sign-on hide their membership
+  from a token not authorized for them, which reads as having left; authorize the OAuth app for those
+  organizations. Turning the check off forgets the stored tokens at the next run, or at the user's next sign-in.
 - **LDAP directory sync**: the hourly sync disables users the directory reports gone or disabled (see below), and
   vouches for the others.
 - **Inactivity limit** (`auth.tokens.ssoInactivityLimit`, **90 days** by default): the API keys of SSO users (OIDC,
   SAML, GitHub) and LDAP users stop working when nothing has vouched for them for this long: a sign-in, a
-  successful refresh, or the LDAP sync. They work again after the user signs in. Local users and service accounts
+  successful refresh or membership check, or the LDAP sync. They work again after the user signs in. Local users and service accounts
   are not affected. A removed SAML user's keys therefore work for at most 90 days after their last sign-in; set a
   shorter limit to narrow that, or `0` to turn the limit off (not recommended). On upgrade, existing SSO and LDAP
   users count as confirmed at the upgrade, so no one's keys stop at once.
 
-**Remaining gap until SCIM.** For SAML providers, GitHub sign-in, and OIDC providers without `refreshCheck` or
-without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed user's keys keep working
-until the inactivity limit passes (or forever with the limit off), unless an admin disables the user. GitHub users
-are covered by the inactivity limit only: re-checking their organization and team memberships in the hourly job is
-a possible improvement (TODO). With `refreshCheck`, a
-removal can take up to an hour to be noticed, plus however long the provider keeps refresh tokens valid after a
-removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
-gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it, and disable
+**Remaining gap until SCIM.** For SAML providers, GitHub providers without `membershipCheck`, and OIDC providers
+without `refreshCheck` or without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed
+user's keys keep working until the inactivity limit passes (or forever with the limit off), unless an admin
+disables the user. With `refreshCheck` or `membershipCheck`, a removal can take up to an hour to be noticed, plus,
+for OIDC, however long the provider keeps refresh tokens valid after a removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
+gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it and `membershipCheck` for
+GitHub, and disable
 departing users in Stashyard as part of offboarding.
 
 ## LDAP and Active Directory
@@ -680,6 +753,40 @@ failed attempt) and no HTTP proxy is used. To deliver to an internal service, li
 
 All webhook changes and redeliveries are in the audit log (`webhook.create`, `webhook.update`, `webhook.delete`,
 `webhook.redeliver`), with the URL's scheme and host only.
+
+## Settings changed at run time
+
+Two settings can also be changed while the server runs, by an admin in the portal (**System** for the API key
+policy, **Security** for the vulnerability policy), with the API or with [config as code](config-as-code.md):
+
+| Setting | Configuration | API key |
+|---|---|---|
+| Global vulnerability policy | `vulnerabilities.policy` | `vulnerabilityPolicy` |
+| API key policy (`maxLifetime`, `defaultLifetime`, `allowNonExpiring`; `ssoInactivityLimit` stays configuration-only) | `auth.tokens` | `tokenPolicy` |
+
+```sh
+curl -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings
+curl -X PUT -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings/tokenPolicy \
+  -d '{"maxLifetime":"90d","defaultLifetime":"30d","allowNonExpiring":false}'
+curl -X DELETE -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings/tokenPolicy
+```
+
+The configuration gives each setting's default. A value saved this way is stored in PostgreSQL and overrides the
+configuration on every node within moments; changing the configuration file or environment then has no effect
+until the saved value is reset (`DELETE`, or **Reset to configuration** in the portal). The API and the portal show
+where the effective value comes from (`config` or `database`), who saved it and when, and the configured value a
+reset returns to. A node logs at startup which settings are overridden. Every change and reset is recorded in the
+audit log (`settings.update`, `settings.reset`) with the value before and after. A saved value replaces the whole
+setting: send every field. Saving the value already saved changes and records nothing. A setting in the
+[config as code](config-as-code.md) `apply.file` is applied again on every start, replacing a value saved in the
+portal since. Changing a setting does not change existing API keys or past gate decisions.
+
+Every other setting is configuration-only, on purpose. They are infrastructure: the database, storage, listen
+addresses, secrets, single sign-on and LDAP connections, and timeouts. Many are needed before the database can be
+read, a wrong value could lock every admin out or take the server down with no way to fix it from the portal,
+and they belong with the deployment (Helm values, Terraform, the container environment) where they are reviewed
+and versioned with it. Changing one means restarting the nodes; do that one node at a time
+([high availability](#high-availability)).
 
 ## High availability
 

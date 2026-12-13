@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values for the CI install on kind with S3 storage (.github/workflows/ci.yml, ct install): as kind-values.yaml,
+# but with the bundled MinIO in place of Azurite, so the S3 path runs on Kubernetes too.
+image:
+  repository: stashyard
+  tag: ci
+  pullPolicy: Never
+replicaCount: 2
+publicURL: http://localhost:8080
+postgresql:
+  enabled: true
+  persistence:
+    size: 1Gi
+minio:
+  enabled: true
+  persistence:
+    size: 1Gi
+secrets:
+  bootstrapToken: ci-token
+tests:
+  uploadDownload:
+    enabled: true
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+env:
+  STASHYARD_OSV_URL: ""
+  STASHYARD_TRIVY_PATH: ""

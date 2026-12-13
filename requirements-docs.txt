@@ -1,4 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-# The documentation site (mkdocs.yml): pip install -r requirements-docs.txt
+# The documentation site's direct dependencies (mkdocs.yml). CI and local builds install the hashed lock made from
+# this file, with every transitive dependency pinned:
+#   pip install --require-hashes -r requirements-docs.lock
+# After changing this file, regenerate the lock (pip install pip-tools; Python 3.13, as CI uses):
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url \
+#     --output-file requirements-docs.lock requirements-docs.txt
 mkdocs==1.6.1
 mkdocs-material==9.8.2
+# Renders docs/api-reference.md from api/openapi.yaml at build time.
+neoteroi-mkdocs==1.2.0

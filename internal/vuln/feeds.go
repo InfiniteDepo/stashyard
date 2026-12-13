@@ -25,12 +25,6 @@ import (
 // DefaultOSVURL is the public OSV export bucket: <url>/<ecosystem>/all.zip.
 const DefaultOSVURL = "https://osv-vulnerabilities.storage.googleapis.com"
 
-// DefaultFeeds are the OSV ecosystems of the package formats Stashyard serves.
-var DefaultFeeds = []string{
-	"npm", "PyPI", "Maven", "Go", "crates.io", "NuGet", "RubyGems", "Packagist", "Pub", "SwiftURL", "CRAN",
-	"ConanCenter", "Hex", "Debian", "Ubuntu", "Alpine", "AlmaLinux", "Rocky Linux",
-}
-
 // RefreshJobKind is the scheduled job that refreshes advisory feeds.
 const RefreshJobKind = "vuln.refresh"
 

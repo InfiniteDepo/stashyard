@@ -17,6 +17,13 @@ We aim to acknowledge a report within three working days and to agree on a discl
 released as a patch version with a GitHub security advisory and a CVE where one applies; we credit reporters who
 want to be credited.
 
+## Our own dependencies
+
+Every pull request, `main` and a nightly run check our dependencies for known vulnerabilities: govulncheck for the
+Go module (failing on vulnerabilities our code reaches) and pip-audit for the Python tooling, besides a Trivy scan
+of the container image. Exceptions are reviewed and expire; see "Known vulnerabilities in our dependencies" in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Supported versions
 
 Until 1.0, only the latest minor release receives security fixes. From 1.0, the latest two minor releases do.

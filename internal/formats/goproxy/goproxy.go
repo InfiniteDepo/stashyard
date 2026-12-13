@@ -103,6 +103,49 @@ func canonical(v string) bool {
 	return semver.IsValid(base) && semver.Canonical(base) == base
 }
 
+// errNoRoute is a request path that names no module file.
+var errNoRoute = errors.New("no such route")
+
+// request is a module request below a repository: <module>/@v/list, <module>/@latest, or a version's file
+// <module>/@v/<version>.<ext>, whose version and ext ("info", "mod" or "zip") are set.
+type request struct {
+	m                  mod
+	file, version, ext string
+}
+
+// parseRequest reads a module request path (below /go/<repo>/, sumdb/ excluded). Paths that name no module file
+// are errNoRoute; an invalid module path or version is an error saying so.
+func parseRequest(rest string) (request, error) {
+	var escMod, file string
+	if i := strings.Index(rest, "/@v/"); i > 0 {
+		escMod, file = rest[:i], rest[i+len("/@v/"):]
+	} else if m, ok := strings.CutSuffix(rest, "/@latest"); ok && m != "" {
+		escMod, file = m, "@latest"
+	} else {
+		return request{}, errNoRoute
+	}
+	path, err := module.UnescapePath(escMod)
+	if err == nil {
+		err = module.CheckPath(path)
+	}
+	if err != nil {
+		return request{}, errors.New("invalid module path")
+	}
+	req := request{m: mod{path: path, esc: escMod}, file: file}
+	if file == "list" || file == "@latest" {
+		return req, nil
+	}
+	i := strings.LastIndexByte(file, '.')
+	req.ext = file[i+1:]
+	if i <= 0 || !slices.Contains([]string{"info", "mod", "zip"}, req.ext) {
+		return request{}, errNoRoute
+	}
+	if req.version, err = module.UnescapeVersion(file[:i]); err != nil {
+		return request{}, errors.New("invalid version")
+	}
+	return req, nil
+}
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	repoName, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	rp, err := h.svc.Repos.Get(r.Context(), repoName)
@@ -118,24 +161,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.sumdb(w, r, rp, db, p)
 		return
 	}
-	var escMod, file string
-	if i := strings.Index(rest, "/@v/"); i > 0 {
-		escMod, file = rest[:i], rest[i+len("/@v/"):]
-	} else if m, ok := strings.CutSuffix(rest, "/@latest"); ok && m != "" {
-		escMod, file = m, "@latest"
-	} else {
+	req, err := parseRequest(rest)
+	switch {
+	case errors.Is(err, errNoRoute):
 		h.fail(w, fmt.Errorf("%w: %s %s", httpx.ErrNotFound, r.Method, r.URL.Path))
 		return
-	}
-	path, err := module.UnescapePath(escMod)
-	if err == nil {
-		err = module.CheckPath(path)
-	}
-	if err != nil {
-		h.fail(w, fmt.Errorf("%w: invalid module path", httpx.ErrNotFound))
+	case err != nil:
+		h.fail(w, fmt.Errorf("%w: %w", httpx.ErrNotFound, err))
 		return
 	}
-	m := mod{path: path, esc: escMod}
+	m, file, version, ext := req.m, req.file, req.version, req.ext
 	if file == "list" || file == "@latest" {
 		if !get {
 			h.fail(w, fmt.Errorf("%w: %s %s", httpx.ErrMethod, r.Method, r.URL.Path))
@@ -146,16 +181,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			h.latest(w, r, rp, m)
 		}
-		return
-	}
-	ext := file[strings.LastIndexByte(file, '.')+1:]
-	if i := strings.LastIndexByte(file, '.'); i <= 0 || !slices.Contains([]string{"info", "mod", "zip"}, ext) {
-		h.fail(w, fmt.Errorf("%w: %s", httpx.ErrNotFound, r.URL.Path))
-		return
-	}
-	version, err := module.UnescapeVersion(strings.TrimSuffix(file, "."+ext))
-	if err != nil {
-		h.fail(w, fmt.Errorf("%w: invalid version", httpx.ErrNotFound))
 		return
 	}
 	switch {

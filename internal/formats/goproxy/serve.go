@@ -184,12 +184,7 @@ func (h *handler) versions(r *http.Request, rp *repo.Repository, m mod, depth in
 		if err != nil {
 			return nil, false, err
 		}
-		for _, line := range strings.Split(string(b), "\n") {
-			if v := strings.TrimSpace(line); canonical(v) {
-				vs = append(vs, v)
-			}
-		}
-		return vs, true, nil
+		return parseList(b), true, nil
 	case repo.Virtual:
 		members, err := h.members(r, rp, &m, depth)
 		if err != nil {
@@ -252,6 +247,18 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 		b.WriteString(v + "\n")
 	}
 	writeBody(w, r, "text/plain; charset=utf-8", []byte(b.String()))
+}
+
+// parseList reads a version list (@v/list): one version per line; lines that are not canonical versions are
+// left out.
+func parseList(b []byte) []string {
+	var vs []string
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if v := strings.TrimSpace(line); canonical(v) {
+			vs = append(vs, v)
+		}
+	}
+	return vs
 }
 
 // pickLatest is the version @latest names: the highest release, else the highest prerelease, else the highest

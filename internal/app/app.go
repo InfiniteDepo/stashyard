@@ -44,6 +44,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
+	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
@@ -70,8 +71,10 @@ type App struct {
 	IAM       *iam.Store
 	Audit     *audit.Log
 	Auth      *auth.Service
-	Vuln      *vuln.Gate
-	Cleanup   *cleanup.Service
+	// Settings holds the global vulnerability and API key policies, which admins can change at run time.
+	Settings *settings.Store
+	Vuln     *vuln.Gate
+	Cleanup  *cleanup.Service
 	// Exports copies uploads of generic local repositories to their export targets.
 	Exports *export.Service
 	// Webhooks delivers repository events to webhooks.
@@ -212,12 +215,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Auth = auth.NewService(a.IAM, auth.Options{
 		Directory:          directory,
 		SSOInactivityLimit: cfg.Auth.Tokens.SSOInactivityLimit,
-		BootstrapToken:     cfg.Auth.BootstrapToken,
-		TrustProxyHeaders:  cfg.Server.TrustProxyHeaders,
-		Audit:              a.Audit,
-		SessionTTL:         cfg.Auth.SessionTTL,
-		SecureCookies:      strings.HasPrefix(cfg.Server.PublicURL, "https://"),
-		Logger:             log,
+		KeyUse: auth.KeyUseOptions{Interval: cfg.Auth.KeyUse.WriteInterval, IdleAfter: time.Duration(cfg.Auth.KeyUse.IdleAfter),
+			NewNetwork: cfg.Auth.KeyUse.NewNetwork, IPv4Prefix: cfg.Auth.KeyUse.IPv4Prefix, IPv6Prefix: cfg.Auth.KeyUse.IPv6Prefix},
+		BootstrapToken:    cfg.Auth.BootstrapToken,
+		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
+		Audit:             a.Audit,
+		SessionTTL:        cfg.Auth.SessionTTL,
+		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:            log,
 	})
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
@@ -240,12 +245,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	a.Settings = settings.New(pool, a.Bus, log, cfg.Vulnerabilities.Policy, cfg.Auth.Tokens)
+	if err := a.Settings.Load(ctx); err != nil {
+		return nil, fmt.Errorf("load settings: %w", err)
+	}
+	if o := a.Settings.Overridden(); len(o) > 0 {
+		log.Info("settings saved by an admin override the configuration; reset them in the portal or with "+
+			"DELETE /api/v1/system/settings/<key> to use the configured values", "settings", o)
+	}
 	a.sso = sign
 	a.registerSSOCheck()
 	scanner := imageScanner(cfg.Vulnerabilities.Trivy, log)
 	a.trivy, _ = scanner.(*vuln.Trivy)
 	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
 		Policy:               cfg.Vulnerabilities.Policy,
+		GlobalPolicy:         a.Settings.VulnPolicy,
 		ExceptionMaxLifetime: time.Duration(cfg.Vulnerabilities.ExceptionMaxLifetime),
 		PublicURL:            strings.TrimSuffix(cfg.Server.PublicURL, "/"),
 		Actor: func(r *http.Request) (string, string) {
@@ -295,7 +309,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 		return err
 	})
-	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
+	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Settings: a.Settings, Artifacts: a.Artifacts,
+		Audit: func(ctx context.Context, actor, action, target string, details map[string]any) {
+			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
+		}}
 
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
 		Hook: changeHooks})
@@ -358,13 +375,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Webhooks: a.Webhooks, Releases: releases, Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
-		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
+		Webhooks: a.Webhooks, Releases: releases, Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
+		NodeID: cfg.Node.ID, Log: log,
+		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
 				return nil, err
 			}
-			return applier.Apply(ctx, d)
+			return applier.Apply(ctx, d, actor)
 		},
 	})
 	portal.Register(a.Server.Mux())
@@ -457,7 +475,7 @@ func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path strin
 		return fmt.Errorf("apply %s: %w", path, err)
 	}
 	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(*pgxpool.Conn) error {
-		res, err := ap.Apply(ctx, d)
+		res, err := ap.Apply(ctx, d, "system")
 		if err != nil {
 			return fmt.Errorf("apply %s: %w", path, err)
 		}

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type FormEvent } from "react";
-import { apiPath, api, qs } from "../api";
+import { apiPath, api, listLimit, qs } from "../api";
 import { useSession } from "../auth";
+import { SeverityChip, StateChip, StatusDot } from "../chips";
 import {
   Await,
-  Badge,
   Check,
   Empty,
   Field,
@@ -17,11 +17,12 @@ import {
   TextField,
   confirmed,
 } from "../components";
-import { date, list, relative } from "../format";
+import { DataTable } from "../DataTable";
+import { date, list, relative, severityRank } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
-import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
-import { severityKind } from "./RepoSecurity";
+import type { Decision, ExceptionRequest, Finding, VulnEvent, VulnException, VulnStatus } from "../types";
+import { VulnPolicyEditor } from "./ServerSettings";
 
 export function Security({ tab }: { tab: string }) {
   useTitle("Security");
@@ -90,9 +91,10 @@ function Overview() {
             )}
           </dl>
           <p className="hint">
-            The server-wide policy is set in the server configuration; each repository can override it in its
-            settings.
+            The server-wide policy comes from the server configuration unless an administrator changed it
+            here; each repository can override it in its settings.
           </p>
+          {me.admin && <VulnPolicyEditor onChange={status.reload} />}
           <h2>Advisory database</h2>
           <Notice kind="error">{refresh.error}</Notice>
           {msg && <Notice kind="success">{msg}</Notice>}
@@ -124,7 +126,11 @@ function Overview() {
                     <td>{relative(f.refreshedAt)}</td>
                     <td>{relative(f.checkedAt)}</td>
                     <td>
-                      {f.error ? <span className="field-error">{f.error}</span> : <Badge kind="ok">ok</Badge>}
+                      {f.error ? (
+                        <span className="field-error">{f.error}</span>
+                      ) : (
+                        <StatusDot tone="success">ok</StatusDot>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -140,7 +146,7 @@ function Overview() {
 function Blocked() {
   const [outcome, setOutcome] = useState("blocked");
   const events = useAsync(
-    () => api.get<{ events: VulnEvent[] }>("/vulnerabilities/events" + qs({ outcome, limit: 200 })),
+    () => api.get<{ events: VulnEvent[] }>("/vulnerabilities/events" + qs({ outcome, limit: listLimit })),
     [outcome],
   );
   return (
@@ -150,43 +156,57 @@ function Blocked() {
         checked={outcome === ""}
         onChange={(e) => setOutcome(e.target.checked ? "" : "blocked")}
       />
-      <Await state={events}>
-        {(d) =>
-          d.events.length === 0 ? (
-            <Empty>No {outcome || "blocked or reported"} downloads in the last 30 days.</Empty>
-          ) : (
-            <Table caption="Blocked downloads">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Artifact</th>
-                  <th>Outcome</th>
-                  <th>Severity</th>
-                  <th>Why</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.events.map((e) => (
-                  <tr key={e.id}>
-                    <td>{date(e.at)}</td>
-                    <td className="path">
-                      <Link to={`/repositories/${e.repository}/artifact?path=${encodeURIComponent(e.path)}`}>
-                        {e.repository}/{e.path}
-                      </Link>
-                      {e.actor && <div className="muted">by {e.actor}</div>}
-                    </td>
-                    <td>
-                      <Badge kind={e.outcome === "blocked" ? "danger" : "warn"}>{e.outcome}</Badge>
-                    </td>
-                    <td>{e.severity ? <Badge kind={severityKind(e.severity)}>{e.severity}</Badge> : "–"}</td>
-                    <td>{[...(e.advisories ?? []), ...(e.rules ?? [])].join(", ")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
-      </Await>
+      <DataTable
+        caption="Blocked downloads"
+        rows={events.data?.events}
+        error={events.error}
+        onRetry={events.reload}
+        rowKey={(e) => e.id}
+        noun={["download", "downloads"]}
+        empty={`No ${outcome || "blocked or reported"} downloads in the last 30 days.`}
+        truncated={events.data?.events.length === listLimit ? `the latest ${listLimit}` : undefined}
+        columns={[
+          {
+            key: "when",
+            header: "When",
+            date: true,
+            sort: (e) => e.at,
+            cell: (e) => <span className="nowrap">{date(e.at)}</span>,
+          },
+          {
+            key: "artifact",
+            header: "Artifact",
+            wrap: true,
+            sort: (e) => `${e.repository}/${e.path}`,
+            cell: (e) => (
+              <>
+                <Link to={`/repositories/${e.repository}/artifact?path=${encodeURIComponent(e.path)}`}>
+                  {e.repository}/{e.path}
+                </Link>
+                {e.actor && <div className="muted">by {e.actor}</div>}
+              </>
+            ),
+          },
+          {
+            key: "outcome",
+            header: "Outcome",
+            sort: (e) => e.outcome,
+            cell: (e) => <StateChip state={e.outcome} />,
+          },
+          {
+            key: "severity",
+            header: "Severity",
+            sort: (e) => severityRank(e.severity),
+            cell: (e) => (e.severity ? <SeverityChip severity={e.severity} /> : "–"),
+          },
+          {
+            key: "why",
+            header: "Why",
+            optional: true,
+            cell: (e) => [...(e.advisories ?? []), ...(e.rules ?? [])].join(", "),
+          },
+        ]}
+      />
     </>
   );
 }
@@ -216,11 +236,23 @@ export function draftFrom(query: URLSearchParams): Draft {
   };
 }
 
+/**
+ * maliciousIds lists a finding's malicious-package report ids (MAL-*): its id or, when it was merged under a GHSA
+ * or CVE, its aliases. An exception for a known malicious package must name every one of them.
+ */
+export function maliciousIds(f: Finding): string[] {
+  return [f.id, ...(f.aliases ?? [])].filter((id) => /^MAL-./i.test(id));
+}
+
 /** requestLink is the portal address of a request form pre-filled from a scan decision, as the 403 message links. */
 export function requestLink(repository: string, d: Decision, digest?: string): string {
   const pkg = d.package;
-  const counted = (d.findings ?? []).filter((x) => x.counted).map((x) => x.id);
+  const counted = (d.findings ?? [])
+    .filter((x) => x.counted)
+    .flatMap((x) => (x.malicious ? maliciousIds(x) : [x.id]));
   const rules = (d.violations ?? []).filter((v) => !v.exception).map((v) => v.rule);
+  // Accepting a known malicious package takes the malicious rule (and an administrator's approval).
+  if ((d.findings ?? []).some((x) => x.counted && x.malicious)) rules.push("malicious");
   return (
     "/security/requests" +
     qs({
@@ -424,11 +456,7 @@ function Requests() {
                       </td>
                       <td>{date(q.expiresAt)}</td>
                       <td>
-                        <Badge
-                          kind={q.status === "approved" ? "ok" : q.status === "rejected" ? "danger" : "warn"}
-                        >
-                          {q.status}
-                        </Badge>
+                        <StateChip state={q.status} />
                         {q.decidedBy && (
                           <div className="muted">
                             by {q.decidedBy}

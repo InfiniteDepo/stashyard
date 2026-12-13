@@ -25,7 +25,8 @@ curl -H "Authorization: Bearer $TOKEN" -X POST $API -d '{"name":"npm","format":"
 ```
 
 A remote of a private registry authenticates with `remote.username` and `remote.password` (HTTP basic auth).
-`remote.include` and `remote.exclude` match package names (`@example-org/**`).
+`remote.include` and `remote.exclude` match package folders, a package's name followed by `/-`: write
+`@example-org/**` for a scope and `left-pad/**` for one package (`left-pad` alone matches nothing).
 
 ## Use it
 

@@ -30,6 +30,7 @@ Commands (through the REST API, as the signed-in user or -token):
   users permissions <name>        Effective permissions of a user and the grants behind them
   groups list | get <name> | delete <name>
   groups put <name> [-members a,b] [-external-names x,y] [-description d] [-token-max-lifetime 90d]
+                                  [-token-default-lifetime 30d]
   permissions list | get <name> | delete <name>
   permissions put -f <target.json|yaml>
   tokens list [-owner <user>] [-expiring-within 30d] [-q <name>]
@@ -43,7 +44,7 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln check <repository> <path>  Evaluate a stored artifact against the repository's policy
   vuln exceptions list [-expired]
   vuln exceptions create -repository <r|*> (-package <purl> [-versions <constraint>] | -digest <sha256:...>)
-                         -advisories <id,...|*> [-rules license,min-age] -reason <text> -expires <30d>
+                         -advisories <id,...|*> [-rules license,min-age,content-scan,malicious] -reason <text> -expires <30d>
   vuln exceptions get <id> | delete <id>
   vuln report <repository> [-failed] [-package <purl>] [-format json|csv]
   vuln sbom <repository> [-format cyclonedx|spdx] [-package <purl[@version]> | -path <artifact>]
@@ -107,6 +108,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		externalNames = fs.String("external-names", "", "groups put: comma-separated SSO group names or ids")
 		description   = fs.String("description", "", "groups put: description")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
+		defLifetime   = fs.String("token-default-lifetime", "", "groups put: default API key lifetime for members, e.g. 90d")
 		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
 		expiring      = fs.String("expiring-within", "", "tokens list: only keys expiring within this duration, e.g. 30d")
@@ -123,7 +125,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		versions      = fs.String("versions", "", "vuln exceptions create: version constraint, e.g. \"<4.17.21\"")
 		digest        = fs.String("digest", "", "vuln exceptions create: artifact digest instead of a package")
 		advisories    = fs.String("advisories", "", "vuln exceptions create: comma-separated advisory ids, or *")
-		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age)")
+		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age, content-scan, or malicious: admins only)")
 		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted")
 		expires       = fs.String("expires", "30d", "vuln exceptions create: lifetime, e.g. 30d")
 		failedOnly    = fs.Bool("failed", false, "vuln report: only artifacts failing the policy")
@@ -231,6 +233,9 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		in := map[string]any{"description": *description, "members": split(*members), "externalNames": split(*externalNames)}
 		if *maxLifetime != "" {
 			in["tokenMaxLifetime"] = *maxLifetime
+		}
+		if *defLifetime != "" {
+			in["tokenDefaultLifetime"] = *defLifetime
 		}
 		err = show("PUT", "/api/v1/groups/"+name, in)
 		var ae *apiError

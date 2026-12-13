@@ -8,13 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
-	"github.com/infinitedepo/stashyard/internal/buildinfo"
-	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -161,22 +158,99 @@ func statusOf(d *Decision) string {
 	return StatusClean
 }
 
-// WriteReportCSV writes one line per finding (or per artifact without findings).
-func WriteReportCSV(w io.Writer, rows []ReportRow) error {
-	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary"})
-	for _, r := range rows {
-		if len(r.Findings) == 0 {
-			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", ""}))
+// reportPage is how many rows a streamed report reads at a time: its memory is one page, whatever the size of the
+// repository.
+const reportPage = 1000
+
+// reportRows reads the report rows of a repository a page at a time, in path order.
+type reportRows struct {
+	g     *Gate
+	ctx   context.Context
+	rp    *repo.Repository
+	f     ReportFilter
+	page  []ReportRow // read, not yet passed on
+	after string
+	done  bool // page is the last
+}
+
+// reportRows reads the first page of rp's report rows that f selects, so that the caller can tell whether there
+// are any before it writes anything.
+func (g *Gate) reportRows(ctx context.Context, rp *repo.Repository, f ReportFilter) (*reportRows, error) {
+	r := &reportRows{g: g, ctx: ctx, rp: rp, f: f}
+	return r, r.read()
+}
+
+func (r *reportRows) read() error {
+	page, err := r.g.Report(r.ctx, r.rp, r.after, reportPage, r.f)
+	if err != nil {
+		return err
+	}
+	r.page, r.done = page, len(page) < reportPage
+	if len(page) > 0 {
+		r.after = page[len(page)-1].Path
+	}
+	return nil
+}
+
+// empty reports whether there are no rows at all (before each).
+func (r *reportRows) empty() bool { return len(r.page) == 0 }
+
+// each calls fn with every row.
+func (r *reportRows) each(fn func(*ReportRow) error) error {
+	for {
+		for i := range r.page {
+			if err := fn(&r.page[i]); err != nil {
+				return err
+			}
 		}
-		for _, f := range r.Findings {
+		r.page = nil
+		if r.done {
+			return nil
+		}
+		if err := r.read(); err != nil {
+			return err
+		}
+	}
+}
+
+// WriteReport writes the CSV report of rp's artifacts with package coordinates that f selects, one line per finding
+// (or per artifact without findings), as it reads them: a page of rows at a time, whatever the size of the
+// repository. An error may come after part of the report is written.
+func (g *Gate) WriteReport(ctx context.Context, w io.Writer, rp *repo.Repository, f ReportFilter) error {
+	rows, err := g.reportRows(ctx, rp, f)
+	if err != nil {
+		return err
+	}
+	return writeReportCSV(w, rows.each)
+}
+
+// rowSource calls fn with each report row in turn, until fn returns an error.
+type rowSource func(fn func(*ReportRow) error) error
+
+// writeReportCSV writes the CSV report of the rows each yields.
+func writeReportCSV(w io.Writer, each rowSource) error {
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary", "malicious"}); err != nil {
+		return err
+	}
+	err := each(func(r *ReportRow) error {
+		if len(r.Findings) == 0 {
+			return cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", "", ""}))
+		}
+		for i, f := range r.Findings {
 			exc := ""
 			if f.Exception != 0 {
 				exc = fmt.Sprint(f.Exception)
 			}
-			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, f.ID, strings.Join(f.Aliases, " "), f.Severity,
-				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary}))
+			if err := cw.Write(defuse([]string{r.Path, r.PURL, r.Status, f.ID, strings.Join(f.Aliases, " "), f.Severity,
+				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary, maliciousCell(&r.Findings[i])})); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	cw.Flush()
 	return cw.Error()
@@ -190,173 +264,6 @@ func defuse(cells []string) []string {
 		}
 	}
 	return cells
-}
-
-// SBOM formats.
-const (
-	CycloneDX = "cyclonedx"
-	SPDX      = "spdx"
-)
-
-// ErrNoMatch means a filtered SBOM selects no artifact.
-var ErrNoMatch = fmt.Errorf("%w: no artifact with package coordinates matches", ErrNotFound)
-
-// WriteSBOM writes a software bill of materials of rp's artifacts with package coordinates that f selects (a
-// package, one version of it, or one artifact): CycloneDX 1.6 JSON (with known vulnerabilities) or SPDX 2.3 JSON.
-func (g *Gate) WriteSBOM(ctx context.Context, w io.Writer, rp *repo.Repository, format string, f ReportFilter) error {
-	if format != CycloneDX && format != SPDX {
-		return invalid("format must be cyclonedx or spdx")
-	}
-	f.FailedOnly = false
-	rows, err := g.ReportAll(ctx, rp, f)
-	if err != nil {
-		return err
-	}
-	filtered := f.Package != "" || f.Path != ""
-	if filtered && len(rows) == 0 {
-		return ErrNoMatch
-	}
-	subject := ""
-	if filtered {
-		subject = strings.TrimSpace(f.Package)
-		if f.Path != "" {
-			subject = f.Path
-		}
-	}
-	now := g.now().UTC().Format(time.RFC3339)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	switch format {
-	case CycloneDX:
-		return enc.Encode(cycloneDX(rp, subject, rows, now))
-	}
-	return enc.Encode(spdxDoc(rp, subject, rows, now))
-}
-
-// MaxReportRows caps whole-repository reports (CSV and SBOMs), which are built in memory.
-const MaxReportRows = 100_000
-
-// ErrTooManyRows means a whole-repository report would exceed MaxReportRows.
-var ErrTooManyRows = fmt.Errorf("%w: too many results for one report (more than %d artifacts); use the paged JSON report",
-	httpx.ErrBadRequest, MaxReportRows)
-
-// ReportAll returns every report row of the repository, or ErrTooManyRows past MaxReportRows.
-func (g *Gate) ReportAll(ctx context.Context, rp *repo.Repository, f ReportFilter) ([]ReportRow, error) {
-	var rows []ReportRow
-	after := ""
-	for {
-		page, err := g.Report(ctx, rp, after, 1000, f)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, page...)
-		if len(rows) > MaxReportRows {
-			return nil, ErrTooManyRows
-		}
-		if len(page) < 1000 {
-			return rows, nil
-		}
-		after = page[len(page)-1].Path
-	}
-}
-
-// cycloneDX builds a CycloneDX document of rows; subject names the package or artifact of a filtered SBOM ("" for
-// the whole repository).
-func cycloneDX(rp *repo.Repository, subject string, rows []ReportRow, now string) map[string]any {
-	type ref struct {
-		Ref string `json:"ref"`
-	}
-	components := []map[string]any{}
-	vulns := map[string]map[string]any{}
-	var order []string
-	for _, r := range rows {
-		c := map[string]any{"type": "library", "bom-ref": r.PURL, "purl": r.PURL,
-			"hashes": []map[string]string{{"alg": "SHA-256", "content": strings.TrimPrefix(r.Digest, "sha256:")}}}
-		if pkg, err := ParsePURL(r.PURL); err == nil {
-			c["name"], c["version"] = pkg.Name, pkg.Version
-		} else {
-			c["name"] = r.Path
-		}
-		components = append(components, c)
-		for _, f := range r.Findings {
-			v, ok := vulns[f.ID]
-			if !ok {
-				v = map[string]any{"id": f.ID, "description": f.Summary,
-					"ratings": []map[string]any{{"severity": f.Severity, "score": f.Score}}, "affects": []ref{}}
-				if len(f.Aliases) > 0 {
-					refs := []map[string]string{}
-					for _, a := range f.Aliases {
-						refs = append(refs, map[string]string{"id": a})
-					}
-					v["references"] = refs
-				}
-				if len(f.Fixed) > 0 {
-					v["recommendation"] = "Upgrade to " + strings.Join(f.Fixed, " or ")
-				}
-				vulns[f.ID] = v
-				order = append(order, f.ID)
-			}
-			v["affects"] = append(v["affects"].([]ref), ref{Ref: r.PURL})
-		}
-	}
-	vs := make([]map[string]any, 0, len(order))
-	for _, id := range order {
-		vs = append(vs, vulns[id])
-	}
-	return map[string]any{
-		"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-		"metadata": map[string]any{
-			"timestamp": now,
-			"tools":     map[string]any{"components": []map[string]string{{"type": "application", "name": "stashyard", "version": buildinfo.Version}}},
-			"component": sbomComponent(rp, subject),
-		},
-		"components": components, "vulnerabilities": vs,
-	}
-}
-
-// sbomComponent is the CycloneDX metadata component: the repository, or the package or artifact in it.
-func sbomComponent(rp *repo.Repository, subject string) map[string]string {
-	if subject == "" {
-		return map[string]string{"type": "application", "name": rp.Name, "bom-ref": "repository:" + rp.Name}
-	}
-	c := map[string]string{"type": "library", "name": subject, "bom-ref": "repository:" + rp.Name + ":" + subject}
-	if pkg, err := ParsePURL(subject); err == nil {
-		c["name"], c["purl"] = pkg.Name, subject
-		if pkg.Version != "" {
-			c["version"] = pkg.Version
-		}
-	} else if pkg, err := ParsePURL(subject + "@0"); err == nil {
-		c["name"], c["purl"] = pkg.Name, subject // a package without a version: every version of it
-	}
-	return c
-}
-
-func spdxDoc(rp *repo.Repository, subject string, rows []ReportRow, now string) map[string]any {
-	pkgs := []map[string]any{}
-	rels := []map[string]string{}
-	for i, r := range rows {
-		id := fmt.Sprintf("SPDXRef-Package-%d", i+1)
-		p := map[string]any{"SPDXID": id, "name": r.Path, "downloadLocation": "NOASSERTION", "filesAnalyzed": false,
-			"checksums":    []map[string]string{{"algorithm": "SHA256", "checksumValue": strings.TrimPrefix(r.Digest, "sha256:")}},
-			"externalRefs": []map[string]string{{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": r.PURL}},
-		}
-		if pkg, err := ParsePURL(r.PURL); err == nil {
-			p["name"], p["versionInfo"] = pkg.Name, pkg.Version
-		}
-		pkgs = append(pkgs, p)
-		rels = append(rels, map[string]string{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": id})
-	}
-	name := "stashyard-repository-" + rp.Name
-	if subject != "" {
-		name += "-" + subject
-	}
-	return map[string]any{
-		"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
-		"name":              name,
-		"documentNamespace": "https://stashyard.invalid/spdx/" + rp.Name + "/" + url.PathEscape(subject) + "/" + now,
-		"creationInfo":      map[string]any{"created": now, "creators": []string{"Tool: stashyard-" + buildinfo.Version}},
-		"packages":          pkgs, "relationships": rels,
-	}
 }
 
 // Event is a blocked or reported download.

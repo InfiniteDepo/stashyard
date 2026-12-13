@@ -1,7 +1,8 @@
 # Configuration as code
 
-One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets and keyless
-CI trust rules. Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
+One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets, keyless
+CI trust rules, artifact properties and the [settings that can change at run time](configuration.md#settings-changed-at-run-time).
+Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
 ```sh
 stashyard apply -f stashyard-config.yaml     # admin; uses the credentials from `stashyard login`
@@ -35,6 +36,7 @@ groups:
     members: [alice, ci-publisher]       # members added by hand; SSO members are synced at sign-in
   - name: release-bots
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
+    tokenDefaultLifetime: 7d             # lifetime of keys created without an expiry; capped at the maximum
 
 serviceAccounts:
   - name: ci-publisher
@@ -80,6 +82,15 @@ ciTrust:
     repositories: [libs-release]         # optional narrower scope for the issued key
     readOnly: false
     tokenLifetime: 1h                    # 1m to 12h
+
+settings:                                # override the configuration on every node, like the portal does
+  vulnerabilityPolicy: {mode: block, severities: [critical, high]}
+  tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: false}
+
+artifactProperties:                      # applied last; see properties.md
+  - repository: libs-release
+    path: app/1.0/app.jar
+    properties: {qa: passed, build.number: "42"}   # replaces every property of the artifact
 ```
 
 A user's `source` and `externalId` cannot change, nor can a service account become a user. A new local user has no
@@ -87,6 +98,16 @@ password: set one with `PUT /api/v1/users/{name}/password`, in the portal, or wi
 Applying never changes an existing user's password. A document that would demote or disable the last enabled admin
 is refused. An SSO or LDAP user declared here is linked to their account at the provider by `source` and
 `externalId` on their next sign-in; their SSO group memberships still come from the provider's claims.
+
+A setting in the document replaces the saved value as a whole; a setting left out keeps its saved value. A change
+is audited (`settings.update`, with the value before and after, as when an admin changes it in the portal);
+applying the value already saved writes and records nothing. To go back to the configuration file's value, reset
+the setting in the portal or with `DELETE /api/v1/system/settings/{key}`.
+
+**A setting in `apply.file` wins on every start.** The file is applied each time a node starts, so a value an admin
+saved in the portal or the API since then is replaced by the file's value (and the change is audited). If settings
+should be edited in the portal, leave them out of `apply.file`; if the file should own them, treat the portal's
+editors as read-only for them.
 
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are
@@ -101,7 +122,7 @@ stored one while its name and type stay the same.
 
 ```sh
 stashyard admin export -o stashyard-config.yaml                # users, serviceAccounts, groups, repositories,
-                                                               # permissions and ciTrust
+                                                               # permissions, ciTrust and artifactProperties
 stashyard admin export -only groups,permissions -format json   # some sections, as JSON
 stashyard admin import -f stashyard-config.yaml                # create or replace them; idempotent
 ```
@@ -109,7 +130,8 @@ stashyard admin import -f stashyard-config.yaml                # create or repla
 An export holds no secrets: no passwords or password hashes, API keys, sessions or tokens, and no upstream
 passwords. It leaves out what the server sets (creation times, last sign-in, SSO group members). After an import on a
 new server, set the passwords of local users and of remote repositories, and have users create new API keys.
-Importing an export into the server it came from changes nothing.
+Importing an export into the server it came from changes nothing. `artifactProperties` entries for artifacts the
+server does not hold are listed as `skipped` in the result; apply the document again after uploading them.
 
 ## Repositories from the command line
 

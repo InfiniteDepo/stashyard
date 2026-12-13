@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
-import { apiPath, api, qs } from "../api";
-import { Await, Empty, Notice, Table, TextField, confirmed } from "../components";
+import { apiPath, api, listLimit, qs } from "../api";
+import { Await, Empty, Notice, TextField, confirmed } from "../components";
+import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync } from "../hooks";
 import type { Repository, TrashEntry } from "../types";
@@ -17,7 +18,7 @@ export function TrashTab({ rp }: { rp: Repository }) {
   const trash = useAsync(
     () =>
       api.get<{ entries: TrashEntry[]; next?: number }>(
-        apiPath`/repositories/${rp.name}/trash` + qs({ limit: 200, after }),
+        apiPath`/repositories/${rp.name}/trash` + qs({ limit: listLimit, after }),
       ),
     [rp.name, after],
   );
@@ -124,42 +125,55 @@ export function TrashTab({ rp }: { rp: Repository }) {
                   Empty trash
                 </button>
               </div>
-              <Table caption="Trash">
-                <thead>
-                  <tr>
-                    <th>
-                      <span className="visually-hidden">Select</span>
-                    </th>
-                    <th>Path</th>
-                    <th className="num">Size</th>
-                    <th>Deleted</th>
-                    <th>Expires</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {d.entries.map((e) => (
-                    <tr key={e.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${e.path}, deleted ${date(e.deletedAt)}`}
-                          checked={selected.has(e.id)}
-                          onChange={(ev) => toggle(e.id, ev.target.checked)}
-                        />
-                      </td>
-                      <td className="path">
+              {/* The server pages the trash, so its columns are not sortable: sorting one page would mislead. */}
+              <DataTable
+                caption="Trash"
+                rows={d.entries}
+                rowKey={(e) => e.id}
+                noun={["artifact on this page", "artifacts on this page"]}
+                empty="No more artifacts in the trash."
+                columns={[
+                  {
+                    key: "select",
+                    header: "Select",
+                    hideHeader: true,
+                    cell: (e) => (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${e.path}, deleted ${date(e.deletedAt)}`}
+                        checked={selected.has(e.id)}
+                        onChange={(ev) => toggle(e.id, ev.target.checked)}
+                      />
+                    ),
+                  },
+                  {
+                    key: "path",
+                    header: "Path",
+                    wrap: true,
+                    cell: (e) => (
+                      <>
                         {e.path}
                         <div className="muted">
                           {e.rule ? `rule ${e.rule}` : "deleted"} by {e.deletedBy}
                         </div>
-                      </td>
-                      <td className="num">{bytes(e.size)}</td>
-                      <td>{date(e.deletedAt)}</td>
-                      <td>{relative(e.expiresAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+                      </>
+                    ),
+                  },
+                  { key: "size", header: "Size", num: true, cell: (e) => bytes(e.size) },
+                  {
+                    key: "deleted",
+                    header: "Deleted",
+                    optional: true,
+                    cell: (e) => date(e.deletedAt),
+                  },
+                  {
+                    key: "expires",
+                    header: "Expires",
+                    date: true,
+                    cell: (e) => relative(e.expiresAt),
+                  },
+                ]}
+              />
               <div className="actions">
                 {after > 0 && (
                   <button type="button" onClick={() => setAfter(0)}>
