@@ -216,7 +216,18 @@ func TestStateAndReturnTo(t *testing.T) {
 	if v, err := s.verify(raw); err != nil || v.State != "abc" {
 		t.Errorf("verify: %v %+v", err, v)
 	}
-	if _, err := s.verify(raw[:len(raw)-2] + "AA"); err == nil {
+	// Change one character in the middle of the signature, always to a different one.
+	dot := strings.LastIndexByte(raw, '.')
+	i := dot + (len(raw)-dot)/2
+	c := byte('A')
+	if raw[i] == c {
+		c = 'B'
+	}
+	tampered := raw[:i] + string(c) + raw[i+1:]
+	if tampered == raw {
+		t.Fatal("the tampered state equals the original")
+	}
+	if _, err := s.verify(tampered); err == nil {
 		t.Error("tampered state accepted")
 	}
 	expired := s.sign(loginState{Expires: time.Now().Add(-time.Minute).Unix()})
