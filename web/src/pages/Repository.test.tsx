@@ -134,3 +134,54 @@ describe("Repository settings tab", () => {
     });
   });
 });
+
+describe("Repository overwrite rules", () => {
+  it("adds, reorders and removes rules, and sends them in order", async () => {
+    const stored: Repository = {
+      name: "images",
+      format: "docker",
+      kind: "local",
+      anonymousRead: false,
+      local: { allowOverwrite: false, overwriteRules: [{ pattern: "**/v*", allow: false }] },
+    };
+    let body: Repository | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/system/info") return json({ formats: ["docker"] });
+      if (url === "/api/v1/repositories" && !init?.method) return json({ repositories: [stored] });
+      if (url === "/api/v1/repositories/images" && init?.method === "PUT") {
+        body = JSON.parse(String(init.body)) as Repository;
+        return json(body);
+      }
+      return json({ error: "not found" }, 404);
+    });
+    const user = userEvent.setup();
+    render(<RepositoryForm existing={stored} />);
+    expect(screen.getByLabelText("Pattern of rule 1")).toHaveValue("**/v*");
+    expect(screen.getByLabelText("Uploads to rule 1")).toHaveValue("deny");
+
+    await user.click(screen.getByRole("button", { name: "Add an overwrite rule" }));
+    await user.type(screen.getByLabelText("Pattern of rule 2"), "**/latest");
+    await user.selectOptions(screen.getByLabelText("Uploads to rule 2"), "allow");
+    expect(screen.getByRole("button", { name: "Move rule 2 down" })).toBeDisabled();
+    // latest first, so that it is decided before the v* rule.
+    await user.click(screen.getByRole("button", { name: "Move rule 2 up" }));
+    expect(screen.getByLabelText("Pattern of rule 1")).toHaveValue("**/latest");
+    expect(screen.getByRole("button", { name: "Move rule 1 up" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Add an overwrite rule" }));
+    await user.type(screen.getByLabelText("Pattern of rule 3"), "scratch/**");
+    await user.click(screen.getByRole("button", { name: "Move rule 3 up" }));
+    await user.click(screen.getByRole("button", { name: "Move rule 2 down" }));
+    await user.click(screen.getByRole("button", { name: "Remove rule 3" }));
+
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(body?.local).toEqual({
+      allowOverwrite: false,
+      overwriteRules: [
+        { pattern: "**/latest", allow: true },
+        { pattern: "**/v*", allow: false },
+      ],
+    });
+  });
+});

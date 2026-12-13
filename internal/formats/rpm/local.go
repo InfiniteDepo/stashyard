@@ -139,13 +139,13 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		case err == nil && old.Digest == upl.Digest:
 			a = old // the same package again: a retried upload
 			return nil
-		case err == nil && !target.Local.AllowOverwrite:
+		case err == nil && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: %s already exists with other content", artifact.ErrExists, p)
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
 		a, err = h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{ContentType: "application/x-rpm",
-			Overwrite: target.Local.AllowOverwrite, Metadata: b,
+			Overwrite: target.Local.CanOverwrite(p), Metadata: b,
 			Package:    &artifact.Package{PURL: purlOf(m.Name, m.Epoch, m.Version, m.Release, m.Arch, m.SourceRPM, distroOf(target))},
 			UploadedBy: h.svc.Auth.Actor(r)})
 		return err

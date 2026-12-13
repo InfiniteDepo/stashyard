@@ -70,7 +70,7 @@ func (h *handler) push(w http.ResponseWriter, r *http.Request, rp *repo.Reposito
 	p := spec.Name + "/" + spec.fullName() + ".gem"
 	digest := upl.Digest
 	a, err := h.svc.Artifacts.Put(ctx, target.ID, p, upl, artifact.PutOptions{
-		ContentType: "application/octet-stream", Overwrite: target.Local.AllowOverwrite, Metadata: meta,
+		ContentType: "application/octet-stream", Overwrite: target.Local.CanOverwrite(p), Metadata: meta,
 		Package:    &artifact.Package{PURL: purlOf(spec.Name, spec.Version, spec.Platform), Licenses: licenses},
 		UploadedBy: h.svc.Auth.Actor(r)})
 	if errors.Is(err, artifact.ErrExists) {

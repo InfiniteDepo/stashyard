@@ -157,7 +157,7 @@ func (h *handler) deploy(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	}
 	// Only the non-unique snapshot name (lib-1.0-SNAPSHOT.jar) is replaced by design; a timestamped build is as
 	// immutable as a release.
-	overwrite := rp.Local.AllowOverwrite || (parsed && c.snapshot() && c.FileVersion == c.Version)
+	overwrite := rp.Local.CanOverwrite(p) || (parsed && c.snapshot() && c.FileVersion == c.Version)
 	exp := blob.Expect{Size: r.ContentLength, MaxSize: rp.Local.MaxUploadSize}
 	hs := newHashes()
 	u, err := h.svc.Blobs.Ingest(r.Context(), io.TeeReader(r.Body, hs), exp)

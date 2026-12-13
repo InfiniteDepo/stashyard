@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { policyDraft, policyOf, type RuleDraft } from "./Cleanup";
-import { draftOf, exportTargetOf, repositoryOf } from "./RepositoryForm";
+import { draftOf, exportTargetOf, moved, repositoryOf } from "./RepositoryForm";
 import { bodyOf, draftFrom, maliciousIds, requestLink } from "./Security";
 
 describe("cleanup policy form", () => {
@@ -309,6 +309,51 @@ describe("repository form", () => {
       members: ["files"],
       futureVirtual: true,
     });
+  });
+  it("keeps, edits and clears overwrite rules in order", () => {
+    const docker: Repository = {
+      name: "images",
+      format: "docker",
+      kind: "local",
+      anonymousRead: false,
+      local: {
+        allowOverwrite: false,
+        overwriteRules: [
+          { pattern: "**/latest", allow: true },
+          { pattern: "**/v*", allow: false },
+        ],
+      },
+    };
+    const d = draftOf(docker);
+    // Kept as stored when another setting is edited.
+    expect(repositoryOf({ ...d, description: "images" }, docker).local).toEqual(docker.local);
+    // The draft is a copy: editing it leaves the stored repository alone.
+    d.overwriteRules.forEach((o) => (o.pattern = "changed"));
+    expect(docker.local?.overwriteRules?.[0]?.pattern).toBe("**/latest");
+    // Patterns are trimmed and the order is the form's.
+    const edited = {
+      ...draftOf(docker),
+      overwriteRules: [
+        { pattern: " team/** ", allow: true },
+        { pattern: "**/v*", allow: false },
+      ],
+    };
+    expect(repositoryOf(edited, docker).local?.overwriteRules).toEqual([
+      { pattern: "team/**", allow: true },
+      { pattern: "**/v*", allow: false },
+    ]);
+    // Removing every rule removes the setting.
+    expect(repositoryOf({ ...draftOf(docker), overwriteRules: [] }, docker).local).toEqual({
+      allowOverwrite: false,
+    });
+    expect(repositoryOf(draftOf()).local).toEqual({ allowOverwrite: false });
+  });
+  it("moves list items up and down within bounds", () => {
+    expect(moved(["a", "b", "c"], 1, -1)).toEqual(["b", "a", "c"]);
+    expect(moved(["a", "b", "c"], 1, 1)).toEqual(["a", "c", "b"]);
+    const xs = ["a", "b"];
+    expect(moved(xs, 0, -1)).toBe(xs);
+    expect(moved(xs, 1, 1)).toBe(xs);
   });
   it("builds a vulnerability override only from what is set", () => {
     const d = {
