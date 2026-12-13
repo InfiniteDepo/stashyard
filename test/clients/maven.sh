@@ -8,6 +8,12 @@
 # the plugin 0.52.0, Maven's own plugins coming from Maven Central directly, or Maven Central (for Maven's plugins
 # too) and the Gradle Plugin Portal with STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
+# Maven's local repository is split by the repository each file came from (cached/<repository ID>/...): the
+# plugins Maven Central serves directly (maven-tools) apart from what Stashyard serves (cached/stashyard), which is
+# deleted before the resolve leg. With STASHYARD_MAVEN_TOOLS set to a directory (CI caches it), cached/maven-tools
+# is kept there across runs, so Maven Central serves the plugins once; what comes through Stashyard is fetched
+# every run.
+#
 #   test/clients/maven.sh
 set -eu
 
@@ -33,8 +39,15 @@ repo "{\"name\":\"gradle-plugins\",\"format\":\"maven\",\"kind\":\"remote\",\"re
 # reports them instead of blocking (the gate itself is covered by internal/app/maven_test.go).
 repo '{"name":"maven","format":"maven","kind":"virtual","virtual":{"members":["maven-releases","maven-snapshots","maven-central","gradle-plugins"],"defaultDeploy":"maven-releases"},"vulnerabilities":{"mode":"report-only"}}'
 
+MOUNT=
+if [ -n "${STASHYARD_MAVEN_TOOLS-}" ] && ! live; then
+	mkdir -p "$STASHYARD_MAVEN_TOOLS/maven.sh"
+	MOUNT="-v $STASHYARD_MAVEN_TOOLS/maven.sh:/root/.m2/repository/cached/maven-tools"
+fi
+
 echo "== Maven"
-docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" -e UPSTREAM="$UPSTREAM" "$MAVEN" sh -eu -c '
+# shellcheck disable=SC2086 # MOUNT is empty or a -v option
+docker run --rm --network host -e TOKEN="$TOKEN" -e API="$API" -e UPSTREAM="$UPSTREAM" $MOUNT "$MAVEN" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # Hermetic, Maven'"'"'s own plugins (tools of the build) come from Maven Central directly, past the mirror.
 MIRROROF="*" TOOLS=
@@ -74,7 +87,11 @@ cat > ~/.m2/settings.xml <<EOF
   <activeProfiles><activeProfile>snapshots</activeProfile></activeProfiles>
 </settings>
 EOF
-mvn="mvn -B -ntp"
+# A local repository split by the repository files come from, under the repository IDs alone (cached/maven-tools,
+# cached/stashyard); retries when Maven Central answers 429 Too Many Requests or 503.
+mvn="mvn -B -ntp -Daether.enhancedLocalRepository.split=true -Daether.enhancedLocalRepository.splitRemoteRepository=true
+-Daether.system.repositoryKeyFunction=nid -Daether.transport.http.retryHandler.count=5
+-Daether.transport.http.retryHandler.serviceUnavailable=429,503"
 lib() { # lib <version>: a library project
 	rm -rf /tmp/hello && mkdir -p /tmp/hello/src/main/java/org/example && cd /tmp/hello
 	cat > pom.xml <<EOF
@@ -107,7 +124,10 @@ curl -fs "$API/maven/maven/com/example-org/hello/maven-metadata.xml" -u "admin:$
 	grep -q "<release>1.0.0</release>" || fail "artifact metadata has no release 1.0.0"
 
 echo "-- resolve the release, the newest snapshot and Maven Central dependencies"
-rm -rf ~/.m2/repository /tmp/app && mkdir -p /tmp/app/src/main/java/org/example && cd /tmp/app
+# Everything but the plugins Maven Central served directly, so the rest comes through Stashyard again.
+(cd ~/.m2/repository && for d in * cached/*; do case $d in cached | cached/maven-tools) ;; *) rm -rf "$d" ;; esac; done)
+[ ! -e ~/.m2/repository/cached/stashyard ] || fail "files from Stashyard were kept for the resolve leg"
+rm -rf /tmp/app && mkdir -p /tmp/app/src/main/java/org/example && cd /tmp/app
 cat > pom.xml <<EOF
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -126,6 +146,11 @@ for v in 1.0.0 1.1.0-SNAPSHOT; do
 	out=$(java -cp "target/classes:$(cat cp.txt)" org.example.App)
 	[ "$out" = "hello $v!" ] || fail "app with hello $v printed: $out"
 done
+# commons-lang3 came through Stashyard (the same file it serves), whatever the plugins kept from an earlier run.
+jar=org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.jar
+sum=$(sha1sum < ~/.m2/repository/cached/stashyard/$jar) || fail "commons-lang3 did not come through Stashyard"
+[ "$sum" = "$(curl -fsS -u "admin:$TOKEN" "$API/maven/maven/$jar" | sha1sum)" ] || fail "commons-lang3 differs from what Stashyard serves"
+[ ! -e ~/.m2/repository/cached/maven-tools/com/example-org ] || fail "the project'"'"'s artifacts were kept with the plugins"
 '
 
 echo "== Gradle"

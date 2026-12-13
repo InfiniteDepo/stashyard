@@ -36,7 +36,8 @@ type Options struct {
 	StartSession func(w http.ResponseWriter, r *http.Request, u *iam.User, method string) error
 	// Audit records a login attempt.
 	Audit func(r *http.Request, actor, action, target string, success bool, details map[string]any)
-	// Secrets seals the OIDC refresh tokens kept for providers with refreshCheck; required by them.
+	// Secrets seals the OIDC refresh tokens kept for providers with refreshCheck, and the GitHub OAuth tokens kept
+	// for providers with membershipCheck; required by them.
 	Secrets Sealer
 	// HTTPClient reaches identity providers; nil means http.DefaultClient.
 	HTTPClient *http.Client
@@ -122,6 +123,9 @@ func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig, githubs []GitHubC
 		p, err := newGitHub(s, c)
 		if err != nil {
 			return nil, fmt.Errorf("github provider %q: %w", c.Name, err)
+		}
+		if c.MembershipCheck && opts.Secrets == nil {
+			return nil, fmt.Errorf("github provider %q: membershipCheck needs secrets.key to keep OAuth tokens", p.cfg.Name)
 		}
 		if seen[p.cfg.Name] {
 			return nil, fmt.Errorf("identity provider name %q is used twice", p.cfg.Name)

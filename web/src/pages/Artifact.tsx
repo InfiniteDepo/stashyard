@@ -8,6 +8,7 @@ import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { Artifact, Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
+import { Properties } from "./Properties";
 import { maliciousIds, requestLink } from "./Security";
 
 export function ArtifactPage({ name }: { name: string }) {
@@ -143,6 +144,14 @@ export function ArtifactPage({ name }: { name: string }) {
                 {a.downloadCount.toLocaleString()}, last {relative(a.lastDownloadedAt)}
               </dd>
             </dl>
+            <h2>Properties</h2>
+            <Properties
+              repo={name}
+              path={path}
+              artifact={a}
+              editable={!!rp.data && rp.data.kind !== "virtual"}
+              onSaved={art.reload}
+            />
             {a.metadata && Object.keys(a.metadata).length > 0 && (
               <>
                 <h2>Metadata</h2>

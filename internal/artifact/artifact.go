@@ -58,6 +58,8 @@ type Artifact struct {
 	LegalHold bool `json:"legalHold,omitempty"`
 	// UploadedBy is the user who uploaded the artifact; empty for cached remote content.
 	UploadedBy string `json:"uploadedBy,omitempty"`
+	// Properties are the artifact's key/value labels. Only single-artifact reads fill them in.
+	Properties map[string]string `json:"properties,omitempty"`
 }
 
 // Package describes the package version an artifact holds.
@@ -573,12 +575,25 @@ type SearchHit struct {
 	PURL         string
 }
 
-// Search finds artifacts in the given repositories whose path contains q (case-insensitive), newest first.
-func (s *Store) Search(ctx context.Context, repoIDs []int64, q string, limit int) ([]SearchHit, error) {
+// Search finds artifacts in the given repositories whose path or package URL contains q (case-insensitive; empty
+// matches every artifact) and that have every property in props, newest first. Each property filter is a lookup
+// in the artifact_properties (key, value) index, so a search by property alone does not scan every artifact.
+func (s *Store) Search(ctx context.Context, repoIDs []int64, q string, props []PropertyMatch, limit int) ([]SearchHit, error) {
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
-	rows, err := s.q.Query(ctx, `SELECT repository_id, path, size, updated_at, coalesce(purl, '') FROM artifacts
-		WHERE repository_id = ANY($1) AND (path ILIKE $2 OR purl ILIKE $2)
-		ORDER BY updated_at DESC, id DESC LIMIT $3`, repoIDs, pattern, limit)
+	args := []any{repoIDs, pattern, limit}
+	var where strings.Builder
+	for _, p := range props {
+		args = append(args, p.Key)
+		fmt.Fprintf(&where, " AND a.id IN (SELECT artifact_id FROM artifact_properties WHERE key = $%d", len(args))
+		if !p.Any {
+			args = append(args, p.Value)
+			fmt.Fprintf(&where, " AND value = $%d", len(args))
+		}
+		where.WriteString(")")
+	}
+	rows, err := s.q.Query(ctx, `SELECT repository_id, path, size, updated_at, coalesce(purl, '') FROM artifacts a
+		WHERE repository_id = ANY($1) AND ($2 = '%%' OR path ILIKE $2 OR purl ILIKE $2)`+where.String()+`
+		ORDER BY updated_at DESC, id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}

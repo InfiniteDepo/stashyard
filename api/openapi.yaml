@@ -191,10 +191,16 @@ paths:
         "404": {description: "Not found, or not readable by the caller"}
   /api/v1/search:
     get:
-      summary: Find artifacts whose path or package URL contains a text, in the repositories the caller may read
+      summary: Find artifacts by path or package URL text and by properties, in the repositories the caller may read
       security: [{}, {bearer: []}, {basic: []}, {session: []}]
       parameters:
-        - {name: q, in: query, required: true, schema: {type: string, minLength: 2}}
+        - {name: q, in: query, description: "Text the path or package URL contains; required without a property filter", schema: {type: string, minLength: 2}}
+        - name: property
+          in: query
+          description: "A property the artifact must have: key=value, or key for any value. Repeat for several (all must match, at most 16)."
+          schema: {type: array, items: {type: string}}
+          style: form
+          explode: true
         - {name: repository, in: query, description: Search one repository only, schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
       responses:
@@ -1337,6 +1343,69 @@ paths:
       responses:
         "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/properties:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List the repository's artifacts that have properties, by path (read; only readable paths)
+      parameters:
+        - {name: after, in: query, description: The next value of the previous page, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 500}}
+      responses:
+        "200":
+          description: One page of artifacts with their properties
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: {type: string}
+                        properties: {type: object, additionalProperties: {type: string}}
+                  next: {type: string, description: "The ?after= value of the next page; absent on the last page"}
+        "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Replace every property of the artifact at ?path= (annotate on its path; audited as artifact.properties)
+      parameters:
+        - {name: path, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                properties:
+                  type: object
+                  description: "At most 64; keys of 1-128 letters, digits, '.', '_', ':' and '-'; values of at most 1024 bytes"
+                  additionalProperties: {type: string, maxLength: 1024}
+      responses:
+        "200": {description: The artifact with its properties, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    patch:
+      summary: Set and remove some properties of the artifact at ?path=, keeping the others (annotate on its path; audited)
+      parameters:
+        - {name: path, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                set: {type: object, additionalProperties: {type: string, maxLength: 1024}}
+                remove: {type: array, items: {type: string}}
+      responses:
+        "200": {description: The artifact with its properties, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/releases:
     parameters:
       - {name: name, in: path, required: true, description: A virtual repository, schema: {type: string}}
@@ -1651,6 +1720,10 @@ components:
         publishedAt: {type: string, format: date-time}
         legalHold: {type: boolean, description: "Protected from deletion, overwrite and cleanup"}
         uploadedBy: {type: string, description: The uploading user; absent for cached remote content}
+        properties:
+          type: object
+          description: Key/value labels (single-artifact reads only); new content drops them
+          additionalProperties: {type: string}
     Release:
       type: object
       description: A named, immutable set of artifacts of a virtual repository, each pinned to its member and digest
@@ -1974,7 +2047,8 @@ components:
         externalNames: {type: array, items: {type: string}, description: SSO group names or ids mapped to this group}
         members: {type: array, items: {type: string}}
         ssoMembers: {type: array, items: {type: string}, readOnly: true}
-        tokenMaxLifetime: {type: string, example: 30d}
+        tokenMaxLifetime: {type: string, example: 30d, description: "Maximum API key lifetime for members; the largest of a user's groups wins over the global value"}
+        tokenDefaultLifetime: {type: string, example: 7d, description: "Lifetime of members' keys created without an expiry; the largest of a user's groups wins over the global value, capped at the user's maximum"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
     PermissionTarget:
@@ -2009,6 +2083,7 @@ components:
         createdAt: {type: string, format: date-time}
         lastUsedAt: {type: string, format: date-time}
         lastUsedIP: {type: string}
+        knownNetworks: {type: array, items: {type: string}, description: "Networks of the key's last 16 uses, oldest first, e.g. 192.0.2.0/24; a use from another one is audited as token.use-pattern"}
     TrustRule:
       type: object
       required: [issuer, audience, claims, serviceAccount]

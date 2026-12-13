@@ -82,7 +82,8 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
   const [description, setDescription] = useState(g.description);
   const [members, setMembers] = useState(g.members.join("\n"));
   const [external, setExternal] = useState(g.externalNames.join("\n"));
-  const [lifetime, setLifetime] = useState(g.tokenMaxLifetime ?? "");
+  const [lifetime, setLifetime] = useState(lifetimeText(g.tokenMaxLifetime));
+  const [defLifetime, setDefLifetime] = useState(lifetimeText(g.tokenDefaultLifetime));
   const [msg, setMsg] = useState<string>();
   const save = useAction(async () => {
     const body: Partial<Group> = {
@@ -92,6 +93,7 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
       externalNames: list(external),
     };
     if (lifetime.trim()) body.tokenMaxLifetime = lifetime.trim();
+    if (defLifetime.trim()) body.tokenDefaultLifetime = defLifetime.trim();
     await api.put(apiPath`/groups/${g.name}`, body);
     setMsg("Saved.");
     reload();
@@ -122,13 +124,22 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
             {(p) => <textarea {...p} value={external} onChange={(e) => setExternal(e.target.value)} />}
           </Field>
         </div>
-        <TextField
-          label="Maximum API key lifetime for members"
-          placeholder="2160h0m0s"
-          hint="Empty uses the server-wide maximum."
-          value={lifetime}
-          onChange={(e) => setLifetime(e.target.value)}
-        />
+        <div className="grid">
+          <TextField
+            label="Maximum API key lifetime for members"
+            placeholder="90d"
+            hint="Days (90d) or a duration (2160h). Empty uses the server-wide maximum. A member of several groups gets the largest."
+            value={lifetime}
+            onChange={(e) => setLifetime(e.target.value)}
+          />
+          <TextField
+            label="Default API key lifetime for members"
+            placeholder="30d"
+            hint="For keys created without an expiry. Empty uses the server-wide default. Never more than the member's maximum."
+            value={defLifetime}
+            onChange={(e) => setDefLifetime(e.target.value)}
+          />
+        </div>
         {g.ssoMembers && g.ssoMembers.length > 0 && (
           <p>Members from single sign-on: {g.ssoMembers.join(", ")}.</p>
         )}
@@ -149,4 +160,12 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
       </button>
     </Page>
   );
+}
+
+/** Shows a lifetime from the API ("720h0m0s") in days when it is a whole number of days ("30d"). */
+export function lifetimeText(v?: string): string {
+  if (!v) return "";
+  const m = /^(\d+)h0m0s$/.exec(v);
+  if (m && Number(m[1]) % 24 === 0) return `${Number(m[1]) / 24}d`;
+  return v;
 }
