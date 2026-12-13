@@ -151,16 +151,18 @@ type harness struct {
 	audits   []string
 }
 
-func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig) *harness {
+func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig,
+	githubs ...GitHubConfig) *harness {
 	t.Helper()
 	box, err := secret.NewBox(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", 32))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newHarnessWith(t, idpClient, box, oidcs, samls)
+	return newHarnessWith(t, idpClient, box, oidcs, samls, githubs...)
 }
 
-func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs []OIDCConfig, samls func(base string) []SAMLConfig) *harness {
+func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs []OIDCConfig,
+	samls func(base string) []SAMLConfig, githubs ...GitHubConfig) *harness {
 	t.Helper()
 	h := &harness{store: iam.NewStore(dbtest.New(t), nil)}
 	mux := http.NewServeMux()
@@ -181,7 +183,7 @@ func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs 
 		Audit: func(_ *http.Request, actor, action, _ string, success bool, _ map[string]any) {
 			h.audits = append(h.audits, actor+" "+action+" "+map[bool]string{true: "ok", false: "failed"}[success])
 		},
-	}, oidcs, sc)
+	}, oidcs, sc, githubs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +259,18 @@ func TestStateAndReturnTo(t *testing.T) {
 	if v, err := s.verify(raw); err != nil || v.State != "abc" {
 		t.Errorf("verify: %v %+v", err, v)
 	}
-	if _, err := s.verify(raw[:len(raw)-2] + "AA"); err == nil {
+	// Change one character in the middle of the signature, always to a different one.
+	dot := strings.LastIndexByte(raw, '.')
+	i := dot + (len(raw)-dot)/2
+	c := byte('A')
+	if raw[i] == c {
+		c = 'B'
+	}
+	tampered := raw[:i] + string(c) + raw[i+1:]
+	if tampered == raw {
+		t.Fatal("the tampered state equals the original")
+	}
+	if _, err := s.verify(tampered); err == nil {
 		t.Error("tampered state accepted")
 	}
 	expired := s.sign(loginState{Expires: time.Now().Add(-time.Minute).Unix()})
@@ -272,11 +285,11 @@ func TestStateAndReturnTo(t *testing.T) {
 			t.Errorf("returnTo(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if _, err := New(Options{}, []OIDCConfig{{Name: "x"}}, nil); err == nil {
+	if _, err := New(Options{}, []OIDCConfig{{Name: "x"}}, nil, nil); err == nil {
 		t.Error("SSO without a key must fail")
 	}
 	if _, err := New(Options{Key: []byte(strings.Repeat("k", 32)), PublicURL: "https://registry.example.org"},
-		[]OIDCConfig{{Name: "Bad Name", Issuer: "https://idp.example.org", ClientID: "c"}}, nil); err == nil {
+		[]OIDCConfig{{Name: "Bad Name", Issuer: "https://idp.example.org", ClientID: "c"}}, nil, nil); err == nil {
 		t.Error("invalid provider name accepted")
 	}
 }

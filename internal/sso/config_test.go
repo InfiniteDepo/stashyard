@@ -26,7 +26,7 @@ func TestProviderConfig(t *testing.T) {
 	const idpURL = "https://idp.example.org/metadata" // fetched at the first login, not at startup
 	opts := Options{PublicURL: "https://registry.example.org/", Key: make([]byte, 32), Store: iam.NewStore(nil, nil)}
 
-	if s, err := New(Options{}, nil, nil); err != nil || len(s.Providers()) != 0 {
+	if s, err := New(Options{}, nil, nil, nil); err != nil || len(s.Providers()) != 0 {
 		t.Errorf("no providers: %v", err)
 	}
 	for name, c := range map[string]struct {
@@ -45,7 +45,7 @@ func TestProviderConfig(t *testing.T) {
 		"missing file":   {opts, []SAMLConfig{{Name: "corp", IDPMetadataFile: filepath.Join(dir, "missing.xml")}}, "missing.xml"},
 		"bad metadata":   {opts, []SAMLConfig{{Name: "corp", IDPMetadataFile: badMeta}}, "identity provider metadata"},
 	} {
-		_, err := New(c.opts, nil, c.saml)
+		_, err := New(c.opts, nil, c.saml, nil)
 		if err == nil || !strings.Contains(err.Error(), c.wants) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.wants)
 		}

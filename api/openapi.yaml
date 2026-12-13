@@ -242,7 +242,7 @@ paths:
                       properties:
                         name: {type: string}
                         displayName: {type: string}
-                        type: {type: string, enum: [oidc, saml]}
+                        type: {type: string, enum: [oidc, saml, github]}
                         loginURL: {type: string}
   /api/v1/auth/login:
     post:
@@ -346,6 +346,27 @@ paths:
         - {name: name, in: path, required: true, schema: {type: string}}
       responses:
         "302": {description: Signed in; redirect to returnTo}
+  /api/v1/auth/github/{name}/login:
+    get:
+      summary: Start GitHub sign-in (browser redirect to the OAuth app's authorization page, with PKCE)
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: returnTo, in: query, description: Local path to return to, schema: {type: string}}
+      responses:
+        "302": {description: Redirect to GitHub}
+  /api/v1/auth/github/{name}/callback:
+    get:
+      summary: GitHub OAuth app callback URL
+      description: >-
+        Refuses (401), before any user is created, an account that is not in the provider's allowedUsers (matched
+        by numeric account id) and does not pass its allowedOrganizations and allowedTeams.
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "302": {description: Signed in; redirect to returnTo}
+        "401": {$ref: "#/components/responses/Error"}
   /api/v1/auth/saml/{name}/metadata:
     get:
       summary: SAML service provider metadata, to register with the identity provider
@@ -1678,7 +1699,7 @@ components:
         displayName: {type: string}
         email: {type: string}
         kind: {type: string, enum: [user, service]}
-        source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>)"}
+        source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>, github:<name>, ldap)"}
         admin: {type: boolean}
         disabled: {type: boolean}
         passwordSet: {type: boolean}
