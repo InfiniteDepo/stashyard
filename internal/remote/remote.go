@@ -148,7 +148,10 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 
 // Once runs fetch at most once at a time per key across the whole cluster, and skips it if done reports the work
 // is already finished. Concurrent callers on this node share one execution; callers on other nodes wait on a
-// PostgreSQL advisory lock and then find the work done. The shared execution is detached from the callers'
+// PostgreSQL advisory lock and then find the work done. A failure is shared too, by both: a caller on this node
+// gets the shared execution's error, and a node that waited for another's lock gets the error that node published
+// (an upstream 404, say) instead of asking the upstream again. Failures are not remembered past the flight: the
+// next caller tries again. The shared execution is detached from the callers'
 // contexts (bounded by MaxDownload), so one impatient client cannot abort a download others are waiting for.
 //
 // done and fetch receive the connection holding the lock and must do their database work on it: taking a second
@@ -160,7 +163,8 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 		leader = true
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
-		err := db.WithLock(sctx, f.pool, db.LockKey("remote-fetch", key), func(conn *pgxpool.Conn) error {
+		lock := db.LockKey("remote-fetch", key)
+		err := db.WithLockListen(sctx, f.pool, lock, flightChannel, func(conn *pgxpool.Conn, notes []string) error {
 			ok, err := done(sctx, conn)
 			if err != nil || ok {
 				if ok {
@@ -169,7 +173,17 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 				}
 				return err
 			}
-			return fetch(sctx, conn)
+			if err := sharedFailure(lock, notes); err != nil {
+				// Another node's fetch, which this one waited for, failed: share its result rather than ask the
+				// upstream again. Nothing is remembered beyond this flight.
+				metrics.UpstreamShared.WithLabelValues("cluster").Inc()
+				return err
+			}
+			err = fetch(sctx, conn)
+			if err != nil && sctx.Err() == nil {
+				publishFailure(sctx, conn, lock, err)
+			}
+			return err
 		})
 		return nil, err
 	})
@@ -182,6 +196,60 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 		}
 		return r.Err
 	}
+}
+
+// flightChannel is the PostgreSQL notification channel on which a node that failed to fetch a file tells the nodes
+// waiting for its lock (see Once), so they share the failure instead of asking the upstream again.
+const flightChannel = "stashyard_remote_fetch"
+
+// Failure kinds in flight notifications: "<lock key> <kind> <message>".
+const (
+	failNotFound = "not_found"
+	failAuth     = "auth"
+	failError    = "error"
+)
+
+// publishFailure tells the nodes waiting for lock that the fetch under it failed with err, if err is the
+// upstream's answer. It runs on the lock's
+// connection before the lock is released, so every waiter has the notification once it holds the lock.
+func publishFailure(ctx context.Context, conn db.Conn, lock int64, err error) {
+	var kind string
+	switch {
+	case errors.Is(err, ErrNotFound):
+		kind = failNotFound
+	case errors.Is(err, ErrAuth):
+		kind = failAuth
+	case errors.Is(err, ErrUpstream):
+		kind = failError
+	default:
+		return // not the upstream's answer (a database error, say): waiters try for themselves
+	}
+	msg := err.Error()
+	if len(msg) > 1000 {
+		msg = msg[:1000] + "…"
+	}
+	_, _ = conn.Exec(ctx, "SELECT pg_notify($1, $2)", flightChannel, fmt.Sprintf("%d %s %s", lock, kind, msg))
+}
+
+// sharedFailure returns the failure another node published for lock among notes, or nil.
+func sharedFailure(lock int64, notes []string) error {
+	prefix := strconv.FormatInt(lock, 10) + " "
+	for i := len(notes) - 1; i >= 0; i-- {
+		rest, ok := strings.CutPrefix(notes[i], prefix)
+		if !ok {
+			continue
+		}
+		kind, msg, _ := strings.Cut(rest, " ")
+		switch kind {
+		case failNotFound:
+			return fmt.Errorf("%w (another node's fetch: %s)", ErrNotFound, msg)
+		case failAuth:
+			return fmt.Errorf("%w (another node's fetch: %s)", ErrAuth, msg)
+		default:
+			return fmt.Errorf("%w: another node's fetch failed: %s", ErrUpstream, msg)
+		}
+	}
+	return nil
 }
 
 // Response holds upstream response metadata worth keeping.
@@ -315,9 +383,16 @@ func validator(m Response) string {
 type statusError struct {
 	code       int
 	retryAfter time.Duration
+	// page is set when the upstream answered 200 with an error page (see errorPage), handled like code.
+	page string
 }
 
-func (e *statusError) Error() string { return fmt.Sprintf("upstream returned HTTP %d", e.code) }
+func (e *statusError) Error() string {
+	if e.page != "" {
+		return fmt.Sprintf("upstream returned HTTP 200 with %s instead of the file (handled as HTTP %d)", e.page, e.code)
+	}
+	return fmt.Sprintf("upstream returned HTTP %d", e.code)
+}
 
 func retryable(err error) bool {
 	var se *statusError
@@ -442,6 +517,19 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		return nil, se
 	}
 	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, received: metrics.UpstreamBytes.WithLabelValues(up.Label)}
+	if method == http.MethodGet && resp.StatusCode == http.StatusOK {
+		if why := errorPage(url, resp); why != "" {
+			_ = resp.Body.Close()
+			f.opts.Logger.Warn("upstream answered with an error page instead of the file; treating it as a 429",
+				"upstream", up.Label, "url", redact(url), "page", why)
+			metrics.UpstreamErrorPages.WithLabelValues(up.Label).Inc()
+			se := &statusError{code: http.StatusTooManyRequests, page: why}
+			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+				se.retryAfter = time.Duration(s) * time.Second
+			}
+			return nil, se
+		}
+	}
 	return resp, nil
 }
 

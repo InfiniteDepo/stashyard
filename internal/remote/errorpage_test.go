@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remote_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/storage/fs"
+)
+
+const sonatypeRateLimit = "Your ip has exceeded rate limits. Find out more here https://central.sonatype.org/faq/429-error/"
+
+// TestErrorPagesAreRetriedLike429: an upstream answering 200 with a known rate-limit text, or with an HTML or text
+// page for a binary archive, is retried like a 429 and the page is never handed to the caller; once the upstream
+// recovers the real file comes through. Ordinary text files and small binaries are left alone.
+func TestErrorPagesAreRetriedLike429(t *testing.T) {
+	jar := []byte("PK\x03\x04 the real jar")
+	var limited atomic.Int32 // number of requests still to answer with an error page
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/rate-limited/lib-1.0.jar", "/rate-limited/lib-1.0.jar.sha1":
+			if limited.Add(-1) >= 0 {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte(sonatypeRateLimit))
+				return
+			}
+			w.Header().Set("Content-Type", "application/java-archive")
+			_, _ = w.Write(jar)
+		case "/html/pkg-1.0.tgz":
+			if limited.Add(-1) >= 0 {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("<html><body>Service busy</body></html>"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(jar)
+		case "/notes.txt":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("rate limits are described in the docs"))
+		case "/gz-text/Packages.gz":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(jar)
+		case "/small.bin":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(jar)
+		}
+	}))
+	defer srv.Close()
+	f, _ := setup(t, remote.Options{Attempts: 3})
+	ctx := context.Background()
+
+	// Always rate-limited: no attempt succeeds, the result is a retryable upstream error (a 502), never a file.
+	limited.Store(100)
+	hits.Store(0)
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/rate-limited/lib-1.0.jar", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrUpstream) {
+		t.Errorf("rate-limited download: %v, want an upstream error", err)
+	}
+	if n := hits.Load(); n != 3 {
+		t.Errorf("rate-limited download tried %d times, want 3 (retried like a 429)", n)
+	}
+	if _, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+"/rate-limited/lib-1.0.jar.sha1", 1024); !errors.Is(err, remote.ErrUpstream) {
+		t.Errorf("rate-limited checksum: %v, want an upstream error", err)
+	}
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/html/pkg-1.0.tgz", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrUpstream) {
+		t.Errorf("HTML page for a .tgz: %v, want an upstream error", err)
+	}
+
+	// A passing rate limit is retried through.
+	for _, p := range []string{"/rate-limited/lib-1.0.jar", "/html/pkg-1.0.tgz"} {
+		limited.Store(1)
+		u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+p, blob.Expect{Size: -1})
+		if err != nil {
+			t.Fatalf("%s after the rate limit passed: %v", p, err)
+		}
+		if u.Digest != sha(jar) {
+			t.Errorf("%s = %s, want the real file", p, u.Digest)
+		}
+		u.Discard(ctx)
+	}
+
+	// Not error pages: a text file mentioning rate limits, a gzip-encoded text file named .gz, a small binary.
+	for _, p := range []string{"/notes.txt", "/gz-text/Packages.gz", "/small.bin"} {
+		body, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+p, 1024)
+		if err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+		if p == "/small.bin" && !bytes.Equal(body, jar) {
+			t.Errorf("%s = %q, the peeked bytes must be replayed", p, body)
+		}
+	}
+}
+
+// TestOnceSharesFailures: concurrent callers on two nodes ask for a file the upstream does not have while one of
+// them fetches it; the upstream is asked once and every caller gets the 404. The failure is not remembered: a later
+// call asks the upstream again.
+func TestOnceSharesFailures(t *testing.T) {
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	nodes := []*remote.Fetcher{remote.NewFetcher(pool, blobs, remote.Options{}), remote.NewFetcher(pool, blobs, remote.Options{})}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(300 * time.Millisecond) // every caller arrives while the first fetch runs
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	fetchWith := func(f *remote.Fetcher) func(context.Context, db.Conn) error {
+		return func(ctx context.Context, _ db.Conn) error {
+			u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/lib-1.0.jar", blob.Expect{Size: -1})
+			if err == nil {
+				u.Discard(ctx)
+			}
+			return err
+		}
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 10 {
+		f := nodes[i%2]
+		wg.Go(func() {
+			<-start
+			if i >= 2 {
+				time.Sleep(50 * time.Millisecond) // the first two take the lead on their nodes
+			}
+			if err := f.Once(context.Background(), "repo\x00lib-1.0.jar", notDone, fetchWith(f)); !errors.Is(err, remote.ErrNotFound) {
+				t.Errorf("caller %d: %v, want the shared 404", i, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if n := hits.Load(); n != 1 {
+		t.Errorf("upstream asked %d times by 10 concurrent callers on 2 nodes, want 1", n)
+	}
+
+	// Not cached past the flight.
+	if err := nodes[1].Once(context.Background(), "repo\x00lib-1.0.jar", notDone, fetchWith(nodes[1])); !errors.Is(err, remote.ErrNotFound) {
+		t.Errorf("later call: %v", err)
+	}
+	if n := hits.Load(); n != 2 {
+		t.Errorf("upstream asked %d times after a later call, want 2: a failure must not be remembered", n)
+	}
+}
+
+// TestOnceSharesOnlyUpstreamFailures: an error that is not the upstream's answer is not shared with the other
+// node, which then fetches for itself.
+func TestOnceSharesOnlyUpstreamFailures(t *testing.T) {
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	a, b := remote.NewFetcher(pool, blobs, remote.Options{}), remote.NewFetcher(pool, blobs, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	var calls atomic.Int32
+	local := errors.New("local failure")
+	fetch := func(context.Context, db.Conn) error {
+		if calls.Add(1) == 1 {
+			time.Sleep(300 * time.Millisecond)
+			return local
+		}
+		return nil
+	}
+	errA, errB := make(chan error, 1), make(chan error, 1)
+	go func() { errA <- a.Once(context.Background(), "k", notDone, fetch) }()
+	time.Sleep(100 * time.Millisecond)
+	go func() { errB <- b.Once(context.Background(), "k", notDone, fetch) }()
+	ea, eb := <-errA, <-errB
+	if calls.Load() != 2 || !errors.Is(ea, local) || eb != nil {
+		t.Errorf("fetches = %d, errors = %v, %v; want 2 fetches, the leader's local failure and a success", calls.Load(), ea, eb)
+	}
+}

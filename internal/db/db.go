@@ -172,6 +172,58 @@ func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *
 	return fn(conn)
 }
 
+// WithLockListen is like WithLock, but when another session holds the lock it LISTENs on channel while it waits,
+// and passes fn the payloads of the notifications sent there before it got the lock (nil if the lock was free): a
+// holder can publish the outcome of its work with pg_notify before unlocking, so waiters learn it (such as a
+// failure) without doing the work again. Notifications sent after the lock was acquired are not seen. The
+// connection stops listening before fn runs, so it goes back to the pool clean.
+func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel string, fn func(conn *pgxpool.Conn, notes []string) error) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	var free bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&free); err != nil {
+		return fmt.Errorf("advisory lock: %w", err)
+	}
+	var notes []string
+	if !free {
+		ident := pgx.Identifier{channel}.Sanitize()
+		if _, err := conn.Exec(ctx, "LISTEN "+ident); err != nil {
+			return err
+		}
+		_, lerr := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", key)
+		// UNLISTEN with a fresh context: a cancelled caller must not leave a listening connection in the pool.
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, uerr := conn.Exec(uctx, "UNLISTEN "+ident)
+		cancel()
+		if uerr != nil {
+			// Drop the connection rather than pool one that may still listen (closing it also frees the lock).
+			_ = conn.Conn().Close(context.Background())
+			if lerr == nil {
+				return fmt.Errorf("unlisten: %w", uerr)
+			}
+		}
+		if lerr != nil {
+			return fmt.Errorf("advisory lock: %w", lerr)
+		}
+		// Drain what arrived while waiting: pgx buffers notifications received with query results, and an
+		// already-cancelled context returns them without reading from the connection.
+		done, stop := context.WithCancel(ctx)
+		stop()
+		for {
+			n, err := conn.Conn().WaitForNotification(done)
+			if err != nil {
+				break
+			}
+			notes = append(notes, n.Payload)
+		}
+	}
+	defer unlock(conn, key)
+	return fn(conn, notes)
+}
+
 // TryLock is like WithLock but returns acquired=false without waiting if another session holds the lock.
 func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) (acquired bool, err error) {
 	conn, err := pool.Acquire(ctx)

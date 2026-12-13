@@ -77,6 +77,19 @@ var (
 		Help: "Fetches answered by another caller's fetch of the same file, on this node (scope=node) or another (scope=cluster).",
 	}, []string{"scope"})
 
+	// UpstreamErrorPages counts HTTP 200 answers recognised as an upstream error page (such as a rate-limit page)
+	// instead of the file, which are handled like a 429 and never cached.
+	UpstreamErrorPages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_error_pages_total",
+		Help: "HTTP 200 answers recognised as an error page (such as a rate-limit page) instead of the file, by upstream (the remote repository); handled like a 429.",
+	}, []string{"upstream"})
+	// UpstreamUnverified counts immutable files cached without checking an upstream checksum because the upstream
+	// publishes none for them (it answered 404 or 410 for every checksum file).
+	UpstreamUnverified = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_unverified_total",
+		Help: "Files cached from an upstream that publishes no checksum for them (404 or 410 on every checksum file), by format and upstream (the remote repository).",
+	}, []string{"format", "upstream"})
+
 	// StorageOps counts object store operations.
 	StorageOps = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "storage_operations_total",
@@ -176,6 +189,7 @@ var (
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
+	UpstreamErrorPages, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures,
