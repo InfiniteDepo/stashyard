@@ -102,8 +102,9 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		case err != nil && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
-		if err != nil && file != manifest && !target.Local.CanOverwrite(p) {
-			// A completed revision (its manifest stored) takes no new files.
+		if err != nil && file != manifest && (!target.Local.CanOverwrite(p) || !target.Local.CanOverwrite(s.dir()+manifest)) {
+			// A completed revision (its manifest stored) takes no new files, unless both the file and the
+			// revision's manifest may be overwritten: adding a file changes the revision.
 			if _, merr := h.svc.Artifacts.Get(ctx, target.ID, s.dir()+manifest); merr == nil {
 				return fmt.Errorf("%w: %s is complete; a new file changes the revision", artifact.ErrExists, s.dir())
 			} else if !errors.Is(merr, artifact.ErrNotFound) {

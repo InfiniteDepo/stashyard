@@ -737,7 +737,8 @@ repositories:
         - {pattern: "**/v*", allow: false}
 ```
 
-A pattern that is empty, absolute (`/a/**`) or has `**` inside a segment (`**.jar`) is refused with `400`.
+A pattern that could never match is refused with `400`: one that is empty, absolute (`/a/**`), ends with `/`,
+contains `\`, has an empty, `.` or `..` segment, or has `**` inside a segment (`**.jar`).
 
 ## Storage quotas
 

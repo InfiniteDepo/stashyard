@@ -120,6 +120,13 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 			a = old // the same chart again: a retried upload (adding its provenance file if sent)
 		case exists && !target.Local.CanOverwrite(p):
 			return fmt.Errorf("%w: chart %s %s already exists", artifact.ErrExists, name, version)
+		case exists && !target.Local.CanOverwrite(p+".prov"):
+			// Replacing the chart replaces or removes its provenance file: that must be allowed too, if there is one.
+			if _, perr := h.svc.Artifacts.Get(ctx, target.ID, p+".prov"); perr == nil {
+				return fmt.Errorf("%w: chart %s %s has a provenance file that may not be replaced", artifact.ErrExists, name, version)
+			} else if !errors.Is(perr, artifact.ErrNotFound) {
+				return perr
+			}
 		case !exists && !errors.Is(err, artifact.ErrNotFound):
 			return err
 		}
@@ -135,7 +142,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 				return err
 			}
 			if _, err := h.svc.Artifacts.Put(ctx, target.ID, p+".prov", provUpl, artifact.PutOptions{
-				ContentType: "application/pgp-signature", Overwrite: target.Local.CanOverwrite(p) || !exists,
+				ContentType: "application/pgp-signature", Overwrite: (target.Local.CanOverwrite(p) && target.Local.CanOverwrite(p+".prov")) || !exists,
 				Package: pkg, UploadedBy: h.svc.Auth.Actor(r)}); err != nil {
 				return err
 			}

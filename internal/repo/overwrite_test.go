@@ -82,6 +82,12 @@ func TestOverwriteRulesStored(t *testing.T) {
 		"absolute":   {"/nightly/**", "must be non-empty and relative"},
 		"bad double": {"**.jar", "** must be a whole path segment"},
 		"mid double": {"releases/**-final.zip", "** must be a whole path segment"},
+		"trailing /": {"nightly/", `must not end with / (write "nightly/**"`},
+		"backslash":  {`nightly\**`, "must use / to separate folders"},
+		"empty seg":  {"nightly//a.zip", `must not have empty, "." or ".." segments`},
+		"dot":        {"./nightly/**", "segments"},
+		"dot dot":    {"nightly/../releases/**", "segments"},
+		"dot end":    {"nightly/.", "segments"},
 	} {
 		bad := []repo.OverwriteRule{{Pattern: "ok/**", Allow: true}, {Pattern: tc.pattern}}
 		_, err := s.Create(ctx, &repo.Repository{Name: "bad", Format: "generic", Kind: repo.Local,

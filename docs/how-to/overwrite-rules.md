@@ -38,8 +38,9 @@ Patterns are the same path patterns as [cleanup rules](../cleanup.md) and remote
 | anything else | itself |
 
 `**` must be a whole segment (`**/*.jar`, not `**.jar`), and a pattern must be non-empty and relative (no leading
-`/`). The API, configuration as code and the portal refuse other patterns with `400 Bad Request` naming the rule,
-e.g. `local.overwriteRules[0]: pattern "**.jar": ** must be a whole path segment (write "**/*.jar", not "**.jar")`.
+`/`). Stored paths are clean and separated by `/`, so a pattern that ends with `/` (write `nightly/**`), contains
+`\`, or has an empty, `.` or `..` segment (`a//b`, `./a`, `a/../b`) could never match and is refused too. The API,
+configuration as code and the portal refuse such patterns with `400 Bad Request` naming the rule, e.g. `local.overwriteRules[0]: pattern "**.jar": ** must be a whole path segment (write "**/*.jar", not "**.jar")`.
 
 What a pattern is matched against depends on the format:
 
@@ -48,7 +49,7 @@ What a pattern is matched against depends on the format:
 | Docker/OCI | each tag as `<image>/<tag>`, image names acting as folders (as in cleanup rules) | `**/latest`, `**/v*`, `team/app/dev-*` |
 | Maven | the file's path in the repository layout | `**/*-SNAPSHOT/**`, `com/example/**` |
 | Generic | the file's path | `nightly/**`, `releases/**` |
-| npm | the version's tarball, `<name>/-/<name>-<version>.tgz` (`@scope/name/-/name-<version>.tgz`) | `@example-org/**` |
+| npm | the version's tarball (the same tarball again is a retried publish, which succeeds), `<name>/-/<name>-<version>.tgz` (`@scope/name/-/name-<version>.tgz`) | `@example-org/**` |
 | every other format | the path the package file is stored at, as the portal's browser shows it (Helm `<chart>/<chart>-<version>.tgz`, Cargo `<crate>/<version>/<crate>-<version>.crate`, PyPI `<project>/<file>`) | `<chart>/*-rc*.tgz` |
 
 ## Rules that overwrite rules cannot change
@@ -61,16 +62,21 @@ Some behaviour is part of a client protocol, or protects data, and holds whateve
     - Maven's non-unique snapshot files (`lib-1.0-SNAPSHOT.jar`) are replaced by design, as Maven clients expect,
       and so is an uploaded group `maven-metadata.xml`. Timestamped snapshot builds
       (`lib-1.0-20261201.101500-3.jar`) are ordinary files and follow the rules.
-    - Content-addressed files (Docker manifests and layers by digest) and files the server writes itself (indexes,
-      generated metadata, Go `.mod` and `.info` files, NuGet `.nuspec` files) are not uploads a rule can refuse.
+    - Content-addressed files (Docker manifests and layers by digest, Hugging Face files, which are stored per
+      commit) and files the server writes itself (indexes, generated metadata, Go `.mod` and `.info` files, NuGet
+      `.nuspec` files) are not uploads a rule can refuse.
     - A Vagrant box file of a version that is not yet released may be replaced.
 - **Never replaceable:** an artifact under a [legal hold](../cleanup.md#always-protected) or in a virtual repository
   [release](../cleanup.md#virtual-repository-releases) is refused with `409` even where a rule allows overwrites.
 - **Checked first:** a Maven repository's `local.versionPolicy` refuses releases or snapshots it does not accept
   (`400`) before any rule is consulted.
-- **Decided by the main file:** a Helm chart's provenance file is replaced with its chart, by the chart's rule. A
-  CocoaPods upload that replaces a version's archive with one of another type (`.zip` for `.tar.gz`), and a new
-  file added to a completed Conan revision, are decided by the rule for the uploaded file's path.
+- **Uploads that replace another file need both rules to allow it:**
+    - replacing a Helm chart replaces or removes its provenance file (`<chart>-<version>.tgz.prov`), so a chart
+      that has one may be replaced only if both paths may be overwritten;
+    - a CocoaPods upload that replaces a version's archive with one of another type (`.zip` for `.tar.gz`) deletes
+      the old archive, so both archives' paths must be overwritable;
+    - a file added to a completed Conan revision changes the revision, so both the file's path and the revision's
+      `conanmanifest.txt` must be overwritable.
 
 ## Examples
 

@@ -119,6 +119,19 @@ func validateOverwriteRules(rules []OverwriteRule) error {
 		if r.Pattern == "" || strings.HasPrefix(r.Pattern, "/") {
 			return invalid("%s: pattern %q must be non-empty and relative (e.g. \"nightly/**\")", where, r.Pattern)
 		}
+		// Stored paths are clean and slash-separated, so these patterns could never match.
+		switch {
+		case strings.Contains(r.Pattern, "\\"):
+			return invalid("%s: pattern %q must use / to separate folders, not \\", where, r.Pattern)
+		case strings.HasSuffix(r.Pattern, "/"):
+			return invalid("%s: pattern %q must not end with / (write %q for a folder and everything in it)", where,
+				r.Pattern, r.Pattern+"**")
+		}
+		for _, seg := range strings.Split(r.Pattern, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return invalid("%s: pattern %q must not have empty, \".\" or \"..\" segments", where, r.Pattern)
+			}
+		}
 		if err := pathmatch.Validate(r.Pattern); err != nil {
 			return invalid("%s: %v", where, err)
 		}

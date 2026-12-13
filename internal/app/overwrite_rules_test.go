@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ func TestOverwriteRules(t *testing.T) {
 	for body, want := range map[string]string{
 		`[{"pattern":"**.jar","allow":true}]`:                            `local.overwriteRules[0]: pattern \"**.jar\": ** must be a whole path segment`,
 		`[{"pattern":"ok/**","allow":true},{"pattern":"","allow":true}]`: `local.overwriteRules[1]: pattern \"\" must be non-empty and relative`,
+		`[{"pattern":"nightly/","allow":true}]`:                          `local.overwriteRules[0]: pattern \"nightly/\" must not end with /`,
 		`[{"pattern":"/abs/**","allow":false}]`:                          `local.overwriteRules[0]: pattern \"/abs/**\" must be non-empty and relative`,
 	} {
 		r := do(t, "POST", a+"/api/v1/repositories", strings.NewReader(
@@ -117,5 +119,88 @@ func TestOverwriteRules(t *testing.T) {
 		stamped := a + "/maven/mvn-frozen/org/example/lib/3.0-SNAPSHOT/lib-3.0-20261201.120000-1.jar"
 		mustDo(t, 201, "PUT", stamped, "one", admin)
 		mustDo(t, 409, "PUT", stamped, "two", admin)
+	})
+
+	t.Run("same content", func(t *testing.T) {
+		// Overwrites allowed by default, releases immutable: the same bytes again are a retry, never a conflict.
+		createRepo(t, a, `{"name":"same-files","format":"generic","kind":"local","local":{"allowOverwrite":true,
+			"overwriteRules":[{"pattern":"releases/**","allow":false}]}}`)
+		rel := a + "/generic/same-files/releases/x.zip"
+		mustDo(t, 201, "PUT", rel, "release bytes", admin)
+		mustDo(t, 201, "PUT", rel, "release bytes", admin)
+		mustDo(t, 201, "PUT", rel, "release bytes", with(admin, "Content-Type", "application/zip")) // the stored file stays
+		mustDo(t, 201, "PUT", rel, "release bytes", with(admin, "X-Checksum-Sha256", sum([]byte("release bytes"))))
+		mustDo(t, 409, "PUT", rel, "other bytes", admin)
+		mustDo(t, 409, "PUT", rel, "other bytes", with(admin, "X-Checksum-Sha256", sum([]byte("other bytes"))))
+		if r := mustDo(t, 200, "GET", rel, "", admin); string(r.body) != "release bytes" {
+			t.Errorf("release = %q", r.body)
+		}
+
+		createRepo(t, a, `{"name":"same-npm","format":"npm","kind":"local","local":{"allowOverwrite":true,
+			"overwriteRules":[{"pattern":"**","allow":false}]}}`)
+		tgz := []byte("lib tarball")
+		pub := a + "/npm/same-npm/same-lib"
+		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin)
+		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, map[string]string{"latest": "1.0.0"}), admin) // a retried publish
+		mustDo(t, 201, "PUT", pub, npmPublish("same-lib", "1.0.0", tgz, nil), admin)
+		mustDo(t, 409, "PUT", pub, npmPublish("same-lib", "1.0.0", []byte("other tarball"), nil), admin)
+		if r := mustDo(t, 200, "GET", pub+"/-/same-lib-1.0.0.tgz", "", admin); string(r.body) != string(tgz) {
+			t.Errorf("tarball = %q", r.body)
+		}
+	})
+
+	t.Run("cocoapods", func(t *testing.T) {
+		// Replacing a version's .tar.gz with a .zip deletes the .tar.gz, so both paths must be overwritable.
+		spec := `{"name":"Hello","version":"1.0.0","source":{"git":"https://git.example.org/hello.git","tag":"1.0.0"},"source_files":"*.swift"}`
+		tgz := podTarGz(t, map[string]string{"Hello.podspec.json": spec, "Hello.swift": "public let hello = 1"})
+		var zb bytes.Buffer
+		zw := zip.NewWriter(&zb)
+		for n, c := range map[string]string{"Hello.podspec.json": spec, "Hello.swift": "public let hello = 2"} {
+			f, err := zw.Create(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = f.Write([]byte(c))
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for rules, want := range map[string]int{
+			`[{"pattern":"**/*.zip","allow":true}]`:                                        409,
+			`[{"pattern":"**/*.zip","allow":true},{"pattern":"**/*.tar.gz","allow":true}]`: 201,
+		} {
+			name := "pods-409"
+			if want == 201 {
+				name = "pods-201"
+			}
+			createRepo(t, a, `{"name":"`+name+`","format":"cocoapods","kind":"local","local":{"overwriteRules":`+rules+`}}`)
+			base := a + "/cocoapods/" + name + "/pods/Hello/1.0.0/"
+			mustDo(t, 201, "PUT", base+"Hello-1.0.0.tar.gz", string(tgz), admin)
+			mustDo(t, want, "PUT", base+"Hello-1.0.0.zip", zb.String(), admin)
+			if want == 409 {
+				mustDo(t, 200, "GET", base+"Hello-1.0.0.tar.gz", "", admin) // the immutable archive is still there
+			} else {
+				mustDo(t, 404, "GET", base+"Hello-1.0.0.tar.gz", "", admin)
+				mustDo(t, 200, "GET", base+"Hello-1.0.0.zip", "", admin)
+			}
+		}
+	})
+
+	t.Run("conan", func(t *testing.T) {
+		// A completed revision takes a new file only if its manifest may be overwritten too.
+		for rules, want := range map[string]int{
+			`[{"pattern":"**/extra.txt","allow":true}]`:                                                 409,
+			`[{"pattern":"**/extra.txt","allow":true},{"pattern":"**/conanmanifest.txt","allow":true}]`: 201,
+		} {
+			name := "conan-409"
+			if want == 201 {
+				name = "conan-201"
+			}
+			createRepo(t, a, `{"name":"`+name+`","format":"conan","kind":"local","local":{"overwriteRules":`+rules+`}}`)
+			base := a + "/conan/" + name + "/v2/conans/hello/1.0/_/_/revisions/hrev1/files/"
+			mustDo(t, 201, "PUT", base+"conanfile.py", "recipe", admin)
+			mustDo(t, 201, "PUT", base+"conanmanifest.txt", "manifest", admin)
+			mustDo(t, want, "PUT", base+"extra.txt", "late", admin)
+		}
 	})
 }

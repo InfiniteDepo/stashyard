@@ -276,6 +276,10 @@ func (h *handler) parsePublish(ctx context.Context, r io.Reader, maxTarball int6
 	return body, atts, nil
 }
 
+func republished(name, version string) error {
+	return fmt.Errorf("%w: %s@%s is already published; publish a new version", httpx.ErrConflict, name, version)
+}
+
 // publish stores the versions a publish request carries, with their tarballs, and applies its dist-tags.
 func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, body *publishBody, atts map[string]*attachment) error {
 	ctx := r.Context()
@@ -311,8 +315,9 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 			return fmt.Errorf("tarball of %s: %w", v, err)
 		}
 		if !rp.Local.CanOverwrite(tarballPath(name, v)) {
-			if _, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, v)); err == nil {
-				return fmt.Errorf("%w: %s@%s is already published; publish a new version", httpx.ErrConflict, name, v)
+			// The same tarball again is a retried publish, not a republish: it is stored unchanged below.
+			if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, v)); err == nil && cur.Digest != att.upload.Digest {
+				return republished(name, v)
 			}
 		}
 		todo = append(todo, staged{v, doc, att, vd})
@@ -327,16 +332,22 @@ func (h *handler) publish(r *http.Request, rp *repo.Repository, name string, bod
 		published := &now
 		if cur, err := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); err == nil && cur.Digest == s.att.upload.Digest &&
 			cur.PublishedAt != nil {
-			// The same tarball again (where overwrites are allowed; a client retrying a publish whose commit it never
-			// saw acknowledged): it keeps its publish time, so that the same file is stored again unchanged and
-			// nothing is recorded twice.
+			// The same tarball again (a client retrying a publish whose commit it never saw acknowledged): it keeps
+			// its publish time, so that the same file is stored again unchanged and nothing is recorded twice.
 			published = cur.PublishedAt
 		}
 		if _, err := h.svc.Artifacts.Put(ctx, rp.ID, tarballPath(name, s.version), s.att.upload, artifact.PutOptions{
 			ContentType: "application/octet-stream", Overwrite: rp.Local.CanOverwrite(tarballPath(name, s.version)), Metadata: doc,
 			Package:    &artifact.Package{PURL: purlOf(name, s.version), Licenses: licensesOf(s.meta.License), PublishedAt: published},
 			UploadedBy: actor,
-		}); err != nil {
+		}); errors.Is(err, artifact.ErrExists) {
+			// Stored meanwhile, or the same tarball with another version document where overwrites are not allowed:
+			// the same tarball is kept as it is, other content is a republish.
+			if cur, gerr := h.svc.Artifacts.Get(ctx, rp.ID, tarballPath(name, s.version)); gerr != nil || cur.Digest != s.att.upload.Digest {
+				return republished(name, s.version)
+			}
+			continue
+		} else if err != nil {
 			return err
 		}
 		h.svc.Log.Info("npm package published", "repo", rp.Name, "package", name, "version", s.version)

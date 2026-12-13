@@ -223,9 +223,10 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 must be 64 hex characters", httpx.ErrBadRequest))
 		return
 	}
-	if !rp.Local.CanOverwrite(path) {
-		// Fail fast before reading the body.
-		if _, err := h.svc.Artifacts.Get(r.Context(), rp.ID, path); err == nil {
+	if !rp.Local.CanOverwrite(path) && sum != "" {
+		// Fail fast before reading the body when the checksum says the content differs: the same content again is
+		// a retried upload, which succeeds.
+		if old, err := h.svc.Artifacts.Get(r.Context(), rp.ID, path); err == nil && old.Digest != "sha256:"+sum {
 			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: %s", artifact.ErrExists, path))
 			return
 		}
@@ -247,12 +248,19 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 			blob.ErrDigestMismatch, u.Digest))
 		return
 	}
+	digest := u.Digest
 	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{
 		ContentType: r.Header.Get("Content-Type"),
 		Overwrite:   rp.Local.CanOverwrite(path),
 		Package:     pkg,
 		UploadedBy:  h.svc.Auth.Actor(r),
 	})
+	if errors.Is(err, artifact.ErrExists) {
+		// The same content again (with another content type or uploader) is a retried upload: the stored file stays.
+		if old, gerr := h.svc.Artifacts.Get(r.Context(), rp.ID, path); gerr == nil && old.Digest == digest {
+			a, err = old, nil
+		}
+	}
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
 		return
