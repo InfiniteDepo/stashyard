@@ -65,6 +65,8 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// Publish records and a remote's cached documents are not collections: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a collection's newest versions per folder, which names the collection.
+	cleanup.RegisterScope("ansible", cleanup.DistroScope)
 }
 
 type handler struct {

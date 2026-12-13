@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/package-url/packageurl-go"
@@ -93,47 +94,72 @@ type pkgVersion struct {
 	prerelease bool
 }
 
-// Package URL types the vulnerability gate cannot place (pkg:deb, pkg:apk, pkg:rpm without a distro qualifier;
-// pkg:conda, pkg:terraform, pkg:cocoapods, pkg:ansible and pkg:vagrant, which OSV has no ecosystem for) order by
-// the version order their format registers (vuln.RegisterVersionOrder). Their versions are kept per folder and
-// arch (see distroScope): a Terraform module's folder names its system, a provider's its registry, an Ansible
-// collection's folder the collection.
+// Scope returns what else, besides its package URL's package, tells versions of a package apart: those with
+// different scopes are ranked separately, so keeping the newest versions keeps them in each, and never deletes the
+// only copy in one because another has newer ones. path is the artifact's path. Nil or empty means the package's
+// versions are ranked together.
+type Scope func(path string, p packageurl.PackageURL) []string
 
-// unscopedTypes are fallback types whose folder names the version itself (a pod's <Name>/<version>/), so it
-// cannot scope versions.
-var unscopedTypes = map[string]bool{"cocoapods": true}
+var (
+	scopeMu sync.RWMutex
+	scopes  = map[string]Scope{}
+)
 
-// folderScopedTypes are package URL types the vulnerability gate places whose versions are still kept per folder:
-// a CRAN repository's directories hold source packages and binaries for each R version, and a package's newest
-// binary for one R version says nothing of another; a Swift release's package URL names the source repository its
-// uploader gives, so its folder (<scope>/<name>) keeps one package's releases from counting against another's.
-var folderScopedTypes = map[string]bool{"cran": true, "swift": true}
-
-// qualifierScopedTypes are package URL types whose versions are kept per value of a qualifier: a Hugging Face
-// dataset and a model with the same ID are different repositories (repository_type).
-var qualifierScopedTypes = map[string]string{"huggingface": "repository_type"}
-
-// distroScope is what else tells versions of a distribution, conda or Terraform package apart: its folder (the
-// distribution or branch and component, a module's system, a provider's registry), architecture and operating
-// system (a provider's builds), so that keeping the newest versions keeps them in each, and never deletes the only
-// copy in one because another has newer ones.
-func distroScope(it *Item, p packageurl.PackageURL) string {
-	if q, ok := qualifierScopedTypes[p.Type]; ok {
-		return "\x00" + p.Qualifiers.Map()[q]
+// RegisterScope sets the scope of a package URL type's versions. Formats call it at init time for the package URL
+// types they produce; a type with a version order but no ecosystem (vuln.RegisterVersionOrder) must register one,
+// Unscoped if none applies. It panics on duplicates and on a nil scope, which are programming errors.
+func RegisterScope(purlType string, s Scope) {
+	scopeMu.Lock()
+	defer scopeMu.Unlock()
+	if purlType == "" || s == nil {
+		panic("cleanup scope registered without a type or scope: " + purlType)
 	}
-	if folderScopedTypes[p.Type] {
-		return "\x00" + path.Dir(it.Path)
+	if _, dup := scopes[purlType]; dup {
+		panic("cleanup scope registered twice: " + purlType)
 	}
-	if p.Type == "vagrant" {
-		// <org>/<name>/<version>/<provider>/<architecture>.box: a box's versions are kept per provider and
-		// architecture, so a newer version for one never deletes the only box for another.
-		return "\x00" + path.Base(path.Dir(it.Path)) + "\x00" + path.Base(it.Path)
-	}
-	if _, ok := vuln.LookupVersionOrder(p.Type); !ok || unscopedTypes[p.Type] {
+	scopes[purlType] = s
+}
+
+// LookupScope returns the scope registered for a package URL type (RegisterScope).
+func LookupScope(purlType string) (Scope, bool) {
+	scopeMu.RLock()
+	defer scopeMu.RUnlock()
+	s, ok := scopes[purlType]
+	return s, ok
+}
+
+// Unscoped ranks all of a package's versions together: for types whose folder names the version itself (a pod's
+// <Name>/<version>/), so it cannot scope versions.
+func Unscoped(string, packageurl.PackageURL) []string { return nil }
+
+// FolderScope keeps versions per folder: for packages whose folder tells builds or sources apart that the package
+// URL does not.
+func FolderScope(p string, _ packageurl.PackageURL) []string { return []string{path.Dir(p)} }
+
+// QualifierScope keeps versions per value of a package URL qualifier.
+func QualifierScope(qualifier string) Scope {
+	return func(_ string, p packageurl.PackageURL) []string { return []string{p.Qualifiers.Map()[qualifier]} }
+}
+
+// DistroScope keeps versions per folder (the distribution or branch and component, a module's system, a provider's
+// registry), architecture and operating system (the arch and os qualifiers): for distribution, conda, Terraform and
+// Ansible packages.
+func DistroScope(p string, pu packageurl.PackageURL) []string {
+	q := pu.Qualifiers.Map()
+	return []string{path.Dir(p), q["arch"], q["os"]}
+}
+
+// scopeOf is the scope of an artifact's versions (RegisterScope), as a key suffix: empty for types without one.
+func scopeOf(it *Item, p packageurl.PackageURL) string {
+	s, ok := LookupScope(p.Type)
+	if !ok {
 		return ""
 	}
-	q := p.Qualifiers.Map()
-	return "\x00" + path.Dir(it.Path) + "\x00" + q["arch"] + "\x00" + q["os"]
+	parts := s(it.Path, p)
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\x00" + strings.Join(parts, "\x00")
 }
 
 func versionOf(it *Item) pkgVersion {
@@ -141,7 +167,7 @@ func versionOf(it *Item) pkgVersion {
 		pu, puErr := packageurl.FromString(it.PURL)
 		scope := ""
 		if puErr == nil {
-			scope = distroScope(it, pu)
+			scope = scopeOf(it, pu)
 		}
 		if p, err := vuln.ParsePURL(it.PURL); err == nil && p.Version != "" {
 			order := vuln.EcosystemOrder(p.Ecosystem)
@@ -152,11 +178,9 @@ func versionOf(it *Item) pkgVersion {
 			// Distribution packages without a release (the vulnerability gate cannot place them) still order by
 			// their own version scheme.
 			order, _ := vuln.LookupVersionOrder(p.Type)
-			v := p.Version
-			// RPM carries the epoch as a qualifier; it orders before the version (1:1.0 is newer than 2.0).
-			if e := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && e != "" && e != "0" && !strings.Contains(v, ":") {
-				v = e + ":" + v
-			}
+			// The version as the type's ecosystem writes it: RPM's epoch qualifier orders before the version (1:1.0
+			// is newer than 2.0).
+			v := vuln.PURLVersion(p)
 			return pkgVersion{key: p.Type + "\x00" + p.Namespace + "/" + p.Name + scope, version: v, order: order,
 				prerelease: order.IsPrerelease(v)}
 		}

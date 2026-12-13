@@ -75,6 +75,8 @@ func (Format) Handler(svc *format.Services) http.Handler {
 func init() {
 	// A remote's cached release and index files are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a package's newest versions in each distribution and component, and architecture.
+	cleanup.RegisterScope("deb", cleanup.DistroScope)
 }
 
 type handler struct {

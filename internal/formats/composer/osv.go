@@ -4,16 +4,17 @@ package composer
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // The vulnerability gate checks packages against the OSV ecosystem of their package URL type, in Composer's
-// version order.
+// version order. Package names are case-insensitive.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "composer", Ecosystem: "Packagist", NamespaceSep: "/"})
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Packagist", Feed: true, FeedPriority: 80, Compare: compareVersions,
-		Prerelease: func(v string) bool { return prerelease.MatchString(patchVersion(v)) }})
+		Prerelease: func(v string) bool { return prerelease.MatchString(patchVersion(v)) }, Normalize: strings.ToLower})
 }
 
 func compareVersions(a, b string) (int, bool) { return vuln.Dotted(patchVersion(a), patchVersion(b)) }

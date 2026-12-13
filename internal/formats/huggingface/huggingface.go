@@ -138,6 +138,9 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// Commits, branches and a remote's cached information are not files: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps versions per repository type: a dataset and a model with the same ID are different
+	// repositories.
+	cleanup.RegisterScope("huggingface", cleanup.QualifierScope("repository_type"))
 }
 
 type handler struct {

@@ -35,6 +35,12 @@ import (
 // Name is the format identifier.
 const Name = "generic"
 
+func init() {
+	// Files uploaded with a package URL are content-scanned if they are source tarballs or zips.
+	vuln.RegisterArchiveSuffixes(vuln.TarArchive, ".tar", ".tar.gz", ".tgz")
+	vuln.RegisterArchiveSuffixes(vuln.ZipArchive, ".zip")
+}
+
 // maxVirtualDepth bounds nesting of virtual repositories inside virtual repositories (and breaks cycles).
 const maxVirtualDepth = 5
 

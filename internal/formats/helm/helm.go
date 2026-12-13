@@ -39,6 +39,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // Name is the format identifier.
@@ -117,6 +118,8 @@ func (Format) Handler(svc *format.Services) http.Handler {
 func init() {
 	cleanup.RegisterProtector(Name, protectMetadata)
 	cleanup.RegisterPlanner(Name, planCleanup)
+	// Chart archives are gzipped tars: the vulnerability gate scans their content.
+	vuln.RegisterArchiveSuffixes(vuln.TarArchive, ".tgz")
 }
 
 type handler struct {

@@ -72,6 +72,9 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 
 func init() {
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps the newest versions per folder, architecture and operating system: a module's folder names its
+	// system, a provider's its registry, and a provider has a build per architecture and operating system.
+	cleanup.RegisterScope("terraform", cleanup.DistroScope)
 }
 
 type handler struct {

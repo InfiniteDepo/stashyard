@@ -21,8 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
+
+	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -68,6 +71,14 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// Box documents and a remote's cached metadata are not box files: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a box's versions per provider and architecture, so a newer version for one never deletes the
+	// only box for another.
+	cleanup.RegisterScope("vagrant", boxScope)
+}
+
+// boxScope is the provider and architecture of a box at <org>/<name>/<version>/<provider>/<architecture>.box.
+func boxScope(p string, _ packageurl.PackageURL) []string {
+	return []string{path.Base(path.Dir(p)), path.Base(p)}
 }
 
 type handler struct {

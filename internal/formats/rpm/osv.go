@@ -13,10 +13,12 @@ import (
 )
 
 // The vulnerability gate checks AlmaLinux and Rocky Linux packages against the advisories of their release, in
-// rpm's version order. Red Hat has no feed here; its ordering serves packages without a release (cleanup). A "~"
+// rpm's version order. Rocky Linux advisories name source packages in older records and binary packages in newer
+// ones, and AlmaLinux advisories binary packages, all with the versions the source and binaries share, so packages
+// match on both. Red Hat has no feed here; its ordering serves packages without a release (cleanup). A "~"
 // sorts before everything, so marks a pre-release.
 func init() {
-	vuln.RegisterPURLType(vuln.PURLType{Type: "rpm", Release: rpmEcosystem})
+	vuln.RegisterPURLType(vuln.PURLType{Type: "rpm", Release: rpmEcosystem, Version: epochVersion, SourceName: sourceName})
 	order := vuln.VersionOrder{Compare: compareVersions, Prerelease: func(v string) bool { return strings.Contains(v, "~") }}
 	for _, eco := range []struct {
 		name     string
@@ -24,10 +26,36 @@ func init() {
 		priority int
 	}{{"AlmaLinux", true, 170}, {"Rocky Linux", true, 180}, {"Red Hat", false, 0}} {
 		vuln.RegisterEcosystem(vuln.Ecosystem{Name: eco.name, Feed: eco.feed, FeedPriority: eco.priority,
-			Compare: order.Compare, Prerelease: order.Prerelease})
+			Compare: order.Compare, Prerelease: order.Prerelease, AdvisoryNames: vuln.ByNameAndSource})
 	}
 	// A package without a release still orders as rpm orders versions (cleanup).
 	vuln.RegisterVersionOrder("rpm", order)
+}
+
+// epochVersion is a version as OSV writes RPM versions, with the epoch qualifier in front (1:3.0.7-24.el9). Cleanup
+// orders versions of packages without a release the same way: the epoch orders before the version.
+func epochVersion(v string, q map[string]string) string {
+	if e := q["epoch"]; e != "" && e != "0" && !strings.Contains(v, ":") {
+		return e + ":" + v
+	}
+	return v
+}
+
+// sourceName is the source package an upstream qualifier names: as written, or as a source RPM file name
+// (openssl-3.0.7-27.el9.src.rpm), as other tools write it.
+func sourceName(upstream string) string {
+	for _, ext := range []string{".src.rpm", ".nosrc.rpm"} {
+		if base, ok := strings.CutSuffix(upstream, ext); ok {
+			// <name>-<version>-<release>: the name may contain dashes, the version and release do not.
+			if i := strings.LastIndex(base, "-"); i > 0 {
+				if j := strings.LastIndex(base[:i], "-"); j > 0 {
+					return base[:j]
+				}
+			}
+			return ""
+		}
+	}
+	return upstream
 }
 
 // compareVersions orders versions as rpm does; every string is a version.

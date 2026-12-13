@@ -23,8 +23,13 @@ not require changes outside its package plus one registration line.
   `GET /api/v1/formats/{name}`). It registers the OSV ecosystem of each package URL type it produces
   (`vuln.RegisterPURLType`), and each ecosystem's version ordering, pre-release rule and whether its advisories are
   a default feed (`vuln.RegisterEcosystem`), declaring those ecosystems in `format.Ecosystemer`. Package URL types
-  OSV has no ecosystem for register the version order cleanup ranks them by (`vuln.RegisterVersionOrder`). So neither the
-  portal nor the vulnerability gate lists formats; a test fails when a format lacks any of these.
+  OSV has no ecosystem for register the version order cleanup ranks them by (`vuln.RegisterVersionOrder`). An
+  ecosystem also says how its package names compare and which names its advisories are looked up by (a
+  distribution's source package), and a package URL type how its version is written (RPM's epoch) and its source
+  package named. A format registers the file name suffixes of the package archives whose content is scanned
+  (`vuln.RegisterArchiveSuffixes`), and how cleanup scopes the versions of its package URL types: per folder,
+  qualifier, architecture or not at all (`cleanup.RegisterScope`). So neither the portal, the vulnerability gate
+  nor cleanup lists formats; a test fails when a format lacks any of these.
 - Each format ships `docs/formats/<name>.md` and real-client tests.
 
 ## Consequences

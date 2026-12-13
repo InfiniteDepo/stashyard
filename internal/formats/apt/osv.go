@@ -13,15 +13,15 @@ import (
 )
 
 // The vulnerability gate checks Debian and Ubuntu packages against the advisories of their release, in dpkg's
-// version order. A "~" sorts before everything, so marks a pre-release.
+// version order. A "~" sorts before everything, so marks a pre-release. Their advisories name source packages.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "deb", Release: debEcosystem})
 	order := vuln.VersionOrder{Prerelease: tilde,
 		Compare: vuln.Wrap(debver.NewVersion, func(a, b debver.Version) int { return a.Compare(b) })}
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Debian", Feed: true, FeedPriority: 140, Compare: order.Compare,
-		Prerelease: order.Prerelease})
+		Prerelease: order.Prerelease, AdvisoryNames: vuln.BySource})
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Ubuntu", Feed: true, FeedPriority: 150, Compare: order.Compare,
-		Prerelease: order.Prerelease})
+		Prerelease: order.Prerelease, AdvisoryNames: vuln.BySource})
 	// A package without a release still orders as dpkg orders versions (cleanup).
 	vuln.RegisterVersionOrder("deb", order)
 }

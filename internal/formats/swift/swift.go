@@ -69,6 +69,9 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// A remote's cached documents are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a package's versions per folder: a release's package URL names the source repository its
+	// uploader gives, so its folder (<scope>/<name>) keeps one package's releases from counting against another's.
+	cleanup.RegisterScope("swift", cleanup.FolderScope)
 }
 
 type handler struct {
