@@ -71,7 +71,7 @@ package managers print, naming the package, the advisories, a link to the detail
 [exception request](#requesting-an-exception) (both links need `server.publicURL`):
 
 ```json
-{"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
+{"error": "lodash@4.17.20 is blocked by the vulnerability policy of repository npm-remote: CVE-2021-23337 (high, fixed in 4.17.21). Details: https://registry.example.org/ui/repositories/npm-remote/artifact?path=.... Use a fixed version, or request an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...; someone with the scan-exception permission on npm-remote approves it.",
  "vulnerabilities": {"...": "the full decision: findings, violations and exceptions applied"}}
 ```
 
@@ -106,7 +106,7 @@ stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/e
   administrator can approve:
 
 ```json
-{"error": "evil-pkg@1.0.0 is blocked by the vulnerability policy of repository npm-remote: MAL-2026-1234 (known malicious package). Details: https://registry.example.org/api/v1/repositories/npm-remote/vulnerabilities/check?path=.... This version is reported as malware: remove it, and check any machine that installed it. Only an administrator can approve an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...&rules=malicious."}
+{"error": "evil-pkg@1.0.0 is blocked by the vulnerability policy of repository npm-remote: MAL-2026-1234 (known malicious package). Details: https://registry.example.org/ui/repositories/npm-remote/artifact?path=.... This version is reported as malware: remove it, and check any machine that installed it. Only an administrator can approve an exception: https://registry.example.org/ui/security/requests?repository=npm-remote&package=...&rules=malicious."}
 ```
 
 - the API marks it with `"malicious": true` on findings (blocked responses, the check, package and report

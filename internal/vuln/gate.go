@@ -367,8 +367,8 @@ func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string
 	metrics.VulnDecisions.WithLabelValues(rp.Name, "blocked").Inc()
 	details, request := "", ""
 	if g.opts.PublicURL != "" {
-		details = g.opts.PublicURL + "/api/v1/repositories/" + url.PathEscape(rp.Name) + "/vulnerabilities/check?path=" +
-			url.QueryEscape(path)
+		// The portal's artifact page, which shows the scan results and links to an exception request.
+		details = g.opts.PublicURL + "/ui/repositories/" + url.PathEscape(rp.Name) + "/artifact?path=" + url.QueryEscape(path)
 		request = g.opts.PublicURL + "/ui/security/requests?" + d.RequestQuery(digest).Encode()
 	}
 	return d.Message(details, request), true
