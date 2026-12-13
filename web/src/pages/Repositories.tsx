@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useSession } from "../auth";
-import { Badge, Page, SelectField, TextField } from "../components";
+import { Badge, FormatChip, KindChip } from "../chips";
+import { Page, SelectField, TextField } from "../components";
 import { DataTable } from "../DataTable";
 import { useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
@@ -67,18 +68,29 @@ export function Repositories() {
               </>
             ),
           },
-          { key: "format", header: "Format", sort: (r) => r.format, cell: (r) => r.format },
+          {
+            key: "format",
+            header: "Format",
+            sort: (r) => r.format,
+            cell: (r) => <FormatChip format={r.format} />,
+          },
           {
             key: "kind",
             header: "Kind",
             sort: (r) => r.kind,
             cell: (r) => (
               <>
-                <Badge>{r.kind}</Badge>
+                <KindChip kind={r.kind} />
                 {r.anonymousRead && (
                   <>
                     {" "}
-                    <Badge kind="warn">public</Badge>
+                    <Badge
+                      tone="warning"
+                      icon="eye"
+                      title="Anyone can read this repository without signing in"
+                    >
+                      public
+                    </Badge>
                   </>
                 )}
               </>

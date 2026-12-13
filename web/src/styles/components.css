@@ -355,33 +355,124 @@ progress {
   border-radius: var(--r-md);
 }
 
+/*
+ * Badges and chips: a tint background, the matching foreground for text and icon, and a hairline border so a chip
+ * keeps its edge on a hovered row. Every foreground/tint pair is checked in tokens.test.ts.
+ */
 .badge {
-  display: inline-block;
+  --badge-fg: var(--text-muted);
+  --badge-bg: var(--surface-2);
+  --badge-border: var(--border-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  vertical-align: middle;
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
   font-weight: var(--fw-medium);
-  padding: 0.05rem 0.45rem;
+  padding: 0.0625rem var(--sp-2);
   border-radius: var(--r-full);
-  border: 1px solid var(--border-strong);
+  color: var(--badge-fg);
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
   white-space: nowrap;
 }
 
-.badge-ok {
-  color: var(--success);
-  background: var(--success-tint);
-  border-color: var(--success);
+.badge .icon {
+  flex: none;
 }
 
+.badge-mono {
+  font-family: var(--font-mono);
+  font-weight: var(--fw-regular);
+}
+
+.badge-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--r-full);
+  background: currentColor;
+}
+
+.badge-accent {
+  --badge-fg: var(--link);
+  --badge-bg: var(--accent-tint);
+}
+.badge-info {
+  --badge-fg: var(--info);
+  --badge-bg: var(--info-tint);
+}
+.badge-success {
+  --badge-fg: var(--success);
+  --badge-bg: var(--success-tint);
+}
+.badge-warning {
+  --badge-fg: var(--warning);
+  --badge-bg: var(--warning-tint);
+}
 .badge-danger {
-  color: var(--danger);
-  background: var(--danger-tint);
-  border-color: var(--danger);
+  --badge-fg: var(--danger);
+  --badge-bg: var(--danger-tint);
+}
+.badge-violet {
+  --badge-fg: var(--violet);
+  --badge-bg: var(--violet-tint);
+}
+.badge-critical {
+  --badge-fg: var(--sev-critical);
+  --badge-bg: var(--sev-critical-tint);
+}
+.badge-high {
+  --badge-fg: var(--sev-high);
+  --badge-bg: var(--sev-high-tint);
+}
+.badge-medium {
+  --badge-fg: var(--sev-medium);
+  --badge-bg: var(--sev-medium-tint);
+}
+.badge-low {
+  --badge-fg: var(--sev-low);
+  --badge-bg: var(--sev-low-tint);
+}
+.badge-unknown {
+  --badge-fg: var(--sev-unknown);
+  --badge-bg: var(--sev-unknown-tint);
 }
 
-.badge-warn {
-  color: var(--warning);
-  background: var(--warning-tint);
-  border-color: var(--warning);
+/* A toned chip's border is its foreground, faded into the tint: visible on any row, never louder than the text. */
+.badge:not(.badge-neutral) {
+  --badge-border: color-mix(in srgb, var(--badge-fg) 35%, var(--badge-bg));
+}
+
+/* Status dots: the dot carries the tone, the label stays in body text. In dark, the dot glows faintly. */
+.status-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  white-space: nowrap;
+}
+
+.status-dot .dot {
+  --dot: var(--text-muted);
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--r-full);
+  background: var(--dot);
+  box-shadow: 0 0 6px light-dark(transparent, var(--dot));
+}
+
+.status-success .dot {
+  --dot: var(--success);
+}
+.status-warning .dot {
+  --dot: var(--warning);
+}
+.status-danger .dot {
+  --dot: var(--danger);
+}
+.status-info .dot {
+  --dot: var(--info);
 }
 
 /* Tabs */

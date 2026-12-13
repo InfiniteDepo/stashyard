@@ -2,7 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { api, qs } from "../api";
-import { Await, Badge, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
+import { FormatChip, KindChip, StateChip, StatusDot } from "../chips";
+import { Await, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -60,7 +61,11 @@ function Nodes() {
             header: "Health",
             sort: (n) => (n.healthy ? 1 : 0),
             cell: (n) =>
-              n.healthy ? <Badge kind="ok">healthy</Badge> : <Badge kind="danger">not responding</Badge>,
+              n.healthy ? (
+                <StatusDot tone="success">healthy</StatusDot>
+              ) : (
+                <StatusDot tone="danger">not responding</StatusDot>
+              ),
           },
           {
             key: "version",
@@ -137,7 +142,11 @@ function Storage() {
                 key: "kind",
                 header: "Kind",
                 sort: (r) => `${r.format} ${r.kind}`,
-                cell: (r) => `${r.format} ${r.kind}`,
+                cell: (r) => (
+                  <>
+                    <FormatChip format={r.format} /> <KindChip kind={r.kind} />
+                  </>
+                ),
               },
               {
                 key: "artifacts",
@@ -194,7 +203,9 @@ function Jobs() {
                 {j.counts.map((c) => (
                   <tr key={c.kind + c.state}>
                     <td>{c.kind}</td>
-                    <td>{c.state}</td>
+                    <td>
+                      <StateChip state={c.state} />
+                    </td>
                     <td className="num">{c.count}</td>
                   </tr>
                 ))}
@@ -216,7 +227,7 @@ function Jobs() {
                   sort: (x) => x.state,
                   cell: (x) => (
                     <>
-                      {x.state}
+                      <StateChip state={x.state} />
                       {x.lockedBy && <div className="muted">on {x.lockedBy}</div>}
                       {x.lastError && <div className="field-error">{x.lastError}</div>}
                     </>
@@ -276,7 +287,12 @@ function CleanupPolicies() {
           key: "scheduled",
           header: "Scheduled",
           sort: (r) => (r.cleanup?.enabled ? 1 : 0),
-          cell: (r) => (r.cleanup?.enabled ? <Badge kind="ok">on</Badge> : "off"),
+          cell: (r) =>
+            r.cleanup?.enabled ? (
+              <StatusDot tone="success">on</StatusDot>
+            ) : (
+              <StatusDot tone="neutral">off</StatusDot>
+            ),
         },
         {
           key: "schedule",
@@ -384,7 +400,8 @@ function Audit() {
           {
             key: "result",
             header: "Result",
-            cell: (e) => (e.success ? "ok" : <Badge kind="danger">failed</Badge>),
+            cell: (e) =>
+              e.success ? <StatusDot tone="success">ok</StatusDot> : <StateChip state="failed" />,
           },
           {
             key: "details",

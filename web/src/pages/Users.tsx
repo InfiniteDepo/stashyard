@@ -2,18 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { apiPath, api } from "../api";
-import {
-  Await,
-  Badge,
-  Check,
-  Empty,
-  Notice,
-  Page,
-  SelectField,
-  Table,
-  TextField,
-  confirmed,
-} from "../components";
+import { Badge } from "../chips";
+import { Await, Check, Empty, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
@@ -62,9 +52,21 @@ export function Users() {
             cell: (u) => (
               <>
                 <Link to={`/users/${u.username}`}>{u.username}</Link>{" "}
-                {u.admin && <Badge kind="warn">admin</Badge>}{" "}
-                {u.disabled && <Badge kind="danger">disabled</Badge>}{" "}
-                {u.kind === "service" && <Badge>service</Badge>}
+                {u.admin && (
+                  <Badge tone="accent" icon="shield">
+                    admin
+                  </Badge>
+                )}{" "}
+                {u.disabled && (
+                  <Badge tone="danger" icon="lock">
+                    disabled
+                  </Badge>
+                )}{" "}
+                {u.kind === "service" && (
+                  <Badge tone="info" icon="bot">
+                    service
+                  </Badge>
+                )}
               </>
             ),
           },

@@ -4,13 +4,26 @@ package apk
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+
+	apkver "github.com/knqyf263/go-apk-version"
 
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
-// The vulnerability gate checks Alpine packages against the advisories of their release.
-func init() { vuln.RegisterPURLType(vuln.PURLType{Type: "apk", Release: apkEcosystem}) }
+// The vulnerability gate checks Alpine packages against the advisories of their release, in apk's version order.
+func init() {
+	vuln.RegisterPURLType(vuln.PURLType{Type: "apk", Release: apkEcosystem})
+	alpine := vuln.Ecosystem{Name: "Alpine", Feed: true, FeedPriority: 160, Prerelease: prerelease.MatchString,
+		Compare: vuln.Wrap(apkver.NewVersion, func(a, b apkver.Version) int { return a.Compare(b) })}
+	vuln.RegisterEcosystem(alpine)
+	// A package without a release still orders as apk orders versions (cleanup).
+	vuln.RegisterVersionOrder("apk", alpine.Order())
+}
+
+// prerelease matches apk's pre-release suffixes: 1.0_rc2.
+var prerelease = regexp.MustCompile(`_(alpha|beta|pre|rc)[0-9]*`)
 
 func apkEcosystem(ns, distro string) (string, error) {
 	if ns != "alpine" {

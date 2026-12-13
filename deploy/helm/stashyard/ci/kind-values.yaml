@@ -18,6 +18,9 @@ azurite:
     size: 1Gi
 secrets:
   bootstrapToken: ci-token
+tests:
+  uploadDownload:
+    enabled: true
 resources:
   requests:
     cpu: 50m

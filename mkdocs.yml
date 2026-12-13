@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The documentation site, built from docs/ with MkDocs Material and published to GitHub Pages by
 # .github/workflows/pages.yml. Build it locally with:
-#   pip install -r requirements-docs.txt && mkdocs serve
+#   pip install --require-hashes -r requirements-docs.lock && mkdocs serve
 site_name: Stashyard
 site_description: Open source universal artifact repository
 # The Pages workflow sets SITE_URL to the published address.
@@ -11,6 +11,9 @@ repo_name: InfiniteDepo/stashyard
 edit_uri: edit/main/docs/
 docs_dir: docs
 strict: true
+# mkdocs serve also reloads when the OpenAPI spec changes.
+watch:
+  - api
 
 theme:
   name: material
@@ -32,6 +35,13 @@ theme:
         icon: material/weather-sunny
         name: Light theme
 
+plugins:
+  - search
+  # Renders [OAD(../api/openapi.yaml)] in docs/api-reference.md into the API reference at build time (the path is
+  # relative to that page). A missing or invalid spec fails the build.
+  - neoteroi.mkdocsoad:
+      use_pymdownx: true
+
 markdown_extensions:
   - admonition
   - attr_list
@@ -40,6 +50,9 @@ markdown_extensions:
       permalink: true
   - pymdownx.highlight
   - pymdownx.superfences
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
 
 validation:
   nav:
@@ -92,7 +105,9 @@ nav:
       - Git LFS: formats/gitlfs.md
       - Ansible Galaxy: formats/ansible.md
       - Vagrant: formats/vagrant.md
-  - API reference: api.md
+  - REST API:
+      - Overview: api.md
+      - API reference: api-reference.md
   - Architecture:
       - Requirements: requirements.md
       - Decision records: adr/README.md

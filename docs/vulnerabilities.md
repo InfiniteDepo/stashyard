@@ -6,9 +6,11 @@ is refused (or only reported, in report-only mode), on every node at once, as so
 ## How it works
 
 - **Advisories** come from [OSV](https://osv.dev): each configured ecosystem's `all.zip` export is downloaded,
-  imported into PostgreSQL and refreshed every hour (only when the export changed). The default feeds cover npm,
-  PyPI, Maven, Go, crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu,
-  Alpine, AlmaLinux and Rocky Linux.
+  imported into PostgreSQL and refreshed every hour (only when the export changed). The default feeds are the
+  ecosystems of the package formats, which each format registers, refreshed in this order: npm, PyPI, Maven, Go,
+  crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu, Alpine, AlmaLinux and
+  Rocky Linux. The same
+  registration gives each ecosystem its version ordering, which range matching uses.
 - **Packages** are identified by a [package URL](https://github.com/package-url/purl-spec) stored with the
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
   record it automatically (apt, apk and rpm repositories need their `distribution` set: see
