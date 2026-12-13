@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/infinitedepo/stashyard/internal/config"
 )
@@ -194,6 +197,24 @@ func TestSessionsKeysAndDisableAcrossNodes(t *testing.T) {
 	}
 	mustDo(t, 400, "GET", a+"/api/v1/audit?format=xml", "", admin)
 	mustDo(t, 400, "GET", a+"/api/v1/audit?since=yesterday", "", admin)
+}
+
+// quickPasswords stores users' password (userPW) hashed at bcrypt's minimum cost. Every basic-auth request runs
+// bcrypt with the stored hash's cost, about half a second at the default cost under the race detector; tests that
+// send hundreds of such requests use this. The request still goes through the same sign-in path.
+func quickPasswords(t testing.TB, nd *node, users ...string) {
+	t.Helper()
+	h, err := bcrypt.GenerateFromPassword([]byte(userPW), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := nd.app.Pool.Exec(context.Background(), "UPDATE users SET password_hash = $1 WHERE username = ANY($2)", string(h), users)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != int64(len(users)) {
+		t.Fatalf("quickPasswords updated %d users, want %d", tag.RowsAffected(), len(users))
+	}
 }
 
 func basic(user, pass string) string {

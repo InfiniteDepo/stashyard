@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Reviewed exceptions for known vulnerabilities in our own dependencies: the reachable govulncheck findings for the
+# Go module and the pip-audit findings for the Python tooling (make vulncheck, make pip-audit, and the Vulnerability
+# scan workflow). Add one only when the dependency cannot be updated yet, after reviewing that the vulnerability does
+# not affect Stashyard or is mitigated; CONTRIBUTING.md, "Known vulnerabilities in our dependencies", has the rules.
+#
+# Every key is required. An expired exception fails the scan even if it no longer matches anything, so it is
+# reviewed again (and extended in a new pull request) or removed. An expiry more than 90 days ahead fails too.
+#
+# [[exception]]
+# id = "GO-2026-0000"           # the govulncheck or pip-audit id, or one of its aliases (CVE, GHSA, PYSEC)
+# tool = "govulncheck"          # govulncheck or pip-audit
+# reason = "Why it does not affect Stashyard, or what mitigates it, and what we wait for (the upstream fix)."
+# reviewer = "@example-reviewer" # the maintainer who reviewed it, other than the author
+# expires = 2027-01-31          # a TOML date, not a string; at most 90 days after the review (this one is an example)
