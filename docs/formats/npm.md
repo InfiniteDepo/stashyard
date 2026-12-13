@@ -2,7 +2,7 @@
 
 An npm registry for the npm CLI and clients that speak its registry API (pnpm, Yarn): install, `npm ci` with
 lockfiles, publish (scoped and unscoped packages), dist-tags, deprecation, unpublish, `npm whoami`, `npm ping` and
-`npm audit`. It is tested with the npm CLI.
+`npm audit`. It is tested with the npm CLI, pnpm and Yarn (Berry).
 
 Each repository is a registry at `/npm/<repository>/`: `https://registry.example.org/npm/npm/`.
 
@@ -48,6 +48,18 @@ Then `npm install`, `npm ci`, `npm publish`, `npm dist-tag add <pkg>@<version> <
 `npm unpublish` work as with the public registry. Repositories with `anonymousRead` serve installs without a token.
 Create API keys under **API keys** in the portal; `npm login` is not supported. The portal's **Set me up** tab shows
 this configuration for each repository.
+
+pnpm reads the same `.npmrc`. Yarn (2 and later) reads `.yarnrc.yml` instead:
+
+```yaml
+npmRegistryServer: "https://registry.example.org/npm/npm/"
+npmAlwaysAuth: true
+npmAuthToken: "${STASHYARD_API_KEY}"
+```
+
+Then `pnpm install`, `pnpm publish`, `yarn add`, `yarn install --immutable` and `yarn npm publish` work through the
+virtual repository. Yarn 4.19 holds back versions published less than `npmMinimalAgeGate` ago, on this registry
+too: set it to `0` in `.yarnrc.yml` to install a version you have just published.
 
 Tarball links in package documents point at this server (the configured public URL), never at the upstream, so
 lockfiles record `resolved` URLs on the registry and `npm ci` installs from it.

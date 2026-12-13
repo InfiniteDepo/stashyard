@@ -55,7 +55,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test/registry/run.sh, test/clients/npm.sh, test/clients/maven.sh, test/clients/pypi.sh,
+        script: [test/registry/run.sh, test/clients/podman.sh, test/clients/oras.sh, test/clients/npm.sh,
+          test/clients/pnpm.sh, test/clients/yarn.sh, test/clients/maven.sh, test/clients/pypi.sh,
           test/clients/rubygems.sh, test/clients/go.sh, test/clients/nuget.sh, test/clients/cargo.sh,
           test/clients/helm.sh, test/clients/apt.sh, test/clients/apk.sh, test/clients/rpm.sh, test/clients/conda.sh,
           test/clients/composer.sh, test/clients/terraform.sh, test/clients/conan.sh, test/clients/cocoapods.sh,
