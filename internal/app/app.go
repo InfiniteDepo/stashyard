@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/api"
@@ -52,6 +53,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/system"
 	"github.com/infinitedepo/stashyard/internal/tracing"
 	"github.com/infinitedepo/stashyard/internal/vuln"
+	"github.com/infinitedepo/stashyard/internal/webhook"
 )
 
 // App is one running node.
@@ -75,7 +77,9 @@ type App struct {
 	Cleanup  *cleanup.Service
 	// Exports copies uploads of generic local repositories to their export targets.
 	Exports *export.Service
-	Server  *server.Server
+	// Webhooks delivers repository events to webhooks.
+	Webhooks *webhook.Service
+	Server   *server.Server
 	// Mail sends API key expiry reminders; nil without smtp.host.
 	Mail *mail.Sender
 	// directory is the LDAP directory; nil without auth.ldap.url.
@@ -137,7 +141,23 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		NodeID: cfg.Node.ID, Workers: cfg.Exports.Workers, Lease: cfg.Exports.Lease, MaxAttempts: cfg.Exports.MaxAttempts,
 		BackoffBase: cfg.Exports.Backoff, BackoffMax: cfg.Exports.MaxBackoff, Logger: log,
 	})
-	a.Artifacts.SetHook(a.Exports)
+	nets, err := cfg.Webhooks.Networks()
+	if err != nil {
+		return nil, err
+	}
+	repoNets, err := cfg.Webhooks.RepositoryNetworks()
+	if err != nil {
+		return nil, err
+	}
+	a.Webhooks = webhook.New(pool, box, webhook.Options{
+		NodeID: cfg.Node.ID, Workers: cfg.Webhooks.Workers, Lease: cfg.Webhooks.Lease, Timeout: cfg.Webhooks.Timeout,
+		MaxAttempts: cfg.Webhooks.MaxAttempts, BackoffBase: cfg.Webhooks.Backoff, BackoffMax: cfg.Webhooks.MaxBackoff,
+		AllowedNetworks: nets, RepositoryAllowedNetworks: repoNets, AllowInsecureHTTP: cfg.Webhooks.AllowInsecureHTTP,
+		Logger: log,
+	})
+	// Every artifact change queues its exports and its webhook deliveries in the transaction that commits it.
+	changeHooks := artifact.Hooks{a.Exports, a.Webhooks}
+	a.Artifacts.SetHook(changeHooks)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout, Logger: log,
 		Trace: cfg.Tracing,
@@ -145,6 +165,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)
 	a.IAM = iam.NewStore(pool, a.Bus)
+	a.IAM.OnUserDisabled(a.Webhooks.UserDisabledTx)
 	a.Audit = audit.New(pool, log)
 	a.Queue.Register(pruneJobKind, func(ctx context.Context, _ jobs.Job) error {
 		n, err := jobs.Prune(ctx, pool, 7*24*time.Hour)
@@ -171,6 +192,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		n, err = a.Cleanup.PruneRuns(ctx, cleanupRunRetention)
 		if n > 0 {
 			log.Info("pruned cleanup run history", "count", n)
+		}
+		if err != nil {
+			return err
+		}
+		n, err = a.Webhooks.Prune(ctx, cfg.Webhooks.Retention)
+		if n > 0 {
+			log.Info("pruned webhook delivery log", "count", n)
 		}
 		return err
 	})
@@ -257,6 +285,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			MaxFiles:         cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
 		},
 		ArchiveTempDir: cfg.Vulnerabilities.Trivy.Archives.TempDir,
+		Blocked: func(ctx context.Context, tx pgx.Tx, b vuln.BlockedDownload) error {
+			return a.Webhooks.DownloadBlockedTx(ctx, tx, b.Repository, webhook.BlockedData{Path: b.Path, Digest: b.Digest, PURL: b.PURL,
+				Severity: b.Severity, Advisories: b.Advisories, Rules: b.Rules, Actor: b.Actor})
+		},
 		OpenBlob: func(ctx context.Context, digest string, size int64) (io.ReadCloser, error) {
 			return a.Blobs.Open(ctx, digest, size, 0, -1)
 		},
@@ -288,7 +320,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}}
 
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
-		Hook: a.Exports})
+		Hook: changeHooks})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
 	a.Queue.Register(cleanup.DispatchJobKind, func(ctx context.Context, _ jobs.Job) error { return a.Cleanup.Dispatch(ctx) })
 	a.Queue.Register(cleanup.PurgeJobKind, func(ctx context.Context, _ jobs.Job) error {
@@ -336,10 +368,19 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			a.Server.Mux().Handle("GET /metrics", metrics.Handler(reg, cfg.Metrics.Token, allow, log))
 		}
 	}
+	releases := release.NewStore(pool)
+	releases.OnCreated(func(ctx context.Context, tx pgx.Tx, virtID int64, rel *release.Release) error {
+		d := webhook.ReleaseData{Name: rel.Name, Description: rel.Description, CreatedBy: rel.CreatedBy,
+			ArtifactCount: len(rel.Artifacts), Artifacts: rel.Artifacts}
+		if len(rel.Artifacts) > webhook.MaxReleaseArtifacts {
+			d.Artifacts, d.ArtifactsTruncated = rel.Artifacts[:webhook.MaxReleaseArtifacts], true
+		}
+		return a.Webhooks.ReleaseCreatedTx(ctx, tx, virtID, d)
+	})
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Releases: release.NewStore(pool), Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
+		Webhooks: a.Webhooks, Releases: releases, Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
 		NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
 			d, err := declarative.Parse(doc)
@@ -486,6 +527,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	wg.Go(func() { a.Bus.Run(bgCtx) })
 	wg.Go(func() { a.Queue.Run(bgCtx) })
 	wg.Go(func() { a.Exports.Run(bgCtx) })
+	wg.Go(func() { a.Webhooks.Run(bgCtx) })
 	if a.trivy != nil {
 		wg.Go(func() { a.refreshTrivy(bgCtx) })
 	}

@@ -82,6 +82,7 @@ nav:
       - Vulnerability gate: vulnerabilities.md
       - Cleanup and retention: cleanup.md
       - Export uploads to Azure Blob or S3: how-to/export-targets.md
+      - Send repository events to webhooks: how-to/webhooks.md
       - Observability: observability.md
       - Performance: performance.md
   - Formats:
