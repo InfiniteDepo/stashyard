@@ -198,7 +198,16 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
       <Notice kind="error">{save.error || setPw.error || remove.error}</Notice>
       {msg && <Notice kind="success">{msg}</Notice>}
       <p>
-        {u.kind === "service" ? `Service account owned by ${u.ownerGroup}.` : `Signs in with ${u.source}.`}{" "}
+        {u.kind === "service" ? (
+          <>
+            Service account owned by{" "}
+            <Link to={`/groups/${encodeURIComponent(u.ownerGroup ?? "")}`}>{u.ownerGroup}</Link>: members of
+            the group manage its{" "}
+            <Link to={`/tokens?serviceAccount=${encodeURIComponent(u.username)}`}>API keys</Link>.
+          </>
+        ) : (
+          `Signs in with ${u.source}.`
+        )}{" "}
         Groups:{" "}
         {u.groups.length
           ? u.groups.map((g, i) => (

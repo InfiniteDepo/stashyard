@@ -218,6 +218,21 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
+// ServiceAccountsOwnedBy returns the names of the service accounts whose owner group is one of groups, or of every
+// service account if all is set, by name. Members of a service account's owner group manage its API keys.
+func (s *Store) ServiceAccountsOwnedBy(ctx context.Context, groups []string, all bool) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT u.username`+userFrom+`WHERE u.kind = $1 AND ($2 OR og.name = ANY($3))
+		ORDER BY u.username`, KindService, all, groups)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if names == nil {
+		names = []string{}
+	}
+	return names, err
+}
+
 // CountAdmins returns the number of enabled admin users.
 func (s *Store) CountAdmins(ctx context.Context) (int, error) {
 	var n int
