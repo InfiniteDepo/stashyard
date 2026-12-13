@@ -439,9 +439,18 @@ jobs:
         run: |
           helm lint --strict deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
+      - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
+      - name: ct lint (Chart.yaml schema, YAML lint, helm lint with each ci/*-values.yaml)
+        run: ct lint --config deploy/helm/ct.yaml
       - uses: helm/kind-action@v1
         with:
           cluster_name: stashyard
+      - name: Build the image and load it into kind
+        run: |
+          docker build -q -t stashyard:ci .
+          kind load docker-image stashyard:ci --name stashyard
+      - name: ct install (install with each ci/*-values.yaml in a fresh namespace, helm test, uninstall)
+        run: ct install --config deploy/helm/ct.yaml
       - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
         run: test/k8s/smoke.sh
       - name: Cluster state
