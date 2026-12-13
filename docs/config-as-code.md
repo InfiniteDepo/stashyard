@@ -105,7 +105,9 @@ editors as read-only for them.
 
 Actions are `read`, `annotate`, `deploy`, `delete`, `manage` (implies every action) and `scan-exception`; every
 action implies `read`. Keep upstream passwords out of the file: set them once through the API, where they are
-stored encrypted. A remote repository applied without `password` keeps the stored one.
+stored encrypted. A remote repository applied without `password` keeps the stored one, and an
+[export target](how-to/export-targets.md) applied without its account key, SAS token or secret access key keeps the
+stored one while its name and type stay the same.
 
 ## Export and import
 

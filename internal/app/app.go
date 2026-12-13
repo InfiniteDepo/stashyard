@@ -28,6 +28,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/config"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/declarative"
+	"github.com/infinitedepo/stashyard/internal/export"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/iam"
@@ -72,7 +73,9 @@ type App struct {
 	Settings *settings.Store
 	Vuln     *vuln.Gate
 	Cleanup  *cleanup.Service
-	Server   *server.Server
+	// Exports copies uploads of generic local repositories to their export targets.
+	Exports *export.Service
+	Server  *server.Server
 	// Mail sends API key expiry reminders; nil without smtp.host.
 	Mail *mail.Sender
 	// directory is the LDAP directory; nil without auth.ldap.url.
@@ -130,6 +133,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
+	a.Exports = export.New(pool, a.Repos, a.Blobs, export.Options{
+		NodeID: cfg.Node.ID, Workers: cfg.Exports.Workers, Lease: cfg.Exports.Lease, MaxAttempts: cfg.Exports.MaxAttempts,
+		BackoffBase: cfg.Exports.Backoff, BackoffMax: cfg.Exports.MaxBackoff, Logger: log,
+	})
+	a.Artifacts.SetHook(a.Exports)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout, Logger: log,
 		Trace: cfg.Tracing,
@@ -277,7 +285,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
 		}}
 
-	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log})
+	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
+		Hook: a.Exports})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
 	a.Queue.Register(cleanup.DispatchJobKind, func(ctx context.Context, _ jobs.Job) error { return a.Cleanup.Dispatch(ctx) })
 	a.Queue.Register(cleanup.PurgeJobKind, func(ctx context.Context, _ jobs.Job) error {
@@ -327,7 +336,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
-		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup,
+		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
 		Releases: release.NewStore(pool), Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
 		NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
@@ -474,6 +483,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.Bus.Run(bgCtx) })
 	wg.Go(func() { a.Queue.Run(bgCtx) })
+	wg.Go(func() { a.Exports.Run(bgCtx) })
 	if a.trivy != nil {
 		wg.Go(func() { a.refreshTrivy(bgCtx) })
 	}

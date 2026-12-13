@@ -42,6 +42,12 @@ func (p permanentError) Unwrap() error { return p.err }
 // Permanent marks err as not worth retrying.
 func Permanent(err error) error { return permanentError{err} }
 
+// IsPermanent reports whether err was marked with Permanent.
+func IsPermanent(err error) bool {
+	var p permanentError
+	return errors.As(err, &p)
+}
+
 // Querier is a pool or a transaction.
 type Querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -263,8 +269,7 @@ func (q *Queue) run(ctx context.Context, j Job, maxAttempts int) {
 		log.Info("job interrupted by shutdown; releasing")
 		q.release(j, log)
 	default:
-		var perm permanentError
-		if errors.As(err, &perm) || j.Attempts >= maxAttempts {
+		if IsPermanent(err) || j.Attempts >= maxAttempts {
 			result = "failed"
 			log.Error("job failed", "err", err)
 			q.finish(j, "failed", err, log)

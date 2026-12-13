@@ -37,7 +37,13 @@ export interface Repository {
   kind: Kind;
   description?: string;
   anonymousRead: boolean;
-  local?: { allowOverwrite: boolean; maxUploadSize?: number; versionPolicy?: string; distribution?: string };
+  local?: {
+    allowOverwrite: boolean;
+    maxUploadSize?: number;
+    versionPolicy?: string;
+    distribution?: string;
+    exportTargets?: ExportTarget[];
+  };
   remote?: {
     url: string;
     username?: string;
@@ -55,6 +61,48 @@ export interface Repository {
   cleanup?: CleanupPolicy;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** An Azure Blob container or S3 bucket that uploads to a generic local repository are copied to. */
+export interface ExportTarget {
+  name: string;
+  type: "azure" | "s3";
+  account?: string;
+  container?: string;
+  bucket?: string;
+  region?: string;
+  prefix?: string;
+  endpoint?: string;
+  deletes: boolean;
+  credentials?: {
+    /** Secrets are write-only: send to set, "" to clear, omit to keep. */
+    accountKey?: string;
+    accountKeySet?: boolean;
+    sasToken?: string;
+    sasTokenSet?: boolean;
+    accessKeyID?: string;
+    secretAccessKey?: string;
+    secretAccessKeySet?: boolean;
+    roleARN?: string;
+    externalID?: string;
+  };
+}
+
+export interface ExportStatus {
+  pending: number;
+  failed: number;
+  lastError?: string;
+  lastErrorAt?: string;
+  failedExports: {
+    id: number;
+    target: string;
+    path: string;
+    op: "put" | "delete";
+    attempts: number;
+    lastError?: string;
+    createdAt: string;
+    updatedAt: string;
+  }[];
 }
 
 export interface Artifact {

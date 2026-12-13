@@ -46,6 +46,8 @@ var (
 	descRepoArtifacts = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
 	descRepoBytes     = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
 	descRepoTrash     = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
+	descExportQueue   = desc("export_queue_depth", "Exports in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts).", "state")
+	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
 	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
 )
 
@@ -58,6 +60,7 @@ type Collector struct {
 	at      time.Time           // when cluster was read; zero before the first refresh
 	cluster []prometheus.Metric // the job queue and storage gauges
 	oldest  *time.Time          // run_at of the oldest due queued job, if any
+	export  *time.Time          // created_at of the oldest pending export, if any
 }
 
 // NewCollector returns a Collector reading pool.
@@ -69,7 +72,7 @@ func NewCollector(pool *pgxpool.Pool, log *slog.Logger) *Collector {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
 		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
-		descRepoBytes, descRepoTrash, descRefreshed} {
+		descRepoBytes, descRepoTrash, descExportQueue, descExportLag, descRefreshed} {
 		ch <- d
 	}
 }
@@ -87,7 +90,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(descPoolCanceled, prometheus.CounterValue, float64(s.CanceledAcquireCount()))
 	ch <- prometheus.MustNewConstMetric(descPoolWait, prometheus.CounterValue, s.AcquireDuration().Seconds())
 	c.mu.Lock()
-	cluster, at, oldest := c.cluster, c.at, c.oldest
+	cluster, at, oldest, export := c.cluster, c.at, c.oldest, c.export
 	c.mu.Unlock()
 	if at.IsZero() {
 		return
@@ -100,6 +103,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		age = max(time.Since(*oldest).Seconds(), 0)
 	}
 	ch <- prometheus.MustNewConstMetric(descJobsOldest, prometheus.GaugeValue, age)
+	lag := 0.0
+	if export != nil {
+		lag = max(time.Since(*export).Seconds(), 0)
+	}
+	ch <- prometheus.MustNewConstMetric(descExportLag, prometheus.GaugeValue, lag)
 	ch <- prometheus.MustNewConstMetric(descRefreshed, prometheus.GaugeValue, float64(at.UnixNano())/1e9)
 }
 
@@ -128,6 +136,14 @@ func (c *Collector) Refresh(ctx context.Context) {
 		}
 		return
 	}
+	exports, export, err := c.exports(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read export outbox", "err", err)
+		}
+		return
+	}
+	jobs = append(jobs, exports...)
 	u, err := system.StorageUsage(ctx, c.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -146,7 +162,7 @@ func (c *Collector) Refresh(ctx context.Context) {
 			prometheus.MustNewConstMetric(descRepoTrash, prometheus.GaugeValue, float64(r.TrashBytes), r.Repository, r.Format, r.Kind))
 	}
 	c.mu.Lock()
-	c.cluster, c.oldest, c.at = out, oldest, time.Now()
+	c.cluster, c.oldest, c.export, c.at = out, oldest, export, time.Now()
 	c.mu.Unlock()
 }
 
@@ -170,6 +186,21 @@ func (c *Collector) jobs(ctx context.Context) ([]prometheus.Metric, *time.Time, 
 		return nil, nil, err
 	}
 	return out, oldest, nil
+}
+
+func (c *Collector) exports(ctx context.Context) ([]prometheus.Metric, *time.Time, error) {
+	var (
+		pending, failed int64
+		oldest          *time.Time
+	)
+	if err := c.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state <> 'failed'), count(*) FILTER (WHERE state = 'failed'),
+		min(created_at) FILTER (WHERE state <> 'failed') FROM export_outbox`).Scan(&pending, &failed, &oldest); err != nil {
+		return nil, nil, err
+	}
+	return []prometheus.Metric{
+		prometheus.MustNewConstMetric(descExportQueue, prometheus.GaugeValue, float64(pending), "pending"),
+		prometheus.MustNewConstMetric(descExportQueue, prometheus.GaugeValue, float64(failed), "failed"),
+	}, oldest, nil
 }
 
 // NewRegistry returns a registry with the process-wide metrics, the Go runtime and process metrics, and extra.

@@ -4,10 +4,12 @@ package cleanup
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -84,18 +86,31 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 			return err
 		}
 		for _, e := range entries {
-			tag, err := tx.Exec(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type,
+			var c artifact.Change
+			var contentType *string
+			err := tx.QueryRow(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size, content_type,
 				metadata, purl, licenses, published_at, created_at, updated_at, last_downloaded_at, download_count,
 					uploaded_by)
 				SELECT repository_id, path, blob_digest, size, content_type, metadata, purl, licenses, published_at,
 					created_at, now(), last_downloaded_at, download_count, uploaded_by FROM trash WHERE id = $1
-				ON CONFLICT (repository_id, path) DO NOTHING`, e.ID)
+				ON CONFLICT (repository_id, path) DO NOTHING
+				RETURNING repository_id, path, blob_digest, size, content_type`, e.ID).
+				Scan(&c.RepositoryID, &c.Path, &c.Digest, &c.Size, &contentType)
+			if errors.Is(err, pgx.ErrNoRows) {
+				out.Conflicts = append(out.Conflicts, e.Path)
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if tag.RowsAffected() == 0 {
-				out.Conflicts = append(out.Conflicts, e.Path)
-				continue
+			if contentType != nil {
+				c.ContentType = *contentType
+			}
+			// A restored file is uploaded again, as far as exports are concerned.
+			if s.hook != nil {
+				if err := s.hook.InTx(ctx, tx, c); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(ctx, `UPDATE blobs SET touched_at = now() WHERE digest = (SELECT blob_digest FROM trash WHERE id = $1)`, e.ID); err != nil {
 				return err
@@ -109,6 +124,9 @@ func (s *Service) Restore(ctx context.Context, rp *repo.Repository, ids []int64,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.hook != nil && len(out.Restored) > 0 {
+		s.hook.Committed()
 	}
 	if s.audit != nil && len(out.Restored) > 0 {
 		s.audit.Record(ctx, audit.Entry{Actor: actor, Action: "cleanup.restore", Target: rp.Name, IP: ip, Success: true,
