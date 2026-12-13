@@ -6,10 +6,11 @@
 # replaces one node at a time with the new image under load and checks that no request fails. The stack (and its
 # data) is removed first, and is left running on the new image.
 #
-# stashyard:prev is the latest release: the newest v* tag (pre-releases such as v1.2.0-rc.1 aside), as its published
-# image (STASHYARD_RELEASE_IMAGE:<tag>, checked to report that version) or, when that cannot be pulled, built from
-# the tag. With no release tag yet it is built from HA_UPGRADE_FALLBACK (default origin/main; CI passes the pull
-# request's base). A ref given as the argument is built instead of any of these.
+# stashyard:prev is the latest release: the newest v* tag (pre-releases such as v1.2.0-rc.1 aside, and a tag on HEAD
+# itself skipped for the one before it), as its published image (STASHYARD_RELEASE_IMAGE:<tag>, checked to report
+# that version) or, when that cannot be pulled, built from the tag. With no such tag it is built from
+# HA_UPGRADE_FALLBACK (default origin/main, or its parent if that is HEAD; CI passes the pull request's base). A ref
+# given as the argument is built instead of any of these.
 #
 #   scripts/ha-upgrade.sh          # from the latest release
 #   scripts/ha-upgrade.sh <ref>    # from a commit, branch or tag, built from source
@@ -32,10 +33,25 @@ build_prev() {
 if [ $# -gt 0 ]; then
 	build_prev "$1"
 else
-	tag=$(git -C "$ROOT" tag -l 'v[0-9]*' --sort=-v:refname | grep -v -- - | head -n 1 || true)
+	# A release tag on this very commit (main right after a release, or a re-run) would upgrade the code to itself:
+	# take the newest release older than HEAD.
+	head=$(git -C "$ROOT" rev-parse HEAD)
+	tag=
+	for t in $(git -C "$ROOT" tag -l 'v[0-9]*' --sort=-v:refname | grep -v -- - || true); do
+		if [ "$(git -C "$ROOT" rev-parse "$t^{commit}")" = "$head" ]; then
+			echo "== skipping $t: it is this commit"
+			continue
+		fi
+		tag=$t
+		break
+	done
 	if [ -z "$tag" ]; then
-		echo "no release tag: upgrading from ${HA_UPGRADE_FALLBACK:-origin/main}"
-		build_prev "${HA_UPGRADE_FALLBACK:-origin/main}"
+		from=${HA_UPGRADE_FALLBACK:-origin/main}
+		if [ "$(git -C "$ROOT" rev-parse "$from^{commit}")" = "$head" ]; then
+			from=$from~1
+		fi
+		echo "no release tag older than this commit: upgrading from $from"
+		build_prev "$from"
 	elif docker pull -q "$RELEASE_IMAGE:$tag" >/dev/null; then
 		version=$(docker run --rm "$RELEASE_IMAGE:$tag" version)
 		case "$version" in
