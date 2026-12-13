@@ -69,21 +69,37 @@ type NewToken struct {
 	NotAfter *time.Time `json:"-"`
 }
 
-// MaxLifetime returns the effective maximum key lifetime for a user: the largest group override if any of their
-// groups sets one, else the global maximum.
+// MaxLifetime returns the effective maximum key lifetime for a user (see Lifetimes).
 func (s *Store) MaxLifetime(ctx context.Context, userID int64, pol TokenPolicy) (time.Duration, error) {
-	var secs *int64
-	err := s.pool.QueryRow(ctx, `SELECT max(extract(epoch FROM g.token_max_lifetime))::bigint FROM groups g
+	maxLife, _, err := s.Lifetimes(ctx, userID, pol)
+	return maxLife, err
+}
+
+// Lifetimes returns the effective maximum and default key lifetimes for a user. The groups that count are the
+// user's groups (manual and SSO) and, for a service account, its owner group. Each is worked out on its own:
+//
+//   - maximum: the largest tokenMaxLifetime of those groups, if any sets one; else the global maximum;
+//   - default: the largest tokenDefaultLifetime of those groups, if any sets one; else the global default;
+//
+// and the default is then capped at the maximum.
+func (s *Store) Lifetimes(ctx context.Context, userID int64, pol TokenPolicy) (maxLife, defLife time.Duration, err error) {
+	var maxSecs, defSecs *int64
+	err = s.pool.QueryRow(ctx, `SELECT max(extract(epoch FROM g.token_max_lifetime))::bigint,
+			max(extract(epoch FROM g.token_default_lifetime))::bigint FROM groups g
 		JOIN users u ON u.id = $1
-		WHERE g.token_max_lifetime IS NOT NULL AND (g.id = u.owner_group_id
-			OR g.id IN (SELECT group_id FROM group_members WHERE user_id = $1))`, userID).Scan(&secs)
+		WHERE g.id = u.owner_group_id OR g.id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
+		userID).Scan(&maxSecs, &defSecs)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if secs != nil {
-		return time.Duration(*secs) * time.Second, nil
+	maxLife, defLife = pol.MaxLifetime, pol.DefaultLifetime
+	if maxSecs != nil {
+		maxLife = time.Duration(*maxSecs) * time.Second
 	}
-	return pol.MaxLifetime, nil
+	if defSecs != nil {
+		defLife = time.Duration(*defSecs) * time.Second
+	}
+	return maxLife, min(defLife, maxLife), nil
 }
 
 // expiry works out a new key's expiry from the request and the policy.
@@ -97,7 +113,7 @@ func (s *Store) expiry(ctx context.Context, userID int64, in NewToken, pol Token
 	if set > 1 {
 		return nil, invalid("set at most one of expiresAt, expiresIn and neverExpires")
 	}
-	maxLife, err := s.MaxLifetime(ctx, userID, pol)
+	maxLife, defLife, err := s.Lifetimes(ctx, userID, pol)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +133,7 @@ func (s *Store) expiry(ctx context.Context, userID int64, in NewToken, pol Token
 	case in.ExpiresIn != nil:
 		exp = now.Add(time.Duration(*in.ExpiresIn))
 	default:
-		exp = now.Add(min(pol.DefaultLifetime, maxLife))
+		exp = now.Add(defLife)
 	}
 	if !exp.After(now) {
 		return nil, invalid("the expiry must be in the future")

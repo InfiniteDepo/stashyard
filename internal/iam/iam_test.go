@@ -508,3 +508,78 @@ func TestPolicyNotCachedAcrossInvalidation(t *testing.T) {
 		t.Error("stale permission snapshot was cached across an invalidation")
 	}
 }
+
+// TestDefaultLifetimes covers the precedence of key lifetimes: group values override the global ones, the largest
+// group value wins for each of maximum and default separately, an owner group counts for a service account, and
+// the default never exceeds the maximum.
+func TestDefaultLifetimes(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	days := func(n int) *iam.Duration { d := iam.Duration(time.Duration(n) * 24 * time.Hour); return &d }
+	pol := iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 180 * 24 * time.Hour}
+	u := mustUser(t, s, iam.NewUser{Username: "gina"})
+
+	check := func(userID int64, wantMax, wantDef int) {
+		t.Helper()
+		maxLife, defLife, err := s.Lifetimes(ctx, userID, pol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if maxLife != time.Duration(wantMax)*24*time.Hour || defLife != time.Duration(wantDef)*24*time.Hour {
+			t.Errorf("lifetimes = %v, %v; want %dd, %dd", maxLife, defLife, wantMax, wantDef)
+		}
+		_, tok, err := s.CreateToken(ctx, userID, iam.NewToken{Name: "default"}, pol, iam.OriginAPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := time.Until(*tok.ExpiresAt); got < defLife-time.Minute || got > defLife+time.Minute {
+			t.Errorf("default expiry in %v, want %v", got, defLife)
+		}
+	}
+	check(u.ID, 365, 180) // no group: the global values
+
+	// A group's default applies to its members, without changing the maximum.
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "short", Members: []string{"gina"}, TokenDefaultLifetime: days(30)}); err != nil {
+		t.Fatal(err)
+	}
+	check(u.ID, 365, 30)
+	// The largest default of the user's groups wins.
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "medium", Members: []string{"gina"}, TokenDefaultLifetime: days(90)}); err != nil {
+		t.Fatal(err)
+	}
+	check(u.ID, 365, 90)
+	// A group maximum below the default caps it.
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "capped", Members: []string{"gina"}, TokenMaxLifetime: days(60)}); err != nil {
+		t.Fatal(err)
+	}
+	check(u.ID, 60, 60)
+	// A global default above a group maximum is capped too.
+	if _, err := s.UpdateGroup(ctx, "short", &iam.Group{Members: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateGroup(ctx, "medium", &iam.Group{Members: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	check(u.ID, 60, 60)
+
+	// A service account gets its owner group's values.
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "bots", TokenMaxLifetime: days(30), TokenDefaultLifetime: days(7)}); err != nil {
+		t.Fatal(err)
+	}
+	sa := mustUser(t, s, iam.NewUser{Username: "deploy-bot", Kind: iam.KindService, OwnerGroup: "bots"})
+	check(sa.ID, 30, 7)
+
+	// A group's default cannot exceed its own maximum, and must be positive; both round-trip.
+	for _, bad := range []*iam.Group{
+		{Name: "bad1", TokenMaxLifetime: days(10), TokenDefaultLifetime: days(20)},
+		{Name: "bad2", TokenDefaultLifetime: days(0)},
+	} {
+		if _, err := s.CreateGroup(ctx, bad); !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("CreateGroup(%s) = %v", bad.Name, err)
+		}
+	}
+	g, err := s.GetGroup(ctx, "bots")
+	if err != nil || g.TokenDefaultLifetime == nil || *g.TokenDefaultLifetime != *days(7) {
+		t.Errorf("bots = %+v, %v", g, err)
+	}
+}

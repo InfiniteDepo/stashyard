@@ -59,7 +59,7 @@ func TestCLIExportImport(t *testing.T) {
 		"owner@example.com", "alice")
 	c.ok("", "admin", "users", "create", "bob")
 	c.ok("", "admin", "users", "disable", "bob")
-	c.ok("", "admin", "groups", "put", "release-bots", "-token-max-lifetime", "30d")
+	c.ok("", "admin", "groups", "put", "release-bots", "-token-max-lifetime", "30d", "-token-default-lifetime", "7d")
 	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "-display-name", "CI", "ci-publisher")
 	// A disabled service account stays disabled through the round trip, so its ciTrust rules stay off.
 	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "old-bot")
@@ -116,7 +116,7 @@ ciTrust:
 	first := read(export)
 	for _, want := range []string{"users:", "serviceAccounts:", "groups:", "repositories:", "permissions:", "ciTrust:",
 		"username: alice", "externalId: subject-0001", "source: oidc:corp", "name: ci-publisher", "ownerGroup: release-bots",
-		"tokenMaxLifetime: 720h0m0s", "example-repo-main", "disabled: true", "artifactProperties:",
+		"tokenMaxLifetime: 720h0m0s", "tokenDefaultLifetime: 168h0m0s", "example-repo-main", "disabled: true", "artifactProperties:",
 		"path: guide/index.html", "release.channel: stable", "qa: passed"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("export lacks %q:\n%s", want, first)

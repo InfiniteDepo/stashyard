@@ -59,7 +59,7 @@ auth:
     password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
   bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
-  tokens:                         # API key policy (groups can raise maxLifetime with tokenMaxLifetime)
+  tokens:                         # API key policy; groups override both lifetimes (see "API key lifetimes")
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
@@ -183,6 +183,25 @@ Wrong or expired credentials get `401`; they are never treated as anonymous. Ano
 repository sets `anonymousRead: true`. Grant access with permission targets (`/api/v1/permissions`,
 `stashyard admin permissions put`, or [config as code](config-as-code.md)). Actions are `read`, `annotate`,
 `deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`.
+
+### API key lifetimes
+
+A key expires when its creator says (`expiresAt` or `expiresIn`), up to the creator's maximum lifetime, or after
+their default lifetime when they do not say. Both come from the global policy (`auth.tokens.maxLifetime` and
+`defaultLifetime`, one year each by default) unless a group overrides them with `tokenMaxLifetime` and
+`tokenDefaultLifetime` (portal Groups page, `stashyard admin groups put -token-max-lifetime 90d
+-token-default-lifetime 30d`, or [config as code](config-as-code.md)):
+
+1. The groups that count are the user's groups, manual and from single sign-on, and for a service account its owner
+   group.
+2. Maximum: the largest `tokenMaxLifetime` among those groups, if any sets one; otherwise the global maximum. A group
+   can lower the maximum as well as raise it.
+3. Default: the largest `tokenDefaultLifetime` among those groups, if any sets one; otherwise the global default.
+4. The default is capped at the maximum. A group's own default may not exceed its own maximum.
+
+For example, with the global values of 365 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
+(`tokenDefaultLifetime: 30d`) may choose up to 90 days and gets 30 days by default. Non-expiring keys follow
+`allowNonExpiring` only. Changing a group's lifetimes affects keys created afterwards, not existing ones.
 
 API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry

@@ -35,6 +35,7 @@ groups:
     members: [alice, ci-publisher]       # members added by hand; SSO members are synced at sign-in
   - name: release-bots
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
+    tokenDefaultLifetime: 7d             # lifetime of keys created without an expiry; capped at the maximum
 
 serviceAccounts:
   - name: ci-publisher

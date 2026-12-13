@@ -20,3 +20,6 @@ $$;
 CREATE TRIGGER artifact_properties_reset AFTER UPDATE OF blob_digest ON artifacts
     FOR EACH ROW WHEN (OLD.blob_digest IS DISTINCT FROM NEW.blob_digest)
     EXECUTE FUNCTION artifact_properties_reset();
+
+-- A group's default API key lifetime (requirements §7.2), next to its maximum (token_max_lifetime).
+ALTER TABLE groups ADD COLUMN token_default_lifetime interval;

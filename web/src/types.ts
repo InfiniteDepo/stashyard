@@ -119,6 +119,7 @@ export interface Group {
   members: string[];
   ssoMembers?: string[];
   tokenMaxLifetime?: string;
+  tokenDefaultLifetime?: string;
 }
 
 export type Action = "read" | "annotate" | "deploy" | "delete" | "manage" | "scan-exception";

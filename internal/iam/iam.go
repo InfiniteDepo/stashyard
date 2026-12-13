@@ -106,8 +106,11 @@ type Group struct {
 	SSOMembers []string `json:"ssoMembers,omitempty"`
 	// TokenMaxLifetime overrides the global maximum API key lifetime for members; empty means the global value.
 	TokenMaxLifetime *Duration `json:"tokenMaxLifetime,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	// TokenDefaultLifetime overrides the global default lifetime of members' keys created without an expiry;
+	// empty means the global value. It is capped at the member's maximum (Store.Lifetimes).
+	TokenDefaultLifetime *Duration `json:"tokenDefaultLifetime,omitempty"`
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
 // Target is a permission target: repositories, optional paths, and who may do what there.

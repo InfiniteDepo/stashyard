@@ -1823,7 +1823,8 @@ components:
         externalNames: {type: array, items: {type: string}, description: SSO group names or ids mapped to this group}
         members: {type: array, items: {type: string}}
         ssoMembers: {type: array, items: {type: string}, readOnly: true}
-        tokenMaxLifetime: {type: string, example: 30d}
+        tokenMaxLifetime: {type: string, example: 30d, description: "Maximum API key lifetime for members; the largest of a user's groups wins over the global value"}
+        tokenDefaultLifetime: {type: string, example: 7d, description: "Lifetime of members' keys created without an expiry; the largest of a user's groups wins over the global value, capped at the user's maximum"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
     PermissionTarget:
