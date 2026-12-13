@@ -65,6 +65,8 @@ func (Format) Handler(svc *format.Services) http.Handler {
 func init() {
 	// A remote's cached index files are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a package's newest versions in each channel subdir.
+	cleanup.RegisterScope("conda", cleanup.DistroScope)
 }
 
 type handler struct {

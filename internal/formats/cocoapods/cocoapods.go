@@ -69,6 +69,8 @@ func (Format) Handler(svc *format.Services) http.Handler { return &handler{svc: 
 func init() {
 	// A remote's cached spec repository files are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// A pod's folder (<Name>/<version>/) names the version itself, so it cannot scope versions for cleanup.
+	cleanup.RegisterScope("cocoapods", cleanup.Unscoped)
 }
 
 type handler struct {

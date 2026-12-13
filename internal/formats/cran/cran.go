@@ -73,6 +73,9 @@ func (Format) Handler(svc *format.Services) http.Handler {
 func init() {
 	// A remote's cached indexes are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a package's versions per folder: a CRAN repository's directories hold source packages and
+	// binaries for each R version, and a package's newest binary for one R version says nothing of another.
+	cleanup.RegisterScope("cran", cleanup.FolderScope)
 }
 
 type handler struct {

@@ -103,6 +103,8 @@ func (Format) Handler(svc *format.Services) http.Handler {
 func init() {
 	// The keyring and a remote's cached metadata are not packages: cleanup rules never delete them.
 	cleanup.RegisterProtector(Name, protectMetadata)
+	// Cleanup keeps a package's newest versions in each repository directory, and architecture.
+	cleanup.RegisterScope("rpm", cleanup.DistroScope)
 }
 
 type handler struct {

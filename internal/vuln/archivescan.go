@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -47,26 +49,66 @@ type ArchiveLimits struct {
 // DefaultArchiveLimits are the limits when none are configured.
 var DefaultArchiveLimits = ArchiveLimits{MaxSize: 512 << 20, MaxExtractedSize: 2 << 30, MaxFiles: 100_000}
 
-// The package files whose content is scanned, by the kind of archive their name says they are: npm, Cargo, Helm and
-// source tarballs and gems are tars, Java archives, Python wheels and eggs and NuGet packages are zips. The name
-// decides, never the content, so a file that is both a valid tar and a valid zip is read the way its clients read it.
-var (
-	tarSuffixes = []string{".tgz", ".tar.gz", ".tar", ".gem", ".crate"}
-	zipSuffixes = []string{".jar", ".war", ".ear", ".aar", ".whl", ".egg", ".zip", ".nupkg"}
+// ArchiveKind is how a content-scanned package file is read.
+type ArchiveKind int
+
+const (
+	// TarArchive is a tar, gzipped or not: npm, Cargo and Helm packages, source tarballs and gems.
+	TarArchive ArchiveKind = iota + 1
+	// ZipArchive is a zip: Java archives, Python wheels and eggs, NuGet packages.
+	ZipArchive
 )
 
-func hasSuffix(p string, suffixes []string) bool {
-	p = strings.ToLower(p)
+var (
+	archiveMu sync.RWMutex
+	// archiveSuffixes are the registered file name suffixes of content-scanned package files, with their kind.
+	archiveSuffixes = map[string]ArchiveKind{}
+)
+
+// RegisterArchiveSuffixes names package files whose content is scanned, by the end of their name (lower case, with
+// the dot), and how they are read. The name decides, never the content, so a file that is both a valid tar and a
+// valid zip is read the way its clients read it. Formats call it at init time for the package files they serve; a
+// suffix several formats share may be registered by each. It panics on a suffix registered as both kinds, or not
+// lower case with a dot, which are programming errors.
+func RegisterArchiveSuffixes(kind ArchiveKind, suffixes ...string) {
+	archiveMu.Lock()
+	defer archiveMu.Unlock()
 	for _, s := range suffixes {
-		if strings.HasSuffix(p, s) {
-			return true
+		if !strings.HasPrefix(s, ".") || s != strings.ToLower(s) || (kind != TarArchive && kind != ZipArchive) {
+			panic("archive suffix registered without a dot, not in lower case, or of no kind: " + s)
+		}
+		if k, dup := archiveSuffixes[s]; dup && k != kind {
+			panic("archive suffix registered as both a tar and a zip: " + s)
+		}
+		archiveSuffixes[s] = kind
+	}
+}
+
+// ArchiveSuffixes returns the registered archive suffixes with their kind.
+func ArchiveSuffixes() map[string]ArchiveKind {
+	archiveMu.RLock()
+	defer archiveMu.RUnlock()
+	return maps.Clone(archiveSuffixes)
+}
+
+// archiveKind is the kind of archive a file at path p is, from its name; zero if it is not a scanned archive.
+func archiveKind(p string) ArchiveKind {
+	p = strings.ToLower(p)
+	archiveMu.RLock()
+	defer archiveMu.RUnlock()
+	kind := ArchiveKind(0)
+	for s, k := range archiveSuffixes {
+		// A name matches suffixes of one kind only (no suffix of one kind ends in one of the other); should that
+		// ever change, a zip suffix wins, as extraction checked zips first.
+		if strings.HasSuffix(p, s) && kind != ZipArchive {
+			kind = k
 		}
 	}
-	return false
+	return kind
 }
 
 // IsScannedArchive reports whether a package file at path is a content-scanned archive.
-func IsScannedArchive(p string) bool { return hasSuffix(p, tarSuffixes) || hasSuffix(p, zipSuffixes) }
+func IsScannedArchive(p string) bool { return archiveKind(p) != 0 }
 
 // maxNesting is how deep archives inside archives are extracted, such as a gem's data.tar.gz. Nested zips (jars in
 // a fat jar) are left whole: Trivy reads them itself.
@@ -168,7 +210,7 @@ func extractArchive(ctx context.Context, f io.ReaderAt, name string, size int64,
 	}
 	defer func() { _ = root.Close() }()
 	x := &extractor{ctx: ctx, root: root, lim: lim, budget: lim.MaxExtractedSize}
-	if hasSuffix(name, zipSuffixes) {
+	if archiveKind(name) == ZipArchive {
 		return x.zip(f, size)
 	}
 	ok, err := x.stream(bufio.NewReader(io.NewSectionReader(f, 0, size)), "", 0)

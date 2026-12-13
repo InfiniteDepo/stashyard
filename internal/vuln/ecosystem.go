@@ -55,6 +55,12 @@ type PURLType struct {
 	// NamespaceSep joins a package URL's namespace and name into the name OSV gives the package, e.g. ":" for
 	// Maven's group and artifact. Empty means OSV names the package by its name alone.
 	NamespaceSep string
+	// Version returns the version as OSV writes it, from the package URL's version and qualifiers, e.g. with
+	// RPM's epoch qualifier in front. Nil means the package URL's version as it is.
+	Version func(version string, qualifiers map[string]string) string
+	// SourceName returns the source package name an upstream qualifier names (before any "@<version>"), for
+	// distribution types (Release set) whose tools spell it other than as the bare name. Nil means as written.
+	SourceName func(upstream string) string
 }
 
 var (
@@ -81,6 +87,15 @@ func purlType(typ string) (PURLType, bool) {
 	return t, ok
 }
 
+// PURLVersion returns the version of a package URL as its type's OSV ecosystem writes it (PURLType.Version): the
+// package URL's version for types that register no such rule, and for unregistered types.
+func PURLVersion(p packageurl.PackageURL) string {
+	if t, ok := purlType(p.Type); ok && t.Version != nil {
+		return t.Version(p.Version, p.Qualifiers.Map())
+	}
+	return p.Version
+}
+
 // distroType reports whether typ is the package URL type of distribution packages, whose advisories are per
 // release.
 func distroType(typ string) bool {
@@ -98,13 +113,13 @@ func ParsePURL(s string) (Package, error) {
 	if p.Version == "" {
 		return Package{}, fmt.Errorf("package URL %q has no version", s)
 	}
-	out := Package{PURL: p.ToString(), Version: p.Version}
-	if epoch := p.Qualifiers.Map()["epoch"]; p.Type == "rpm" && epoch != "" && epoch != "0" && !strings.Contains(p.Version, ":") {
-		out.Version = epoch + ":" + p.Version // OSV writes RPM versions with their epoch, e.g. 1:3.0.7-24.el9
-	}
 	t, ok := purlType(p.Type)
 	if !ok {
 		return Package{}, fmt.Errorf("%w %q", ErrUnsupported, p.Type)
+	}
+	out := Package{PURL: p.ToString(), Version: p.Version}
+	if t.Version != nil {
+		out.Version = t.Version(p.Version, p.Qualifiers.Map())
 	}
 	name := p.Name
 	if p.Namespace != "" && t.NamespaceSep != "" {
@@ -119,44 +134,42 @@ func ParsePURL(s string) (Package, error) {
 	out.Name = NormalizeName(out.Ecosystem, name)
 	if t.Release != nil {
 		src, srcVer, _ := strings.Cut(p.Qualifiers.Map()["upstream"], "@")
-		if src = sourceName(p.Type, src); src != "" && (src != out.Name || srcVer != "") {
+		if t.SourceName != nil {
+			src = t.SourceName(src)
+		}
+		if src != "" && (src != out.Name || srcVer != "") {
 			out.Source, out.SourceVersion = NormalizeName(out.Ecosystem, src), srcVer
 		}
 	}
 	return out, nil
 }
 
-// sourceName is the source package name an upstream qualifier names (before any "@<version>"): as written for
-// deb and apk (Debian's Source field, Alpine's origin), and also as a source RPM file name for rpm
-// (openssl-3.0.7-27.el9.src.rpm), as other tools write it.
-func sourceName(typ, upstream string) string {
-	if typ == "rpm" {
-		for _, ext := range []string{".src.rpm", ".nosrc.rpm"} {
-			if base, ok := strings.CutSuffix(upstream, ext); ok {
-				// <name>-<version>-<release>: the name may contain dashes, the version and release do not.
-				if i := strings.LastIndex(base, "-"); i > 0 {
-					if j := strings.LastIndex(base[:i], "-"); j > 0 {
-						return base[:j]
-					}
-				}
-				return ""
-			}
-		}
-	}
-	return upstream
-}
+// AdvisoryNames is which of a package's names an ecosystem's advisories are looked up by (Ecosystem.AdvisoryNames).
+type AdvisoryNames int
 
-// matchNames are the package names whose advisories apply to pkg. Debian, Ubuntu and Alpine advisories name the
-// source package (a binary package without one is its own source). Rocky Linux advisories name source packages in
-// older records and binary packages in newer ones, and AlmaLinux advisories binary packages, all with the
-// versions the source and binaries share, so RPM packages match on both.
+const (
+	// ByName looks advisories up by the package's own name. It is the zero value: language ecosystems, whose
+	// packages have no separate source package.
+	ByName AdvisoryNames = iota
+	// BySource looks them up by the source package an upstream qualifier names, or by the package's own name if it
+	// names none (a binary package without one is its own source): Debian, Ubuntu and Alpine advisories name
+	// source packages.
+	BySource
+	// ByNameAndSource looks them up by both the package's name and its source package, which share their versions:
+	// Rocky Linux advisories name source packages in older records and binary packages in newer ones, and AlmaLinux
+	// advisories binary packages.
+	ByNameAndSource
+)
+
+// matchNames are the package names whose advisories apply to pkg, as its ecosystem's AdvisoryNames says.
 func (p Package) matchNames() []string {
-	switch baseEcosystem(p.Ecosystem) {
-	case "Debian", "Ubuntu", "Alpine":
+	e, _ := LookupEcosystem(p.Ecosystem)
+	switch e.AdvisoryNames {
+	case BySource:
 		if p.Source != "" {
 			return []string{p.Source}
 		}
-	case "AlmaLinux", "Rocky Linux", "Red Hat":
+	case ByNameAndSource:
 		if p.Source != "" && p.Source != p.Name {
 			return []string{p.Name, p.Source}
 		}
@@ -164,19 +177,11 @@ func (p Package) matchNames() []string {
 	return []string{p.Name}
 }
 
-var pypiSep = regexp.MustCompile(`[-_.]+`)
-
-// NormalizeName makes package names comparable within an ecosystem: PyPI names per PEP 503, and lower case where
-// the ecosystem is case-insensitive.
+// NormalizeName makes package names comparable within an ecosystem, as the ecosystem's Normalize says (PyPI names
+// per PEP 503, lower case where the ecosystem is case-insensitive). Unregistered ecosystems keep names as they are.
 func NormalizeName(ecosystem, name string) string {
-	switch baseEcosystem(ecosystem) {
-	case "PyPI":
-		return pypiSep.ReplaceAllString(strings.ToLower(name), "-")
-	case "NuGet", "Packagist", "ConanCenter", "Go", "SwiftURL":
-		// Go module paths are case-sensitive, but package URLs lower-case the golang namespace
-		// (github.com/BurntSushi/toml becomes github.com/burntsushi/toml), so both sides are compared in lower case.
-		// SwiftURL names are repository URLs (github.com/ReactiveX/RxSwift), which Swift package URLs lower-case.
-		return strings.ToLower(name)
+	if e, ok := LookupEcosystem(ecosystem); ok && e.Normalize != nil {
+		return e.Normalize(name)
 	}
 	return name
 }
@@ -211,6 +216,11 @@ type Ecosystem struct {
 	// OwnSemverRanges makes the ecosystem's SEMVER ranges use Compare. Other ecosystems' SEMVER ranges use plain
 	// Semantic Versioning 2.0 (SemVer), whatever their own ordering.
 	OwnSemverRanges bool
+	// Normalize makes the ecosystem's package names comparable, in package URLs and advisories alike: PyPI's per
+	// PEP 503, lower case where the ecosystem is case-insensitive. Nil compares names as they are.
+	Normalize func(name string) string
+	// AdvisoryNames is which of a package's names its advisories are looked up by; the zero value is its own name.
+	AdvisoryNames AdvisoryNames
 }
 
 // Order is the ecosystem's version order.
@@ -265,6 +275,14 @@ func LookupVersionOrder(purlType string) (VersionOrder, bool) {
 	defer ecoMu.RUnlock()
 	o, ok := versionOrders[purlType]
 	return o, ok
+}
+
+// VersionOrderTypes returns the package URL types with a registered version order (RegisterVersionOrder), in
+// alphabetical order.
+func VersionOrderTypes() []string {
+	ecoMu.RLock()
+	defer ecoMu.RUnlock()
+	return slices.Sorted(maps.Keys(versionOrders))
 }
 
 // EcosystemOrder returns the version order of an OSV ecosystem, with or without a release. Unregistered

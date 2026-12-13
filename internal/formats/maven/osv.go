@@ -14,11 +14,12 @@ import (
 )
 
 // The vulnerability gate checks packages against the OSV ecosystem of their package URL type, in Maven's version
-// order.
+// order. Java archives are zips, content-scanned.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "maven", Ecosystem: "Maven", NamespaceSep: ":"})
 	vuln.RegisterEcosystem(vuln.Ecosystem{Name: "Maven", Feed: true, FeedPriority: 30, Compare: compareVersions,
 		Prerelease: prerelease.MatchString})
+	vuln.RegisterArchiveSuffixes(vuln.ZipArchive, ".jar", ".war", ".ear", ".aar")
 }
 
 // prerelease matches SNAPSHOT versions, qualifiers, and timestamped snapshots as deployed (1.0-20260101.120000-3).

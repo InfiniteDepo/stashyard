@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/vuln"
@@ -317,6 +318,76 @@ func TestUploadPlansUnchanged(t *testing.T) {
 		d, ok := format.Describe(name)
 		if !ok || !reflect.DeepEqual(d.Upload, want) {
 			t.Errorf("%s upload plan = %+v, was %+v", name, d.Upload, want)
+		}
+	}
+}
+
+// TestGateAndCleanupHooksAreExplicit fails when a format registers an ecosystem, a version order or an upload file
+// type without deciding the vulnerability gate's and cleanup's rules for it: how package names compare and which
+// names advisories are looked up by (vuln.Ecosystem), how versions are scoped for cleanup (cleanup.RegisterScope),
+// and whether the files are content-scanned archives (vuln.RegisterArchiveSuffixes). Add the new format's row.
+func TestGateAndCleanupHooksAreExplicit(t *testing.T) {
+	all.Register()
+	const probe = "Foo_Bar.Baz"
+	normalized := map[string]string{"as is": probe, "lower case": "foo_bar.baz", "PEP 503": "foo-bar-baz"}
+	ecosystems := map[string]struct {
+		normalize string
+		names     vuln.AdvisoryNames
+	}{
+		"AlmaLinux": {"as is", vuln.ByNameAndSource}, "Rocky Linux": {"as is", vuln.ByNameAndSource},
+		"Red Hat": {"as is", vuln.ByNameAndSource}, "Debian": {"as is", vuln.BySource},
+		"Ubuntu": {"as is", vuln.BySource}, "Alpine": {"as is", vuln.BySource},
+		"PyPI": {"PEP 503", vuln.ByName}, "NuGet": {"lower case", vuln.ByName}, "Packagist": {"lower case", vuln.ByName},
+		"ConanCenter": {"lower case", vuln.ByName}, "Go": {"lower case", vuln.ByName},
+		"SwiftURL": {"lower case", vuln.ByName}, "npm": {"as is", vuln.ByName}, "Maven": {"as is", vuln.ByName},
+		"crates.io": {"as is", vuln.ByName}, "RubyGems": {"as is", vuln.ByName}, "Pub": {"as is", vuln.ByName},
+		"CRAN": {"as is", vuln.ByName}, "Hex": {"as is", vuln.ByName}, "conda": {"as is", vuln.ByName},
+		"Terraform": {"as is", vuln.ByName},
+	}
+	if got := vuln.RegisteredEcosystems(); !slices.Equal(got, slices.Sorted(maps.Keys(ecosystems))) {
+		t.Errorf("registered ecosystems = %v, the table has %v", got, slices.Sorted(maps.Keys(ecosystems)))
+	}
+	for name, want := range ecosystems {
+		e, ok := vuln.LookupEcosystem(name)
+		if !ok {
+			continue
+		}
+		if got := vuln.NormalizeName(name, probe); got != normalized[want.normalize] {
+			t.Errorf("%s compares names %q as %q, want %s", name, probe, got, want.normalize)
+		}
+		if e.AdvisoryNames != want.names {
+			t.Errorf("%s looks advisories up by %v, want %v", name, e.AdvisoryNames, want.names)
+		}
+	}
+
+	// Every package URL type with a version order of its own decides how cleanup scopes its versions.
+	for _, typ := range []string{"apk", "deb", "rpm", "conda", "terraform", "ansible", "cocoapods", "vagrant",
+		"cran", "swift", "huggingface"} {
+		if _, ok := cleanup.LookupScope(typ); !ok {
+			t.Errorf("pkg:%s registers no cleanup scope", typ)
+		}
+	}
+	if got := vuln.VersionOrderTypes(); len(got) == 0 {
+		t.Error("no package URL type registers a version order")
+	}
+	for _, typ := range vuln.VersionOrderTypes() {
+		if _, ok := cleanup.LookupScope(typ); !ok {
+			t.Errorf("pkg:%s has a version order but no cleanup scope (cleanup.RegisterScope; Unscoped is an answer)", typ)
+		}
+	}
+
+	// Every file type a format's upload plan accepts is either content-scanned or listed here.
+	notScanned := map[string]string{
+		".apk": "an Alpine package's content is its OS package's", ".deb": "an OS package", ".rpm": "an OS package",
+		".conda": "conda packages are not content-scanned", ".tar.bz2": "conda packages are not content-scanned",
+	}
+	archives := vuln.ArchiveSuffixes()
+	for _, f := range format.All() {
+		d, _ := format.Describe(f.Name())
+		for _, ext := range d.Upload.Accept {
+			if _, ok := archives[ext]; !ok && notScanned[ext] == "" {
+				t.Errorf("format %s accepts %s files: register them with vuln.RegisterArchiveSuffixes or list them as not scanned", f.Name(), ext)
+			}
 		}
 	}
 }

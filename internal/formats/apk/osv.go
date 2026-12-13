@@ -13,10 +13,12 @@ import (
 )
 
 // The vulnerability gate checks Alpine packages against the advisories of their release, in apk's version order.
+// Their advisories name source packages (a package's origin).
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "apk", Release: apkEcosystem})
 	alpine := vuln.Ecosystem{Name: "Alpine", Feed: true, FeedPriority: 160, Prerelease: prerelease.MatchString,
-		Compare: vuln.Wrap(apkver.NewVersion, func(a, b apkver.Version) int { return a.Compare(b) })}
+		AdvisoryNames: vuln.BySource,
+		Compare:       vuln.Wrap(apkver.NewVersion, func(a, b apkver.Version) int { return a.Compare(b) })}
 	vuln.RegisterEcosystem(alpine)
 	// A package without a release still orders as apk orders versions (cleanup).
 	vuln.RegisterVersionOrder("apk", alpine.Order())
