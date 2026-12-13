@@ -1676,8 +1676,8 @@ paths:
         until the build is deleted. Dependencies are recorded as reported, neither checked nor protected. A build
         recorded with close true is closed at once; otherwise add to it and close it later. A build recorded by
         anyone but an administrator names at least one artifact. Text fields refuse control characters other than
-        newlines and tabs (400). If an open build holds the number and pins nothing the caller may deploy, it is
-        replaced (its pins lifted); otherwise an existing build is a 409 naming who recorded it.
+        newlines and tabs (400). An existing build is never replaced: recording its number is a 409 naming who
+        recorded it and how to go on.
       requestBody:
         required: true
         content:
@@ -1703,7 +1703,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
-        "409": {description: "The build exists (the message names who recorded it and how to go on) or changed while it was being replaced, or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: "The build exists (the message names who recorded it and how to go on), or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /api/v1/builds/{name}/{number}:
     parameters:
       - {name: name, in: path, required: true, schema: {type: string}}

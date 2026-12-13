@@ -32,11 +32,9 @@ commit message) is refused with `400 Bad Request`. A build recorded by anyone bu
 least one artifact, so build numbers cannot be reserved without publishing anything.
 
 **If the number is taken.** Recording a build whose number exists answers `409 Conflict`, naming who recorded it and
-what to do: add to it if you may (you recorded it, or may deploy all its artifacts), or use another number. One
-exception: an **open** build that pins nothing you may deploy (someone else's, perhaps recorded to squat the number)
-is **replaced** by your record, as long as your request names artifacts you may deploy; the audit log names whose
-build was replaced. A closed build is never replaced, so record and close in one call (`-close`) unless the build
-really spans several jobs.
+what to do: add to it if you may (you recorded it, or may deploy all its artifacts), or use another number. An
+existing build is never replaced. If someone took the number to block your pipeline, the audit log
+(`build.record`) shows who; an administrator, or someone with manage on its artifacts, can delete their build.
 
 A build is **open** until it is closed. While open, its creator, an administrator, or anyone who may deploy every
 artifact it holds can add artifacts and dependencies, for example one call per pipeline stage, each with its own

@@ -326,44 +326,23 @@ func (a *api) pins(r *http.Request, items []buildArtifact) ([]builds.Pin, error)
 	return pins, nil
 }
 
-// mayReplace decides what recording a build that exists does: it replaces an open build that pins nothing the caller
-// may deploy (someone took the number first, maybe to squat it), provided the caller's own request names an
-// artifact (pins > 0), which it may deploy; otherwise the answer is a conflict naming who recorded the build and how
-// to go on.
-func (a *api) mayReplace(r *http.Request, old *builds.Build, pins int) (*builds.Replace, error) {
+// existsError is the conflict recording a build that exists answers: it names who recorded the build and how to go
+// on. An existing build is never replaced: recording cannot take a build, or the protection of its artifacts, away
+// from anyone.
+func (a *api) existsError(r *http.Request, old *builds.Build) error {
 	id := old.Name + " #" + old.Number
 	if old.Closed {
-		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and closed; use another number, or ask an administrator "+
+		return fmt.Errorf("%w: build %s exists, recorded by %s and closed; use another number, or ask an administrator "+
 			"or someone with manage on its artifacts to delete it", builds.ErrExists, id, old.CreatedBy)
 	}
-	c := a.repoCache(r)
-	if a.mayChangeBuild(r, old, c) == nil {
-		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and still open; add to it (POST "+
+	if a.mayChangeBuild(r, old, a.repoCache(r)) == nil {
+		return fmt.Errorf("%w: build %s exists, recorded by %s and still open; add to it (POST "+
 			"/api/v1/builds/%s/%s/artifacts, stashyard build add) and close it", builds.ErrExists, id, old.CreatedBy,
 			old.Name, old.Number)
 	}
-	deployable := false
-	for _, it := range old.Artifacts {
-		rp, err := c.artifactRepo(it.Repository)
-		if err != nil {
-			return nil, err
-		}
-		if a.Auth.Authorize(r, rp, it.Path, auth.Deploy) == nil {
-			deployable = true
-			break
-		}
-	}
-	if pins == 0 || len(old.Artifacts) == 0 || deployable {
-		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and still open; ask %s, an administrator, or "+
-			"someone who may deploy all of its artifacts to close or delete it, or use another number "+
-			"(an open build that pins nothing you may deploy is replaced when you record it with your artifacts)",
-			builds.ErrExists, id, old.CreatedBy, old.CreatedBy)
-	}
-	expect, err := expectedPins(old, c)
-	if err != nil {
-		return nil, err
-	}
-	return &builds.Replace{Expect: expect}, nil
+	return fmt.Errorf("%w: build %s exists, recorded by %s and still open; use another number, or ask %s, an "+
+		"administrator, or someone who may deploy all of its artifacts to close it (an administrator or someone with "+
+		"manage on its artifacts may delete it)", builds.ErrExists, id, old.CreatedBy, old.CreatedBy)
 }
 
 // recordBuild records a build. Any signed-in user may, with deploy on each artifact it names; a build must name at
@@ -396,37 +375,19 @@ func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	var replace *builds.Replace
-	var replaced *builds.Build
-	old, err := a.Builds.Get(r.Context(), b.Name, b.Number)
-	if err == nil {
-		replaced = old
-		replace, err = a.mayReplace(r, old, len(pins))
-	} else if errors.Is(err, builds.ErrNotFound) {
-		err = nil
-	}
-	if err != nil {
-		a.fail(w, err)
-		return
-	}
-	out, err := a.Builds.Create(r.Context(), b, a.Auth.Actor(r), pins, req.Dependencies, req.Close, replace)
+	out, err := a.Builds.Create(r.Context(), b, a.Auth.Actor(r), pins, req.Dependencies, req.Close)
 	if errors.Is(err, builds.ErrExists) {
-		// Recorded meanwhile: say by whom.
+		// Say who recorded it and how to go on.
 		if old, gerr := a.Builds.Get(r.Context(), b.Name, b.Number); gerr == nil {
-			if _, rerr := a.mayReplace(r, old, 0); rerr != nil {
-				err = rerr
-			}
+			err = a.existsError(r, old)
 		}
 	}
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	details := map[string]any{"artifacts": out.Count, "dependencies": len(out.Dependencies), "closed": out.Closed}
-	if replace != nil {
-		details["replaced"] = map[string]any{"createdBy": replaced.CreatedBy, "artifacts": replaced.Count}
-	}
-	a.audit(r, "build.record", out.Name+"/"+out.Number, details)
+	a.audit(r, "build.record", out.Name+"/"+out.Number, map[string]any{"artifacts": out.Count,
+		"dependencies": len(out.Dependencies), "closed": out.Closed})
 	httpx.JSON(w, http.StatusCreated, out)
 }
 

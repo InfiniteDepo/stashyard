@@ -213,16 +213,10 @@ func validDependencies(deps []Dependency) error {
 // ErrExists is returned (wrapping httpx.ErrConflict) when a build to record exists.
 var ErrExists = fmt.Errorf("%w: the build exists", httpx.ErrConflict)
 
-// Replace tells Create to replace an open build of the same name and number, which must hold exactly the
-// artifacts in Expect (as the caller authorized the replacement); otherwise Create fails with ErrExists.
-type Replace struct {
-	Expect []Pin
-}
-
 // Create records a build, pinning and protecting the artifacts in pins and recording deps; closed closes it at
-// once. It fails with ErrExists if the build exists (unless replace allows replacing it), artifact.ErrNotFound if an
-// artifact does not, and ErrChecksum if an artifact does not hold the digest its pin names.
-func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, deps []Dependency, closed bool, replace *Replace) (*Build, error) {
+// once. It fails with ErrExists if the build exists, artifact.ErrNotFound if an artifact does not, and ErrChecksum
+// if an artifact does not hold the digest its pin names. An existing build is never replaced.
+func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, deps []Dependency, closed bool) (*Build, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
 	}
@@ -238,25 +232,6 @@ func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, dep
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if replace != nil {
-			old, oldClosed, err := lockBuild(ctx, tx, b.Name, b.Number)
-			if errors.Is(err, ErrNotFound) {
-				return fmt.Errorf("%w: build %s #%s was deleted meanwhile; record it again", httpx.ErrConflict, b.Name, b.Number)
-			}
-			if err != nil {
-				return err
-			}
-			items, err := lockedItems(ctx, tx, old)
-			if err != nil {
-				return err
-			}
-			if oldClosed || !sameItems(items, replace.Expect) {
-				return fmt.Errorf("%w: build %s #%s changed meanwhile; record it again", httpx.ErrConflict, b.Name, b.Number)
-			}
-			if err := deleteBuild(ctx, tx, old); err != nil {
-				return err
-			}
-		}
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO builds (name, number, vcs_revision, vcs_url, ci_url, started_at,
 				finished_at, properties, created_by, closed_at)

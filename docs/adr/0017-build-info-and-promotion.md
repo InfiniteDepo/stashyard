@@ -58,30 +58,27 @@ protection mechanism.
   whose artifacts are all on those paths), promotion needs deploy on the target and its paths and, for a move,
   delete on the sources, and deleting a build (which lifts its protection) needs manage on each artifact, as a
   release does. Keyless CI keys work like any other key.
-- **Build numbers cannot be squatted.** Names and numbers are global, so a user could otherwise record `app` #143,
-  pinning a file of a repository of their own, before the real pipeline does. Three rules keep that from blocking
-  the pipeline:
-  - a non-administrator's build must name at least one artifact they may deploy;
+- **Squatting build numbers.** Names and numbers are global, so a user could record `app` #143, pinning a file of
+  a repository of their own, before the real pipeline does. Recording never replaces an existing build: that would
+  let anyone with deploy anywhere take an open build, and the protection of its artifacts, away from its pipeline.
+  Instead:
+  - a non-administrator's build must name at least one artifact they may deploy, so a number cannot be taken
+    without deploying something, and whoever took it is recorded;
   - an open build may be added to or closed by its creator, an administrator, or anyone who may deploy every
     artifact it holds (another job of the same pipeline, with its own key);
-  - recording a build whose number an **open** build holds **replaces** that build, in one transaction, if it
-    pins nothing the caller may deploy and the caller's own request names artifacts they may deploy. The replaced
-    build's pins are lifted, and the audit entry (`build.record`) names its creator. The replacement is authorized
-    against the artifacts the caller saw, and refused (`409`) if the build changed or closed meanwhile.
+  - recording a number that exists answers `409`, naming who recorded the build and how to go on: add to it if the
+    caller may, use another number, or ask its creator, an administrator, or someone who may deploy all of its
+    artifacts to close it (an administrator or someone with manage on its artifacts may delete it).
 
-  Otherwise recording answers `409`, naming who recorded the build and what to do: add to it, use another number, or
-  ask its creator, an administrator, or someone with manage on its artifacts. Closed builds are never replaced, so a
-  pipeline that records and closes in one call (the usual case) cannot be disturbed. The rule is symmetric: someone
-  with no deploy on an open build's artifacts may also replace it. That costs a multi-stage pipeline its open build,
-  visibly (its next `add` fails, and the audit log shows the replacement), and is the price of not needing an
-  administrator to recover a squatted number; scoping numbers per creator or repository would avoid it but makes a
-  build's name ambiguous across teams.
+  A squatted number is therefore an attributable, audited nuisance (`build.record` names the user) that an
+  administrator can clear, not a way to take or break someone else's build. Per-name ownership, such as a
+  build-name prefix bound to a repository whose deployers alone may record it, is a possible follow-up.
 
 ## Consequences
 
 A deployer can protect artifacts they may deploy to until someone with manage deletes the build; that is the price
-of build info that cannot be silently broken by cleanup. An open build can be replaced by someone with no deploy on its
-artifacts (see above); pipelines that want no window record and close in one call. Promotion is a file-level copy and is therefore limited to
+of build info that cannot be silently broken by cleanup. Build numbers are first come, first served; a squatted one
+needs an administrator (see above). Promotion is a file-level copy and is therefore limited to
 generic repositories; other formats need per-format promotion (tags, indexes, metadata), a follow-up. Server-maintained
 metadata cannot be pinned by a build, as it cannot by a release. The portal has no build view yet; the API and CLI
 (`stashyard build`) cover it.
