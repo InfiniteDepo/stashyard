@@ -30,12 +30,12 @@ docker run --rm --network host -e TOKEN="$TOKEN" -e REG="$API/npm/yarn/" -e UP="
 	-e UPSTREAM="$UPSTREAM" -e YARN="$YARN" -e VERSION="1.0.$(date +%s)" "$NODE" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 export npm_config_update_notifier=false npm_config_fund=false COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-# npmMinimalAgeGate: the test publishes and installs within seconds, inside the default quarantine of Yarn.
 export YARN_ENABLE_TELEMETRY=0 YARN_ENABLE_GLOBAL_CACHE=0 YARN_NODE_LINKER=node-modules
 host=${REG#http*://}; host=${host%%/*}
 cat > ~/.yarnrc.yml <<RC
 npmRegistryServer: "$REG"
 npmAlwaysAuth: true
+# The test publishes and installs within seconds, inside the default quarantine of Yarn.
 npmMinimalAgeGate: 0
 npmAuthToken: "$TOKEN"
 unsafeHttpWhitelist: ["${host%%:*}"]

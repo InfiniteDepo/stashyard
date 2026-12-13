@@ -28,10 +28,21 @@ repo '{"name":"podman","format":"docker","kind":"virtual","virtual":{"members":[
 # The image pulled through the remote, by its path upstream.
 if live; then UPIMG=busybox:1.36; else UPIMG=podman-upstream/busybox:1.36; fi
 
+# Seeded with the host's docker, so the image comes through the Docker Hub mirror CI configures for it.
+if ! live; then
+	echo "== seed the upstream with busybox:1.36"
+	docker pull -q busybox:1.36 >/dev/null
+	echo "$PASSWORD" | docker login "$HOST" -u admin --password-stdin >/dev/null
+	docker tag busybox:1.36 "$HOST/podman-upstream/busybox:1.36"
+	docker push -q "$HOST/podman-upstream/busybox:1.36" >/dev/null
+	docker rmi -f "$HOST/podman-upstream/busybox:1.36" >/dev/null
+	docker logout "$HOST" >/dev/null
+fi
+
 # podman runs rootless-style storage (vfs) in a privileged container; it only pushes and pulls, never runs images.
 # On the host network, so the token service's address (the public URL) is reachable.
 docker run --rm --privileged --network host -e HOST="$HOST" -e PASSWORD="$PASSWORD" -e UPIMG="$UPIMG" \
-	-e UPSTREAM="$UPSTREAM" -e TAG="$(date +%s)" "$PODMAN" sh -eu -c '
+	-e TAG="$(date +%s)" "$PODMAN" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 p() { podman --storage-driver vfs "$@"; }
 reg="--tls-verify=false"
@@ -47,14 +58,6 @@ p build -q -t "$HOST/podman-local/hello:$TAG" . >/dev/null
 p push -q $reg --digestfile /tmp/digest "$HOST/podman-local/hello:$TAG"
 id=$(cat /tmp/digest)
 p rmi -f "$HOST/podman-local/hello:$TAG" >/dev/null
-
-if [ "$UPSTREAM" = hermetic ]; then
-	echo "== seed the upstream with busybox:1.36"
-	p pull -q docker.io/library/busybox:1.36 >/dev/null
-	p tag docker.io/library/busybox:1.36 "$HOST/podman-upstream/busybox:1.36"
-	p push -q $reg "$HOST/podman-upstream/busybox:1.36"
-	p rmi -f "$HOST/podman-upstream/busybox:1.36" docker.io/library/busybox:1.36 >/dev/null
-fi
 
 echo "== podman pull through the virtual repository (local image) and the remote"
 p pull -q $reg "$HOST/podman/hello:$TAG" >/dev/null
