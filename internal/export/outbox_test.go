@@ -210,6 +210,11 @@ func TestOutboxRowsCommitWithTheChange(t *testing.T) {
 	if n := e.count("op = 'put' AND path = 'a/one.txt'"); n != 4 {
 		t.Fatalf("an overwrite queued %d exports in all, want 4", n)
 	}
+	// The same content again is an overwrite too: it queues its exports again, which rewrite the same objects.
+	e.put("a/one.txt", "one, again")
+	if n := e.count("op = 'put' AND path = 'a/one.txt'"); n != 6 {
+		t.Fatalf("an identical upload queued %d exports in all, want 6", n)
+	}
 	// A deletion goes only to the target with deletes set.
 	if err := e.arts.Delete(ctx, e.rp.ID, "a/one.txt"); err != nil {
 		t.Fatal(err)
@@ -334,27 +339,30 @@ func TestNodeDiesMidExport(t *testing.T) {
 	}
 }
 
-// TestChangesOfOneFileInOrder: an upload, an overwrite and a deletion queued before any export end with the file
-// deleted at a target with deletes, and the newest content at one without; superseded changes are skipped.
+// TestChangesOfOneFileInOrder: an upload and an overwrite queued before any export end with the newest content at
+// the targets, and an upload, an overwrite and a deletion with the file deleted at a target with deletes and
+// never written at one without (it was gone before its export ran); superseded changes are skipped.
 func TestChangesOfOneFileInOrder(t *testing.T) {
 	e := newEnv(t, fakeS3("mirror", true), fakeS3("archive", false))
 	e.put("doc.txt", "v1")
-	v2 := e.put("doc.txt", "v2")
+	e.put("doc.txt", "v2")
 	if err := e.arts.Delete(context.Background(), e.rp.ID, "doc.txt"); err != nil {
 		t.Fatal(err)
 	}
+	e.put("kept.txt", "v1")
+	v2 := e.put("kept.txt", "v2")
 	e.start(e.service("node-a", 4))
 	e.start(e.service("node-b", 4))
 	e.waitDrained()
 	m, a := e.fakes["mirror"], e.fakes["archive"]
-	if _, ok := m.objects["doc.txt"]; ok {
-		t.Errorf("mirror still has doc.txt after its deletion")
+	if _, ok := m.objects["doc.txt"]; ok || len(m.puts["doc.txt"]) != 0 || len(a.puts["doc.txt"]) != 0 {
+		t.Errorf("a file deleted before its exports ran was written: mirror %v, archive %v", m.puts["doc.txt"],
+			a.puts["doc.txt"])
 	}
-	if got := a.objects["doc.txt"]; got != v2 {
-		t.Errorf("archive has %q, want the newest content %s", got, v2)
-	}
-	if len(m.puts["doc.txt"]) != 0 || len(a.puts["doc.txt"]) != 1 {
-		t.Errorf("superseded changes were exported: mirror %v, archive %v", m.puts["doc.txt"], a.puts["doc.txt"])
+	for name, f := range map[string]*fakeTarget{"mirror": m, "archive": a} {
+		if got := f.puts["kept.txt"]; len(got) != 1 || got[0] != v2 {
+			t.Errorf("%s got %v for kept.txt, want only the newest content %s", name, got, v2)
+		}
 	}
 }
 
@@ -388,8 +396,9 @@ func TestRetriesThenFailsAndRetryAPI(t *testing.T) {
 		!strings.Contains(st.LastError, "the target is down") || st.FailedExports[0].Attempts != e.options.MaxAttempts {
 		t.Fatalf("status %+v", st)
 	}
-	// The failed row keeps its content from garbage collection.
-	if _, err := e.pool.Exec(context.Background(), "DELETE FROM artifacts"); err != nil {
+	// The failed row keeps its content from garbage collection, even with no artifact left referring to it (put
+	// back afterwards).
+	if _, err := e.pool.Exec(context.Background(), "CREATE TABLE saved AS SELECT * FROM artifacts; DELETE FROM artifacts"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.blobs.GC(context.Background(), blob.GCOptions{Grace: -time.Hour}, slog.New(slog.DiscardHandler)); err != nil {
@@ -397,6 +406,9 @@ func TestRetriesThenFailsAndRetryAPI(t *testing.T) {
 	}
 	if ok, err := e.blobs.Exists(context.Background(), digest); err != nil || !ok {
 		t.Fatalf("GC collected the content of a failed export: %v %v", ok, err)
+	}
+	if _, err := e.pool.Exec(context.Background(), "INSERT INTO artifacts OVERRIDING SYSTEM VALUE SELECT * FROM saved"); err != nil {
+		t.Fatal(err)
 	}
 
 	// The target recovers; a retry exports the file.

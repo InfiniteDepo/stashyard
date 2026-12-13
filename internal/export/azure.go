@@ -60,7 +60,7 @@ func (d *azureTarget) Put(ctx context.Context, key string, r io.Reader, o Object
 		contentType = &o.ContentType
 	}
 	b := d.container.NewBlockBlobClient(key)
-	buf := make([]byte, partSize)
+	buf := make([]byte, chunkSize(o.Size, maxAzureBlocks))
 	n, err := readPart(r, buf)
 	if err != nil {
 		return err

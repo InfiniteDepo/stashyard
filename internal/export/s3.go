@@ -56,7 +56,7 @@ func (d *s3Target) Put(ctx context.Context, key string, r io.Reader, o Object) e
 	if o.ContentType != "" {
 		contentType = aws.String(o.ContentType)
 	}
-	buf := make([]byte, partSize)
+	buf := make([]byte, chunkSize(o.Size, maxS3Parts))
 	n, err := readPart(r, buf)
 	if err != nil {
 		return err

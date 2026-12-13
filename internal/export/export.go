@@ -164,7 +164,7 @@ func (s *Service) worker(ctx context.Context) {
 	for ctx.Err() == nil {
 		r, ok, err := s.claim(ctx)
 		if err != nil && ctx.Err() == nil {
-			s.opts.Logger.Warn("claim export", "err", err)
+			s.opts.Logger.Warn("claim export", "err", Redact(err))
 		}
 		if !ok {
 			select {
@@ -249,7 +249,7 @@ func (s *Service) run(ctx context.Context, r row) {
 	go s.heartbeat(expCtx, r, cancel, hbDone)
 
 	start := time.Now()
-	err := s.export(expCtx, r)
+	err := Redact(s.export(expCtx, r))
 	cancel(nil)
 	<-hbDone
 
@@ -311,6 +311,17 @@ func (s *Service) export(ctx context.Context, r row) error {
 	if newer {
 		return errSkip
 	}
+	// A failed export retried after a newer change of the file was exported (and its row deleted) must not write
+	// old content over it, or delete a file uploaded again: export only what the repository holds now.
+	var current *string
+	err = s.pool.QueryRow(ctx, "SELECT blob_digest FROM artifacts WHERE repository_id = $1 AND path = $2",
+		r.RepoID, r.Path).Scan(&current)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if (r.Op == opDelete && current != nil) || (r.Op == opPut && (current == nil || *current != r.Digest)) {
+		return errSkip
+	}
 	dst, err := s.targets.get(ctx, rp, t)
 	if err != nil {
 		return jobs.Permanent(fmt.Errorf("export target %s: %w", t.Name, err))
@@ -350,16 +361,28 @@ func (s *Service) heartbeat(ctx context.Context, r row, cancel context.CancelCau
 	defer close(done)
 	t := time.NewTicker(s.opts.Lease / 3)
 	defer t.Stop()
+	// The claim set the lease shortly before this started. Once a whole lease has passed without a renewal (the
+	// database is unreachable), another node may have taken the export over: stop, rather than write alongside it.
+	renewed := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		tag, err := s.pool.Exec(ctx, `UPDATE export_outbox SET locked_until = now() + make_interval(secs => $3)
+		rctx, rcancel := context.WithTimeout(ctx, s.opts.Lease/3)
+		tag, err := s.pool.Exec(rctx, `UPDATE export_outbox SET locked_until = now() + make_interval(secs => $3)
 			WHERE id = $1 AND locked_by = $2 AND attempts = $4 AND state = 'running'`,
 			r.ID, s.opts.NodeID, s.opts.Lease.Seconds(), r.Attempts)
-		if err == nil && tag.RowsAffected() == 0 {
+		rcancel()
+		switch {
+		case err == nil && tag.RowsAffected() == 0:
+			cancel(errLeaseLost)
+			return
+		case err == nil:
+			renewed = time.Now()
+		case time.Since(renewed) >= s.opts.Lease:
+			s.opts.Logger.Warn("export lease not renewed for a whole lease; stopping", "export", r.ID, "err", err)
 			cancel(errLeaseLost)
 			return
 		}
@@ -388,7 +411,7 @@ func (s *Service) fail(r row, expErr error, log *slog.Logger) {
 	defer cancel()
 	if _, err := s.pool.Exec(ctx, `UPDATE export_outbox SET state = 'failed', last_error = $4, locked_by = NULL,
 		locked_until = NULL, updated_at = now() WHERE id = $1 AND locked_by = $2 AND attempts = $3`,
-		r.ID, s.opts.NodeID, r.Attempts, truncate(expErr.Error())); err != nil {
+		r.ID, s.opts.NodeID, r.Attempts, truncate(Redact(expErr).Error())); err != nil {
 		log.Error("record export failure", "err", err)
 	}
 }
@@ -400,7 +423,7 @@ func (s *Service) retry(r row, expErr error, log *slog.Logger) {
 		last_error = $5, locked_by = NULL, locked_until = NULL, updated_at = now()
 		WHERE id = $1 AND locked_by = $2 AND attempts = $3`,
 		r.ID, s.opts.NodeID, r.Attempts, Backoff(r.Attempts, s.opts.BackoffBase, s.opts.BackoffMax).Seconds(),
-		truncate(expErr.Error())); err != nil {
+		truncate(Redact(expErr).Error())); err != nil {
 		log.Error("schedule export retry", "err", err)
 	}
 }

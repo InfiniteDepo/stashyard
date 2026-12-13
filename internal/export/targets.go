@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,24 @@ import (
 // partSize is the S3 multipart part size and the Azure block size: the memory one export holds at a time.
 // Smaller files are written with one request.
 var partSize = 8 << 20
+
+// Part-count limits of the targets: S3 multipart uploads have at most 10,000 parts, Azure block blobs at most
+// 50,000 blocks.
+const (
+	maxS3Parts     = 10000
+	maxAzureBlocks = 50000
+)
+
+// chunkSize is the part or block size for content of size bytes: partSize, or larger (a whole number of MiB) when
+// partSize would need more than maxParts parts.
+func chunkSize(size int64, maxParts int) int {
+	if size <= int64(partSize)*int64(maxParts) {
+		return partSize
+	}
+	const mib = 1 << 20
+	per := (size + int64(maxParts) - 1) / int64(maxParts)
+	return int((per + mib - 1) / mib * mib)
+}
 
 // MetadataSHA256 is the object metadata key that holds the hex sha256 of an exported file.
 const MetadataSHA256 = "sha256"
@@ -60,6 +80,69 @@ func IsPermanent(err error) bool {
 	var p permanent
 	return errors.As(err, &p)
 }
+
+// urlQuery matches the query of a URL in an error message: everything from the "?" after a scheme and host up to
+// the next space or quote.
+var urlQuery = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'?]*)\?[^\s"']*`)
+
+// Redact returns err with the query of every URL in it removed: an Azure SAS token travels in the query of the
+// container URL, and a failed request's *url.Error repeats that URL. Use it on every export error before it is
+// stored, logged or shown. The *url.Errors in err's chain are changed in place, so the chain keeps its types (and
+// IsPermanent still sees a permanent error).
+func Redact(err error) error {
+	if err == nil {
+		return nil
+	}
+	walk(err, func(e error) {
+		if ue, ok := e.(*url.Error); ok { //nolint:errorlint // walk visits every error of the chain itself
+			ue.URL = stripQuery(ue.URL)
+		}
+	})
+	msg := err.Error()
+	clean := urlQuery.ReplaceAllString(msg, "$1")
+	if clean == msg {
+		return err
+	}
+	return redacted{msg: clean, err: err}
+}
+
+// stripQuery removes the query and fragment of u, or all of u if it does not parse.
+func stripQuery(u string) string {
+	p, err := url.Parse(u)
+	if err != nil {
+		return "(url redacted)"
+	}
+	p.RawQuery, p.ForceQuery, p.Fragment, p.RawFragment = "", false, "", ""
+	p.User = nil
+	return p.String()
+}
+
+// walk calls f on err and every error it wraps.
+func walk(err error, f func(error)) {
+	for err != nil {
+		f(err)
+		switch u := err.(type) { //nolint:errorlint // walking the chain by hand, including joined errors
+		case interface{ Unwrap() []error }:
+			for _, e := range u.Unwrap() {
+				walk(e, f)
+			}
+			return
+		case interface{ Unwrap() error }:
+			err = u.Unwrap()
+		default:
+			return
+		}
+	}
+}
+
+// redacted is an error whose message had URL queries removed.
+type redacted struct {
+	msg string
+	err error
+}
+
+func (r redacted) Error() string { return r.msg }
+func (r redacted) Unwrap() error { return r.err }
 
 // NewTarget builds the client of an export target with its decrypted secrets.
 func NewTarget(ctx context.Context, t repo.ExportTarget, sec repo.ExportSecrets) (Target, error) {
