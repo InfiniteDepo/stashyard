@@ -613,6 +613,9 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	if a, err := h.svc.Artifacts.Get(ctx, rp.ID, p); err == nil && metaOfArtifact(a).Want != "" {
 		return a, nil
 	}
+	if !allowed(rp.Remote, p) { // before any primary.xml is fetched to check it
+		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, p)
+	}
 	var entry *pkgEntry
 	segs := strings.Split(p, "/")
 	for i := len(segs) - 1; i >= 0 && entry == nil; i-- {

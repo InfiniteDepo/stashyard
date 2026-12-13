@@ -20,7 +20,7 @@ import {
 import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
-import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
+import type { Decision, ExceptionRequest, Finding, VulnEvent, VulnException, VulnStatus } from "../types";
 import { VulnPolicyEditor } from "./ServerSettings";
 
 export function Security({ tab }: { tab: string }) {
@@ -221,11 +221,23 @@ export function draftFrom(query: URLSearchParams): Draft {
   };
 }
 
+/**
+ * maliciousIds lists a finding's malicious-package report ids (MAL-*): its id or, when it was merged under a GHSA
+ * or CVE, its aliases. An exception for a known malicious package must name every one of them.
+ */
+export function maliciousIds(f: Finding): string[] {
+  return [f.id, ...(f.aliases ?? [])].filter((id) => /^MAL-./i.test(id));
+}
+
 /** requestLink is the portal address of a request form pre-filled from a scan decision, as the 403 message links. */
 export function requestLink(repository: string, d: Decision, digest?: string): string {
   const pkg = d.package;
-  const counted = (d.findings ?? []).filter((x) => x.counted).map((x) => x.id);
+  const counted = (d.findings ?? [])
+    .filter((x) => x.counted)
+    .flatMap((x) => (x.malicious ? maliciousIds(x) : [x.id]));
   const rules = (d.violations ?? []).filter((v) => !v.exception).map((v) => v.rule);
+  // Accepting a known malicious package takes the malicious rule (and an administrator's approval).
+  if ((d.findings ?? []).some((x) => x.counted && x.malicious)) rules.push("malicious");
   return (
     "/security/requests" +
     qs({

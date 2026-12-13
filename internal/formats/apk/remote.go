@@ -372,6 +372,9 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, p stri
 	if err == nil && !unverified(a) {
 		return a, nil
 	}
+	if !allowed(rp.Remote, p) { // before the index is fetched to check it
+		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, p)
+	}
 	dir := p[:strings.LastIndex(p, "/")]
 	idx, err := h.checksums(ctx, rp, dir)
 	if err != nil && !isNotFound(err) {

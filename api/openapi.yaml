@@ -1905,6 +1905,7 @@ components:
         modified: {type: string, format: date-time}
         references: {type: array, items: {type: string}}
         affected: {type: array, items: {type: object}}
+        malicious: {type: boolean, description: "A known malicious package report (MAL-*), or an alias of one"}
     VulnFinding:
       type: object
       properties:
@@ -1915,6 +1916,7 @@ components:
         score: {type: number}
         fixed: {type: array, items: {type: string}}
         references: {type: array, items: {type: string}}
+        malicious: {type: boolean, description: "A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy's severities"}
     VulnEvaluated:
       allOf:
         - {$ref: "#/components/schemas/VulnFinding"}
@@ -1952,7 +1954,10 @@ components:
         versions: {type: string, example: "<4.17.21"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}, description: 'Advisory ids or aliases, or "*"'}
-        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
+        rules:
+          type: array
+          items: {type: string, enum: [license, min-age, content-scan, malicious]}
+          description: "Waived rules. malicious, with the MAL-* advisories listed, accepts a known malicious package: administrators only"
         reason: {type: string}
         approver: {type: string, readOnly: true}
         expiresAt: {type: string, format: date-time}
@@ -1967,7 +1972,10 @@ components:
         versions: {type: string, example: "4.17.20"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}}
-        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
+        rules:
+          type: array
+          items: {type: string, enum: [license, min-age, content-scan, malicious]}
+          description: "Waived rules; only an administrator may approve a request with malicious"
         reason: {type: string}
         expiresAt: {type: string, format: date-time, description: Requested expiry; the approver may change it}
         requestedBy: {type: string, readOnly: true}

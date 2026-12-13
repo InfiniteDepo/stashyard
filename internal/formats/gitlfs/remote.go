@@ -18,6 +18,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -49,6 +50,12 @@ func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 		}
 	}
 	return up, nil
+}
+
+// allowed applies the remote's include and exclude patterns to an object's path (objects/<aa>/<bb>/<oid>).
+func allowed(rp *repo.Repository, oid string) bool {
+	cfg, p := rp.Remote, objectPath(oid)
+	return (len(cfg.Include) == 0 || pathmatch.Any(cfg.Include, p)) && !pathmatch.Any(cfg.Exclude, p)
 }
 
 // hrefAllowed reports whether an upstream's download URL may be fetched: over https (unless the upstream itself is
@@ -189,7 +196,7 @@ func (h *handler) remoteObject(ctx context.Context, rp *repo.Repository, oid str
 	} else if !errors.Is(err, artifact.ErrNotFound) {
 		return nil, err
 	}
-	if rp.Remote.Offline {
+	if rp.Remote.Offline || !allowed(rp, oid) {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 	}
 	done := func(ctx context.Context, conn db.Conn) (bool, error) {

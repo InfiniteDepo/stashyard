@@ -65,6 +65,27 @@ func TestImmutableAndChecksumPaths(t *testing.T) {
 	}
 }
 
+// TestVirtualPrefixFiles: a virtual repository never serves a member's prefix file, or its checksums, so Maven 3.10
+// and later ask it for everything its members hold; everything else it serves from its members.
+func TestVirtualPrefixFiles(t *testing.T) {
+	for p, want := range map[string]bool{
+		".meta/prefixes.txt":                 false,
+		".meta/prefixes.txt.sha1":            false,
+		".meta/prefixes.txt.md5":             false,
+		".meta/prefixes.txt.sha256":          false,
+		".meta/prefixes.txt.sha512":          false,
+		"org/example/lib/1.0/lib-1.0.jar":    true,
+		"org/example/lib/maven-metadata.xml": true,
+		"org/example/.meta/prefixes.txt":     true, // only the root's is a prefix file
+		".meta/prefixes.txt.asc":             true, // a signature, not a checksum: absent from the members anyway
+	} {
+		base, _, _ := splitChecksum(p)
+		if got := virtualServes(base); got != want {
+			t.Errorf("virtualServes(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
 func TestMergeMetadata(t *testing.T) {
 	t1 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	a := artifactMetadata("org.example", "lib", []string{"1.10", "1.2", "2.0-SNAPSHOT"}, t1)

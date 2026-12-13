@@ -9,7 +9,7 @@ import { Link, navigate, useLocation } from "../router";
 import type { Artifact, Decision, Repository } from "../types";
 import { crumbs } from "./Browse";
 import { Properties } from "./Properties";
-import { requestLink } from "./Security";
+import { maliciousIds, requestLink } from "./Security";
 
 export function ArtifactPage({ name }: { name: string }) {
   const { query } = useLocation();
@@ -214,6 +214,18 @@ export function ArtifactPage({ name }: { name: string }) {
                       </td>
                       <td>
                         <SeverityChip severity={f.severity} />
+                        {f.malicious && (
+                          <>
+                            {" "}
+                            <Badge
+                              tone="danger"
+                              icon="shield-exclamation-point"
+                              title="A known malicious package: only an administrator can accept it"
+                            >
+                              malicious {maliciousIds(f).join(", ")}
+                            </Badge>
+                          </>
+                        )}
                       </td>
                       <td>{f.fixed?.join(", ") || "no fix known"}</td>
                       <td>

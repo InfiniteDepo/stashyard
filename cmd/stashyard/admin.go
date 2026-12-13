@@ -44,7 +44,7 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln check <repository> <path>  Evaluate a stored artifact against the repository's policy
   vuln exceptions list [-expired]
   vuln exceptions create -repository <r|*> (-package <purl> [-versions <constraint>] | -digest <sha256:...>)
-                         -advisories <id,...|*> [-rules license,min-age] -reason <text> -expires <30d>
+                         -advisories <id,...|*> [-rules license,min-age,content-scan,malicious] -reason <text> -expires <30d>
   vuln exceptions get <id> | delete <id>
   vuln report <repository> [-failed] [-package <purl>] [-format json|csv]
   vuln sbom <repository> [-format cyclonedx|spdx] [-package <purl[@version]> | -path <artifact>]
@@ -125,7 +125,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		versions      = fs.String("versions", "", "vuln exceptions create: version constraint, e.g. \"<4.17.21\"")
 		digest        = fs.String("digest", "", "vuln exceptions create: artifact digest instead of a package")
 		advisories    = fs.String("advisories", "", "vuln exceptions create: comma-separated advisory ids, or *")
-		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age)")
+		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age, content-scan, or malicious: admins only)")
 		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted")
 		expires       = fs.String("expires", "30d", "vuln exceptions create: lifetime, e.g. 30d")
 		failedOnly    = fs.Bool("failed", false, "vuln report: only artifacts failing the policy")

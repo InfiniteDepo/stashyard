@@ -297,6 +297,8 @@ export interface Finding {
   fixed?: string[];
   counted?: boolean;
   exception?: number;
+  /** A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy. */
+  malicious?: boolean;
 }
 
 export interface Violation {

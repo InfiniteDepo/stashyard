@@ -164,18 +164,18 @@ func statusOf(d *Decision) string {
 // WriteReportCSV writes one line per finding (or per artifact without findings).
 func WriteReportCSV(w io.Writer, rows []ReportRow) error {
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary"})
+	_ = cw.Write([]string{"path", "purl", "status", "advisory", "aliases", "severity", "fixed", "counted", "exception", "summary", "malicious"})
 	for _, r := range rows {
 		if len(r.Findings) == 0 {
-			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", ""}))
+			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, "", "", "", "", "", "", "", ""}))
 		}
-		for _, f := range r.Findings {
+		for i, f := range r.Findings {
 			exc := ""
 			if f.Exception != 0 {
 				exc = fmt.Sprint(f.Exception)
 			}
 			_ = cw.Write(defuse([]string{r.Path, r.PURL, r.Status, f.ID, strings.Join(f.Aliases, " "), f.Severity,
-				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary}))
+				strings.Join(f.Fixed, " "), fmt.Sprint(f.Counted), exc, f.Summary, maliciousCell(&r.Findings[i])}))
 		}
 	}
 	cw.Flush()
@@ -278,7 +278,7 @@ func cycloneDX(rp *repo.Repository, subject string, rows []ReportRow, now string
 			c["name"] = r.Path
 		}
 		components = append(components, c)
-		for _, f := range r.Findings {
+		for i, f := range r.Findings {
 			v, ok := vulns[f.ID]
 			if !ok {
 				v = map[string]any{"id": f.ID, "description": f.Summary,
@@ -293,6 +293,7 @@ func cycloneDX(rp *repo.Repository, subject string, rows []ReportRow, now string
 				if len(f.Fixed) > 0 {
 					v["recommendation"] = "Upgrade to " + strings.Join(f.Fixed, " or ")
 				}
+				markCycloneDX(v, &r.Findings[i])
 				vulns[f.ID] = v
 				order = append(order, f.ID)
 			}
@@ -343,6 +344,7 @@ func spdxDoc(rp *repo.Repository, subject string, rows []ReportRow, now string) 
 		if pkg, err := ParsePURL(r.PURL); err == nil {
 			p["name"], p["versionInfo"] = pkg.Name, pkg.Version
 		}
+		markSPDX(p, &r, now)
 		pkgs = append(pkgs, p)
 		rels = append(rels, map[string]string{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": id})
 	}
