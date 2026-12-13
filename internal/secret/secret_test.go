@@ -3,18 +3,25 @@
 package secret
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 )
 
-func key(b byte) string {
-	return base64.StdEncoding.EncodeToString([]byte(strings.Repeat(string(b), 32)))
+// newKey returns a random base64-encoded master key.
+func newKey(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b)
 }
 
 func TestSealOpen(t *testing.T) {
-	box, err := NewBox(key('k'))
+	box, err := NewBox(newKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +41,7 @@ func TestSealOpen(t *testing.T) {
 		t.Errorf("Open = %q, %v", got, err)
 	}
 
-	other, _ := NewBox(key('o'))
+	other, _ := NewBox(newKey(t))
 	if _, err := other.Open(s1); err == nil {
 		t.Error("Open with the wrong master key should fail")
 	}

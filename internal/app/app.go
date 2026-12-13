@@ -44,6 +44,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/rewrap"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
 	"github.com/infinitedepo/stashyard/internal/settings"
@@ -92,6 +93,10 @@ type App struct {
 
 	// Metrics reports the database pool and the cluster's job queue and storage use; nil with metrics off.
 	Metrics *metrics.Collector
+	// Secrets finds the stored secrets and the master keys they are sealed with.
+	Secrets *rewrap.Store
+	// secretsMetrics reports the secrets still sealed with previous master keys; nil with metrics off.
+	secretsMetrics *rewrap.Collector
 
 	trivy     *vuln.Trivy  // this node's scanner, whose databases it refreshes
 	metricsLn net.Listener // metrics.listen, when /metrics has its own port
@@ -102,9 +107,9 @@ type App struct {
 func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error) {
 	all.Register()
 
-	box, err := secret.NewBox(cfg.Secrets.Key)
+	box, err := secret.New(cfg.Secrets.Keys())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("secrets: %w", err)
 	}
 	pool, err := db.Open(ctx, cfg.Database)
 	if err != nil {
@@ -138,6 +143,18 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 	}
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
+	// A node that lacks a master key stored secrets need refuses to start, naming the key, rather than failing to
+	// decrypt them later.
+	a.Secrets = rewrap.New(pool, box, a.Blobs, a.Artifacts, log)
+	if box.Enabled() {
+		log.Info("secrets master keys", "current", box.CurrentKeyID(), "previous", box.PreviousKeyIDs())
+	}
+	if err := a.Secrets.CheckDerivation(ctx, cfg.Secrets.AllowDerivationChange); err != nil {
+		return nil, err
+	}
+	if err := a.Secrets.Check(ctx, cfg.Secrets.AllowMissingKeys); err != nil {
+		return nil, err
+	}
 	a.Bus = notify.NewBus(pool, log)
 	a.Repos = repo.NewStore(pool, box, a.Bus, format.Known)
 	// Every node forgets the quota counters of a repository deleted on any node.
@@ -350,7 +367,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	if cfg.Metrics.Enabled {
 		a.Metrics = metrics.NewCollector(pool, log)
-		reg := metrics.NewRegistry(a.Metrics)
+		a.secretsMetrics = a.Secrets.Collector()
+		reg := metrics.NewRegistry(a.Metrics, a.secretsMetrics)
 		if cfg.Metrics.Listen != "" {
 			// Its own port, which is not exposed to clients: the token alone guards it.
 			var lc net.ListenConfig
@@ -580,6 +598,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 
 	if a.Metrics != nil {
 		wg.Go(func() { a.Metrics.Run(bgCtx) })
+		wg.Go(func() { a.secretsMetrics.Run(bgCtx) })
 	}
 	var metricsSrv *http.Server
 	if a.metricsLn != nil {

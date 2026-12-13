@@ -27,5 +27,11 @@ and `stashyard apply -f <file>` applies [configuration as code](config-as-code.m
 build info and promotes builds (`stashyard build help`, and [build info and promotion](how-to/builds.md)). Every
 command and flag is in the [CLI reference](cli.md).
 
+A few `stashyard admin` commands work directly against the database and storage with the node configuration
+instead of the API: `reset-password <user>` (break-glass access), `rewrap [-dry-run] [-batch-size N]` (move every
+stored secret to the current master key, or with `-dry-run` report which keys they are sealed with) and `key-id`
+(print the ID of a master key read from stdin) and `derivation-key` (print the derivation key of a master key
+read from stdin, for `secrets.derivationKey`); see [Rotating the master key](how-to/rotate-master-key.md).
+
 Package clients do not use this API: they talk to each format's own protocol under `/<format>/<repository>/`, as
 the format pages describe.
