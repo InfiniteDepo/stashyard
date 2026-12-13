@@ -7,7 +7,8 @@ import (
 	"sync"
 )
 
-// docCacheBytes bounds the parsed upstream packuments a node keeps, counted by the size of their JSON.
+// docCacheBytes bounds the parsed upstream packuments a node keeps, counted by the size of their JSON (the parsed
+// form takes more memory than that).
 const docCacheBytes = 64 << 20
 
 // docCache keeps parsed upstream packuments by the digest of their stored JSON, so a cached packument is read and

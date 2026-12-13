@@ -514,15 +514,16 @@ func TestPerfLargeBlobMemory(t *testing.T) {
 }
 
 // TestPerfCacheHitNetworkSpeed checks requirements §12, "a cache hit for a blob streams at network speed with
-// constant memory". A STASHYARD_PERF_NET_MB file (default 256) is cached by a remote generic repository, then
+// constant memory". A STASHYARD_PERF_NET_MB file (default 512) is cached by a remote generic repository, then
 // downloaded from the cache. Network speed is what this machine's loopback delivers for the same size, measured
 // in the same test: net/http's file server sending a file of that size from the same filesystem. The cache hit
 // must reach STASHYARD_PERF_NET_PERCENT (default 70) percent of it, so the bound holds on any runner, and the
 // node's heap may not grow by more than STASHYARD_PERF_MEM_MB (default 64) while it streams. Each side is
-// measured three times, interleaved, and its best run counts, which keeps a noisy neighbour from deciding.
+// measured five times, interleaved, and its median run counts, so neither one lucky run nor one disturbed by a
+// noisy neighbour decides.
 func TestPerfCacheHitNetworkSpeed(t *testing.T) {
 	perfEnabled(t)
-	size := int64(envInt("STASHYARD_PERF_NET_MB", 256)) << 20
+	size := int64(envInt("STASHYARD_PERF_NET_MB", 512)) << 20
 	percent := envInt("STASHYARD_PERF_NET_PERCENT", 70)
 	bound := uint64(envInt("STASHYARD_PERF_MEM_MB", 64)) << 20
 	n := cluster(t, 1)[0]
@@ -569,30 +570,33 @@ func TestPerfCacheHitNetworkSpeed(t *testing.T) {
 	}
 
 	_, first := fetch(hit) // the miss: fetched from the upstream and cached
-	var bestPlain, bestHit time.Duration
+	const runs = 5
+	var plainRuns, hitRuns []time.Duration
 	var growth uint64
-	for range 3 {
+	for range runs {
 		d, _ := fetch(plain.URL)
-		if bestPlain == 0 || d < bestPlain {
-			bestPlain = d
-		}
+		plainRuns = append(plainRuns, d)
 		mem := sampleMemory()
 		d, sum := fetch(hit)
 		growth = max(growth, mem.growth())
 		if sum != first {
 			t.Fatalf("the cache hit sent other bytes than the miss")
 		}
-		if bestHit == 0 || d < bestHit {
-			bestHit = d
-		}
+		hitRuns = append(hitRuns, d)
 	}
+	median := func(ds []time.Duration) time.Duration {
+		slices.Sort(ds)
+		return ds[len(ds)/2]
+	}
+	t.Logf("file server runs %v, cache hit runs %v", plainRuns, hitRuns)
+	medPlain, medHit := median(plainRuns), median(hitRuns)
 	mib := float64(size) / (1 << 20)
 	rate := func(d time.Duration) float64 { return mib / d.Seconds() }
 	t.Logf("network speed (file server) %.0f MiB/s, cache hit %.0f MiB/s (%.0f%%), heap growth %.1f MiB",
-		rate(bestPlain), rate(bestHit), 100*rate(bestHit)/rate(bestPlain), float64(growth)/(1<<20))
-	if rate(bestHit) < float64(percent)/100*rate(bestPlain) {
+		rate(medPlain), rate(medHit), 100*rate(medHit)/rate(medPlain), float64(growth)/(1<<20))
+	if rate(medHit) < float64(percent)/100*rate(medPlain) {
 		t.Errorf("a cache hit streamed at %.0f MiB/s, under %d%% of the %.0f MiB/s network speed",
-			rate(bestHit), percent, rate(bestPlain))
+			rate(medHit), percent, rate(medPlain))
 	}
 	if growth > bound {
 		t.Errorf("heap grew by %.1f MiB during a cache hit, over the %d MiB bound", float64(growth)/(1<<20), bound>>20)

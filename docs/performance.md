@@ -71,14 +71,14 @@ every 25 ms) during each transfer: growth over 64 MiB fails, which catches any c
 a whole blob. In practice both transfers stay within a few MiB.
 
 **Cache hits at network speed** (`TestPerfCacheHitNetworkSpeed`). A remote generic repository caches a
-`STASHYARD_PERF_NET_MB` file (256 MiB) from an upstream that generates it, then the test downloads it from the
+`STASHYARD_PERF_NET_MB` file (512 MiB) from an upstream that generates it, then the test downloads it from the
 cache. "Network speed" depends on the machine, so the test measures it on the spot: net/http's file server sends a
-file of the same size from the same filesystem over the same loopback. Each side is measured three times,
-interleaved, and its best run counts. The cache hit must reach `STASHYARD_PERF_NET_PERCENT` (70) percent of the
+file of the same size from the same filesystem over the same loopback. Each side is measured five times,
+interleaved, and its median run counts. The cache hit must reach `STASHYARD_PERF_NET_PERCENT` (70) percent of the
 file server's rate, its bytes must match the first (uncached) download, and the node's heap may not grow by more
-than 64 MiB while it streams. Locally the cache hit reaches 85–94% of the file server (about 1.7 of 2 GiB/s), with
-or without a 4-CPU quota; copying the body in 4 KiB writes with a flush after each, for comparison, drops it to
-55%, which fails.
+than 64 MiB while it streams. Locally the median cache hit reaches 81–87% of the file server (about 1.7 of
+2 GiB/s), with or without a 2-CPU quota (eight runs). Copying the body in 4 KiB writes with a flush after each,
+for comparison, drops it to 47–52%, which fails (five runs out of five).
 
 **Benchmarks** (`BenchmarkHotPaths`), with parallel clients on one node:
 
