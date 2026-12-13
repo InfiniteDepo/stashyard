@@ -58,7 +58,9 @@ Each format is a package under `internal/formats/<name>` that implements `format
 - `docs/formats/<name>.md`, with the "set me up" snippets for its clients;
 - unit tests with a fake upstream (`test/fakeupstream` serves the protocols the remote tests need);
 - a real-client script `test/clients/<name>.sh` wired into `make test-registry`, the CI job and the nightly
-  `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`;
+  `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`. What only a live
+  upstream can show stays in the live run, and the script says so: Terraform providers through a remote (Terraform
+  cannot name a provider on the fake upstream's host:port), the Go checksum database, Composer's GitHub archives;
 - live packages in `test/live/packages.json` for the live upstream tests;
 - a row per new route in the authorization matrix, and fuzz targets for any parser it adds.
 
