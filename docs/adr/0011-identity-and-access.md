@@ -44,10 +44,14 @@ node at once.
 
 - Every request with credentials costs one indexed query for the session or key and its owner. Key "last used"
   updates are throttled to once a minute per key.
-- Not yet implemented, tracked against §7: LDAP/Active Directory sign-in, the expiry reminder emails and portal
-  banners (they need the portal and mail settings), the "set me up" page (portal and formats areas), and SCIM
-  (phase 2). A user removed in the identity provider keeps working keys until an admin disables them, because OIDC
-  and SAML only tell Stashyard about users when they sign in; SCIM or LDAP sync will close that gap.
+- Not implemented when this record was accepted, tracked against §7: LDAP/Active Directory sign-in, the expiry
+  reminder emails and portal banners, the "set me up" page, and SCIM (phase 2). A user removed in the identity
+  provider kept working keys until an admin disabled them, because OIDC and SAML only tell Stashyard about users
+  when they sign in.
+- Update: LDAP and Active Directory sign-in with an hourly directory sync, expiry reminders (portal banner, and
+  email with `smtp`) and the "set me up" page have since shipped. The removed-user gap is narrowed by the LDAP
+  sync, OIDC token refresh checks and an inactivity limit on SSO and LDAP users' keys (see
+  [configuration](../configuration.md#users-api-keys-and-permissions)). SCIM is still phase 2.
 - Follow-up: a group's `externalNames` are not bound to an identity provider, so with several providers a group
   name asserted by one provider also maps for the others. Bind mappings to a provider before supporting
   identity providers that different organizations control.

@@ -1,8 +1,9 @@
 # REST API
 
 Stashyard's management API is versioned under `/api/v1` and described by an OpenAPI 3 document,
-[`api/openapi.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/api/openapi.yaml) in the repository. Load
-it into any OpenAPI viewer or client generator. A test keeps it in step with the server: every `/api/v1` route the
+[`api/openapi.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/api/openapi.yaml) in the repository. The
+[API reference](api-reference.md) is generated from it, and you can load it into any OpenAPI viewer or client
+generator. A test keeps it in step with the server: every `/api/v1` route the
 server registers must be in the document, and every operation in the document must be served.
 
 ## Authentication
