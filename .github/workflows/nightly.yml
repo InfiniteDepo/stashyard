@@ -46,6 +46,30 @@ jobs:
         if: always()
         run: $COMPOSE down -v
 
+  live-export:
+    # Export targets against a real S3 bucket and Azure Blob container (docs/how-to/export-targets.md). They need
+    # credentials, so they run in the main repository only, and each test skips when its secrets are not set.
+    name: Live export targets (S3, Azure Blob)
+    if: github.repository == 'InfiniteDepo/stashyard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: go test -tags live (export targets)
+        run: go test -tags live -count=1 -run TestLiveExport -v ./internal/export/
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.LIVE_EXPORT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.LIVE_EXPORT_AWS_SECRET_ACCESS_KEY }}
+          STASHYARD_LIVE_EXPORT_S3_BUCKET: ${{ secrets.LIVE_EXPORT_S3_BUCKET }}
+          STASHYARD_LIVE_EXPORT_S3_REGION: ${{ secrets.LIVE_EXPORT_S3_REGION }}
+          STASHYARD_LIVE_EXPORT_S3_ROLE_ARN: ${{ secrets.LIVE_EXPORT_S3_ROLE_ARN }}
+          STASHYARD_LIVE_EXPORT_AZURE_ACCOUNT: ${{ secrets.LIVE_EXPORT_AZURE_ACCOUNT }}
+          STASHYARD_LIVE_EXPORT_AZURE_CONTAINER: ${{ secrets.LIVE_EXPORT_AZURE_CONTAINER }}
+          STASHYARD_LIVE_EXPORT_AZURE_SAS: ${{ secrets.LIVE_EXPORT_AZURE_SAS }}
+
   fuzz:
     name: Fuzz (3m per target)
     runs-on: ubuntu-latest
