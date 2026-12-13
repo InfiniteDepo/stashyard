@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -119,14 +120,15 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	}
 	// Failover. Every node writes, so it connects only to a writable server: with several hosts in the URL
 	// ("host=db-a.example.org,db-b.example.org" or "postgres://db-a.example.org,db-b.example.org/stashyard") it
-	// takes the first that is the primary, and never a standby. A URL that sets target_session_attrs keeps it.
-	if !strings.Contains(cfg.URL, "target_session_attrs") {
+	// takes the first that is the primary, and never a standby. A URL that sets target_session_attrs keeps it, as
+	// does the PGTARGETSESSIONATTRS environment variable.
+	if !strings.Contains(cfg.URL, "target_session_attrs") && os.Getenv("PGTARGETSESSIONATTRS") == "" {
 		pc.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
 	}
-	// A connection whose server turns read-only (demoted by a failover, or fenced while a standby is promoted) is
-	// closed at its first refused write, and the pool's other connections with it: they talk to the same server.
+	// When a write is refused because the server turned read-only (demoted by a failover, or fenced while a standby
+	// is promoted), the pool's connections are dropped: they all talk to that server.
 	var self atomic.Pointer[pgxpool.Pool]
-	pc.ConnConfig.OnPgError = onPgError(&self)
+	pc.ConnConfig.Tracer = readOnlyTracer{pool: &self}
 
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
@@ -171,29 +173,36 @@ func LockKey(parts ...string) int64 {
 }
 
 // WithLock holds a session-level advisory lock on a dedicated connection while fn runs. It blocks until the lock
-// is free or ctx ends. fn receives the connection, so work that must happen under the lock can use it.
+// is free or ctx ends. fn receives the connection, so work that must happen under the lock can use it, and a
+// context fenced by the lock: a transaction that Tx (or InTx) runs with it commits only if the lock is still held,
+// and otherwise fails with ErrLockLost.
 //
-// Locks are taken only on a writable primary, and a failover while taking one (the connection lost, the server
-// demoted) is retried on a new connection. A failover while fn runs ends the lock with the old primary's session:
-// fn's work on conn then fails, so work that must not overlap another node's belongs on conn.
-func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) error {
-	conn, _, err := lockOn(ctx, pool, key, false)
+// Locks are held only on a writable primary: one granted by a read-only server is given up, and a failover while
+// taking one (the connection lost, the server demoted) is retried on a new connection. A failover while fn runs
+// ends the lock with the old primary's session, and another node may then take it. Work under the lock must
+// therefore run on conn, which fails with the session, or in transactions run by Tx with the fenced context, which
+// refuse to commit; statements run on the pool outside them are not protected.
+func WithLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx context.Context, conn *pgxpool.Conn) error) error {
+	conn, _, f, err := lockOn(ctx, pool, key, false)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
 	defer unlock(conn, key)
-	return fn(conn)
+	return fn(withFence(ctx, f), conn)
 }
 
 // lockOn takes a pool connection and the advisory lock key on it: with try, only if it is free (got reports
 // whether it was), else waiting for it. A lock taken on a read-only server (a demoted primary that still accepts
 // connections, whose locks no other node sees) is given up and the pool's connections dropped; that, and a lost
 // connection, is retried on a new connection, which goes to the writable primary.
-func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn *pgxpool.Conn, got bool, err error) {
-	q := "SELECT pg_advisory_lock($1) IS NULL, current_setting('transaction_read_only')"
+func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn *pgxpool.Conn, got bool, f fence, err error) {
+	// The session's pid and start time identify it for the fence (Tx).
+	const session = ", current_setting('transaction_read_only'), pg_backend_pid(), " +
+		"(SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())"
+	q := "SELECT pg_advisory_lock($1) IS NULL" + session
 	if try {
-		q = "SELECT pg_try_advisory_lock($1), current_setting('transaction_read_only')"
+		q = "SELECT pg_try_advisory_lock($1)" + session
 	}
 	err = retry(ctx, "lock", func() (bool, error) {
 		c, err := pool.Acquire(ctx)
@@ -202,7 +211,8 @@ func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn 
 		}
 		var ok bool
 		var ro string
-		if err := c.QueryRow(ctx, q, key).Scan(&ok, &ro); err != nil {
+		f = fence{key: key}
+		if err := c.QueryRow(ctx, q, key).Scan(&ok, &ro, &f.pid, &f.start); err != nil {
 			c.Release()
 			return retryable(err), fmt.Errorf("advisory lock: %w", err)
 		}
@@ -213,7 +223,7 @@ func lockOn(ctx context.Context, pool *pgxpool.Pool, key int64, try bool) (conn 
 		conn, got = c, ok || !try
 		return false, nil
 	})
-	return conn, got, err
+	return conn, got, f, err
 }
 
 // readOnlyConn closes and releases a connection whose server turned out read-only, which also ends any lock it
@@ -236,7 +246,7 @@ func WithLockListen(ctx context.Context, pool *pgxpool.Pool, key int64, channel 
 		notes []string
 	)
 	err := retry(ctx, "lock", func() (bool, error) {
-		c, free, err := lockOn(ctx, pool, key, true)
+		c, free, _, err := lockOn(ctx, pool, key, true)
 		if err != nil {
 			return false, err // lockOn retried already
 		}
@@ -305,8 +315,8 @@ func waitListening(ctx context.Context, conn *pgxpool.Conn, key int64, channel s
 }
 
 // TryLock is like WithLock but returns acquired=false without waiting if another session holds the lock.
-func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *pgxpool.Conn) error) (acquired bool, err error) {
-	conn, acquired, err := lockOn(ctx, pool, key, true)
+func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(ctx context.Context, conn *pgxpool.Conn) error) (acquired bool, err error) {
+	conn, acquired, f, err := lockOn(ctx, pool, key, true)
 	if err != nil {
 		return false, err
 	}
@@ -315,7 +325,7 @@ func TryLock(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(conn *p
 		return false, nil
 	}
 	defer unlock(conn, key)
-	return true, fn(conn)
+	return true, fn(withFence(ctx, f), conn)
 }
 
 func unlock(conn *pgxpool.Conn, key int64) {

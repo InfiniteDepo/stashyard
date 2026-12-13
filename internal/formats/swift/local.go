@@ -118,7 +118,8 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 		return
 	}
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, ap)
 		switch {
 		case err == nil && old.Digest == upl.Digest:

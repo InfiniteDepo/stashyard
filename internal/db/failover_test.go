@@ -148,6 +148,28 @@ func readOnlyConn(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
 func TestReadOnlyErrorDropsConnections(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Empty(t)
+	// A write refused only because its transaction is read-only (BEGIN READ ONLY) says nothing about the server:
+	// the pool keeps its connections. Checked first, as DropReadOnly acts at most once a second.
+	for range 3 {
+		if err := pool.Ping(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := pool.Stat().TotalConns()
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "CREATE TABLE refused (n int)"); !db.ReadOnly(err) {
+		t.Fatalf("write in a read-only transaction: %v", err)
+	}
+	_ = tx.Rollback(ctx)
+	time.Sleep(100 * time.Millisecond) // a reset destroys idle connections at once
+	if after := pool.Stat().TotalConns(); after < before {
+		t.Errorf("a read-only transaction dropped the pool: %d connections, had %d", after, before)
+	}
+
+	// A write refused by a read-only server drops the pool's connections.
 	var idle []*pgxpool.Conn
 	for range 3 {
 		c, err := pool.Acquire(ctx)
@@ -170,9 +192,6 @@ func TestReadOnlyErrorDropsConnections(t *testing.T) {
 	if !db.ReadOnly(err) {
 		t.Fatalf("write on a read-only session: %v", err)
 	}
-	if !c.Conn().IsClosed() {
-		t.Error("the connection that found its server read-only is still open")
-	}
 	c.Release()
 	// The pool's other connections, idle, talk to the same server: they are dropped too.
 	deadline := time.Now().Add(5 * time.Second)
@@ -185,6 +204,7 @@ func TestReadOnlyErrorDropsConnections(t *testing.T) {
 	if _, err := pool.Exec(ctx, "CREATE TABLE accepted (n int)"); err != nil {
 		t.Errorf("a new connection: %v", err)
 	}
+
 }
 
 // TestTxRetriesWhatNeverCommitted: a transaction refused by a read-only server runs again on a new connection and
@@ -259,7 +279,7 @@ func TestLocksOnlyOnWritableServer(t *testing.T) {
 	db.FastRetries(t)
 	ctx := context.Background()
 	pool := dbtest.Empty(t)
-	writable := func(conn *pgxpool.Conn) error {
+	writable := func(_ context.Context, conn *pgxpool.Conn) error {
 		if err := db.CheckWritable(ctx, conn); err != nil {
 			return fmt.Errorf("fn runs on a read-only server: %w", err)
 		}
@@ -287,7 +307,7 @@ func TestLocksOnlyOnWritableServer(t *testing.T) {
 	t.Run("WithLockListen", func(t *testing.T) {
 		stale := readOnlyConn(t, pool)
 		err := db.WithLockListen(ctx, pool, db.LockKey("t", "listen"), "t_channel", func(conn *pgxpool.Conn, _ []string) error {
-			return writable(conn)
+			return writable(ctx, conn)
 		})
 		if err != nil {
 			t.Error(err)
@@ -299,10 +319,10 @@ func TestLocksOnlyOnWritableServer(t *testing.T) {
 	// A lock given up on the read-only server is free: a second holder gets it at once.
 	key := db.LockKey("t", "released")
 	readOnlyConn(t, pool)
-	if _, err := db.TryLock(ctx, pool, key, func(*pgxpool.Conn) error { return nil }); err != nil {
+	if _, err := db.TryLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := db.TryLock(ctx, pool, key, func(*pgxpool.Conn) error { return nil })
+	ok, err := db.TryLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error { return nil })
 	if err != nil || !ok {
 		t.Errorf("lock after a read-only attempt: %v %v", ok, err)
 	}
@@ -339,6 +359,12 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 	} else {
 		pool.Close()
 	}
+	t.Setenv("PGTARGETSESSIONATTRS", "any")
+	if pool, err := db.Open(ctx, db.Config{URL: u}); err != nil {
+		t.Errorf("PGTARGETSESSIONATTRS=any: %v", err)
+	} else {
+		pool.Close()
+	}
 }
 
 // TestConnectErrors: a failed connection is retried when no server could be used (refused, only standbys), not
@@ -357,5 +383,82 @@ func TestConnectErrors(t *testing.T) {
 	_, err = pgx.Connect(ctx, u.String())
 	if err == nil || db.ServerGone(err) || db.Retryable(err) {
 		t.Errorf("wrong password: %v, retryable %v", err, db.Retryable(err))
+	}
+}
+
+// TestLockFence: a transaction run under a lock with the context the lock gave commits only while the lock's session
+// holds it. When the session ends mid-section (a failover, or here pg_terminate_backend) and another holder takes
+// the lock and changes the row, the first holder's write is refused instead of overwriting it: no lost update.
+func TestLockFence(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	if _, err := pool.Exec(ctx, "CREATE TABLE tags (name text PRIMARY KEY, version text)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO tags VALUES ('latest', '1.0.0')"); err != nil {
+		t.Fatal(err)
+	}
+	set := func(ctx context.Context, v string) error {
+		return db.Tx(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "UPDATE tags SET version = $1 WHERE name = 'latest'", v)
+			return err
+		})
+	}
+	get := func() string {
+		var v string
+		if err := pool.QueryRow(ctx, "SELECT version FROM tags WHERE name = 'latest'").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	key := db.LockKey("t", "fence")
+	for _, lock := range []string{"TryLock", "WithLock"} {
+		t.Run(lock, func(t *testing.T) {
+			run := db.WithLock
+			if lock == "TryLock" {
+				run = func(ctx context.Context, pool *pgxpool.Pool, key int64, fn func(context.Context, *pgxpool.Conn) error) error {
+					ok, err := db.TryLock(ctx, pool, key, fn)
+					if err == nil && !ok {
+						err = errors.New("lock busy")
+					}
+					return err
+				}
+			}
+			err := run(ctx, pool, key, func(fctx context.Context, conn *pgxpool.Conn) error {
+				// While the lock is held, fenced transactions commit.
+				if err := set(fctx, "2.0.0-"+lock); err != nil {
+					return fmt.Errorf("while held: %w", err)
+				}
+				// The lock's session ends; another holder takes the lock and moves the tag.
+				var pid int
+				if err := conn.QueryRow(fctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					return err
+				}
+				if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1, 5000)", pid); err != nil {
+					return err
+				}
+				ok, err := db.TryLock(ctx, pool, key, func(ctx context.Context, _ *pgxpool.Conn) error {
+					return set(ctx, "3.0.0-"+lock)
+				})
+				if err != nil || !ok {
+					return fmt.Errorf("second holder: %v %w", ok, err)
+				}
+				// The first holder's late write is refused.
+				if err := set(fctx, "stale-"+lock); !errors.Is(err, db.ErrLockLost) {
+					return fmt.Errorf("write after the lock was lost: %v, want ErrLockLost", err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := get(); v != "3.0.0-"+lock {
+				t.Errorf("tag = %s, want the second holder's 3.0.0-%s", v, lock)
+			}
+		})
+	}
+	// Without a lock's context, nothing is fenced.
+	if err := set(ctx, "4.0.0"); err != nil || get() != "4.0.0" {
+		t.Errorf("unfenced write: %v", err)
 	}
 }

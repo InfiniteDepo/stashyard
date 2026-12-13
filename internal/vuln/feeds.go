@@ -61,7 +61,7 @@ func (s *Store) Refresh(ctx context.Context, opts FeedOptions) (changed bool, er
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Minute}
 	}
 	var errs []error
-	lockErr := db.WithLock(ctx, s.pool, db.LockKey("vuln-feeds"), func(*pgxpool.Conn) error {
+	lockErr := db.WithLock(ctx, s.pool, db.LockKey("vuln-feeds"), func(ctx context.Context, _ *pgxpool.Conn) error {
 		for _, feed := range opts.Feeds {
 			c, err := s.refreshFeed(ctx, base, feed, opts)
 			changed = changed || c
@@ -139,7 +139,7 @@ func (s *Store) ImportUpload(ctx context.Context, feed string, r io.Reader, maxS
 		return 0, invalid("feed %q must be an OSV ecosystem name such as npm or Debian", feed)
 	}
 	var n int
-	err := db.WithLock(ctx, s.pool, db.LockKey("vuln-feeds"), func(*pgxpool.Conn) error {
+	err := db.WithLock(ctx, s.pool, db.LockKey("vuln-feeds"), func(ctx context.Context, _ *pgxpool.Conn) error {
 		var err error
 		f, size, sum, err := spool(r, maxSize)
 		if err != nil {

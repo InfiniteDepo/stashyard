@@ -314,7 +314,7 @@ func (s *Service) Run(ctx context.Context, rp *repo.Repository, trigger, actor s
 		return nil, ErrNoPolicy
 	}
 	var rec *RunRecord
-	acquired, err := db.TryLock(ctx, s.pool, db.LockKey("cleanup", strconv.FormatInt(rp.ID, 10)), func(conn *pgxpool.Conn) error {
+	acquired, err := db.TryLock(ctx, s.pool, db.LockKey("cleanup", strconv.FormatInt(rp.ID, 10)), func(ctx context.Context, conn *pgxpool.Conn) error {
 		var err error
 		rec, err = s.run(ctx, conn, rp, trigger, actor)
 		return err

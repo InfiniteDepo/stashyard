@@ -66,7 +66,7 @@ func (h *handler) signingKey(ctx context.Context, rp *repo.Repository) (*rsa.Pri
 	}
 	k, err := load()
 	if errors.Is(err, artifact.ErrNotFound) {
-		err = h.svc.Lock(ctx, func() error {
+		err = h.svc.Lock(ctx, func(ctx context.Context) error {
 			if k, err = load(); !errors.Is(err, artifact.ErrNotFound) {
 				return err
 			}

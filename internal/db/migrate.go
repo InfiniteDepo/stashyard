@@ -99,7 +99,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs []Migration) error {
-	return WithLock(ctx, pool, migrateLockKey, func(conn *pgxpool.Conn) error {
+	return WithLock(ctx, pool, migrateLockKey, func(ctx context.Context, conn *pgxpool.Conn) error {
 		if _, err := conn.Exec(ctx, createVersionTable); err != nil {
 			return fmt.Errorf("create schema_migrations: %w", err)
 		}
@@ -136,7 +136,7 @@ func MigrateDown(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, targ
 	if err != nil {
 		return err
 	}
-	return WithLock(ctx, pool, migrateLockKey, func(conn *pgxpool.Conn) error {
+	return WithLock(ctx, pool, migrateLockKey, func(ctx context.Context, conn *pgxpool.Conn) error {
 		if _, err := conn.Exec(ctx, createVersionTable); err != nil {
 			return err
 		}

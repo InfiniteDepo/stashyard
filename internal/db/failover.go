@@ -7,11 +7,12 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -160,11 +161,62 @@ func Retry(ctx context.Context, q Conn, read func() error) error {
 	})
 }
 
+// ErrLockLost is returned by a transaction run under an advisory lock (with the context WithLock or TryLock gave)
+// when the lock's database session has ended, as in a failover, so another node may hold the lock now. The
+// transaction was rolled back; the work under the lock must be done again under a new lock, or given up.
+var ErrLockLost = errors.New("the advisory lock this work ran under was lost (its database session ended); nothing was committed")
+
+// fence identifies an advisory lock and the session holding it.
+type fence struct {
+	key   int64
+	pid   int32
+	start time.Time // the session's backend_start: a pid alone may be reused, on this server or a new primary
+}
+
+type fenceKey struct{}
+
+func withFence(ctx context.Context, f fence) context.Context {
+	return context.WithValue(ctx, fenceKey{}, f)
+}
+
+// checkFence, run as the last statement of a transaction, fails with ErrLockLost unless the session that took the
+// lock in ctx still holds it on this server. A transaction that commits after this check while the lock's session
+// ends in between can still overlap the next holder's first read: the check narrows the window to the commit
+// itself, it does not close it.
+func checkFence(ctx context.Context, tx pgx.Tx) error {
+	f, ok := ctx.Value(fenceKey{}).(fence)
+	if !ok {
+		return nil
+	}
+	var held bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND a.backend_start = $2
+		AND l.classid = $3 AND l.objid = $4 AND l.objsubid = 1)`,
+		f.pid, f.start, uint32(uint64(f.key)>>32), uint32(uint64(f.key))).Scan(&held) //nolint:gosec // G115: the key's halves, as pg_locks shows them
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrLockLost
+	}
+	return nil
+}
+
 // Tx runs fn in a transaction on q, committing if it returns nil and rolling back otherwise. On a pool, a
 // transaction that failed before its COMMIT was sent because the connection was lost or the server is read-only
 // is run again from the start on another connection, so fn must have no effects outside the transaction that a
-// second run would repeat wrongly. A COMMIT that may have been applied is never retried.
+// second run would repeat wrongly. A COMMIT that may have been applied is never retried. Under an advisory lock
+// (ctx from WithLock or TryLock), the transaction commits only if the lock is still held (ErrLockLost otherwise).
 func Tx(ctx context.Context, q Conn, fn func(tx pgx.Tx) error) error {
+	if _, ok := ctx.Value(fenceKey{}).(fence); ok {
+		work := fn
+		fn = func(tx pgx.Tx) error {
+			if err := work(tx); err != nil {
+				return err
+			}
+			return checkFence(ctx, tx)
+		}
+	}
 	if _, ok := q.(*pgxpool.Pool); !ok {
 		return pgx.BeginFunc(ctx, q, fn)
 	}
@@ -199,16 +251,21 @@ func CheckWritable(ctx context.Context, q interface {
 	return nil
 }
 
-// lastReset holds, for each pool DropReadOnly reset, when it last did (*atomic.Int64, unix nanoseconds): a burst of
-// read-only errors resets a pool once.
+// lastReset holds, for each pool DropReadOnly reset, when it last did (*atomic.Int64, unix nanoseconds), so a
+// burst of read-only errors resets a pool once. It is keyed by a weak pointer, and an entry goes when its pool is
+// collected after Close, so the map does not keep closed pools alive (tests open many).
 var lastReset sync.Map
 
 // DropReadOnly drops every connection of pool after one of them found its server read-only: a failover demoted the
 // server they all talk to. Idle connections close now, those in use when they are released, and new ones are made
-// only to a writable server (target_session_attrs=read-write). The driver calls it on a read-only error, and the
-// notification listener and the lock helpers when they find their server read-only.
+// only to a writable server (target_session_attrs=read-write). It is called when a write is refused by a read-only
+// server, and by the notification listener and the lock helpers when they find their server read-only.
 func DropReadOnly(pool *pgxpool.Pool) {
-	v, _ := lastReset.LoadOrStore(pool, new(atomic.Int64))
+	key := weak.Make(pool)
+	v, loaded := lastReset.LoadOrStore(key, new(atomic.Int64))
+	if !loaded {
+		runtime.AddCleanup(pool, func(k weak.Pointer[pgxpool.Pool]) { lastReset.Delete(k) }, key)
+	}
 	last := v.(*atomic.Int64)
 	now := time.Now().UnixNano()
 	if prev := last.Load(); now-prev < int64(time.Second) || !last.CompareAndSwap(prev, now) {
@@ -218,17 +275,27 @@ func DropReadOnly(pool *pgxpool.Pool) {
 	pool.Reset()
 }
 
-// onPgError returns the driver's error hook for pool: it closes a connection on a fatal error (the driver's
-// default) and on a read-only error, which means the server was demoted, and then drops the rest of the pool's
-// connections too.
-func onPgError(pool *atomic.Pointer[pgxpool.Pool]) pgconn.PgErrorHandler {
-	return func(_ *pgconn.PgConn, pgErr *pgconn.PgError) bool {
-		if pgErr.Code == codeReadOnly {
-			if p := pool.Load(); p != nil {
-				DropReadOnly(p)
-			}
-			return false
-		}
-		return !strings.EqualFold(pgErr.Severity, "FATAL")
+// readOnlyTracer watches statements for writes refused because the server is read-only (SQLSTATE 25006). When
+// the server itself is read-only, not just the transaction (BEGIN READ ONLY, SET TRANSACTION READ ONLY), the server
+// was demoted or is a standby, and the pool's connections are dropped (DropReadOnly). PostgreSQL 14 and later
+// report in_hot_standby and default_transaction_read_only to the client whenever they change; by the end of the
+// statement the report of a reload that fenced the server has arrived.
+type readOnlyTracer struct{ pool *atomic.Pointer[pgxpool.Pool] }
+
+func (readOnlyTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (t readOnlyTracer) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err == nil || !ReadOnly(data.Err) || !serverReadOnly(conn.PgConn()) {
+		return
 	}
+	if p := t.pool.Load(); p != nil {
+		DropReadOnly(p)
+	}
+}
+
+// serverReadOnly reports whether the server conn talks to said it is read-only as a whole.
+func serverReadOnly(conn *pgconn.PgConn) bool {
+	return conn.ParameterStatus("in_hot_standby") == "on" || conn.ParameterStatus("default_transaction_read_only") == "on"
 }

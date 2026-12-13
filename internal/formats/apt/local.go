@@ -175,7 +175,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	}
 	m := meta{Control: control, Dists: []string{dist}, MD5: hex.EncodeToString(md5Sum), SHA1: hex.EncodeToString(sha1Sum)}
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		old, err := h.svc.Artifacts.Get(ctx, target.ID, p)
 		switch {
 		case err == nil && old.Digest == upl.Digest:

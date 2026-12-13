@@ -121,7 +121,8 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 	if rev == "" {
 		rev = body.Rev
 	}
-	err = h.svc.Lock(r.Context(), func() error {
+	err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		if len(atts) > 0 {
 			return h.publish(r, target, name, body, atts)
 		}
@@ -475,7 +476,8 @@ func (h *handler) unpublishAll(w http.ResponseWriter, r *http.Request, rp *repo.
 		h.fail(w, err)
 		return
 	}
-	err = h.svc.Lock(r.Context(), func() error {
+	err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		pk, err := h.localPackument(r.Context(), target, name)
 		if err != nil {
 			return err
@@ -549,7 +551,8 @@ func (h *handler) distTags(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 			return
 		}
 		var tags map[string]string
-		err = h.svc.Lock(r.Context(), func() error {
+		err = h.svc.Lock(r.Context(), func(ctx context.Context) error {
+			r := r.WithContext(ctx) // requests made under the lock carry its fence
 			pk, err := h.localPackument(r.Context(), target, name)
 			if err != nil {
 				return err

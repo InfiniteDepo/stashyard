@@ -137,7 +137,7 @@ func (h *handler) createLock(w http.ResponseWriter, r *http.Request, rp *repo.Re
 	l := &lock{ID: lockID(q.Path), Path: q.Path, LockedAt: time.Now().UTC().Truncate(time.Second)}
 	l.Owner.Name = h.svc.Auth.Actor(r)
 	var held *lock
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
 		old, err := h.readLock(ctx, target, l.ID)
 		switch {
 		case err == nil:
@@ -319,7 +319,8 @@ func (h *handler) unlock(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	}
 	actor := h.svc.Auth.Actor(r)
 	var l *lock
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		var err error
 		if l, err = h.readLock(ctx, target, id); err != nil {
 			if errors.Is(err, artifact.ErrNotFound) {

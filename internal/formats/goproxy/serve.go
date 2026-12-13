@@ -398,7 +398,8 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	// listed, and the next one finishes it. Uploads of a version run one at a time across the cluster.
 	retried := false
 	var a *artifact.Artifact
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		old, err := h.svc.Artifacts.Get(ctx, rp.ID, zipPath)
 		switch {
 		case err == nil && old.Digest == digest:

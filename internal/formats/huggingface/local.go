@@ -187,7 +187,8 @@ func (h *handler) createRepo(w http.ResponseWriter, r *http.Request, rp *repo.Re
 		return
 	}
 	repoURL := h.endpoint(r, rp) + "/" + x.urlPrefix()
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		if _, err := h.svc.Artifacts.Get(ctx, target.ID, x.meta()+"refs/"+mainBranch); err == nil {
 			return fmt.Errorf("%w: you already created this repository", artifact.ErrExists)
 		} else if !errors.Is(err, artifact.ErrNotFound) {
@@ -236,7 +237,7 @@ func (h *handler) deleteRepo(w http.ResponseWriter, r *http.Request, rp *repo.Re
 			return
 		}
 	}
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
 		if _, err := h.svc.Artifacts.Get(ctx, target.ID, x.meta()+"refs/"+mainBranch); err != nil {
 			if errors.Is(err, artifact.ErrNotFound) {
 				return repoNotFound(x)
@@ -603,7 +604,8 @@ func (h *handler) commit(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 		return
 	}
 	var s *snapshot
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
+		r := r.WithContext(ctx) // requests made under the lock carry its fence
 		var err error
 		s, err = h.applyCommit(r, target, x, header, changes, deleted, deletedDirs)
 		return err

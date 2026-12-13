@@ -540,7 +540,7 @@ func (h *handler) repoDate(ctx context.Context, rp *repo.Repository, dir string,
 	if !write {
 		return d, nil
 	}
-	err = h.svc.Lock(ctx, func() error {
+	err = h.svc.Lock(ctx, func(ctx context.Context) error {
 		st, ok, err := read()
 		if err != nil {
 			return err
