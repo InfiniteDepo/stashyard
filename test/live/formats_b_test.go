@@ -156,7 +156,7 @@ func writeTemp(t *testing.T, name string, b []byte) string {
 // repoKey returns a local or virtual repository's signing key.
 func repoKey(t *testing.T, u string) []byte {
 	t.Helper()
-	code, _, b := do(t, "GET", lb+u, nil, nil)
+	code, _, b := stashyardDo(t, "GET", lb+u, nil, nil)
 	if code != 200 {
 		t.Fatalf("%s: %d %.200s", u, code, b)
 	}
@@ -382,7 +382,7 @@ func aptFormat() *format {
 		name := rs.add(t, "apt-remote-"+run, "apt", f.remoteJSON(p))
 		keyOnce.Do(func() {
 			kr := imageFile(t, debianImage, "/usr/share/keyrings/debian-archive-keyring.gpg")
-			if code, _, b := do(t, "PUT", lb+"/apt/"+name+"/trusted.gpg", bytes.NewReader(kr), admin); code != 204 {
+			if code, _, b := stashyardDo(t, "PUT", lb+"/apt/"+name+"/trusted.gpg", bytes.NewReader(kr), admin); code != 204 {
 				t.Fatalf("store the trusted keyring: %d %s", code, b)
 			}
 		})
@@ -549,7 +549,7 @@ func apkFormat() *format {
 		keyOnce.Do(func() {
 			for k := range strings.FieldsSeq(docker(t, "run", "--rm", alpineImage, "ls", "/etc/apk/keys")) {
 				b := imageFile(t, alpineImage, "/etc/apk/keys/"+k)
-				if code, _, rb := do(t, "PUT", lb+"/apk/"+name+"/trusted/"+k, bytes.NewReader(b), admin); code != 204 {
+				if code, _, rb := stashyardDo(t, "PUT", lb+"/apk/"+name+"/trusted/"+k, bytes.NewReader(b), admin); code != 204 {
 					t.Fatalf("store the trusted key %s: %d %s", k, code, rb)
 				}
 			}
@@ -705,7 +705,7 @@ func rpmFormat() *format {
 	f.remoteFor = func(t *testing.T, p pkg) string {
 		name := rs.add(t, "rpm-remote-"+run, "rpm", f.remoteJSON(p))
 		keyOnce.Do(func() {
-			if code, _, b := do(t, "PUT", lb+"/rpm/"+name+"/trusted.gpg", bytes.NewReader(imageFile(t, rockyImage, rockyKeyPth)), admin); code != 204 {
+			if code, _, b := stashyardDo(t, "PUT", lb+"/rpm/"+name+"/trusted.gpg", bytes.NewReader(imageFile(t, rockyImage, rockyKeyPth)), admin); code != 204 {
 				t.Fatalf("store the trusted keyring: %d %s", code, b)
 			}
 		})
@@ -767,7 +767,7 @@ func terraformDownload(t *testing.T, p pkg) (filename, shasum string) {
 		Filename string `json:"filename"`
 		Shasum   string `json:"shasum"`
 	}
-	getJSON(t, "https://registry.terraform.io/v1/providers/"+p.Name+"/"+p.Version+"/download/linux/amd64", nil, &d)
+	upstreamJSON(t, "https://registry.terraform.io/v1/providers/"+p.Name+"/"+p.Version+"/download/linux/amd64", nil, &d)
 	return d.Filename, d.Shasum
 }
 
@@ -943,7 +943,7 @@ sums /tmp/out/*`)
 		var latest struct {
 			Revision string `json:"revision"`
 		}
-		getJSON(t, lb+"/conan/"+repo+"/v2/conans/"+conanRef(p)+"/latest", nil, &latest)
+		stashyardJSON(t, lb+"/conan/"+repo+"/v2/conans/"+conanRef(p)+"/latest", nil, &latest)
 		rel := "/revisions/" + latest.Revision + "/files/conanfile.py"
 		return "/conan/" + repo + "/v2/conans/" + conanRef(p) + rel, rel
 	}
@@ -984,7 +984,7 @@ func podSource(t *testing.T, p pkg) string {
 				Tag string `json:"tag"`
 			} `json:"source"`
 		}
-		getJSON(t, cocoapodsCDN+"/"+podspecPath(p), nil, &spec)
+		upstreamJSON(t, cocoapodsCDN+"/"+podspecPath(p), nil, &spec)
 		repo, ok := strings.CutPrefix(strings.TrimSuffix(spec.Source.Git, ".git"), "https://github.com/")
 		if !ok || spec.Source.Tag == "" {
 			t.Fatalf("%s %s: not a GitHub tag: %+v", p.Name, p.Version, spec.Source)
@@ -1035,7 +1035,7 @@ sums /tmp/src/*`)
 				HTTP string `json:"http"`
 			} `json:"source"`
 		}
-		getJSON(t, lb+"/cocoapods/"+repo+"/"+podspecPath(p), nil, &spec)
+		stashyardJSON(t, lb+"/cocoapods/"+repo+"/"+podspecPath(p), nil, &spec)
 		u, err := url.Parse(spec.Source.HTTP)
 		if err != nil || u.Path == "" {
 			t.Fatalf("%s %s: served source %q", p.Name, p.Version, spec.Source.HTTP)
@@ -1127,7 +1127,7 @@ func hfSiblings(t *testing.T, p pkg) map[string]hfSibling {
 			SHA      string      `json:"sha"`
 			Siblings []hfSibling `json:"siblings"`
 		}
-		getJSON(t, "https://huggingface.co/api/models/"+p.Name+"/revision/"+p.Version+"?blobs=true", nil, &info)
+		upstreamJSON(t, "https://huggingface.co/api/models/"+p.Name+"/revision/"+p.Version+"?blobs=true", nil, &info)
 		if info.SHA != p.Version {
 			t.Fatalf("%s: revision %s, want %s", p.Name, info.SHA, p.Version)
 		}
@@ -1254,7 +1254,7 @@ sums /tmp/out/object.bin`)
 func gitlfsHref(t *testing.T, p pkg) string {
 	t.Helper()
 	body := fmt.Sprintf(`{"operation":"download","transfers":["basic"],"objects":[{"oid":%q,"size":%d}]}`, p.Version, extra("gitlfs", p).Size)
-	code, _, b := do(t, "POST", "https://huggingface.co/"+p.Name+".git/info/lfs/objects/batch", strings.NewReader(body),
+	code, _, b := upstreamDo(t, "POST", "https://huggingface.co/"+p.Name+".git/info/lfs/objects/batch", strings.NewReader(body),
 		map[string]string{"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"})
 	var res struct {
 		Objects []struct {
@@ -1289,7 +1289,7 @@ func galaxySHA256(t *testing.T, p pkg) string {
 			SHA256   string `json:"sha256"`
 		} `json:"artifact"`
 	}
-	getJSON(t, galaxy+"v3/plugin/ansible/content/published/collections/index/"+ns+"/"+name+"/versions/"+p.Version+"/", nil, &v)
+	upstreamJSON(t, galaxy+"v3/plugin/ansible/content/published/collections/index/"+ns+"/"+name+"/versions/"+p.Version+"/", nil, &v)
 	if v.Artifact.SHA256 == "" {
 		t.Fatalf("%s %s: no sha256 on Galaxy", p.Name, p.Version)
 	}
@@ -1353,8 +1353,9 @@ type vagrantProvider struct {
 	ChecksumType string `json:"checksum_type"`
 }
 
-// vagrantBox returns the box's provider entry from a Vagrant Cloud API (upstream or the server's).
-func vagrantBox(t *testing.T, base string, p pkg) vagrantProvider {
+// vagrantBox returns the box's provider entry from a Vagrant Cloud API: the upstream's with get upstreamJSON, or the
+// server's with get stashyardJSON.
+func vagrantBox(t *testing.T, get func(*testing.T, string, map[string]string, any), base string, p pkg) vagrantProvider {
 	t.Helper()
 	var box struct {
 		Versions []struct {
@@ -1362,7 +1363,7 @@ func vagrantBox(t *testing.T, base string, p pkg) vagrantProvider {
 			Providers []vagrantProvider `json:"providers"`
 		} `json:"versions"`
 	}
-	getJSON(t, base+"/api/v2/vagrant/"+p.Name, nil, &box)
+	get(t, base+"/api/v2/vagrant/"+p.Name, nil, &box)
 	for _, v := range box.Versions {
 		for _, pr := range v.Providers {
 			if v.Version == p.Version && pr.Name == p.Classifier && (pr.Architecture == "amd64" || pr.Architecture == "") {
@@ -1405,13 +1406,13 @@ sums /tmp/dl/box.box`)
 		return parseFiles(t, out)
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
-		pr := vagrantBox(t, "https://vagrantcloud.com", p)
+		pr := vagrantBox(t, upstreamJSON, "https://vagrantcloud.com", p)
 		if pr.ChecksumType != "sha256" || len(files) != 1 || files[0].sha256 != pr.Checksum {
 			t.Errorf("%s %s: sha256 %v, Vagrant Cloud %s %s", p.Name, p.Version, files, pr.ChecksumType, pr.Checksum)
 		}
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
-		pr := vagrantBox(t, lb+"/vagrant/"+repo, p)
+		pr := vagrantBox(t, stashyardJSON, lb+"/vagrant/"+repo, p)
 		u, err := url.Parse(pr.URL)
 		if err != nil || u.Path == "" {
 			t.Fatalf("%s %s: served box URL %q", p.Name, p.Version, pr.URL)

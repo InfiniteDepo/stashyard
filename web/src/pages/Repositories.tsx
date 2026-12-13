@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useSession } from "../auth";
-import { Await, Badge, Empty, Page, SelectField, Table, TextField } from "../components";
+import { Badge, FormatChip, KindChip } from "../chips";
+import { Await, Empty, Page, SelectField, Table, TextField } from "../components";
 import { useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
 import type { Repository } from "../types";
@@ -63,13 +64,21 @@ export function Repositories() {
                     <td>
                       <Link to={`/repositories/${r.name}`}>{r.name}</Link>
                     </td>
-                    <td>{r.format}</td>
                     <td>
-                      <Badge>{r.kind}</Badge>
+                      <FormatChip format={r.format} />
+                    </td>
+                    <td>
+                      <KindChip kind={r.kind} />
                       {r.anonymousRead && (
                         <>
                           {" "}
-                          <Badge kind="warn">public</Badge>
+                          <Badge
+                            tone="warning"
+                            icon="eye"
+                            title="Anyone can read this repository without signing in"
+                          >
+                            public
+                          </Badge>
                         </>
                       )}
                     </td>

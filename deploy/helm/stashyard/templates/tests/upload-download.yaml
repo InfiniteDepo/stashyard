@@ -1,0 +1,70 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- /* helm test (and ct install): stores a file through the API and reads it back, so the database and the object
+store (bundled or not) both work end to end. It creates a generic repository with a unique name, uploads 1 MiB of
+random data with its sha256, downloads it, compares the bytes, and deletes the repository. It signs in with the
+Secret's bootstrap-token if set, else as "admin" with its admin-password. Opt-in: tests.uploadDownload.enabled. */}}
+{{- if .Values.tests.uploadDownload.enabled }}
+{{- $secret := include "stashyard.secretName" . }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "stashyard.fullname" . }}-test-upload-download
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: upload-download
+      image: {{ .Values.tests.image }}
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eu
+          api=http://{{ include "stashyard.fullname" . }}:{{ .Values.service.port }}
+          repo=helm-test-$(date +%s)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          c() {
+            if [ -n "${TOKEN:-}" ]; then curl -fsS --retry 3 -H "Authorization: Bearer $TOKEN" "$@"
+            elif [ -n "${ADMIN_PASSWORD:-}" ]; then curl -fsS --retry 3 -u "admin:$ADMIN_PASSWORD" "$@"
+            else echo "no bootstrap-token or admin-password in the Secret: disable tests.uploadDownload" >&2; exit 1
+            fi
+          }
+          cleanup() { c -X DELETE "$api/api/v1/repositories/$repo" >/dev/null || echo "could not delete $repo" >&2; }
+          echo "creating generic repository $repo"
+          c -X POST -H 'Content-Type: application/json' \
+            -d "{\"name\":\"$repo\",\"format\":\"generic\",\"kind\":\"local\"}" "$api/api/v1/repositories" >/dev/null
+          trap cleanup EXIT
+          head -c 1048576 /dev/urandom > /tmp/upload
+          sum=$(sha256sum /tmp/upload | cut -d' ' -f1)
+          echo "uploading 1 MiB (sha256 $sum)"
+          c -X PUT -H "X-Checksum-Sha256: $sum" --data-binary @/tmp/upload "$api/generic/$repo/helm-test/upload.bin" >/dev/null
+          echo "downloading"
+          c -o /tmp/download "$api/generic/$repo/helm-test/upload.bin"
+          cmp /tmp/upload /tmp/download
+          echo "upload and download passed"
+      env:
+        - name: TOKEN
+          valueFrom:
+            secretKeyRef: {name: {{ $secret }}, key: bootstrap-token, optional: true}
+        - name: ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: {{ $secret }}, key: admin-password, optional: true}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir: {}
+{{- end }}

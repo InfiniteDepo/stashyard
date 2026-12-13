@@ -128,7 +128,7 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
   osv:
     url: https://osv-vulnerabilities.storage.googleapis.com   # STASHYARD_OSV_URL: OSV export base, a mirror,
                                   # file:///dir for air-gapped installs, or empty to only import through the API
-    feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: all supported)
+    feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: every format's)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
   trivy:                          # container image scans (docs/vulnerabilities.md#container-images)
     path: ""                      # STASHYARD_TRIVY_PATH: the trivy executable; empty turns image scans off

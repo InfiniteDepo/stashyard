@@ -184,7 +184,22 @@ func selected(list []pkg) []pkg {
 	return out
 }
 
-func do(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (int, http.Header, []byte) {
+// local reports whether u is Stashyard (the load balancer or a node) or the recording proxy's control API: what
+// the test checks or drives, as opposed to a public upstream it asks directly for the checksums it compares against.
+func local(u string) bool {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	for _, base := range append([]string{lb, proxy}, nodes...) {
+		if bu, err := url.Parse(base); err == nil && strings.EqualFold(pu.Host, bu.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+func newRequest(t *testing.T, method, u string, body io.Reader, hdr map[string]string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, u, body)
 	if err != nil {
@@ -193,11 +208,11 @@ func do(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, u, err)
-	}
-	defer func() { _ = res.Body.Close() }()
+	return req
+}
+
+func readResponse(t *testing.T, method, u string, res *http.Response) (int, http.Header, []byte) {
+	t.Helper()
 	b, err := io.ReadAll(res.Body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, u, err)
@@ -205,9 +220,46 @@ func do(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (
 	return res.StatusCode, res.Header, b
 }
 
-func getJSON(t *testing.T, u string, hdr map[string]string, v any) {
+// stashyardDo sends one request to Stashyard or the recording proxy's control API and never retries it: what
+// Stashyard answers is what the test asserts. Requests to public upstreams go through upstreamDo.
+func stashyardDo(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (int, http.Header, []byte) {
 	t.Helper()
-	code, _, b := do(t, "GET", u, nil, hdr)
+	if !local(u) {
+		t.Fatalf("stashyardDo %s: not Stashyard or the recording proxy; use upstreamDo for a public upstream", u)
+	}
+	res, err := client.Do(newRequest(t, method, u, body, hdr))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	return readResponse(t, method, u, res)
+}
+
+// upstreamDo sends a request straight to a public upstream, retrying transient failures (upstreamRetrier) and
+// logging each retry. It refuses Stashyard's URLs, so a request whose answer is asserted is never retried. These
+// requests do not go through the recording proxy (its proxy port is not published; only its control API is), so
+// the single-flight counts see only Stashyard's requests.
+func upstreamDo(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (int, http.Header, []byte) {
+	t.Helper()
+	res, err := upstreamResponse(t, method, u, body, hdr)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, u, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	return readResponse(t, method, u, res)
+}
+
+// upstreamResponse is upstreamDo for a caller that streams the body, which it must close.
+func upstreamResponse(t *testing.T, method, u string, body io.Reader, hdr map[string]string) (*http.Response, error) {
+	t.Helper()
+	if local(u) {
+		t.Fatalf("upstreamDo %s: Stashyard's answers are asserted and never retried; use stashyardDo", u)
+	}
+	return upstreamRetrier{client: client, logf: t.Logf}.do(newRequest(t, method, u, body, hdr))
+}
+
+func decodeJSON(t *testing.T, u string, code int, b []byte, v any) {
+	t.Helper()
 	if code != 200 {
 		t.Fatalf("GET %s: %d %.300s", u, code, b)
 	}
@@ -216,9 +268,23 @@ func getJSON(t *testing.T, u string, hdr map[string]string, v any) {
 	}
 }
 
+// stashyardJSON gets JSON from Stashyard or the recording proxy, without retries (stashyardDo).
+func stashyardJSON(t *testing.T, u string, hdr map[string]string, v any) {
+	t.Helper()
+	code, _, b := stashyardDo(t, "GET", u, nil, hdr)
+	decodeJSON(t, u, code, b, v)
+}
+
+// upstreamJSON gets JSON straight from a public upstream, with retries (upstreamDo).
+func upstreamJSON(t *testing.T, u string, hdr map[string]string, v any) {
+	t.Helper()
+	code, _, b := upstreamDo(t, "GET", u, nil, hdr)
+	decodeJSON(t, u, code, b, v)
+}
+
 func createRepo(t *testing.T, body string) {
 	t.Helper()
-	if code, _, b := do(t, "POST", lb+"/api/v1/repositories", strings.NewReader(body), admin); code != 201 {
+	if code, _, b := stashyardDo(t, "POST", lb+"/api/v1/repositories", strings.NewReader(body), admin); code != 201 {
 		t.Fatalf("create repository %s: %d %s", body, code, b)
 	}
 }
@@ -296,7 +362,7 @@ func (e logEntry) String() string {
 func proxyLog(t *testing.T, since int64) []logEntry {
 	t.Helper()
 	var out []logEntry
-	getJSON(t, fmt.Sprintf("%s/log?since=%d", proxy, since), nil, &out)
+	stashyardJSON(t, fmt.Sprintf("%s/log?since=%d", proxy, since), nil, &out)
 	return out
 }
 
@@ -385,14 +451,14 @@ func singleFetch(reqs []logEntry) (retries []string, err error) {
 
 func cut(t *testing.T, hosts []string) {
 	t.Helper()
-	if code, _, b := do(t, "POST", proxy+"/cut?hosts="+url.QueryEscape(strings.Join(hosts, ",")), nil, nil); code != 204 {
+	if code, _, b := stashyardDo(t, "POST", proxy+"/cut?hosts="+url.QueryEscape(strings.Join(hosts, ",")), nil, nil); code != 204 {
 		t.Fatalf("cut: %d %s", code, b)
 	}
 }
 
 // TestLive runs every check for each format.
 func TestLive(t *testing.T) {
-	if code, _, _ := do(t, "GET", proxy+"/healthz", nil, nil); code != 200 {
+	if code, _, _ := stashyardDo(t, "GET", proxy+"/healthz", nil, nil); code != 200 {
 		t.Fatal("the recording proxy is not running: start the stack with test/live/docker-compose.live.yml")
 	}
 	l := loadPackages(t)
@@ -468,7 +534,7 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 			break
 		}
 		u, _ := f.metadataURL(t, repo, p)
-		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+		if code, _, body := stashyardDo(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
 			t.Fatalf("metadata %s: %d %.200s", u, code, body)
 		}
 	}
@@ -484,7 +550,7 @@ func installAndCache(t *testing.T, f *format, p pkg) {
 			continue
 		}
 		u, _ := f.metadataURL(t, repo, p)
-		if code, _, body := do(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
+		if code, _, body := stashyardDo(t, "GET", lb+u, nil, acceptFor(f)); code != 200 {
 			t.Errorf("metadata %s with the upstream cut off: %d %.200s", u, code, body)
 		}
 	}
@@ -532,7 +598,7 @@ func artifacts(t *testing.T, repo string) map[string]bool {
 			} `json:"artifacts"`
 			Next string `json:"next"`
 		}
-		getJSON(t, lb+"/api/v1/repositories/"+repo+"/artifacts?limit=1000&after="+url.QueryEscape(after), admin, &page)
+		stashyardJSON(t, lb+"/api/v1/repositories/"+repo+"/artifacts?limit=1000&after="+url.QueryEscape(after), admin, &page)
 		for _, a := range page.Artifacts {
 			out[strings.TrimPrefix(a.Digest, "sha256:")] = true
 		}
@@ -555,7 +621,7 @@ func singleFlight(t *testing.T, f *format, p pkg) {
 	sums := make([][32]byte, 10)
 	for i := range 10 {
 		wg.Go(func() {
-			code, _, b := do(t, "GET", nodes[i%2]+u, nil, nil)
+			code, _, b := stashyardDo(t, "GET", nodes[i%2]+u, nil, nil)
 			if code != 200 {
 				t.Errorf("client %d: %d %.200s", i, code, b)
 			}
@@ -581,7 +647,7 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 	hdr := acceptFor(f)
 	since := proxySeq(t)
 	for range 2 {
-		if code, _, b := do(t, "GET", lb+u, nil, hdr); code != 200 {
+		if code, _, b := stashyardDo(t, "GET", lb+u, nil, hdr); code != 200 {
 			t.Fatalf("metadata: %d %.200s", code, b)
 		}
 	}
@@ -592,7 +658,7 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 	time.Sleep(4 * time.Second)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		if code, _, b := do(t, "GET", lb+u, nil, hdr); code != 200 {
+		if code, _, b := stashyardDo(t, "GET", lb+u, nil, hdr); code != 200 {
 			t.Fatalf("metadata after the TTL: %d %.200s", code, b)
 		}
 		if upstreamHits(t, since, suffix) >= 2 {
@@ -620,7 +686,7 @@ func vulnerableBlocked(t *testing.T, f *format, v vulnerable) {
 	u, _ := f.fileURL(t, repo, p)
 	deadline := time.Now().Add(advisoryWait)
 	for {
-		code, _, b := do(t, "GET", lb+u, nil, nil)
+		code, _, b := stashyardDo(t, "GET", lb+u, nil, nil)
 		if code == 403 {
 			if !strings.Contains(string(b), v.CVE) {
 				t.Errorf("403 does not name %s: %s", v.CVE, b)
@@ -636,7 +702,7 @@ func vulnerableBlocked(t *testing.T, f *format, v vulnerable) {
 		time.Sleep(15 * time.Second)
 	}
 	fixed, _ := f.fileURL(t, repo, pkg{Name: v.Name, Version: v.Fixed})
-	if code, _, b := do(t, "GET", lb+fixed, nil, nil); code != 200 {
+	if code, _, b := stashyardDo(t, "GET", lb+fixed, nil, nil); code != 200 {
 		t.Errorf("fixed version %s@%s: %d %.300s (a new advisory? pick a newer fixed version in packages.json)", v.Name, v.Fixed, code, b)
 	}
 }
@@ -667,7 +733,7 @@ func (r *repos) add(t *testing.T, name, format, remoteJSON string) string {
 		b, _ := json.Marshal(r.remotes)
 		body := fmt.Sprintf(`{"name":%q,"format":%q,"kind":"virtual","anonymousRead":true,"virtual":{"members":%s},
 			"vulnerabilities":{"mode":"report-only"}}`, r.virtual, format, b)
-		if code, _, rb := do(t, "PUT", lb+"/api/v1/repositories/"+r.virtual, strings.NewReader(body), admin); code != 200 {
+		if code, _, rb := stashyardDo(t, "PUT", lb+"/api/v1/repositories/"+r.virtual, strings.NewReader(body), admin); code != 200 {
 			t.Fatalf("update virtual repository: %d %s", code, rb)
 		}
 	}
@@ -713,7 +779,7 @@ sums /tmp/pack/*.tgz`)
 				Integrity string `json:"integrity"`
 			} `json:"dist"`
 		}
-		getJSON(t, "https://registry.npmjs.org/"+p.Name+"/"+p.Version, nil, &doc)
+		upstreamJSON(t, "https://registry.npmjs.org/"+p.Name+"/"+p.Version, nil, &doc)
 		want, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(doc.Dist.Integrity, "sha512-"))
 		if err != nil || len(files) != 1 || files[0].sha512 != hex.EncodeToString(want) {
 			t.Errorf("%s@%s: tarball sha512 %v, upstream integrity %s", p.Name, p.Version, files, doc.Dist.Integrity)
@@ -727,7 +793,7 @@ sums /tmp/pack/*.tgz`)
 				} `json:"dist"`
 			} `json:"versions"`
 		}
-		getJSON(t, lb+"/npm/"+repo+"/"+p.Name, nil, &doc)
+		stashyardJSON(t, lb+"/npm/"+repo+"/"+p.Name, nil, &doc)
 		tb := doc.Versions[p.Version].Dist.Tarball
 		u, err := url.Parse(tb)
 		if err != nil || tb == "" {
@@ -780,7 +846,7 @@ sums /tmp/dl/*`)
 		}
 		want := files[0].Filename
 		page := lb + "/pypi/" + repo + "/simple/" + pypiNorm.ReplaceAllString(strings.ToLower(p.Name), "-") + "/"
-		code, _, b := do(t, "GET", page, nil, map[string]string{"Accept": "text/html"})
+		code, _, b := stashyardDo(t, "GET", page, nil, map[string]string{"Accept": "text/html"})
 		if code != 200 {
 			t.Fatalf("simple page: %d %.200s", code, b)
 		}
@@ -813,7 +879,7 @@ func pypiFiles(t *testing.T, p pkg) []pypiFile {
 	var doc struct {
 		URLs []pypiFile `json:"urls"`
 	}
-	getJSON(t, "https://pypi.org/pypi/"+p.Name+"/"+p.Version+"/json", nil, &doc)
+	upstreamJSON(t, "https://pypi.org/pypi/"+p.Name+"/"+p.Version+"/json", nil, &doc)
 	return doc.URLs
 }
 
@@ -876,7 +942,7 @@ sums ~/.m2/repository/"$JAR"`)
 	}
 	f.verify = func(t *testing.T, p pkg, files []file) {
 		dir, name := mavenPath(p)
-		code, _, b := do(t, "GET", mavenUpstream(p)+"/"+dir+"/"+name+".sha1", nil, nil)
+		code, _, b := upstreamDo(t, "GET", mavenUpstream(p)+"/"+dir+"/"+name+".sha1", nil, nil)
 		want := strings.Fields(string(b) + " ")[0]
 		if code != 200 || len(files) != 1 || files[0].sha1 != want {
 			t.Errorf("%s: sha1 %v, upstream %d %q", name, files, code, want)
@@ -969,10 +1035,10 @@ func dockerFormat() *format {
 				Digest string `json:"digest"`
 			} `json:"layers"`
 		}
-		getJSON(t, lb+base+"/manifests/"+p.Version, hdr, &m)
+		stashyardJSON(t, lb+base+"/manifests/"+p.Version, hdr, &m)
 		for _, c := range m.Manifests {
 			if c.Platform.OS == "linux" && c.Platform.Architecture == "amd64" {
-				getJSON(t, lb+base+"/manifests/"+c.Digest, hdr, &m)
+				stashyardJSON(t, lb+base+"/manifests/"+c.Digest, hdr, &m)
 				break
 			}
 		}
@@ -999,7 +1065,7 @@ func upstreamDigest(t *testing.T, host, image, tag string) string {
 	}
 	u := "https://" + host + "/v2/" + image + "/manifests/" + tag
 	hdr := map[string]string{"Accept": strings.Join(manifestTypes, ", ")}
-	code, h, _ := do(t, "HEAD", u, nil, hdr)
+	code, h, _ := upstreamDo(t, "HEAD", u, nil, hdr)
 	if code == 401 {
 		params := map[string]string{}
 		for _, m := range challengeParam.FindAllStringSubmatch(h.Get("Www-Authenticate"), -1) {
@@ -1010,12 +1076,12 @@ func upstreamDigest(t *testing.T, host, image, tag string) string {
 			AccessToken string `json:"access_token"`
 		}
 		q := url.Values{"service": {params["service"]}, "scope": {params["scope"]}}
-		getJSON(t, params["realm"]+"?"+q.Encode(), nil, &tok)
+		upstreamJSON(t, params["realm"]+"?"+q.Encode(), nil, &tok)
 		hdr["Authorization"] = "Bearer " + tok.Token + tok.AccessToken
 		if tok.Token != "" && tok.AccessToken != "" {
 			hdr["Authorization"] = "Bearer " + tok.Token
 		}
-		code, h, _ = do(t, "HEAD", u, nil, hdr)
+		code, h, _ = upstreamDo(t, "HEAD", u, nil, hdr)
 	}
 	if code != 200 {
 		t.Fatalf("upstream manifest %s: %d", u, code)

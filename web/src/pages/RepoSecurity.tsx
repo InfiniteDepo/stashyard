@@ -2,15 +2,12 @@
 
 import { useState } from "react";
 import { apiPath, api, qs } from "../api";
-import { Await, Badge, Check, Empty, Table } from "../components";
+import { SeverityChip, StateChip } from "../chips";
+import { Await, Check, Empty, Table } from "../components";
 import { relative } from "../format";
 import { useAsync } from "../hooks";
 import { Link } from "../router";
 import type { ReportRow, Repository } from "../types";
-
-export function severityKind(s: string | undefined): string {
-  return s === "critical" || s === "high" ? "danger" : s === "medium" ? "warn" : "neutral";
-}
 
 export function RepoSecurity({ rp }: { rp: Repository }) {
   const [failedOnly, setFailedOnly] = useState(false);
@@ -65,19 +62,9 @@ export function RepoSecurity({ rp }: { rp: Repository }) {
                         <div className="muted">{a.purl}</div>
                       </td>
                       <td>
-                        <Badge
-                          kind={a.status === "failed" ? "danger" : a.status === "passed" ? "ok" : "neutral"}
-                        >
-                          {a.status}
-                        </Badge>
+                        <StateChip state={a.status} />
                       </td>
-                      <td>
-                        {a.maxSeverity ? (
-                          <Badge kind={severityKind(a.maxSeverity)}>{a.maxSeverity}</Badge>
-                        ) : (
-                          "–"
-                        )}
-                      </td>
+                      <td>{a.maxSeverity ? <SeverityChip severity={a.maxSeverity} /> : "–"}</td>
                       <td className="num">{a.findings?.length ?? 0}</td>
                       <td>{relative(a.evaluatedAt)}</td>
                     </tr>
