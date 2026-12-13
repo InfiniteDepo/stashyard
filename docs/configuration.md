@@ -339,6 +339,11 @@ Prefer the Azure DevOps issuer: Microsoft documents that tokens from the Entra i
 with Microsoft Entra ID only. Stashyard verifies both kinds the same way, against the issuer's published keys. The
 audience is fixed by Azure DevOps.
 
+**Use a dedicated service connection whose identity has no Azure role assignments.** The token's audience,
+`api://AzureADTokenExchange`, is also what Microsoft Entra ID accepts, so whoever receives the token (Stashyard, or
+anyone who intercepts it) could exchange it for the connection's Azure identity while it is valid. An identity
+with no roles on any subscription or resource gives that exchange nothing to use.
+
 The token carries no branch or pipeline claims: it identifies only the service connection. Limit which pipelines
 and branches may use the connection in Azure DevOps (pipeline permissions, and approvals and checks such as branch
 control on the connection), and match the whole subject in the trust rule:

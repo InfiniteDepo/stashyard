@@ -125,8 +125,9 @@ func TestCIExchangeAzureDevOps(t *testing.T) {
 		"nested project":     ado.token(t, "sc://example-org/read-only-project/a/b", nil),
 		"other audience":     ado.token(t, "sc://example-org/example-project/stashyard", func(c map[string]any) { c["aud"] = "https://registry.example.org" }),
 		"expired":            ado.token(t, "sc://example-org/example-project/stashyard", func(c map[string]any) { c["exp"] = time.Now().Add(-time.Minute).Unix() }),
-		// The Entra-issued format of newer service connections can only be exchanged with Microsoft Entra ID.
-		"entra issuer": ado.token(t, "/eid1/c/pub/t/00000000-0000-0000-0000-000000000001/a/00000000-0000-0000-0000-000000000002/sc/"+adoOrgID+"/00000000-0000-0000-0000-000000000003",
+		// An issuer no rule names is refused, whatever the token: here an Entra-issued token, as the rules above
+		// trust only the Azure DevOps issuer. (Entra-issued tokens with a matching rule: see the test below.)
+		"issuer without a rule": ado.token(t, "/eid1/c/pub/t/00000000-0000-0000-0000-000000000001/a/00000000-0000-0000-0000-000000000002/sc/"+adoOrgID+"/00000000-0000-0000-0000-000000000003",
 			func(c map[string]any) {
 				c["iss"] = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0"
 			}),
