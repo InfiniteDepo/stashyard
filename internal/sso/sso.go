@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sso signs users in through external identity providers, OpenID Connect and SAML 2.0, and exchanges CI
+// Package sso signs users in through external identity providers, OpenID Connect, SAML 2.0 and GitHub OAuth apps,
+// and exchanges CI
 // OIDC tokens for short-lived keys (keyless CI). Users and their group memberships are created or refreshed in
 // package iam at each login; a successful login starts an ordinary portal session.
 package sso
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -34,9 +36,17 @@ type Options struct {
 	StartSession func(w http.ResponseWriter, r *http.Request, u *iam.User, method string) error
 	// Audit records a login attempt.
 	Audit func(r *http.Request, actor, action, target string, success bool, details map[string]any)
+	// Secrets seals the OIDC refresh tokens kept for providers with refreshCheck; required by them.
+	Secrets Sealer
 	// HTTPClient reaches identity providers; nil means http.DefaultClient.
 	HTTPClient *http.Client
 	Logger     *slog.Logger
+}
+
+// Sealer encrypts secrets kept in the database (secret.Box).
+type Sealer interface {
+	Seal(plaintext string) (string, error)
+	Open(sealed string) (string, error)
 }
 
 // Provider describes a configured identity provider for the portal's login page.
@@ -49,23 +59,25 @@ type Provider struct {
 
 // SSO serves the login endpoints of every configured provider.
 type SSO struct {
-	opts  Options
-	oidc  map[string]*oidcProvider
-	saml  map[string]*samlProvider
-	order []Provider
+	opts   Options
+	oidc   map[string]*oidcProvider
+	saml   map[string]*samlProvider
+	github map[string]*githubProvider
+	order  []Provider
 }
 
 // New prepares the configured providers. Identity providers are contacted lazily, so a provider that is down does
 // not stop the node from starting.
-func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig) (*SSO, error) {
+func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig, githubs []GitHubConfig) (*SSO, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
-	s := &SSO{opts: opts, oidc: map[string]*oidcProvider{}, saml: map[string]*samlProvider{}}
-	if len(oidcs)+len(samls) == 0 {
+	s := &SSO{opts: opts, oidc: map[string]*oidcProvider{}, saml: map[string]*samlProvider{},
+		github: map[string]*githubProvider{}}
+	if len(oidcs)+len(samls)+len(githubs) == 0 {
 		return s, nil
 	}
 	if len(opts.Key) < 32 {
@@ -86,6 +98,9 @@ func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig) (*SSO, error) {
 		if err != nil {
 			return nil, fmt.Errorf("oidc provider %q: %w", c.Name, err)
 		}
+		if c.RefreshCheck && opts.Secrets == nil {
+			return nil, fmt.Errorf("oidc provider %q: refreshCheck needs secrets.key to keep refresh tokens", c.Name)
+		}
 		s.oidc[c.Name] = p
 		s.order = append(s.order, Provider{Name: c.Name, Type: "oidc", DisplayName: c.DisplayName,
 			LoginURL: "/api/v1/auth/oidc/" + c.Name + "/login"})
@@ -102,6 +117,19 @@ func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig) (*SSO, error) {
 		s.saml[c.Name] = p
 		s.order = append(s.order, Provider{Name: c.Name, Type: "saml", DisplayName: c.DisplayName,
 			LoginURL: "/api/v1/auth/saml/" + c.Name + "/login"})
+	}
+	for _, c := range githubs {
+		p, err := newGitHub(s, c)
+		if err != nil {
+			return nil, fmt.Errorf("github provider %q: %w", c.Name, err)
+		}
+		if seen[p.cfg.Name] {
+			return nil, fmt.Errorf("identity provider name %q is used twice", p.cfg.Name)
+		}
+		seen[p.cfg.Name] = true
+		s.github[p.cfg.Name] = p
+		s.order = append(s.order, Provider{Name: p.cfg.Name, Type: "github", DisplayName: p.cfg.DisplayName,
+			LoginURL: "/api/v1/auth/github/" + p.cfg.Name + "/login"})
 	}
 	return s, nil
 }
@@ -121,6 +149,8 @@ func (s *SSO) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/auth/saml/{name}/metadata", s.samlMetadata)
 	mux.HandleFunc("GET /api/v1/auth/saml/{name}/login", s.samlLogin)
 	mux.HandleFunc("POST /api/v1/auth/saml/{name}/acs", s.samlACS)
+	mux.HandleFunc("GET /api/v1/auth/github/{name}/login", s.githubLogin)
+	mux.HandleFunc("GET /api/v1/auth/github/{name}/callback", s.githubCallback)
 }
 
 // secure reports whether cookies must be Secure: always when the public URL is https.
@@ -217,11 +247,16 @@ func returnTo(r *http.Request) string {
 	return u.RequestURI()
 }
 
-// finish creates or refreshes the user and starts a session, or reports the failure.
-func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id iam.ExternalIdentity, dest string) {
+// finish creates or refreshes the user and starts a session, or reports the failure. after, if not nil, runs once
+// the user is known and enabled, before the session starts.
+func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id iam.ExternalIdentity, dest string,
+	after func(context.Context, *iam.User) error) {
 	u, err := s.opts.Store.UpsertExternalUser(r.Context(), id)
 	if err == nil && u.Disabled {
 		err = errors.New("account disabled")
+	}
+	if err == nil && after != nil {
+		err = after(r.Context(), u)
 	}
 	if err == nil {
 		err = s.opts.StartSession(w, r, u, method)

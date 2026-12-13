@@ -149,9 +149,10 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile test down -v
 
   ha-upgrade:
-    # A rolling upgrade from the version this change is based on (the PR's target, or the previous commit on
-    # main) to this one, under load (requirements §13 layer 7): scripts/ha-upgrade.sh.
-    name: HA rolling upgrade (from the target branch)
+    # A rolling upgrade from the latest release (the newest v* tag's published image) to this change, under load
+    # (requirements §13 layer 7): scripts/ha-upgrade.sh. Before the first release, from the PR's target (or the
+    # previous commit on main).
+    name: HA rolling upgrade (from the latest release)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -167,7 +168,7 @@ jobs:
         run: |
           base=${BASE_SHA:-}
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=HEAD^1; fi
-          scripts/ha-upgrade.sh "$base"
+          HA_UPGRADE_FALLBACK=$base scripts/ha-upgrade.sh
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           STASHYARD_OSV_URL: ""
@@ -258,13 +259,18 @@ jobs:
 
   registry:
     name: Registry clients (OCI conformance, docker CLI, Trivy, npm, Maven, Gradle, pip, twine, uv, gem, Bundler, go, dotnet, cargo, helm, apt, apk, dnf, conda, composer, terraform, conan, pod, dart pub, swift, R, hf, git lfs, ansible-galaxy, vagrant)
+    # Each remote repository proxies a seeded local repository on the same stack, or the fake upstream for
+    # Terraform (test/clients/upstream.sh), so pull requests don't depend on the public registries. The nightly
+    # clients-live job runs the same scripts against the real ones.
     runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose -f deploy/compose/docker-compose.yml --profile test
     steps:
       - uses: actions/checkout@v5
       - name: Pull Docker Hub images through a mirror
         run: scripts/ci-docker-mirror.sh
       - name: Start the compose stack
-        run: docker compose -f deploy/compose/docker-compose.yml up -d --build --wait
+        run: $COMPOSE up -d --build --wait
         env:
           STASHYARD_OSV_URL: ""
       - name: Registry tests
@@ -319,10 +325,10 @@ jobs:
         run: test/clients/snippets.sh
       - name: Compose logs
         if: failure()
-        run: docker compose -f deploy/compose/docker-compose.yml logs --no-color
+        run: $COMPOSE logs --no-color
       - name: Stop the compose stack
         if: always()
-        run: docker compose -f deploy/compose/docker-compose.yml down -v
+        run: $COMPOSE down -v
 
   portal:
     name: Portal checks

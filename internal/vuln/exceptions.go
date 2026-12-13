@@ -31,6 +31,9 @@ func invalid(format string, args ...any) error {
 const (
 	RuleLicense = "license"
 	RuleMinAge  = "min-age"
+	// RuleContentScan fails package archives that could not be content-scanned (over the size limits, unsafe
+	// or unreadable), so they are not served unscanned in block mode.
+	RuleContentScan = "content-scan"
 )
 
 // Exception accepts the risk of specific vulnerabilities (or rules) for a package, version range or digest in a
@@ -49,7 +52,7 @@ type Exception struct {
 	Digest string `json:"digest,omitempty"`
 	// Advisories lists accepted advisory ids or aliases; "*" accepts every vulnerability.
 	Advisories []string `json:"advisories"`
-	// Rules lists waived rules: license, min-age.
+	// Rules lists waived rules: license, min-age, content-scan.
 	Rules     []string  `json:"rules"`
 	Reason    string    `json:"reason"`
 	Approver  string    `json:"approver"`
@@ -102,8 +105,8 @@ func (e *Exception) validate(now time.Time, maxLifetime time.Duration) error {
 		e.Rules = []string{}
 	}
 	for _, r := range e.Rules {
-		if r != RuleLicense && r != RuleMinAge {
-			return invalid("rules: %q must be license or min-age", r)
+		if r != RuleLicense && r != RuleMinAge && r != RuleContentScan {
+			return invalid("rules: %q must be license, min-age or content-scan", r)
 		}
 	}
 	if len(e.Advisories) == 0 && len(e.Rules) == 0 {
@@ -257,18 +260,22 @@ func scanException(row pgx.Row) (*Exception, error) {
 
 // packageRef rebuilds a version-less package URL for display.
 func packageRef(eco, name string) string {
-	for t, e := range purlTypes {
-		if e == eco {
+	purlMu.RLock()
+	defer purlMu.RUnlock()
+	for _, t := range purlTypes {
+		// Distribution types have no fixed ecosystem; an empty one must never match.
+		if t.Ecosystem != "" && t.Ecosystem == eco {
 			ns, n := "", name
-			switch t {
-			case "maven":
-				ns, n, _ = strings.Cut(name, ":")
-			case "npm", "golang", "composer", "swift":
+			switch t.NamespaceSep {
+			case "":
+			case "/":
 				if i := strings.LastIndex(name, "/"); i > 0 {
 					ns, n = name[:i], name[i+1:]
 				}
+			default:
+				ns, n, _ = strings.Cut(name, t.NamespaceSep)
 			}
-			return packageurl.NewPackageURL(t, ns, n, "", nil, "").ToString()
+			return packageurl.NewPackageURL(t.Type, ns, n, "", nil, "").ToString()
 		}
 	}
 	return eco + "/" + name

@@ -5,7 +5,9 @@
 # GitHub through the server), composer require through a virtual repository that merges it with a local one, a
 # package uploaded through the virtual repository (a changed re-upload refused), required and run, composer audit
 # with Packagist disabled (answered from the server's advisory database), Composer through the remote alone, and a
-# delete.
+# delete. The upstream is a local repository seeded with psr/log 3.0.2 and psr/container 2.0.2 (archives on the
+# same host, so archives from GitHub are tested only live), or Packagist with STASHYARD_CLIENT_UPSTREAM=live
+# (test/clients/upstream.sh).
 #
 #   test/clients/composer.sh
 set -eu
@@ -21,7 +23,9 @@ repo() {
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 repo '{"name":"php-local","format":"composer","kind":"local"}'
-repo '{"name":"php-remote","format":"composer","kind":"remote","remote":{"url":"https://repo.packagist.org"}}'
+. "$(dirname "$0")/upstream.sh"
+REMOTE=$(remote_of composer php-upstream https://repo.packagist.org)
+repo "{\"name\":\"php-remote\",\"format\":\"composer\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"php","format":"composer","kind":"virtual","virtual":{"members":["php-local","php-remote"],"defaultDeploy":"php-local"}}'
 
 VERSION=1.0.$(date +%s)
@@ -47,6 +51,26 @@ EOF
 upload() {
 	curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$1" "$API/composer/php/hello.zip"
 }
+
+if ! live; then
+	echo "== seed the upstream with psr/log 3.0.2 and psr/container 2.0.2"
+	# <name> <version> <namespace> <interface>: a package archive with the interface, the same bytes on every run.
+	seed() {
+		python3 - "$1" "$2" "$3" "$4" "$WORK/seed.zip" <<'EOF'
+import json, sys, zipfile
+name, version, ns, iface, out = sys.argv[1:]
+with zipfile.ZipFile(out, "w") as z:
+    for path, body in (("composer.json", json.dumps({"name": name, "version": version, "autoload": {"psr-4": {ns + "\\": "src/"}}})),
+                       ("src/" + iface + ".php", "<?php\nnamespace " + ns + ";\ninterface " + iface + " {}\n")):
+        z.writestr(zipfile.ZipInfo(path, (2020, 1, 1, 0, 0, 0)), body)
+EOF
+		code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$WORK/seed.zip" \
+			"$API/composer/php-upstream/seed.zip")
+		[ "$code" = 201 ] || fail "seed $1: HTTP $code"
+	}
+	seed psr/log 3.0.2 'Psr\Log' LoggerInterface
+	seed psr/container 2.0.2 'Psr\Container' ContainerInterface
+fi
 
 echo "== upload a package"
 archive first "$WORK/hello.zip"

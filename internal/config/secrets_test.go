@@ -23,6 +23,7 @@ func TestKeyVaultReferences(t *testing.T) {
 		"database-url":       "postgres://stashyard@db.example.org/stashyard",
 		"ldap-bind-password": "bind-secret",
 		"oidc-secret":        "oidc-secret-value",
+		"github-secret":      "github-secret-value",
 		"smtp-password":      "smtp-secret",
 	})
 	var calls int
@@ -50,6 +51,10 @@ auth:
       issuer: https://login.example.org/tenant/v2.0
       clientID: stashyard
       clientSecret: `+ref("oidc-secret")+`
+  github:
+    - clientID: stashyard-app
+      clientSecret: `+ref("github-secret")+`
+      allowedOrganizations: [example-org]
 smtp:
   host: smtp.example.org
   from: stashyard@example.org
@@ -66,6 +71,7 @@ smtp:
 		{cfg.Database.URL, "postgres://stashyard@db.example.org/stashyard"},
 		{cfg.Auth.LDAP.BindPassword, "bind-secret"},
 		{cfg.Auth.OIDC[0].ClientSecret, "oidc-secret-value"},
+		{cfg.Auth.GitHub[0].ClientSecret, "github-secret-value"},
 		{cfg.SMTP.Password, "smtp-secret"},
 		{cfg.SMTP.Username, "smtp-secret"},
 	} {
@@ -73,8 +79,8 @@ smtp:
 			t.Errorf("resolved %q, want %q", c[0], c[1])
 		}
 	}
-	if calls != 4 {
-		t.Errorf("resolver called %d times, want 4", calls)
+	if calls != 5 {
+		t.Errorf("resolver called %d times, want 5", calls)
 	}
 
 	// A missing secret fails the load and names the setting.

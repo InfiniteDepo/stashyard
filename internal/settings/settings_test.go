@@ -18,7 +18,8 @@ func TestStore(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.New(t)
 	cfgVuln := repo.VulnPolicy{Mode: "report-only"}
-	cfgTokens := iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 90 * 24 * time.Hour}
+	cfgTokens := iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 90 * 24 * time.Hour,
+		SSOInactivityLimit: 90 * 24 * time.Hour}
 	s := settings.New(pool, nil, nil, cfgVuln, cfgTokens)
 	if err := s.Load(ctx); err != nil {
 		t.Fatal(err)
@@ -45,6 +46,10 @@ func TestStore(t *testing.T) {
 	got := s.TokenPolicy()
 	if got.MaxLifetime != 30*24*time.Hour || got.DefaultLifetime != 7*24*time.Hour {
 		t.Errorf("token policy = %+v", got)
+	}
+	// Fields the setting does not hold keep their configured values.
+	if got.SSOInactivityLimit != cfgTokens.SSOInactivityLimit {
+		t.Errorf("SSO inactivity limit = %v, want the configured %v", got.SSOInactivityLimit, cfgTokens.SSOInactivityLimit)
 	}
 
 	// Another node (a store started later) reads the saved value at start-up.

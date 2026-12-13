@@ -7,6 +7,7 @@ package vuln
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -41,9 +42,19 @@ type Options struct {
 	Scanner ImageScanner
 	// ScanTTL is how long an image scan stands before a pull rescans in the background (default 24h).
 	ScanTTL time.Duration
-	// ScanTimeout bounds one image scan, including waiting for another node's (default 15m).
+	// ScanTimeout bounds one image or archive scan, including waiting for another node's (default 15m).
 	ScanTimeout time.Duration
-	Logger      *slog.Logger
+	// ArchiveScanner scans the content of package archives before they are first served; nil disables archive
+	// scans. OpenBlob must be set with it.
+	ArchiveScanner ArchiveScanner
+	// ArchiveLimits bound archive scans (default DefaultArchiveLimits).
+	ArchiveLimits ArchiveLimits
+	// ArchiveTempDir holds the archives being scanned and their extracted files; "" is the system's temporary
+	// directory.
+	ArchiveTempDir string
+	// OpenBlob reads a stored blob, for archive scans.
+	OpenBlob func(ctx context.Context, digest string, size int64) (io.ReadCloser, error)
+	Logger   *slog.Logger
 }
 
 // Gate checks downloads against advisories and policies.
@@ -52,8 +63,10 @@ type Gate struct {
 	opts  Options
 	cands *cache.Cache[[]candidate]
 	excs  *cache.Cache[[]*Exception]
-	scans *imageScans
-	now   func() time.Time
+	scans *contentScans
+	// archives holds package archive scans; nil when they are off.
+	archives *contentScans
+	now      func() time.Time
 	// unplacedLog holds when an unchecked distribution package was last logged, by repository name.
 	unplacedLog sync.Map
 }
@@ -68,16 +81,28 @@ func NewGate(store *Store, bus *notify.Bus, opts Options) *Gate {
 	}
 	g := &Gate{store: store, opts: opts, cands: cache.New[[]candidate](10 * time.Minute),
 		excs: cache.New[[]*Exception](time.Minute), now: time.Now}
-	if opts.Scanner != nil {
-		if opts.ScanTTL <= 0 {
-			opts.ScanTTL = DefaultScanTTL
-		}
-		if opts.ScanTimeout <= 0 {
-			opts.ScanTimeout = 15 * time.Minute
-		}
-		g.scans = &imageScans{pool: store.pool, scanner: opts.Scanner, ttl: opts.ScanTTL, timeout: opts.ScanTimeout,
+	if opts.ScanTTL <= 0 {
+		opts.ScanTTL = DefaultScanTTL
+	}
+	if opts.ScanTimeout <= 0 {
+		opts.ScanTimeout = 15 * time.Minute
+	}
+	if opts.ArchiveLimits == (ArchiveLimits{}) {
+		opts.ArchiveLimits = DefaultArchiveLimits
+	}
+	g.opts = opts
+	// Image and archive scans share the node's scan slots.
+	slots := make(chan struct{}, maxScansPerNode)
+	newScans := func(kind string) *contentScans {
+		return &contentScans{pool: store.pool, kind: kind, ttl: opts.ScanTTL, timeout: opts.ScanTimeout,
 			log: opts.Logger.Info, now: func() time.Time { return g.now() }, pending: map[string]bool{},
-			flights: map[string]*scanFlight{}, slots: make(chan struct{}, maxScansPerNode)}
+			flights: map[string]*scanFlight{}, slots: slots}
+	}
+	if opts.Scanner != nil {
+		g.scans = newScans("image")
+	}
+	if opts.ArchiveScanner != nil && opts.OpenBlob != nil {
+		g.archives = newScans("archive")
 	}
 	if bus != nil {
 		bus.Subscribe(Topic, func(string) { g.reset() })
@@ -182,7 +207,8 @@ func (g *Gate) exceptions(ctx context.Context) ([]*Exception, error) {
 
 // SubjectOf describes artifact a in repository rp for evaluation.
 func SubjectOf(rp *repo.Repository, a *artifact.Artifact) Subject {
-	s := Subject{Repository: rp.Name, Path: a.Path, Digest: a.Digest, Licenses: a.Licenses, PublishedAt: a.PublishedAt}
+	s := Subject{Repository: rp.Name, Path: a.Path, Digest: a.Digest, Licenses: a.Licenses, PublishedAt: a.PublishedAt,
+		Archive: a.PURL != "" && IsScannedArchive(a.Path)}
 	if IsScannedImage(a.ContentType) {
 		s.MediaType = a.ContentType
 	}
@@ -210,6 +236,14 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 		}
 		findings = append(findings, scanned...)
 	}
+	if s.Archive && g.archives != nil {
+		out, _, _, err := g.archives.stored(ctx, g.store.pool, s.Digest)
+		if err != nil {
+			return nil, err
+		}
+		findings = mergeFindings(findings, out.Findings)
+		s.Unscanned = out.Skipped
+	}
 	excs, err := g.exceptions(ctx)
 	if err != nil {
 		return nil, err
@@ -219,27 +253,36 @@ func (g *Gate) Evaluate(ctx context.Context, rp *repo.Repository, s Subject) (*D
 
 // Check evaluates a download of artifact a requested through repository rp. It returns nil when the gate does not
 // apply: the policy is off, or the artifact has no package coordinates, license, publish time or image scan.
-// Image manifests are checked against their stored scan; the registry scans them with CheckImage first.
+// Image manifests are checked against their stored scan; the registry scans them with CheckImage first. Package
+// archives are content-scanned now if archive scans are on and the archive was never scanned.
 func (g *Gate) Check(ctx context.Context, rp *repo.Repository, a *artifact.Artifact) (*Decision, error) {
-	if g.Policy(rp).Mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil &&
+	mode := g.Policy(rp).Mode
+	if mode == repo.VulnOff || (a.PURL == "" && len(a.Licenses) == 0 && a.PublishedAt == nil &&
 		(g.scans == nil || !IsScannedImage(a.ContentType))) {
 		return nil, nil
 	}
 	s := SubjectOf(rp, a)
+	if s.Archive && g.archives != nil {
+		open := func(ctx context.Context) (io.ReadCloser, error) { return g.opts.OpenBlob(ctx, a.Digest, a.Size) }
+		if _, err := g.archives.outcome(ctx, a.Digest, archiveRun(g.opts.ArchiveScanner, g.opts.ArchiveLimits, g.opts.ArchiveTempDir, a.Path, a.Size, open)); err != nil {
+			if mode == repo.VulnBlock {
+				return nil, err // never fail open: the download is refused
+			}
+			g.opts.Logger.Warn("archive content scan failed; report-only mode serves it unscanned",
+				"repository", rp.Name, "path", a.Path, "err", err)
+		}
+	}
 	if s.Package == nil && a.PURL != "" {
 		g.unplaced(rp, a)
 	}
 	return g.Evaluate(ctx, rp, s)
 }
 
-// distroTypes are the package URL types of distribution packages, whose advisories are per release.
-var distroTypes = map[string]bool{"deb": true, "apk": true, "rpm": true}
-
 // unplaced counts, and logs (once an hour per repository), a download of a distribution package whose package URL
 // names no release: the gate has no advisories for it, so it is served unchecked.
 func (g *Gate) unplaced(rp *repo.Repository, a *artifact.Artifact) {
 	p, err := packageurl.FromString(a.PURL)
-	if err != nil || !distroTypes[p.Type] {
+	if err != nil || !distroType(p.Type) {
 		return
 	}
 	metrics.VulnUnplaced.WithLabelValues(rp.Name, p.Type).Inc()

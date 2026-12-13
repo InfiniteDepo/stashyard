@@ -97,7 +97,7 @@ paths:
       responses:
         "204": {description: Deleted}
         "404": {$ref: "#/components/responses/Error"}
-        "409": {description: The repository is a member of a virtual repository, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: "The repository is a member of a virtual repository, has artifacts under legal hold, or is used by virtual repository releases", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /api/v1/repositories/{name}/artifacts:
     get:
       summary: List artifacts by path prefix, in path order
@@ -117,6 +117,36 @@ paths:
                 properties:
                   artifacts: {type: array, items: {$ref: "#/components/schemas/Artifact"}}
                   next: {type: string}
+  /api/v1/repositories/{name}/snippets:
+    get:
+      summary: Client configuration for a repository (the portal's Set me up page)
+      description: >-
+        Each format makes its own snippets, for the server URL users reach (origin). Where a snippet needs a user name
+        or an API key, it names them $USER and $API_KEY.
+      security: [{}, {bearer: []}, {basic: []}, {session: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: origin, in: query, required: true, description: The server URL users reach, a scheme and host without a path, schema: {type: string, example: "https://registry.example.org"}}
+      responses:
+        "200":
+          description: Snippets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, snippets]
+                properties:
+                  url: {type: string, description: The address clients use for the repository (a registry name for container images), example: https://registry.example.org/npm/npm-local}
+                  snippets:
+                    type: array
+                    items:
+                      type: object
+                      required: [title, code]
+                      properties:
+                        title: {type: string}
+                        code: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/tree:
     get:
       summary: List the files and folders directly under a path, folders first
@@ -242,7 +272,7 @@ paths:
                       properties:
                         name: {type: string}
                         displayName: {type: string}
-                        type: {type: string, enum: [oidc, saml]}
+                        type: {type: string, enum: [oidc, saml, github]}
                         loginURL: {type: string}
   /api/v1/auth/login:
     post:
@@ -346,6 +376,27 @@ paths:
         - {name: name, in: path, required: true, schema: {type: string}}
       responses:
         "302": {description: Signed in; redirect to returnTo}
+  /api/v1/auth/github/{name}/login:
+    get:
+      summary: Start GitHub sign-in (browser redirect to the OAuth app's authorization page, with PKCE)
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: returnTo, in: query, description: Local path to return to, schema: {type: string}}
+      responses:
+        "302": {description: Redirect to GitHub}
+  /api/v1/auth/github/{name}/callback:
+    get:
+      summary: GitHub OAuth app callback URL
+      description: >-
+        Refuses (401), before any user is created, an account that is not in the provider's allowedUsers (matched
+        by numeric account id) and does not pass its allowedOrganizations and allowedTeams.
+      security: [{}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "302": {description: Signed in; redirect to returnTo}
+        "401": {$ref: "#/components/responses/Error"}
   /api/v1/auth/saml/{name}/metadata:
     get:
       summary: SAML service provider metadata, to register with the identity provider
@@ -1201,6 +1252,70 @@ paths:
       responses:
         "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/repositories/{name}/releases:
+    parameters:
+      - {name: name, in: path, required: true, description: A virtual repository, schema: {type: string}}
+    get:
+      summary: List the virtual repository's releases, newest first (read on the repository)
+      responses:
+        "200":
+          description: Releases, without their artifacts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  releases: {type: array, items: {$ref: "#/components/schemas/Release"}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Create a release, pinning and protecting its artifacts (manage on the repository and on each artifact's path)
+      description: >-
+        Each path is looked up in the members in order, nested virtual repositories included, unless repository
+        names the member. Referenced artifacts are protected from cleanup, deletion and overwrites, and their
+        repositories from deletion, until the release is deleted. Metadata the server maintains (indexes, a
+        remote's cached documents) cannot be pinned (400).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, artifacts]
+              properties:
+                name: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$', example: "2.4.0"}
+                description: {type: string}
+                artifacts:
+                  type: array
+                  minItems: 1
+                  maxItems: 10000
+                  items:
+                    type: object
+                    required: [path]
+                    properties:
+                      path: {type: string}
+                      repository: {type: string, description: The member holding the artifact (default the first that stores the path)}
+      responses:
+        "201": {description: The release, content: {application/json: {schema: {$ref: "#/components/schemas/Release"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {description: A release of that name exists, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /api/v1/repositories/{name}/releases/{release}:
+    parameters:
+      - {name: name, in: path, required: true, description: A virtual repository, schema: {type: string}}
+      - {name: release, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Get a release and its pinned artifacts (read on the repository)
+      responses:
+        "200": {description: The release, content: {application/json: {schema: {$ref: "#/components/schemas/Release"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a release, lifting its protection (manage on the repository)
+      responses:
+        "204": {description: Deleted}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /generic/{repo}/{path}:
     parameters:
       - {name: repo, in: path, required: true, schema: {type: string}}
@@ -1379,6 +1494,26 @@ components:
         publishedAt: {type: string, format: date-time}
         legalHold: {type: boolean, description: "Protected from deletion, overwrite and cleanup"}
         uploadedBy: {type: string, description: The uploading user; absent for cached remote content}
+    Release:
+      type: object
+      description: A named, immutable set of artifacts of a virtual repository, each pinned to its member and digest
+      properties:
+        repository: {type: string, description: The virtual repository}
+        name: {type: string}
+        description: {type: string}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        count: {type: integer}
+        artifacts:
+          type: array
+          description: Left out of release lists
+          items:
+            type: object
+            properties:
+              repository: {type: string, description: The member storing the artifact}
+              path: {type: string}
+              digest: {type: string}
+              size: {type: integer, format: int64}
     CleanupRule:
       type: object
       required: [action]
@@ -1560,7 +1695,7 @@ components:
     VulnViolation:
       type: object
       properties:
-        rule: {type: string, enum: [license, min-age]}
+        rule: {type: string, enum: [license, min-age, content-scan]}
         message: {type: string}
         exception: {type: integer, format: int64}
     VulnDecision:
@@ -1587,7 +1722,7 @@ components:
         versions: {type: string, example: "<4.17.21"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}, description: 'Advisory ids or aliases, or "*"'}
-        rules: {type: array, items: {type: string, enum: [license, min-age]}}
+        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
         reason: {type: string}
         approver: {type: string, readOnly: true}
         expiresAt: {type: string, format: date-time}
@@ -1602,7 +1737,7 @@ components:
         versions: {type: string, example: "4.17.20"}
         digest: {type: string, description: "An artifact digest, instead of a package"}
         advisories: {type: array, items: {type: string}}
-        rules: {type: array, items: {type: string, enum: [license, min-age]}}
+        rules: {type: array, items: {type: string, enum: [license, min-age, content-scan]}}
         reason: {type: string}
         expiresAt: {type: string, format: date-time, description: Requested expiry; the approver may change it}
         requestedBy: {type: string, readOnly: true}
@@ -1653,13 +1788,16 @@ components:
         displayName: {type: string}
         email: {type: string}
         kind: {type: string, enum: [user, service]}
-        source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>)"}
+        source: {type: string, description: "local, or the SSO provider (oidc:<name>, saml:<name>, github:<name>, ldap)"}
+        externalId: {type: string, description: "The user's id at the identity provider; absent for local users"}
         admin: {type: boolean}
         disabled: {type: boolean}
         passwordSet: {type: boolean}
         ownerGroup: {type: string}
         groups: {type: array, items: {type: string}}
         lastLoginAt: {type: string, format: date-time}
+        idpConfirmedAt: {type: string, format: date-time, description: When the identity provider last vouched for an SSO or LDAP user}
+        idpRejectedAt: {type: string, format: date-time, description: Set when the provider refused the user's token; their API keys stop until they sign in again}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     Group:

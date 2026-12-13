@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -509,5 +510,95 @@ func TestPerfLargeBlobMemory(t *testing.T) {
 	if upGrowth > bound || downGrowth > bound {
 		t.Errorf("heap grew by %.1f MiB (upload) and %.1f MiB (download), over the %d MiB bound",
 			float64(upGrowth)/(1<<20), float64(downGrowth)/(1<<20), bound>>20)
+	}
+}
+
+// TestPerfCacheHitNetworkSpeed checks requirements §12, "a cache hit for a blob streams at network speed with
+// constant memory". A STASHYARD_PERF_NET_MB file (default 512) is cached by a remote generic repository, then
+// downloaded from the cache. Network speed is what this machine's loopback delivers for the same size, measured
+// in the same test: net/http's file server sending a file of that size from the same filesystem. The cache hit
+// must reach STASHYARD_PERF_NET_PERCENT (default 70) percent of it, so the bound holds on any runner, and the
+// node's heap may not grow by more than STASHYARD_PERF_MEM_MB (default 64) while it streams. Each side is
+// measured five times, interleaved, and its median run counts, so neither one lucky run nor one disturbed by a
+// noisy neighbour decides.
+func TestPerfCacheHitNetworkSpeed(t *testing.T) {
+	perfEnabled(t)
+	size := int64(envInt("STASHYARD_PERF_NET_MB", 512)) << 20
+	percent := envInt("STASHYARD_PERF_NET_PERCENT", 70)
+	bound := uint64(envInt("STASHYARD_PERF_MEM_MB", 64)) << 20
+	n := cluster(t, 1)[0]
+	t.Cleanup(perfClient.CloseIdleConnections)
+
+	// The upstream generates the file as it sends it.
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		_, _ = io.Copy(w, io.LimitReader(newPattern(), size))
+	}))
+	t.Cleanup(up.Close)
+	createRepo(t, n.url, fmt.Sprintf(`{"name":"perf-net","format":"generic","kind":"remote","remote":{"url":%q}}`, up.URL))
+	hit := n.url + "/generic/perf-net/big.bin"
+
+	// The baseline: the same number of bytes from a file, as plainly as Go serves them.
+	f, err := os.Create(t.TempDir() + "/big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(f, io.LimitReader(newPattern(), size)); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, f.Name()) }))
+	t.Cleanup(plain.Close)
+
+	// fetch downloads url and returns the time it took and the body's digest.
+	fetch := func(url string) (time.Duration, string) {
+		t.Helper()
+		h := sha256.New()
+		start := time.Now()
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Authorization", admin["Authorization"])
+		res, err := perfClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.Copy(h, res.Body)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || got != size {
+			t.Fatalf("GET %s: %d, %d of %d bytes, %v", url, res.StatusCode, got, size, err)
+		}
+		return time.Since(start), hex.EncodeToString(h.Sum(nil))
+	}
+
+	_, first := fetch(hit) // the miss: fetched from the upstream and cached
+	const runs = 5
+	var plainRuns, hitRuns []time.Duration
+	var growth uint64
+	for range runs {
+		d, _ := fetch(plain.URL)
+		plainRuns = append(plainRuns, d)
+		mem := sampleMemory()
+		d, sum := fetch(hit)
+		growth = max(growth, mem.growth())
+		if sum != first {
+			t.Fatalf("the cache hit sent other bytes than the miss")
+		}
+		hitRuns = append(hitRuns, d)
+	}
+	median := func(ds []time.Duration) time.Duration {
+		slices.Sort(ds)
+		return ds[len(ds)/2]
+	}
+	t.Logf("file server runs %v, cache hit runs %v", plainRuns, hitRuns)
+	medPlain, medHit := median(plainRuns), median(hitRuns)
+	mib := float64(size) / (1 << 20)
+	rate := func(d time.Duration) float64 { return mib / d.Seconds() }
+	t.Logf("network speed (file server) %.0f MiB/s, cache hit %.0f MiB/s (%.0f%%), heap growth %.1f MiB",
+		rate(medPlain), rate(medHit), 100*rate(medHit)/rate(medPlain), float64(growth)/(1<<20))
+	if rate(medHit) < float64(percent)/100*rate(medPlain) {
+		t.Errorf("a cache hit streamed at %.0f MiB/s, under %d%% of the %.0f MiB/s network speed",
+			rate(medHit), percent, rate(medPlain))
+	}
+	if growth > bound {
+		t.Errorf("heap grew by %.1f MiB during a cache hit, over the %d MiB bound", float64(growth)/(1<<20), bound>>20)
 	}
 }

@@ -390,3 +390,45 @@ func TestHoldSetConcurrentlyBlocksDeletes(t *testing.T) {
 		t.Errorf("artifacts = %v", got)
 	}
 }
+
+// TestReleaseCreatedDuringRun pins an artifact in a release whose transaction commits while a cleanup run waits to
+// delete it: the run must see the release and keep the artifact.
+func TestReleaseCreatedDuringRun(t *testing.T) {
+	e := setup(t)
+	pol := &repo.CleanupPolicy{Default: &repo.CleanupRule{Name: "old", Action: repo.CleanupDelete, OlderThan: repo.Period(day),
+		AllowDeleteLatest: true}}
+	rp := e.repo(&repo.Repository{Name: "pinned", Format: "generic", Kind: repo.Local, Cleanup: pol})
+	e.put(rp, "a.tgz", "a", 2*day)
+	e.put(rp, "b.tgz", "b", 2*day)
+
+	tx, err := e.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(e.ctx) }()
+	// What a release does for each artifact it pins, left open.
+	if _, err := tx.Exec(e.ctx, "UPDATE artifacts SET release_refs = release_refs + 1 WHERE repository_id = $1 AND path = 'a.tgz'",
+		rp.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var rec *cleanup.RunRecord
+	go func() {
+		var err error
+		rec, err = e.svc.Run(e.ctx, rp, cleanup.TriggerManual, "alice")
+		done <- err
+	}()
+	e.waitBlocked()
+	if err := tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := e.paths(rp); len(got) != 1 || got[0] != "a.tgz" {
+		t.Errorf("artifacts = %v, want the released a.tgz only", got)
+	}
+	if rec.Deleted+rec.Trashed != 1 || rec.Skipped != 1 {
+		t.Errorf("run = %+v, want b.tgz removed and a.tgz skipped", rec)
+	}
+}

@@ -12,7 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
@@ -52,6 +55,8 @@ type Deps struct {
 	Vuln *vuln.Gate
 	// Cleanup runs cleanup policies; nil leaves out its endpoints.
 	Cleanup *cleanup.Service
+	// Releases stores virtual repository releases; nil leaves out their endpoints.
+	Releases *release.Store
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens returns the current API key lifetime policy.
@@ -74,6 +79,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PUT /api/v1/repositories/{name}", a.updateRepo)
 	mux.HandleFunc("DELETE /api/v1/repositories/{name}", a.deleteRepo)
 	mux.HandleFunc("GET /api/v1/repositories/{name}/artifacts", a.listArtifacts)
+	mux.HandleFunc("GET /api/v1/repositories/{name}/snippets", a.snippets)
 	mux.HandleFunc("GET /api/v1/system/info", a.info)
 	mux.HandleFunc("POST /api/v1/system/gc", a.gc)
 	mux.HandleFunc("POST /api/v1/system/apply", a.apply)
@@ -83,6 +89,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerAudit(mux)
 	a.registerVuln(mux)
 	a.registerCleanup(mux)
+	a.registerReleases(mux)
 	a.registerSystem(mux)
 	a.registerSettings(mux)
 	a.registerBrowse(mux)
@@ -177,6 +184,39 @@ func (a *api) getRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, rp)
+}
+
+// snippets returns the client configuration of a repository's Set me up page, made for the server URL users reach
+// (the origin parameter, as the portal's address bar shows it).
+func (a *api) snippets(w http.ResponseWriter, r *http.Request) {
+	rp, err := a.Repos.Get(r.Context(), r.PathValue("name"))
+	if err == nil {
+		err = a.Auth.Authorize(r, rp, "", auth.Read)
+	}
+	var origin string
+	if err == nil {
+		origin, err = snippetOrigin(r.URL.Query().Get("origin"))
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, struct {
+		URL      string           `json:"url"`
+		Snippets []format.Snippet `json:"snippets"`
+	}{format.ClientURL(rp, origin), format.Snippets(rp, origin)})
+}
+
+// snippetOrigin checks an origin: an http or https URL with a host and nothing after it. It returns it with its
+// scheme and host in lower case.
+func snippetOrigin(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("%w: origin must be the server URL users reach, such as https://registry.example.org",
+			httpx.ErrBadRequest)
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host), nil
 }
 
 func (a *api) updateRepo(w http.ResponseWriter, r *http.Request) {

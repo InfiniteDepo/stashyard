@@ -4,7 +4,9 @@
 # Real-client Conan 2 tests against the compose stack (make compose-up): a header-only recipe created with conan
 # create and uploaded through a virtual repository (twice: a forced re-upload of the same revision succeeds), installed
 # back from a clean cache, found with conan search and conan list, nlohmann_json from ConanCenter (center2.conan.io)
-# installed through the virtual repository and through the remote alone, and a delete with conan remove.
+# installed through the virtual repository and through the remote alone, and a delete with conan remove. The
+# upstream is a local repository seeded with a header-only stand-in for nlohmann_json/3.11.3, or ConanCenter with
+# STASHYARD_CLIENT_UPSTREAM=live (test/clients/upstream.sh).
 #
 #   test/clients/conan.sh
 set -eu
@@ -18,13 +20,15 @@ repo() {
 		-H 'Content-Type: application/json' -d "$1" "$API/api/v1/repositories")
 	case $code in 201 | 409) ;; *) echo "create repository: HTTP $code" >&2; exit 1 ;; esac
 }
+. "$(dirname "$0")/upstream.sh"
 repo '{"name":"conan-local","format":"conan","kind":"local"}'
-repo '{"name":"conan-remote","format":"conan","kind":"remote","remote":{"url":"https://center2.conan.io"}}'
+REMOTE=$(remote_of conan conan-upstream https://center2.conan.io)
+repo "{\"name\":\"conan-remote\",\"format\":\"conan\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"conans","format":"conan","kind":"virtual","virtual":{"members":["conan-local","conan-remote"],"defaultDeploy":"conan-local"}}'
 
 VERSION=1.0.$(date +%s)
 
-docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" "$PYTHON" sh -eu -c '
+docker run --rm --network host -e API="$API" -e TOKEN="$TOKEN" -e VERSION="$VERSION" -e UPSTREAM="$UPSTREAM" "$PYTHON" sh -eu -c '
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pip install --quiet --disable-pip-version-check --root-user-action=ignore "conan>=2,<3" >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; fail "install conan"; }
 conan profile detect --force >/dev/null 2>&1
@@ -34,6 +38,37 @@ conan remote add stashremote "$API/conan/conan-remote"
 # Conan logs in with these when the server answers 401: the user name and an API key (here the bootstrap token).
 export CONAN_LOGIN_USERNAME_STASH=admin CONAN_PASSWORD_STASH="$TOKEN"
 export CONAN_LOGIN_USERNAME_STASHREMOTE=admin CONAN_PASSWORD_STASHREMOTE="$TOKEN"
+
+if [ "$UPSTREAM" = hermetic ]; then
+	echo "== seed the upstream with nlohmann_json/3.11.3"
+	conan remote add upstream "$API/conan/conan-upstream"
+	export CONAN_LOGIN_USERNAME_UPSTREAM=admin CONAN_PASSWORD_UPSTREAM="$TOKEN"
+	mkdir -p /tmp/seed/include/nlohmann && cd /tmp/seed
+	echo "#define NLOHMANN_JSON_VERSION_MAJOR 3" > include/nlohmann/json.hpp
+	# The same files on every run: the same recipe revision, which a rerun uploads again.
+	cat > conanfile.py <<EOF
+from conan import ConanFile
+from conan.tools.files import copy
+
+class NlohmannJson(ConanFile):
+    name = "nlohmann_json"
+    version = "3.11.3"
+    package_type = "header-library"
+    settings = "os", "arch", "compiler", "build_type"
+    exports_sources = "include/*"
+    no_copy_source = True
+
+    def package(self):
+        copy(self, "*.hpp", self.source_folder, self.package_folder)
+
+    def package_id(self):
+        self.info.clear()
+EOF
+	conan create . >/tmp/create.log 2>&1 || { cat /tmp/create.log; fail "conan create nlohmann_json"; }
+	conan upload "nlohmann_json/3.11.3" -r upstream -c >/tmp/upload.log 2>&1 || { cat /tmp/upload.log; fail "seed nlohmann_json"; }
+	conan remote remove upstream >/dev/null
+	conan remove "nlohmann_json/*" -c >/dev/null
+fi
 
 echo "== conan create and upload"
 mkdir -p /tmp/hello/include && cd /tmp/hello

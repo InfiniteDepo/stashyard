@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,9 +23,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/blobcache"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/storage"
-	"github.com/infinitedepo/stashyard/internal/storage/fs"
+	fsdriver "github.com/infinitedepo/stashyard/internal/storage/fs"
 )
 
 var discard = slog.New(slog.DiscardHandler)
@@ -38,7 +42,7 @@ func digest(b []byte) string {
 func setup(t *testing.T) (*blob.Store, *pgxpool.Pool, storage.Driver) {
 	t.Helper()
 	pool := dbtest.New(t)
-	d, err := fs.New(t.TempDir())
+	d, err := fsdriver.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,5 +390,93 @@ func TestValidDigest(t *testing.T) {
 		if blob.ValidDigest(d) {
 			t.Errorf("ValidDigest(%q) = true", d)
 		}
+	}
+}
+
+func TestOpenThroughDiskCache(t *testing.T) {
+	s, pool, d := setup(t)
+	dir := t.TempDir()
+	c, err := blobcache.Open(dir, 1<<20, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetCache(c)
+	ctx := context.Background()
+	content := []byte("cached content")
+	dg, size := digest(content), int64(len(content))
+	put(t, s, pool, addRepo(t, pool), "x", content)
+
+	read := func(off, n int64) ([]byte, error) {
+		rc, err := s.Open(ctx, dg, size, off, n)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rc.Close() }()
+		return io.ReadAll(rc)
+	}
+	// A range read does not fill; a full read does.
+	if b, err := read(2, 3); err != nil || string(b) != "che" {
+		t.Fatalf("range read %q, %v", b, err)
+	}
+	if rc, ok := c.Get(dg, size, 0, -1); ok {
+		_ = rc.Close()
+		t.Fatal("a range read filled the cache")
+	}
+	if b, err := read(0, -1); err != nil || !bytes.Equal(b, content) {
+		t.Fatalf("full read %q, %v", b, err)
+	}
+	// Now served from the cache even if the object store loses the object.
+	if err := d.Delete(ctx, blob.Key(dg)); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := read(0, -1); err != nil || !bytes.Equal(b, content) {
+		t.Fatalf("cached full read %q, %v", b, err)
+	}
+	if b, err := read(7, -1); err != nil || string(b) != "content" {
+		t.Fatalf("cached range read %q, %v", b, err)
+	}
+
+	// A cached copy that went bad fails verification and is dropped, so the next read uses the object store.
+	if _, err := d.Put(ctx, blob.Key(dg), bytes.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	var cached string
+	_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, _ error) error {
+		if e != nil && !e.IsDir() && filepath.Base(p) == strings.TrimPrefix(dg, "sha256:") {
+			cached = p
+		}
+		return nil
+	})
+	if cached == "" {
+		t.Fatal("cached file not found")
+	}
+	if err := os.WriteFile(cached, []byte("tampered conten"+"t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(0, -1); err == nil || !strings.Contains(err.Error(), "hashes to") {
+		t.Fatalf("corrupt cached copy: err = %v, want hash error", err)
+	}
+	if rc, ok := c.Get(dg, size, 0, -1); ok {
+		_ = rc.Close()
+		t.Fatal("corrupt cached copy kept")
+	}
+	if b, err := read(0, -1); err != nil || !bytes.Equal(b, content) {
+		t.Fatalf("read after dropping the corrupt copy %q, %v", b, err)
+	}
+
+	// OpenOnce reads in full without filling the cache.
+	other := []byte("read once")
+	put(t, s, pool, addRepo(t, pool), "y", other)
+	rc, err := s.OpenOnce(ctx, digest(other), int64(len(other)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(rc); err != nil || !bytes.Equal(b, other) {
+		t.Fatalf("OpenOnce read %q, %v", b, err)
+	}
+	_ = rc.Close()
+	if rc, ok := c.Get(digest(other), int64(len(other)), 0, -1); ok {
+		_ = rc.Close()
+		t.Error("OpenOnce filled the cache")
 	}
 }
