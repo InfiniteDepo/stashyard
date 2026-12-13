@@ -94,7 +94,7 @@ func adminExport(ctx context.Context, args []string, stdout, stderr io.Writer, l
 		for _, u := range users {
 			if u["kind"] == "service" {
 				accounts = append(accounts, pick(u, map[string]string{"username": "name", "displayName": "displayName",
-					"ownerGroup": "ownerGroup"}))
+					"ownerGroup": "ownerGroup", "disabled": "disabled"}))
 				continue
 			}
 			p := pick(u, map[string]string{"username": "username", "displayName": "displayName", "email": "email",

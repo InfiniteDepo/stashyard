@@ -59,6 +59,9 @@ func TestCLIExportImport(t *testing.T) {
 	c.ok("", "admin", "users", "disable", "bob")
 	c.ok("", "admin", "groups", "put", "release-bots", "-token-max-lifetime", "30d")
 	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "-display-name", "CI", "ci-publisher")
+	// A disabled service account stays disabled through the round trip, so its ciTrust rules stay off.
+	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "old-bot")
+	c.ok("", "admin", "users", "disable", "old-bot")
 	// A group whose members include a service account and an SSO user: an import must create them first.
 	c.ok("", "admin", "groups", "put", "developers", "-members", "alice,ci-publisher,carol", "-external-names", "idp-devs",
 		"-description", "Everyone who builds software")
@@ -117,7 +120,7 @@ ciTrust:
 	if err := store.DeleteTrustRule(ctx, "example-repo-main"); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{"alice", "bob", "carol", "ci-publisher"} {
+	for _, u := range []string{"alice", "bob", "carol", "ci-publisher", "old-bot"} {
 		c.ok("", "admin", "users", "delete", u)
 	}
 	for _, g := range []string{"developers", "release-bots"} {
@@ -137,6 +140,9 @@ ciTrust:
 	// sign-in finds.
 	if out := c.ok("", "admin", "users", "get", "alice"); !strings.Contains(out, `"passwordSet": false`) {
 		t.Errorf("restored alice: %s", out)
+	}
+	if out := c.ok("", "admin", "users", "get", "old-bot"); !strings.Contains(out, `"disabled": true`) {
+		t.Errorf("restored disabled service account: %s", out)
 	}
 	if u, err := store.UpsertExternalUser(ctx, sso); err != nil || u.Username != "carol" {
 		t.Errorf("sign-in after restore: %v %v", u, err)

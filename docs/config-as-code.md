@@ -11,7 +11,8 @@ which calls `POST /api/v1/system/apply`. Applying is idempotent: every object in
 replaced by its definition if it exists. Objects the document does not mention are left alone; nothing is deleted.
 Unknown keys are rejected. Objects are applied in the order below and the first error stops the run, so fix it and
 apply again. New groups are created before users and service accounts, and their members are set after them, so a
-group may list a service account the same document declares. Virtual repositories are applied after the repositories they include, so one may include another; a
+group may list a service account the same document declares. If a run stops partway, groups it created may stay
+empty until you apply the document again. Virtual repositories are applied after the repositories they include, so one may include another; a
 document whose virtual repositories include each other is refused before anything is applied. Each run is recorded in the audit log.
 
 ```yaml
@@ -37,6 +38,7 @@ serviceAccounts:
   - name: ci-publisher
     displayName: CI publisher
     ownerGroup: release-bots             # cannot change once created
+    disabled: false                      # a disabled account's keys and ciTrust rules do not work
 
 repositories:                            # same fields as the repositories API
   - name: libs-release

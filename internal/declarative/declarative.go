@@ -36,6 +36,8 @@ type ServiceAccount struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	OwnerGroup  string `json:"ownerGroup"`
+	// Disabled stops the account's keys and its CI trust rules.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // User declares a person: a local user, or an SSO or LDAP user restored before their next sign-in. It holds no
@@ -135,6 +137,9 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 		case errors.Is(err, iam.ErrNotFound):
 			_, err = a.IAM.CreateUser(ctx, iam.NewUser{Username: sa.Name, DisplayName: sa.DisplayName,
 				Kind: iam.KindService, OwnerGroup: sa.OwnerGroup})
+			if err == nil && sa.Disabled {
+				_, err = a.IAM.UpdateUser(ctx, sa.Name, iam.UserPatch{Disabled: &sa.Disabled})
+			}
 			note(true, "serviceAccount", sa.Name)
 		case err == nil:
 			if cur.Kind != iam.KindService {
@@ -142,7 +147,7 @@ func (a *Applier) Apply(ctx context.Context, d *Document) (*Result, error) {
 			} else if cur.OwnerGroup != sa.OwnerGroup {
 				err = fmt.Errorf("%w: the owner group of an existing service account cannot change", iam.ErrInvalid)
 			} else {
-				_, err = a.IAM.UpdateUser(ctx, sa.Name, iam.UserPatch{DisplayName: &sa.DisplayName})
+				_, err = a.IAM.UpdateUser(ctx, sa.Name, iam.UserPatch{DisplayName: &sa.DisplayName, Disabled: &sa.Disabled})
 				note(false, "serviceAccount", sa.Name)
 			}
 		}
