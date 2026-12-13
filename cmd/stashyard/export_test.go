@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +59,7 @@ func TestCLIExportImport(t *testing.T) {
 		"owner@example.com", "alice")
 	c.ok("", "admin", "users", "create", "bob")
 	c.ok("", "admin", "users", "disable", "bob")
-	c.ok("", "admin", "groups", "put", "release-bots", "-token-max-lifetime", "30d")
+	c.ok("", "admin", "groups", "put", "release-bots", "-token-max-lifetime", "30d", "-token-default-lifetime", "7d")
 	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "-display-name", "CI", "ci-publisher")
 	// A disabled service account stays disabled through the round trip, so its ciTrust rules stay off.
 	c.ok("", "admin", "users", "create", "-service", "-owner-group", "release-bots", "old-bot")
@@ -85,12 +87,52 @@ ciTrust:
     tokenLifetime: 1h
 `))
 
+	// An artifact with properties, in a repository that stays, and one in libs, which is deleted below.
+	c.ok("", "apply", "-f", file("docs.yaml", "repositories:\n  - {name: docs, format: generic, kind: local}\n"))
+	api := func(method, path, body string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+adminKey)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode/100 != 2 {
+			t.Fatalf("%s %s: %s %s", method, path, res.Status, b)
+		}
+	}
+	get := func(path string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+adminKey)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
+	api("PUT", "/generic/docs/guide/index.html", "<p>guide</p>")
+	api("PUT", "/api/v1/repositories/docs/properties?path=guide/index.html", `{"properties": {"team": "docs", "release.channel": "stable"}}`)
+	api("PUT", "/generic/libs/com/example/a.jar", "jar")
+	api("PUT", "/api/v1/repositories/libs/properties?path=com/example/a.jar", `{"properties": {"qa": "passed"}}`)
+
 	export := filepath.Join(dir, "export.yaml")
 	c.ok("", "admin", "export", "-o", export)
 	first := read(export)
 	for _, want := range []string{"users:", "serviceAccounts:", "groups:", "repositories:", "permissions:", "ciTrust:",
 		"username: alice", "externalId: subject-0001", "source: oidc:corp", "name: ci-publisher", "ownerGroup: release-bots",
-		"tokenMaxLifetime: 720h0m0s", "example-repo-main", "disabled: true"} {
+		"tokenMaxLifetime: 720h0m0s", "tokenDefaultLifetime: 168h0m0s", "example-repo-main", "disabled: true", "artifactProperties:",
+		"path: guide/index.html", "release.channel: stable", "qa: passed"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("export lacks %q:\n%s", want, first)
 		}
@@ -126,13 +168,25 @@ ciTrust:
 	for _, g := range []string{"developers", "release-bots"} {
 		c.ok("", "admin", "groups", "delete", g)
 	}
+	api("PUT", "/api/v1/repositories/docs/properties?path=guide/index.html", `{"properties": {"team": "web"}}`)
 	out := c.ok("", "admin", "import", "-f", export)
 	for _, want := range []string{"user/alice", "user/carol", "serviceAccount/ci-publisher", "group/developers",
-		"repository/libs", "permission/libs", "ciTrust/example-repo-main"} {
+		"repository/libs", "permission/libs", "ciTrust/example-repo-main", "artifactProperties/docs/guide/index.html"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("import did not report %s: %s", want, out)
 		}
 	}
+	// Each artifact whose properties the import changed has its own audit entry, like a change in the portal.
+	if body := get("/api/v1/audit?action=artifact.properties&target=docs/guide/index.html"); !strings.Contains(body, `"via":"config as code"`) ||
+		!strings.Contains(body, `"release.channel":"stable"`) || !strings.Contains(body, `"actor":"admin"`) {
+		t.Errorf("import audit: %s", body)
+	}
+	// The deleted repository came back empty: its artifact's properties have nothing to attach to.
+	if !strings.Contains(out, `"skipped": [`) || !strings.Contains(out, "artifactProperties/libs/com/example/a.jar") {
+		t.Errorf("import did not skip the missing artifact: %s", out)
+	}
+	api("PUT", "/generic/libs/com/example/a.jar", "jar")
+	c.ok("", "admin", "import", "-f", export)
 	if again := c.ok("", "admin", "export"); again != first {
 		t.Errorf("export after the round trip:\n%s\nwant\n%s", again, first)
 	}

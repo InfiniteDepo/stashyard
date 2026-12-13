@@ -14,18 +14,31 @@ export function Search() {
   const { query } = useLocation();
   const q = query.get("q") ?? "";
   const repo = query.get("repository") ?? "";
+  const property = query.get("property") ?? "";
   const [text, setText] = useState(q);
+  const [prop, setProp] = useState(property);
+  // A search needs text of at least 2 characters, or a property filter alone.
+  const ready = q.trim().length >= 2 || (q.trim() === "" && property !== "");
   const results = useAsync(
     () =>
-      q.trim().length < 2
+      !ready
         ? Promise.resolve({ results: [] as SearchHit[] })
-        : api.get<{ results: SearchHit[] }>("/search" + qs({ q, repository: repo, limit: listLimit })),
-    [q, repo],
+        : api.get<{ results: SearchHit[] }>(
+            "/search" +
+              qs({
+                q: q.trim() || undefined,
+                property: property || undefined,
+                repository: repo,
+                limit: listLimit,
+              }),
+          ),
+    [q, property, repo],
   );
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    navigate("/search" + qs({ q: text, repository: repo }));
+    navigate("/search" + qs({ q: text, property: prop || undefined, repository: repo }));
   };
+  const what = [q && `“${q}”`, property && `property ${property}`].filter(Boolean).join(" and ");
   return (
     <Page title="Search">
       <form role="search" className="toolbar" onSubmit={submit}>
@@ -34,23 +47,29 @@ export function Search() {
           type="search"
           value={text}
           minLength={2}
-          required
+          required={prop === ""}
           onChange={(e) => setText(e.target.value)}
+        />
+        <TextField
+          label="Property"
+          placeholder="key=value or key"
+          value={prop}
+          onChange={(e) => setProp(e.target.value)}
         />
         <button type="submit" className="primary">
           Search
         </button>
       </form>
       {repo && <p>Only in repository {repo}.</p>}
-      {q.trim().length >= 2 && (
+      {ready && (
         <DataTable
-          caption={`Search results for ${q}`}
+          caption={`Search results for ${what}`}
           rows={results.data?.results}
           error={results.error}
           onRetry={results.reload}
           rowKey={(r) => r.repository + "/" + r.path}
           noun={["result", "results"]}
-          empty={`Nothing found for “${q}”.`}
+          empty={`Nothing found for ${what}.`}
           truncated={
             results.data?.results.length === listLimit
               ? `showing the first ${listLimit}; narrow the search`

@@ -9,8 +9,9 @@ import (
 	"github.com/infinitedepo/stashyard/internal/jobs"
 )
 
-// ssoCheckJobKind refreshes the stored OIDC refresh tokens of providers with refreshCheck, every hour, so the API
-// keys of users the provider no longer knows stop working (requirements §7.2; sso.CheckRefreshTokens).
+// ssoCheckJobKind refreshes the stored OIDC refresh tokens of providers with refreshCheck and re-checks the GitHub
+// organizations and teams of users of providers with membershipCheck, every hour, so the API keys of users the
+// provider no longer admits stop working (requirements §7.2; sso.CheckRefreshTokens).
 const ssoCheckJobKind = "sso.refresh-check"
 
 func (a *App) registerSSOCheck() {

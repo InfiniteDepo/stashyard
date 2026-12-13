@@ -78,6 +78,7 @@ nav:
       - Configuration: configuration.md
       - Configuration as code: config-as-code.md
       - Web portal: portal.md
+      - Artifact properties: properties.md
       - Vulnerability gate: vulnerabilities.md
       - Cleanup and retention: cleanup.md
       - Export uploads to Azure Blob or S3: how-to/export-targets.md
