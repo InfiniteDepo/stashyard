@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Overlay for the HA test stack (deploy/compose/docker-compose.yml): PostgreSQL as a primary with a streaming
+# standby, built with pg_basebackup and standby.signal (no Patroni), and both nodes on a multi-host database URL
+# that connects only to the writable server. The database failover test (TestDatabaseFailover in test/ha) promotes
+# the standby. Paths are relative to deploy/compose, the first file's directory.
+#
+#   docker compose -f deploy/compose/docker-compose.yml -f test/ha/failover/docker-compose.failover.yml \
+#     --profile test up -d --build --wait
+#   STASHYARD_HA_FAILOVER=1 go test -tags ha -count=1 -run TestDatabaseFailover ./test/ha/...
+#
+# Not for production: there is no fencing, and the old primary is never rebuilt as a standby. docs/ha.md describes
+# real setups (Azure Database for PostgreSQL with high availability, Patroni).
+
+x-node-db: &node-db
+  STASHYARD_DATABASE_URL: postgres://stashyard:stashyard@postgres:5432,postgres-replica:5432/stashyard?sslmode=disable&target_session_attrs=read-write
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    volumes:
+      - ../../test/ha/failover/primary-init.sh:/docker-entrypoint-initdb.d/zz-replication.sh:ro
+
+  postgres-replica:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    user: postgres
+    entrypoint: ["/usr/local/bin/standby-entrypoint.sh"]
+    environment:
+      PRIMARY_HOST: postgres
+      PGUSER: stashyard
+      PGPASSWORD: stashyard
+    volumes:
+      - ../../test/ha/failover/standby-entrypoint.sh:/usr/local/bin/standby-entrypoint.sh:ro
+      - postgres-replica:/var/lib/postgresql/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stashyard", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # The primary commits only once the standby has the change (synchronous_standby_names), so the nodes start
+  # after the standby.
+  stashyard-1:
+    depends_on:
+      postgres-replica:
+        condition: service_healthy
+    environment:
+      <<: *node-db
+
+  stashyard-2:
+    depends_on:
+      postgres-replica:
+        condition: service_healthy
+    environment:
+      <<: *node-db
+
+volumes:
+  postgres-replica:

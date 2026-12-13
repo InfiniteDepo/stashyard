@@ -203,7 +203,7 @@ func TestNodeKilledMidDownload(t *testing.T) {
 		}
 		b, _ := io.ReadAll(res.Body)
 		_ = res.Body.Close()
-		if res.StatusCode != 200 || !bytes.Equal(b, payload) {
+		if res.StatusCode != http.StatusOK || !bytes.Equal(b, payload) {
 			t.Fatalf("node 2 after node 1 was cut off mid-fetch: %d, %d bytes", res.StatusCode, len(b))
 		}
 		// About 25 seconds of keepalives, then the upstream's delay.
