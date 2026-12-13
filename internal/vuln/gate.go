@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -54,7 +55,22 @@ type Options struct {
 	ArchiveTempDir string
 	// OpenBlob reads a stored blob, for archive scans.
 	OpenBlob func(ctx context.Context, digest string, size int64) (io.ReadCloser, error)
-	Logger   *slog.Logger
+	// Blocked, if set, runs for a blocked download in the transaction that records it in the event log, so what
+	// it writes (the webhook outbox) is committed exactly when the event is.
+	Blocked func(ctx context.Context, tx pgx.Tx, b BlockedDownload) error
+	Logger  *slog.Logger
+}
+
+// BlockedDownload describes a download the gate refused.
+type BlockedDownload struct {
+	Repository string
+	Path       string
+	Digest     string
+	PURL       string
+	Severity   string
+	Advisories []string
+	Rules      []string
+	Actor      string
 }
 
 // Gate checks downloads against advisories and policies.
@@ -342,7 +358,7 @@ func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string
 		return "", false
 	}
 	if r.Method != http.MethodHead { // a HEAD downloads nothing; recording it would only grow the event log
-		g.record(r, d)
+		g.record(r, d, digest)
 	}
 	if !d.Blocked {
 		metrics.VulnDecisions.WithLabelValues(rp.Name, "reported").Inc()
@@ -359,7 +375,7 @@ func (g *Gate) Verdict(r *http.Request, rp *repo.Repository, path, digest string
 }
 
 // record logs a failed check in vuln_events, in the background.
-func (g *Gate) record(r *http.Request, d *Decision) {
+func (g *Gate) record(r *http.Request, d *Decision, digest string) {
 	actor, ip := "", ""
 	if g.opts.Actor != nil {
 		actor, ip = g.opts.Actor(r)
@@ -393,12 +409,24 @@ func (g *Gate) record(r *http.Request, d *Decision) {
 	if d.Package != nil {
 		purl = d.Package.PURL
 	}
+	// A blocked download changes nothing, so there is no transaction to join: the event is recorded after the
+	// answer, in a transaction of its own that also queues its webhook deliveries (Blocked).
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := g.store.pool.Exec(ctx, `INSERT INTO vuln_events (repository, path, purl, outcome, severity,
-			advisories, rules, actor, ip) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, d.Repository, d.Path, purl,
-			outcome, sev, nonNil(advisories), nonNil(rules), actor, ip); err != nil {
+		err := pgx.BeginFunc(ctx, g.store.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO vuln_events (repository, path, purl, outcome, severity,
+				advisories, rules, actor, ip) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, d.Repository, d.Path, purl,
+				outcome, sev, nonNil(advisories), nonNil(rules), actor, ip); err != nil {
+				return err
+			}
+			if d.Blocked && g.opts.Blocked != nil {
+				return g.opts.Blocked(ctx, tx, BlockedDownload{Repository: d.Repository, Path: d.Path, Digest: digest, PURL: purl,
+					Severity: sev, Advisories: nonNil(advisories), Rules: nonNil(rules), Actor: actor})
+			}
+			return nil
+		})
+		if err != nil {
 			g.opts.Logger.Warn("record vulnerability event", "err", err)
 		}
 	}()

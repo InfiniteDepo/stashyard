@@ -133,6 +133,12 @@ var (
 		Help: "Exports of files to export targets run on this node by result (succeeded, skipped, retry, failed, released, lease_lost).",
 	}, []string{"result"})
 
+	// WebhookDeliveries counts webhook delivery attempts on this node (docs/how-to/webhooks.md).
+	WebhookDeliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "webhook_deliveries_total",
+		Help: "Webhook delivery attempts made on this node by result (succeeded, retry, failed, released, lease_lost).",
+	}, []string{"result"})
+
 	// VulnDecisions counts vulnerability gate decisions on downloads.
 	VulnDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "vuln_gate_decisions_total",
@@ -181,6 +187,6 @@ var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	StorageOps, StorageDuration, StorageWrittenBytes,
-	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, VulnDecisions, VulnUnplaced,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
 }

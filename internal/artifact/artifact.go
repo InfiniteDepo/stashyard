@@ -109,6 +109,10 @@ type Change struct {
 	Digest      string
 	Size        int64
 	ContentType string
+	// Overwritten is set when new content replaced content already at the path.
+	Overwritten bool
+	// UploadedBy names who stored the new content, when known.
+	UploadedBy string
 }
 
 // Hook sees every artifact change. InTx runs inside the transaction that commits it, so what it writes commits or
@@ -120,6 +124,26 @@ type Hook interface {
 
 // SetHook sets the hook that sees every change. Call it before serving.
 func (s *Store) SetHook(h Hook) { s.hook = h }
+
+// Hooks is a Hook that runs several hooks in order: in the transaction, the first error rolls the change back.
+type Hooks []Hook
+
+// InTx implements Hook.
+func (hs Hooks) InTx(ctx context.Context, tx pgx.Tx, c Change) error {
+	for _, h := range hs {
+		if err := h.InTx(ctx, tx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Committed implements Hook.
+func (hs Hooks) Committed() {
+	for _, h := range hs {
+		h.Committed()
+	}
+}
 
 // NewStore returns a Store.
 func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
@@ -219,9 +243,11 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 				uploaded_by = excluded.uploaded_by, updated_at = now()
 				WHERE NOT artifacts.legal_hold AND artifacts.release_refs = 0`
 		}
-		row := tx.QueryRow(ctx, q+" RETURNING "+columns, repoID, path, digest, size, opts.ContentType, opts.Metadata,
-			purl, licenses, pkg.PublishedAt, opts.UploadedBy)
-		got, err := scan(row)
+		// xmax is set on a row the upsert updated rather than inserted: the content was overwritten.
+		var overwritten bool
+		row := tx.QueryRow(ctx, q+" RETURNING "+columns+", xmax <> 0", repoID, path, digest, size, opts.ContentType,
+			opts.Metadata, purl, licenses, pkg.PublishedAt, opts.UploadedBy)
+		got, err := scan(row, &overwritten)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: %s", ErrExists, path)
 		}
@@ -254,7 +280,7 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		}
 		if s.hook != nil {
 			return s.hook.InTx(ctx, tx, Change{RepositoryID: repoID, Path: path, Digest: got.Digest, Size: got.Size,
-				ContentType: got.ContentType})
+				ContentType: got.ContentType, Overwritten: overwritten, UploadedBy: got.UploadedBy})
 		}
 		return nil
 	})
