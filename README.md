@@ -67,7 +67,7 @@ Requires Go (the version in `go.mod`), Node.js 22 for the portal and, for `make 
 
 ```sh
 make build             # bin/stashyard, with the portal built in (make build-go skips the portal)
-make dev               # portal dev server with hot reload on :5173 (needs a node on :8080: make run)
+make dev               # node on :8080 and portal on :5173, both with hot reload (configured as for make run)
 make test              # unit tests with the race detector (integration tests skip without services)
 make test-integration  # start PostgreSQL, Garage (S3) and Azurite in containers, run every test (with the
                        # Gherkin features in test/bdd/features and the authorization matrix over every route)
