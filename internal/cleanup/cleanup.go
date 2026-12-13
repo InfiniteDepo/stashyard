@@ -121,7 +121,9 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 // load reads the artifacts of the repository, ordered by id: every one, or those at paths if it is not nil.
 func load(ctx context.Context, q db.Conn, repoID int64, paths []string) ([]Item, error) {
 	rows, err := q.Query(ctx, `SELECT id, path, blob_digest, size, updated_at, last_downloaded_at, coalesce(purl, ''),
-		legal_hold, release_refs > 0, CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts
+		legal_hold, release_refs > 0, release_refs > 0 AND NOT EXISTS (SELECT 1 FROM virtual_release_artifacts v
+			WHERE v.repository_id = artifacts.repository_id AND v.path = artifacts.path),
+		CASE WHEN metadata = '{}' THEN NULL ELSE metadata END FROM artifacts
 		WHERE repository_id = $1 AND ($2::text[] IS NULL OR path = ANY($2)) ORDER BY id`, repoID, paths)
 	if err != nil {
 		return nil, err
@@ -130,7 +132,7 @@ func load(ctx context.Context, q db.Conn, repoID int64, paths []string) ([]Item,
 	var items []Item
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold, &it.InRelease, &it.Meta); err != nil {
+		if err := rows.Scan(&it.ID, &it.Path, &it.Digest, &it.Size, &it.Updated, &it.LastDownloaded, &it.PURL, &it.Hold, &it.InRelease, &it.InBuild, &it.Meta); err != nil {
 			return nil, err
 		}
 		items = append(items, it)
@@ -145,7 +147,10 @@ func (s *Service) plan(ctx context.Context, q db.Conn, rp *repo.Repository, p *r
 	}
 	external := map[int64]string{}
 	for _, it := range items {
-		if it.InRelease {
+		switch {
+		case it.InBuild:
+			external[it.ID] = ProtectBuild
+		case it.InRelease:
 			external[it.ID] = ProtectRelease
 		}
 	}

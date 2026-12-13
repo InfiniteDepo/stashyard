@@ -27,6 +27,8 @@ const (
 	ProtectNewest    = "newestVersion"
 	// ProtectRelease keeps artifacts referenced by a virtual repository release.
 	ProtectRelease = "virtualRelease"
+	// ProtectBuild keeps artifacts a build produced (and no release references).
+	ProtectBuild = "build"
 )
 
 // Item is an artifact as the planner sees it.
@@ -39,8 +41,10 @@ type Item struct {
 	LastDownloaded *time.Time `json:"lastDownloadedAt,omitempty"`
 	PURL           string     `json:"purl,omitempty"`
 	Hold           bool       `json:"-"`
-	// InRelease is set for artifacts a virtual repository release references.
+	// InRelease is set for artifacts a virtual repository release or a build references.
 	InRelease bool `json:"-"`
+	// InBuild is set for those only builds reference.
+	InBuild bool `json:"-"`
 	// Meta is the artifact's metadata, for format planners.
 	Meta json.RawMessage `json:"-"`
 }
