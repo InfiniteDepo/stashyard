@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -256,12 +257,40 @@ func parseFiles(t *testing.T, out string) []file {
 // proxy log
 
 type logEntry struct {
-	Seq    int64  `json:"seq"`
-	Method string `json:"method"`
-	Host   string `json:"host"`
-	Path   string `json:"path"`
-	Status int    `json:"status"`
-	Cut    bool   `json:"cut"`
+	Seq      int64     `json:"seq"`
+	Start    time.Time `json:"start"`
+	End      time.Time `json:"end"`
+	Method   string    `json:"method"`
+	Host     string    `json:"host"`
+	Path     string    `json:"path"`
+	Status   int       `json:"status"`
+	Cut      bool      `json:"cut"`
+	Error    string    `json:"error"`
+	Length   int64     `json:"length"`
+	Bytes    int64     `json:"bytes"`
+	Complete bool      `json:"complete"`
+}
+
+// failed reports why a forwarded request did not deliver a whole response, or "": an error (such as Stashyard
+// cancelling it at its upstream timeout), an error status, or a body that ended short (a stall Stashyard aborted
+// to resume with a Range request).
+func (e logEntry) failed() string {
+	switch {
+	case e.Error != "":
+		return fmt.Sprintf("HTTP %d, %s", e.Status, e.Error)
+	case e.Status == 429 || e.Status >= 500:
+		return fmt.Sprintf("HTTP %d", e.Status)
+	case e.Method == http.MethodHead || e.Status < 200 || e.Status > 299:
+		return ""
+	case !e.Complete || (e.Length >= 0 && e.Bytes < e.Length):
+		return fmt.Sprintf("HTTP %d, body ended after %d of %d bytes", e.Status, e.Bytes, e.Length)
+	}
+	return ""
+}
+
+func (e logEntry) String() string {
+	return fmt.Sprintf("#%d %s %s%s %d, %s to %s, %d/%d bytes, complete=%t, error=%q", e.Seq, e.Method, e.Host, e.Path,
+		e.Status, e.Start.Format(time.RFC3339Nano), e.End.Format(time.RFC3339Nano), e.Bytes, e.Length, e.Complete, e.Error)
 }
 
 func proxyLog(t *testing.T, since int64) []logEntry {
@@ -284,13 +313,61 @@ func proxySeq(t *testing.T) int64 {
 // revalidate tags with it).
 func upstreamHits(t *testing.T, since int64, suffix string) int {
 	t.Helper()
-	n := 0
+	return len(upstreamRequests(t, since, suffix))
+}
+
+// upstreamRequests returns the requests upstreamHits counts, in the order they started.
+func upstreamRequests(t *testing.T, since int64, suffix string) []logEntry {
+	t.Helper()
+	var out []logEntry
 	for _, e := range proxyLog(t, since) {
 		if (e.Method == http.MethodGet || e.Method == http.MethodHead) && !e.Cut && strings.HasSuffix(e.Path, suffix) {
-			n++
+			out = append(out, e)
 		}
 	}
-	return n
+	slices.SortStableFunc(out, func(a, b logEntry) int { return a.Start.Compare(b.Start) })
+	return out
+}
+
+// retryGrace allows for the proxy noticing that Stashyard dropped a request a little after Stashyard sent its retry.
+// Stashyard backs off at least 250ms before one.
+const retryGrace = time.Second
+
+// upstreamOnce checks that the upstream was asked for suffix once since seq (see singleFetch), and logs the retries
+// it allowed.
+func upstreamOnce(t *testing.T, since int64, suffix, what string) {
+	t.Helper()
+	reqs := upstreamRequests(t, since, suffix)
+	retries, err := singleFetch(reqs)
+	for _, r := range retries {
+		t.Logf("upstream asked again for %s after a failed attempt, a retry: %s", suffix, r)
+	}
+	if err != nil {
+		for _, e := range reqs {
+			t.Logf("upstream request: %v", e)
+		}
+		t.Errorf("%s%s: %v", suffix, what, err)
+	}
+}
+
+// singleFetch checks requests for one file, in the order they started, for one fetch from the upstream. Further
+// requests are Stashyard's retries, and allowed, only if each follows a request that failed (an error, an error
+// status or a short body; see logEntry.failed) and had ended when it started. Two requests with no failure between
+// them, such as two that start together, mean two fetches of one file: the single-flight violation it reports.
+func singleFetch(reqs []logEntry) (retries []string, err error) {
+	if len(reqs) == 0 {
+		return nil, errors.New("upstream asked 0 times, want 1")
+	}
+	for i := 1; i < len(reqs); i++ {
+		prev, cur := reqs[i-1], reqs[i]
+		why := prev.failed()
+		if why == "" || prev.End.IsZero() || prev.End.After(cur.Start.Add(retryGrace)) {
+			return retries, fmt.Errorf("upstream asked %d times, want 1: request #%d started while #%d had not failed",
+				len(reqs), cur.Seq, prev.Seq)
+		}
+		retries = append(retries, fmt.Sprintf("#%d after #%d (%s)", cur.Seq, prev.Seq, why))
+	}
+	return retries, nil
 }
 
 func cut(t *testing.T, hosts []string) {
@@ -436,7 +513,8 @@ func artifacts(t *testing.T, repo string) map[string]bool {
 	}
 }
 
-// singleFlight: 10 clients ask two nodes at once for a file no node has cached; the upstream is asked once.
+// singleFlight: 10 clients ask two nodes at once for a file no node has cached; the upstream is asked once (and
+// again only to retry a failed attempt).
 func singleFlight(t *testing.T, f *format, p pkg) {
 	repo := "sf-" + f.name + "-" + run
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
@@ -460,9 +538,7 @@ func singleFlight(t *testing.T, f *format, p pkg) {
 			t.Errorf("client %d got different bytes", i)
 		}
 	}
-	if n := upstreamHits(t, since, suffix); n != 1 {
-		t.Errorf("upstream asked %d times for %s, want 1", n, suffix)
-	}
+	upstreamOnce(t, since, suffix, "")
 }
 
 // metadataRefresh: within the metadata TTL the upstream is not asked again; after it, it is.
@@ -479,8 +555,9 @@ func metadataRefresh(t *testing.T, f *format, p pkg) {
 			t.Fatalf("metadata: %d %.200s", code, b)
 		}
 	}
-	if n := upstreamHits(t, since, suffix); n != 1 {
-		t.Fatalf("upstream asked %d times for %s within the TTL, want 1", n, suffix)
+	upstreamOnce(t, since, suffix, " within the TTL")
+	if t.Failed() {
+		t.FailNow()
 	}
 	time.Sleep(4 * time.Second)
 	deadline := time.Now().Add(15 * time.Second)
