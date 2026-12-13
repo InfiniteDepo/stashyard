@@ -15,7 +15,7 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-DEBIAN=debian:bookworm-slim
+DEBIAN=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -37,7 +37,7 @@ if live; then
 	CLIENT=$DEBIAN PACKAGES="curl ca-certificates"
 else
 	curl -fsS -H "Authorization: Bearer $TOKEN" -o "$WORK/upstream.gpg" "$API/apt/apt-upstream/key.gpg"
-	CLIENT=buildpack-deps:bookworm-curl PACKAGES=jq
+	CLIENT=buildpack-deps:bookworm-curl@sha256:47829a8a72a39ce95fd43d0676572a3e6b7488caa2d6cadae9fe90b0ff77e755 PACKAGES=jq
 	echo "== seed the upstream with jq 1.6-2.1"
 	if ! curl -fsS -H "Authorization: Bearer $TOKEN" "$API/apt/apt-upstream/dists/bookworm/main/binary-amd64/Packages.gz" 2>/dev/null |
 		gunzip | grep -q "^Filename: .*/jq_1.6-2.1_all.deb$"; then

@@ -34,7 +34,7 @@ Every behavior change comes with tests in the layer that matches it (requirement
 
 | Layer | Where | Run with |
 | --- | --- | --- |
-| Static checks | gofmt, `go vet`, golangci-lint, license headers, tsc, ESLint, Prettier | `make check` |
+| Static checks | gofmt, `go vet`, golangci-lint, license headers, image pins, tsc, ESLint, Prettier | `make check` |
 | Known vulnerabilities | govulncheck for the Go module, pip-audit for the Python tooling (also nightly) | `make vulncheck`, `make pip-audit` |
 | Unit tests | `*_test.go` next to the code; `web/src/**/*.test.ts(x)` (Vitest) | `make test`, `make web-check` |
 | Integration | the same Go tests with PostgreSQL, Garage (S3), Azurite, OpenLDAP and Mailpit in containers | `make test-integration` |
@@ -50,6 +50,27 @@ Every behavior change comes with tests in the layer that matches it (requirement
 
 Integration tests skip when their service is not configured, so `make test` works without Docker. CI runs all of
 these on every pull request; the integration job also requires 80% total coverage.
+
+### Container images in tests and CI
+
+The images that `test/clients`, `test/live` and `.github/workflows` pull are pinned by digest, with the tag kept
+alongside for readability: `node:22-bookworm-slim@sha256:<digest>`. `scripts/check-image-pins.sh` (`make
+image-pins`, and the static checks in CI) fails on an image named by tag alone. A test that pulls a tag on purpose,
+such as an image it fetches through Stashyard, marks the line with the comment `image-pin: tag`.
+
+To bump an image, take the digest of its multi-arch index, not of one platform's manifest, so the pin works on
+every architecture:
+
+```sh
+docker buildx imagetools inspect node:22-bookworm-slim --format '{{json .Manifest}}' | jq -r .digest
+```
+
+Without buildx, ask the registry: get an anonymous pull token (for Docker Hub,
+`https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull`), then `HEAD
+https://registry-1.docker.io/v2/library/node/manifests/22-bookworm-slim` with `Accept:
+application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json`; the digest is
+the `Docker-Content-Digest` header. Replace the digest after the `@` everywhere the image appears (`git grep
+node:22-bookworm-slim@`), keep or update the tag in front of it, and run the client tests that use it.
 
 ## Known vulnerabilities in our dependencies
 
@@ -103,7 +124,12 @@ fails when one is missing. Nothing outside the package lists formats. It ships:
   `clients-live` matrix, with its remote built by `remote_of` from `test/clients/upstream.sh`. What only a live
   upstream can show stays in the live run, and the script says so: Terraform providers through a remote (Terraform
   cannot name a provider on the fake upstream's host:port), the Go checksum database, Composer's GitHub archives;
-- live packages in `test/live/packages.json` for the live upstream tests;
+- live packages in `test/live/packages.json` for the live upstream tests. Where the format's upstream publishes one
+  checksum per package, its pull-request packages pin it (`sha1`, `sha256`, `sha512`, `md5` or `h1`, whichever
+  the format compares): pull-request runs compare with the pin instead of asking the upstream (which rate-limits
+  the CI runners), and the nightly full set checks that the upstream still publishes it. Write or refresh the pins
+  with `go test -tags live -count=1 -run TestPins ./test/live -update` (no stack needed; Docker for apt and rpm,
+  whose keyrings come from images), then check them against the artifacts' bytes;
 - a row per new route in the authorization matrix, and fuzz targets for any parser it adds.
 
 ## Coding style

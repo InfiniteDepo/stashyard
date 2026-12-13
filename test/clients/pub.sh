@@ -12,7 +12,7 @@ set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
-DART=dart:3.14
+DART=dart:3.14@sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222
 
 repo() {
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \

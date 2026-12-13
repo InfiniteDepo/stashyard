@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -18,13 +19,15 @@ import (
 )
 
 const exportUsage = `  export [-only users,groups,...] [-format yaml|json] [-o <file>]
-                                  Users, service accounts, groups, repositories, permission targets and
-                                  ciTrust rules as one configuration-as-code document, without secrets
+                                  Users, service accounts, groups, repositories, permission targets, ciTrust
+                                  rules and artifact properties as one configuration-as-code document,
+                                  without secrets
   import -f <document.yaml|json>  Create or replace the document's objects (as stashyard apply)
 `
 
 // exportSections are the document's sections in the order an export writes them.
-var exportSections = []string{"users", "serviceAccounts", "groups", "repositories", "permissions", "ciTrust"}
+var exportSections = []string{"users", "serviceAccounts", "groups", "repositories", "permissions", "ciTrust",
+	"artifactProperties"}
 
 // adminExport runs stashyard admin export: everything configuration as code can apply, read through the REST API.
 // It carries no secret: no password or password hash, API key or upstream password (the API returns none).
@@ -163,6 +166,16 @@ func adminExport(ctx context.Context, args []string, stdout, stderr io.Writer, l
 		}
 	}
 
+	if want("artifactProperties") {
+		props, err := exportProperties(ctx, c)
+		if err != nil {
+			return err
+		}
+		if err := section("artifactProperties", props); err != nil {
+			return err
+		}
+	}
+
 	w := stdout
 	if *output != "" {
 		f, err := os.Create(*output) //nolint:gosec // G304: the user names the file.
@@ -207,4 +220,48 @@ func pick(m map[string]any, fields map[string]string) map[string]any {
 		}
 	}
 	return out
+}
+
+// exportProperties reads the properties of every artifact that has some, in every local and remote repository.
+func exportProperties(ctx context.Context, c *client) ([]map[string]any, error) {
+	var repos struct {
+		Repositories []struct {
+			Name string `json:"name"`
+			Kind string `json:"kind"`
+		} `json:"repositories"`
+	}
+	if err := c.do(ctx, "GET", "/api/v1/repositories", nil, &repos, nil); err != nil {
+		return nil, err
+	}
+	out := []map[string]any{}
+	for _, r := range repos.Repositories {
+		if r.Kind == "virtual" {
+			continue
+		}
+		after := ""
+		for {
+			var page struct {
+				Items []struct {
+					Path       string            `json:"path"`
+					Properties map[string]string `json:"properties"`
+				} `json:"items"`
+				Next string `json:"next"`
+			}
+			q := url.Values{"limit": {"1000"}}
+			if after != "" {
+				q.Set("after", after)
+			}
+			if err := c.do(ctx, "GET", "/api/v1/repositories/"+url.PathEscape(r.Name)+"/properties?"+q.Encode(), nil, &page, nil); err != nil {
+				return nil, err
+			}
+			for _, it := range page.Items {
+				out = append(out, map[string]any{"repository": r.Name, "path": it.Path, "properties": it.Properties})
+			}
+			if page.Next == "" {
+				break
+			}
+			after = page.Next
+		}
+	}
+	return out, nil
 }

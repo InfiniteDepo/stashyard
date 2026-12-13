@@ -15,7 +15,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Page | What it does | Who sees it |
 | --- | --- | --- |
 | Home | Repositories you can read, and search | everyone |
-| Search | Artifacts whose path or package URL contains the text, across the repositories you can read | everyone |
+| Search | Artifacts whose path or package URL contains the text, or that have a property, across the repositories you can read | everyone |
 | Repositories | List, create, edit and delete repositories, including their vulnerability policy | list: everyone; changes: admins |
 | Repository → Browse | Folders and files, with size, count and last change | readers |
 | Repository → Set me up | Copy-paste snippets for the repository's clients, with the server's public URL | readers |
@@ -23,7 +23,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Repository → Security | Vulnerability findings, blocked downloads and the SBOM | readers |
 | Repository → Cleanup | Edit the rules, preview what they would delete, run them now | repository managers |
 | Repository → Trash | Deleted artifacts; restore or purge | repository managers |
-| Artifact | Metadata, size, downloads, uploader, package URL, licenses, findings, SBOM of the version and of the package, legal hold, download link | readers |
+| Artifact | Metadata, size, downloads, uploader, package URL, licenses, [properties](properties.md), findings, SBOM of the version and of the package, legal hold, download link | readers; editing properties needs `annotate` |
 | Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
 | Security | Blocked downloads per day over the last 7, 30 or 90 days (a chart, with the same numbers in a table; admins), advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |

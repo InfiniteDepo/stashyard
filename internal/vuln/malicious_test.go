@@ -197,7 +197,7 @@ func TestMaliciousInReports(t *testing.T) {
 		{Path: "clean/-/clean-1.0.0.tgz", PURL: "pkg:npm/clean@1.0.0", Digest: "sha256:cc", Status: StatusClean},
 	}
 	var buf bytes.Buffer
-	if err := WriteReportCSV(&buf, rows); err != nil {
+	if err := writeReportCSV(&buf, rowsOf(rows)); err != nil {
 		t.Fatal(err)
 	}
 	records, err := csv.NewReader(&buf).ReadAll()
@@ -218,7 +218,7 @@ func TestMaliciousInReports(t *testing.T) {
 			Properties []struct{ Name, Value string }
 		}
 	}
-	roundTrip(t, cycloneDX(rp, "", rows, "2026-12-01T00:00:00Z"), &cdx)
+	decodeWritten(t, func(j *jsonWriter) error { return writeCycloneDX(j, rp, rowsOf(rows), "", "2026-12-01T00:00:00Z") }, &cdx)
 	if len(cdx.Vulnerabilities) != 2 {
 		t.Fatalf("cyclonedx = %+v", cdx)
 	}
@@ -236,7 +236,7 @@ func TestMaliciousInReports(t *testing.T) {
 			Annotations  []struct{ AnnotationType, Annotator, AnnotationDate, Comment string }
 		}
 	}
-	roundTrip(t, spdxDoc(rp, "", rows, "2026-12-01T00:00:00Z"), &spdx)
+	decodeWritten(t, func(j *jsonWriter) error { return writeSPDX(j, rp, rowsOf(rows), "", "2026-12-01T00:00:00Z") }, &spdx)
 	p := spdx.Packages[0]
 	if len(p.ExternalRefs) != 2 || p.ExternalRefs[1].ReferenceCategory != "SECURITY" || p.ExternalRefs[1].ReferenceType != "advisory" ||
 		p.ExternalRefs[1].ReferenceLocator != "https://osv.dev/vulnerability/MAL-2026-1234" || len(p.Annotations) != 1 ||
@@ -252,13 +252,26 @@ func TestMaliciousInReports(t *testing.T) {
 	}
 }
 
-func roundTrip(t *testing.T, in, out any) {
+// rowsOf yields rows, as a report reads them from the database.
+func rowsOf(rows []ReportRow) rowSource {
+	return func(fn func(*ReportRow) error) error {
+		for i := range rows {
+			if err := fn(&rows[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// decodeWritten decodes the JSON document write streams.
+func decodeWritten(t *testing.T, write func(*jsonWriter) error, out any) {
 	t.Helper()
-	b, err := json.Marshal(in)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := write(&jsonWriter{w: &buf}); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, out); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(buf.Bytes(), out); err != nil {
+		t.Fatalf("%v:\n%s", err, buf.Bytes())
 	}
 }

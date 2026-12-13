@@ -14,7 +14,8 @@ API=${STASHYARD_URL:-http://localhost:8080}
 HOST=${API#http://}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 PASSWORD=${STASHYARD_ADMIN_PASSWORD:-local-dev-password}
-ORAS=ghcr.io/oras-project/oras:v1.3.6
+ORAS=ghcr.io/oras-project/oras:v1.3.6@sha256:9cfb578be975b762fd898b9d004243d8003aeb807a3e15b2ed212cdd1326c9eb
+BUSYBOX=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 
 repo() {
 	code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
@@ -26,13 +27,13 @@ repo '{"name":"oras-local","format":"docker","kind":"local"}'
 REMOTE=$(remote_of docker oras-upstream https://ghcr.io "")
 repo "{\"name\":\"oras-remote\",\"format\":\"docker\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"oras","format":"docker","kind":"virtual","virtual":{"members":["oras-local","oras-remote"]}}'
-if live; then UPIMG=containerd/busybox:1.36; else UPIMG=oras-upstream/containerd/busybox:1.36; fi
+if live; then UPIMG=containerd/busybox:1.36; else UPIMG=oras-upstream/containerd/busybox:1.36; fi # image-pin: tag, pulled through Stashyard
 
 if ! live; then
 	echo "== seed the upstream with containerd/busybox:1.36"
-	docker pull -q busybox:1.36 >/dev/null
+	docker pull -q "$BUSYBOX" >/dev/null
 	echo "$PASSWORD" | docker login "$HOST" -u admin --password-stdin >/dev/null
-	docker tag busybox:1.36 "$HOST/oras-upstream/containerd/busybox:1.36"
+	docker tag "$BUSYBOX" "$HOST/oras-upstream/containerd/busybox:1.36"
 	docker push -q "$HOST/oras-upstream/containerd/busybox:1.36" >/dev/null
 	docker rmi -f "$HOST/oras-upstream/containerd/busybox:1.36" >/dev/null
 	docker logout "$HOST" >/dev/null

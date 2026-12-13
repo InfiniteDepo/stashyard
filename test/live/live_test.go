@@ -10,6 +10,12 @@
 //	go test -tags live -count=1 -timeout 60m -v ./test/live/...
 //
 // STASHYARD_LIVE_SET=full runs every package in packages.json (nightly); the default runs those marked "pr".
+// A pinned package's checksum ("sha1", "sha256", ... in packages.json) is what its files are compared with, except in
+// the full set, which also asks the upstream and fails when it no longer publishes the pin (expectedSum). Refresh
+// the pins, with no stack, with:
+//
+//	go test -tags live -count=1 -run TestPins ./test/live -update
+//
 // STASHYARD_LIVE_FORMATS limits the run to some formats (comma-separated: npm, pypi, maven, docker, and those the
 // formats_*_test.go files register).
 package live
@@ -58,9 +64,9 @@ var (
 )
 
 const (
-	nodeImage   = "node:22-bookworm-slim"
-	pythonImage = "python:3.13-slim"
-	mavenImage  = "maven:3-eclipse-temurin-21"
+	nodeImage   = "node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
+	pythonImage = "python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+	mavenImage  = "maven:3-eclipse-temurin-21@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c" // 3-eclipse-temurin-21
 	// advisoryWait bounds the wait for the advisory feeds' first import, which starts with the stack.
 	advisoryWait = 20 * time.Minute
 	// cacheTTL is the metadata TTL of the remotes the packages are installed through.
@@ -78,6 +84,18 @@ type pkg struct {
 	// FileHosts are the remote's fileHosts, for upstreams that serve files from another host (Helm charts on GitHub).
 	FileHosts []string `json:"fileHosts"`
 	PR        bool     `json:"pr"`
+	// SHA1, SHA256, SHA512, MD5 and H1 pin the checksum the format's verify compares, as the upstream publishes it
+	// (a format pins one, its format.pin): outside the full set it is not asked again (expectedSum).
+	SHA1   string `json:"sha1"`
+	SHA256 string `json:"sha256"`
+	SHA512 string `json:"sha512"`
+	MD5    string `json:"md5"`
+	H1     string `json:"h1"`
+}
+
+// sum returns p's pin of field (one of pinFields), "" when it has none.
+func (p pkg) sum(field string) string {
+	return map[string]string{"sha1": p.SHA1, "sha256": p.SHA256, "sha512": p.SHA512, "md5": p.MD5, "h1": p.H1}[field]
 }
 
 type vulnerable struct {
@@ -125,8 +143,13 @@ type format struct {
 	// install installs p with the real client from a clean state through repository repo, and returns the files of p
 	// itself that it downloaded.
 	install func(t *testing.T, repo string, p pkg) []file
-	// verify checks the files against the checksums the upstream publishes, fetched directly.
+	// verify checks the files against the checksums the upstream publishes, fetched directly, or their pins.
 	verify func(t *testing.T, p pkg, files []file)
+	// pin is the packages.json field (one of pinFields) that pins the checksum verify compares, for the formats whose
+	// upstream publishes one checksum per package (upstreamSum); "" for the others.
+	pin string
+	// upstreamSum fetches the checksum the upstream publishes for p's file, the one pin pins.
+	upstreamSum func(t *testing.T, p pkg) string
 	// fileURL returns the URL of p's main file in repo and the suffix of its upstream path, for single-flight.
 	fileURL func(t *testing.T, repo string, p pkg) (string, string)
 	// metadataURL returns the URL of p's mutable metadata in repo and the suffix of its upstream path; nil for a
@@ -161,6 +184,18 @@ func loadPackages(t *testing.T) packageList {
 		l.lists[name] = list
 	}
 	return l
+}
+
+// check checks got, the checksum of p's file what, against p's pin or the upstream's (checkSum).
+func (f *format) check(t *testing.T, p pkg, what, got string) {
+	t.Helper()
+	upstream := func() string {
+		// Fetched once per run: verify runs for each install.
+		return remember("sum|"+f.name+"|"+p.Upstream+"|"+p.Name+"@"+p.Version+"|"+p.Classifier, func() string { return f.upstreamSum(t, p) })
+	}
+	if err := checkSum(set == "full", f.pin, p.sum(f.pin), upstream, what, got); err != nil {
+		t.Error(err)
+	}
 }
 
 // kind is the format of f's repositories.
@@ -255,6 +290,7 @@ func upstreamResponse(t *testing.T, method, u string, body io.Reader, hdr map[st
 	if local(u) {
 		t.Fatalf("upstreamDo %s: Stashyard's answers are asserted and never retried; use stashyardDo", u)
 	}
+	t.Logf("asking the upstream directly: %s %s", method, u)
 	return upstreamRetrier{client: client, logf: t.Logf}.do(newRequest(t, method, u, body, hdr))
 }
 
@@ -462,24 +498,7 @@ func TestLive(t *testing.T) {
 		t.Fatal("the recording proxy is not running: start the stack with test/live/docker-compose.live.yml")
 	}
 	l := loadPackages(t)
-	all := map[string]struct {
-		f    *format
-		pkgs []pkg
-	}{
-		"npm":    {npmFormat(), l.Npm},
-		"pypi":   {pypiFormat(), l.PyPI},
-		"maven":  {mavenFormat(), l.Maven},
-		"docker": {dockerFormat(), l.Docker},
-	}
-	for name, e := range formatsB(t) {
-		all[name] = e
-	}
-	for name, mk := range moreFormats {
-		all[name] = struct {
-			f    *format
-			pkgs []pkg
-		}{mk(), l.lists[name]}
-	}
+	all := allFormats(t, l)
 	for name := range strings.SplitSeq(formats, ",") {
 		e, ok := all[name]
 		if !ok {
@@ -503,6 +522,30 @@ func TestLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// formatPkgs is a format and its packages in packages.json.
+type formatPkgs struct {
+	f    *format
+	pkgs []pkg
+}
+
+// allFormats returns every format and its packages, by its key in packages.json.
+func allFormats(t *testing.T, l packageList) map[string]formatPkgs {
+	t.Helper()
+	all := map[string]formatPkgs{
+		"npm":    {npmFormat(), l.Npm},
+		"pypi":   {pypiFormat(), l.PyPI},
+		"maven":  {mavenFormat(), l.Maven},
+		"docker": {dockerFormat(), l.Docker},
+	}
+	for name, e := range formatsB(t) {
+		all[name] = e
+	}
+	for name, mk := range moreFormats {
+		all[name] = formatPkgs{mk(), l.lists[name]}
+	}
+	return all
 }
 
 // installAndCache installs p through a remote and a virtual repository, checks the files against the upstream's
@@ -773,17 +816,22 @@ mkdir /tmp/pack && cd /tmp/pack && npm pack -q "$SPEC" >&2
 sums /tmp/pack/*.tgz`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha512"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		var doc struct {
 			Dist struct {
 				Integrity string `json:"integrity"`
 			} `json:"dist"`
 		}
 		upstreamJSON(t, "https://registry.npmjs.org/"+p.Name+"/"+p.Version, nil, &doc)
-		want, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(doc.Dist.Integrity, "sha512-"))
-		if err != nil || len(files) != 1 || files[0].sha512 != hex.EncodeToString(want) {
-			t.Errorf("%s@%s: tarball sha512 %v, upstream integrity %s", p.Name, p.Version, files, doc.Dist.Integrity)
+		sum, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(doc.Dist.Integrity, "sha512-"))
+		if err != nil || !strings.HasPrefix(doc.Dist.Integrity, "sha512-") {
+			t.Fatalf("%s@%s: upstream integrity %q: %v", p.Name, p.Version, doc.Dist.Integrity, err)
 		}
+		return hex.EncodeToString(sum)
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+"@"+p.Version+" tarball", oneFile(t, p, files).sha512)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		var doc struct {
@@ -940,13 +988,14 @@ mvn -B -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=
 sums ~/.m2/repository/"$JAR"`)
 		return parseFiles(t, out)
 	}
-	f.verify = func(t *testing.T, p pkg, files []file) {
+	f.pin = "sha1"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
 		dir, name := mavenPath(p)
-		code, _, b := upstreamDo(t, "GET", mavenUpstream(p)+"/"+dir+"/"+name+".sha1", nil, nil)
-		want := strings.Fields(string(b) + " ")[0]
-		if code != 200 || len(files) != 1 || files[0].sha1 != want {
-			t.Errorf("%s: sha1 %v, upstream %d %q", name, files, code, want)
-		}
+		return strings.Fields(string(upstreamGet(t, mavenUpstream(p)+"/"+dir+"/"+name+".sha1")) + " ")[0]
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		_, name := mavenPath(p)
+		f.check(t, p, name, oneFile(t, p, files).sha1)
 	}
 	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		dir, name := mavenPath(p)

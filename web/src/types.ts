@@ -120,6 +120,7 @@ export interface Artifact {
   publishedAt?: string;
   legalHold?: boolean;
   uploadedBy?: string;
+  properties?: Record<string, string>;
 }
 
 export interface TreeEntry {
@@ -166,6 +167,7 @@ export interface Group {
   members: string[];
   ssoMembers?: string[];
   tokenMaxLifetime?: string;
+  tokenDefaultLifetime?: string;
 }
 
 export type Action = "read" | "annotate" | "deploy" | "delete" | "manage" | "scan-exception";

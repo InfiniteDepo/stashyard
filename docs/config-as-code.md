@@ -1,7 +1,7 @@
 # Configuration as code
 
 One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets, keyless
-CI trust rules and the [settings that can change at run time](configuration.md#settings-changed-at-run-time).
+CI trust rules, artifact properties and the [settings that can change at run time](configuration.md#settings-changed-at-run-time).
 Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
 ```sh
@@ -36,6 +36,7 @@ groups:
     members: [alice, ci-publisher]       # members added by hand; SSO members are synced at sign-in
   - name: release-bots
     tokenMaxLifetime: 30d                # API key maximum for members; the largest group value wins
+    tokenDefaultLifetime: 7d             # lifetime of keys created without an expiry; capped at the maximum
 
 serviceAccounts:
   - name: ci-publisher
@@ -85,6 +86,11 @@ ciTrust:
 settings:                                # override the configuration on every node, like the portal does
   vulnerabilityPolicy: {mode: block, severities: [critical, high]}
   tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: false}
+
+artifactProperties:                      # applied last; see properties.md
+  - repository: libs-release
+    path: app/1.0/app.jar
+    properties: {qa: passed, build.number: "42"}   # replaces every property of the artifact
 ```
 
 A user's `source` and `externalId` cannot change, nor can a service account become a user. A new local user has no
@@ -116,7 +122,7 @@ stored one while its name and type stay the same.
 
 ```sh
 stashyard admin export -o stashyard-config.yaml                # users, serviceAccounts, groups, repositories,
-                                                               # permissions and ciTrust
+                                                               # permissions, ciTrust and artifactProperties
 stashyard admin export -only groups,permissions -format json   # some sections, as JSON
 stashyard admin import -f stashyard-config.yaml                # create or replace them; idempotent
 ```
@@ -124,7 +130,8 @@ stashyard admin import -f stashyard-config.yaml                # create or repla
 An export holds no secrets: no passwords or password hashes, API keys, sessions or tokens, and no upstream
 passwords. It leaves out what the server sets (creation times, last sign-in, SSO group members). After an import on a
 new server, set the passwords of local users and of remote repositories, and have users create new API keys.
-Importing an export into the server it came from changes nothing.
+Importing an export into the server it came from changes nothing. `artifactProperties` entries for artifacts the
+server does not hold are listed as `skipped` in the result; apply the document again after uploading them.
 
 ## Repositories from the command line
 

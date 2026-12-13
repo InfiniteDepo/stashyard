@@ -1,0 +1,117 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:npm/a@1.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "name": "a",
+      "purl": "pkg:npm/a@1.0.0",
+      "type": "library",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "pkg:npm/a@1.0.1",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "name": "a",
+      "purl": "pkg:npm/a@1.0.1",
+      "type": "library",
+      "version": "1.0.1"
+    },
+    {
+      "bom-ref": "pkg:npm/c@1.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "name": "c",
+      "purl": "pkg:npm/c@1.0.0",
+      "type": "library",
+      "version": "1.0.0"
+    },
+    {
+      "bom-ref": "pkg:npm/d@3.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      ],
+      "name": "d",
+      "purl": "pkg:npm/d@3.0.0",
+      "type": "library",
+      "version": "3.0.0"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "repository:golden",
+      "name": "golden",
+      "type": "application"
+    },
+    "timestamp": "2026-03-04T05:06:07Z",
+    "tools": {
+      "components": [
+        {
+          "name": "stashyard",
+          "type": "application",
+          "version": "1.2.3"
+        }
+      ]
+    }
+  },
+  "specVersion": "1.6",
+  "version": 1,
+  "vulnerabilities": [
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/a@1.0.0"
+        }
+      ],
+      "description": "Prototype \u003cpollution\u003e \u0026 \"escape\"",
+      "id": "CVE-2024-0001",
+      "ratings": [
+        {
+          "score": 9.8,
+          "severity": "critical"
+        }
+      ],
+      "recommendation": "Upgrade to 1.0.1 or 2.0.1",
+      "references": [
+        {
+          "id": "GHSA-aaaa-bbbb-cccc"
+        }
+      ]
+    },
+    {
+      "affects": [
+        {
+          "ref": "pkg:npm/a@1.0.0"
+        },
+        {
+          "ref": "pkg:npm/a@1.0.1"
+        }
+      ],
+      "description": "Low impact",
+      "id": "GHSA-low0-low0-low0",
+      "ratings": [
+        {
+          "score": 2.1,
+          "severity": "low"
+        }
+      ]
+    }
+  ]
+}

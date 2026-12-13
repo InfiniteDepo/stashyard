@@ -1,0 +1,156 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "created": "2026-03-04T05:06:07Z",
+    "creators": [
+      "Tool: stashyard-1.2.3"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentNamespace": "https://stashyard.invalid/spdx/evil//2026-03-04T05:06:07Z",
+  "name": "stashyard-repository-evil",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-1",
+      "annotations": [
+        {
+          "annotationDate": "2026-03-04T05:06:07Z",
+          "annotationType": "OTHER",
+          "annotator": "Tool: stashyard-1.2.3",
+          "comment": "stashyard:malicious: known malicious package (MAL-2026-0001)"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:npm/evil-pkg@1.0.0",
+          "referenceType": "purl"
+        },
+        {
+          "referenceCategory": "SECURITY",
+          "referenceLocator": "https://osv.dev/vulnerability/MAL-2026-0001",
+          "referenceType": "advisory"
+        }
+      ],
+      "filesAnalyzed": false,
+      "name": "evil-pkg",
+      "versionInfo": "1.0.0"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-2",
+      "annotations": [
+        {
+          "annotationDate": "2026-03-04T05:06:07Z",
+          "annotationType": "OTHER",
+          "annotator": "Tool: stashyard-1.2.3",
+          "comment": "stashyard:malicious: known malicious package (MAL-2026-0001)"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:npm/evil-pkg@1.0.1",
+          "referenceType": "purl"
+        },
+        {
+          "referenceCategory": "SECURITY",
+          "referenceLocator": "https://osv.dev/vulnerability/MAL-2026-0001",
+          "referenceType": "advisory"
+        }
+      ],
+      "filesAnalyzed": false,
+      "name": "evil-pkg",
+      "versionInfo": "1.0.1"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-3",
+      "annotations": [
+        {
+          "annotationDate": "2026-03-04T05:06:07Z",
+          "annotationType": "OTHER",
+          "annotator": "Tool: stashyard-1.2.3",
+          "comment": "stashyard:malicious: known malicious package (MAL-2026-0002)"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:npm/other@2.0.0",
+          "referenceType": "purl"
+        },
+        {
+          "referenceCategory": "SECURITY",
+          "referenceLocator": "https://osv.dev/vulnerability/MAL-2026-0002",
+          "referenceType": "advisory"
+        }
+      ],
+      "filesAnalyzed": false,
+      "name": "other",
+      "versionInfo": "2.0.0"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-4",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:npm/safe@1.0.0",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "name": "safe",
+      "versionInfo": "1.0.0"
+    }
+  ],
+  "relationships": [
+    {
+      "relatedSpdxElement": "SPDXRef-Package-1",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-2",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-3",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-4",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    }
+  ],
+  "spdxVersion": "SPDX-2.3"
+}
