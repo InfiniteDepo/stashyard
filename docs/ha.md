@@ -66,7 +66,7 @@ never talk to each other.
 | --- | --- | --- |
 | A node dies or is stopped | Requests in flight on that node fail; everything else continues. | The load balancer stops routing to it (connection errors, `/readyz`). An upload cut off is never committed, so no partial artifact appears; the client retries. A download cut off resumes with a range request through another node. The node's locks are freed when the database drops its sessions, and its jobs are claimed again when their leases expire (at most a minute). A node shut down cleanly first turns `/readyz` false and drains its requests (`server.shutdownTimeout`). |
 | The database restarts or crashes | Requests fail until it accepts connections again, then everything continues; no node restarts. | Broken pooled connections are discarded (a connection idle for over a second is checked before use), and a transaction that failed before its `COMMIT` is run again on a new connection. The notification listener reconnects and empties the caches. `/readyz` is false meanwhile. |
-| The database fails over to a standby | As a restart: requests fail between the demotion and the promotion, then everything continues. Nothing a node acknowledged is lost if the standby was synchronous. | Nodes connect only to a writable server. A connection whose server turned read-only is closed at its first refused write, together with the rest of the pool; the notification listener also checks its server every 5 seconds and moves to the new primary. Advisory locks are only ever taken on a writable server. Reads and transactions that never committed are retried on the new primary. See [Database failover](#database-failover). |
+| The database fails over to a standby | As a restart: requests fail between the demotion and the promotion, then everything continues. Nothing a node acknowledged is lost if the standby was synchronous. | Nodes connect only to a writable server. When a server that turned read-only refuses a write, the pool's connections are dropped; the notification listener also checks its server every 5 seconds and moves to the new primary. Advisory locks are only ever taken on a writable server, and work under a lock whose session ended rolls back. Reads and transactions that never committed are retried on the new primary. See [Database failover](#database-failover). |
 | A network partition between a node and the database | That node's requests fail; other nodes continue. | The node's `/readyz` fails, so the load balancer routes around it. The database drops the node's sessions after about 25 seconds of silence, which frees its locks (other nodes waiting for one proceed then); its jobs are claimed again after their lease. |
 | A network partition between the load balancer and a node | None, beyond requests in flight to it. | The load balancer marks the node down. The node may keep running background jobs, which is harmless: they are coordinated through the database. |
 | The object store is unavailable | Uploads and downloads of content fail; nothing is half-written. | `/readyz` is false on every node. An upload's bytes reach the object store before anything is recorded, so a failed upload commits nothing; its temporary object is removed by garbage collection. A node with a local blob cache still serves the hot blobs it holds. |
@@ -80,15 +80,27 @@ A failover moves the writable primary to a standby. Stashyard follows it on its 
   (`target_session_attrs=read-write`; Stashyard sets it when the URL does not). A URL may list several hosts, and the
   first writable one is used: `postgres://stashyard@db-a.example.org:5432,db-b.example.org:5432/stashyard`. A standby
   is never used, so no write ever reaches one.
-- **It leaves a demoted primary.** When a write is refused because the server is read-only (`SQLSTATE 25006`), that
-  connection and the rest of the pool are dropped, and new connections go to whichever server is now writable. The
-  notification listener checks its server every 5 seconds, so it also moves when a demotion closes no connection.
-  Advisory locks are taken only after checking the server is writable: a demoted primary still grants locks that
-  nodes on the new primary would not see.
+- **It leaves a demoted primary.** When a write is refused because the server is read-only (`SQLSTATE 25006`) and
+  the server reports itself read-only as a whole (`in_hot_standby` or `default_transaction_read_only`, which
+  PostgreSQL 14 and later send to clients whenever they change), the pool's connections are dropped, and new
+  connections go to whichever server is now writable. A write refused only because its own transaction is read-only
+  drops nothing. The notification listener checks its server every 5 seconds, so it also moves when a demotion closes
+  no connection.
+- **Its locks hold only on a writable server, and only while their session lives.** A lock is taken in the same
+  statement that checks the server is writable, and dropped again if it is not: a demoted primary still grants
+  locks that nodes on the new primary would not see. A lock belongs to its database session; when that session ends
+  (a failover, the server restarting, a node cut off), another node can take the lock. Work done under a lock is
+  fenced: each of its transactions checks, as its last statement, that the lock is still held by the same session,
+  and rolls back if not, so a node that lost its lock cannot write over the work of the node that took it. The
+  check and the commit are not one atomic step, so the session ending in the moment between them still lets that
+  one transaction commit; a failover takes far longer than that window.
 - **It retries what is safe.** Idempotent reads, and transactions that failed before their `COMMIT` was sent (the
   connection lost, the server read-only or shutting down), are retried a few times over about a second and a half
   on new connections. A `COMMIT` whose outcome is unknown (the connection lost after it was sent) is never retried:
-  the request fails and the client retries it.
+  the request fails and the client retries it. If the commit did go through, the retried upload finds the same
+  content at the same path and succeeds with the stored artifact, even where overwrites are not allowed; no second
+  event (webhook, export) is recorded. Other content at that path is still refused (`409 Conflict`). Formats that
+  refuse to publish a version twice whatever its content (npm, Helm, Go modules) still refuse such a retry.
 
 What remains the database's job: promoting a standby, and fencing the old primary so it accepts no more writes. Use
 synchronous replication if an acknowledged upload must survive a failover: with asynchronous replication, the last

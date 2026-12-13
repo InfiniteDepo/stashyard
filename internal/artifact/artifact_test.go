@@ -14,6 +14,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestArtifacts(t *testing.T) {
@@ -236,5 +237,71 @@ func TestProperties(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM artifact_properties
 		WHERE artifact_id NOT IN (SELECT id FROM artifacts WHERE path LIKE 'c%')`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("rows left = %d, %v", n, err)
+	}
+}
+
+type countHook struct{ inTx, committed int }
+
+func (h *countHook) InTx(context.Context, pgx.Tx, artifact.Change) error { h.inTx++; return nil }
+func (h *countHook) Committed()                                          { h.committed++ }
+
+// TestPutSameContentAgain: a client that retries an upload whose commit it never saw acknowledged (a failover, a
+// dropped connection) finds it stored. In a repository that does not allow overwrites, the same content at the same
+// path is not a conflict and changes nothing: no event, no usage. Other content is still refused.
+func TestPutSameContentAgain(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	s := artifact.NewStore(pool, blobs, slog.New(slog.DiscardHandler))
+	hook := &countHook{}
+	s.SetHook(hook)
+	var repoID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO repositories (name, format, kind) VALUES ('r', 'generic', 'local') RETURNING id`).Scan(&repoID); err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(content string) *blob.Upload {
+		u, err := blobs.Ingest(ctx, strings.NewReader(content), blob.Expect{Size: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	state := func() (n, size, delta int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*), coalesce(sum(size), 0)::bigint FROM artifacts`).Scan(&n, &size); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT coalesce(sum(artifacts), 0)::bigint FROM repository_usage_delta WHERE repository_id = $1`,
+			repoID).Scan(&delta); err != nil {
+			t.Fatal(err)
+		}
+		return n, size, delta
+	}
+
+	a, err := s.Put(ctx, repoID, "a.txt", ingest("one"), artifact.PutOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n0, size0, delta0 := state()
+	b, err := s.Put(ctx, repoID, "a.txt", ingest("one"), artifact.PutOptions{})
+	if err != nil || b.ID != a.ID || b.Digest != a.Digest {
+		t.Errorf("Put of the same content again = %+v, %v; want the stored %+v", b, err, a)
+	}
+	if _, err := s.Link(ctx, repoID, "a.txt", a.Digest, artifact.PutOptions{}); err != nil {
+		t.Errorf("Link of the same blob again: %v", err)
+	}
+	if n, size, delta := state(); n != n0 || size != size0 || delta != delta0 {
+		t.Errorf("after the same content again: %d artifacts of %d bytes, usage delta %d; want %d, %d, %d",
+			n, size, delta, n0, size0, delta0)
+	}
+	if hook.inTx != 1 || hook.committed != 1 {
+		t.Errorf("hook saw %d changes, %d commits; want the first upload only", hook.inTx, hook.committed)
+	}
+	if _, err := s.Put(ctx, repoID, "a.txt", ingest("two"), artifact.PutOptions{}); !errors.Is(err, artifact.ErrExists) {
+		t.Errorf("other content without overwrite: %v; want ErrExists", err)
+	}
+	if hook.inTx != 1 {
+		t.Errorf("hook saw %d changes; want 1", hook.inTx)
 	}
 }
