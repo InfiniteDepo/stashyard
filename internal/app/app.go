@@ -43,6 +43,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
+	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage"
 	"github.com/infinitedepo/stashyard/internal/storage/azure"
@@ -68,8 +69,10 @@ type App struct {
 	IAM       *iam.Store
 	Audit     *audit.Log
 	Auth      *auth.Service
-	Vuln      *vuln.Gate
-	Cleanup   *cleanup.Service
+	// Settings holds the global vulnerability and API key policies, which admins can change at run time.
+	Settings *settings.Store
+	Vuln     *vuln.Gate
+	Cleanup  *cleanup.Service
 	// Exports copies uploads of generic local repositories to their export targets.
 	Exports *export.Service
 	Server  *server.Server
@@ -217,12 +220,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, err
 	}
+	a.Settings = settings.New(pool, a.Bus, log, cfg.Vulnerabilities.Policy, cfg.Auth.Tokens)
+	if err := a.Settings.Load(ctx); err != nil {
+		return nil, fmt.Errorf("load settings: %w", err)
+	}
+	if o := a.Settings.Overridden(); len(o) > 0 {
+		log.Info("settings saved by an admin override the configuration; reset them in the portal or with "+
+			"DELETE /api/v1/system/settings/<key> to use the configured values", "settings", o)
+	}
 	a.sso = sign
 	a.registerSSOCheck()
 	scanner := imageScanner(cfg.Vulnerabilities.Trivy, log)
 	a.trivy, _ = scanner.(*vuln.Trivy)
 	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
 		Policy:               cfg.Vulnerabilities.Policy,
+		GlobalPolicy:         a.Settings.VulnPolicy,
 		ExceptionMaxLifetime: time.Duration(cfg.Vulnerabilities.ExceptionMaxLifetime),
 		PublicURL:            strings.TrimSuffix(cfg.Server.PublicURL, "/"),
 		Actor: func(r *http.Request) (string, string) {
@@ -268,7 +280,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		}
 		return err
 	})
-	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos}
+	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Settings: a.Settings,
+		Audit: func(ctx context.Context, actor, action, target string, details map[string]any) {
+			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
+		}}
 
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
 		Hook: a.Exports})
@@ -322,13 +337,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Releases: release.NewStore(pool), Tokens: cfg.Auth.Tokens, Kick: a.Queue.Kick, NodeID: cfg.Node.ID, Log: log,
-		Apply: func(ctx context.Context, doc []byte, _ string) (any, error) {
+		Releases: release.NewStore(pool), Tokens: a.Settings.TokenPolicy, Settings: a.Settings, Kick: a.Queue.Kick,
+		NodeID: cfg.Node.ID, Log: log,
+		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
 			d, err := declarative.Parse(doc)
 			if err != nil {
 				return nil, err
 			}
-			return applier.Apply(ctx, d)
+			return applier.Apply(ctx, d, actor)
 		},
 	})
 	portal.Register(a.Server.Mux())
@@ -421,7 +437,7 @@ func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path strin
 		return fmt.Errorf("apply %s: %w", path, err)
 	}
 	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(*pgxpool.Conn) error {
-		res, err := ap.Apply(ctx, d)
+		res, err := ap.Apply(ctx, d, "system")
 		if err != nil {
 			return fmt.Errorf("apply %s: %w", path, err)
 		}

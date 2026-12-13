@@ -21,6 +21,7 @@ import { date, list, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Decision, ExceptionRequest, VulnEvent, VulnException, VulnStatus } from "../types";
+import { VulnPolicyEditor } from "./ServerSettings";
 
 export function Security({ tab }: { tab: string }) {
   useTitle("Security");
@@ -89,9 +90,10 @@ function Overview() {
             )}
           </dl>
           <p className="hint">
-            The server-wide policy is set in the server configuration; each repository can override it in its
-            settings.
+            The server-wide policy comes from the server configuration unless an administrator changed it
+            here; each repository can override it in its settings.
           </p>
+          {me.admin && <VulnPolicyEditor onChange={status.reload} />}
           <h2>Advisory database</h2>
           <Notice kind="error">{refresh.error}</Notice>
           {msg && <Notice kind="success">{msg}</Notice>}
