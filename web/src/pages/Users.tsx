@@ -58,7 +58,7 @@ export function Users() {
                       </Badge>
                     )}{" "}
                     {u.disabled && (
-                      <Badge tone="warning" icon="lock">
+                      <Badge tone="danger" icon="lock">
                         disabled
                       </Badge>
                     )}{" "}

@@ -345,7 +345,9 @@ function Audit() {
                       </td>
                       <td>{e.action}</td>
                       <td className="path">{e.target}</td>
-                      <td>{e.success ? "ok" : <StateChip state="failed" />}</td>
+                      <td>
+                        {e.success ? <StatusDot tone="success">ok</StatusDot> : <StateChip state="failed" />}
+                      </td>
                       <td className="path">
                         {e.details && Object.keys(e.details).length ? (
                           <code>{JSON.stringify(e.details)}</code>
