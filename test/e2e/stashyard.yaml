@@ -12,3 +12,8 @@ auth:
       displayName: Keycloak (SAML)
       idpMetadataURL: http://idp.e2e.test/realms/stashyard/protocol/saml/descriptor
       usernameAttribute: username
+# Webhooks reach a receiver the browser tests run in their own container (web/e2e/webhooks.spec.ts), on the compose
+# network's private addresses. Local test values only: keep these networks closed in real deployments.
+webhooks:
+  allowedNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+  repositoryAllowedNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]

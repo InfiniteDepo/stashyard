@@ -114,8 +114,18 @@ curl -H "Authorization: Bearer $TOKEN" -X POST \
 ```
 
 A redelivery is a new delivery (a new `X-Stashyard-Delivery`) with the same payload and event id. Pause a webhook
-with `"enabled": false` in an update: its deliveries wait until it is enabled again. The web portal does not show
-webhooks yet; use the API.
+with `"enabled": false` in an update: its deliveries wait until it is enabled again.
+
+## In the web portal
+
+The same steps work in the [web portal](../portal.md). A repository's **Webhooks** tab, which those who may manage
+the repository see, lists its webhooks with their last delivery; administrators manage global webhooks under
+**System → Webhooks**. **Add webhook** takes the URL, the events and an optional secret: left empty, Stashyard
+generates one and shows it once, in a dialog with a copy button, and the portal forgets it when the dialog closes.
+When an edit changes the URL, the form asks for a new secret (**Generate a secret** fills one in; give it to the
+receiver before saving). The server's checks, such as an address that is not allowed or `http://` outside the
+allowed networks, are shown on the field they are about. **Deliveries** opens a webhook's delivery log, newest first
+and paged, with **Redeliver** on finished deliveries.
 
 For alerts, `stashyard_webhook_deliveries_total{result="failed"}` counts deliveries that ran out of attempts and
 `stashyard_webhook_lag_seconds` is the age of the oldest pending one ([Observability](../observability.md)).

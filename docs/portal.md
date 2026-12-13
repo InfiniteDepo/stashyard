@@ -23,11 +23,12 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Repository → Security | Vulnerability findings, blocked downloads and the SBOM | readers |
 | Repository → Cleanup | Edit the rules, preview what they would delete, run them now | repository managers |
 | Repository → Trash | Deleted artifacts; restore or purge | repository managers |
+| Repository → Webhooks | The repository's [webhooks](how-to/webhooks.md) with their last delivery; add, edit, pause and delete them; each one's delivery log, with redelivery | repository managers |
 | Artifact | Metadata, size, downloads, uploader, package URL, licenses, [properties](properties.md), findings, SBOM of the version and of the package, legal hold, download link | readers; editing properties needs `annotate` |
 | Users, Groups, Permissions | Manage local users, groups and permission targets | admins |
 | Security | Blocked downloads per day over the last 7, 30 or 90 days (a chart, with the same numbers in a table; admins), advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
-| System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, audit log | admins |
+| System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, API key policy, global webhooks, audit log | admins |
 | Account | Your details and groups; change your password (local accounts) | everyone signed in |
 | API keys | Create, rotate and revoke your own keys | everyone signed in |
 

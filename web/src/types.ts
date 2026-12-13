@@ -438,3 +438,46 @@ export interface SystemInfo {
   schemaVersion: number;
   formats: string[];
 }
+
+/** A webhook (docs/how-to/webhooks.md). The secret is write-only: the API never returns it, except once on create. */
+export interface Webhook {
+  id: number;
+  /** The repository it belongs to; absent for a global webhook. */
+  repository?: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  description: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  /** The newest entry of the delivery log, if there is one. */
+  lastDelivery?: {
+    id: number;
+    state: WebhookDelivery["state"];
+    responseStatus?: number;
+    at: string;
+  };
+}
+
+/** The answer to creating a webhook: with the generated secret, the only time it is returned. */
+export interface CreatedWebhook extends Webhook {
+  secret?: string;
+}
+
+export interface WebhookDelivery {
+  id: number;
+  deliveryId: string;
+  event: string;
+  resource: string;
+  state: "pending" | "running" | "succeeded" | "failed";
+  attempts: number;
+  nextAttemptAt?: string;
+  responseStatus?: number;
+  durationMs?: number;
+  lastError?: string;
+  redeliveryOf?: number;
+  deliveredAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}

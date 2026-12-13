@@ -425,10 +425,12 @@ test("pages are accessible in light and dark themes", async ({ page }) => {
       `/ui/repositories/${repo}`,
       `/ui/repositories/${repo}/cleanup`,
       `/ui/repositories/${repo}/settings`,
+      `/ui/repositories/${repo}/webhooks`,
       "/ui/security",
       "/ui/security/requests",
       "/ui/security/exceptions",
       "/ui/system/storage",
+      "/ui/system/webhooks",
       "/ui/users",
       "/ui/tokens",
     ]) {

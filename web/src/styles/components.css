@@ -774,6 +774,31 @@ dl.props dd {
   white-space: nowrap;
 }
 
+/* Modal dialogs (a native <dialog> opened with showModal: focus stays inside, Escape closes it) */
+
+dialog.modal {
+  width: min(92vw, 36rem);
+  padding: var(--sp-5) var(--sp-6);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-3);
+}
+
+dialog.modal::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+dialog.modal h2 {
+  margin-top: 0;
+}
+
+/* Where a page puts the result of an action; focused after it, so it is read out. */
+.result-box:focus {
+  outline: none;
+}
+
 /*
  * Charts (BlockedChart.tsx): thin columns in the series colour with a rounded data end, hairline solid gridlines one step
  * off the surface, axis text in the muted text colour, and a readout that follows the pointer or the arrow keys.
