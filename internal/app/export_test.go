@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -87,8 +89,24 @@ func (e *exportTargets) s3JSON(name, endpoint, secret string, deletes bool) stri
 }
 
 func (e *exportTargets) azureJSON(name string, deletes bool) string {
+	return e.azureJSONAt(name, e.azURL, e.azKey, deletes)
+}
+
+// azureJSONAt is an azure export target on the test Azurite at endpoint (Azurite itself, or a proxy in front of it).
+func (e *exportTargets) azureJSONAt(name, endpoint, key string, deletes bool) string {
 	return fmt.Sprintf(`{"name":%q,"type":"azure","account":%q,"container":%q,"prefix":"archive/","endpoint":%q,"deletes":%t,
-		"credentials":{"accountKey":%q}}`, name, e.azAccount, e.containerName, e.azURL, deletes, e.azKey)
+		"credentials":{"accountKey":%q}}`, name, e.azAccount, e.containerName, endpoint, deletes, key)
+}
+
+// azureProxy is a countingProxy in front of Azurite, and the export endpoint that goes through it.
+func (e *exportTargets) azureProxy(t *testing.T) (*countingProxy, string) {
+	t.Helper()
+	u, err := url.Parse(e.azURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newCountingProxy(t, u.Scheme+"://"+u.Host)
+	return p, p.URL + u.Path
 }
 
 // s3Object reads a file from the bucket directly, not through Stashyard. ok is false if it is missing.
@@ -374,12 +392,227 @@ func TestExportExactlyOnceAcrossNodes(t *testing.T) {
 	}
 }
 
-// countingProxy forwards to an S3 endpoint, counting PUT requests per path; it can pretend to be down.
+// TestExportAzureDownThenRecovers: as TestExportTargetDownThenRecovers, with an Azure target: a block blob of
+// several blocks arrives intact once Azurite answers again.
+func TestExportAzureDownThenRecovers(t *testing.T) {
+	e := newExportTargets(t)
+	p, endpoint := e.azureProxy(t)
+	p.down.Store(true)
+	nodes := clusterWith(t, 1, fastExports)
+	a := nodes[0].url
+	createRepo(t, a, fmt.Sprintf(`{"name":"flaky-az","format":"generic","kind":"local","local":{"exportTargets":[%s]}}`,
+		e.azureJSONAt("azurite", endpoint, e.azKey, false)))
+	data := randomData(t, 9<<20) // two blocks
+	upload(t, a, "flaky-az/big.bin", data)
+	st := waitExports(t, a, "flaky-az", "a retried export", func(st exportStatus) bool { return st.LastError != "" })
+	if st.Pending != 1 || !strings.Contains(st.LastError, "export target azurite (azure container "+e.containerName) ||
+		!strings.Contains(st.LastError, "503") {
+		t.Fatalf("while down: %+v", st)
+	}
+	p.down.Store(false)
+	waitExports(t, a, "flaky-az", "the export", drained)
+	if got, ok := e.azureObject(t, "archive/big.bin"); !ok || hexSum(got) != hexSum(data) {
+		t.Fatalf("after recovery: present %v, %d bytes", ok, len(got))
+	}
+}
+
+// TestExportAzureBadCredentials: an account key Azure refuses fails the export at once with a clear error; with the
+// key fixed, a retry exports the file.
+func TestExportAzureBadCredentials(t *testing.T) {
+	e := newExportTargets(t)
+	nodes := clusterWith(t, 1, fastExports)
+	a := nodes[0].url
+	wrongKey := base64.StdEncoding.EncodeToString(randomData(t, 64))
+	createRepo(t, a, fmt.Sprintf(`{"name":"badkey","format":"generic","kind":"local","local":{"exportTargets":[%s]}}`,
+		e.azureJSONAt("azurite", e.azURL, wrongKey, false)))
+	data := []byte("refused by azure")
+	upload(t, a, "badkey/f.txt", data)
+	st := waitExports(t, a, "badkey", "the failure", func(st exportStatus) bool { return st.Failed == 1 })
+	want := "export target azurite (azure container " + e.containerName + " of account " + e.azAccount + "): 403 Forbidden"
+	if st.Pending != 0 || len(st.FailedExports) != 1 || st.FailedExports[0].Attempts != 1 ||
+		!strings.HasPrefix(st.LastError, want) || strings.Contains(st.LastError, wrongKey) {
+		t.Fatalf("status %+v, want the error to start with %q", st, want)
+	}
+	nodes[0].app.Metrics.Refresh(context.Background())
+	if r := do(t, "GET", a+"/metrics", nil, admin); !bytes.Contains(r.body, []byte(`stashyard_export_queue_depth{state="failed"} 1`)) {
+		t.Error("/metrics does not count the failed export")
+	}
+
+	r := do(t, "GET", a+"/api/v1/repositories/badkey", nil, admin)
+	var rp map[string]any
+	r.json(t, &rp)
+	tg := rp["local"].(map[string]any)["exportTargets"].([]any)[0].(map[string]any)
+	tg["credentials"].(map[string]any)["accountKey"] = e.azKey
+	body, _ := json.Marshal(rp)
+	if r := do(t, "PUT", a+"/api/v1/repositories/badkey", bytes.NewReader(body), admin); r.code != http.StatusOK {
+		t.Fatalf("update: %d %s", r.code, r.body)
+	}
+	if r := do(t, "POST", a+"/api/v1/repositories/badkey/exports/retry", strings.NewReader(`{}`), admin); r.code != http.StatusOK {
+		t.Fatalf("retry: %d %s", r.code, r.body)
+	}
+	waitExports(t, a, "badkey", "the retried export", func(st exportStatus) bool { return st.Pending == 0 && st.Failed == 0 })
+	if got, ok := e.azureObject(t, "archive/f.txt"); !ok || !bytes.Equal(got, data) {
+		t.Fatal("the retried export did not arrive")
+	}
+}
+
+// TestExportNodeDiesMidExport: of two nodes, the one that claims an export loses its database in the middle of
+// copying (as good as dead to the cluster). It stops once it cannot renew its lease, the lease expires, and the
+// other node exports the file.
+func TestExportNodeDiesMidExport(t *testing.T) {
+	e := newExportTargets(t)
+	p := newCountingProxy(t, e.minioURL)
+	p.hold.Store(1) // the first upload request hangs, as a node's would while it dies
+	dbs := map[string]*tcpProxy{}
+	nodes := clusterWith(t, 2, func(c *config.Config) {
+		fastExports(c)
+		c.Exports.Lease = time.Second
+		u, err := url.Parse(c.Database.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		px := newTCPProxy(t, u.Host)
+		dbs[c.Node.ID] = px
+		u.Host = px.addr()
+		c.Database.URL = u.String()
+	})
+	createRepo(t, nodes[0].url, fmt.Sprintf(`{"name":"dying","format":"generic","kind":"local","local":{"exportTargets":[%s]}}`,
+		e.s3JSON("minio", p.URL, e.minioSecret, false)))
+	data := randomData(t, 3000)
+	upload(t, nodes[0].url, "dying/f.bin", data)
+
+	var claimedBy string
+	waitFor(t, func() bool {
+		err := nodes[0].app.Pool.QueryRow(context.Background(),
+			"SELECT coalesce(locked_by, '') FROM export_outbox WHERE state = 'running'").Scan(&claimedBy)
+		return err == nil && claimedBy != "" && p.held.Load() == 1
+	})
+	survivor := nodes[0]
+	if claimedBy == "node-a" {
+		survivor = nodes[1]
+	}
+	dbs[claimedBy].pause() // the claiming node is cut off from the database
+	t.Cleanup(dbs[claimedBy].resume)
+
+	waitExports(t, survivor.url, "dying", "the export by the survivor", drained)
+	if got, _, ok := e.s3Object(t, "mirror/f.bin"); !ok || !bytes.Equal(got, data) {
+		t.Fatal("the file was not exported intact")
+	}
+	// The cut-off node gave up its upload once it could not renew its lease, rather than finish it alongside.
+	waitFor(t, func() bool { return p.let.Load() == 1 })
+	if n := p.puts("/" + e.bucket + "/mirror/f.bin"); n != 2 {
+		t.Errorf("%d upload requests, want 2: the dead node's, never completed, and the survivor's", n)
+	}
+}
+
+// TestExportCleanupAndRestore: a cleanup run deletes the file at the target with deletes (not at the other), and a
+// restore from the trash exports it again.
+func TestExportCleanupAndRestore(t *testing.T) {
+	e := newExportTargets(t)
+	nodes := clusterWith(t, 1, fastExports)
+	a := nodes[0].url
+	createRepo(t, a, fmt.Sprintf(`{"name":"cleaned","format":"generic","kind":"local",
+		"cleanup":{"rules":[{"name":"snapshots","paths":["snapshots/**"],"action":"cleanup","olderThan":"30d"}]},
+		"local":{"exportTargets":[%s,%s]}}`, e.s3JSON("minio", e.minioURL, e.minioSecret, true), e.azureJSON("azurite", false)))
+	data := randomData(t, 2048)
+	upload(t, a, "cleaned/snapshots/old.bin", data)
+	upload(t, a, "cleaned/snapshots/new.bin", []byte("the newest is kept")) // cleanup never takes the newest
+	waitExports(t, a, "cleaned", "the upload", drained)
+	if _, _, ok := e.s3Object(t, "mirror/snapshots/old.bin"); !ok {
+		t.Fatal("not exported")
+	}
+	if _, err := nodes[0].app.Pool.Exec(context.Background(),
+		"UPDATE artifacts SET updated_at = now() - interval '40 days' WHERE path = 'snapshots/old.bin'"); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 202, "POST", a+"/api/v1/repositories/cleaned/cleanup/run", "", admin)
+	waitFor(t, func() bool {
+		return do(t, "GET", a+"/generic/cleaned/snapshots/old.bin", nil, admin).code == http.StatusNotFound
+	})
+	waitExports(t, a, "cleaned", "the cleanup's deletion", func(st exportStatus) bool {
+		_, _, ok := e.s3Object(t, "mirror/snapshots/old.bin")
+		return drained(st) && !ok
+	})
+	if _, ok := e.azureObject(t, "archive/snapshots/old.bin"); !ok {
+		t.Error("the cleanup deleted the file at the target without deletes")
+	}
+
+	var trash struct{ Entries []struct{ ID int64 } }
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/cleaned/trash", "", admin).json(t, &trash)
+	if len(trash.Entries) != 1 {
+		t.Fatalf("trash = %+v", trash)
+	}
+	mustDo(t, 200, "POST", a+"/api/v1/repositories/cleaned/trash/restore", fmt.Sprintf(`{"ids":[%d]}`, trash.Entries[0].ID), admin)
+	waitExports(t, a, "cleaned", "the restore", drained)
+	if got, _, ok := e.s3Object(t, "mirror/snapshots/old.bin"); !ok || !bytes.Equal(got, data) {
+		t.Fatal("the restored file was not exported again")
+	}
+}
+
+// tcpProxy forwards TCP connections to upstream; pause drops them and refuses new ones until resume.
+type tcpProxy struct {
+	ln     net.Listener
+	paused atomic.Bool
+	mu     sync.Mutex
+	conns  []net.Conn
+}
+
+func newTCPProxy(t *testing.T, upstream string) *tcpProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &tcpProxy{ln: ln}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if p.paused.Load() {
+				_ = c.Close()
+				continue
+			}
+			u, err := net.Dial("tcp", upstream)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, c, u)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(u, c); _ = u.Close() }()
+			go func() { _, _ = io.Copy(c, u); _ = c.Close() }()
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	return p
+}
+
+func (p *tcpProxy) addr() string { return p.ln.Addr().String() }
+
+func (p *tcpProxy) pause() {
+	p.paused.Store(true)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
+}
+
+func (p *tcpProxy) resume() { p.paused.Store(false) }
+
+// countingProxy forwards to an S3 or Azure endpoint, counting PUT requests per path; it can pretend to be down,
+// and hold the first PUT requests until the client gives up.
 type countingProxy struct {
 	*httptest.Server
 	down atomic.Bool
-	mu   sync.Mutex
-	put  map[string]int
+	// hold is how many more PUT requests to hang; held counts those hung so far, and let those whose client gave up.
+	hold, held, let atomic.Int32
+	mu              sync.Mutex
+	put             map[string]int
 }
 
 func newCountingProxy(t *testing.T, upstream string) *countingProxy {
@@ -396,6 +629,9 @@ func newCountingProxy(t *testing.T, upstream string) *countingProxy {
 	}}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p.down.Load() {
+			// Read the body first: the Azure SDK rewinds it for a retry while net/http may still be sending it
+			// after an early response (a data race in the SDK, not in Stashyard).
+			_, _ = io.Copy(io.Discard, r.Body)
 			http.Error(w, "down for the test", http.StatusServiceUnavailable)
 			return
 		}
@@ -403,6 +639,13 @@ func newCountingProxy(t *testing.T, upstream string) *countingProxy {
 			p.mu.Lock()
 			p.put[r.URL.Path]++
 			p.mu.Unlock()
+			if p.hold.Add(-1) >= 0 {
+				p.held.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body) // only then does the server notice the client going away
+				<-r.Context().Done()
+				p.let.Add(1)
+				return
+			}
 		}
 		rp.ServeHTTP(w, r)
 	}))
