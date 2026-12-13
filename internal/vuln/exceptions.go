@@ -31,6 +31,9 @@ func invalid(format string, args ...any) error {
 const (
 	RuleLicense = "license"
 	RuleMinAge  = "min-age"
+	// RuleContentScan fails package archives that could not be content-scanned (over the size limits, unsafe
+	// or unreadable), so they are not served unscanned in block mode.
+	RuleContentScan = "content-scan"
 )
 
 // Exception accepts the risk of specific vulnerabilities (or rules) for a package, version range or digest in a
@@ -49,7 +52,7 @@ type Exception struct {
 	Digest string `json:"digest,omitempty"`
 	// Advisories lists accepted advisory ids or aliases; "*" accepts every vulnerability.
 	Advisories []string `json:"advisories"`
-	// Rules lists waived rules: license, min-age.
+	// Rules lists waived rules: license, min-age, content-scan.
 	Rules     []string  `json:"rules"`
 	Reason    string    `json:"reason"`
 	Approver  string    `json:"approver"`
@@ -102,8 +105,8 @@ func (e *Exception) validate(now time.Time, maxLifetime time.Duration) error {
 		e.Rules = []string{}
 	}
 	for _, r := range e.Rules {
-		if r != RuleLicense && r != RuleMinAge {
-			return invalid("rules: %q must be license or min-age", r)
+		if r != RuleLicense && r != RuleMinAge && r != RuleContentScan {
+			return invalid("rules: %q must be license, min-age or content-scan", r)
 		}
 	}
 	if len(e.Advisories) == 0 && len(e.Rules) == 0 {

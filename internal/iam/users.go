@@ -160,7 +160,7 @@ func (s *Store) CreateUser(ctx context.Context, in NewUser) (*User, error) {
 
 const userColumns = `u.id, u.username, u.display_name, u.email, u.kind, u.source, coalesce(u.external_id, ''),
 	coalesce(u.password_hash, ''), u.admin, u.disabled, u.owner_group_id, coalesce(og.name, ''), u.last_login_at,
-	u.created_at, u.updated_at,
+	u.idp_confirmed_at, u.idp_rejected_at, u.created_at, u.updated_at,
 	coalesce((SELECT array_agg(g.name ORDER BY g.name) FROM group_members m JOIN groups g ON g.id = m.group_id
 		WHERE m.user_id = u.id), '{}')`
 
@@ -169,7 +169,8 @@ const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
 	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.Subject,
-		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.CreatedAt,
+		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.IdPConfirmedAt,
+		&u.IdPRejectedAt, &u.CreatedAt,
 		&u.UpdatedAt, &u.Groups)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("user %w", ErrNotFound)
@@ -404,11 +405,12 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 	}
 	var userID int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now()
+		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now(),
+			idp_confirmed_at = now(), idp_rejected_at = NULL
 			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id)
-				VALUES ($1, $2, $3, $4, $5) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
+			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id, idp_confirmed_at)
+				VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
 			if isUniqueViolation(err) {
 				return invalid("username %q is already taken by another account", id.Username)
 			}

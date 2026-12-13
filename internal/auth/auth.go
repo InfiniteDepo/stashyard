@@ -110,7 +110,10 @@ type Options struct {
 	SecureCookies bool
 	// Directory, if set, checks the passwords of users who are not local (LDAP or Active Directory).
 	Directory Directory
-	Logger    *slog.Logger
+	// SSOInactivityLimit, if positive, stops the API keys of SSO and LDAP users the identity provider has not
+	// vouched for in this long (iam.User.KeyBlock).
+	SSOInactivityLimit time.Duration
+	Logger             *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -198,6 +201,9 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 		}
 		if u.Disabled {
 			return nil, unauthenticated("the key's owner is disabled")
+		}
+		if why := u.KeyBlock(s.opts.SSOInactivityLimit, time.Now()); why != "" {
+			return nil, unauthenticated(why)
 		}
 		groups, err := s.store.GroupIDs(ctx, u.ID)
 		if err != nil {

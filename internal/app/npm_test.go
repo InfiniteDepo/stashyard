@@ -282,6 +282,61 @@ func TestNpmLatestAndHousekeeping(t *testing.T) {
 	}
 }
 
+// TestNpmRemoteRefresh covers a remote packument refreshed after its metadata TTL: each node parses a cached
+// packument once (the parsed-document cache), and the refreshed document, written by either node, replaces it on
+// both, so a version published upstream since is served.
+func TestNpmRemoteRefresh(t *testing.T) {
+	var latest atomic.Value
+	latest.Store("1.0.0")
+	var fetches atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fresh-lib" {
+			http.NotFound(w, r)
+			return
+		}
+		fetches.Add(1)
+		versions := map[string]any{}
+		for _, v := range []string{"1.0.0", "2.0.0"} {
+			versions[v] = map[string]any{"name": "fresh-lib", "version": v, "dist": npmDist([]byte("fresh-lib " + v))}
+			if v == latest.Load() {
+				break
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": "fresh-lib", "dist-tags": map[string]string{"latest": latest.Load().(string)},
+			"versions": versions})
+	}))
+	defer upstream.Close()
+
+	nodes := cluster(t, 2)
+	a, b := nodes[0].url, nodes[1].url
+	createRepo(t, a, `{"name":"fresh","format":"npm","kind":"remote","anonymousRead":true,"remote":{"url":"`+upstream.URL+`","metadataTTL":"1s"}}`)
+
+	var doc npmDoc
+	for _, u := range []string{a, b, a, b} {
+		mustDo(t, 200, "GET", u+"/npm/fresh/fresh-lib", "", nil).json(t, reset(&doc))
+		if doc.DistTags["latest"] != "1.0.0" || len(doc.Versions) != 1 {
+			t.Fatalf("before the refresh, %s serves %+v", u, doc.DistTags)
+		}
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Errorf("upstream fetched %d times within the TTL, want 1", n)
+	}
+
+	latest.Store("2.0.0")
+	time.Sleep(1100 * time.Millisecond)
+	mustDo(t, 200, "GET", a+"/npm/fresh/fresh-lib", "", nil).json(t, reset(&doc)) // node a refreshes
+	if doc.DistTags["latest"] != "2.0.0" || len(doc.Versions) != 2 {
+		t.Errorf("after the TTL, node a serves %+v", doc.DistTags)
+	}
+	mustDo(t, 200, "GET", b+"/npm/fresh/fresh-lib", "", nil).json(t, reset(&doc)) // node b reads a's refresh
+	if doc.DistTags["latest"] != "2.0.0" || len(doc.Versions) != 2 {
+		t.Errorf("after node a's refresh, node b serves %+v", doc.DistTags)
+	}
+	if n := fetches.Load(); n != 2 {
+		t.Errorf("upstream fetched %d times, want 2", n)
+	}
+}
+
 // TestNpmWriteSafety covers concurrent writes to one package, revisions, request limits, tag validation, local
 // packages shadowing remote ones in a virtual repository, and deprecation keeping the upload time.
 func TestNpmWriteSafety(t *testing.T) {

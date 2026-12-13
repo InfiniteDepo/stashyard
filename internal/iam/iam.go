@@ -80,8 +80,12 @@ type User struct {
 	OwnerGroup  string     `json:"ownerGroup,omitempty"`
 	Groups      []string   `json:"groups"`
 	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	// IdPConfirmedAt is when the identity provider last vouched for an SSO or LDAP user: a sign-in, a refreshed
+	// OIDC token or a directory sync. IdPRejectedAt is set when the provider refused to refresh their token.
+	IdPConfirmedAt *time.Time `json:"idpConfirmedAt,omitempty"`
+	IdPRejectedAt  *time.Time `json:"idpRejectedAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 
 	passwordHash string
 	ownerGroupID *int64

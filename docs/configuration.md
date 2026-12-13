@@ -50,6 +50,9 @@ storage:
     accountURL: https://account.blob.core.windows.net   # STASHYARD_AZURE_ACCOUNT_URL (Entra ID / workload identity)
     connectionString: ""          # STASHYARD_AZURE_CONNECTION_STRING (alternative to accountURL)
     createContainer: false        # STASHYARD_AZURE_CREATE_CONTAINER
+  cache:                          # optional local disk cache of hot blobs on each node (see "Blob disk cache")
+    path: ""                      # STASHYARD_BLOB_CACHE_PATH: a local directory; empty (default) turns the cache off
+    maxSize: 0                    # STASHYARD_BLOB_CACHE_MAX_SIZE: e.g. 50GiB or 500MB; required with a path
 auth:
   initialAdmin:                   # created at startup when no enabled admin exists
     username: admin               # STASHYARD_ADMIN_USERNAME
@@ -60,8 +63,10 @@ auth:
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
     defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
+    ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
+  github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
     url: ""                       # STASHYARD_LDAP_URL: ldap://host:389 or ldaps://host:636; empty turns LDAP off
     startTLS: false               # STASHYARD_LDAP_START_TLS
@@ -127,6 +132,12 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
     offline: false                # STASHYARD_TRIVY_OFFLINE: never download the database (air-gapped)
     timeout: 10m                  # STASHYARD_TRIVY_TIMEOUT: one scan
     rescanAfter: 24h              # STASHYARD_TRIVY_RESCAN_AFTER: a pull after this rescans in the background
+    archives:                     # package archive scans (docs/vulnerabilities.md#package-archives)
+      enabled: false              # STASHYARD_TRIVY_SCAN_ARCHIVES: scan jars, npm tarballs, wheels, gems, ... before first served
+      maxSize: 536870912          # STASHYARD_TRIVY_ARCHIVE_MAX_SIZE: bytes (512 MiB); larger archives fail the content-scan rule
+      maxExtractedSize: 2147483648   # STASHYARD_TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE: bytes (2 GiB) of extracted files
+      maxFiles: 100000            # STASHYARD_TRIVY_ARCHIVE_MAX_FILES: entries in one archive
+      tempDir: ""                 # STASHYARD_TRIVY_ARCHIVE_TEMP_DIR: where archives are extracted ($TMPDIR when empty)
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -181,7 +192,7 @@ sign-on or LDAP) to get email. A node looks for due reminders every hour.
 
 ## Single sign-on
 
-Set `server.publicURL` and `secrets.key`, then add providers. Users are created at their first sign-in; their SSO
+Set `server.publicURL` and `secrets.key`, then add providers (OpenID Connect, SAML 2.0 or GitHub). Users are created at their first sign-in; their SSO
 groups map to Stashyard groups whose `externalNames` contain the group name or id, re-synced at every sign-in.
 
 ```yaml
@@ -195,6 +206,7 @@ auth:
       scopes: [openid, profile, email]    # default; add what your provider needs for group claims
       usernameClaim: preferred_username   # default; falls back to email
       groupsClaim: groups                 # default
+      refreshCheck: false                 # keep refresh tokens and check users hourly; see below
   saml:
     - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata
       displayName: ADFS
@@ -206,6 +218,96 @@ auth:
       nameAttribute: displayName
       groupsAttribute: groups
 ```
+
+### Sign in with GitHub
+
+GitHub has no OpenID Connect for people, so Stashyard signs in with a GitHub OAuth app directly; no OIDC bridge is
+needed. Register an OAuth app on GitHub (or GitHub Enterprise Server) with the callback URL
+`<publicURL>/api/v1/auth/github/<name>/callback`, then:
+
+```yaml
+auth:
+  github:
+    - name: github                        # default; URL-safe
+      displayName: GitHub                 # default
+      clientID: 00000000000000000000
+      clientSecretFile: /run/secrets/github-client-secret   # or clientSecret; either may be a keyvault: reference
+      url: https://github.com             # default; your GitHub Enterprise Server address otherwise
+      apiURL: https://api.github.com      # default; <url>/api/v3 for any other url
+      allowedOrganizations: [example-org] # only members of one of these organizations
+      allowedTeams: [example-org/platform]  # only members of one of these teams; with both, both apply
+      allowedUsers: ["example-user:4242"] # these accounts too, by numeric id: <login>:<id>, or <login> to resolve
+      allowAnyAccount: false              # on github.com, required (true) to run with no list
+```
+
+Sign-in uses the `state` parameter and PKCE (S256), and asks for the `read:user`, `user:email` and `read:org`
+scopes. The user is identified by their GitHub account id, so a renamed account stays the same Stashyard user; the
+username is the GitHub login at the first sign-in. The email address is the account's **verified primary** address:
+an account without one cannot sign in, and the public profile address is never used. On github.com, where anyone
+can create an account, a provider with none of `allowedOrganizations`, `allowedTeams` and `allowedUsers` refuses
+to start unless `allowAnyAccount: true` is set. An account that fails the lists is refused before a Stashyard user
+is created for it. The OAuth token is revoked as soon as the sign-in has read what it needs.
+
+Only allowed organizations and teams map to groups, and under the provider's own prefix, because anyone can create
+a GitHub organization of any name: `github:<provider>:<org>` for a member of an organization in
+`allowedOrganizations`, and `github:<provider>:<org>/<team-slug>` for a team in `allowedTeams` or in an allowed
+organization. A group whose `externalNames` contain `github:github:example-org` gets every member of that
+organization, one with `github:github:example-org/platform` the members of that team. An organization named like
+another provider's group (say `admins`) never matches it. Organizations that restrict OAuth app access must approve
+the app, or their memberships are not visible.
+
+`allowedUsers` admits single accounts, whatever their organizations: an account must be in `allowedUsers` or pass
+the organization and team lists (with `allowedUsers` and no organization or team list, only the listed accounts
+can sign in). Accounts are matched by their numeric GitHub id, never by login, so a listed account that is renamed
+still signs in, and a new account that later takes a listed login does not. Write each entry as `<login>:<id>`;
+the login is only a reminder. An entry with just `<login>` is resolved to the id of the account holding that login
+when the server starts (`GET /users/<login>`), and the node logs the `<login>:<id>` entry to pin in the
+configuration. Until a login resolves (GitHub unreachable, no such account), it admits nobody; a node retries at
+most once a minute when someone signs in. Pin entries: an unpinned login is resolved again on every start, after
+which it would match whoever holds the login by then. Find an account's id at
+`https://api.github.com/users/<login>`.
+
+A personal server, where only your own GitHub account may sign in:
+
+```yaml
+auth:
+  github:
+    - clientID: 00000000000000000000
+      clientSecretFile: /run/secrets/github-client-secret
+      allowedUsers: ["example-user:4242"]   # your login and account id
+```
+
+### Users removed at the identity provider
+
+Stashyard learns that a user was removed (or disabled) at their identity provider only when it asks the provider.
+A removed user cannot sign in again, but API keys do not go through the provider, so Stashyard checks in three ways:
+
+- **OIDC token refresh** (`refreshCheck: true` on an OIDC provider): sign-in asks for `offline_access` and keeps
+  the user's refresh token, encrypted with `secrets.key`. Every hour one node refreshes each stored token and
+  keeps the rotated one. If the provider answers `invalid_grant` (the user is removed or disabled, or the grant was
+  revoked or expired), the user's API keys stop working and their sessions end, until they sign in again. A
+  successful refresh counts as the provider vouching for the user. Any other failure (the provider down, a network
+  error) is logged and counted in `stashyard_idp_refresh_failures_total`; it does not confirm the user, so if
+  refreshes keep failing the inactivity limit below still stops their keys: the check never fails open for good.
+  Providers that issue no refresh token are not checked; a warning is logged at sign-in.
+- **LDAP directory sync**: the hourly sync disables users the directory reports gone or disabled (see below), and
+  vouches for the others.
+- **Inactivity limit** (`auth.tokens.ssoInactivityLimit`, **90 days** by default): the API keys of SSO users (OIDC,
+  SAML, GitHub) and LDAP users stop working when nothing has vouched for them for this long: a sign-in, a
+  successful refresh, or the LDAP sync. They work again after the user signs in. Local users and service accounts
+  are not affected. A removed SAML user's keys therefore work for at most 90 days after their last sign-in; set a
+  shorter limit to narrow that, or `0` to turn the limit off (not recommended). On upgrade, existing SSO and LDAP
+  users count as confirmed at the upgrade, so no one's keys stop at once.
+
+**Remaining gap until SCIM.** For SAML providers, GitHub sign-in, and OIDC providers without `refreshCheck` or
+without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed user's keys keep working
+until the inactivity limit passes (or forever with the limit off), unless an admin disables the user. GitHub users
+are covered by the inactivity limit only: re-checking their organization and team memberships in the hourly job is
+a possible improvement (TODO). With `refreshCheck`, a
+removal can take up to an hour to be noticed, plus however long the provider keeps refresh tokens valid after a
+removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
+gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it, and disable
+departing users in Stashyard as part of offboarding.
 
 ## LDAP and Active Directory
 
@@ -323,6 +425,34 @@ ciTrust:
     repositories: [libs-release]
     tokenLifetime: 1h
 ```
+
+## Blob disk cache
+
+With S3 or Azure Blob storage, every download reads its bytes from the object store. A node can keep the blobs it
+serves most in a local disk cache instead: set `storage.cache.path` to a directory on a local disk (a fast SSD or
+an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The cache is off by default.
+
+- **What is cached:** a blob enters the cache the first time this node serves it in full from the object store,
+  and only if its sha256 and size match. Range requests are served from the cache when the blob is there, but do
+  not fill it. Blobs larger than `maxSize` are never cached.
+- **Size cap:** the least recently used blobs are evicted to stay under `maxSize`, counting space reserved by
+  blobs being written.
+- **Verification:** full reads from the cache are hashed as they stream, like reads from the object store; a
+  cached copy that no longer matches its digest, or cannot be read, fails that download and is removed, so the
+  retry reads the object store. Range reads from the cache are not hashed again.
+- **Many nodes:** each node has its own cache; never point two nodes at the same directory. Blobs are
+  content-addressed and never change, so a cached copy can never be stale and nodes need no coordination.
+- **Concurrent requests:** while one download fills the cache with a blob, other downloads of it read the object
+  store.
+- **Restarts:** the cache starts empty. At startup the node moves the cache's own subdirectories under `path`
+  (`stashyard-blob-cache` and `stashyard-blob-cache-partial`) aside into `stashyard-blob-cache-old-*` and deletes
+  them in the background, and touches nothing else, so a crash never leaves a half-written file to serve. If
+  `path` cannot be used, the node logs a warning and serves without the cache.
+- Upload chunks (container image layers pushed in parts) are read once to assemble the blob and never cached.
+- `path` must not be inside the filesystem storage directory, or contain it.
+
+Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
+`stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
 
 ## High availability
 
