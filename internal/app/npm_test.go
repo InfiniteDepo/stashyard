@@ -74,7 +74,7 @@ func TestNpmRegistry(t *testing.T) {
 	leftPad := []byte("left-pad tarball bytes")
 	tampered := []byte("not what the integrity says")
 	var upstream *httptest.Server
-	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream = httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/left-pad":
 			d1, d2 := npmDist(leftPad), npmDist([]byte("the real 1.1.0"))
@@ -96,7 +96,7 @@ func TestNpmRegistry(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer upstream.Close()
 
 	nodes := cluster(t, 2)
@@ -297,7 +297,7 @@ func TestNpmRemoteRefresh(t *testing.T) {
 	var latest atomic.Value
 	latest.Store("1.0.0")
 	var fetches atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/fresh-lib" {
 			http.NotFound(w, r)
 			return
@@ -312,7 +312,7 @@ func TestNpmRemoteRefresh(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"name": "fresh-lib", "dist-tags": map[string]string{"latest": latest.Load().(string)},
 			"versions": versions})
-	}))
+	})))
 	defer upstream.Close()
 
 	nodes := cluster(t, 2)
@@ -349,7 +349,7 @@ func TestNpmRemoteRefresh(t *testing.T) {
 // packages shadowing remote ones in a virtual repository, and deprecation keeping the upload time.
 func TestNpmWriteSafety(t *testing.T) {
 	remoteTgz := []byte("public private-lib 9.0.0")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/private-lib":
 			d := npmDist(remoteTgz)
@@ -361,7 +361,7 @@ func TestNpmWriteSafety(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer upstream.Close()
 	n := cluster(t, 1)[0]
 	u := n.url

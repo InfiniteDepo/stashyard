@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1" // #nosec G505 -- npm's legacy shasum, checked alongside sha512 and sha256
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -645,6 +646,8 @@ func blobChecksums(shasum, integrity string) []blob.Checksum {
 		switch {
 		case algo == "sha512" && len(sum) == sha512.Size:
 			out = append(out, blob.Checksum{Name: "integrity sha512", New: sha512.New, Sum: sum})
+		case algo == "sha256" && len(sum) == sha256.Size:
+			out = append(out, blob.Checksum{Name: "integrity sha256", New: sha256.New, Sum: sum})
 		case algo == "sha1" && len(sum) == sha1.Size:
 			out = append(out, blob.Checksum{Name: "integrity sha1", New: sha1.New, Sum: sum})
 		}

@@ -52,7 +52,7 @@ func TestNugetRepository(t *testing.T) {
 	upPkg := makeNupkg(t, "Up.Lib", "1.0.0", "")
 	var pkgHits atomic.Int32
 	var up *httptest.Server
-	up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up = httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v3/index.json":
 			_, _ = w.Write([]byte(`{"version":"3.0.0","resources":[{"@id":"` + up.URL + `/flat/","@type":"PackageBaseAddress/3.0.0"}]}`))
@@ -68,7 +68,7 @@ func TestNugetRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	nodes := cluster(t, 2)

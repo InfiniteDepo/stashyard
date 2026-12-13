@@ -263,7 +263,11 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, x hfRepo,
 			return err
 		}
 		defer u.Discard(ctx)
-		if f.LFS == "" && commitRE.MatchString(f.BlobID) {
+		if f.LFS == "" && !commitRE.MatchString(f.BlobID) {
+			// Neither checksum: a file kept for good could be an upstream error page.
+			return fmt.Errorf("%w: %s: the upstream gives neither an LFS SHA-256 nor a git blob ID", remote.ErrUpstream, p)
+		}
+		if f.LFS == "" {
 			got, err := blobIDOf(ctx, u)
 			if err != nil {
 				return err

@@ -106,7 +106,7 @@ func TestRubygemsRepository(t *testing.T) {
 		"fake":  "---\n1.0.0 |checksum:" + sum(impostor) + "\n",
 	}
 	var gemHits atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/versions":
 			_, _ = io.WriteString(w, "created_at: 2026-01-01T00:00:00Z\n---\n")
@@ -128,7 +128,7 @@ func TestRubygemsRepository(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	nodes := cluster(t, 2)

@@ -41,7 +41,7 @@ func makeModZip(t *testing.T, path, version string, files map[string]string) []b
 func TestGoRepository(t *testing.T) {
 	upZip := makeModZip(t, "example.org/Up/lib", "v1.2.0", map[string]string{"go.mod": "module example.org/Up/lib\n", "lib.go": "package lib\n"})
 	var zipHits, lookups atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(servesBinaries(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/example.org/!up/lib/@v/list":
 			_, _ = w.Write([]byte("v1.0.0\nv1.2.0\n"))
@@ -64,7 +64,7 @@ func TestGoRepository(t *testing.T) {
 		default:
 			http.Error(w, "not found: "+r.URL.Path, http.StatusGone)
 		}
-	}))
+	})))
 	defer up.Close()
 
 	nodes := cluster(t, 2)

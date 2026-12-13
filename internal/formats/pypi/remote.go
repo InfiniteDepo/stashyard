@@ -148,6 +148,9 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, project st
 	return doc, err
 }
 
+// sha256RE matches a hex SHA-256.
+var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // parsePage reads an upstream project page, in the PEP 691 JSON form or the PEP 503 HTML form. File URLs are
 // resolved against the page's URL.
 func parsePage(pageURL, project string, body []byte, contentType string) (*remoteDocument, error) {
@@ -166,8 +169,9 @@ func parsePage(pageURL, project string, body []byte, contentType string) (*remot
 		}
 		u.Fragment = ""
 		f.URL = u.String()
-		if len(f.SHA256) != 64 {
-			f.SHA256 = ""
+		if f.SHA256 != "" && !sha256RE.MatchString(f.SHA256) {
+			// A malformed hash: the file is listed, but refused rather than fetched unchecked (see remoteFile).
+			f.SHA256, f.BadHash = "", true
 		}
 		if v, ok := versionOf(project, f.Filename); ok {
 			// The normal form where there is one, for the package URL; another is kept as it is, and the gate treats
@@ -266,6 +270,10 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, project, 
 			return false, nil
 		}
 		return err == nil, err
+	}
+	if f.BadHash {
+		// Kept for good, the file could be an error page: fail closed until the upstream lists a valid hash.
+		return nil, fmt.Errorf("%w: the upstream lists %s with a malformed sha256", remote.ErrUpstream, f.Filename)
 	}
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		exp := blob.Expect{Size: -1}
