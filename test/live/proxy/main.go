@@ -7,7 +7,8 @@
 //
 // Proxy on :3128. Control API on :8080:
 //
-//	GET  /log?since=N           requests forwarded after sequence number N, as JSON
+//	GET  /log?since=N           requests forwarded after sequence number N, as JSON: when each started and ended,
+//	                            its status, the error that ended it and how much of the body reached the client
 //	POST /cut?hosts=a,b         refuse requests to these hosts and their subdomains with 502 ("" restores)
 //	GET  /healthz
 //
@@ -25,6 +26,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -38,16 +40,29 @@ import (
 	"time"
 )
 
+// entry is one forwarded request. It is logged when the response headers arrive (or the request fails), and
+// completed when the body ends: Bytes is what was read from the upstream, Length the Content-Length (-1 if unknown),
+// Complete whether the body was read to its end, and Error why the request or its body failed. A request whose body
+// is still streaming has a zero End.
 type entry struct {
-	Seq    int64     `json:"seq"`
-	Time   time.Time `json:"time"`
-	Method string    `json:"method"`
-	Host   string    `json:"host"`
-	Path   string    `json:"path"`
-	Query  string    `json:"query,omitempty"`
-	Status int       `json:"status"`
-	Cut    bool      `json:"cut,omitempty"`
+	Seq      int64     `json:"seq"`
+	Time     time.Time `json:"time"`
+	Start    time.Time `json:"start"`
+	End      time.Time `json:"end"`
+	Method   string    `json:"method"`
+	Host     string    `json:"host"`
+	Path     string    `json:"path"`
+	Query    string    `json:"query,omitempty"`
+	Status   int       `json:"status"`
+	Cut      bool      `json:"cut,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Length   int64     `json:"length"`
+	Bytes    int64     `json:"bytes"`
+	Complete bool      `json:"complete"`
 }
+
+// startKey is the request context key of the time the proxy received the request.
+type startKey struct{}
 
 type proxy struct {
 	caCert *x509.Certificate
@@ -135,11 +150,15 @@ func newProxy() (*proxy, error) {
 		},
 		FlushInterval: 100 * time.Millisecond,
 		ModifyResponse: func(res *http.Response) error {
-			p.record(res.Request, res.StatusCode, false)
+			i := p.record(res.Request, res.StatusCode, false, "")
+			p.mu.Lock()
+			p.log[i].Length = res.ContentLength
+			p.mu.Unlock()
+			res.Body = &countingBody{rc: res.Body, p: p, i: i}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.record(r, http.StatusBadGateway, false)
+			p.record(r, http.StatusBadGateway, false, err.Error())
 			log.Printf("%s %q: %v", r.Method, r.URL.Host+r.URL.Path, err) //nolint:gosec // G706: quoted, test-only log
 			w.WriteHeader(http.StatusBadGateway)
 		},
@@ -180,12 +199,61 @@ func (p *proxy) leaf(host string) (*tls.Certificate, error) {
 	return c, nil
 }
 
-func (p *proxy) record(r *http.Request, status int, cut bool) {
+// record logs a request and returns its index in the log. A request that failed (errMsg set) or was cut off ends
+// here; one with a response ends when countingBody closes.
+func (p *proxy) record(r *http.Request, status int, cut bool, errMsg string) int {
+	now := time.Now().UTC()
+	start, ok := r.Context().Value(startKey{}).(time.Time)
+	if !ok {
+		start = now
+	}
+	e := entry{Time: now, Start: start.UTC(), Method: r.Method, Host: r.URL.Hostname(), Path: r.URL.Path,
+		Query: r.URL.RawQuery, Status: status, Cut: cut, Error: errMsg, Length: -1}
+	if cut || errMsg != "" {
+		e.End = now
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.seq++
-	p.log = append(p.log, entry{Seq: p.seq, Time: time.Now().UTC(), Method: r.Method, Host: r.URL.Hostname(),
-		Path: r.URL.Path, Query: r.URL.RawQuery, Status: status, Cut: cut})
+	e.Seq = p.seq
+	p.log = append(p.log, e)
+	return len(p.log) - 1
+}
+
+// countingBody counts the bytes of an upstream response body and completes its log entry when it is closed.
+type countingBody struct {
+	rc       io.ReadCloser
+	p        *proxy
+	i        int
+	n        int64
+	complete bool
+	err      error
+	once     sync.Once
+}
+
+func (b *countingBody) Read(buf []byte) (int, error) {
+	n, err := b.rc.Read(buf)
+	b.n += int64(n)
+	switch {
+	case errors.Is(err, io.EOF):
+		b.complete = true
+	case err != nil && b.err == nil:
+		b.err = err
+	}
+	return n, err
+}
+
+func (b *countingBody) Close() error {
+	b.once.Do(func() {
+		b.p.mu.Lock()
+		e := &b.p.log[b.i]
+		e.End, e.Bytes, e.Complete = time.Now().UTC(), b.n, b.complete
+		if b.err != nil {
+			e.Error = b.err.Error()
+		}
+		b.p.mu.Unlock()
+	})
+	return b.rc.Close()
 }
 
 func (p *proxy) isCut(host string) bool {
@@ -213,8 +281,9 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(context.WithValue(r.Context(), startKey{}, time.Now()))
 	if p.isCut(r.URL.Hostname()) {
-		p.record(r, http.StatusBadGateway, true)
+		p.record(r, http.StatusBadGateway, true, "")
 		http.Error(w, "upstream cut off by the live test proxy", http.StatusBadGateway)
 		return
 	}
