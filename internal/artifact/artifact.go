@@ -100,8 +100,10 @@ type Store struct {
 	log       *slog.Logger
 	downloads *downloads // shared by the copies With makes
 	hook      Hook
-	// inTx is set by InTx: the caller commits, so it calls Committed itself.
-	inTx bool
+	// inTx is set by InTx: the caller commits, so it calls Committed itself. afterCommit holds what Committed runs
+	// then (soft-quota logs and warnings of the changes made).
+	inTx        bool
+	afterCommit *[]func()
 }
 
 // Change is a committed change of the artifact at a path: new content (Put, Link) or a deletion.
@@ -154,18 +156,27 @@ func NewStore(pool *pgxpool.Pool, blobs *blob.Store, log *slog.Logger) *Store {
 	return &Store{pool: pool, q: pool, blobs: blobs, log: log, downloads: &downloads{pending: map[int64]int64{}}}
 }
 
-// InTx returns a Store whose changes are part of the caller's transaction tx (each runs in a savepoint). The hook's
-// Committed is not called: call the Store's Committed after tx commits.
+// InTx returns a Store whose changes are part of the caller's transaction tx (each runs in a savepoint). Nothing
+// is reported until the caller calls the returned Store's Committed after tx commits: neither the hook's Committed
+// nor soft-quota logs and warnings. If tx rolls back, drop the Store.
 func (s *Store) InTx(tx pgx.Tx) *Store {
 	c := s.With(tx)
 	c.inTx = true
+	c.afterCommit = new([]func())
 	return c
 }
 
-// Committed tells the hook that changes made through InTx have committed.
+// Committed reports the changes made through a Store from InTx once they have committed: it tells the hook, and
+// logs and warns of soft-quota crossings.
 func (s *Store) Committed() {
 	if s.hook != nil {
 		s.hook.Committed()
+	}
+	if s.afterCommit != nil {
+		for _, f := range *s.afterCommit {
+			f()
+		}
+		*s.afterCommit = nil
 	}
 }
 
@@ -310,9 +321,16 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		s.hook.Committed()
 	}
 	if err == nil {
-		qr.Log(s.log)
-		if qr.Warning != "" {
-			quota.Warn(ctx, qr.Warning)
+		report := func() {
+			qr.Log(s.log)
+			if qr.Warning != "" {
+				quota.Warn(ctx, qr.Warning)
+			}
+		}
+		if s.afterCommit != nil {
+			*s.afterCommit = append(*s.afterCommit, report)
+		} else {
+			report()
 		}
 	}
 	return a, nil

@@ -111,34 +111,27 @@ func (c *repoCache) artifactRepo(name string) (*repo.Repository, error) {
 	return rp, err
 }
 
-// mayReadBuild checks that the caller may read every artifact of the build; a build without artifacts is for its
-// creator and administrators. For a listing (no artifacts loaded), a repository the caller may read everywhere
-// needs no per-path checks; the paths in the others are loaded and checked.
+// mayReadBuild checks that the caller may read every artifact of the build, whose artifacts are loaded; a build
+// without artifacts is for its creator and administrators. Listings use buildLister instead.
 func (a *api) mayReadBuild(r *http.Request, b *builds.Build, c *repoCache) error {
-	if len(b.Artifacts) == 0 && b.Count == 0 {
+	if len(b.Artifacts) == 0 {
 		return a.creatorOrAdmin(r, b)
 	}
-	if b.Artifacts != nil {
-		return a.authorizeArtifacts(r, b, c, auth.Read)
-	}
-	partial := false
-	for _, name := range b.Repositories {
-		rp, err := c.artifactRepo(name)
+	return a.authorizeArtifacts(r, b, c, auth.Read)
+}
+
+// expectedPins returns the build's artifacts as the caller authorizes a change against them: the store refuses
+// the change if the build holds others by the time it runs.
+func expectedPins(b *builds.Build, c *repoCache) ([]builds.Pin, error) {
+	out := make([]builds.Pin, 0, len(b.Artifacts))
+	for _, it := range b.Artifacts {
+		rp, err := c.artifactRepo(it.Repository)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if a.Auth.AuthorizeEverywhere(r, rp, auth.Read) != nil {
-			partial = true
-		}
+		out = append(out, builds.Pin{RepositoryID: rp.ID, Repository: rp.Name, Path: it.Path, Digest: it.Digest})
 	}
-	if !partial {
-		return nil
-	}
-	items, err := a.Builds.Artifacts(r.Context(), b.ID)
-	if err != nil {
-		return err
-	}
-	return a.authorizeArtifacts(r, &builds.Build{Artifacts: items}, c, auth.Read)
+	return out, nil
 }
 
 // authorizeArtifacts checks action on each artifact of the build.
@@ -229,9 +222,6 @@ type buildList struct {
 	Next string `json:"next,omitempty"`
 }
 
-// maxListScan bounds the builds one listing reads while skipping those the caller may not read.
-const maxListScan = 5000
-
 // listBuilds lists the builds the caller may read, newest first, a page at a time.
 func (a *api) listBuilds(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -254,42 +244,39 @@ func (a *api) listBuilds(w http.ResponseWriter, r *http.Request) {
 		before = n
 	}
 	c := a.repoCache(r)
-	out := buildList{Builds: []*builds.Build{}}
-	for scanned := 0; len(out.Builds) < limit; {
-		page, err := a.Builds.List(r.Context(), q.Get("name"), before, limit)
-		if err != nil {
-			a.fail(w, err)
-			return
-		}
-		for _, b := range page {
-			before = b.ID
-			err := a.mayReadBuild(r, b, c)
-			if err != nil && httpx.Status(err) >= 500 {
-				a.fail(w, err)
-				return
+	l := &buildLister{
+		src: a.Builds,
+		access: func(name string) (access, error) {
+			rp, err := c.get(name)
+			switch {
+			case errors.Is(err, repo.ErrNotFound):
+				return nowhere, nil // deleted meanwhile: the build is not listed
+			case err != nil:
+				return nowhere, err
+			case a.Auth.AuthorizeEverywhere(r, rp, auth.Read) == nil:
+				return everywhere, nil
+			case a.Auth.Authorize(r, rp, "", auth.Read) == nil: // some paths
+				return partly, nil
 			}
-			if err == nil {
-				a.hidePrivateTargets(r, b, c)
-				out.Builds = append(out.Builds, b)
-				if len(out.Builds) == limit {
-					break
-				}
-			}
-		}
-		scanned += len(page)
-		if len(out.Builds) == limit {
-			break // more may follow from before
-		}
-		if len(page) < limit {
-			before = 0 // read to the end
-			break
-		}
-		if scanned >= maxListScan {
-			break
-		}
+			return nowhere, nil
+		},
+		read: func(name, path string) bool {
+			rp, err := c.get(name)
+			return err == nil && a.Auth.Authorize(r, rp, path, auth.Read) == nil
+		},
+		empty: func(b *builds.Build) bool { return a.creatorOrAdmin(r, b) == nil },
 	}
-	if before != 0 {
-		out.Next = strconv.FormatInt(before, 10)
+	found, next, err := l.list(r.Context(), q.Get("name"), before, limit)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	out := buildList{Builds: found}
+	for _, b := range found {
+		a.hidePrivateTargets(r, b, c)
+	}
+	if next != 0 {
+		out.Next = strconv.FormatInt(next, 10)
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
@@ -339,6 +326,46 @@ func (a *api) pins(r *http.Request, items []buildArtifact) ([]builds.Pin, error)
 	return pins, nil
 }
 
+// mayReplace decides what recording a build that exists does: it replaces an open build that pins nothing the caller
+// may deploy (someone took the number first, maybe to squat it), provided the caller's own request names an
+// artifact (pins > 0), which it may deploy; otherwise the answer is a conflict naming who recorded the build and how
+// to go on.
+func (a *api) mayReplace(r *http.Request, old *builds.Build, pins int) (*builds.Replace, error) {
+	id := old.Name + " #" + old.Number
+	if old.Closed {
+		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and closed; use another number, or ask an administrator "+
+			"or someone with manage on its artifacts to delete it", builds.ErrExists, id, old.CreatedBy)
+	}
+	c := a.repoCache(r)
+	if a.mayChangeBuild(r, old, c) == nil {
+		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and still open; add to it (POST "+
+			"/api/v1/builds/%s/%s/artifacts, stashyard build add) and close it", builds.ErrExists, id, old.CreatedBy,
+			old.Name, old.Number)
+	}
+	deployable := false
+	for _, it := range old.Artifacts {
+		rp, err := c.artifactRepo(it.Repository)
+		if err != nil {
+			return nil, err
+		}
+		if a.Auth.Authorize(r, rp, it.Path, auth.Deploy) == nil {
+			deployable = true
+			break
+		}
+	}
+	if pins == 0 || len(old.Artifacts) == 0 || deployable {
+		return nil, fmt.Errorf("%w: build %s exists, recorded by %s and still open; ask %s, an administrator, or "+
+			"someone who may deploy all of its artifacts to close or delete it, or use another number "+
+			"(an open build that pins nothing you may deploy is replaced when you record it with your artifacts)",
+			builds.ErrExists, id, old.CreatedBy, old.CreatedBy)
+	}
+	expect, err := expectedPins(old, c)
+	if err != nil {
+		return nil, err
+	}
+	return &builds.Replace{Expect: expect}, nil
+}
+
 // recordBuild records a build. Any signed-in user may, with deploy on each artifact it names; a build must name at
 // least one artifact (administrators excepted), so a build number cannot be taken without deploying anything.
 func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
@@ -369,13 +396,37 @@ func (a *api) recordBuild(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	out, err := a.Builds.Create(r.Context(), b, a.Auth.Actor(r), pins, req.Dependencies, req.Close)
+	var replace *builds.Replace
+	var replaced *builds.Build
+	old, err := a.Builds.Get(r.Context(), b.Name, b.Number)
+	if err == nil {
+		replaced = old
+		replace, err = a.mayReplace(r, old, len(pins))
+	} else if errors.Is(err, builds.ErrNotFound) {
+		err = nil
+	}
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "build.record", out.Name+"/"+out.Number, map[string]any{"artifacts": out.Count,
-		"dependencies": len(out.Dependencies), "closed": out.Closed})
+	out, err := a.Builds.Create(r.Context(), b, a.Auth.Actor(r), pins, req.Dependencies, req.Close, replace)
+	if errors.Is(err, builds.ErrExists) {
+		// Recorded meanwhile: say by whom.
+		if old, gerr := a.Builds.Get(r.Context(), b.Name, b.Number); gerr == nil {
+			if _, rerr := a.mayReplace(r, old, 0); rerr != nil {
+				err = rerr
+			}
+		}
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	details := map[string]any{"artifacts": out.Count, "dependencies": len(out.Dependencies), "closed": out.Closed}
+	if replace != nil {
+		details["replaced"] = map[string]any{"createdBy": replaced.CreatedBy, "artifacts": replaced.Count}
+	}
+	a.audit(r, "build.record", out.Name+"/"+out.Number, details)
 	httpx.JSON(w, http.StatusCreated, out)
 }
 
@@ -534,8 +585,12 @@ func (a *api) deleteBuild(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = a.authorizeArtifacts(r, b, c, auth.Manage)
 	}
+	var expect []builds.Pin
 	if err == nil {
-		err = a.Builds.Delete(r.Context(), b.Name, b.Number)
+		expect, err = expectedPins(b, c)
+	}
+	if err == nil {
+		err = a.Builds.Delete(r.Context(), b.Name, b.Number, expect)
 	}
 	if err != nil {
 		a.fail(w, err)

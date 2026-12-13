@@ -1650,8 +1650,9 @@ paths:
     get:
       summary: List the builds the caller may read (read on every artifact's path), newest first
       description: >-
-        A page holds up to limit builds the caller may read; builds they may not read are skipped, not counted. If
-        more may follow, next is set: pass it as before for the next page.
+        A page holds up to limit builds the caller may read; builds they may not read are skipped, not counted. A
+        request reads a bounded number of builds and artifacts, so a page may end early with fewer builds (even
+        none); if more may follow, next is set: pass it as before for the next page.
       parameters:
         - {name: name, in: query, description: Only builds of this name, schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 100}}
@@ -1674,7 +1675,9 @@ paths:
         virtual repository release's: from cleanup, deletion and overwrites, and its repository from deletion,
         until the build is deleted. Dependencies are recorded as reported, neither checked nor protected. A build
         recorded with close true is closed at once; otherwise add to it and close it later. A build recorded by
-        anyone but an administrator names at least one artifact. Text fields refuse control characters (400).
+        anyone but an administrator names at least one artifact. Text fields refuse control characters other than
+        newlines and tabs (400). If an open build holds the number and pins nothing the caller may deploy, it is
+        replaced (its pins lifted); otherwise an existing build is a 409 naming who recorded it.
       requestBody:
         required: true
         content:
@@ -1700,7 +1703,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
-        "409": {description: "The build exists, or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: "The build exists (the message names who recorded it and how to go on) or changed while it was being replaced, or an artifact does not hold the digest given", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /api/v1/builds/{name}/{number}:
     parameters:
       - {name: name, in: path, required: true, schema: {type: string}}
@@ -1717,6 +1720,7 @@ paths:
         "204": {description: Deleted}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {description: "The build's artifacts changed while the deletion was authorized; try again", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
   /api/v1/builds/{name}/{number}/artifacts:
     parameters:
       - {name: name, in: path, required: true, schema: {type: string}}

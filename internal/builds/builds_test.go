@@ -103,9 +103,12 @@ func pin(rp *repo.Repository, path string) builds.Pin {
 }
 
 // expect is build app #n's artifacts as a caller authorizing a promotion sees them.
-func (e *env) expect(n string) []builds.Pin {
+func (e *env) expect(n string) []builds.Pin { return e.expectOf("app", n) }
+
+// expectOf is build name #n's artifacts as a caller authorizing a change sees them.
+func (e *env) expectOf(name, n string) []builds.Pin {
 	e.t.Helper()
-	b, err := e.s.Get(e.ctx, "app", n)
+	b, err := e.s.Get(e.ctx, name, n)
 	if err != nil {
 		return nil
 	}
@@ -139,10 +142,17 @@ func TestValid(t *testing.T) {
 		{Name: "app", Number: "1", CIURL: "https://"},
 		{Name: "app", Number: "1/2"},
 		{Name: "app", Number: "1", Properties: map[string]string{"": "x"}},
+		{Name: "app", Number: "1", Properties: map[string]string{"msg": "a\x00b"}},
+		{Name: "app", Number: "1", Properties: map[string]string{"msg": "a\x1b[31mb"}},
 	} {
 		if err := b.Validate(); !errors.Is(err, httpx.ErrBadRequest) {
 			t.Errorf("Validate(%+v) = %v", b, err)
 		}
+	}
+	// A commit message keeps its newlines and tabs.
+	ok := builds.Build{Name: "app", Number: "1", Properties: map[string]string{"commit.message": "fix: x\r\n\n\tdetails"}}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("Validate(%+v) = %v", ok, err)
 	}
 }
 
@@ -164,17 +174,17 @@ func TestRecordAndClose(t *testing.T) {
 	// A digest that does not match, or a missing artifact, records nothing.
 	bad := pin(lib, "app/1/app.pom")
 	bad.Digest = a.Digest
-	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, bad}, nil, false); !errors.Is(err, builds.ErrChecksum) {
+	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, bad}, nil, false, nil); !errors.Is(err, builds.ErrChecksum) {
 		t.Fatalf("mismatched digest: %v", err)
 	}
-	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, pin(lib, "nope")}, nil, false); !errors.Is(err, artifact.ErrNotFound) {
+	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, pin(lib, "nope")}, nil, false, nil); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatalf("missing artifact: %v", err)
 	}
 	if e.refs(lib, "app/1/app.jar") != 0 {
 		t.Fatal("a failed record left a reference")
 	}
 
-	b, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, jar, pin(lib, "app/1/app.pom")}, []builds.Dependency{dep}, false)
+	b, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar, jar, pin(lib, "app/1/app.pom")}, []builds.Dependency{dep}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +192,7 @@ func TestRecordAndClose(t *testing.T) {
 		b.Properties["env.JAVA"] != "21" || !b.StartedAt.Equal(started) || len(b.Repositories) != 1 {
 		t.Fatalf("build = %+v", b)
 	}
-	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar}, nil, false); !errors.Is(err, httpx.ErrConflict) {
+	if _, err := e.s.Create(e.ctx, meta, "ci", []builds.Pin{jar}, nil, false, nil); !errors.Is(err, httpx.ErrConflict) {
 		t.Errorf("record twice: %v", err)
 	}
 	// Open: more artifacts can be added (one again, which changes nothing).
@@ -226,10 +236,10 @@ func TestRecordAndClose(t *testing.T) {
 	}
 
 	// Deleting the build lifts the protection.
-	if err := e.s.Delete(e.ctx, "app", "1"); err != nil {
+	if err := e.s.Delete(e.ctx, "app", "1", e.expectOf("app", "1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.Delete(e.ctx, "app", "1"); !errors.Is(err, httpx.ErrNotFound) {
+	if err := e.s.Delete(e.ctx, "app", "1", e.expectOf("app", "1")); !errors.Is(err, httpx.ErrNotFound) {
 		t.Errorf("delete twice: %v", err)
 	}
 	if err := e.arts.Delete(e.ctx, lib.ID, "app/1/app.jar"); err != nil {
@@ -244,7 +254,7 @@ func (e *env) closedBuild(n string, rp *repo.Repository, paths ...string) {
 	for _, p := range paths {
 		pins = append(pins, pin(rp, p))
 	}
-	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: n}, "ci", pins, nil, true); err != nil {
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: n}, "ci", pins, nil, true, nil); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -256,7 +266,7 @@ func TestPromote(t *testing.T) {
 	jar := e.put(lib, "app/1/app.jar", "jar")
 	e.put(lib, "app/1/app.pom", "pom")
 	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci",
-		[]builds.Pin{pin(lib, "app/1/app.jar"), pin(lib, "app/1/app.pom")}, nil, false); err != nil {
+		[]builds.Pin{pin(lib, "app/1/app.jar"), pin(lib, "app/1/app.pom")}, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(qa), "staged", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
@@ -310,7 +320,7 @@ func TestPromote(t *testing.T) {
 	if _, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
 		t.Fatalf("move of a shared artifact: %v", err)
 	}
-	if err := e.s.Delete(e.ctx, "app", "other"); err != nil {
+	if err := e.s.Delete(e.ctx, "app", "other", e.expectOf("app", "other")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -395,7 +405,7 @@ func TestBuildProtectsFromCleanup(t *testing.T) {
 	if e.get(lib, "a") == nil || e.get(lib, "b") != nil {
 		t.Fatal("cleanup did not keep exactly the build's artifact")
 	}
-	if err := e.s.Delete(e.ctx, "app", "1"); err != nil {
+	if err := e.s.Delete(e.ctx, "app", "1", e.expectOf("app", "1")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Run(e.ctx, lib, cleanup.TriggerManual, "tester"); err != nil {
@@ -429,7 +439,7 @@ func TestBuildBlobSurvivesGC(t *testing.T) {
 	if ok, err := e.blobs.Exists(e.ctx, a.Digest); err != nil || !ok {
 		t.Fatalf("the build's blob was collected: %v, %v", ok, err)
 	}
-	if err := e.s.Delete(e.ctx, "app", "1"); err != nil {
+	if err := e.s.Delete(e.ctx, "app", "1", e.expectOf("app", "1")); err != nil {
 		t.Fatal(err)
 	}
 	gc()
@@ -490,11 +500,11 @@ func TestConcurrentPromoteAndCleanup(t *testing.T) {
 		})
 		wg.Go(func() {
 			if _, err := e.s.Create(e.ctx, &builds.Build{Name: "other", Number: fmt.Sprint(round)}, "ci",
-				[]builds.Pin{pin(from, "x/1"), pin(from, "x/2")}, nil, true); err != nil && !errors.Is(err, artifact.ErrNotFound) {
+				[]builds.Pin{pin(from, "x/1"), pin(from, "x/2")}, nil, true, nil); err != nil && !errors.Is(err, artifact.ErrNotFound) {
 				errs[5] = err
 				return
 			}
-			if err := e.s.Delete(e.ctx, "other", fmt.Sprint(round)); err != nil && !errors.Is(err, httpx.ErrNotFound) {
+			if err := e.s.Delete(e.ctx, "other", fmt.Sprint(round), e.expectOf("other", fmt.Sprint(round))); err != nil && !errors.Is(err, httpx.ErrNotFound) {
 				errs[5] = err
 			}
 		})
@@ -609,7 +619,7 @@ func TestPromoteSamePathTwice(t *testing.T) {
 	e.put(lib, "differs", "one")
 	e.put(qa, "differs", "two")
 	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci",
-		[]builds.Pin{pin(lib, "same"), pin(qa, "same")}, nil, true); err != nil {
+		[]builds.Pin{pin(lib, "same"), pin(qa, "same")}, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := e.s.Promote(e.ctx, "app", "1", e.expect("1"), target(prod), "released", builds.Move, "", "rm"); err != nil || res.Moved != 2 {
@@ -619,7 +629,7 @@ func TestPromoteSamePathTwice(t *testing.T) {
 		t.Errorf("after the move: %+v", b)
 	}
 	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "2"}, "ci",
-		[]builds.Pin{pin(lib, "differs"), pin(qa, "differs")}, nil, true); err != nil {
+		[]builds.Pin{pin(lib, "differs"), pin(qa, "differs")}, nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.s.Promote(e.ctx, "app", "2", e.expect("2"), target(prod), "released", builds.Copy, "", "rm"); !errors.Is(err, httpx.ErrConflict) {
@@ -660,7 +670,7 @@ func TestPromoteRefusesChangedArtifacts(t *testing.T) {
 	lib, qa := e.repo("lib"), e.repo("qa")
 	e.put(lib, "a.txt", "a")
 	e.put(lib, "b.txt", "b")
-	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", []builds.Pin{pin(lib, "a.txt")}, nil, false); err != nil {
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", []builds.Pin{pin(lib, "a.txt")}, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	stale := e.expect("1")
@@ -698,7 +708,7 @@ func TestDependencyLimitBeforeWriting(t *testing.T) {
 		}
 		return out
 	}
-	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", nil, deps(0, builds.MaxDependencies-1), false); err != nil {
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", nil, deps(0, builds.MaxDependencies-1), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Ones already recorded do not count twice; one more new one is one too many.
@@ -802,4 +812,116 @@ func TestPromoteTellsHookAfterCommit(t *testing.T) {
 	if len(h.visible) != 1 || !h.visible[0] {
 		t.Errorf("hook told %d times, copy visible each time: %v", len(h.visible), h.visible)
 	}
+}
+
+// TestReplaceOpenBuild: recording a build that exists replaces it only if it is open and holds exactly the
+// artifacts the caller authorized the replacement against; the replaced build's pins are lifted.
+func TestReplaceOpenBuild(t *testing.T) {
+	e := setup(t)
+	mine, dev := e.repo("mine"), e.repo("dev")
+	e.put(mine, "m.bin", "squat")
+	e.put(dev, "app.jar", "jar")
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "7"}, "mallory", []builds.Pin{pin(mine, "m.bin")}, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	ci := &builds.Build{Name: "app", Number: "7"}
+	jar := []builds.Pin{pin(dev, "app.jar")}
+	if _, err := e.s.Create(e.ctx, ci, "ci", jar, nil, true, nil); !errors.Is(err, builds.ErrExists) {
+		t.Fatalf("record over an existing build: %v", err)
+	}
+	stale := []builds.Pin{{RepositoryID: mine.ID, Repository: "mine", Path: "other.bin"}}
+	if _, err := e.s.Create(e.ctx, ci, "ci", jar, nil, true, &builds.Replace{Expect: stale}); !errors.Is(err, httpx.ErrConflict) {
+		t.Fatalf("replace with other artifacts expected: %v", err)
+	}
+	b, err := e.s.Create(e.ctx, ci, "ci", jar, nil, true, &builds.Replace{Expect: e.expect("7")})
+	if err != nil || b.CreatedBy != "ci" || !b.Closed || b.Repositories[0] != "dev" {
+		t.Fatalf("replace = %+v, %v", b, err)
+	}
+	if e.refs(mine, "m.bin") != 0 || e.refs(dev, "app.jar") != 1 {
+		t.Errorf("refs after replace: mine %d, dev %d", e.refs(mine, "m.bin"), e.refs(dev, "app.jar"))
+	}
+	// A closed build is never replaced.
+	if _, err := e.s.Create(e.ctx, ci, "mallory", []builds.Pin{pin(mine, "m.bin")}, nil, false, &builds.Replace{Expect: e.expect("7")}); !errors.Is(err, httpx.ErrConflict) {
+		t.Fatalf("replace a closed build: %v", err)
+	}
+	if b, _ := e.s.Get(e.ctx, "app", "7"); b.CreatedBy != "ci" {
+		t.Errorf("after a refused replace: %+v", b)
+	}
+}
+
+// TestDeleteRefusesChangedBuild: a deletion is authorized against the build's artifacts; if it holds others when it
+// runs, nothing is deleted.
+func TestDeleteRefusesChangedBuild(t *testing.T) {
+	e := setup(t)
+	lib := e.repo("lib")
+	e.put(lib, "a", "a")
+	e.put(lib, "b", "b")
+	if _, err := e.s.Create(e.ctx, &builds.Build{Name: "app", Number: "1"}, "ci", []builds.Pin{pin(lib, "a")}, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	stale := e.expect("1")
+	if _, err := e.s.Add(e.ctx, "app", "1", []builds.Pin{pin(lib, "b")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Delete(e.ctx, "app", "1", stale); !errors.Is(err, httpx.ErrConflict) {
+		t.Fatalf("delete with stale artifacts: %v", err)
+	}
+	if e.refs(lib, "b") != 1 {
+		t.Fatal("a refused delete lifted a pin")
+	}
+	if err := e.s.Delete(e.ctx, "app", "1", e.expect("1")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPromoteLogsSoftQuotaAfterCommit: a promotion that crosses the target's soft quota and is then refused (over
+// the hard limit) logs nothing; one that commits logs the crossing.
+func TestPromoteLogsSoftQuotaAfterCommit(t *testing.T) {
+	e := setup(t)
+	var logs strings.Builder
+	var mu sync.Mutex
+	arts := artifact.NewStore(e.pool, e.blobs, slog.New(slog.NewTextHandler(lockedWriter{&mu, &logs}, nil)))
+	s := builds.NewStore(e.pool, arts)
+	lib := e.repo("lib")
+	tight, err := e.repos.Create(e.ctx, &repo.Repository{Name: "tight", Format: "generic", Kind: repo.Local,
+		Local: &repo.LocalConfig{Quota: &quota.Limits{SoftArtifacts: 1, HardArtifacts: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soft, err := e.repos.Create(e.ctx, &repo.Repository{Name: "soft", Format: "generic", Kind: repo.Local,
+		Local: &repo.LocalConfig{Quota: &quota.Limits{SoftArtifacts: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a", "b", "c"} {
+		e.put(lib, p, "content of "+p)
+	}
+	e.closedBuild("1", lib, "a", "b", "c")
+	if _, err := s.Promote(e.ctx, "app", "1", e.expect("1"), target(tight), "staged", builds.Copy, "", "rm"); !errors.Is(err, quota.ErrExceeded) {
+		t.Fatalf("promote past the hard quota: %v", err)
+	}
+	mu.Lock()
+	if strings.Contains(logs.String(), "soft quota") {
+		t.Errorf("a refused promotion logged a soft-quota crossing: %s", logs.String())
+	}
+	mu.Unlock()
+	if _, err := s.Promote(e.ctx, "app", "1", e.expect("1"), target(soft), "staged", builds.Copy, "", "rm"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(logs.String(), "soft quota") {
+		t.Errorf("a committed promotion did not log its soft-quota crossing: %q", logs.String())
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *strings.Builder
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

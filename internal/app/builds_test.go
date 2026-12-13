@@ -17,8 +17,9 @@ func TestBuilds(t *testing.T) {
 	createRepo(t, a, `{"name":"qa","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"prod","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"staging","format":"generic","kind":"local"}`)
+	createRepo(t, a, `{"name":"mine","format":"generic","kind":"local"}`)
 	createRepo(t, a, `{"name":"npm-prod","format":"npm","kind":"local"}`)
-	for _, u := range []string{"ci", "ci2", "qa-lead", "viewer", "auditor", "hotfix"} {
+	for _, u := range []string{"ci", "ci2", "qa-lead", "viewer", "auditor", "hotfix", "mallory"} {
 		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
 	}
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"dev","repositories":["dev"],
@@ -29,6 +30,8 @@ func TestBuilds(t *testing.T) {
 		"grants":[{"user":"qa-lead","actions":["read","deploy"]}]}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"qa-hotfix","repositories":["qa"],"paths":["hotfix/**"],
 		"grants":[{"user":"hotfix","actions":["read","deploy"]}]}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"mine","repositories":["mine"],
+		"grants":[{"user":"mallory","actions":["read","deploy","delete"]}]}`, admin)
 	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"prod","repositories":["prod"],
 		"grants":[{"user":"auditor","actions":["read"]}]}`, admin)
 	hdr := func(u string) map[string]string {
@@ -190,6 +193,31 @@ func TestBuilds(t *testing.T) {
 	// The viewer cannot read prod, so the moved build is no longer theirs to see.
 	mustDo(t, 403, "GET", a+"/api/v1/builds/app/142", "", viewer)
 
+	// Squatting: mallory takes app #7 first, pinning a file of her own repository, which CI may not read.
+	mallory := hdr("mallory")
+	mustDo(t, 201, "PUT", a+"/generic/mine/m.bin", "squat", mallory)
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"7","artifacts":[{"repository":"mine","path":"m.bin"}]}`, mallory)
+	if r := mustDo(t, 409, "POST", a+"/api/v1/builds", `{"name":"app","number":"7","artifacts":[{"repository":"mine","path":"m.bin"}]}`, mallory); !strings.Contains(string(r.body), "recorded by mallory and still open; add to it") {
+		t.Errorf("record own open build again = %s", r.body)
+	}
+	mustDo(t, 403, "POST", a+"/api/v1/builds/app/7/artifacts", `{"artifacts":[{"repository":"dev","path":"other.bin"}]}`, ci)
+	// CI records it anyway: an open build that pins nothing CI may deploy is replaced, and its pin lifted.
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"7","close":true,"artifacts":[{"repository":"dev","path":"other.bin"}]}`, ci).json(t, &build)
+	if build.CreatedBy != "ci" || !build.Closed || build.Count != 1 {
+		t.Fatalf("replaced = %+v", build)
+	}
+	mustDo(t, 204, "DELETE", a+"/generic/mine/m.bin", "", mallory)
+	// A closed build is not replaced, and the refusal names who holds it and what to do.
+	mustDo(t, 201, "PUT", a+"/generic/mine/m.bin", "squat", mallory)
+	if r := mustDo(t, 409, "POST", a+"/api/v1/builds", `{"name":"app","number":"7","artifacts":[{"repository":"mine","path":"m.bin"}]}`, mallory); !strings.Contains(string(r.body), "recorded by ci and closed; use another number") {
+		t.Errorf("record over a closed build = %s", r.body)
+	}
+	// An open build pinning something the caller may deploy is theirs to add to, not to replace.
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"8","artifacts":[{"repository":"dev","path":"other.bin"}]}`, ci)
+	if r := mustDo(t, 409, "POST", a+"/api/v1/builds", `{"name":"app","number":"8","artifacts":[{"repository":"dev","path":"app/142/app.pom"}]}`, ci2); !strings.Contains(string(r.body), "recorded by ci and still open; add to it") {
+		t.Errorf("record over a build of the same repositories = %s", r.body)
+	}
+
 	// Deleting needs manage on the artifacts, and lifts the protection.
 	mustDo(t, 403, "DELETE", a+"/api/v1/builds/app/142", "", lead)
 	mustDo(t, 204, "DELETE", a+"/api/v1/builds/app/142", "", admin)
@@ -202,7 +230,7 @@ func TestBuilds(t *testing.T) {
 	for _, e := range audit.Entries {
 		got[e.Action]++
 	}
-	if got["build.record"] != 4 || got["build.add"] != 1 || got["build.close"] != 1 || got["build.promote"] != 3 || got["build.delete"] != 1 {
+	if got["build.record"] != 7 || got["build.add"] != 1 || got["build.close"] != 1 || got["build.promote"] != 3 || got["build.delete"] != 1 {
 		t.Errorf("audit = %+v", audit.Entries)
 	}
 }

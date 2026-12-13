@@ -27,9 +27,16 @@ the server maintains, such as `maven-metadata.xml`, cannot be pinned.
 
 **Dependencies are recorded as reported**: neither checked nor protected.
 
-Text fields are plain text: a value with a control character (other than a newline or tab in a promotion comment)
-is refused with `400 Bad Request`. A build recorded by anyone but an administrator must name at least one artifact,
-so build numbers cannot be reserved without publishing anything.
+Text fields are plain text: a value with a control character other than a newline or tab (a property may hold a
+commit message) is refused with `400 Bad Request`. A build recorded by anyone but an administrator must name at
+least one artifact, so build numbers cannot be reserved without publishing anything.
+
+**If the number is taken.** Recording a build whose number exists answers `409 Conflict`, naming who recorded it and
+what to do: add to it if you may (you recorded it, or may deploy all its artifacts), or use another number. One
+exception: an **open** build that pins nothing you may deploy (someone else's, perhaps recorded to squat the number)
+is **replaced** by your record, as long as your request names artifacts you may deploy; the audit log names whose
+build was replaced. A closed build is never replaced, so record and close in one call (`-close`) unless the build
+really spans several jobs.
 
 A build is **open** until it is closed. While open, its creator, an administrator, or anyone who may deploy every
 artifact it holds can add artifacts and dependencies, for example one call per pipeline stage, each with its own
@@ -112,7 +119,7 @@ A build has a **status per target**: the status of its latest promotion there, i
 
 | Action | Needs |
 | --- | --- |
-| record a build | to be signed in, and `deploy` on each artifact's path |
+| record a build | to be signed in, and `deploy` on each artifact's path (and see *If the number is taken*) |
 | add to or close an open build | to be its creator or an administrator, or `deploy` on every artifact it holds (and `deploy` on added artifacts) |
 | read or list builds | `read` on every artifact's path (a list shows only builds the caller may read) |
 | promote | `read` on the artifacts, `deploy` on the target and their target paths; for a move, also `delete` on the sources |
@@ -120,5 +127,7 @@ A build has a **status per target**: the status of its latest promotion there, i
 
 ## Limits
 
-A build holds up to 10,000 artifacts and 10,000 dependencies; a request body may be 16 MiB. The portal does not
+A build holds up to 10,000 artifacts and 10,000 dependencies; a request body may be 16 MiB. A listing request reads
+a bounded amount: when it has read enough builds or artifacts to decide what the caller may see, it ends the page
+early, possibly with fewer builds than `limit` or none, and sets `next`; keep following `next` until it is absent. The portal does not
 show builds yet: use the API or the CLI.

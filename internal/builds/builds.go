@@ -181,10 +181,12 @@ func (b *Build) Validate() error {
 	return nil
 }
 
-// plainText refuses control characters (NUL above all, which PostgreSQL text and jsonb cannot store) and invalid
-// UTF-8 in a field.
+// plainText refuses control characters other than newlines and tabs (NUL above all, which PostgreSQL text and
+// jsonb cannot store) and invalid UTF-8 in a field. Newlines and tabs are kept: a property may hold a commit message.
+func control(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }
+
 func plainText(field, v string) error {
-	if !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+	if !utf8.ValidString(v) || strings.ContainsFunc(v, control) {
 		return fmt.Errorf("%w: %s contains a control character or invalid UTF-8", httpx.ErrBadRequest, field)
 	}
 	return nil
@@ -208,10 +210,19 @@ func validDependencies(deps []Dependency) error {
 	return nil
 }
 
+// ErrExists is returned (wrapping httpx.ErrConflict) when a build to record exists.
+var ErrExists = fmt.Errorf("%w: the build exists", httpx.ErrConflict)
+
+// Replace tells Create to replace an open build of the same name and number, which must hold exactly the
+// artifacts in Expect (as the caller authorized the replacement); otherwise Create fails with ErrExists.
+type Replace struct {
+	Expect []Pin
+}
+
 // Create records a build, pinning and protecting the artifacts in pins and recording deps; closed closes it at
-// once. It fails with httpx.ErrConflict if the build exists, artifact.ErrNotFound if an artifact does not, and
-// ErrChecksum if an artifact does not hold the digest its pin names.
-func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, deps []Dependency, closed bool) (*Build, error) {
+// once. It fails with ErrExists if the build exists (unless replace allows replacing it), artifact.ErrNotFound if an
+// artifact does not, and ErrChecksum if an artifact does not hold the digest its pin names.
+func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, deps []Dependency, closed bool, replace *Replace) (*Build, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
 	}
@@ -227,6 +238,25 @@ func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, dep
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if replace != nil {
+			old, oldClosed, err := lockBuild(ctx, tx, b.Name, b.Number)
+			if errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("%w: build %s #%s was deleted meanwhile; record it again", httpx.ErrConflict, b.Name, b.Number)
+			}
+			if err != nil {
+				return err
+			}
+			items, err := lockedItems(ctx, tx, old)
+			if err != nil {
+				return err
+			}
+			if oldClosed || !sameItems(items, replace.Expect) {
+				return fmt.Errorf("%w: build %s #%s changed meanwhile; record it again", httpx.ErrConflict, b.Name, b.Number)
+			}
+			if err := deleteBuild(ctx, tx, old); err != nil {
+				return err
+			}
+		}
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO builds (name, number, vcs_revision, vcs_url, ci_url, started_at,
 				finished_at, properties, created_by, closed_at)
@@ -235,7 +265,7 @@ func (s *Store) Create(ctx context.Context, b *Build, by string, pins []Pin, dep
 			RETURNING id`, b.Name, b.Number, b.VCSRevision, b.VCSURL, b.CIURL, b.StartedAt, b.FinishedAt, pj, by,
 			closed).Scan(&id)
 		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: build %s #%s already exists", httpx.ErrConflict, b.Name, b.Number)
+			return fmt.Errorf("%w: build %s #%s", ErrExists, b.Name, b.Number)
 		}
 		if err != nil {
 			return err
@@ -455,11 +485,14 @@ func (s *Store) Get(ctx context.Context, name, number string) (*Build, error) {
 	return b, nil
 }
 
-// Artifacts returns the artifacts of the build with the given id, without their digests: for permission checks on
-// a listing.
-func (s *Store) Artifacts(ctx context.Context, id int64) ([]Item, error) {
+// ArtifactsIn returns up to limit artifacts of the build with the given id that are stored in the repositories
+// named in repos, by repository name and path, after the one in after (all if after is zero): for permission
+// checks on a listing, a chunk at a time.
+func (s *Store) ArtifactsIn(ctx context.Context, id int64, repos []string, after Item, limit int) ([]Item, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.name, i.path, i.blob_digest, i.size FROM build_artifacts i
-		JOIN repositories r ON r.id = i.repository_id WHERE i.build_id = $1 ORDER BY r.name, i.path`, id)
+		JOIN repositories r ON r.id = i.repository_id
+		WHERE i.build_id = $1 AND r.name = ANY($2) AND (r.name, i.path) > ($3, $4)
+		ORDER BY r.name, i.path LIMIT $5`, id, repos, after.Repository, after.Path, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -480,27 +513,56 @@ func (s *Store) List(ctx context.Context, name string, before int64, limit int) 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Build, error) { return scanBuild(row) })
 }
 
-// Delete removes a build and lifts its protection of the artifacts it pinned.
-func (s *Store) Delete(ctx context.Context, name, number string) error {
+// Delete removes a build and lifts its protection of the artifacts it pinned. expect is the build's artifacts as
+// the caller authorized the deletion; if the build holds others when it is locked, Delete fails with
+// httpx.ErrConflict.
+func (s *Store) Delete(ctx context.Context, name, number string, expect []Pin) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		id, _, err := lockBuild(ctx, tx, name, number)
 		if err != nil {
 			return err
 		}
-		// Lock the referenced rows in the order everyone does.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts a JOIN build_artifacts i
-			ON a.repository_id = i.repository_id AND a.path = i.path
-			WHERE i.build_id = $1 ORDER BY a.repository_id, a.path FOR UPDATE OF a`, id); err != nil {
+		items, err := lockedItems(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE artifacts a SET release_refs = a.release_refs - 1
-			FROM build_artifacts i
-			WHERE i.build_id = $1 AND a.repository_id = i.repository_id AND a.path = i.path`, id); err != nil {
-			return err
+		if !sameItems(items, expect) {
+			return fmt.Errorf("%w: build %s #%s changed while its deletion was authorized; try again", httpx.ErrConflict,
+				name, number)
 		}
-		_, err = tx.Exec(ctx, "DELETE FROM builds WHERE id = $1", id)
-		return err
+		return deleteBuild(ctx, tx, id)
 	})
+}
+
+// lockedItems returns the artifacts of build id, whose row tx has locked, by repository and path.
+func lockedItems(ctx context.Context, tx pgx.Tx, id int64) ([]item, error) {
+	rows, err := tx.Query(ctx, `SELECT repository_id, path, blob_digest FROM build_artifacts WHERE build_id = $1
+		ORDER BY repository_id, path`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (item, error) {
+		var it item
+		err := r.Scan(&it.repoID, &it.path, &it.digest)
+		return it, err
+	})
+}
+
+// deleteBuild deletes build id, whose row tx has locked, unpinning its artifacts.
+func deleteBuild(ctx context.Context, tx pgx.Tx, id int64) error {
+	// Lock the referenced rows in the order everyone does.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts a JOIN build_artifacts i
+		ON a.repository_id = i.repository_id AND a.path = i.path
+		WHERE i.build_id = $1 ORDER BY a.repository_id, a.path FOR UPDATE OF a`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE artifacts a SET release_refs = a.release_refs - 1
+		FROM build_artifacts i
+		WHERE i.build_id = $1 AND a.repository_id = i.repository_id AND a.path = i.path`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM builds WHERE id = $1", id)
+	return err
 }
 
 // Target is the repository a promotion copies or moves to.
@@ -557,10 +619,11 @@ func (s *Store) Promote(ctx context.Context, name, number string, expect []Pin, 
 	if len(comment) > maxText {
 		return nil, fmt.Errorf("%w: the comment is too long", httpx.ErrBadRequest)
 	}
-	if err := plainText("comment", strings.NewReplacer("\n", "", "\t", "").Replace(comment)); err != nil {
+	if err := plainText("comment", comment); err != nil {
 		return nil, err
 	}
 	res := &PromoteResult{}
+	var arts *artifact.Store
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Lock order: the build, then the blobs, then the repositories, then the artifact rows by repository and
 		// path. Uploads lock a blob before the artifact row, so blobs come first here too. The blob lock is the one
@@ -573,16 +636,7 @@ func (s *Store) Promote(ctx context.Context, name, number string, expect []Pin, 
 		if !closed {
 			return fmt.Errorf("%w: close build %s #%s before promoting it", httpx.ErrConflict, name, number)
 		}
-		rows, err := tx.Query(ctx, `SELECT repository_id, path, blob_digest FROM build_artifacts WHERE build_id = $1
-			ORDER BY repository_id, path`, id)
-		if err != nil {
-			return err
-		}
-		items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (item, error) {
-			var it item
-			err := r.Scan(&it.repoID, &it.path, &it.digest)
-			return it, err
-		})
+		items, err := lockedItems(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -661,7 +715,7 @@ func (s *Store) Promote(ctx context.Context, name, number string, expect []Pin, 
 					httpx.ErrConflict, repoName(it.repoID), it.path)
 			}
 		}
-		arts := s.arts.InTx(tx)
+		arts = s.arts.InTx(tx)
 		for _, it := range items {
 			if it.repoID == target.ID {
 				res.Unchanged++
@@ -715,8 +769,8 @@ func (s *Store) Promote(ctx context.Context, name, number string, expect []Pin, 
 	if err != nil {
 		return nil, err
 	}
-	if res.Copied+res.Moved > 0 {
-		s.arts.Committed()
+	if arts != nil {
+		arts.Committed()
 	}
 	return res, nil
 }
