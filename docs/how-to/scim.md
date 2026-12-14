@@ -27,9 +27,12 @@ through it, and are the same accounts that the provider's sign-ins would create.
       `https://registry.example.org/scim/v2`;
     - **Secret token** (Entra ID) or **HTTP Header** authentication (Okta): the token;
     - Okta's **Unique identifier field for users**: `userName`.
-4. Map the provider's user name to SCIM `userName` (the default in both Entra ID and Okta), and make sure the
-   same value reaches Stashyard at sign-in (see [Matching SCIM users to sign-ins](#matching-scim-users-to-sign-ins)).
-5. Test with one user, then assign the rest.
+4. Map the provider's user name to SCIM `userName` (the default in both Entra ID and Okta).
+5. Make sure a provisioned user is recognized at sign-in (see
+   [Matching SCIM users to sign-ins](#matching-scim-users-to-sign-ins)). **In Entra ID, change the `externalId`
+   mapping to `objectId`**, as below: Entra ID's default sends `mailNickname`, which no sign-in carries, and an
+   OIDC provider without `scimUserNameClaim` then cannot sign provisioned users in.
+6. Test with one user, then assign the rest.
 
 Only SCIM tokens are accepted at `/scim/v2`: API keys, sessions, passwords and the bootstrap token get `401`. A
 SCIM token is accepted nowhere else. A token acts on its own provider's users and groups only: a token for `corp`
@@ -104,10 +107,8 @@ A user SCIM creates has no external id until their first sign-in. At that sign-i
 binds the sign-in's subject to it; from then on the subject identifies the user, as for any SSO user. The account is
 found, in this order:
 
-1. by SCIM's **`externalId`**, compared exactly (case-sensitively) with the sign-in's immutable ids: for **OIDC**, the `sub`
-   claim and the `oid` claim (Entra ID's object id); for **SAML**, the NameID. Map `externalId` to that id in the
-   provider's provisioning settings: in **Entra ID**, `externalId` = `objectId` (the default mapping); in **Okta**,
-   `externalId` = the Okta user id (the `sub` of Okta's OIDC tokens).
+1. by SCIM's **`externalId`**, compared exactly (case-sensitively) with the sign-in's immutable ids: for **OIDC**,
+   the `sub` claim and the `oid` claim (Entra ID's object id); for **SAML**, the NameID.
 2. by SCIM's **`userName`**, compared case-insensitively with:
    - for **SAML** providers, the NameID, or the attribute named by `scimUserNameAttribute`;
    - for **OIDC** providers, the claim named by `scimUserNameClaim`, **only if it is set**. Names such as
@@ -126,11 +127,31 @@ auth:
       scimUserNameAttribute: login      # default: the NameID
 ```
 
+For matching by `externalId`, the provider must send an id that its sign-ins carry:
+
+- **Entra ID** sends `mailNickname` as `externalId` in its default user mapping, which matches no sign-in. Map
+  the user's object id instead, which OIDC sign-ins carry as the `oid` claim:
+    1. In the Microsoft Entra admin center, go to **Entra ID** → **Enterprise apps** and open the application.
+    2. Select **Provisioning**, then under **Manage**, **Attribute Mapping**, and the **Users** mapping
+       (*Provision Microsoft Entra ID Users*).
+    3. Select the pencil icon on the `externalId` row, set **Source attribute** to `objectId`, select **OK**, then
+       **Save**.
+
+    For SAML sign-ins, the object id matches only if the application sends it as the NameID (by default it sends
+    the user principal name, which then matches SCIM's `userName`). Users provisioned before the change get the
+    new `externalId` at the provider's next update of them.
+- **Okta** sends the Okta user id (`00u…`) as `externalId`, which is the `sub` of Okta's OIDC tokens: no change is
+  needed for OIDC. For SAML, the NameID is usually the Okta username, which matches SCIM's `userName`.
+- If the provider cannot send such an id, set `scimUserNameClaim` (OIDC) to a claim that holds SCIM's `userName`
+  (in Entra ID, `preferred_username` holds the user principal name in v2.0 tokens).
+
 Choose a claim or attribute that holds the same value as SCIM's `userName` and that users cannot change themselves.
 Some SAML identity providers send a persistent, opaque NameID (Keycloak, for example): set
 `scimUserNameAttribute` to the attribute holding the user name, or have the provider send it as the NameID.
-If no account matches, the sign-in creates a new user as usual; if its username is taken by the provisioned
-account, the sign-in is refused.
+If no account matches, the sign-in creates a new user as usual. If its username is taken by a provisioned user
+who has not signed in yet, the sign-in is refused: the user sees a generic error, and the server log and the
+audit log (`login`, failed) say that the provisioned user was not matched and point to the `externalId` mapping
+and `scimUserNameClaim`.
 
 If SCIM created a user for someone who already had an account that its matching did not find (they signed in
 before Stashyard knew their name at the provider, and SCIM's `userName` differs from their username), their next

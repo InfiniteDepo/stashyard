@@ -505,9 +505,24 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 			userID, err = bindProvisioned(ctx, tx, id)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id, idp_confirmed_at)
-				VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
+			err = pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id, idp_confirmed_at)
+					VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source,
+					id.ExternalID).Scan(&userID)
+			})
 			if isUniqueViolation(err) {
+				var unbound bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = $1 AND source = $2
+					AND external_id IS NULL AND scim_provider IS NOT NULL)`, id.Username, id.Source).Scan(&unbound); err != nil {
+					return err
+				}
+				if unbound {
+					// The error reaches the log and the audit log, not the user.
+					return invalid("username %q belongs to a user SCIM provisioned for this provider, who has not "+
+						"signed in yet, but this sign-in matched neither their externalId (none of the sign-in's ids "+
+						"%q) nor their userName: map the provider's externalId to an id its sign-ins carry (in Entra "+
+						"ID, objectId), or set scimUserNameClaim (docs/how-to/scim.md)", id.Username, nonEmpty(id.SubjectIDs))
+				}
 				return invalid("username %q is already taken by another account", id.Username)
 			}
 		}

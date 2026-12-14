@@ -149,6 +149,8 @@ type harness struct {
 	client   *http.Client
 	sessions []string
 	audits   []string
+	// auditErrors are the error details of failed logins.
+	auditErrors []string
 }
 
 func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig,
@@ -180,8 +182,11 @@ func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs 
 			http.SetCookie(w, &http.Cookie{Name: "stashyard_session", Value: "s", Path: "/"})
 			return nil
 		},
-		Audit: func(_ *http.Request, actor, action, _ string, success bool, _ map[string]any) {
+		Audit: func(_ *http.Request, actor, action, _ string, success bool, details map[string]any) {
 			h.audits = append(h.audits, actor+" "+action+" "+map[bool]string{true: "ok", false: "failed"}[success])
+			if e, ok := details["error"].(string); ok {
+				h.auditErrors = append(h.auditErrors, e)
+			}
 		},
 	}, oidcs, sc, githubs)
 	if err != nil {
@@ -303,6 +308,11 @@ func TestOIDCBindsSCIMUsers(t *testing.T) {
 	idp.claims = map[string]any{"sub": "sub-2", "preferred_username": "bo@example.com", "upn": "bo@example.com"}
 	if st := login("corp"); st == http.StatusOK || subject(byName.User.ID) != "" {
 		t.Errorf("sign-in by name without scimUserNameClaim: %d, subject %q", st, subject(byName.User.ID))
+	}
+	// The refusal's audit entry (and log line) says why, for the admin: the user sees a generic message.
+	if last := h.auditErrors[len(h.auditErrors)-1]; !strings.Contains(last, "provisioned") ||
+		!strings.Contains(last, "objectId") || !strings.Contains(last, "scimUserNameClaim") {
+		t.Errorf("audited error: %q", last)
 	}
 	idp.claims = map[string]any{"sub": "sub-3", "preferred_username": "someone", "upn": "CY@example.com"}
 	if st := login("named"); st != http.StatusOK || subject(named.User.ID) != "sub-3" {
