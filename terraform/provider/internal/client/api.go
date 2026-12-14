@@ -3,7 +3,10 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,8 +58,30 @@ func (c *Client) CreateRepository(ctx context.Context, in *apimodel.Repository) 
 	return &out, c.Do(ctx, http.MethodPost, pathRepositories, nil, in, &out)
 }
 
-// UpdateRepository replaces a repository's settings.
-func (c *Client) UpdateRepository(ctx context.Context, name string, in *apimodel.Repository) (*apimodel.Repository, error) {
+// GetRepositoryDocument returns a repository as the server writes it, with fields the API models do not know.
+// Numbers are json.Number, so that integers above 2^53 keep every digit.
+func (c *Client) GetRepositoryDocument(ctx context.Context, name string) (map[string]any, error) {
+	var raw json.RawMessage
+	if err := c.Do(ctx, http.MethodGet, pathRepositories+"/"+Seg(name), nil, nil, &raw); err != nil {
+		return nil, err
+	}
+	return DecodeDocument(raw)
+}
+
+// DecodeDocument decodes a JSON object with its numbers as json.Number, which encode back as they were.
+func DecodeDocument(data []byte) (map[string]any, error) {
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("decoding the response: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateRepository replaces a repository's settings. in is an apimodel.Repository, or a document of one (see
+// GetRepositoryDocument).
+func (c *Client) UpdateRepository(ctx context.Context, name string, in any) (*apimodel.Repository, error) {
 	var out apimodel.Repository
 	return &out, c.Do(ctx, http.MethodPut, pathRepositories+"/"+Seg(name), nil, in, &out)
 }
