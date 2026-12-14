@@ -73,8 +73,17 @@ twice but lists every artifact again. A failover counts even when nothing was lo
 The check needs the database role to call `pg_control_system()` and `pg_walfile_name()`. PostgreSQL allows every
 role by default; a managed service may restrict them, in which case grant the role `pg_monitor`. Without them the
 node logs a warning, reports `stashyard_replication_feed_identity_unverified` = 1, and checks the database's OID
-only. A logical dump restored into the same database (`pg_restore --clean`) is never detected: after one, delete
-and create each peer again, which makes it resync.
+only.
+
+A restore that keeps the system identifier, the timeline and the OIDs is not detected yet: a storage or volume
+snapshot of the database server, a restore into the same cluster, or a logical dump restored into the same database
+(`pg_restore --clean`). After one, delete and create each peer again, which makes it resync. A later release adds a
+check from the peer's side, which sends a fingerprint of the last change it applied.
+
+A planned switchover to a standby counts as a failover too: the standby is promoted onto a new WAL timeline, so the
+feed restarts and every peer re-snapshots every repository it follows. A snapshot lists every artifact again (one
+record each, a page at a time) but copies no blob the peer already holds, so it costs time in proportion to the
+number of artifacts, not their size; plan switchovers with that in mind.
 
 ## What is not replicated
 

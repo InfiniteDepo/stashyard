@@ -50,8 +50,15 @@ there):
   failover (the lock is lost with the session). On a server that does not match, it starts a new feed id and drops
   every peer cursor, so every peer resyncs from a snapshot. A failover that lost nothing costs the same resync: the
   server cannot tell. Parts the database role cannot read (`pg_control_system()` is restricted on some managed
-  services) are not compared, and the node logs a warning and reports a metric; a logical dump restored into the
-  same database is not detected.
+  services) are not compared, and the node logs a warning and reports a metric.
+
+  Not detected yet: a restore that keeps the system identifier, the timeline and the OIDs, such as a storage or
+  volume snapshot of the database server, a restore into the same cluster, or a logical dump restored into the same
+  database. Step (b) adds a check from the peer's side: a peer sends a fingerprint of the last event it applied, and
+  the home refuses a cursor whose event it does not hold as that seq. Until then the remedy is to recreate the peers.
+  A planned PostgreSQL switchover promotes a standby onto a new timeline, so it restarts the feed like a failover:
+  every peer re-snapshots every repository it follows, which lists every artifact again (one record each, paged)
+  but copies no blob it already holds; the cost grows with the number of artifacts, not their size.
 - **Events are hints.** A replica fetches the home's current record for the path an event names and converges to
   it: delivery is at least once, and applying is idempotent. Every blob is verified against its digest and size.
 - **The protocol.** `/api/replication/v1`, versioned by its path and a `Stashyard-Replication-Protocol` header.
