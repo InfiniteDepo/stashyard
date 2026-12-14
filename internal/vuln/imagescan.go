@@ -37,7 +37,9 @@ type Image struct {
 	// ConfigMediaType is the config's media type: only container images (not Helm charts or other OCI artifacts)
 	// are scanned.
 	ConfigMediaType string
-	Manifest        []byte
+	// ArtifactType is the manifest's artifactType, if it has one.
+	ArtifactType string
+	Manifest     []byte
 	// Blobs are the digests of the config and layers.
 	Blobs []string
 	// Open returns a blob of the image.
@@ -67,6 +69,14 @@ var nonImageConfigTypes = []string{
 	"application/vnd.unknown.config.v1+json",
 	"application/vnd.dev.cosign.artifact.sig.v1+json",
 	"application/vnd.cncf.notary.signature",
+	// The Trivy DB's older manifests: a repository mirroring the DB must serve it whatever its gate says, or the
+	// gate could block its own advisory source.
+	TrivyDBArtifactType,
+}
+
+// nonImage reports whether img is an OCI artifact rather than a runnable image: nothing to scan.
+func (img *Image) nonImage() bool {
+	return slices.Contains(nonImageConfigTypes, img.ConfigMediaType) || img.ArtifactType == TrivyDBArtifactType
 }
 
 // IsScannedImage reports whether manifests of mediaType are content-scanned.
@@ -185,7 +195,7 @@ func imageRun(scanner ImageScanner, load ImageLoader) scanRun {
 		if err != nil {
 			return "", scanOutcome{}, fmt.Errorf("load image: %w", err)
 		}
-		if slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+		if img.nonImage() {
 			return "none", scanOutcome{}, nil // an OCI artifact, not an image: nothing to scan
 		}
 		start := time.Now()

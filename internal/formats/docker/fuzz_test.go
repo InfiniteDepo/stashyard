@@ -16,12 +16,6 @@ func FuzzSplitPath(f *testing.F) {
 	})
 }
 
-func FuzzParseChallenge(f *testing.F) {
-	f.Add(`Bearer realm="https://auth.example.org/token",service="registry.example.org",scope="repository:a:pull"`)
-	f.Add(`Basic realm="x"`)
-	f.Fuzz(func(t *testing.T, h string) { _, _ = parseChallenge(h) })
-}
-
 const fuzzDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 func FuzzParseManifest(f *testing.F) {

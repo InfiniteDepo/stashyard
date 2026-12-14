@@ -10,6 +10,7 @@ package repo
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,14 @@ var legacyMessageRenames = map[string]string{
 	"distribution applies to apt, apk and rpm repositories only": "distribution applies to apk, apt and rpm repositories only",
 }
 
+// Changed after the move, on purpose: the rpm format registered the distributions the Trivy DB has advisories for
+// (feat/trivy-db). Settings naming them are checked by TestParseDistribution; rpm's usage message names them.
+var (
+	addedDistributions = []string{"rhel", "amzn", "sles", "opensuse-leap"}
+	addedUsageRenames  = map[string]string{"rocky:<major> (9) or almalinux:<major> (9)": "rocky:<major> (9), " +
+		"almalinux:<major> (9), rhel:<major> (9), amzn:<release> (2023), sles:<release> (15.6) or opensuse-leap:<release> (15.6)"}
+)
+
 // legacyFormats are the 25 formats, and two that are not.
 var legacyFormats = []string{"ansible", "apk", "apt", "cargo", "cocoapods", "composer", "conan", "conda", "cran",
 	"docker", "generic", "gitlfs", "go", "helm", "huggingface", "maven", "npm", "nuget", "pub", "pypi", "rpm",
@@ -73,9 +82,15 @@ func TestDistributionsUnchanged(t *testing.T) {
 		"rocky-linux:9", ":12", "debian:12:x"}
 	for _, f := range legacyFormats {
 		for _, s := range settings {
+			if id, _, _ := strings.Cut(s, ":"); f == "rpm" && slices.Contains(addedDistributions, id) {
+				continue
+			}
 			wantD, wantMsg := legacyParseDistribution(f, s)
 			if r, ok := legacyMessageRenames[wantMsg]; ok {
 				wantMsg = r
+			}
+			for old, renamed := range addedUsageRenames {
+				wantMsg = strings.Replace(wantMsg, old, renamed, 1)
 			}
 			gotD, gotMsg := parseDistribution(f, s)
 			if gotD != wantD || gotMsg != wantMsg {

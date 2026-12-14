@@ -20,6 +20,13 @@ func TestParseDistribution(t *testing.T) {
 		{"apk", "alpine:3.20"}:     {"alpine", "alpine-3.20"},
 		{"rpm", "rocky:9"}:         {"rocky-linux", "rocky-linux-9"},
 		{"rpm", "almalinux:8"}:     {"almalinux", "almalinux-8"},
+		// The Trivy DB's (vulnerabilities.trivyDB).
+		{"rpm", "rhel:9"}:             {"redhat", "redhat-9"},
+		{"rpm", "amzn:2023"}:          {"amzn", "amzn-2023"},
+		{"rpm", "amzn:2"}:             {"amzn", "amzn-2"},
+		{"rpm", "sles:15.6"}:          {"suse", "suse-15.6"},
+		{"rpm", "sles:15"}:            {"suse", "suse-15"},
+		{"rpm", "opensuse-leap:15.6"}: {"opensuse", "opensuse-15.6"},
 	}
 	for in, want := range ok {
 		d, err := repo.ParseDistribution(in[0], in[1])
@@ -28,7 +35,8 @@ func TestParseDistribution(t *testing.T) {
 		}
 	}
 	for _, bad := range [][2]string{{"apt", "debian"}, {"apt", "debian:"}, {"apt", "ubuntu:jammy"}, {"apt", "alpine:v3.18"},
-		{"apk", "alpine:edge"}, {"apk", "debian:12"}, {"rpm", "rocky:9.3"}, {"rpm", "rhel:9"}, {"rpm", "fedora:40"},
+		{"apk", "alpine:edge"}, {"apk", "debian:12"}, {"rpm", "rocky:9.3"}, {"rpm", "rhel:9.2"}, {"rpm", "fedora:40"},
+		{"rpm", "amzn:2022.1"}, {"rpm", "sles:15-SP6"}, {"rpm", "opensuse-leap:15"},
 		{"generic", "debian:12"}, {"npm", "alpine:v3.18"}, {"apt", "Debian:12"}} {
 		if _, err := repo.ParseDistribution(bad[0], bad[1]); !errors.Is(err, repo.ErrInvalid) {
 			t.Errorf("ParseDistribution(%q, %q) = %v, want ErrInvalid", bad[0], bad[1], err)

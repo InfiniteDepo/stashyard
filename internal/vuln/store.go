@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -37,11 +38,52 @@ type Advisory struct {
 	Affected  []Affected `json:"affected,omitempty"`
 	// Malicious is true for a known malicious package report (MAL-*), or an advisory that is an alias of one.
 	Malicious bool `json:"malicious,omitempty"`
+	// Source is the database the advisory was imported from: SourceOSV or SourceTrivy.
+	Source string `json:"source"`
+	// Attributions name the advisory's publishers, with links, as their terms ask (docs/vulnerabilities.md).
+	Attributions []Attribution `json:"attributions"`
+}
+
+// Advisory sources.
+const (
+	SourceOSV   = "osv"
+	SourceTrivy = "trivy"
+)
+
+// Attribution names where advisory data comes from, with a link.
+type Attribution struct {
+	// Source is the database Stashyard imported it from: SourceOSV or SourceTrivy.
+	Source string `json:"source"`
+	// Name is the data's publisher: "OSV", or the Trivy DB's data source, e.g. "Red Hat OVAL v2".
+	Name string `json:"name"`
+	// URL is the advisory at its publisher, or the publisher's data.
+	URL string `json:"url"`
+}
+
+// osvAttribution links an OSV advisory to its page on osv.dev.
+func osvAttribution(id string) Attribution {
+	return Attribution{Source: SourceOSV, Name: "OSV", URL: "https://osv.dev/vulnerability/" + url.PathEscape(id)}
+}
+
+// attributions returns the attributions of an advisory with the given affected entries: OSV's page, or the Trivy
+// DB data sources the entries name.
+func (a *Advisory) attributions(affected []Affected) []Attribution {
+	if a.Source != SourceTrivy {
+		return []Attribution{osvAttribution(a.ID)}
+	}
+	out := []Attribution{}
+	for _, af := range affected {
+		if af.Attribution != nil && !slices.Contains(out, *af.Attribution) {
+			out = append(out, *af.Attribution)
+		}
+	}
+	return out
 }
 
 // Store reads and writes advisories.
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	trivy trivyConfig
 }
 
 // NewStore returns a Store.
@@ -64,8 +106,9 @@ type candidate struct {
 
 // candidates returns every affected entry naming the package in its ecosystem (or a release of it).
 func (s *Store) candidates(ctx context.Context, eco, name string) ([]candidate, error) {
-	rows, err := s.pool.Query(ctx, `SELECT a.id, a.aliases, a.summary, a.severity, a.score, a.published, a.modified,
-		a.refs, f.data FROM vuln_affected f JOIN vuln_advisories a ON a.id = f.advisory_id
+	rows, err := s.pool.Query(ctx, `SELECT a.source, a.id, a.aliases, a.summary, a.severity, a.score, a.published,
+		a.modified, a.refs, f.data FROM vuln_affected f
+		JOIN vuln_advisories a ON a.source = f.advisory_source AND a.id = f.advisory_id
 		WHERE f.name = $1 AND (f.ecosystem = $2 OR starts_with(f.ecosystem, $2 || ':'))`, name, eco)
 	if err != nil {
 		return nil, err
@@ -76,8 +119,8 @@ func (s *Store) candidates(ctx context.Context, eco, name string) ([]candidate, 
 		var c candidate
 		var score float32
 		var data []byte
-		if err := rows.Scan(&c.adv.ID, &c.adv.Aliases, &c.adv.Summary, &c.adv.Severity, &score, &c.adv.Published,
-			&c.adv.Modified, &c.adv.Refs, &data); err != nil {
+		if err := rows.Scan(&c.adv.Source, &c.adv.ID, &c.adv.Aliases, &c.adv.Summary, &c.adv.Severity, &score,
+			&c.adv.Published, &c.adv.Modified, &c.adv.Refs, &data); err != nil {
 			return nil, err
 		}
 		c.adv.Score = float64(score)
@@ -89,13 +132,14 @@ func (s *Store) candidates(ctx context.Context, eco, name string) ([]candidate, 
 	return out, rows.Err()
 }
 
-// GetAdvisory returns one advisory by id or alias, with its affected packages.
+// GetAdvisory returns one advisory by id or alias, with its affected packages. When OSV and the Trivy DB both have
+// it, OSV's record is returned (source names which).
 func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 	var a Advisory
 	var score float32
-	err := s.pool.QueryRow(ctx, `SELECT id, aliases, summary, severity, score, published, modified, refs
-		FROM vuln_advisories WHERE id = $1 OR $1 = ANY(aliases) ORDER BY id = $1 DESC LIMIT 1`, id).
-		Scan(&a.ID, &a.Aliases, &a.Summary, &a.Severity, &score, &a.Published, &a.Modified, &a.Refs)
+	err := s.pool.QueryRow(ctx, `SELECT source, id, aliases, summary, severity, score, published, modified, refs
+		FROM vuln_advisories WHERE id = $1 OR $1 = ANY(aliases) ORDER BY id = $1 DESC, source = 'osv' DESC LIMIT 1`, id).
+		Scan(&a.Source, &a.ID, &a.Aliases, &a.Summary, &a.Severity, &score, &a.Published, &a.Modified, &a.Refs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: advisory %s", ErrNotFound, id)
 	}
@@ -104,7 +148,8 @@ func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 	}
 	a.Score = float64(score)
 	a.Malicious = isMaliciousID(a.ID) || slices.ContainsFunc(a.Aliases, isMaliciousID)
-	rows, err := s.pool.Query(ctx, "SELECT data FROM vuln_affected WHERE advisory_id = $1 ORDER BY ecosystem, name", a.ID)
+	rows, err := s.pool.Query(ctx, `SELECT data FROM vuln_affected WHERE advisory_id = $1 AND advisory_source = $2
+		ORDER BY ecosystem, name`, a.ID, a.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +166,7 @@ func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 		}
 		a.Affected = append(a.Affected, af)
 	}
+	a.Attributions = a.attributions(a.Affected)
 	return &a, rows.Err()
 }
 
@@ -209,13 +255,14 @@ func (s *Store) ImportZip(ctx context.Context, feed string, r io.ReaderAt, size 
 		stmts := []string{
 			`INSERT INTO vuln_advisories (id, aliases, summary, severity, score, published, modified, refs)
 				SELECT DISTINCT ON (id) id, aliases, summary, severity, score, published, modified, refs FROM osv_in
-				ON CONFLICT (id) DO UPDATE SET aliases = excluded.aliases, summary = excluded.summary,
+				ON CONFLICT (source, id) DO UPDATE SET aliases = excluded.aliases, summary = excluded.summary,
 				severity = excluded.severity, score = excluded.score, published = excluded.published,
 				modified = excluded.modified, refs = excluded.refs`,
 			`DELETE FROM vuln_affected WHERE feed = $1`,
 			`INSERT INTO vuln_affected (feed, advisory_id, ecosystem, name, data)
 				SELECT $1, id, ecosystem, name, data FROM osv_in`,
-			`DELETE FROM vuln_advisories a WHERE NOT EXISTS (SELECT 1 FROM vuln_affected f WHERE f.advisory_id = a.id)`,
+			`DELETE FROM vuln_advisories a WHERE a.source = 'osv' AND NOT EXISTS (SELECT 1 FROM vuln_affected f
+				WHERE f.advisory_source = a.source AND f.advisory_id = a.id)`,
 		}
 		for _, q := range stmts {
 			var args []any

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -75,6 +76,30 @@ type Vulnerabilities struct {
 	OSV                  OSV          `yaml:"osv"`
 	// Trivy scans container images before their manifests are first served.
 	Trivy Trivy `yaml:"trivy"`
+	// TrivyDB imports Trivy's vulnerability database as a second advisory source, for the distributions OSV has no
+	// feed for (docs/vulnerabilities.md#trivy-db).
+	TrivyDB TrivyDB `yaml:"trivyDB"`
+}
+
+// TrivyDB configures the Trivy DB advisory feed. It is checked at every OSV refresh (vulnerabilities.osv.
+// refreshInterval) and imported when it changed.
+type TrivyDB struct {
+	// Enabled imports the Trivy DB. Each install downloads it itself, from repository or url.
+	Enabled bool `yaml:"enabled"`
+	// Repository is the DB's OCI reference: Aqua Security's, or a mirror such as a Stashyard docker remote.
+	Repository string `yaml:"repository"`
+	// Username and Password authenticate to a mirror that needs them.
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	// PlainHTTP reaches the repository's registry over http.
+	PlainHTTP bool `yaml:"plainHTTP"`
+	// URL, if set, reads the DB from a file instead: file:///path to a db.tar.gz, a trivy.db with its metadata.json
+	// beside it, or a directory holding both (air-gapped installs).
+	URL string `yaml:"url"`
+	// Distributions are the distributions imported: redhat, amazon, sles, opensuse-leap, rocky, alma.
+	Distributions []string `yaml:"distributions"`
+	// TempDir holds the download and the extracted DB (about 1 GB) while they are imported; empty means $TMPDIR.
+	TempDir string `yaml:"tempDir"`
 }
 
 // Trivy configures container image content scans with the Trivy command line.
@@ -419,6 +444,7 @@ func Default() Config {
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
 			OSV:                  OSV{URL: vuln.DefaultOSVURL, Feeds: vuln.DefaultFeeds(), RefreshInterval: time.Hour},
+			TrivyDB:              TrivyDB{Repository: vuln.DefaultTrivyDBRepository, Distributions: vuln.DefaultTrivyDistributions()},
 			Trivy: Trivy{Timeout: 10 * time.Minute, RescanAfter: vuln.DefaultScanTTL, Archives: TrivyArchives{
 				MaxSize: vuln.DefaultArchiveLimits.MaxSize, MaxExtractedSize: vuln.DefaultArchiveLimits.MaxExtractedSize,
 				MaxFiles: vuln.DefaultArchiveLimits.MaxFiles,
@@ -535,6 +561,11 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRIVY_PATH":                      &cfg.Vulnerabilities.Trivy.Path,
 		"TRIVY_SERVER":                    &cfg.Vulnerabilities.Trivy.Server,
 		"TRIVY_CACHE_DIR":                 &cfg.Vulnerabilities.Trivy.CacheDir,
+		"TRIVY_DB_REPOSITORY":             &cfg.Vulnerabilities.TrivyDB.Repository,
+		"TRIVY_DB_USERNAME":               &cfg.Vulnerabilities.TrivyDB.Username,
+		"TRIVY_DB_PASSWORD":               &cfg.Vulnerabilities.TrivyDB.Password,
+		"TRIVY_DB_URL":                    &cfg.Vulnerabilities.TrivyDB.URL,
+		"TRIVY_DB_TEMP_DIR":               &cfg.Vulnerabilities.TrivyDB.TempDir,
 		"VULN_MODE":                       &cfg.Vulnerabilities.Policy.Mode,
 		"SECRETS_KEY":                     &cfg.Secrets.Key,
 		"SECRETS_DERIVATION_KEY":          &cfg.Secrets.DerivationKey,
@@ -572,6 +603,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"S3_USE_PATH_STYLE":           &cfg.Storage.S3.UsePathStyle,
 		"TRIVY_OFFLINE":               &cfg.Vulnerabilities.Trivy.Offline,
 		"TRIVY_SCAN_ARCHIVES":         &cfg.Vulnerabilities.Trivy.Archives.Enabled,
+		"TRIVY_DB_ENABLED":            &cfg.Vulnerabilities.TrivyDB.Enabled,
+		"TRIVY_DB_PLAIN_HTTP":         &cfg.Vulnerabilities.TrivyDB.PlainHTTP,
 		"AZURE_CREATE_CONTAINER":      &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":         &cfg.Server.TrustProxyHeaders,
 		"TOKEN_ALLOW_NON_EXPIRING":    &cfg.Auth.Tokens.AllowNonExpiring,
@@ -637,6 +670,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 
 	lists := map[string]*[]string{
 		"OSV_FEEDS":                           &cfg.Vulnerabilities.OSV.Feeds,
+		"TRIVY_DB_DISTRIBUTIONS":              &cfg.Vulnerabilities.TrivyDB.Distributions,
 		"VULN_SEVERITIES":                     &cfg.Vulnerabilities.Policy.Severities,
 		"WEBHOOK_ALLOWED_NETWORKS":            &cfg.Webhooks.AllowedNetworks,
 		"WEBHOOK_REPOSITORY_ALLOWED_NETWORKS": &cfg.Webhooks.RepositoryAllowedNetworks,
@@ -870,12 +904,27 @@ func (c Config) Validate() error {
 		}
 	}
 	for _, f := range v.OSV.Feeds {
-		if !vuln.ValidFeed(f) {
+		if !vuln.ValidFeed(f) || f == vuln.TrivyFeed {
 			errs = append(errs, fmt.Errorf("vulnerabilities.osv.feeds: %q is not an OSV ecosystem name", f))
 		}
 	}
 	if v.OSV.RefreshInterval < 5*time.Minute {
 		errs = append(errs, errors.New("vulnerabilities.osv.refreshInterval must be at least 5m"))
+	}
+	if t := v.TrivyDB; t.Enabled {
+		if t.URL != "" {
+			if u, err := url.Parse(t.URL); err != nil || u.Scheme != "file" || u.Path == "" {
+				errs = append(errs, fmt.Errorf("vulnerabilities.trivyDB.url %q must be a file:// URL", t.URL))
+			}
+		} else if _, _, _, err := vuln.ParseTrivyDBRepository(t.Repository); err != nil {
+			errs = append(errs, err)
+		}
+		for _, d := range t.Distributions {
+			if !slices.Contains(vuln.TrivyDistributions(), d) {
+				errs = append(errs, fmt.Errorf("vulnerabilities.trivyDB.distributions: %q must be one of %s", d,
+					strings.Join(vuln.TrivyDistributions(), ", ")))
+			}
+		}
 	}
 	if ar := v.Trivy.Archives; ar.Enabled {
 		if v.Trivy.Path == "" {

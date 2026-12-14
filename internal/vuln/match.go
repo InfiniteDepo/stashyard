@@ -3,6 +3,7 @@
 package vuln
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -14,12 +15,17 @@ type Finding struct {
 	Aliases  []string `json:"aliases,omitempty"`
 	Summary  string   `json:"summary,omitempty"`
 	Severity string   `json:"severity"`
-	Score    float64  `json:"score,omitempty"`
+	// SeveritySource names who rated Severity: "osv" for an OSV advisory's rating, or the Trivy DB source of a
+	// Trivy DB advisory's ("redhat", "amazon", "nvd" and so on). Empty when no advisory rates it.
+	SeveritySource string  `json:"severitySource,omitempty"`
+	Score          float64 `json:"score,omitempty"`
 	// Fixed lists the lowest fixed version of each affected range above the version; empty if none is known.
 	Fixed []string `json:"fixed,omitempty"`
 	Refs  []string `json:"references,omitempty"`
 	// Malicious is true for a known malicious package (an OpenSSF MAL-* report): it counts whatever the policy.
 	Malicious bool `json:"malicious,omitempty"`
+	// Sources name the publishers of the merged advisories, with links (docs/vulnerabilities.md).
+	Sources []Attribution `json:"sources,omitempty"`
 }
 
 // HasID reports whether id names this finding or one of its aliases.
@@ -34,6 +40,10 @@ func match(cands []candidate, version string) []Finding {
 		adv   Advisory
 		sev   string
 		fixed []string
+		// sevSource names who rated sev; vendor is true when that is the distribution vendor.
+		sevSource string
+		vendor    bool
+		source    Attribution
 	}
 	var hits []hit
 	for _, c := range cands {
@@ -45,11 +55,24 @@ func match(cands []candidate, version string) []Finding {
 		if !ok {
 			continue
 		}
-		sev := c.adv.Severity
+		h := hit{adv: c.adv, sev: c.adv.Severity, fixed: fixed, sevSource: SourceOSV, source: osvAttribution(c.adv.ID)}
 		if c.aff.Severity != "" {
-			sev = c.aff.Severity
+			h.sev, h.vendor = c.aff.Severity, c.aff.VendorSeverity
+			if c.aff.SeveritySource != "" {
+				h.sevSource = c.aff.SeveritySource
+			}
 		}
-		hits = append(hits, hit{adv: c.adv, sev: sev, fixed: fixed})
+		if c.adv.Source != SourceTrivy && strings.Contains(c.aff.Ecosystem, ":") {
+			// OSV's distribution advisories are the distributions' own (Rocky Linux's RLSA, Ubuntu's priorities).
+			h.vendor = true
+		}
+		if c.aff.Attribution != nil {
+			h.source = *c.aff.Attribution
+		}
+		if h.sev == Unknown {
+			h.sevSource = ""
+		}
+		hits = append(hits, h)
 	}
 	if len(hits) == 0 {
 		return nil
@@ -82,7 +105,7 @@ func match(cands []candidate, version string) []Finding {
 		}
 		groups[root] = append(groups[root], h)
 	}
-	cmp := comparerFor(cands[0].aff.Ecosystem)
+	vorder := comparerFor(cands[0].aff.Ecosystem)
 	out := make([]Finding, 0, len(order))
 	for _, root := range order {
 		g := groups[root]
@@ -90,13 +113,19 @@ func match(cands []candidate, version string) []Finding {
 		f := Finding{Severity: Unknown}
 		var fixed, refs []string
 		sumRank := -1
+		// A distribution vendor's own rating wins over every other (NVD's, a language database's); without one, the
+		// highest rating does.
+		vendorRated := slices.ContainsFunc(g, func(h hit) bool { return h.vendor && h.sev != Unknown && h.sev != "" })
 		for _, h := range g {
 			ids[h.adv.ID] = true
 			for _, a := range h.adv.Aliases {
 				ids[a] = true
 			}
-			if severityRank(h.sev) > severityRank(f.Severity) {
-				f.Severity = h.sev
+			if (!vendorRated || h.vendor) && severityRank(h.sev) > severityRank(f.Severity) {
+				f.Severity, f.SeveritySource = h.sev, h.sevSource
+			}
+			if !slices.Contains(f.Sources, h.source) {
+				f.Sources = append(f.Sources, h.source)
 			}
 			f.Score = max(f.Score, h.adv.Score)
 			if h.adv.Summary != "" && severityRank(h.sev) > sumRank {
@@ -113,10 +142,13 @@ func match(cands []candidate, version string) []Finding {
 		f.Malicious = slices.ContainsFunc(all, isMaliciousID)
 		f.ID = preferredID(all)
 		f.Aliases = slices.DeleteFunc(all, func(s string) bool { return s == f.ID })
-		slices.SortFunc(fixed, func(x, y string) int { c, _ := cmp(x, y); return c })
+		slices.SortFunc(fixed, func(x, y string) int { c, _ := vorder(x, y); return c })
 		f.Fixed = slices.Compact(fixed)
 		slices.Sort(refs)
 		f.Refs = slices.Compact(refs)
+		slices.SortFunc(f.Sources, func(a, b Attribution) int {
+			return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Name, b.Name), strings.Compare(a.URL, b.URL))
+		})
 		if len(f.Refs) > 10 {
 			f.Refs = f.Refs[:10]
 		}

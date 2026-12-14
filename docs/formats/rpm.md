@@ -42,8 +42,9 @@ names it; a remote can also serve directories below it. Mirror lists and metalin
 mirror. A private repository authenticates with `remote.username` and `remote.password` (HTTP basic auth).
 `remote.include` and `remote.exclude` match paths below the base (`Packages/**`, `repodata/**`).
 
-Set `local.distribution` or `remote.distribution` (`rocky:9`, `almalinux:9`) to the release the repository's
-packages are for: the vulnerability gate cannot check `.rpm` packages without it (see
+Set `local.distribution` or `remote.distribution` (`rocky:9`, `almalinux:9`, or `rhel:9`, `amzn:2023`,
+`sles:15.6`, `opensuse-leap:15.6` with the [Trivy DB](../vulnerabilities.md#trivy-db) enabled) to the release the
+repository's packages are for: the vulnerability gate cannot check `.rpm` packages without it (see
 [Distribution packages](../vulnerabilities.md#distribution-packages-apt-apk-rpm)).
 
 A virtual repository's directory merges the same directory of each member: with remotes of different upstream

@@ -10,7 +10,9 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   ecosystems of the package formats, which each format registers, refreshed in this order: npm, PyPI, Maven, Go,
   crates.io, NuGet, RubyGems, Packagist, Pub, SwiftURL, CRAN, ConanCenter, Hex, Debian, Ubuntu, Alpine, AlmaLinux and
   Rocky Linux. The same
-  registration gives each ecosystem its version ordering, which range matching uses.
+  registration gives each ecosystem its version ordering, which range matching uses. Optionally, the
+  [Trivy DB](#trivy-db) adds Red Hat Enterprise Linux, Amazon Linux and SUSE packages, which OSV has no feed for
+  here.
 - **Packages** are identified by a [package URL](https://github.com/package-url/purl-spec) stored with the
   artifact, such as `pkg:npm/lodash@4.17.20` or `pkg:deb/debian/openssl@3.0.11-1?distro=debian-12`. Package formats
   record it automatically (apt, apk and rpm repositories need their `distribution` set: see
@@ -21,7 +23,8 @@ is refused (or only reported, in report-only mode), on every node at once, as so
   affected by every range of an advisory for its package, with no fix to suggest. Advisories describing the same issue (a GHSA and its CVE) are merged into one
   finding, named by the CVE when there is one.
 - **Severity** is the advisory's own rating, otherwise computed from its CVSS v3 or v4 vector, otherwise the
-  distribution's priority; findings with no rating are `unknown`. Advisories scored only with CVSS v2 count as
+  distribution's priority; findings with no rating are `unknown`. For distribution packages the distribution
+  vendor's rating wins over others (see [Severity](#severity)). Advisories scored only with CVSS v2 count as
   `unknown` too. Many Debian and Alpine advisories carry no severity, so the default policy
   (`[critical, high]`) lets them pass: add `unknown` to `severities` to block them.
 
@@ -117,7 +120,8 @@ stashyard admin vuln exceptions create -repository npm-remote -package pkg:npm/e
 
 ## Distribution packages (apt, apk, rpm)
 
-OSV publishes advisories for Debian, Ubuntu, Alpine, Rocky Linux and AlmaLinux packages per release
+OSV publishes advisories for Debian, Ubuntu, Alpine, Rocky Linux and AlmaLinux packages per release, and the
+[Trivy DB](#trivy-db) for Red Hat Enterprise Linux, Amazon Linux and SUSE packages
 (`Debian:12`, `Alpine:v3.18`), so the gate can only check a `.deb`, `.apk` or `.rpm` when it knows which release
 the package is for. Set it with the `distribution` field of the local or remote repository that holds the
 packages:
@@ -127,6 +131,7 @@ packages:
 | apt | `debian:<release>` (`12` or `bookworm`), `ubuntu:<release>` (`22.04`) | `pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12&upstream=openssl` |
 | apk | `alpine:<release>` (`v3.18`) | `pkg:apk/alpine/libcrypto3@3.1.4-r0?arch=x86_64&distro=alpine-3.18&upstream=openssl` |
 | rpm | `rocky:<major>` (`9`), `almalinux:<major>` (`9`) | `pkg:rpm/rocky-linux/openssl-libs@3.0.7-27.el9?arch=x86_64&distro=rocky-linux-9&epoch=1&upstream=openssl` |
+| rpm, [Trivy DB](#trivy-db) | `rhel:<major>` (`9`), `amzn:<release>` (`2`, `2023`), `sles:<release>` (`15.6`), `opensuse-leap:<release>` (`15.6`) | `pkg:rpm/redhat/openssl-libs@3.0.7-27.el9?arch=x86_64&distro=redhat-9&epoch=1&upstream=openssl` |
 
 ```yaml
 repositories:
@@ -160,6 +165,109 @@ repositories:
 - A download of a distribution package the gate cannot place is served, counted in
   `stashyard_vuln_gate_unplaced_total` and logged (see [Observability](observability.md#vulnerability-gate)), so
   a repository missing its distribution shows up.
+
+## Severity
+
+A finding merges every advisory of the same vulnerability (by id and alias), from OSV and the Trivy DB. Its
+severity is chosen in this order:
+
+1. For a distribution package, the **distribution vendor's own rating**: Red Hat's for RHEL, Amazon's for Amazon
+   Linux, SUSE's for SUSE, and the distribution's own advisories in OSV (Rocky Linux, AlmaLinux, Ubuntu, Debian and
+   Alpine publish theirs there). When several vendor ratings apply, the highest.
+2. Without one, the **highest** of every other rating: NVD's, GitHub's and the other sources the Trivy DB carries,
+   and OSV's (an advisory's own rating, or its CVSS score). Among equal ratings, NVD's is named.
+
+So Red Hat rating a CVE `moderate` that NVD rates `critical` makes the finding `medium` on RHEL, as Red Hat's own
+tools report it, and a policy of `[critical, high]` lets the package through. The finding's `severitySource` says
+whose rating it is: `osv`, or the Trivy DB source (`redhat`, `amazon`, `suse-cvrf`, `rocky`, `alma`, `nvd`, `ghsa`
+and others); the portal shows it under the severity.
+
+## Trivy DB
+
+[Trivy's vulnerability database](https://github.com/aquasecurity/trivy-db) is a second advisory source, for the
+RPM distributions OSV has no feed for here. It is off by default; turn it on with `vulnerabilities.trivyDB.enabled`
+(see [configuration](configuration.md)):
+
+```yaml
+vulnerabilities:
+  trivyDB:
+    enabled: true
+    distributions: [redhat, amazon, sles, opensuse-leap]   # the default; rocky and alma are opt-in
+```
+
+- **Where it comes from.** Each install downloads the database itself, from its OCI artifact
+  `ghcr.io/aquasecurity/trivy-db:2` (rebuilt by Aqua Security every six hours), a mirror of it, or a file.
+  Stashyard never ships or redistributes a copy. It is checked at every advisory refresh
+  (`vulnerabilities.osv.refreshInterval`, hourly): the manifest is read each time, and the database (about 150 MB
+  compressed, 1 GB extracted, in `vulnerabilities.trivyDB.tempDir`) downloaded only when it changed, so about four
+  times a day. Its layer digest is checked before it is used, and only schema version 2 is read.
+- **What is imported.** The packages of the configured distributions, as advisories of the ecosystems
+  `Red Hat:<major>`, `Amazon Linux:<release>`, `SUSE Linux Enterprise:<release>`, `openSUSE Leap:<release>`,
+  `Rocky Linux:<major>` and `AlmaLinux:<major>`, each with the fixed version (or none, for a vulnerability not
+  fixed yet). Entries saying a package is not affected are skipped. Language packages are not imported from the
+  Trivy DB: OSV covers them.
+- **Merging.** A Trivy DB record and an OSV record of the same vulnerability (Rocky Linux's `RLSA-...` listing the
+  CVE, say, with `rocky` enabled) are one finding, with both [sources](#advisory-sources-and-their-terms) listed.
+  A version counts as affected if either source says so; the fixed versions of both are listed. Records with the
+  same id in both (OSV's Alpine advisories are named by CVE) are kept apart: `GET
+  /api/v1/vulnerabilities/advisories/{id}` returns OSV's, and its `source` says which.
+- **Red Hat.** Red Hat's data is per product stream (CPE). The gate checks a package against the main streams of
+  its major release (`cpe:/o:redhat:enterprise_linux:9::baseos`, AppStream and the like); fixes published only for
+  extended support streams (EUS, AUS, E4S) are not applied, and packages of module streams (`nodejs:18`) are not
+  checked against the Trivy DB.
+- **Fedora** has no data in the Trivy DB (only RapidFort's rebuilds of Fedora images, which are not Fedora's own
+  advisories), so Fedora packages are not checked.
+- **Importing** reads the database and stages its advisories in PostgreSQL without holding the advisory feeds'
+  lock, then swaps them in, in one transaction holding it, so OSV refreshes wait only for the swap
+  (`stashyard_vuln_trivydb_import_duration_seconds`, see [Observability](observability.md#vulnerability-gate)).
+  Gate checks never wait: they see the old advisories or the new ones. Every node drops its cached matches when the
+  swap commits.
+- **Status.** `stashyard admin vuln status` lists the feed `Trivy` with its advisory count, last import and last
+  error; `stashyard admin vuln refresh` checks it now.
+
+### Mirroring the Trivy DB
+
+`vulnerabilities.trivyDB.repository` takes any OCI registry, with `username`, `password` and `plainHTTP` for a
+mirror inside the network. A Stashyard docker remote of `https://ghcr.io` works: set the repository to
+`registry.example.org/ghcr-remote/aquasecurity/trivy-db:2` (with the host and path your docker repositories are
+served under). The gate never blocks the database itself: its manifests are OCI artifacts (artifact type
+`application/vnd.aquasec.trivy.config.v1+json`), which are not content-scanned, so the mirror repository needs no
+policy of its own.
+
+### Air-gapped Trivy DB
+
+Download `db.tar.gz` on a connected machine (`oras pull ghcr.io/aquasecurity/trivy-db:2`, or `trivy image
+--download-db-only` and take `<cacheDir>/db`), then either copy it to every node and set
+`vulnerabilities.trivyDB.url: file:///var/lib/stashyard/trivy-db/db.tar.gz` (a directory holding `trivy.db` and
+`metadata.json` works too, such as the image scanner's own cache, `<vulnerabilities.trivy.cacheDir>/db`), or
+upload it:
+
+```sh
+stashyard admin vuln import -feed Trivy -f db.tar.gz
+```
+
+An upload imports the configured distributions, like a refresh.
+
+## Advisory sources and their terms
+
+Stashyard downloads advisory data at run time, on each install, and stores it in that install's database; it
+never bundles or redistributes it. The data keeps its publishers' terms. Each finding and advisory in the API names
+its publishers with a link (`sources` on findings, `attributions` on advisories), and the portal shows them next to
+each advisory.
+
+| Data | Publisher | Terms |
+| --- | --- | --- |
+| [OSV](https://osv.dev) exports | Google and the OSV contributors; each record comes from its database (GitHub, PyPA, RustSec, Go, distributions, ...) | Per source database: see [OSV's data sources](https://google.github.io/osv.dev/data/) and each database's licence |
+| [Trivy DB](https://github.com/aquasecurity/trivy-db) | Aqua Security, built from the sources below | The trivy-db code is Apache-2.0; the data keeps each source's terms |
+| [Red Hat OVAL/CSAF data](https://access.redhat.com/security/data) | Red Hat | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): credit Red Hat and link to the source, as Stashyard's links to `access.redhat.com/security/cve/...` do |
+| [Amazon Linux Security Center](https://alas.aws.amazon.com/) | Amazon Web Services | The site's terms ([AWS Site Terms](https://aws.amazon.com/terms/)) |
+| [SUSE CVRF](https://ftp.suse.com/pub/projects/security/cvrf/) | SUSE | No licence is stated with the data; see [SUSE's security pages](https://www.suse.com/support/security/) |
+| [Rocky Linux](https://errata.rockylinux.org/) and [AlmaLinux](https://errata.almalinux.org/) errata (opt-in) | The Rocky Enterprise Software Foundation; the AlmaLinux OS Foundation | See each project's site |
+| [NVD](https://nvd.nist.gov/) ratings (CVSS) in the Trivy DB | NIST | See [NVD's terms of use](https://nvd.nist.gov/developers/terms-of-use); Stashyard is not endorsed or certified by NVD |
+| GitHub Advisory Database ratings in the Trivy DB | GitHub | [CC BY 4.0](https://github.com/github/advisory-database/blob/main/LICENSE.md) |
+
+Check these terms against your use. Showing advisories to your users inside your network, as Stashyard does, is
+the use they were published for; republishing the data is not something Stashyard does for you.
 
 ## Container images
 
@@ -337,6 +445,8 @@ stashyard admin vuln status    # feeds, advisory counts, last refresh and errors
 ```
 
 A mirror of the OSV bucket over HTTPS works too: set `vulnerabilities.osv.url` to its base URL.
+
+For the Trivy DB as an advisory source, see [Trivy DB, air-gapped installs](#air-gapped-trivy-db).
 
 For image scans, download Trivy's database on a connected machine (`trivy image --download-db-only --cache-dir
 ./trivy-cache`), copy the cache directory to `vulnerabilities.trivy.cacheDir` on every node and set

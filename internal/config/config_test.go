@@ -297,6 +297,41 @@ func TestTrivyArchives(t *testing.T) {
 	}
 }
 
+func TestTrivyDB(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.Vulnerabilities.TrivyDB; d.Enabled || d.Repository != "ghcr.io/aquasecurity/trivy-db:2" ||
+		strings.Join(d.Distributions, ",") != "redhat,amazon,sles,opensuse-leap" {
+		t.Errorf("defaults = %+v", d)
+	}
+	cfg, err = Load(writeFile(t, "vulnerabilities:\n  trivyDB:\n    enabled: true\n    distributions: [redhat, rocky]\n"),
+		base(map[string]string{"STASHYARD_TRIVY_DB_REPOSITORY": "registry.example.org/ghcr/aquasecurity/trivy-db:2",
+			"STASHYARD_TRIVY_DB_PLAIN_HTTP": "true", "STASHYARD_TRIVY_DB_USERNAME": "mirror"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.Vulnerabilities.TrivyDB; !d.Enabled || !d.PlainHTTP || d.Username != "mirror" ||
+		d.Repository != "registry.example.org/ghcr/aquasecurity/trivy-db:2" || strings.Join(d.Distributions, ",") != "redhat,rocky" {
+		t.Errorf("configured = %+v", d)
+	}
+	for env, want := range map[string]string{
+		"STASHYARD_TRIVY_DB_DISTRIBUTIONS": "fedora",
+		"STASHYARD_TRIVY_DB_REPOSITORY":    "trivy-db",
+		"STASHYARD_TRIVY_DB_URL":           "https://example.org/db.tar.gz",
+	} {
+		if _, err := Load("", base(map[string]string{"STASHYARD_TRIVY_DB_ENABLED": "true", env: map[string]string{
+			"STASHYARD_TRIVY_DB_DISTRIBUTIONS": "redhat,fedora", "STASHYARD_TRIVY_DB_REPOSITORY": "trivy-db",
+			"STASHYARD_TRIVY_DB_URL": "https://example.org/db.tar.gz"}[env]})); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", env, err)
+		}
+	}
+	if _, err := Load("", base(map[string]string{"STASHYARD_OSV_FEEDS": "npm,Trivy"})); err == nil {
+		t.Error("an OSV feed named Trivy was accepted")
+	}
+}
+
 func TestBlobCache(t *testing.T) {
 	cfg, err := Load("", base(nil))
 	if err != nil {

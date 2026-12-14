@@ -43,6 +43,7 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
   vuln import -feed <ecosystem> -f <all.zip>   Import an OSV export (air-gapped installs)
+  vuln import -feed Trivy -f <db.tar.gz>       Import the Trivy DB (air-gapped installs)
   vuln advisory <id>              An advisory by id or alias
   vuln package <purl>             Known vulnerabilities of a package version
   vuln check <repository> <path>  Evaluate a stored artifact against the repository's policy
@@ -125,7 +126,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		description   = fs.String("description", "", "groups put: description")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
 		defLifetime   = fs.String("token-default-lifetime", "", "groups put: default API key lifetime for members, e.g. 90d")
-		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip")
+		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip, or the Trivy DB's db.tar.gz")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
 		saName        = fs.String("service-account", "", "tokens list, tokens create: the service account whose keys to list or create")
 		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds")
@@ -139,7 +140,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		action        = fs.String("action", "", "audit: only this action or action prefix, e.g. token")
 		since         = fs.String("since", "", "audit: entries at or after this RFC 3339 time")
 		format        = fs.String("format", "", "audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx")
-		feed          = fs.String("feed", "", "vuln import: the ecosystem of the export, e.g. npm")
+		feed          = fs.String("feed", "", "vuln import: the ecosystem of the export, e.g. npm, or Trivy for the Trivy DB")
 		expired       = fs.Bool("expired", false, "vuln exceptions list: include expired exceptions")
 		repository    = fs.String("repository", "", "vuln exceptions create: the repository, or * for all (admin)")
 		pkg           = fs.String("package", "", "vuln exceptions create: package URL without a version; vuln report, vuln sbom: only this package (or version, with @)")

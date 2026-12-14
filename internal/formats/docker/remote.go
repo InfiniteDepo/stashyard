@@ -346,7 +346,7 @@ func (a *tokenAuth) Authorize(req *http.Request) {
 }
 
 func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) {
-	scheme, params := parseChallenge(header)
+	scheme, params := remote.ParseChallenge(header)
 	raw, service, scope := params["realm"], params["service"], params["scope"]
 	if !strings.EqualFold(scheme, "bearer") || raw == "" {
 		return false, nil // basic: the credentials were already sent
@@ -436,30 +436,4 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	}
 	a.cache.put(a.key, token, ttl-10*time.Second)
 	return true, nil
-}
-
-// parseChallenge parses `Bearer realm="...",service="...",scope="..."`.
-func parseChallenge(h string) (string, map[string]string) {
-	scheme, rest, _ := strings.Cut(strings.TrimSpace(h), " ")
-	params := map[string]string{}
-	for rest != "" {
-		rest = strings.TrimLeft(rest, " ,")
-		k, v, ok := strings.Cut(rest, "=")
-		if !ok {
-			break
-		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		if strings.HasPrefix(v, `"`) {
-			end := strings.Index(v[1:], `"`)
-			if end < 0 {
-				params[k] = v[1:]
-				break
-			}
-			params[k], rest = v[1:end+1], v[end+2:]
-		} else {
-			val, after, _ := strings.Cut(v, ",")
-			params[k], rest = strings.TrimSpace(val), after
-		}
-	}
-	return scheme, params
 }

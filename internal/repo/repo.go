@@ -81,7 +81,7 @@ type LocalConfig struct {
 	// applies to formats with FeatureVersionPolicy.
 	VersionPolicy string `json:"versionPolicy,omitempty"`
 	// Distribution is the distribution release an apt, apk or rpm repository holds packages of ("debian:12",
-	// "ubuntu:22.04", "alpine:v3.18", "rocky:9", "almalinux:9"). The vulnerability gate needs it to check them.
+	// "ubuntu:22.04", "alpine:v3.18", "rocky:9", "almalinux:9", "rhel:9"). The vulnerability gate needs it to check them.
 	Distribution string `json:"distribution,omitempty"`
 	// ExportTargets copy every file uploaded to a generic repository to Azure Blob containers or S3 buckets
 	// (docs/how-to/export-targets.md).

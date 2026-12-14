@@ -324,10 +324,17 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		},
 		Logger: log,
 	})
+	tdb := cfg.Vulnerabilities.TrivyDB
+	a.Vuln.Store().SetTrivyDB(vuln.TrivyDBOptions{Enabled: tdb.Enabled, Repository: tdb.Repository,
+		Username: tdb.Username, Password: tdb.Password, PlainHTTP: tdb.PlainHTTP, URL: tdb.URL,
+		Distributions: tdb.Distributions, TempDir: tdb.TempDir})
 	a.Queue.Register(vuln.RefreshJobKind, func(ctx context.Context, _ jobs.Job) error {
 		changed, err := a.Vuln.Store().Refresh(ctx, vuln.FeedOptions{
 			URL: cfg.Vulnerabilities.OSV.URL, Feeds: cfg.Vulnerabilities.OSV.Feeds,
 		})
+		// The Trivy DB after OSV: its import stages without the feeds' lock and takes it only to swap.
+		trivyChanged, trivyErr := a.Vuln.Store().RefreshTrivy(ctx)
+		changed, err = changed || trivyChanged, errors.Join(err, trivyErr)
 		if changed {
 			a.enqueue(vuln.ReevaluateJobKind)
 		}
@@ -585,7 +592,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	if a.Mail != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "token-reminders", remindersInterval, remindersJobKind, struct{}{}) })
 	}
-	if a.Config.Vulnerabilities.OSV.URL != "" {
+	if a.Config.Vulnerabilities.OSV.URL != "" || a.Config.Vulnerabilities.TrivyDB.Enabled {
 		wg.Go(func() {
 			a.Queue.Schedule(bgCtx, "vuln-refresh", a.Config.Vulnerabilities.OSV.RefreshInterval, vuln.RefreshJobKind, struct{}{})
 		})

@@ -197,14 +197,18 @@ func (g *Gate) PackageAdvisories(ctx context.Context, eco, name string) ([]Advis
 	out := make([]Advisory, 0, len(cands))
 	index := map[string]int{}
 	for _, c := range cands {
-		if i, seen := index[c.adv.ID]; seen {
+		key := c.adv.Source + "\x00" + c.adv.ID
+		if i, seen := index[key]; seen {
 			out[i].Affected = append(out[i].Affected, c.aff)
 			continue
 		}
 		a := c.adv
 		a.Affected = []Affected{c.aff}
-		index[a.ID] = len(out)
+		index[key] = len(out)
 		out = append(out, a)
+	}
+	for i := range out {
+		out[i].Attributions = out[i].attributions(out[i].Affected)
 	}
 	return out, nil
 }
