@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# How to cite Stashyard (Citation File Format 1.2.0, https://citation-file-format.github.io). GitHub shows it as
+# "Cite this repository". Update version and date-released with each release.
+cff-version: 1.2.0
+message: "If you use Stashyard in your work, please cite it as below."
+type: software
+title: Stashyard
+abstract: >-
+  Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: a caching proxy and private registry
+  for Docker and OCI images, npm, Maven, PyPI and 21 more package formats, with high availability, single sign-on,
+  SCIM, cross-site replication and vulnerability blocking in its one open source build.
+authors:
+  - name: Stashyard contributors
+version: v2026.12.0
+date-released: "2026-12-14"
+license: Apache-2.0
+repository-code: "https://github.com/InfiniteDepo/stashyard"
+url: "https://infinitedepo.github.io/stashyard/"
+keywords:
+  - artifact repository
+  - package registry
+  - container registry
+  - proxy cache
+  - software supply chain
+  - vulnerability scanning
+  - self-hosted
+  - open source

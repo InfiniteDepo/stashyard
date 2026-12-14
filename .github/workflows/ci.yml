@@ -75,6 +75,8 @@ jobs:
       - run: pip install --require-hashes -r requirements-docs.lock
       - name: Every page has a title and a unique 150-160 character description (scripts/check-docs-descriptions.py)
         run: scripts/check-docs-descriptions.py
+      - name: docs/llms-full.txt is current (run scripts/gen-llms-full.py and commit the result)
+        run: scripts/gen-llms-full.py --check
       - name: mkdocs build --strict (broken links, anchors and pages missing from the nav fail)
         env:
           NO_MKDOCS_2_WARNING: "1"
