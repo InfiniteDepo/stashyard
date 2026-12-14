@@ -78,16 +78,18 @@ func TestErrorPagesAreRetriedLike429(t *testing.T) {
 	}))
 	defer srv.Close()
 	f, _ := setup(t, remote.Options{Attempts: 3})
+	remote.SetClock(f, newFakeClock()) // the rate-limit waits pass at once
 	ctx := context.Background()
 
-	// Always rate-limited: no attempt succeeds, the result is a retryable upstream error (a 502), never a file.
-	limited.Store(100)
+	// Always rate-limited: no attempt succeeds, the result is a rate-limit error (a 503 with Retry-After), never a
+	// file.
+	limited.Store(1000)
 	hits.Store(0)
-	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/rate-limited/lib-1.0.jar", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrUpstream) {
-		t.Errorf("rate-limited download: %v, want an upstream error", err)
+	if _, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/rate-limited/lib-1.0.jar", blob.Expect{Size: -1}); !errors.Is(err, remote.ErrRateLimited) {
+		t.Errorf("rate-limited download: %v, want a rate-limit error", err)
 	}
-	if n := hits.Load(); n != 3 {
-		t.Errorf("rate-limited download tried %d times, want 3 (retried like a 429)", n)
+	if n := hits.Load(); n <= 3 {
+		t.Errorf("rate-limited download tried %d times, want more than the 3 attempts (retried like a 429, for the rate-limit wait)", n)
 	}
 	if _, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+"/rate-limited/lib-1.0.jar.sha1", 1024); !errors.Is(err, remote.ErrUpstream) {
 		t.Errorf("rate-limited checksum: %v, want an upstream error", err)

@@ -99,15 +99,19 @@ sum(rate(stashyard_cache_requests_total{result="hit"}[5m])) / sum(rate(stashyard
 | `stashyard_upstream_requests_total` | counter | `upstream`, `method`, `result` (`2xx`, `3xx`, `4xx`, `5xx` or `error`) |
 | `stashyard_upstream_request_duration_seconds` | histogram | `upstream` (time to the response headers) |
 | `stashyard_upstream_retries_total` | counter | `upstream` (retried requests and bodies resumed with a Range request) |
-| `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `canceled`, `error`) |
+| `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `rate_limited`, `canceled`, `error`) |
 | `stashyard_upstream_received_bytes_total` | counter | `upstream` |
 | `stashyard_upstream_singleflight_shared_total` | counter | `scope` (`node`, `cluster`) |
-| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and handled like a 429; see [configuration](configuration.md)) |
+| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and never cached; see [configuration](configuration.md#upstream-rate-limits)) |
+| `stashyard_upstream_rate_limited_total` | counter | `host` (upstream answers that rate limit Stashyard: `429`, `503`, or a known rate-limit page; see [configuration](configuration.md#upstream-rate-limits)) |
 | `stashyard_upstream_unverified_total` | counter | `format`, `upstream` (files cached from an upstream that publishes no checksum for them) |
 
 A fetch is one download or document with all its retries; `error` there means the upstream failed after every
-attempt. `upstream` is the name of the remote repository the request was made for (not the URL's host: upstreams
-supply download links on any host, which would make the series unbounded). `singleflight_shared` counts fetches
+attempt, `rate_limited` that it kept rate limiting for longer than the remote's `rateLimitWait` (the client got a
+`503` with `Retry-After`). `upstream` is the name of the remote repository the request was made for (not the URL's host: upstreams
+supply download links on any host, which would make the series unbounded). `rate_limited_total` is the exception:
+rate limits are per host, so it is labelled with the host the request went to, in practice a remote's URL host or
+one of its `fileHosts`; past 100 distinct hosts on a node, further ones are counted as `other`. `singleflight_shared` counts fetches
 that did not go to the upstream because another client was already downloading the same file: on the same node
 (`node`), or on another node, found done (or failed, an upstream `404` say) after waiting for the cluster-wide lock (`cluster`).
 

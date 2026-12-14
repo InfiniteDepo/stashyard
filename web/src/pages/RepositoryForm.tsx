@@ -112,6 +112,7 @@ export interface RepoDraft {
   offline: boolean;
   metadataTTL: string;
   timeout: string;
+  rateLimitWait: string;
   include: string;
   exclude: string;
   fileHosts: string;
@@ -155,6 +156,7 @@ export function draftOf(r?: Repository): RepoDraft {
     offline: r?.remote?.offline ?? false,
     metadataTTL: r?.remote?.metadataTTL ?? "",
     timeout: r?.remote?.timeout ?? "",
+    rateLimitWait: r?.remote?.rateLimitWait ?? "",
     include: (r?.remote?.include ?? []).join("\n"),
     exclude: (r?.remote?.exclude ?? []).join("\n"),
     fileHosts: (r?.remote?.fileHosts ?? []).join("\n"),
@@ -232,6 +234,7 @@ export function repositoryOf(d: RepoDraft, existing?: Repository): Repository {
     else delete rm.password;
     put(rm, "metadataTTL", d.metadataTTL.trim());
     put(rm, "timeout", d.timeout.trim());
+    put(rm, "rateLimitWait", d.rateLimitWait.trim());
     put(rm, "include", list(d.include));
     put(rm, "exclude", list(d.exclude));
     put(rm, "distribution", distributionOf(d.format) ? d.distribution.trim() : undefined);
@@ -495,6 +498,13 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
               placeholder="30s"
               value={d.timeout}
               onChange={(e) => set("timeout", e.target.value)}
+            />
+            <TextField
+              label="Rate-limit wait"
+              placeholder="2m0s"
+              hint="How long to keep retrying an upstream that answers 429 or 503 before clients get a 503 with Retry-After. Empty: the server's default."
+              value={d.rateLimitWait}
+              onChange={(e) => set("rateLimitWait", e.target.value)}
             />
           </div>
           <div className="grid">

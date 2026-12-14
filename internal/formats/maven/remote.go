@@ -29,7 +29,7 @@ const defaultMetadataTTL = 10 * time.Minute
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RateLimitWait: cfg.RateLimitWait.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.OpenPassword(sealed); err != nil {
@@ -135,7 +135,7 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, p string)
 		}
 		return nil
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, cached != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if cached != nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached copy", "repo", rp.Name, "path", p, "err", err)
 			return cached, nil

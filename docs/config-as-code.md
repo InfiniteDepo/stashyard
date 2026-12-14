@@ -63,7 +63,7 @@ repositories:                            # same fields as the repositories API
     format: generic
     kind: remote
     anonymousRead: true                  # off by default
-    remote: {url: https://files.example.org/}
+    remote: {url: https://files.example.org/, rateLimitWait: 5m}   # rateLimitWait: optional, see configuration.md
   - name: files
     format: generic
     kind: virtual                        # applied after local and remote repositories

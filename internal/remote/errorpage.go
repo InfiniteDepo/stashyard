@@ -14,7 +14,8 @@ import (
 // Some upstreams answer a rate-limited or blocked client with HTTP 200 and an error page instead of the file asked
 // for: Maven Central sends "Your ip has exceeded rate limits" as the body of an existing jar. Cached, such a page
 // would replace a release that is then served for good. errorPage recognises the cases this small heuristic covers,
-// and send treats them like a 429 (retried with backoff, never cached):
+// and send never caches them: a known rate-limit page is a 429 (waited out within the rate-limit wait), any other
+// a failed attempt like a 502 (retried up to the attempts):
 //
 //   - a body that starts with a known rate-limit text (rateLimitTexts), or, for a binary archive or a checksum
 //     file, holds one in its first errorPageMaxPeek bytes, and
@@ -22,6 +23,10 @@ import (
 //     text/html or text/plain answer whose first bytes are text. Archives start with binary magic numbers.
 //
 // It is not a content sniffer: anything else is left to the format's own checks (published digests).
+
+// pageRateLimit is errorPage's answer for a known rate-limit page, the only page handled as a rate limit (429);
+// the others are failed attempts (502).
+const pageRateLimit = "a rate-limit page"
 
 // errorPageMaxPeek bounds the body read ahead of the caller to look for a rate-limit text.
 const errorPageMaxPeek = 4096
@@ -54,7 +59,7 @@ func errorPage(url string, resp *http.Response) string {
 		return "" // the read error resurfaces to the caller with the rest of the body
 	}
 	if rateLimitPage(head, binary || checksumPath(url)) {
-		return "a rate-limit page"
+		return pageRateLimit
 	}
 	if !binary {
 		return ""

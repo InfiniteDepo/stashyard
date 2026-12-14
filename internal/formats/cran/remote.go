@@ -32,7 +32,7 @@ const (
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RateLimitWait: cfg.RateLimitWait.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
 		if up.Password, err = h.svc.Repos.OpenPassword(sealed); err != nil {
@@ -131,7 +131,7 @@ func (h *handler) cachedIndex(ctx context.Context, rp *repo.Repository, p, link 
 		h.parsed.put(u.Digest, recs)
 		return nil
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, a != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if a == nil || errors.Is(err, remote.ErrNotFound) {
 			return nil, err
 		}
@@ -308,7 +308,7 @@ func (h *handler) remoteFile(ctx context.Context, rp *repo.Repository, f pkgFile
 		h.svc.Log.Info("cached from upstream", "repo", rp.Name, "path", p, "digest", u.Digest, "size", u.Size, "verified", want != "")
 		return nil
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p+"\x00"+want, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, a != nil && want == ""), rp.Name+"\x00"+p+"\x00"+want, done, fetch); err != nil {
 		if a != nil && want == "" && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached copy", "repo", rp.Name, "path", p, "err", err)
 			return a, nil
