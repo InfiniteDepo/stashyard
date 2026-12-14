@@ -244,7 +244,8 @@ asks for (seconds or an HTTP date) or, without one, after an exponential backoff
 anonymous clients only) and shared by every request on the node: while a host backs off, new requests to it wait for
 the end of the backoff instead of asking it, then one goes first and the others follow once it gets through. A
 download waits without holding a database connection or its cluster-wide lock (except a rate limit met after its
-file came in, such as on a checksum file, which is waited out in place rather than downloading the file again); at
+file came in, such as on a checksum file, which is waited out in place rather than downloading the file again, for at
+most 15 seconds, by at most a quarter of these downloads at once and only while a client still waits for it); at
 most half of `database.maxConns` downloads wait for rate limits at once, and at most half of those for one host;
 further ones get the `503` described below at once.
 A caller that disconnects stops waiting at once, and so does the download once no caller is left. Cached metadata

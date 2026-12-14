@@ -8,10 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -352,6 +355,11 @@ func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
 				return err
 			})
 		}()
+		if i == 0 {
+			// The first flight's rate limit closes the host's gate before the others start (nothing serialises
+			// requests to a host until then).
+			eventually(t, 2*time.Second, func() bool { return remote.Waiting(f) == 1 }, "the first flight is not waiting")
+		}
 	}
 	time.Sleep(500 * time.Millisecond) // every flight met the rate limit
 	qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -593,5 +601,125 @@ func TestOnceRateLimitAfterDownload(t *testing.T) {
 	})
 	if err != nil || jars.Load() != 1 || sums.Load() != 2 {
 		t.Errorf("err = %v, file downloaded %d times, checksum %d; want success with 1 and 2", err, jars.Load(), sums.Load())
+	}
+}
+
+// inPlaceUpstream serves /f*.bin and rate limits every /f*.bin.sha1 with Retry-After: after seconds.
+func inPlaceUpstream(t *testing.T, after string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var files atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha1") {
+			w.Header().Set("Retry-After", after)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		files.Add(1)
+		_, _ = w.Write([]byte("\x00\x01 library"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &files
+}
+
+// downloadThenSum is a flight that downloads name and then its checksum.
+func downloadThenSum(f *remote.Fetcher, url string) func(context.Context, db.Conn) error {
+	return func(ctx context.Context, _ db.Conn) error {
+		u, _, err := f.Download(ctx, remote.Upstream{RateLimitWait: 20 * time.Second}, url, blob.Expect{Size: -1})
+		if err != nil {
+			return err
+		}
+		defer u.Discard(ctx)
+		_, _, err = f.Fetch(ctx, remote.Upstream{RateLimitWait: 20 * time.Second}, url+".sha1", 1024)
+		return err
+	}
+}
+
+func eventually(t *testing.T, within time.Duration, cond func() bool, msg string, args ...any) {
+	t.Helper()
+	for end := time.Now().Add(within); !cond(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf(msg, args...)
+			return
+		}
+	}
+}
+
+func inPlacePool(t *testing.T) (*pgxpool.Pool, *blob.Store) {
+	t.Helper()
+	pool, err := db.Open(context.Background(), db.Config{URL: dbtest.URL(t), MaxConns: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	d, _ := fs.New(t.TempDir())
+	return pool, blob.NewStore(pool, d)
+}
+
+// A rate limit waited out in place (after a download) holds the flight's connection only while it has callers.
+func TestOnceInPlaceWaitCallersGone(t *testing.T) {
+	pool, blobs := inPlacePool(t)
+	srv, _ := inPlaceUpstream(t, "6")
+	f := remote.NewFetcher(pool, blobs, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- f.Once(ctx, "k", notDone, downloadThenSum(f, srv.URL+"/f.bin")) }()
+	eventually(t, 2*time.Second, func() bool { return remote.Waiting(f) == 1 }, "the flight is not waiting in place")
+	if c := pool.Stat().AcquiredConns(); c == 0 {
+		t.Fatalf("no connection held while waiting in place")
+	}
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Errorf("the caller: %v", err)
+	}
+	eventually(t, time.Second, func() bool { return pool.Stat().AcquiredConns() == 0 && remote.Waiting(f) == 0 },
+		"%d connections and %d slots still held a second after the last caller left", pool.Stat().AcquiredConns(), remote.Waiting(f))
+}
+
+// A rate limit longer than an in-place wait may last is waited out outside the flight, without its connection.
+func TestOnceInPlaceWaitBounded(t *testing.T) {
+	pool, blobs := inPlacePool(t)
+	srv, files := inPlaceUpstream(t, "17")
+	f := remote.NewFetcher(pool, blobs, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() { errc <- f.Once(ctx, "k", notDone, downloadThenSum(f, srv.URL+"/f.bin")) }()
+	eventually(t, 2*time.Second, func() bool { return remote.Waiting(f) == 1 }, "the flight is not waiting")
+	time.Sleep(200 * time.Millisecond)
+	if c := pool.Stat().AcquiredConns(); c != 0 || files.Load() != 1 {
+		t.Errorf("%d connections held, file downloaded %d times; want 0 and 1 (waiting outside the flight)", c, files.Load())
+	}
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Errorf("the caller: %v", err)
+	}
+}
+
+// Few flights wait in place at once: the others wait outside, without a connection.
+func TestOnceInPlaceWaitCap(t *testing.T) {
+	pool, blobs := inPlacePool(t)
+	f := remote.NewFetcher(pool, blobs, remote.Options{MaxRateLimited: 8}) // 2 in place
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	const n = 4
+	errc := make(chan error, n)
+	for i := range n {
+		// One host each: a host's rate limit would stop the others before their download.
+		srv, _ := inPlaceUpstream(t, "6")
+		p := srv.URL + "/f" + strconv.Itoa(i) + ".bin"
+		go func() { errc <- f.Once(ctx, p, notDone, downloadThenSum(f, p)) }()
+	}
+	eventually(t, 3*time.Second, func() bool { return remote.Waiting(f) == n }, "%d flights waiting, want %d", remote.Waiting(f), n)
+	time.Sleep(200 * time.Millisecond)
+	if c := pool.Stat().AcquiredConns(); c > 2 {
+		t.Errorf("%d connections held by %d rate-limited flights, want at most 2 (the in-place cap)", c, n)
+	}
+	cancel()
+	for range n {
+		if err := <-errc; !errors.Is(err, context.Canceled) {
+			t.Errorf("a caller: %v", err)
+		}
 	}
 }

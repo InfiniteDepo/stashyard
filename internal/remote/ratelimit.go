@@ -101,6 +101,9 @@ const (
 	// links, would otherwise each leave one for good).
 	pruneGates = 256
 	maxGates   = 1000
+	// maxInPlaceWait is the longest a flight waits for a rate limit in place, holding its lock and connection (see
+	// flightInfo.downloaded): a longer one is waited out outside the flight, which then flies again.
+	maxInPlaceWait = 15 * time.Second
 )
 
 type (
@@ -113,6 +116,8 @@ type (
 // the rate-limit wait counts from start.
 type flightInfo struct {
 	start time.Time
+	// key is the flight's Once key, whose callers an in-place wait checks.
+	key string
 	// limited counts the flight's rate-limit answers, so its backoff keeps growing across flights.
 	limited atomic.Int32
 	// downloaded is set once the flight downloaded a file: a rate limit met after it (a checksum, say) is waited
@@ -158,6 +163,8 @@ type hostGates struct {
 	// slots and slotsOf count the fetches waiting for a rate limit, in all and per gate (see takeSlotLocked).
 	slots   int
 	slotsOf map[string]int
+	// inPlace counts the flights waiting for a rate limit in place, holding a connection (see takeInPlaceLocked).
+	inPlace int
 }
 
 type hostGate struct {
@@ -232,10 +239,12 @@ type retrier struct {
 	key    string
 	flight bool
 	// fi is the flight's info, if any; inPlace waits a rate limit out within the flight (after a download).
-	fi       *flightInfo
-	inPlace  bool
-	slot     bool
-	deadline time.Time
+	fi      *flightInfo
+	inPlace bool
+	slot    bool
+	// inPlaceUntil bounds the in-place wait that holds the slot (maxInPlaceWait).
+	inPlaceUntil time.Time
+	deadline     time.Time
 	// tries counts the tries so far that failures other than a rate limit may repeat.
 	tries   int
 	limited int
@@ -275,11 +284,17 @@ func (r *retrier) wait(ctx context.Context) error {
 	gs := &r.f.gates
 	defer func() {
 		if r.slot {
-			r.f.releaseSlot(r.key)
+			r.f.releaseInPlace(r.key)
 			r.slot = false
 		}
 	}()
 	for {
+		// An in-place wait holds the flight's connection for its callers only: give up once none is left.
+		var gone <-chan struct{}
+		none := false
+		if r.inPlace && r.fi != nil && r.fi.key != "" {
+			gone, none = r.f.noCallers(r.fi.key)
+		}
 		gs.mu.Lock()
 		g := gs.hosts[r.key]
 		if g == nil {
@@ -287,27 +302,39 @@ func (r *retrier) wait(ctx context.Context) error {
 			return nil
 		}
 		now := r.f.clock.Now()
+		d := g.until.Sub(now)
 		var timeout <-chan time.Time
 		behindProbe := false
+		if r.inPlace && (now.Before(g.until) || g.probing) {
+			// Waiting within a flight holds its lock and connection: only briefly, in an in-place slot, and
+			// otherwise outside the flight (provisional), which then flies again.
+			if none {
+				gs.mu.Unlock()
+				return &RateLimitError{RetryAfter: max(d, rateLimitBackoff)}
+			}
+			if !r.slot {
+				if !r.f.takeInPlaceLocked(r.key) {
+					gs.mu.Unlock()
+					return r.provisional(max(d, 0), nil)
+				}
+				r.slot, r.inPlaceUntil = true, now.Add(maxInPlaceWait)
+			}
+			if g.until.After(r.inPlaceUntil) || (!now.Before(r.inPlaceUntil) && g.probing) {
+				gs.mu.Unlock()
+				return r.provisional(max(d, 0), nil)
+			}
+		}
 		switch {
 		case now.Before(g.until):
 			if g.until.After(r.deadline) {
 				gs.mu.Unlock()
-				return &RateLimitError{RetryAfter: g.until.Sub(now)}
+				return &RateLimitError{RetryAfter: d}
 			}
 			if r.flight {
 				gs.mu.Unlock()
-				return r.provisional(g.until.Sub(now), nil)
+				return r.provisional(d, nil)
 			}
-			if r.inPlace && !r.slot {
-				// Waiting within a flight holds its connection: only in a rate-limit slot.
-				if !r.f.takeSlotLocked(r.key) {
-					gs.mu.Unlock()
-					return &RateLimitError{RetryAfter: g.until.Sub(now)}
-				}
-				r.slot = true
-			}
-			timeout = r.f.clock.After(g.until.Sub(now))
+			timeout = r.f.clock.After(d)
 		case !g.probing:
 			g.probing, r.probe = true, true
 			gs.mu.Unlock()
@@ -319,13 +346,18 @@ func (r *retrier) wait(ctx context.Context) error {
 				return r.provisional(0, nil)
 			}
 			behindProbe = true
-			timeout = r.f.clock.After(r.deadline.Sub(now))
+			end := r.deadline
+			if r.slot && r.inPlaceUntil.Before(end) {
+				end = r.inPlaceUntil
+			}
+			timeout = r.f.clock.After(end.Sub(now))
 		}
 		changed := g.changed
 		gs.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-gone:
 		case <-changed:
 		case <-timeout:
 			if behindProbe && !r.f.clock.Now().Before(r.deadline) {
@@ -497,6 +529,24 @@ func (f *Fetcher) takeSlotLocked(key string) bool {
 	gs.slots++
 	gs.slotsOf[key]++
 	return true
+}
+
+// takeInPlaceLocked takes a rate-limit slot for key and one of the few for flights waiting in place, which hold a
+// connection (a quarter of MaxRateLimited). Call with gates.mu held.
+func (f *Fetcher) takeInPlaceLocked(key string) bool {
+	gs := &f.gates
+	if gs.inPlace >= max(1, f.opts.MaxRateLimited/4) || !f.takeSlotLocked(key) {
+		return false
+	}
+	gs.inPlace++
+	return true
+}
+
+func (f *Fetcher) releaseInPlace(key string) {
+	f.gates.mu.Lock()
+	f.gates.inPlace--
+	f.gates.mu.Unlock()
+	f.releaseSlot(key)
 }
 
 func (f *Fetcher) releaseSlot(key string) {

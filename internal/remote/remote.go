@@ -258,7 +258,8 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 		defer f.flying(key, false)
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
-		sctx = context.WithValue(sctx, flightKey{}, &flightInfo{start: f.clock.Now()})
+		fi := &flightInfo{start: f.clock.Now(), key: key}
+		sctx = context.WithValue(sctx, flightKey{}, fi)
 		lock := db.LockKey("remote-fetch", key)
 		flight := func() error { return f.flight(sctx, lock, done, fetch) }
 		for {
@@ -282,6 +283,8 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 			if err := f.waitOutside(sctx, rl, key); err != nil {
 				return nil, err
 			}
+			// The new flight starts over (an in-place wait that ran too long ends up here).
+			fi.downloaded.Store(false)
 		}
 	})
 	select {
