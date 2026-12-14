@@ -33,7 +33,9 @@ through it, and are the same accounts that the provider's sign-ins would create.
 
 Only SCIM tokens are accepted at `/scim/v2`: API keys, sessions, passwords and the bootstrap token get `401`. A
 SCIM token is accepted nowhere else. A token acts on its own provider's users and groups only: a token for `corp`
-cannot see, change or join groups with the users of another provider.
+cannot see, change or join groups with the users of another provider. If a token cannot be checked because the
+database is unreachable, the request gets `503` with `Retry-After`, which identity providers retry, rather than
+`401`, which they report as a broken connection; the cause is in the server log.
 
 ### Manage tokens
 

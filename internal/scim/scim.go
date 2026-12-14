@@ -127,6 +127,14 @@ func (h *Handler) serve(resource string, f func(http.ResponseWriter, *http.Reque
 		defer func() {
 			metrics.SCIMRequests.WithLabelValues(provider, resource, r.Method, strconv.Itoa(sw.code)).Inc()
 		}()
+		if errors.Is(err, errTokenCheck) {
+			// The token could not be checked (the database is unreachable, say): not the client's fault, and worth
+			// a retry. The cause is logged, not sent.
+			sw.Header().Set("Retry-After", "10")
+			h.fail(sw, &iam.SCIMError{Status: http.StatusServiceUnavailable,
+				Detail: "the SCIM token cannot be checked right now; retry later"})
+			return
+		}
 		if err != nil {
 			sw.Header().Set("WWW-Authenticate", `Bearer realm="stashyard-scim"`)
 			h.fail(sw, &iam.SCIMError{Status: http.StatusUnauthorized, Detail: err.Error()})
@@ -137,6 +145,9 @@ func (h *Handler) serve(resource string, f func(http.ResponseWriter, *http.Reque
 }
 
 var errNotFoundResource = &iam.SCIMError{Status: http.StatusNotFound, Detail: "resource not found"}
+
+// errTokenCheck: checking a SCIM token failed for a reason other than the token (a database error).
+var errTokenCheck = errors.New("scim: token check failed")
 
 var errNoToken = errors.New("a SCIM bearer token is required; API keys, sessions and passwords are not accepted here")
 
@@ -166,7 +177,8 @@ func (h *Handler) authenticate(r *http.Request) (*call, error) {
 			return nil, errors.New("invalid or revoked SCIM token")
 		}
 		if err != nil {
-			return nil, err
+			h.opts.Logger.Error("scim: check a SCIM token", "err", err)
+			return nil, errTokenCheck
 		}
 		c = &call{scope: iam.SCIMScope{Provider: t.Provider}, token: strconv.FormatInt(t.ID, 10)}
 	}

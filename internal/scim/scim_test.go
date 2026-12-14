@@ -322,6 +322,30 @@ func TestAuthentication(t *testing.T) {
 	if status, _ := e.do(http.MethodGet, "/Users", "Bearer "+rotated, nil); status != http.StatusOK {
 		t.Errorf("rotated token after the old one was deleted: %d", status)
 	}
+
+	// A token that cannot be checked (here: the table is gone, as if the database were unreachable) is a 503 to
+	// retry, with a generic detail; not a 401, which identity providers take as a broken connection.
+	if _, err := e.store.Pool().Exec(ctx, "ALTER TABLE scim_tokens RENAME TO scim_tokens_away"); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, e.url+"/Users", nil)
+	req.Header.Set("Authorization", "Bearer "+rotated)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") == "" ||
+		strings.Contains(string(body), "scim_tokens") {
+		t.Errorf("token check failure: %d, Retry-After %q, %s", res.StatusCode, res.Header.Get("Retry-After"), body)
+	}
+	if _, err := e.store.Pool().Exec(ctx, "ALTER TABLE scim_tokens_away RENAME TO scim_tokens"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := e.do(http.MethodGet, "/Users", "Bearer "+rotated, nil); status != http.StatusOK {
+		t.Errorf("once the database is back: %d", status)
+	}
 }
 
 // TestProviderIsolation checks that a token acts on its own provider's users and groups only.
