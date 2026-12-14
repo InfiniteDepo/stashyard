@@ -3188,6 +3188,14 @@ components:
           type: object
           description: Key/value labels (single-artifact reads only); new content drops them
           additionalProperties: {type: string}
+        sha1:
+          type: string
+          description: "SHA-1 of the content, in hex (single-artifact reads only). Absent until recorded: content stored before migration 0021 gets it from a background job. Reported for clients that verify with it; content is identified by digest only."
+          example: "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"
+        md5:
+          type: string
+          description: "MD5 of the content, in hex (single-artifact reads only), absent until recorded, like sha1."
+          example: "098f6bcd4621d373cade4e832627b4f6"
     Release:
       type: object
       description: A named, immutable set of artifacts of a virtual repository, each pinned to its member and digest

@@ -153,18 +153,22 @@ func (a *api) artifactDetail(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	art = forCaller(p, art)
 	props, err := a.Artifacts.Properties(r.Context(), art.ID)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	if len(props) > 0 {
-		c := *art
-		c.Properties = props
-		art = &c
+	sums, err := a.Artifacts.Blobs().Checksums(r.Context(), art.Digest)
+	if err != nil {
+		a.fail(w, err)
+		return
 	}
-	httpx.JSON(w, http.StatusOK, art)
+	c := *forCaller(p, art)
+	if len(props) > 0 {
+		c.Properties = props
+	}
+	c.SHA1, c.MD5 = sums.SHA1, sums.MD5
+	httpx.JSON(w, http.StatusOK, &c)
 }
 
 type propertyList struct {

@@ -11,7 +11,9 @@ package blob
 import (
 	"bytes"
 	"context"
+	"crypto/md5" //nolint:gosec // G501: MD5 is reported to clients (ADR 0020), never used to identify content.
 	"crypto/rand"
+	"crypto/sha1" //nolint:gosec // G505: SHA-1 is reported to clients (ADR 0020), never used to identify content.
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -89,6 +91,10 @@ type Checksum struct {
 type Upload struct {
 	Digest string
 	Size   int64
+	// SHA1 and MD5 are the content's other digests, in hex. Commit records them on the blob for clients that ask for
+	// them (ADR 0020); content is identified by Digest only.
+	SHA1   string
+	MD5    string
 	tmpKey string
 	store  *Store
 }
@@ -101,7 +107,8 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	}
 	tmp := "uploads/" + randomID()
 	h := sha256.New()
-	writers := []io.Writer{h}
+	h1, h5 := sha1.New(), md5.New() //nolint:gosec // G401: reported checksums, see the imports
+	writers := []io.Writer{h, h1, h5}
 	extra := make([]hash.Hash, len(exp.Checksums))
 	for i, c := range exp.Checksums {
 		extra[i] = c.New()
@@ -116,7 +123,8 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 		_ = s.storage.Delete(context.WithoutCancel(ctx), tmp)
 		return nil, err
 	}
-	u := &Upload{Digest: digestOf(h), Size: n, tmpKey: tmp, store: s}
+	u := &Upload{Digest: digestOf(h), Size: n, SHA1: hex.EncodeToString(h1.Sum(nil)),
+		MD5: hex.EncodeToString(h5.Sum(nil)), tmpKey: tmp, store: s}
 	switch {
 	case exp.Size >= 0 && n != exp.Size:
 		err = fmt.Errorf("%w: got %d bytes, want %d", ErrSizeMismatch, n, exp.Size)
@@ -160,10 +168,13 @@ func (u *Upload) Discard(ctx context.Context) {
 // back, the object may remain without a row; GC removes such orphans after the grace period.
 func (s *Store) Commit(ctx context.Context, tx pgx.Tx, u *Upload) error {
 	// The upsert takes the row lock (or waits for GC holding it) and refreshes touched_at so GC skips this blob
-	// for at least the grace period.
+	// for at least the grace period. It also fills the SHA-1 and MD5 of a blob recorded without them (by an older
+	// release, or before the backfill reached it); the content is the same, so so are they.
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO blobs (digest, size) VALUES ($1, $2)
-		ON CONFLICT (digest) DO UPDATE SET touched_at = now()`, u.Digest, u.Size); err != nil {
+		INSERT INTO blobs (digest, size, sha1, md5) VALUES ($1, $2, nullif($3, ''), nullif($4, ''))
+		ON CONFLICT (digest) DO UPDATE SET touched_at = now(),
+			sha1 = coalesce(blobs.sha1, excluded.sha1), md5 = coalesce(blobs.md5, excluded.md5)`,
+		u.Digest, u.Size, u.SHA1, u.MD5); err != nil {
 		return fmt.Errorf("record blob: %w", err)
 	}
 	key := Key(u.Digest)
