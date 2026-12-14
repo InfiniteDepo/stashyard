@@ -36,6 +36,10 @@ type OIDCConfig struct {
 	UsernameClaim string `yaml:"usernameClaim"`
 	// GroupsClaim names the claim holding group names or ids (default groups).
 	GroupsClaim string `yaml:"groupsClaim"`
+	// SCIMUserNameClaim names the claim whose value equals the userName SCIM provisioning gives the user
+	// (docs/how-to/scim.md): a user SCIM created is found by it at their first sign-in. Default: UsernameClaim.
+	// Choose a claim users cannot change themselves.
+	SCIMUserNameClaim string `yaml:"scimUserNameClaim"`
 	// RefreshCheck keeps each user's refresh token (sealed) and refreshes it every hour, to learn when the provider
 	// no longer knows the user: their API keys then stop working until they sign in again. It adds the
 	// offline_access scope.
@@ -70,6 +74,9 @@ func newOIDC(s *SSO, c OIDCConfig) (*oidcProvider, error) {
 	}
 	if c.GroupsClaim == "" {
 		c.GroupsClaim = "groups"
+	}
+	if c.SCIMUserNameClaim == "" {
+		c.SCIMUserNameClaim = c.UsernameClaim
 	}
 	if c.RefreshCheck && !slices.Contains(c.Scopes, oidc.ScopeOfflineAccess) {
 		c.Scopes = append(slices.Clip(c.Scopes), oidc.ScopeOfflineAccess)
@@ -200,6 +207,7 @@ func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.Ext
 		DisplayName: str("name"),
 		Email:       str("email"),
 		Groups:      claimStrings(claims[p.cfg.GroupsClaim]),
+		UserNameKey: str(p.cfg.SCIMUserNameClaim),
 	}
 	return id, st.ReturnTo, tok.RefreshToken, nil
 }

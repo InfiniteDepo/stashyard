@@ -45,6 +45,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/rewrap"
+	"github.com/infinitedepo/stashyard/internal/scim"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
 	"github.com/infinitedepo/stashyard/internal/settings"
@@ -290,6 +291,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	a.sso = sign
 	a.registerSSOCheck()
+	a.registerSCIMRevoke()
 	scanner := imageScanner(cfg.Vulnerabilities.Trivy, log)
 	a.trivy, _ = scanner.(*vuln.Trivy)
 	a.Vuln = vuln.NewGate(vuln.NewStore(pool), a.Bus, vuln.Options{
@@ -422,6 +424,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			return applier.Apply(ctx, d, actor)
 		},
 	})
+	scimTokens := make([]scim.ConfigToken, len(cfg.Auth.SCIM.Tokens))
+	for i, t := range cfg.Auth.SCIM.Tokens {
+		scimTokens[i] = scim.ConfigToken{Provider: t.Provider, Token: t.Token}
+	}
+	scim.New(scim.Options{Store: a.IAM, Providers: sign, Tokens: scimTokens, PublicURL: cfg.Server.PublicURL,
+		Audit: a.Audit, ClientIP: a.Auth.ClientIP, Logger: log}).Register(a.Server.Mux())
 	portal.Register(a.Server.Mux())
 	format.Mount(a.Server.Mux(), &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
@@ -579,6 +587,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	if a.directory != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "ldap-sync", time.Hour, ldapSyncJobKind, struct{}{}) })
 	}
+	wg.Go(func() { a.Queue.Schedule(bgCtx, "scim-revoke-disabled-keys", time.Hour, scimRevokeJobKind, struct{}{}) })
 	if a.sso.RefreshCheckEnabled() {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "sso-refresh-check", time.Hour, ssoCheckJobKind, struct{}{}) })
 	}

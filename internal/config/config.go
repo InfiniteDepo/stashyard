@@ -213,6 +213,26 @@ type Auth struct {
 	GitHub []sso.GitHubConfig `yaml:"github"`
 	// LDAP signs users in with their LDAP or Active Directory password (docs/configuration.md).
 	LDAP ldapauth.Config `yaml:"ldap"`
+	// SCIM configures SCIM 2.0 provisioning by identity providers (docs/how-to/scim.md).
+	SCIM SCIM `yaml:"scim"`
+}
+
+// SCIM configures SCIM 2.0 provisioning. SCIM tokens are made by admins (API, CLI or portal) and kept hashed in the
+// database; Tokens adds tokens from the node configuration, which are never written to the database.
+type SCIM struct {
+	// RevokeDisabledAfter revokes, for good, the API keys SCIM disabled with their owner (active=false) once they
+	// have been disabled this long. Until then, enabling the user enables them again.
+	RevokeDisabledAfter iam.Duration `yaml:"revokeDisabledAfter"`
+	Tokens              []SCIMToken  `yaml:"tokens"`
+}
+
+// SCIMToken is a SCIM bearer token from the node configuration, bound to one OIDC or SAML provider.
+type SCIMToken struct {
+	Provider string `yaml:"provider"`
+	// Token is the secret, at least 32 characters (it may be a Key Vault reference); TokenFile reads it from a
+	// file instead.
+	Token     string `yaml:"token"`
+	TokenFile string `yaml:"tokenFile"`
 }
 
 // KeyUse configures the audit of API key use patterns: a key used from a new network, or again after a long idle
@@ -408,6 +428,7 @@ func Default() Config {
 				SSOInactivityLimit: 90 * 24 * time.Hour},
 			KeyUse: KeyUse{NewNetwork: true, IdleAfter: iam.Duration(30 * 24 * time.Hour), IPv4Prefix: 24, IPv6Prefix: 64,
 				WriteInterval: time.Minute},
+			SCIM: SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
@@ -468,6 +489,19 @@ func LoadWith(path string, lookup LookupEnv, resolve SecretResolver) (Config, er
 				return Config{}, fmt.Errorf("auth.oidc %s: %w", o.Name, err)
 			}
 			o.ClientSecret = strings.TrimRight(string(b), "\r\n")
+		}
+	}
+	for i := range cfg.Auth.SCIM.Tokens {
+		t := &cfg.Auth.SCIM.Tokens[i]
+		if t.TokenFile != "" {
+			if t.Token != "" {
+				return Config{}, fmt.Errorf("auth.scim.tokens[%d]: set token or tokenFile, not both", i)
+			}
+			b, err := os.ReadFile(t.TokenFile)
+			if err != nil {
+				return Config{}, fmt.Errorf("auth.scim.tokens[%d]: %w", i, err)
+			}
+			t.Token = strings.TrimRight(string(b), "\r\n")
 		}
 	}
 	for i := range cfg.Auth.GitHub {
@@ -778,6 +812,7 @@ func (c Config) Validate() error {
 	if c.Database.URL == "" {
 		errs = append(errs, errors.New("database.url (STASHYARD_DATABASE_URL) is required"))
 	}
+	errs = append(errs, c.Auth.validateSCIM()...)
 	switch c.Storage.Type {
 	case "filesystem":
 		if c.Storage.Filesystem.Path == "" {
@@ -907,4 +942,35 @@ func (c Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// validateSCIM checks auth.scim: a positive revocation delay, and node tokens that are long enough, distinct, and
+// bound to a configured OIDC or SAML provider.
+func (a Auth) validateSCIM() []error {
+	var errs []error
+	if a.SCIM.RevokeDisabledAfter <= 0 {
+		errs = append(errs, errors.New("auth.scim.revokeDisabledAfter must be positive"))
+	}
+	providers := map[string]bool{}
+	for _, o := range a.OIDC {
+		providers[o.Name] = true
+	}
+	for _, s := range a.SAML {
+		providers[s.Name] = true
+	}
+	seen := map[string]bool{}
+	for i, t := range a.SCIM.Tokens {
+		switch {
+		case !providers[t.Provider]:
+			errs = append(errs, fmt.Errorf("auth.scim.tokens[%d]: provider %q is not an OIDC or SAML provider in auth.oidc or auth.saml", i, t.Provider))
+		case len(t.Token) < 32:
+			errs = append(errs, fmt.Errorf("auth.scim.tokens[%d]: the token must be at least 32 characters", i))
+		case t.Token == a.BootstrapToken:
+			errs = append(errs, fmt.Errorf("auth.scim.tokens[%d]: the token must differ from the bootstrap token", i))
+		case seen[t.Token]:
+			errs = append(errs, fmt.Errorf("auth.scim.tokens[%d]: the token is given twice", i))
+		}
+		seen[t.Token] = true
+	}
+	return errs
 }

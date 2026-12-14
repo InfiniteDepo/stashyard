@@ -173,6 +173,12 @@ var (
 		Namespace: namespace, Name: "idp_refresh_failures_total",
 		Help: "OIDC refresh-token checks (refreshCheck) that failed without the provider refusing the token, by provider.",
 	}, []string{"provider"})
+	// SCIMRequests counts SCIM provisioning requests (docs/how-to/scim.md) by the provider whose token made them,
+	// the resource and the status: a provider whose count stops growing has stopped provisioning.
+	SCIMRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "scim_requests_total",
+		Help: "SCIM provisioning requests, by provider (empty when the token was refused), resource, method and status code.",
+	}, []string{"provider", "resource", "method", "code"})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
 	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "quota_refusals_total",
@@ -212,6 +218,6 @@ var all = []prometheus.Collector{
 	UpstreamErrorPages, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
-	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
+	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, SCIMRequests, QuotaRefusals, QuotaWarnings,
 	db.Retries, db.PoolResets,
 }

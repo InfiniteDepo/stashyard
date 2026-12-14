@@ -83,6 +83,9 @@ type Result struct {
 	Updated []string `json:"updated"`
 	// Skipped lists artifactProperties entries whose artifact does not exist.
 	Skipped []string `json:"skipped,omitempty"`
+	// Warnings are declarations not applied in full, such as a user SCIM disabled whom the document declares
+	// enabled.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ErrInvalid wraps problems with the document itself.
@@ -161,7 +164,7 @@ func (a *Applier) Apply(ctx context.Context, d *Document, actor string) (*Result
 		}
 	}
 	for _, u := range d.Users {
-		created, err := a.applyUser(ctx, u)
+		created, err := a.applyUser(ctx, u, actor, res)
 		if err != nil {
 			return res, fmt.Errorf("user %s: %w", u.Username, err)
 		}
@@ -326,8 +329,10 @@ func (a *Applier) settings(d *Document) ([]setting, error) {
 }
 
 // applyUser creates u, or updates its profile, admin and disabled flags; it reports whether it created it. A
-// user's kind, source and external id cannot change, and a password is never set here.
-func (a *Applier) applyUser(ctx context.Context, u User) (bool, error) {
+// user's kind, source and external id cannot change, and a password is never set here. A user SCIM disabled stays
+// disabled: only SCIM or an admin enables them again, or every apply (at each start, with apply.file) would undo
+// the identity provider's decision. That is noted in res.Warnings and the audit log.
+func (a *Applier) applyUser(ctx context.Context, u User, actor string, res *Result) (bool, error) {
 	if u.Source == "" {
 		u.Source = iam.SourceLocal
 	}
@@ -361,6 +366,16 @@ func (a *Applier) applyUser(ctx context.Context, u User) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if !created && !u.Disabled && cur.SCIM != nil && cur.SCIM.DisabledAt != nil {
+		u.Disabled = true
+		msg := fmt.Sprintf("user %s: SCIM provider %s disabled the user; configuration as code does not enable them again "+
+			"(SCIM or an admin can)", cur.Username, cur.SCIM.Provider)
+		res.Warnings = append(res.Warnings, msg)
+		if a.Audit != nil {
+			a.Audit(ctx, actor, "user.enable-refused", cur.Username, map[string]any{"via": "config as code",
+				"reason": "disabled by SCIM", "provider": cur.SCIM.Provider})
+		}
 	}
 	_, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{DisplayName: &u.DisplayName, Email: &u.Email,
 		Admin: &u.Admin, Disabled: &u.Disabled})
