@@ -24,7 +24,8 @@ The `stashyard` binary wraps the common admin tasks against the same API: `stash
 `stashyard admin` manages repositories, users, groups, permissions, keyless CI trust rules, keys (yours and service
 accounts') and the audit log (`stashyard admin help`),
 and `stashyard apply -f <file>` applies [configuration as code](config-as-code.md). `stashyard build` records
-build info and promotes builds (`stashyard build help`, and [build info and promotion](how-to/builds.md)).
+build info and promotes builds (`stashyard build help`, and [build info and promotion](how-to/builds.md)). Every
+command and flag is in the [CLI reference](cli.md).
 
 A few `stashyard admin` commands work directly against the database and storage with the node configuration
 instead of the API: `reset-password <user>` (break-glass access), `rewrap [-dry-run] [-batch-size N]` (move every
