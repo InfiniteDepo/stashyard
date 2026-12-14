@@ -356,6 +356,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	res, err := h.opts.Store.SCIMCreateUser(r.Context(), c.scope, in)
 	if err != nil {
+		h.refused(r, c, err)
 		h.fail(w, err)
 		return
 	}
@@ -429,6 +430,7 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, c *call, id
 	groups, _ := h.opts.Store.GroupIDs(ctx, id) // for the orphan check if this disables the user
 	res, err := h.opts.Store.SCIMPatchUser(ctx, c.scope, id, patch)
 	if err != nil {
+		h.refused(r, c, err)
 		h.fail(w, err)
 		return
 	}
@@ -449,6 +451,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, c *call) {
 	groups, _ := h.opts.Store.GroupIDs(ctx, id)
 	res, err := h.opts.Store.SCIMDeleteUser(ctx, c.scope, id)
 	if err != nil {
+		h.refused(r, c, err)
 		h.fail(w, err)
 		return
 	}
@@ -458,6 +461,22 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, c *call) {
 	h.audit(ctx, r, c, "scim.user.delete", res.User.Username, map[string]any{"keysRevoked": res.KeysRevoked})
 	h.orphans(r, c, groups)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// refused audits a change refused because it would disable or delete the last enabled admin: the identity
+// provider keeps trying, and an admin should know why the user is not deprovisioned.
+func (h *Handler) refused(r *http.Request, c *call, err error) {
+	var la *iam.LastAdminError
+	if !errors.As(err, &la) {
+		return
+	}
+	h.opts.Logger.Warn("scim: refused to disable or delete the last enabled admin", "user", la.Username,
+		"provider", c.scope.Provider, "method", r.Method)
+	if h.opts.Audit != nil {
+		h.opts.Audit.Record(r.Context(), audit.Entry{Actor: c.actor(), Action: "scim.user.refused", Target: la.Username,
+			IP: h.opts.ClientIP(r), Success: false, Details: map[string]any{"reason": la.Error(), "method": r.Method,
+				"via": "scim", "scimToken": c.token}})
+	}
 }
 
 // orphans logs and audits the groups among ids that own service accounts and have no enabled member left.

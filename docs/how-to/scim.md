@@ -152,6 +152,9 @@ the revoked keys.
 
 Who decides wins in this order:
 
+- **The last enabled admin** cannot be disabled or deleted through SCIM, as only the bootstrap token could repair
+  that: `active=false` and `DELETE` are refused with `400` (`invalidValue`), which the provider reports, and audited
+  as `scim.user.refused`. Make another user an admin first.
 - **An admin** can disable a user, and SCIM's `active=true` does not enable them again. An admin who enables a user
   SCIM disabled enables their disabled keys too.
 - **Configuration as code** never enables a user SCIM disabled: it keeps them disabled, returns a warning in the
@@ -214,5 +217,5 @@ Set up SCIM after the upgrade has finished.
 ([Observability](../observability.md)). The audit log records every change a SCIM client makes, with the actor
 `scim:<provider>` and the token used: `user.create`, `scim.user.adopt`, `scim.user.restore`, `scim.user.update`,
 `user.disable`, `user.enable`, `scim.user.delete`, `group.create`, `group.update`, `group.delete` and
-`scim.group.unlink`. A merge of a user SCIM created into an existing account at sign-in is audited as
+`scim.group.unlink`; a refused change is audited as `scim.user.refused`. A merge of a user SCIM created into an existing account at sign-in is audited as
 `scim.user.merge` by `system`.

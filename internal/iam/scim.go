@@ -44,19 +44,35 @@ type SCIMError struct {
 	Status int
 	Type   string
 	Detail string
+	// Cause is a more specific error, if any (a *LastAdminError).
+	Cause error
 }
 
 func (e *SCIMError) Error() string { return e.Detail }
 
-// Unwrap returns the iam error of the same meaning.
-func (e *SCIMError) Unwrap() error {
+// Unwrap returns the iam error of the same meaning, and the cause.
+func (e *SCIMError) Unwrap() []error {
+	kind := ErrInvalid
 	switch e.Status {
 	case http.StatusConflict:
-		return ErrExists
+		kind = ErrExists
 	case http.StatusNotFound:
-		return ErrNotFound
+		kind = ErrNotFound
 	}
-	return ErrInvalid
+	if e.Cause != nil {
+		return []error{kind, e.Cause}
+	}
+	return []error{kind}
+}
+
+// LastAdminError refuses a SCIM change that would disable or delete the last enabled admin: only the bootstrap token
+// could repair that.
+type LastAdminError struct {
+	Username string
+}
+
+func (e *LastAdminError) Error() string {
+	return e.Username + " is the last enabled admin; SCIM cannot disable or delete them"
 }
 
 func scimConflict(format string, args ...any) error {
@@ -333,13 +349,24 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 // SCIM disabled, with their keys. A user an admin disabled stays disabled: SCIM does not override that.
 func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active bool, res *SCIMResult) error {
 	var (
-		username     string
-		disabled     bool
-		scimDisabled *time.Time
+		username        string
+		admin, disabled bool
+		scimDisabled    *time.Time
 	)
-	if err := tx.QueryRow(ctx, "SELECT username, disabled, scim_disabled_at FROM users WHERE id = $1 FOR UPDATE", id).
-		Scan(&username, &disabled, &scimDisabled); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT username, admin, disabled, scim_disabled_at FROM users WHERE id = $1 FOR UPDATE", id).
+		Scan(&username, &admin, &disabled, &scimDisabled); err != nil {
 		return err
+	}
+	if !active && admin && !disabled {
+		// The enabled admins, locked: two disables of the last two at once see each other's.
+		ids, err := firstIDs(ctx, tx, "SELECT id FROM users WHERE admin AND NOT disabled ORDER BY id FOR UPDATE")
+		if err != nil {
+			return err
+		}
+		if len(ids) <= 1 {
+			la := &LastAdminError{Username: username}
+			return &SCIMError{Status: http.StatusBadRequest, Type: "invalidValue", Detail: la.Error(), Cause: la}
+		}
 	}
 	switch {
 	case !active && scimDisabled == nil && disabled:

@@ -369,3 +369,42 @@ func TestSCIMUsersStaySubjectToInactivityLimit(t *testing.T) {
 		"active":true}`, scimHdr(secret))
 	mustDo(t, 401, "GET", a+"/api/v1/auth/me", "", bearerOf(key))
 }
+
+// TestSCIMKeepsTheLastAdmin: SCIM cannot disable or delete the last enabled admin (only the bootstrap token could
+// repair that); the refusal is a 400 the identity provider reports, and is audited. With another admin, it can.
+func TestSCIMKeepsTheLastAdmin(t *testing.T) {
+	nd := clusterWith(t, 1, withSCIMProvider(nil))[0]
+	a := nd.url
+	secret := scimToken(t, a)
+	id := scimUser(t, a, secret, "root@example.com")
+	mustDo(t, 200, "PATCH", a+"/api/v1/users/root@example.com", `{"admin":true}`, admin)
+
+	user := fmt.Sprintf("%s/scim/v2/Users/%d", a, id)
+	var e struct{ ScimType, Detail string }
+	mustDo(t, 400, "PATCH", user, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+		"Operations":[{"op":"Replace","path":"active","value":false}]}`, scimHdr(secret)).json(t, &e)
+	if e.ScimType != "invalidValue" || !strings.Contains(e.Detail, "last enabled admin") {
+		t.Errorf("deactivating the last admin: %+v", e)
+	}
+	mustDo(t, 400, "DELETE", user, "", scimHdr(secret))
+	var me struct{ Disabled bool }
+	mustDo(t, 200, "GET", a+"/api/v1/users/root@example.com", "", admin).json(t, &me)
+	if me.Disabled {
+		t.Fatal("the last admin was disabled")
+	}
+	var audit struct {
+		Entries []struct {
+			Actor, Target string
+			Success       bool
+		}
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/audit?action=scim.user.refused", "", admin).json(t, &audit)
+	if len(audit.Entries) != 2 || audit.Entries[0].Actor != "scim:corp" || audit.Entries[0].Target != "root@example.com" ||
+		audit.Entries[0].Success {
+		t.Errorf("audit = %+v", audit.Entries)
+	}
+
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"second-admin","password":"a-long-passphrase-1","admin":true}`, admin)
+	setActive(t, a, secret, id, "False")
+	mustDo(t, 204, "DELETE", user, "", scimHdr(secret))
+}

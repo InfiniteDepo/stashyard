@@ -634,11 +634,14 @@ func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, i
 		return err
 	}
 	res := &SCIMResult{}
+	var lastAdmin *LastAdminError
 	if disabled {
-		if err := s.applyActive(ctx, tx, userID, false, res); err != nil {
+		switch err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return s.applyActive(ctx, tx, userID, false, res) }); {
+		case errors.As(err, &lastAdmin):
+			// The account is the last enabled admin: it stays enabled, and the audit entry says so.
+		case err != nil:
 			return err
-		}
-		if scimDisabled == nil { // an admin's disable stays an admin's
+		case scimDisabled == nil: // an admin's disable stays an admin's
 			if _, err := tx.Exec(ctx, "UPDATE users SET scim_disabled_at = NULL WHERE id = $1", userID); err != nil {
 				return err
 			}
@@ -648,8 +651,12 @@ func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, i
 	if err := tx.QueryRow(ctx, "SELECT username FROM users WHERE id = $1", userID).Scan(&into); err != nil {
 		return err
 	}
-	return s.record(ctx, tx, "scim.user.merge", into, map[string]any{"provider": provider, "merged": name,
-		"scimId": strconv.FormatInt(ghost, 10), "userName": userName, "disabled": res.Disabled})
+	details := map[string]any{"provider": provider, "merged": name, "scimId": strconv.FormatInt(ghost, 10),
+		"userName": userName, "disabled": res.Disabled}
+	if lastAdmin != nil {
+		details["disableRefused"] = lastAdmin.Error()
+	}
+	return s.record(ctx, tx, "scim.user.merge", into, details)
 }
 
 // lowerNonEmpty returns the non-empty values of ids, lowercased.

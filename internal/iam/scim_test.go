@@ -401,6 +401,43 @@ func TestSCIMGroupNames(t *testing.T) {
 	}
 }
 
+// TestSCIMLastAdmin: SCIM's active=false and DELETE of the last enabled admin are refused (400 invalidValue, a
+// LastAdminError), whether the provider deactivates, deletes or creates them inactive.
+func TestSCIMLastAdmin(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "root@example.com"})
+	if _, err := s.UpdateUser(ctx, "root@example.com", iam.UserPatch{Admin: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		var la *iam.LastAdminError
+		if st, typ := scimStatus(err); st != http.StatusBadRequest || typ != "invalidValue" || !errors.As(err, &la) ||
+			la.Username != "root@example.com" || !errors.Is(err, iam.ErrInvalid) {
+			t.Errorf("%s of the last admin: %v", what, err)
+		}
+	}
+	_, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "root@example.com", Active: ptr(false)})
+	refused("active=false", err)
+	_, err = s.SCIMDeleteUser(ctx, entra, res.User.ID)
+	refused("DELETE", err)
+	if u, _ := s.GetUserByID(ctx, res.User.ID); u.Disabled || u.SCIM.DeletedAt != nil {
+		t.Fatalf("the last admin: %+v %+v", u, u.SCIM)
+	}
+	// A disabled admin does not count; another enabled one does.
+	mustUser(t, s, iam.NewUser{Username: "off-admin", Admin: true})
+	if _, err := s.UpdateUser(ctx, "off-admin", iam.UserPatch{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "root@example.com", Active: ptr(false)})
+	refused("active=false beside a disabled admin", err)
+	mustUser(t, s, iam.NewUser{Username: "other-admin", Admin: true})
+	if r, err := s.SCIMDeleteUser(ctx, entra, res.User.ID); err != nil || !r.User.Disabled {
+		t.Errorf("DELETE beside another admin: %+v %v", r, err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {
