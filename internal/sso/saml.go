@@ -42,6 +42,9 @@ type SAMLConfig struct {
 	EmailAttribute    string `yaml:"emailAttribute"`
 	NameAttribute     string `yaml:"nameAttribute"`
 	GroupsAttribute   string `yaml:"groupsAttribute"`
+	// SCIMUserNameAttribute names the attribute whose value equals the userName SCIM provisioning gives the user
+	// (docs/how-to/scim.md); by default the NameID does.
+	SCIMUserNameAttribute string `yaml:"scimUserNameAttribute"`
 }
 
 type samlProvider struct {
@@ -256,6 +259,11 @@ func (p *samlProvider) acs(w http.ResponseWriter, r *http.Request) (iam.External
 		DisplayName: first(p.cfg.NameAttribute),
 		Email:       first(p.cfg.EmailAttribute),
 		Groups:      attr(p.cfg.GroupsAttribute),
+		UserNameKey: nameID,
+		SubjectIDs:  []string{nameID},
+	}
+	if p.cfg.SCIMUserNameAttribute != "" {
+		id.UserNameKey = first(p.cfg.SCIMUserNameAttribute)
 	}
 	return id, st.ReturnTo, nil
 }

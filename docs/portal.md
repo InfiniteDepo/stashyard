@@ -27,6 +27,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | Artifact | Metadata, size, downloads, uploader, package URL, licenses, [properties](properties.md), findings, SBOM of the version and of the package, legal hold, download link | readers; editing properties needs `annotate` |
 | Users, Groups, Permissions | Manage local users, groups, [service accounts](how-to/service-accounts.md) and permission targets | admins |
 | CI trust | [Keyless CI](configuration.md#keyless-ci) trust rules: list, add, edit and delete them, with the service account and key scope each grants | admins |
+| SCIM | [SCIM provisioning](how-to/scim.md) tokens: list them with their last use, create one for an OIDC or SAML provider (its secret is shown once), rotate and delete them | admins |
 | Security | Blocked downloads per day over the last 7, 30 or 90 days (a chart, with the same numbers in a table; admins), advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
 | System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, API key policy, global webhooks, audit log | admins |

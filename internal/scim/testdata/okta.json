@@ -1,0 +1,53 @@
+{
+  "comment": "Synthetic conversation in the shape Okta's SCIM 2.0 provisioning uses (public SCIM documentation): it pages with startIndex and count, sends a password and an empty groups list on POST, replaces users with PUT, deactivates with a PATCH whose value is an object, renames groups with a path-less replace, and removes members with a value filter. No real tenant data.",
+  "steps": [
+    {"method": "GET", "path": "/ServiceProviderConfig", "status": 200,
+     "expect": {"patch": {"supported": true}, "bulk": {"supported": false}, "filter": {"supported": true}}},
+    {"method": "GET", "path": "/Users?filter=userName+eq+%22grace.hopper%2Bops%40example.com%22&startIndex=1&count=100", "status": 200,
+     "expect": {"totalResults": 0, "startIndex": 1, "itemsPerPage": 0}},
+    {"method": "POST", "path": "/Users", "status": 201, "save": {"grace": "id"},
+     "body": {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "grace.hopper+ops@example.com",
+       "name": {"givenName": "Grace", "familyName": "Hopper"},
+       "emails": [{"primary": true, "value": "grace.hopper@example.com", "type": "work"}],
+       "displayName": "Grace Hopper", "locale": "en-US", "externalId": "00u1example0000000001", "groups": [],
+       "password": "not-kept-by-stashyard", "active": true},
+     "expect": {"userName": "grace.hopper+ops@example.com", "active": true, "displayName": "Grace Hopper"}},
+    {"method": "GET", "path": "/Users/${grace}", "status": 200, "expect": {"id": "${grace}", "externalId": "00u1example0000000001"}},
+    {"method": "PUT", "path": "/Users/${grace}", "status": 200,
+     "body": {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": "${grace}", "userName": "grace.hopper+ops@example.com",
+       "name": {"givenName": "Grace", "familyName": "Hopper"},
+       "emails": [{"primary": true, "value": "grace@example.com", "type": "work"}],
+       "displayName": "Rear Admiral Hopper", "externalId": "00u1example0000000001", "active": true},
+     "expect": {"displayName": "Rear Admiral Hopper", "emails": [{"value": "grace@example.com"}]}},
+    {"method": "GET", "path": "/Users?startIndex=1&count=2", "status": 200, "expect": {"totalResults": 1, "itemsPerPage": 1}},
+    {"method": "POST", "path": "/Groups", "status": 201, "save": {"team": "id"},
+     "body": {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Data Team",
+       "members": [{"value": "${grace}", "display": "grace.hopper+ops@example.com"}]},
+     "expect": {"displayName": "Data Team", "members": [{"value": "${grace}"}]}},
+    {"method": "PATCH", "path": "/Groups/${team}", "status": 204,
+     "body": {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [
+       {"op": "replace", "value": {"id": "${team}", "displayName": "Data Platform"}}]}},
+    {"method": "GET", "path": "/Groups?filter=displayName+eq+%22Data+Platform%22&startIndex=1&count=100", "status": 200,
+     "expect": {"totalResults": 1, "Resources": [{"id": "${team}", "displayName": "Data Platform"}]}},
+    {"method": "PATCH", "path": "/Groups/${team}", "status": 204,
+     "body": {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [
+       {"op": "remove", "path": "members[value eq \"${grace}\"]"}]}},
+    {"method": "GET", "path": "/Groups/${team}", "status": 200, "expect": {"members": []}},
+    {"method": "PUT", "path": "/Groups/${team}", "status": 200,
+     "body": {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Data Platform",
+       "members": [{"value": "${grace}"}]},
+     "expect": {"members": [{"value": "${grace}"}]}},
+    {"method": "PATCH", "path": "/Users/${grace}", "status": 200,
+     "body": {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [
+       {"op": "replace", "value": {"active": false}}]},
+     "expect": {"active": false}},
+    {"method": "PATCH", "path": "/Users/${grace}", "status": 200,
+     "body": {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [
+       {"op": "replace", "value": {"active": true}}]},
+     "expect": {"active": true}},
+    {"method": "GET", "path": "/Users?filter=title+eq+%22x%22", "status": 400, "expect": {"scimType": "invalidFilter"}},
+    {"method": "GET", "path": "/Users?filter=userName+sw+%22g%22", "status": 400, "expect": {"scimType": "invalidFilter"}},
+    {"method": "DELETE", "path": "/Groups/${team}", "status": 204},
+    {"method": "DELETE", "path": "/Users/${grace}", "status": 204}
+  ]
+}

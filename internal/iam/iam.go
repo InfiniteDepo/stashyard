@@ -59,8 +59,12 @@ const (
 const SourceLocal = "local"
 
 var (
-	usernameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._@-]{0,127}$`)
+	// usernameRE allows email addresses with '+' and up to 256 characters, as SCIM userNames and SAML name ids
+	// often are.
+	usernameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._@+-]{0,255}$`)
 	nameRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+	// ProviderNameRE is the rule for identity provider names (OIDC, SAML and GitHub providers).
+	ProviderNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
 // User is a person or a service account.
@@ -86,9 +90,30 @@ type User struct {
 	IdPRejectedAt  *time.Time `json:"idpRejectedAt,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
+	// SCIM is set for users an identity provider manages through SCIM provisioning; output only.
+	SCIM *UserSCIM `json:"scim,omitempty"`
 
 	passwordHash string
 	ownerGroupID *int64
+	// idpUserName is the lowercased name a SCIM userName must equal to match this user.
+	idpUserName string
+}
+
+// UserSCIM is how an identity provider's SCIM client manages a user.
+type UserSCIM struct {
+	// Provider names the OIDC or SAML provider whose SCIM token manages the user.
+	Provider   string `json:"provider"`
+	UserName   string `json:"userName"`
+	ExternalID string `json:"externalId,omitempty"`
+	// DisabledAt is when SCIM set active=false: the user and their API keys are disabled until SCIM or an admin
+	// enables them again (configuration as code does not).
+	DisabledAt *time.Time `json:"disabledAt,omitempty"`
+	// DeletedAt is when SCIM deleted the user: their keys and sessions were revoked and the account kept, disabled.
+	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+	// InactiveRequestedAt is when SCIM set active=false on the user while an admin had them disabled: an admin who
+	// enables them gets them disabled by SCIM instead (with a warning), until SCIM sets active=true or an admin
+	// enables them again. The last enabled admin's enable stands.
+	InactiveRequestedAt *time.Time `json:"inactiveRequestedAt,omitempty"`
 }
 
 // ExternalID is the user's id in their identity provider (Source); empty for local users.
@@ -101,9 +126,14 @@ type Group struct {
 	Description string `json:"description"`
 	// ExternalNames are group names or ids in OIDC/SAML/LDAP claims that map to this group at each login.
 	ExternalNames []string `json:"externalNames"`
-	// Members are the users added by hand. SSO members (from claims) are listed in SSOMembers, output only.
-	Members    []string `json:"members"`
-	SSOMembers []string `json:"ssoMembers,omitempty"`
+	// Members are the users added by hand. SSO members (from claims) are listed in SSOMembers and members a SCIM
+	// client added in SCIMMembers, both output only. A user may be in more than one list.
+	Members     []string `json:"members"`
+	SSOMembers  []string `json:"ssoMembers,omitempty"`
+	SCIMMembers []string `json:"scimMembers,omitempty"`
+	// SCIM links the group to a SCIM group of an identity provider. Setting it (API or configuration as code)
+	// maps an existing group to the provider's group of that displayName; leaving it out keeps the link as it is.
+	SCIM *GroupSCIM `json:"scim,omitempty"`
 	// TokenMaxLifetime overrides the global maximum API key lifetime for members; empty means the global value.
 	TokenMaxLifetime *Duration `json:"tokenMaxLifetime,omitempty"`
 	// TokenDefaultLifetime overrides the global default lifetime of members' keys created without an expiry;
@@ -151,6 +181,9 @@ type Token struct {
 	// KnownNetworks are the networks (e.g. 192.0.2.0/24) of the key's recent uses, oldest first; a use from any other
 	// network is a use pattern change (RecordTokenUse).
 	KnownNetworks []string `json:"knownNetworks,omitempty"`
+	// DisabledAt is set while the key is disabled because SCIM deactivated its owner; it is refused until the owner
+	// is enabled again, and revoked once it has been disabled for auth.scim.revokeDisabledAfter.
+	DisabledAt *time.Time `json:"disabledAt,omitempty"`
 
 	userID int64
 }

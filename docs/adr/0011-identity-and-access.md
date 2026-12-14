@@ -56,6 +56,8 @@ node at once.
   checks (`membershipCheck`) and an inactivity limit on SSO and LDAP users' keys (see
   [configuration](../configuration.md#users-api-keys-and-permissions)). For SAML, and for OIDC and GitHub providers
   without those checks, Stashyard learns of a removal only at sign-in. SCIM is still phase 2.
+- Update: SCIM 2.0 provisioning for OIDC and SAML providers has shipped ([ADR 0019](0019-scim-provisioning.md)):
+  a provider that provisions through SCIM tells Stashyard about a removal as it happens.
 - Follow-up: a group's `externalNames` are not bound to an identity provider, so with several providers a group
   name asserted by one provider also maps for the others. Bind mappings to a provider before supporting
   identity providers that different organizations control.

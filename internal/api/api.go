@@ -95,6 +95,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/system/apply", a.apply)
 	a.registerAuth(mux)
 	a.registerIdentity(mux)
+	a.registerSCIM(mux)
 	a.registerTokens(mux)
 	a.registerAudit(mux)
 	a.registerVuln(mux)

@@ -12,6 +12,8 @@ auth:
       displayName: Keycloak (SAML)
       idpMetadataURL: http://idp.e2e.test/realms/stashyard/protocol/saml/descriptor
       usernameAttribute: username
+      # Keycloak sends a persistent, opaque NameID: SCIM users (web/e2e/scim.spec.ts) are matched by username.
+      scimUserNameAttribute: username
 # Webhooks reach a receiver the browser tests run in their own container (web/e2e/webhooks.spec.ts), on the compose
 # network's private addresses. Local test values only: keep these networks closed in real deployments.
 webhooks:

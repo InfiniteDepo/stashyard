@@ -103,6 +103,12 @@ Applying never changes an existing user's password. A document that would demote
 is refused. An SSO or LDAP user declared here is linked to their account at the provider by `source` and
 `externalId` on their next sign-in; their SSO group memberships still come from the provider's claims.
 
+A user whom [SCIM provisioning](how-to/scim.md) disabled stays disabled even when the document declares
+`disabled: false`, or every `apply.file` at startup would undo the identity provider's decision: the result lists a
+`warnings` entry for them and the audit log records `user.enable-refused`. SCIM or an admin can enable them. A
+group's `members` are only the members the document manages; members that sign-ins and SCIM add are kept apart and
+left alone.
+
 A setting in the document replaces the saved value as a whole; a setting left out keeps its saved value. A change
 is audited (`settings.update`, with the value before and after, as when an admin changes it in the portal);
 applying the value already saved writes and records nothing. To go back to the configuration file's value, reset
@@ -132,7 +138,8 @@ stashyard admin import -f stashyard-config.yaml                # create or repla
 ```
 
 An export holds no secrets: no passwords or password hashes, API keys, sessions or tokens, and no upstream
-passwords. It leaves out what the server sets (creation times, last sign-in, SSO group members). After an import on a
+passwords. It leaves out what the server sets (creation times, last sign-in, SSO and SCIM group members, users SCIM created who
+have not signed in yet, and of a group's SCIM mapping all but its provider and SCIM name). After an import on a
 new server, set the passwords of local users and of remote repositories, and have users create new API keys.
 Importing an export into the server it came from changes nothing. `artifactProperties` entries for artifacts the
 server does not hold are listed as `skipped` in the result; apply the document again after uploading them.

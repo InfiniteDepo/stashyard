@@ -87,6 +87,7 @@ nav:
       - Send repository events to webhooks: how-to/webhooks.md
       - Build info and promotion: how-to/builds.md
       - Service accounts and their keys: how-to/service-accounts.md
+      - Provision users with SCIM: how-to/scim.md
       - Rotate the master key: how-to/rotate-master-key.md
       - Observability: observability.md
       - High availability: ha.md
@@ -144,4 +145,5 @@ nav:
           - adr/0015-container-registry.md
           - adr/0016-export-outbox.md
           - adr/0017-build-info-and-promotion.md
+          - adr/0019-scim-provisioning.md
           - adr/0000-template.md

@@ -23,6 +23,15 @@
       "lastName": "Example",
       "enabled": true,
       "credentials": [{ "type": "password", "value": "sam-e2e-password", "temporary": false }]
+    },
+    {
+      "username": "scimuser",
+      "email": "scimuser@example.com",
+      "emailVerified": true,
+      "firstName": "Scim",
+      "lastName": "Example",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "scimuser-e2e-password", "temporary": false }]
     }
   ],
   "clients": [

@@ -139,6 +139,18 @@ func New(opts Options, oidcs []OIDCConfig, samls []SAMLConfig, githubs []GitHubC
 	return s, nil
 }
 
+// SCIMSource returns the user source ("oidc:<name>" or "saml:<name>") of the OIDC or SAML provider name, the
+// providers SCIM provisioning works with, and whether there is one.
+func (s *SSO) SCIMSource(name string) (string, bool) {
+	if _, ok := s.oidc[name]; ok {
+		return "oidc:" + name, true
+	}
+	if _, ok := s.saml[name]; ok {
+		return "saml:" + name, true
+	}
+	return "", false
+}
+
 // Providers lists the configured identity providers.
 func (s *SSO) Providers() []Provider {
 	if s.order == nil {
