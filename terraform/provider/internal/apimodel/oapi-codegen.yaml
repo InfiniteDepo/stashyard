@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# oapi-codegen configuration for the API models in models.gen.go, generated from api/openapi.yaml by
+# scripts/generate.sh (the version is pinned there). Only the models: the transport is internal/client.
+package: apimodel
+generate:
+  models: true
