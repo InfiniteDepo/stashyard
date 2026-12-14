@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Release build (requirements §13, "Releases"): binaries for Linux, macOS and Windows on amd64 and arm64 with the
-# portal built in, archives with an SBOM each, checksums signed with cosign keyless, and a multi-arch container
-# image. .github/workflows/release.yml runs it on tags v*; it signs the image and adds SLSA build provenance.
+# portal built in, archives with an SBOM each, the Helm chart, checksums signed with cosign keyless, and a
+# multi-arch container image. .github/workflows/release.yml runs it on tags v*; it signs the image and adds SLSA
+# build provenance. Versions are calendar versions, vYYYY.M.N (docs/releasing.md): {{ .Version }} is YYYY.M.N.
 #
-# Dry run without publishing or signing (build the portal first):
+# Dry run without publishing or signing (build the portal first; the chart needs helm):
 #   make web
 #   IMAGE_REPO=example-org/stashyard goreleaser release --snapshot --clean --skip=publish,sign
 version: 2
@@ -15,6 +16,10 @@ before:
     # The binaries embed internal/portal/dist; refuse to release a build without the portal.
     - >-
       sh -c 'test -f internal/portal/dist/index.html || { echo "build the portal first: make web" >&2; exit 1; }'
+    # The Helm chart at the release's version: chart version and appVersion are both YYYY.M.N, so its default image
+    # is the "{{ .Version }}" tag below. Packaged next to dist/ (GoReleaser wants dist/ empty when it starts).
+    - rm -rf .chart-dist
+    - helm package deploy/helm/stashyard --version {{ .Version }} --app-version {{ .Version }} --destination .chart-dist
 
 builds:
   - id: stashyard
@@ -49,6 +54,9 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # The chart is listed too, so the signature and the SLSA provenance cover it.
+  extra_files:
+    - glob: ./.chart-dist/stashyard-*.tgz
 
 # An SPDX SBOM per archive (syft), published next to it and listed in checksums.txt.
 sboms:
@@ -75,8 +83,12 @@ dockers_v2:
     dockerfile: deploy/release/Dockerfile
     images:
       - "ghcr.io/{{ .Env.IMAGE_REPO }}"
+    # The plain "{{ .Version }}" (2026.12.0) is the Helm chart's default: its appVersion, used verbatim as the image
+    # tag like any chart's. "v{{ .Version }}" matches the git tag; "{{ .Major }}.{{ .Minor }}" (2026.12) follows the
+    # month's patch releases.
     tags:
       - "v{{ .Version }}"
+      - "{{ .Version }}"
       - "{{ if not .Prerelease }}{{ .Major }}.{{ .Minor }}{{ end }}"
       - "{{ if not .Prerelease }}latest{{ end }}"
     platforms: [linux/amd64, linux/arm64]
@@ -122,6 +134,8 @@ changelog:
 
 release:
   prerelease: auto
+  extra_files:
+    - glob: ./.chart-dist/stashyard-*.tgz
   footer: |
     Verify the downloads and the image (see SECURITY.md): `cosign verify-blob` on checksums.txt with its
     `.sigstore.json` bundle, `gh attestation verify` for the SLSA build provenance, and `cosign verify` for the image.

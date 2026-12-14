@@ -6,7 +6,7 @@ to many. Every feature is in the open source build: high availability, SSO, RBAC
 cleanup policies included. There is no paid tier.
 
 > **Status:** phase 1 is feature complete and heading for its first release. Every feature below works and is
-> tested in CI; expect rough edges until 1.0.
+> tested in CI; expect rough edges in the first releases.
 
 ## Quick start
 
@@ -86,8 +86,10 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   export and import
 - Prometheus metrics, OpenTelemetry tracing and a Grafana dashboard
 - Helm chart, container image, docker compose and systemd deployments
-- A release pipeline for tags `v*`: binaries for Linux, macOS and Windows, a multi-arch image, SBOMs, cosign
-  keyless signatures and SLSA provenance ([SECURITY.md](SECURITY.md) shows how to verify them)
+- A release pipeline for calendar-versioned tags (`vYYYY.M.N`, such as `v2026.12.0`): binaries for Linux, macOS
+  and Windows, a multi-arch image, the Helm chart, SBOMs, cosign keyless signatures and SLSA provenance
+  ([SECURITY.md](SECURITY.md) shows how to verify them). Install from the binaries, the image or the chart:
+  `go install` does not work with these tags ([releases and versions](docs/releasing.md))
 
 Later, outside phase 1: replication between clusters, a Terraform provider and an Artifactory-compatible API.
 

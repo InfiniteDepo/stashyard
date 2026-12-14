@@ -26,15 +26,16 @@ of the container image. Exceptions are reviewed and expire; see "Known vulnerabi
 
 ## Supported versions
 
-Until 1.0, only the latest minor release receives security fixes. From 1.0, the latest two minor releases do.
+Releases use calendar versions, `vYYYY.M.N` ([docs/releasing.md](docs/releasing.md)). Security fixes go into the
+latest release only, as a new patch release (`v2026.12.1` after `v2026.12.0`) or the next month's release.
 
 ## Verifying releases
 
 Every release is built by `.github/workflows/release.yml` on GitHub Actions and signed with cosign keyless
 signing, which ties each signature to that workflow, with no long-lived keys. Replace `<owner>` with the
-repository's owner and `vX.Y.Z` with the version.
+repository's owner, `vX.Y.Z` with the version (such as `v2026.12.0`) and `X.Y.Z` with it without the `v`.
 
-The archives: `checksums.txt` lists the SHA-256 of every archive and its SBOM, and is signed.
+The archives: `checksums.txt` lists the SHA-256 of every archive and its SBOM, and of the Helm chart, and is signed.
 
 ```sh
 cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \

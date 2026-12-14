@@ -121,6 +121,7 @@ nav:
       - REST API overview: api.md
       - REST API reference: api-reference.md
       - CLI reference: cli.md
+      - Releases and versions: releasing.md
   - Architecture:
       - Overview: architecture.md
       - Requirements: requirements.md
