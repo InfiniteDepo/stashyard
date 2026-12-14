@@ -138,6 +138,15 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 	mustDo(t, 404, "GET", r+"/api/v1/replication/replicas/mirror", "", admin)
 	mustDo(t, 201, "PUT", r+"/generic/mirror/c.txt", "c1", admin)
 	mustDo(t, 403, "PUT", h+"/generic/files/c.txt", "c1", admin)
+	// The old home was told of the promotion before it committed: it cannot be unfenced, even with force, which
+	// would make both sites writable.
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin); !strings.Contains(string(res.body), "two sites") {
+		t.Errorf("unfencing the old home after a promotion: %s", res.body)
+	}
+	var old struct{ SupersededEpoch *int64 }
+	if mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin).json(t, &old); old.SupersededEpoch == nil || *old.SupersededEpoch != 3 {
+		t.Errorf("the old home's superseded epoch = %v, want 3", old.SupersededEpoch)
+	}
 	mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin) // not a replica any more
 	var homes struct {
 		Homes []struct {

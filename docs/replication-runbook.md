@@ -204,8 +204,9 @@ A fence made by mistake, with no replica promoted, is undone at the home:
 stashyard admin replication unfence libs-release -force
 ```
 
-It is refused (409) once any peer has presented a higher epoch for the repository: a replica was promoted in its
-place, and unfencing would leave two writable sites. Demote it instead.
+It is refused (409) once a replica's promotion told the home its new epoch, or any peer has presented a higher epoch
+for the repository: a replica was promoted (or was about to be) in
+its place, and unfencing would leave two writable sites. Demote it instead.
 
 ## Rotate keys
 

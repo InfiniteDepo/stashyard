@@ -172,8 +172,9 @@ func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatu
 }
 
 // Unfence makes a fenced repository writable again, to abort a planned switchover before any replica was promoted.
-// It needs force, and is refused once a peer has presented a higher epoch for the repository (another site was
-// promoted): unfencing then would make two sites writable. The raised epoch stays.
+// It needs force, and is refused once a peer has presented a higher epoch for the repository, as a promotion without
+// force does before it commits (another site was promoted, or is about to be): unfencing then would make two sites
+// writable. The raised epoch stays.
 func (s *Service) Unfence(ctx context.Context, name string, force bool, actor, ip string) (*HomeStatus, error) {
 	if !force {
 		return nil, invalid("unfencing makes the repository writable here again: do it only if no replica was " +
@@ -241,7 +242,8 @@ type demotion struct {
 }
 
 // promoted makes a replica, whose definition no longer names a home, the home of its repository in tx: its epoch
-// goes above every epoch it has seen of its home, and its replica state goes.
+// goes above every epoch it has seen of its home (to the epoch the home was told of, without force), and its
+// replica state goes.
 func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.Repository) error {
 	p, ok := ctx.Value(changeKey{}).(*promotion)
 	if !ok {
@@ -385,7 +387,7 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 	res := &PromoteResult{Repository: name, OldHome: row.peer.Name, Cursor: row.cursor, Forced: in.Force,
 		Warnings: []string{}}
 	if !in.Force {
-		if p.seen, err = s.checkPromotable(ctx, row); err != nil {
+		if p.seen, err = s.promoteAtHome(ctx, row); err != nil {
 			return nil, err
 		}
 	} else {
@@ -426,6 +428,43 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 		return nil, err
 	}
 	return res, nil
+}
+
+// promoteAtHome readies a promotion without force with the replica's home, and returns the epoch the home's
+// repository is at, below the one the promotion sets. The home must be fenced, with every change up to the fence
+// applied here (checkPromotable). Then the home is told the epoch the promotion will set, which it records as
+// superseding its own: from then on it refuses to be unfenced, so two sites can never both accept writes once the
+// promotion commits. Only then is the home checked again, as it may have been unfenced before it was told.
+func (s *Service) promoteAtHome(ctx context.Context, row *replicaRow) (int64, error) {
+	seen, err := s.checkPromotable(ctx, row)
+	if err != nil {
+		return 0, err
+	}
+	var own int64
+	if err := s.pool.QueryRow(ctx, `SELECT replication_epoch FROM repositories WHERE id = $1`, row.repoID).
+		Scan(&own); err != nil {
+		return 0, err
+	}
+	epoch := max(own, row.homeEpoch, seen) + 1
+	c, err := s.clientFor(row)
+	if err != nil {
+		return 0, err
+	}
+	// The home answers a request at a higher epoch than its own with 409 epoch_superseded, having recorded it.
+	_, err = c.feed(ctx, row.homeRepo, feedArgs{uid: row.homeUID, feedID: row.feedID, after: row.cursor, epoch: epoch,
+		limit: 1})
+	var pe *PeerError
+	if !errors.As(err, &pe) || pe.Code != CodeEpochSuperseded {
+		if err == nil {
+			err = errors.New("it did not record the epoch")
+		}
+		return 0, fmt.Errorf("%w: its home, peer site %s, could not be told of the promotion (%v); try again, or "+
+			"promote with force if the home site is lost", errHomeCheck, row.peer.Name, err)
+	}
+	if _, err = s.checkPromotable(ctx, row); err != nil {
+		return 0, err
+	}
+	return epoch - 1, nil
 }
 
 // checkPromotable asks a replica's home whether the replica can be promoted without force: the home is fenced, and

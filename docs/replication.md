@@ -185,7 +185,9 @@ stashyard admin replication promote libs-release
 A fenced home refuses writes in the transaction that would commit them, so no write lands after the fence, even on
 a node that has not noticed it yet. A replica is promotable once it is live, has applied the feed up to the row the
 fence wrote, and the home has nothing after it; `promote` checks this with the home again before it promotes, and
-refuses with 409 otherwise. Promotion turns the replica into the home of its repository: it accepts writes, writes
+refuses with 409 otherwise. Before it commits, it tells the home the epoch it is about to take, which the home records
+(`supersededEpoch` in its status): from then on the home refuses to be unfenced, even with `-force`, so the two sites
+never both accept writes. If the home cannot be told, the promotion is refused; try again. Promotion turns the replica into the home of its repository: it accepts writes, writes
 the feed, and grants its old home (or the peers given with `-peers`) as a peer.
 
 The old home then becomes a replica of the new one. Pair the sites the other way (at the new home, a replication key
@@ -215,8 +217,8 @@ status (`supersededEpoch`, with a warning to demote). Replicas of third sites st
 seen it and would follow the old home's writes: point them at the new home first.
 
 A fenced home can be made writable again with `stashyard admin replication unfence <repository> -force`, for a fence
-made by mistake. It is refused while any peer has presented a higher epoch for the repository: a replica was promoted
-in its place, and unfencing would make two writable sites.
+made by mistake. It is refused once the home was told of a promotion, or any peer has presented a higher epoch for the
+repository: a replica was promoted in its place, and unfencing would make two writable sites.
 
 ## Divergence
 
