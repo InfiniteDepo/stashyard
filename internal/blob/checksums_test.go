@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -394,6 +395,57 @@ func TestBackfillChecksumsBusy(t *testing.T) {
 	}
 	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Busy || st.Filled != 1 {
 		t.Fatalf("run after the lock is free = %+v, %v; want 1 filled", st, err)
+	}
+}
+
+// A run that loses its lock (its connection dropped, so another run may have started) cannot save its cursor over
+// what a later run saved: the save goes over the lock's connection, which is gone.
+func TestBackfillChecksumsLostLockKeepsCursor(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	for i := range 4 {
+		c := bytes.Repeat([]byte{byte('a' + i)}, 100)
+		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
+		clearChecksums(t, pool, digest(c))
+	}
+	type result struct {
+		st  blob.BackfillStats
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		// 400 bytes at 100 B/s: about 3 s, time enough to drop its lock's connection meanwhile.
+		st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{BytesPerSecond: 100, BatchSize: 1}, discard)
+		done <- result{st, err}
+	}()
+	var pid int
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := pool.QueryRow(ctx, `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND (classid::bigint << 32 | objid::bigint) = $1`, blob.ChecksumsLockKey).Scan(&pid)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) || time.Now().After(deadline) {
+			t.Fatalf("the run's lock: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1)", pid); err != nil {
+		t.Fatal(err)
+	}
+	// A later run, which got the lock once it was released, saved its cursor.
+	const later = "sha256:later"
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_state SET cursor = $1", later); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	t.Logf("the run that lost its lock: %+v, %v", r.st, r.err)
+	var cursor string
+	if err := pool.QueryRow(ctx, "SELECT cursor FROM blob_checksum_state").Scan(&cursor); err != nil || cursor != later {
+		t.Fatalf("cursor = %q (%v), want the later run's %q kept", cursor, err, later)
 	}
 }
 
