@@ -466,11 +466,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, c *call) {
 // groupIDs returns the groups of the user a SCIM id names (an id of a merged user names the account it was merged
 // into), for the orphan check; none if they cannot be read, which only skips the check.
 func (h *Handler) groupIDs(ctx context.Context, scimID int64) []int64 {
-	id, err := h.opts.Store.ResolveSCIMUserID(ctx, scimID)
-	if err != nil {
-		return nil
-	}
-	groups, _ := h.opts.Store.GroupIDs(ctx, id)
+	groups, _ := h.opts.Store.SCIMUserGroupIDs(ctx, scimID)
 	return groups
 }
 

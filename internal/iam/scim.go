@@ -558,7 +558,8 @@ func (s *Store) ResolveSCIMUserID(ctx context.Context, id int64) (int64, error) 
 	return scimUserID(ctx, s.pool, id)
 }
 
-// scimUserRead is a test hook: it runs before scimUserNow reads a user, where a merge that commits meanwhile is seen.
+// scimUserRead is a test hook: it runs before a user, or their groups, is read by SCIM id outside a transaction
+// (scimUserNow, SCIMUserGroupIDs), where a merge that commits meanwhile is seen.
 var scimUserRead func()
 
 // scimUserNow reads the user a SCIM id names now: itself, or the user it was merged into (mergeSCIMUser), with the
@@ -571,6 +572,21 @@ func (s *Store) scimUserNow(ctx context.Context, scimID int64, where string, arg
 	}
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+`WHERE u.id = coalesce(
 		(SELECT a.user_id FROM scim_user_aliases a WHERE a.old_id = $1), $1)`+where, append([]any{scimID}, args...)...))
+}
+
+// SCIMUserGroupIDs returns the ids of the groups of the user a SCIM id names now (itself, or the user it was merged
+// into), by id. The id is resolved in the statement that reads the memberships, as scimUserNow does: a merge
+// committing between the two would have moved them away from the user a separate lookup named.
+func (s *Store) SCIMUserGroupIDs(ctx context.Context, scimID int64) ([]int64, error) {
+	if scimUserRead != nil {
+		scimUserRead()
+	}
+	rows, err := s.pool.Query(ctx, `SELECT group_id FROM group_members WHERE user_id = coalesce(
+		(SELECT a.user_id FROM scim_user_aliases a WHERE a.old_id = $1), $1) ORDER BY group_id`, scimID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // SCIMGetUser returns a user the provider manages by id (the SCIM id).

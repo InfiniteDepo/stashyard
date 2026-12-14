@@ -955,6 +955,43 @@ func TestSCIMReadsAfterAMerge(t *testing.T) {
 	}
 }
 
+// TestSCIMGroupsReadAfterAMerge: the groups of a provisioned user, read by SCIM id (for the orphan check of a SCIM
+// DELETE or a PATCH active=false) as a merge commits, are the account's: the memberships the merge moved there. The
+// hook runs the merge just before the read; the id and the memberships are read in one statement.
+func TestSCIMGroupsReadAfterAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	acct, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-g",
+		Username: "grouped", SubjectIDs: []string{"pairwise-g", "obj-g"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "grouped@example.com"})
+	if err != nil || !ghost.Created {
+		t.Fatalf("%+v %v", ghost, err)
+	}
+	g, err := s.SCIMCreateGroup(ctx, corp, "Grouped", "", []int64{ghost.User.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { iam.SetSCIMUserReadHook(nil) })
+	iam.SetSCIMUserReadHook(func() {
+		iam.SetSCIMUserReadHook(nil)
+		if _, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: "grouped@example.com",
+			ExternalID: "obj-g"}); err != nil {
+			t.Errorf("merge: %v", err)
+		}
+	})
+	ids, err := s.SCIMUserGroupIDs(ctx, ghost.User.ID)
+	if err != nil || !slices.Equal(ids, []int64{g.Group.ID}) {
+		t.Fatalf("groups %v %v, want [%d]", ids, err, g.Group.ID)
+	}
+	if u := mustGetUser(t, s, acct.Username); !slices.Contains(u.Groups, g.Group.Name) {
+		t.Fatalf("the merge did not run: the account's groups are %v", u.Groups)
+	}
+}
+
 // TestAdminGroupUpdateRacingAMerge: an admin's update of a group that names a provisioned user as a manual member,
 // racing the merge of that user into an existing account, either names a user that no longer exists (a 400: the
 // merge committed before the update looked it up) or reaches the account; it never fails on the memberships'
