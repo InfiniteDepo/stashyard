@@ -415,6 +415,38 @@ func TestMembershipOlderNodes(t *testing.T) {
 	if ids, _ := s.GroupIDs(ctx, b.ID); len(ids) != 1 {
 		t.Errorf("an older node's manual delete removed a SCIM membership")
 	}
+	// The older node's deletes by origin on rows with more than one source remove only that origin's source: the
+	// SCIM membership stays (the identity provider would not send it again).
+	exec(`INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{sso,scim:entra}')
+		ON CONFLICT (group_id, user_id) DO UPDATE SET sources = '{sso,scim:entra}'`, g.ID, a.ID)
+	exec(`INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local,scim:entra}')
+		ON CONFLICT (group_id, user_id) DO UPDATE SET sources = '{local,scim:entra}'`, g.ID, b.ID)
+	exec(`DELETE FROM group_members WHERE user_id = $1 AND origin = 'sso'`, a.ID)     // its sign-in
+	exec(`DELETE FROM group_members WHERE group_id = $1 AND origin = 'manual'`, g.ID) // its setMembers
+	if src, origin := sources(a.ID); !slices.Equal(src, []string{"scim:entra"}) || origin != "scim" {
+		t.Errorf("an older node's SSO delete of an SSO and SCIM row: %v %s", src, origin)
+	}
+	if src, origin := sources(b.ID); !slices.Equal(src, []string{"scim:entra"}) || origin != "scim" {
+		t.Errorf("an older node's manual delete of a manual and SCIM row: %v %s", src, origin)
+	}
+	// Deleting a user or a group still removes all its memberships (cascades are not kept).
+	c := mustUser(t, s, iam.NewUser{Username: "c"})
+	exec(`INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local,sso,scim:entra}')`, g.ID, c.ID)
+	if err := s.DeleteUser(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	g2, _ := s.CreateGroup(ctx, &iam.Group{Name: "ops2"})
+	exec(`INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local,scim:entra}')`, g2.ID, b.ID)
+	if err := s.DeleteGroup(ctx, "ops2"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM group_members WHERE user_id = $1 OR group_id = $2", c.ID, g2.ID).
+		Scan(&left); err != nil || left != 0 {
+		t.Errorf("rows left after deleting their user or group: %d %v", left, err)
+	}
+	exec(`DELETE FROM group_members WHERE user_id = $1`, a.ID)
+
 	// The new release reads the older node's SSO row as SSO: a sign-in without the claim drops it.
 	exec(`INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'sso')`, g.ID, a.ID)
 	if _, err := pool.Exec(ctx, "UPDATE users SET source = 'saml:entra', external_id = 'a' WHERE id = $1", a.ID); err != nil {

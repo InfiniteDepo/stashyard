@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 DROP TABLE scim_tokens;
+DROP TRIGGER group_members_keep_sources ON group_members;
+DROP FUNCTION group_members_keep_sources();
 DROP TRIGGER group_members_sources ON group_members;
 DROP FUNCTION group_members_sources();
 DELETE FROM group_members WHERE origin = 'scim';

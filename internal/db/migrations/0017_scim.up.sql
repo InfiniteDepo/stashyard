@@ -78,6 +78,27 @@ $$;
 CREATE TRIGGER group_members_sources BEFORE INSERT OR UPDATE ON group_members
     FOR EACH ROW EXECUTE FUNCTION group_members_sources();
 
+-- Nodes of the previous release delete by origin: DELETE ... origin = 'sso' at each sign-in, and origin = 'manual'
+-- when an admin sets a group's members. On a row with more than one source, that would drop the other sources (a
+-- SCIM membership the identity provider will not send again). This trigger turns such a delete into the removal of
+-- the source the row's origin stands for, and keeps the row. This release deletes only rows with a single source
+-- (and, by cascade, the rows of a deleted user or group, which this trigger leaves alone: pg_trigger_depth() is 1
+-- only for a DELETE statement on group_members itself).
+CREATE FUNCTION group_members_keep_sources() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    gone text := CASE OLD.origin WHEN 'manual' THEN 'local' WHEN 'sso' THEN 'sso' END;
+BEGIN
+    IF pg_trigger_depth() = 1 AND cardinality(OLD.sources) > 1 AND gone = ANY (OLD.sources) THEN
+        UPDATE group_members SET sources = array_remove(sources, gone)
+            WHERE group_id = OLD.group_id AND user_id = OLD.user_id;
+        RETURN NULL;
+    END IF;
+    RETURN OLD;
+END
+$$;
+CREATE TRIGGER group_members_keep_sources BEFORE DELETE ON group_members
+    FOR EACH ROW EXECUTE FUNCTION group_members_keep_sources();
+
 -- SCIM bearer tokens, one or more per identity provider: only a SHA-256 hash is stored. A token acts only on its
 -- provider's users and groups, and only on /scim/v2.
 CREATE TABLE scim_tokens (
