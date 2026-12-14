@@ -48,7 +48,18 @@ Commands (through the REST API, as the signed-in user or -token):
   scim unlink-group <group>
   replication status              The replication feed, and how far each peer site has read it (docs/replication.md)
   replication peers | get-peer <name> | delete-peer <name>   Peer sites replicating repositories homed here
-  replication create-peer <name> [-description d]
+  replication create-peer <name> [-description d] [-peer-url u -key-file f [-ca-cert-file f] [-cert-sha256 h]] [-link-key-file f]
+                                  A peer replicating from here gets a link key, printed once: enter it at the peer.
+                                  For a peer this site replicates from, give its url, the replication key it made
+                                  for this site, and the link key it showed
+  replication update-peer <name> [-description d] [-peer-url u] [-key-file f] [-ca-cert-file f] [-cert-sha256 h] [-link-key-file f]
+                                  Change what is given; -peer-url "" removes the connection
+  replication link-key <peer> [-link-key-file f]   Without a file: make a new link key (the next one, if the peer
+                                  has one) and print it once; with: store the key the peer showed
+  replication finish-link-key <peer>   End a rotation: the next link key becomes the current one
+  replication replicas | get-replica <repository>   Repositories replicated here from their home sites
+  replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
+                                  replica now; stop or start pulling
   replication keys <peer>         A peer's replication keys
   replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
   replication revoke-key <peer> <id>
@@ -137,7 +148,12 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		email         = fs.String("email", "", "users create: email address")
 		members       = fs.String("members", "", "groups put: comma-separated usernames")
 		externalNames = fs.String("external-names", "", "groups put: comma-separated SSO group names or ids")
-		description   = fs.String("description", "", "groups put, replication create-peer: description")
+		description   = fs.String("description", "", "groups put, replication create-peer, update-peer: description")
+		peerURL       = fs.String("peer-url", "", "replication create-peer, update-peer: the base URL of a peer this site replicates from")
+		keyFile       = fs.String("key-file", "", "replication create-peer, update-peer: file with the replication key (syr_...) the peer made for this site")
+		caCertFile    = fs.String("ca-cert-file", "", "replication create-peer, update-peer: PEM file with the certificate to trust for the peer's url instead of the system's roots: its self-signed certificate (with the url's host name as a subject alternative name) or its CA")
+		certSHA256    = fs.String("cert-sha256", "", "replication create-peer, update-peer: SHA-256 (hex) of the TLS certificate the peer's url must present")
+		linkKeyFile   = fs.String("link-key-file", "", "replication create-peer, update-peer, link-key: file with the link key the peer showed")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
 		defLifetime   = fs.String("token-default-lifetime", "", "groups put: default API key lifetime for members, e.g. 90d")
 		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip, or the Trivy DB's db.tar.gz")
@@ -350,11 +366,77 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return show("DELETE", "/api/v1/replication/peers/"+name, nil)
 		}
 		return show("GET", "/api/v1/replication/peers/"+name+"/keys", nil)
-	case "replication create-peer":
+	case "replication create-peer", "replication update-peer":
 		if fs.NArg() != 1 {
-			return errors.New("usage: stashyard admin replication create-peer <name> [-description d]")
+			return fmt.Errorf("usage: stashyard admin replication %s <name> [-description d] [-peer-url u] [-key-file f] "+
+				"[-cert-sha256 h] [-link-key-file f]", verb)
 		}
-		return show("POST", "/api/v1/replication/peers", map[string]string{"name": fs.Arg(0), "description": *description})
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		in := map[string]any{"name": fs.Arg(0)}
+		if verb == "update-peer" {
+			// Keep what is not given: the API replaces the description and connection.
+			var cur struct {
+				Description string `json:"description"`
+				URL         string `json:"url"`
+				CACert      string `json:"caCert"`
+				CertSHA256  string `json:"certSha256"`
+			}
+			if err := c.do(ctx, "GET", "/api/v1/replication/peers/"+url.PathEscape(fs.Arg(0)), nil, &cur, nil); err != nil {
+				return err
+			}
+			in["description"], in["url"], in["caCert"], in["certSha256"] = cur.Description, cur.URL, cur.CACert, cur.CertSHA256
+		}
+		for _, f := range []struct{ flag, field, v string }{
+			{"description", "description", *description}, {"peer-url", "url", *peerURL},
+			{"cert-sha256", "certSha256", *certSHA256},
+		} {
+			if set[f.flag] {
+				in[f.field] = f.v
+			}
+		}
+		for name, f := range map[string]string{"key": *keyFile, "linkKey": *linkKeyFile, "caCert": *caCertFile} {
+			if f == "" {
+				continue
+			}
+			b, err := os.ReadFile(f) //nolint:gosec // G304: the user names the file.
+			if err != nil {
+				return err
+			}
+			in[name] = strings.TrimSpace(string(b))
+		}
+		if verb == "create-peer" {
+			return show("POST", "/api/v1/replication/peers", in)
+		}
+		return show("PUT", "/api/v1/replication/peers/"+url.PathEscape(fs.Arg(0)), in)
+	case "replication link-key", "replication finish-link-key":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		if verb == "finish-link-key" {
+			return show("POST", "/api/v1/replication/peers/"+name+"/link-key/finish", nil)
+		}
+		in := map[string]string{}
+		if *linkKeyFile != "" {
+			b, err := os.ReadFile(*linkKeyFile) //nolint:gosec // G304: the user names the file.
+			if err != nil {
+				return err
+			}
+			in["linkKey"] = strings.TrimSpace(string(b))
+		}
+		return show("POST", "/api/v1/replication/peers/"+name+"/link-key", in)
+	case "replication replicas":
+		return show("GET", "/api/v1/replication/replicas", nil)
+	case "replication get-replica", "replication resync", "replication retry", "replication pause", "replication resume":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		if verb == "get-replica" {
+			return show("GET", "/api/v1/replication/replicas/"+name, nil)
+		}
+		return show("POST", "/api/v1/replication/replicas/"+name+"/"+verb, nil)
 	case "replication create-key":
 		name, err := arg()
 		if err != nil {

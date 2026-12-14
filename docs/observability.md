@@ -200,8 +200,8 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 
 ### Replication
 
-The home side of cross-site replication ([Replication (preview)](replication.md)): the feed peer sites read, and
-the requests they make.
+Cross-site replication ([Replication (preview)](replication.md)). The home side: the feed peer sites read, and the
+requests they make.
 
 | Metric | Type | Labels |
 |--------|------|--------|
@@ -219,6 +219,32 @@ The gauges are read from the database like the queue gauges below. Alert on
 `increase(stashyard_replication_feed_pruned_total{reason="expired"}[1h]) > 0` (a peer missed changes and must
 resync), on `stashyard_replication_feed_oldest_seconds` nearing the retention, and on
 `stashyard_replication_feed_unsequenced_seconds` above a few minutes (no node runs the sequencer).
+
+The replica side: the puller that copies repositories declared with `local.replica` from their home sites. The
+counters count on the node that runs the puller; the gauges are reported only by that node (one per cluster), so
+aggregate them with `max`.
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_replication_lag_seconds` | gauge | `peer`, `repository`: age of the oldest change of the home the replica has not applied, as of its last pull (0 when caught up) |
+| `stashyard_replication_lag_events` | gauge | `peer`, `repository`: changes of the home the replica has not applied, as of its last pull |
+| `stashyard_replication_replica_state` | gauge | `peer`, `repository`, `state` (`backfill`, `live`, `stalled`, `diverged`, `paused`): 1 for the replica's state |
+| `stashyard_replication_peer_last_contact_seconds` | gauge | `peer`: seconds since the home last answered the puller |
+| `stashyard_replication_home_nodes_without_feed` | gauge | `peer`: nodes of the home whose build does not write the feed, as the home last reported; changes they commit never reach the replica |
+| `stashyard_replication_nodes_without_replica` | gauge | live nodes of this site whose build does not know replicas: they accept writes to replicas, which the reconcile later moves to the trash (reported while the site has replicas) |
+| `stashyard_replication_applied_total` | counter | `result` (`applied`, `deleted`, `unchanged`, `parked`: a hold or release at the replica kept the change as divergence, `failed`): changes the puller converged |
+| `stashyard_replication_bytes_total` | counter | blob bytes the puller downloaded from homes |
+| `stashyard_replication_digest_mismatch_total` | counter | blobs whose content did not match the digest and size the home named; never stored |
+| `stashyard_replication_resyncs_total` | counter | `reason` (the home's error code: `cursor_expired`, `cursor_mismatch`, `feed_changed`, `cursor_ahead`, `repository_replaced`): replicas started again from a snapshot |
+| `stashyard_replication_link_key_failures_total` | counter | `peer`: times the home's signing material did not open with the link key this site holds (none, or not the home's) |
+
+Alert on `max by (peer, repository) (stashyard_replication_lag_seconds) > 600`, on
+`max by (peer, repository) (stashyard_replication_replica_state{state=~"stalled|diverged"}) == 1`, on
+`max by (peer) (stashyard_replication_peer_last_contact_seconds) > 300`, on
+`max by (peer) (stashyard_replication_home_nodes_without_feed) > 0`, on
+`max(stashyard_replication_nodes_without_replica) > 0`, and on any increase of
+`stashyard_replication_digest_mismatch_total`, `stashyard_replication_resyncs_total` or
+`stashyard_replication_link_key_failures_total`.
 
 ### Secrets
 

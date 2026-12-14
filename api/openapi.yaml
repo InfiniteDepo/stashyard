@@ -815,6 +815,8 @@ paths:
                   protocol: {type: integer, example: 1}
                   feed: {$ref: "#/components/schemas/ReplicationFeedStats"}
                   peers: {type: array, items: {$ref: "#/components/schemas/ReplicationPeer"}}
+                  pulling: {type: boolean, description: "The puller runs on the node that answered (on one node at a time)"}
+                  replicas: {type: array, items: {$ref: "#/components/schemas/ReplicationReplica"}}
   /api/v1/replication/peers:
     get:
       summary: List peer sites (admin)
@@ -830,20 +832,18 @@ paths:
     post:
       summary: Add a peer site (admin)
       description: |
-        A peer is another Stashyard site that replicates repositories homed here. Grant it repositories with
-        `local.replication.peers`, and give it a key with `POST /api/v1/replication/peers/{name}/keys`.
+        A peer is another Stashyard site. For one that replicates repositories homed here, grant it repositories with
+        `local.replication.peers` and give it a key with `POST /api/v1/replication/peers/{name}/keys`; it gets a
+        link key, returned once in `linkKey`, to enter at the peer. For one this site replicates from (the home of
+        repositories declared with `local.replica`), give its `url`, the replication `key` it made for this site, and
+        the `linkKey` it showed.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
-                description: {type: string, maxLength: 500}
+            schema: {$ref: "#/components/schemas/ReplicationPeerInput"}
       responses:
-        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
+        "201": {description: "Created; linkKey is set, once, if this site made a link key", content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
   /api/v1/replication/peers/{name}:
@@ -854,6 +854,23 @@ paths:
       responses:
         "200": {description: Peer, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
         "404": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Create a peer site, or replace its description and connection (admin)
+      description: |
+        Without `key`, the stored replication key stays while the `url` is unchanged; without `url`, the connection
+        is removed, which a peer that is the home of replicas here cannot lose (409). A `linkKey` becomes the
+        peer's link key if it has none, or its next link key (a rotation) if it holds another. A peer created here
+        without a `url` or `linkKey` gets a new link key, returned once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ReplicationPeerInput"}
+      responses:
+        "200": {description: Replaced, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
     delete:
       summary: Delete a peer site with its keys (admin); its keys stop working at once
       responses:
@@ -901,6 +918,73 @@ paths:
                   - type: object
                     properties:
                       secret: {type: string, example: syr_EXAMPLEONLY}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/peers/{name}/link-key:
+    post:
+      summary: Make a link key for a peer, or store the one it showed (admin)
+      description: |
+        The link key is a random 32-byte key a pair of sites shares, stored sealed with each site's secrets key and
+        never sent between them: signing material crosses sites sealed with a key derived from it (docs/replication.md).
+        Without a body, this site makes a link key and returns it once: enter it at the peer. With `linkKey`, the
+        key the peer showed is stored. Either way it becomes the peer's link key if it has none, or else its next
+        link key: a rotation, which the home ends with `.../link-key/finish` once every replica site holds the new key
+        (a replica ends it by itself when the home seals with the new key).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                linkKey: {type: string, writeOnly: true, description: "The link key the peer showed: base64 of 32 bytes"}
+      responses:
+        "200": {description: The change, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationLinkKeyResult"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/peers/{name}/link-key/finish:
+    post:
+      summary: End a link key rotation; the next link key becomes the peer's link key (admin)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Finished, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationLinkKeyResult"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/replicas:
+    get:
+      summary: The repositories this site replicates from their home sites, and where each pull stands (admin)
+      responses:
+        "200":
+          description: Replicas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  replicas: {type: array, items: {$ref: "#/components/schemas/ReplicationReplica"}}
+  /api/v1/replication/replicas/{name}:
+    get:
+      summary: Where a replica's pull stands, with its open divergence (admin)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Replica, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationReplica"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/replicas/{name}/{action}:
+    post:
+      summary: Resync, retry, pause or resume a replica (admin)
+      description: |
+        `resync` copies the home's snapshot again, then follows the feed from its head. `retry` retries a stalled
+        replica now, and the changes parked behind a released local hold. `pause` stops pulling; `resume` starts
+        again. Each is audited (`replication.replica.<action>`).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: action, in: path, required: true, schema: {type: string, enum: [resync, retry, pause, resume]}}
+      responses:
+        "200": {description: Replica, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationReplica"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/replication/peers/{name}/keys/{id}:
@@ -1758,9 +1842,13 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
     delete:
       summary: Release an artifact's legal hold (manage on its path)
+      description: >-
+        At a replica, only a hold placed at the replica can be released here; a hold its home placed is the home's
+        to release (409).
       responses:
         "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/properties:
     parameters:
       - {name: name, in: path, required: true, schema: {type: string}}
@@ -2101,6 +2189,7 @@ paths:
                       peer: {type: string, description: The peer the key belongs to}
                       versions: {type: array, items: {type: integer}}
                       events: {type: array, items: {type: string}}
+                      nodesWithoutFeed: {type: array, items: {type: string}, description: "This site's live nodes whose build does not write the feed (a rolling upgrade from a release before it): changes they commit are missing from it"}
         "401": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories:
     get:
@@ -2169,6 +2258,9 @@ paths:
         - {name: include, in: query, schema: {type: array, items: {type: string}}, description: "Path patterns: only matching paths (repository events always)"}
         - {name: exclude, in: query, schema: {type: array, items: {type: string}}, description: Path patterns left out}
         - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer follows: a deleted one whose name was reused is still served; a uid that is neither answers 409 repository_replaced"}
+        - {name: feedId, in: query, schema: {type: string, format: uuid}, description: "The feed the peer follows: another than this site's answers 410 feed_changed"}
+        - {name: last, in: query, schema: {type: integer, format: int64}, description: "The seq of the last event the peer applied in the repository, sent with fingerprint"}
+        - {name: fingerprint, in: query, schema: {type: string}, description: "The fingerprint of that event: hex of the first 16 bytes of the SHA-256 of its path, '/', its digest. If this site holds another event at that seq (a database restored from a backup), it answers 410 cursor_mismatch"}
       responses:
         "200": {description: Events, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationFeedPage"}}}}
         "400": {$ref: "#/components/responses/ReplicationError"}
@@ -2188,6 +2280,7 @@ paths:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
         - {name: after, in: query, schema: {type: string}, description: "The last path of the previous page; empty for the first"}
+        - {name: feedId, in: query, schema: {type: string, format: uuid}, description: "The feed of the first page: another than this site's answers 410 feed_changed, so a backfill stops early when the home's feed restarts"}
         - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 500}}
         - {name: include, in: query, schema: {type: array, items: {type: string}}}
         - {name: exclude, in: query, schema: {type: array, items: {type: string}}}
@@ -2197,6 +2290,7 @@ paths:
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
         "409": {$ref: "#/components/responses/ReplicationError"}
+        "410": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories/{name}/record:
     get:
       summary: The current record of one path of a granted repository (replication key); 404 when the path holds nothing
@@ -2221,6 +2315,48 @@ paths:
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
         "409": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}/signing:
+    get:
+      summary: A granted repository's signing material, sealed for the peer with its link key (replication key)
+      description: |
+        The apk signing key, and the seed the apt and rpm signing keys derive from, with the repository's id and
+        creation time at the home: a replica stores them sealed with its own secrets key and signs its indexes
+        exactly as the home does. Each value is sealed with AES-256-GCM under a key derived (HKDF-SHA256, salted with
+        the feed's id) from the link key the two sites share, which never crosses the wire, and bound to the
+        repository's uid, the value's kind and path, and the feed's epoch. 409 if this site holds no link key for the
+        peer. Audited (`replication.signing`).
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: uid, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: feedId, in: query, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: Signing material
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+                  - type: object
+                    properties:
+                      repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
+                      format: {type: string}
+                      homeId: {type: integer, format: int64}
+                      createdAt: {type: string, format: date-time}
+                      material:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            kind: {type: string, enum: [file, seed]}
+                            path: {type: string}
+                            sealed: {type: string, description: "base64 of the nonce and the AES-256-GCM ciphertext"}
+        "400": {$ref: "#/components/responses/ReplicationError"}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
+        "410": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories/{name}/blobs/{digest}:
     get:
       summary: A blob an artifact of a granted repository holds, by digest, with single byte ranges (replication key)
@@ -2271,7 +2407,7 @@ components:
               - type: object
                 properties:
                   error: {type: string}
-                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, repository_replaced, not_found]}
+                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, cursor_mismatch, feed_changed, repository_replaced, not_found]}
     CreatedSCIMToken:
       description: The token, with its secret (shown only once)
       content:
@@ -2351,6 +2487,8 @@ components:
             after: {type: integer, format: int64}
             next: {type: integer, format: int64, description: "The cursor to ask for next: the last row looked at, or the head when none are left"}
             more: {type: boolean}
+            remaining: {type: integer, format: int64, description: "The repository's events after next, up to the head (when more)"}
+            oldestRemaining: {type: string, format: date-time, description: When the oldest of them was written}
             events: {type: array, items: {$ref: "#/components/schemas/ReplicationEvent"}}
     ReplicationRecord:
       type: object
@@ -2398,6 +2536,14 @@ components:
         createdAt: {type: string, format: date-time}
         lastContactAt: {type: string, format: date-time}
         repositories: {type: array, items: {type: string}, description: Repositories with replication enabled that grant the peer}
+        url: {type: string, description: The base URL of a peer this site replicates from}
+        caCert: {type: string, description: "PEM certificate trusted for the url instead of the system's roots (the peer's self-signed certificate or its CA)"}
+        certSha256: {type: string, description: "SHA-256 (hex) of the TLS certificate the url must present"}
+        hasKey: {type: boolean, description: A replication key to pull from the peer is stored (it is never returned)}
+        replicas: {type: array, items: {type: string}, description: The repositories here that replicate from the peer}
+        hasLinkKey: {type: boolean, description: This site holds a link key for the peer (it is never returned)}
+        linkKeyRotating: {type: boolean, description: This site also holds the next link key (a rotation is under way)}
+        linkKey: {type: string, description: "A link key this site just made for the peer, only in the response that made it: enter it at the peer"}
         cursors:
           type: array
           items:
@@ -2408,6 +2554,58 @@ components:
               behind: {type: integer, format: int64, description: The repository's rows after it}
               floorSeq: {type: integer, format: int64, description: "The lowest cursor the peer may still send: rows up to it were deleted by retention"}
               updatedAt: {type: string, format: date-time}
+    ReplicationPeerInput:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
+        description: {type: string, maxLength: 500}
+        url: {type: string, format: uri, description: "For a peer this site replicates from: its base URL (https, unless replication.allowInsecureHTTP)"}
+        key: {type: string, writeOnly: true, description: "The replication key (syr_...) the peer made for this site; sealed, never returned"}
+        caCert: {type: string, maxLength: 65536, description: "PEM certificates trusted for the url instead of the system's roots: the peer's self-signed certificate, which must name the url's host as a subject alternative name, or the CA that issued its certificate. The chain and the host name are always verified."}
+        certSha256: {type: string, pattern: "^[0-9a-fA-F:]{64,95}$", description: "SHA-256 of the TLS certificate the url must present, checked in addition to the usual verification (redirects are never followed)"}
+        linkKey: {type: string, writeOnly: true, description: "The link key the peer showed (base64 of 32 bytes); sealed, never returned"}
+    ReplicationLinkKeyResult:
+      type: object
+      properties:
+        peer: {$ref: "#/components/schemas/ReplicationPeer"}
+        change: {type: string, enum: [set, next, unchanged, finished]}
+        linkKey: {type: string, description: "A link key this site made, shown only here: enter it at the peer"}
+    ReplicationReplica:
+      type: object
+      properties:
+        repository: {type: string}
+        peer: {type: string}
+        homeRepository: {type: string}
+        homeUid: {type: string, format: uuid}
+        state: {type: string, enum: [backfill, live, stalled, diverged, paused]}
+        feedId: {type: string, format: uuid}
+        epoch: {type: integer, format: int64}
+        cursor: {type: integer, format: int64, description: The seq of the home's feed applied up to}
+        head: {type: integer, format: int64, description: "The home's last seq at the last pull"}
+        backfillHead: {type: integer, format: int64}
+        backfillAfter: {type: string}
+        lagEvents: {type: integer, format: int64, description: "The home's events of the repository not applied yet, as of the last pull"}
+        lagSeconds: {type: number, description: The age of the oldest of them}
+        lastContactAt: {type: string, format: date-time}
+        lastAppliedAt: {type: string, format: date-time}
+        reconciledAt: {type: string, format: date-time}
+        lastError: {type: string}
+        homeWarning: {type: string, description: "What the replica found wrong at its home, such as nodes that do not write the feed"}
+        siteWarning: {type: string, description: "What is wrong at this site, such as nodes of an earlier release that do not know replicas (they would accept writes to them)"}
+        divergence:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer, format: int64}
+              path: {type: string}
+              reason: {type: string, enum: [local_hold, held, local_hold_released, in_release, digest_mismatch]}
+              homeSeq: {type: integer, format: int64}
+              homeDigest: {type: string}
+              localDigest: {type: string}
+              detectedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     ReplicationKey:
       type: object
       properties:
@@ -2487,6 +2685,15 @@ components:
                   type: array
                   items: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
                   description: "The peers (POST /api/v1/replication/peers) whose replication keys may read the repository"
+            replica:
+              type: object
+              required: [peer]
+              description: "Make the repository a read-only replica of a repository at a peer site, its home (docs/replication.md): this site pulls its changes. Writes and deletes are refused with 403 naming the home; cleanup policies do not run; hard quotas are not enforced (usage is still tracked). Cannot be combined with replication.enabled, and a replica stays one."
+              properties:
+                peer: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: "The peer (with a url) that is the repository's home"}
+                repository: {type: string, description: "The repository's name at the home; default: this repository's name"}
+                include: {type: array, items: {type: string}, description: Path patterns; only matching paths are replicated}
+                exclude: {type: array, items: {type: string}, description: Path patterns left out}
         remote:
           type: object
           required: [url]

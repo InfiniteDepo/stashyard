@@ -4,13 +4,13 @@ package apt
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -18,7 +18,9 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -47,26 +49,68 @@ func (s *seedReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// seedPath holds, at a replica, its home's signing seed (format.Seeder), sealed with the secrets key.
+const seedPath = dirMeta + "/signing-seed"
+
 // signingKey returns the repository's OpenPGP key: Ed25519, derived from the secrets key and the repository's
 // identity, created at the repository's creation time, so every node has the same key without storing it.
-// Changing the secrets key changes it.
-func (h *handler) signingKey(rp *repo.Repository) (*openpgp.Entity, error) {
-	if e, ok := h.keys.Load(rp.ID); ok {
+// Changing the secrets key changes it. A replica signs with its home's key, from the seed replicated to it.
+func (h *handler) signingKey(ctx context.Context, rp *repo.Repository) (*openpgp.Entity, error) {
+	var (
+		seed     []byte
+		name         = rp.Name
+		created      = rp.CreatedAt
+		cacheKey any = rp.ID
+	)
+	if rp.IsReplica() {
+		ss, digest, err := h.replicaSeed(ctx, rp)
+		if err != nil {
+			return nil, err
+		}
+		seed, name, created, cacheKey = ss.Seed, ss.Name, ss.CreatedAt, digest
+	}
+	if e, ok := h.keys.Load(cacheKey); ok {
 		return e.(*openpgp.Entity), nil
 	}
-	seed := h.svc.Repos.Box().DeriveKey("apt-signing:" + strconv.FormatInt(rp.ID, 10) + ":" + rp.CreatedAt.UTC().Format(time.RFC3339))
 	if seed == nil {
-		return nil, errNoKey
+		if seed = h.svc.Repos.Box().DeriveKey(format.SigningSeedPurpose(Name, rp.ID, rp.CreatedAt)); seed == nil {
+			return nil, errNoKey
+		}
 	}
-	created := rp.CreatedAt.UTC().Truncate(time.Second)
+	created = created.UTC().Truncate(time.Second)
 	cfg := &packet.Config{Rand: &seedReader{seed: seed}, Time: func() time.Time { return created },
 		Algorithm: packet.PubKeyAlgoEdDSA, Curve: packet.Curve25519, DefaultHash: crypto.SHA512}
-	e, err := openpgp.NewEntity("Stashyard apt repository "+rp.Name, "", "", cfg)
+	e, err := openpgp.NewEntity("Stashyard apt repository "+name, "", "", cfg)
 	if err != nil {
 		return nil, fmt.Errorf("derive signing key: %w", err)
 	}
-	h.keys.Store(rp.ID, e)
+	h.keys.Store(cacheKey, e)
 	return e, nil
+}
+
+// replicaSeed reads a replica's copy of its home's signing seed, and the digest of the file that holds it.
+func (h *handler) replicaSeed(ctx context.Context, rp *repo.Repository) (*format.SigningSeed, string, error) {
+	a, err := h.svc.Artifacts.Get(ctx, rp.ID, seedPath)
+	if errors.Is(err, artifact.ErrNotFound) {
+		return nil, "", format.ErrNotReplicated
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	b, err := h.readArtifact(ctx, a, 1<<16)
+	if err != nil {
+		return nil, "", err
+	}
+	ss, err := format.ParseSigningSeed(h.svc.Repos.Box(), b)
+	return ss, a.Digest, err
+}
+
+// label is the name a repository signs its indexes as: a replica's is its home's.
+func label(rp *repo.Repository) string {
+	if rp.IsReplica() {
+		return rp.Local.Replica.HomeRepository(rp.Name)
+	}
+	return rp.Name
 }
 
 // signConfig signs at a set time, with randomness (the signature salt) derived from the key and the content, so
@@ -109,7 +153,7 @@ func (h *handler) key(w http.ResponseWriter, r *http.Request, rp *repo.Repositor
 		h.fail(w, fmt.Errorf("%w: a remote repository passes the upstream's signatures through; use the upstream's key", httpx.ErrNotFound))
 		return
 	}
-	e, err := h.signingKey(rp)
+	e, err := h.signingKey(r.Context(), rp)
 	if err != nil {
 		h.fail(w, err)
 		return

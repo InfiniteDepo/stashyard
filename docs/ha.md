@@ -206,6 +206,11 @@ when replication is turned on: a node of an earlier release started afterwards i
 every node before you turn replication on, and do not start nodes of an earlier build once it is on (a rollback
 included).
 
+Replicas follow the same rule: a repository cannot be made a replica (`local.replica`) while a node of an earlier
+release serves, as that node would accept writes to it (which the replica's reconcile would later move to its
+trash) and drop the setting when it updates the repository. A node of an earlier release started afterwards shows
+in each replica's status (`siteWarning`) and in `stashyard_replication_nodes_without_replica`; alert on it.
+
 ## Metrics
 
 All on `/metrics` ([Observability](observability.md)):

@@ -54,11 +54,19 @@ there):
 
   Not detected yet: a restore that keeps the system identifier, the timeline and the OIDs, such as a storage or
   volume snapshot of the database server, a restore into the same cluster, or a logical dump restored into the same
-  database. Step (b) adds a check from the peer's side: a peer sends a fingerprint of the last event it applied, and
-  the home refuses a cursor whose event it does not hold as that seq. Until then the remedy is to recreate the peers.
+  database. The peer's side catches these: with each feed request a peer sends the seq of the last event it applied
+  and its fingerprint (the first 16 bytes of the SHA-256 of its path, and its digest), and the home answers `410
+  cursor_mismatch` when it holds another event at that seq. A restore that brings back exactly that event and differs
+  only after it is left to the reconcile.
   A planned PostgreSQL switchover promotes a standby onto a new timeline, so it restarts the feed like a failover:
   every peer re-snapshots every repository it follows, which lists every artifact again (one record each, paged)
-  but copies no blob it already holds; the cost grows with the number of artifacts, not their size.
+  but copies no blob it already holds; the cost grows with the number of artifacts, not their size (about 2,000
+  pages for a million artifacts). Carrying the feed id across a switchover that lost nothing (the old timeline's
+  last LSN at or below the new timeline's fork point) would avoid it, but the fork point and the old timeline's end
+  are not readable through every managed service's restrictions, and a wrong answer would skip changes silently:
+  left as future work. Snapshot pages carry the feed id the peer started from, and the home answers `410
+  feed_changed` to a page of another feed, so a backfill under way when the feed restarts stops at once instead of
+  finishing against the old feed and snapshotting again.
 - **Events are hints.** A replica fetches the home's current record for the path an event names and converges to
   it: delivery is at least once, and applying is idempotent. Every blob is verified against its digest and size.
 - **The protocol.** `/api/replication/v1`, versioned by its path and a `Stashyard-Replication-Protocol` header.
@@ -79,13 +87,41 @@ there):
 - **Peer keys.** A peer site authenticates with a replication key (`syr_`), made by an administrator for a peer and
   stored as a hash. It reads only the replication API, and only the repositories whose `local.replication.peers`
   name its peer; it is no credential anywhere else, and the replication API takes no other credential. Its use and
-  refusals are audited. mTLS with a pinned client certificate is an option for later steps. The key a replica keeps
-  is sealed with its master key and rewrapped like other secrets. Peers agree a link key at pairing, stored sealed
-  on both sides, to carry the few sealed values that must replicate (format signing keys) without either site
-  learning the other's master key.
+  refusals are audited. A replica pins the home's TLS certificate if configured, can present a client certificate
+  for mTLS, and never follows redirects. The key a replica keeps is sealed with its master key and rewrapped like
+  other secrets.
+- **Link keys.** The few sealed values that must replicate (format signing keys and seeds) cross sites without either
+  site learning the other's master key, and without the replication key, a bearer credential sent on every request,
+  being their protection. The home makes a random 32-byte link key when a peer is created and shows it once; the
+  operator enters it at the replica (API, CLI or config-as-code from a file or a Key Vault reference). Each site
+  stores it sealed with its master key (`replication_peers.sealed_link_key`), rewrapped like other secrets, and it
+  never crosses the wire. Purpose-specific subkeys derive from it with HKDF-SHA256: values are sealed with the
+  subkey of info `stashyard/replication/v1/seal`, salted with the home's feed id, under AES-256-GCM with a random
+  nonce and additional data binding the repository's uid, the value's kind and path, the feed's epoch, and the
+  identity the replica takes with it (the home's repository id, name, format and creation time), so a value cannot
+  be replayed into another repository, slot, feed or epoch, nor served with another identity. Rotation keeps a next key
+  (`sealed_next_link_key`) beside the current one: the home seals with the current key until the rotation is
+  finished, and a replica tries the current key, then the next, making the next one current once it is the one
+  that opens. A replica holding no fitting key stalls with an alert. Creations, rotations and finishes are audited.
 - **What replicates.** Blobs, artifact rows with their metadata, properties and legal holds, sealed format files,
   and the repository fields that shape serving (shown read-only at a replica). Deletions reach a replica's trash,
-  so a deletion at the home can be undone at the replica.
+  so a deletion at the home can be undone at the replica. Signing material is copied so that a replica's signed
+  indexes are byte for byte its home's: apt and rpm keys derive from a seed and the repository's id and creation
+  time, which the replica stores (sealed) with the home's identity, and a replica takes the dates its indexes carry
+  from the home's replicated state instead of writing its own.
+- **The replica side.** A repository declares `local.replica: {peer, repository, include, exclude}`. One node pulls,
+  chosen by an advisory lock; a replica's row is updated only if unchanged since read, so an admin action is never
+  overwritten. Backfill records the head H, pages the snapshot, converges each path, then follows the feed from H.
+  Live, it pages the feed by seq, prefetches blobs in parallel and applies in feed order; each blob is ingested
+  against the digest and size the home names, resuming with ranges, and content that does not match is never
+  committed (it is parked as divergence, counted and alerted on). Changes are applied through the artifact store
+  bypassing overwrite rules but not holds: a hold placed at the replica parks the home's change to that path as
+  divergence until it is released. User writes and deletes are refused with 403 naming the home; cleanup does not
+  run and hard quotas are not enforced, but usage is tracked. A `410` resyncs from a snapshot by itself
+  (`replication.autoResync`, on by default) with an audit entry and an alert; other errors back off up to a bound,
+  then show the replica as stalled. A periodic reconcile compares the replica with the snapshot and repairs what a
+  missed feed row would leave behind. The replica checks its home's info at most once a minute and shows, and alerts
+  on, home nodes that do not write the feed.
 - **What does not.** Permissions, vulnerability policy and exceptions, cleanup, quotas, export targets, webhooks,
   secrets and the audit log stay per site: config-as-code declares the same settings at every site. Users, groups
   and **API keys are not replicated**: a CI key made at one site does not work at another. The workaround is the
@@ -121,5 +157,8 @@ Alternatives rejected:
   change.
 - Tests cover feed rows written only for replicated repositories and rolled back with their change, the sequencer
   under concurrent and late commits, one sequencer leader among nodes, retention, feed filtering and paging, and
-  the replication key's scope in the authorization matrix. Later steps add a two-site stack in test/ha with node
+  the replication key's scope in the authorization matrix. Step (b) adds two sites with their own databases and
+  secrets keys: backfill, live changes, deletes to the trash, refused writes, holds parked as divergence, the
+  fingerprint check and automatic resync, refused corrupt content, byte-identical signed apk, apt and rpm indexes,
+  and link key rotation and loss. Later steps add a two-site stack in test/ha with node
   kills, partitions, retention overrun, promotion and a mixed-version upgrade.

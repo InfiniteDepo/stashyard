@@ -26,11 +26,16 @@ const staleAfter = 3 * HeartbeatInterval
 const forgetAfter = 24 * time.Hour
 
 // Features are what this build supports that every node must support before it is used, recorded with each
-// heartbeat (nodes.features): FeatureReplication writes the replication feed (ADR 0018).
-var Features = []string{FeatureReplication}
+// heartbeat (nodes.features): FeatureReplication writes the replication feed (ADR 0018); FeatureReplica knows
+// replica repositories (local.replica).
+var Features = []string{FeatureReplication, FeatureReplica}
 
 // FeatureReplication means the node writes every change of a replicated repository to the replication feed.
 const FeatureReplication = "replication"
+
+// FeatureReplica means the node knows replica repositories (local.replica): it refuses writes to them and keeps the
+// setting when it updates the repository.
+const FeatureReplica = "replica"
 
 // build identifies this node's build in nodes.features_build: a node of another build that takes over the row
 // changes version or commit, and the features recorded no longer count.

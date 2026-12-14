@@ -25,6 +25,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -37,7 +38,16 @@ var errNoKey = errors.New("signing apk repositories needs a secrets key (secrets
 
 // keyName is the file name clients install the repository's public key as, in /etc/apk/keys: apk finds the key
 // for an index by the name its signature carries.
-func keyName(rp *repo.Repository) string { return "stashyard-" + rp.Name + ".rsa.pub" }
+func keyName(rp *repo.Repository) string { return "stashyard-" + signedName(rp) + ".rsa.pub" }
+
+// signedName is the name a repository signs its indexes as: a replica signs with its home's key (replicated to it),
+// under its home's name.
+func signedName(rp *repo.Repository) string {
+	if rp.IsReplica() {
+		return rp.Local.Replica.HomeRepository(rp.Name)
+	}
+	return rp.Name
+}
 
 // signingKey returns the repository's RSA key: generated once (one node at a time across the cluster), stored
 // sealed with the secrets key, and the same on every node.
@@ -65,6 +75,10 @@ func (h *handler) signingKey(ctx context.Context, rp *repo.Repository) (*rsa.Pri
 		return x509.ParsePKCS1PrivateKey([]byte(der))
 	}
 	k, err := load()
+	if errors.Is(err, artifact.ErrNotFound) && rp.IsReplica() {
+		// A replica never makes a key of its own: its home's reaches it with replication.
+		return nil, format.ErrNotReplicated
+	}
 	if errors.Is(err, artifact.ErrNotFound) {
 		err = h.svc.Lock(ctx, func(ctx context.Context) error {
 			if k, err = load(); !errors.Is(err, artifact.ErrNotFound) {

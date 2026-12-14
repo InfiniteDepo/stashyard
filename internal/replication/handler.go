@@ -4,6 +4,8 @@ package replication
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
+	"github.com/infinitedepo/stashyard/internal/system"
 )
 
 // Response headers of the replication API. Every authenticated response carries the protocol version and the
@@ -53,6 +56,12 @@ const (
 	CodeRepositoryReplaced = "repository_replaced"
 	// CodeNotFound: no such repository granted to the peer, or no artifact at the path.
 	CodeNotFound = "not_found"
+	// CodeCursorMismatch: the event the peer last applied (its seq and fingerprint) is not the one this feed holds
+	// at that seq: the feed was restored from a backup that kept the database server's identity. The peer resyncs.
+	CodeCursorMismatch = "cursor_mismatch"
+	// CodeFeedChanged: the feed the peer names (feedId) is not this site's feed any more: it restarted after a
+	// restore or failover. A snapshot under way stops here instead of finishing against the old feed.
+	CodeFeedChanged = "feed_changed"
 )
 
 // ErrorBody is the body of an error answer of the replication API.
@@ -101,6 +110,10 @@ type FeedPage struct {
 	Next   int64   `json:"next"`
 	More   bool    `json:"more"`
 	Events []Event `json:"events"`
+	// Remaining counts the repository's events after Next, up to the head (filtered or not), and OldestRemaining is
+	// when the first of them was written: what the peer has still to read once it has applied this page.
+	Remaining       int64      `json:"remaining"`
+	OldestRemaining *time.Time `json:"oldestRemaining,omitempty"`
 }
 
 // Record is the current state of an artifact at its home.
@@ -157,6 +170,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/snapshot", s.serve("snapshot", s.snapshot))
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/record", s.serve("record", s.record))
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/blobs/{digest}", s.serve("blob", s.blob))
+	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/signing", s.serve("signing", s.signing))
 	mux.HandleFunc("/api/replication/", s.serve("other", func(w http.ResponseWriter, _ *http.Request, c *call) {
 		s.fail(w, c, http.StatusNotFound, CodeNotFound, "no such replication API endpoint")
 	}))
@@ -295,11 +309,40 @@ type Info struct {
 	Peer     string   `json:"peer"`
 	Versions []int    `json:"versions"`
 	Events   []string `json:"events"`
+	// NodesWithoutFeed are this site's live nodes whose build does not write the feed (a rolling upgrade from an
+	// earlier release): changes they make reach a peer only through its reconcile.
+	NodesWithoutFeed []string `json:"nodesWithoutFeed"`
 }
 
-func (s *Service) info(w http.ResponseWriter, _ *http.Request, c *call) {
+func (s *Service) info(w http.ResponseWriter, r *http.Request, c *call) {
+	old, err := system.NodesWithout(r.Context(), s.pool, system.FeatureReplication)
+	if err != nil {
+		httpx.Error(w, s.log, err)
+		return
+	}
+	if old == nil {
+		old = []string{}
+	}
 	httpx.JSON(w, http.StatusOK, Info{FeedHeader: c.state.header(), Peer: c.key.Peer, Versions: []int{Protocol},
-		Events: Events})
+		Events: Events, NodesWithoutFeed: old})
+}
+
+// feedIDParam checks the request's feedId, the feed the peer follows, against this site's: a peer following another
+// feed (this one restarted) gets 410 feed_changed and resyncs. It reports whether to go on.
+func (s *Service) feedIDParam(w http.ResponseWriter, r *http.Request, c *call) bool {
+	if id := r.URL.Query().Get("feedId"); id != "" && id != c.state.FeedID {
+		s.fail(w, c, http.StatusGone, CodeFeedChanged, fmt.Sprintf(
+			"this site's feed is %s, not %s: it restarted (a restore or failover); resync from a snapshot", c.state.FeedID, id))
+		return false
+	}
+	return true
+}
+
+// Fingerprint identifies a feed event a peer applied, beside its seq: a hash of its path, and its digest. A feed
+// restored from a backup hands the seq out again for another change, whose fingerprint differs.
+func Fingerprint(path, digest string) string {
+	h := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(h[:16]) + "/" + digest
 }
 
 // grantedRepo is a repository a peer may read.
@@ -508,6 +551,19 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		httpx.Error(w, s.log, err)
 		return
 	}
+	// last and fingerprint name the last event the peer applied in this repository: the feed must hold that event
+	// at that seq, or have deleted it.
+	var last int64
+	fp := q.Get("fingerprint")
+	if v := q.Get("last"); v != "" {
+		if last, err = strconv.ParseInt(v, 10, 64); err != nil || last < 1 || last > after || fp == "" {
+			httpx.Error(w, s.log, invalid("last must be the seq of the last event applied, at most after, with its fingerprint"))
+			return
+		}
+	}
+	if !s.feedIDParam(w, r, c) {
+		return
+	}
 	g, ok := s.feedRepo(w, r, c)
 	if !ok {
 		return
@@ -516,6 +572,7 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 	var (
 		acked, floor int64
 		hasCursor    bool
+		mismatch     string
 	)
 	err = s.readOnly(r.Context(), func(tx pgx.Tx) error {
 		var st feedState
@@ -533,6 +590,21 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		hasCursor = err == nil
 		if after > st.Head || !hasCursor || after < floor {
 			return nil
+		}
+		if last > 0 {
+			// The row at that seq, unless retention deleted it, must be the event the peer applied.
+			var uid, path, digest string
+			err := tx.QueryRow(r.Context(), `SELECT repository_uid::text, path, coalesce(digest, '')
+				FROM replication_feed WHERE seq = $1`, last).Scan(&uid, &path, &digest)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return err
+			case uid != g.UID || Fingerprint(path, digest) != fp:
+				mismatch = fmt.Sprintf("this feed holds another event at seq %d than the one this peer applied: "+
+					"the feed was restored from a backup; resync from a snapshot", last)
+				return nil
+			}
 		}
 		// A deleted repository's rows go only to the peers they name: those it granted when each was written.
 		rows, err := tx.Query(r.Context(), `SELECT seq, type, path, coalesce(digest, ''), size, created_at
@@ -557,6 +629,11 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 				page.Events = append(page.Events, e)
 			}
 		}
+		if page.More {
+			return tx.QueryRow(r.Context(), `SELECT count(*), min(created_at) FROM replication_feed
+				WHERE repository_uid = $1 AND seq > $2 AND seq <= $3 AND (NOT $4 OR $5 = ANY (peers))`,
+				g.UID, page.Next, st.Head, g.Deleted, c.key.Peer).Scan(&page.Remaining, &page.OldestRemaining)
+		}
 		return nil
 	})
 	if err != nil {
@@ -579,6 +656,9 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 	case after < floor:
 		s.fail(w, c, http.StatusGone, CodeCursorExpired, fmt.Sprintf(
 			"changes after %d were deleted (up to %d) before this cursor read them; resync from a snapshot", after, floor))
+		return
+	case mismatch != "":
+		s.fail(w, c, http.StatusGone, CodeCursorMismatch, mismatch)
 		return
 	}
 	if after > acked {
@@ -714,6 +794,9 @@ func (s *Service) snapshot(w http.ResponseWriter, r *http.Request, c *call) {
 	include, exclude, err := filters(r)
 	if err != nil {
 		httpx.Error(w, s.log, err)
+		return
+	}
+	if !s.feedIDParam(w, r, c) {
 		return
 	}
 	after := r.URL.Query().Get("after")

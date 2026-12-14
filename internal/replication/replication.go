@@ -25,6 +25,7 @@ package replication
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -82,7 +83,40 @@ type Options struct {
 	// ClientIP returns a request's client address, for the audit log.
 	ClientIP func(*http.Request) string
 	Logger   *slog.Logger
+
+	// The replica side: pulling the repositories whose home is a peer site (puller.go).
+
+	// AllowInsecureHTTP lets a peer's URL be plain http (tests; never in production).
+	AllowInsecureHTTP bool
+	// PullInterval is how often the puller looks for changes when it is idle; DefaultPullInterval if 0.
+	PullInterval time.Duration
+	// AutoResync resyncs a replica from a snapshot when its home refuses its cursor (410), with an alert and an
+	// audit entry; without it the replica stops as diverged until an admin resyncs it.
+	AutoResync bool
+	// ReconcileInterval is how often a live replica compares itself with its home's snapshot and repairs what
+	// differs; 0 never.
+	ReconcileInterval time.Duration
+	// TrashRetention keeps the deletions a replica applies in its trash this long; 0 deletes them outright.
+	TrashRetention time.Duration
+	// MaxBackoff bounds the wait between failed pulls of a replica; DefaultMaxBackoff if 0. After StallAfter
+	// failures in a row (DefaultStallAfter if 0) the replica shows as stalled, and is still retried.
+	MaxBackoff time.Duration
+	StallAfter int
+	// Prefetch is how many blobs a replica fetches at once ahead of applying; DefaultPrefetch if 0.
+	Prefetch int
+	// ClientCert, if set, is presented to homes (mTLS).
+	ClientCert *tls.Certificate
 }
+
+// Defaults of the replica side.
+const (
+	DefaultPullInterval      = 2 * time.Second
+	DefaultReconcileInterval = 6 * time.Hour
+	DefaultTrashRetention    = 30 * 24 * time.Hour
+	DefaultMaxBackoff        = 5 * time.Minute
+	DefaultStallAfter        = 6
+	DefaultPrefetch          = 4
+)
 
 // Service writes the replication feed, sequences and prunes it, stores peers and their keys, and serves the
 // replication API.
@@ -96,6 +130,7 @@ type Service struct {
 	wake      chan struct{}
 	leading   atomic.Bool
 	refusals  *refusals
+	pull      *puller
 
 	// stamped, in tests, runs in a stamping transaction after the rows are numbered and before the counter moves.
 	stamped func(ctx context.Context, tx pgx.Tx)
@@ -118,8 +153,23 @@ func New(pool *pgxpool.Pool, repos *repo.Store, artifacts *artifact.Store, blobs
 	if opts.ClientIP == nil {
 		opts.ClientIP = func(r *http.Request) string { return r.RemoteAddr }
 	}
+	if opts.PullInterval <= 0 {
+		opts.PullInterval = DefaultPullInterval
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = DefaultMaxBackoff
+	}
+	if opts.StallAfter <= 0 {
+		opts.StallAfter = DefaultStallAfter
+	}
+	if opts.Prefetch <= 0 {
+		opts.Prefetch = DefaultPrefetch
+	}
+	if opts.TrashRetention <= 0 {
+		opts.TrashRetention = DefaultTrashRetention
+	}
 	return &Service{pool: pool, repos: repos, artifacts: artifacts, blobs: blobs, opts: opts, log: opts.Logger,
-		wake: make(chan struct{}, 1), refusals: newRefusals()}
+		wake: make(chan struct{}, 1), refusals: newRefusals(), pull: newPuller()}
 }
 
 // Retention returns how long unread feed rows stay.

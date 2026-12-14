@@ -236,7 +236,7 @@ func (h *handler) generate(r *http.Request, rp *repo.Repository, dist string) (*
 
 func (h *handler) generateOnce(r *http.Request, rp *repo.Repository, dist string, force bool) (*distFiles, error) {
 	ctx := r.Context()
-	e, err := h.signingKey(rp)
+	e, err := h.signingKey(ctx, rp)
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +334,13 @@ func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist string
 		return st, json.Unmarshal(b, &st) == nil, nil
 	}
 	created := rp.CreatedAt.UTC().Truncate(time.Second) // a signature cannot predate its key
+	if rp.IsReplica() {
+		ss, _, err := h.replicaSeed(ctx, rp)
+		if err != nil {
+			return time.Time{}, err
+		}
+		created = ss.CreatedAt.UTC().Truncate(time.Second)
+	}
 	// want is the date this view should have, given the stored state; write reports whether to store it.
 	want := func(st distState, ok bool) (time.Time, distState, bool) {
 		now := time.Now().UTC().Truncate(time.Second)
@@ -355,6 +362,14 @@ func (h *handler) distDate(ctx context.Context, rp *repo.Repository, dist string
 		return time.Time{}, err
 	}
 	d, _, write := want(st, ok)
+	if rp.IsReplica() {
+		// A replica writes no dates of its own: its home's replicate to it, so both sign the same Release. Until the
+		// home has stored one, the date is the replica's own.
+		if ok && !filtered {
+			return maxTime(st.Date, created), nil
+		}
+		return d, nil
+	}
 	if !write {
 		return d, nil
 	}
@@ -450,9 +465,9 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dist string, p *pl
 	}
 	date := p.date // from distDate
 	var rel bytes.Buffer
-	paragraph{{"Origin", "Stashyard"}, {"Label", rp.Name}, {"Suite", dist}, {"Codename", dist},
+	paragraph{{"Origin", "Stashyard"}, {"Label", label(rp)}, {"Suite", dist}, {"Codename", dist},
 		{"Date", date.Format("Mon, 02 Jan 2006 15:04:05 UTC")}, {"Architectures", strings.Join(arches, " ")},
-		{"Components", strings.Join(comps, " ")}, {"Description", "Stashyard apt repository " + rp.Name},
+		{"Components", strings.Join(comps, " ")}, {"Description", "Stashyard apt repository " + label(rp)},
 		{"No-Support-for-Architecture-all", "Packages"}}.write(&rel)
 	names := slices.Sorted(maps.Keys(listed))
 	rel.WriteString("MD5Sum:\n")

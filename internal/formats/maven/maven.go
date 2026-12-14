@@ -320,7 +320,7 @@ type fileSums struct {
 }
 
 // sums returns the checksums of an artifact by type. Files cached before their checksums were recorded are read
-// once and the checksums stored.
+// once and the checksums stored, except at a replica (format.Services.Recordable), which reads them each time.
 func (h *handler) sums(ctx context.Context, a *artifact.Artifact) (map[string]string, error) {
 	var fs fileSums
 	var meta map[string]json.RawMessage
@@ -346,7 +346,7 @@ func (h *handler) sums(ctx context.Context, a *artifact.Artifact) (map[string]st
 		meta["md5"], _ = json.Marshal(fs.MD5)
 		meta["sha1"], _ = json.Marshal(fs.SHA1)
 		meta["sha512"], _ = json.Marshal(fs.SHA512)
-		if b, err := json.Marshal(meta); err == nil {
+		if b, err := json.Marshal(meta); err == nil && h.svc.Recordable(ctx, a) {
 			if _, err := h.svc.Artifacts.SetMetadata(ctx, a.RepositoryID, a.Path, a.Digest, b); err != nil {
 				h.svc.Log.Debug("could not record checksums", "path", a.Path, "err", err)
 			}

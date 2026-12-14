@@ -308,8 +308,11 @@ func (s *Service) Authorize(r *http.Request, rp *repo.Repository, path string, a
 		return err
 	}
 	ok, err := s.Allowed(r.Context(), p, rp, path, action)
-	if err != nil || ok {
+	if err != nil {
 		return err
+	}
+	if ok {
+		return ReplicaWrite(rp, action)
 	}
 	if p.Anonymous() {
 		return ErrUnauthenticated
@@ -334,7 +337,19 @@ func (s *Service) AuthorizeEverywhere(r *http.Request, rp *repo.Repository, acti
 		}
 		return fmt.Errorf("%w: %s on all of %s", ErrForbidden, action, rp.Name)
 	}
-	return nil
+	return ReplicaWrite(rp, action)
+}
+
+// ReplicaWrite refuses a change to a replica's content (ADR 0018): only its home site accepts writes, so uploads,
+// deletes and annotations are refused with the home named. Reads, and managing what stays each site's own (a
+// legal hold, cleanup settings), are allowed.
+func ReplicaWrite(rp *repo.Repository, action Action) error {
+	if !rp.IsReplica() || (action != Deploy && action != Delete && action != Annotate) {
+		return nil
+	}
+	rc := rp.Local.Replica
+	return fmt.Errorf("%w: repository %s is a read-only replica of repository %s at peer site %s; write to it there",
+		ErrForbidden, rp.Name, rc.HomeRepository(rp.Name), rc.Peer)
 }
 
 // AllowedEverywhere reports whether p may perform action on every path in rp, so a listing needs no per-path checks.
