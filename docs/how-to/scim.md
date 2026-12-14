@@ -112,7 +112,7 @@ auth:
 ```
 
 Choose a claim or attribute that holds the same value as SCIM's `userName` and that users cannot change themselves.
-Many SAML identity providers send a persistent, opaque NameID (Keycloak, and Entra ID by default): set
+Some SAML identity providers send a persistent, opaque NameID (Keycloak, for example): set
 `scimUserNameAttribute` to the attribute holding the user name, or have the provider send it as the NameID.
 In Entra ID, SCIM's `userName` is the user principal name by default, which is what `preferred_username` holds in
 v2.0 tokens. If no account matches, the sign-in creates a new user as usual.
