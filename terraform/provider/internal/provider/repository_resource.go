@@ -53,8 +53,9 @@ func optStrList(desc string) schema.ListAttribute {
 }
 
 func secretStr(desc string) schema.StringAttribute {
-	return schema.StringAttribute{MarkdownDescription: desc + " Write-only: the server never returns it, so a change " +
-		"made elsewhere is not detected, and an import leaves it empty.", Optional: true, Sensitive: true}
+	return schema.StringAttribute{MarkdownDescription: desc + " Sensitive, and stored in the Terraform state. The server " +
+		"never returns it: a change made elsewhere is not detected, one cleared elsewhere is set again, and an import " +
+		"leaves it empty.", Optional: true, Sensitive: true}
 }
 
 func cleanupRuleAttributes() map[string]schema.Attribute {

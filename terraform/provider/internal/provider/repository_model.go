@@ -241,6 +241,15 @@ func (m *repositoryModel) toAPI(ctx context.Context, prior *repositoryModel, dia
 	return r
 }
 
+// storedSecret is the state value of a secret the server never returns: the prior (configured) value while the
+// server reports one stored (set), null when it reports none, so a secret cleared elsewhere is planned again.
+func storedSecret(prior types.String, set *bool) types.String {
+	if prior.IsUnknown() || (set != nil && !*set) {
+		return types.StringNull()
+	}
+	return prior
+}
+
 // writeOnly is the request value of a write-only secret: the configured value; "" (clear it) when the
 // configuration removed it; nil (keep what the server has) when it was never set here, such as after an import.
 func writeOnly(v types.String, wasSet bool) *string {
@@ -414,7 +423,7 @@ func repositoryFromAPI(r *apimodel.Repository, prior *repositoryModel) repositor
 		out := &remoteModel{
 			URL:           types.StringValue(rm.Url),
 			Username:      optString(p.Username, rm.Username, nil),
-			Password:      p.Password, // write-only
+			Password:      storedSecret(p.Password, rm.PasswordSet),
 			Offline:       optBool(p.Offline, rm.Offline),
 			MetadataTTL:   optString(p.MetadataTTL, rm.MetadataTTL, sameDuration),
 			Timeout:       optString(p.Timeout, rm.Timeout, sameDuration),
@@ -424,9 +433,6 @@ func repositoryFromAPI(r *apimodel.Repository, prior *repositoryModel) repositor
 			Distribution:  optString(p.Distribution, rm.Distribution, nil),
 			FileHosts:     optList(p.FileHosts, rm.FileHosts),
 			SumdbKeys:     optList(p.SumdbKeys, rm.SumdbKeys),
-		}
-		if out.Password.IsUnknown() {
-			out.Password = types.StringNull()
 		}
 		if ca := rm.CloudAuth; ca != nil {
 			pc := p.CloudAuth
@@ -504,12 +510,14 @@ func exportTargetFromAPI(t apimodel.ExportTarget, prior *exportTargetModel) expo
 	}
 	if c := t.Credentials; c != nil || prior.Credentials != nil {
 		if c == nil {
+			// No credentials at all: no secret is stored.
 			c = ensure(&t.Credentials)
+			c.AccountKeySet, c.SasTokenSet, c.SecretAccessKeySet = ptrTo(false), ptrTo(false), ptrTo(false)
 		}
 		cred := &exportCredentialsModel{
-			AccountKey:      pc.AccountKey, // write-only
-			SASToken:        pc.SASToken,
-			SecretAccessKey: pc.SecretAccessKey,
+			AccountKey:      storedSecret(pc.AccountKey, c.AccountKeySet),
+			SASToken:        storedSecret(pc.SASToken, c.SasTokenSet),
+			SecretAccessKey: storedSecret(pc.SecretAccessKey, c.SecretAccessKeySet),
 			AccessKeyID:     optString(pc.AccessKeyID, c.AccessKeyID, nil),
 			RoleARN:         optString(pc.RoleARN, c.RoleARN, nil),
 			ExternalID:      optString(pc.ExternalID, c.ExternalID, nil),

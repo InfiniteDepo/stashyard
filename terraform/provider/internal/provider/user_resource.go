@@ -61,8 +61,9 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"display_name": profileAttr("Display name."),
 			"email":        profileAttr("Email address."),
 			"password": schema.StringAttribute{MarkdownDescription: "Password of a local user, at least 12 characters. " +
-				"Write-only: a change made elsewhere is not detected. Changing it sets the new password and unlocks the account; " +
-				"removing it leaves the current one.", Optional: true, Sensitive: true},
+				"Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not " +
+				"detected, but a password removed elsewhere is set again. Changing it sets the new password and unlocks the " +
+				"account; removing it leaves the current one.", Optional: true, Sensitive: true},
 			"admin": schema.BoolAttribute{MarkdownDescription: "Administrator. Default `false`.", Optional: true, Computed: true,
 				Default: booldefault.StaticBool(false)},
 			"disabled": schema.BoolAttribute{MarkdownDescription: "Disabled: cannot sign in, and their keys stop working. Default `false`.",
@@ -99,7 +100,7 @@ func userFromAPI(u *apimodel.User, prior *userModel) userModel {
 		Username:    types.StringValue(deref(u.Username)),
 		DisplayName: types.StringValue(deref(u.DisplayName)),
 		Email:       types.StringValue(deref(u.Email)),
-		Password:    prior.Password,
+		Password:    storedSecret(prior.Password, u.PasswordSet),
 		Admin:       types.BoolValue(deref(u.Admin)),
 		Disabled:    types.BoolValue(deref(u.Disabled)),
 		Kind:        types.StringValue("user"),
@@ -110,9 +111,6 @@ func userFromAPI(u *apimodel.User, prior *userModel) userModel {
 	}
 	if u.Kind != nil {
 		m.Kind = types.StringValue(string(*u.Kind))
-	}
-	if m.Password.IsUnknown() {
-		m.Password = types.StringNull()
 	}
 	return m
 }

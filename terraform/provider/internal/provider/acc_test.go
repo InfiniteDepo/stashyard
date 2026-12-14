@@ -202,6 +202,31 @@ data "stashyard_repositories" "npm" {
 					resource.TestCheckResourceAttr("data.stashyard_repository.v", "virtual_members.#", "1"),
 					resource.TestCheckResourceAttr("data.stashyard_repository.v", "default_deploy", local),
 				)},
+			// A password cleared outside Terraform is set again.
+			{PreConfig: func() {
+				c := testClient(t)
+				r, err := c.GetRepository(context.Background(), remote)
+				if err == nil {
+					r.Remote.Password = ptrTo("")
+					_, err = c.UpdateRepository(context.Background(), remote, r)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+				Config: cfg(`username = "reader"
+    password = "upstream-password-1"
+    metadata_ttl = "10m"`, "[stashyard_repository.local.name]"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_repository.remote", plancheck.ResourceActionUpdate),
+				}},
+				Check: func(*terraform.State) error {
+					r, err := testClient(t).GetRepository(context.Background(), remote)
+					if err == nil && !deref(r.Remote.PasswordSet) {
+						err = fmt.Errorf("the password was not set again")
+					}
+					return err
+				}},
 			{Config: cfg(`metadata_ttl = "1h"
     timeout = "30s"
     exclude = ["**/*.tgz.sig"]`, both),

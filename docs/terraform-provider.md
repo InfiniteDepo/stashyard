@@ -56,8 +56,9 @@ provider_installation {
 
 ## Behaviour
 
-- Write-only values (passwords, remote and export target secrets, webhook secrets) are sent but never read back:
-  a change made outside Terraform is not detected, and an import leaves them empty.
+- Secrets (passwords, remote and export target secrets, webhook secrets) are sensitive and stored in the Terraform
+  state; protect the state accordingly. The server never returns them: a change made outside Terraform is not
+  detected, a secret cleared outside Terraform is set again by the next apply, and an import leaves them empty.
 - API keys cannot be changed: a change replaces the key; a change to `rotate_when` rotates it (a new secret). The
   secret is in the state, marked sensitive.
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,

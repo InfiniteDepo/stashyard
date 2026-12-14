@@ -50,7 +50,7 @@ variable "alice_password" {
 - `email` (String) Email address. If unset, what the server has, unchanged (SSO and LDAP sign-ins set it); `""` clears it.
 - `kind` (String) `user` (default) or `service` (a service account, which needs `owner_group`). Changing it replaces the user.
 - `owner_group` (String) The group that owns a service account. Changing it replaces the user.
-- `password` (String, Sensitive) Password of a local user, at least 12 characters. Write-only: a change made elsewhere is not detected. Changing it sets the new password and unlocks the account; removing it leaves the current one.
+- `password` (String, Sensitive) Password of a local user, at least 12 characters. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, but a password removed elsewhere is set again. Changing it sets the new password and unlocks the account; removing it leaves the current one.
 
 ### Read-Only
 

@@ -254,7 +254,8 @@ func serverRoundTrip(t *testing.T, in *apimodel.Repository) *apimodel.Repository
 			tg := &(*l.ExportTargets)[i]
 			tg.Prefix = ptrTo(deref(tg.Prefix) + "/")
 			if c := tg.Credentials; c != nil {
-				c.SecretAccessKeySet = ptrTo(c.SecretAccessKey != nil && *c.SecretAccessKey != "")
+				set := func(s *string) *bool { return ptrTo(s != nil && *s != "") }
+				c.SecretAccessKeySet, c.AccountKeySet, c.SasTokenSet = set(c.SecretAccessKey), set(c.AccountKey), set(c.SasToken)
 				c.SecretAccessKey, c.AccountKey, c.SasToken = nil, nil, nil
 			}
 		}
@@ -338,6 +339,20 @@ func TestWriteOnlySecrets(t *testing.T) {
 	}
 	if v := writeOnly(types.StringValue("x"), false); v == nil || *v != "x" {
 		t.Errorf("configured secret %v", v)
+	}
+	// A secret the server reports as no longer stored (cleared elsewhere) is null in the state, so it is planned again.
+	got := repositoryFromAPI(serverRoundTrip(t, prior.toAPI(ctx, nil, &diags)), &prior)
+	if got.Local.ExportTargets[0].Credentials.SecretAccessKey.ValueString() != "s3cr3t" {
+		t.Errorf("stored secret lost: %+v", got.Local.ExportTargets[0].Credentials)
+	}
+	cleared := serverRoundTrip(t, prior.toAPI(ctx, nil, &diags))
+	(*cleared.Local.ExportTargets)[0].Credentials.SecretAccessKeySet = ptrTo(false)
+	got = repositoryFromAPI(cleared, &prior)
+	if !got.Local.ExportTargets[0].Credentials.SecretAccessKey.IsNull() {
+		t.Errorf("cleared secret kept: %v", got.Local.ExportTargets[0].Credentials.SecretAccessKey)
+	}
+	if storedSecret(types.StringValue("x"), ptrTo(false)) != types.StringNull() || storedSecret(types.StringValue("x"), ptrTo(true)) != types.StringValue("x") {
+		t.Error("storedSecret")
 	}
 	if diags.HasError() {
 		t.Fatal(diags)

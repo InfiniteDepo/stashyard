@@ -204,11 +204,11 @@ Optional:
 Optional:
 
 - `access_key_id` (String) s3: a static access key ID.
-- `account_key` (String, Sensitive) azure: a storage account key. Write-only: the server never returns it, so a change made elsewhere is not detected, and an import leaves it empty.
+- `account_key` (String, Sensitive) azure: a storage account key. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, one cleared elsewhere is set again, and an import leaves it empty.
 - `external_id` (String) s3: the role's external ID.
 - `role_arn` (String) s3: an IAM role to assume.
-- `sas_token` (String, Sensitive) azure: a SAS token for the container. Write-only: the server never returns it, so a change made elsewhere is not detected, and an import leaves it empty.
-- `secret_access_key` (String, Sensitive) s3: the secret access key. Write-only: the server never returns it, so a change made elsewhere is not detected, and an import leaves it empty.
+- `sas_token` (String, Sensitive) azure: a SAS token for the container. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, one cleared elsewhere is set again, and an import leaves it empty.
+- `secret_access_key` (String, Sensitive) s3: the secret access key. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, one cleared elsewhere is set again, and an import leaves it empty.
 
 
 
@@ -249,7 +249,7 @@ Optional:
 - `include` (List of String) Only these path patterns are proxied.
 - `metadata_ttl` (String) How long metadata is cached. A Go duration such as `10m`, or days such as `30d`; an equivalent value the server writes differently (`10m0s`) is no change.
 - `offline` (Boolean) Serve only what is cached.
-- `password` (String, Sensitive) Password at the upstream. Removing it from the configuration clears it. Write-only: the server never returns it, so a change made elsewhere is not detected, and an import leaves it empty.
+- `password` (String, Sensitive) Password at the upstream. Removing it from the configuration clears it. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, one cleared elsewhere is set again, and an import leaves it empty.
 - `rate_limit_wait` (String) How long a download keeps retrying an upstream that rate limits it. A Go duration such as `10m`, or days such as `30d`; an equivalent value the server writes differently (`10m0s`) is no change.
 - `sumdb_keys` (List of String) Go only: verifier keys of checksum databases named in `file_hosts`.
 - `timeout` (String) Timeout of upstream requests. A Go duration such as `10m`, or days such as `30d`; an equivalent value the server writes differently (`10m0s`) is no change.
