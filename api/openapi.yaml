@@ -706,9 +706,12 @@ paths:
         "200": {description: Group, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
     put:
       summary: Replace a group's description, external names, members and key lifetime (admin)
+      description: A member deleted while the group was saved (other than merged into another account, which the
+        group then gets) is a 409; reload and retry.
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
       responses:
         "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+        "409": {$ref: "#/components/responses/Error"}
     delete:
       summary: Delete a group (admin); refused while it owns service accounts
       responses:
