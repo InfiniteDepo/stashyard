@@ -47,6 +47,13 @@ func (c *Cache[V]) Set(key string, v V) {
 	c.m[key] = entry[V]{v: v, expires: c.now().Add(c.ttl)}
 }
 
+// SetTTL sets the lifetime of the entries stored from now on.
+func (c *Cache[V]) SetTTL(ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ttl = ttl
+}
+
 // Delete removes key.
 func (c *Cache[V]) Delete(key string) {
 	c.mu.Lock()

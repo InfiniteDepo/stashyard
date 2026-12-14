@@ -21,9 +21,10 @@ func (s *Store) NameCount() int {
 	return -1
 }
 
-// SetNamesTTL sets how long a set of names is used, until the returned function restores it.
-func SetNamesTTL(d time.Duration) (restore func()) {
-	old := namesTTL
-	namesTTL = d
-	return func() { namesTTL = old }
+// SetNamesBackoff sets how long Get leaves the set of names alone after reading it failed, until the returned
+// function restores it.
+func SetNamesBackoff(d time.Duration) (restore func()) {
+	old := namesBackoff
+	namesBackoff = d
+	return func() { namesBackoff = old }
 }

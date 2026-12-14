@@ -51,11 +51,12 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 
 // readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
 // may not read both give nil: the caller then answers notFound, the same for both, byte for byte. Both take the same
-// steps: the same lookups, then a permission check (against a stand-in for a missing repository). A lookup of a
-// missing name never reads the database: the store answers it from its in-memory set of repository names. A lookup
-// of an existing repository is served from the store's cache, except the first after a change or after the cache's
-// 30-second lifetime, which reads its definition; so answers about hidden and missing repositories take the same
-// time while the cache is warm, and a hidden one can take one database round trip longer when it is not.
+// steps: the same lookups, then a permission check (against a stand-in for a missing repository). Neither lookup
+// reads the database while the store's set of repository names is current: it is read in one query together with
+// every definition, so a missing name is answered from the set and an existing one from the cache. When the set is
+// read again (after a change, or every 30 seconds), the lookup that reads it waits for that one query, whichever
+// name it asked for. Only while the set cannot be read at all do lookups read the database for each name, and then a
+// hidden repository's answer can take one round trip longer than a missing one's.
 func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
 	rp, err := h.resolve(r.Context(), key)
 	if err != nil {

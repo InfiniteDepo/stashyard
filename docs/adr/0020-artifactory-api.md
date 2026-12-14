@@ -275,11 +275,14 @@ handlers called through delegation get it through the response writer. `/api/v1`
   search query runs in a read-only transaction with `SET LOCAL statement_timeout` (`aql.timeout`, 10 s); a timeout
   answers `400` ("query too expensive").
 - **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in
-  one query and read again after every change (the repository notification, a reconnect, or 30 s). A name outside
-  it, or one that is not a valid name, is missing at once, with no database read and nothing kept, so probing names
-  neither costs memory nor shows in timing. Reading the set again after a change, the node keeps it only if no
-  further change was announced meanwhile; if the set cannot be read, lookups go to the database. The first lookup
-  of an existing repository after a change (or after its cached definition's 30 s) still reads its definition.
+  one query together with every definition (which fills the definition cache), and read again after every change
+  (the repository notification, a reconnect, or 30 s). A name outside it, or one that is not a valid name, is
+  missing at once, with no database read and nothing kept, and a name in it is answered from the cache, so probing
+  names neither costs memory nor shows in timing. Only one read of the set runs at a time: lookups that need it
+  meanwhile wait for that read. Reading the set again after a change, the node keeps it only if no further change
+  was announced meanwhile. If the set cannot be read, lookups go to the database for each name, and the node tries
+  the set again after a 1 s backoff, not on every lookup; only then can a hidden repository answer one round trip
+  slower than a missing one.
 - **No leak through results, counts or errors.** The readable repository set (key scope, grants and anonymous read)
   is resolved first, and SQL only ever sees `repository_id = ANY($readable)`. A repository the caller cannot read is
   never read, timed or counted. Path-limited grants and `format.Hidden` folders are filtered inside the store loop,

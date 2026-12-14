@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/app"
 	"github.com/infinitedepo/stashyard/internal/config"
@@ -344,9 +345,13 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 		mustDo(t, 200, "GET", w.url+"/artifactory/api/repositories/"+key, "", admin)
 	}
 
-	// Once seen, neither a hidden nor a missing name costs a database read: the repository store remembers misses
-	// as it remembers repositories, so how long an answer takes does not tell them apart.
+	// Neither a hidden nor a missing name costs a database read, even one never looked up before: the repository
+	// store reads every definition with its set of names, so how long an answer takes does not tell them apart.
 	repos := w.node.app.Repos
+	// The store's set of names and cached definitions must not expire in the middle of the measurement.
+	defer repos.SetTTL(time.Hour)()
+	repos.Forget()
+	do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, bearerOf(w.dana)) // reads the set again
 	before := repos.Loads()
 	for range 3 {
 		for _, key := range append(hidden, missing...) {

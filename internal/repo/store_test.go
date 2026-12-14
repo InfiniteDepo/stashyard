@@ -300,10 +300,10 @@ func TestNameSetReadAgainOnReset(t *testing.T) {
 // A set of names is read again after a while, as a cached definition is: a change whose announcement was missed
 // shows after that at the latest.
 func TestNameSetExpires(t *testing.T) {
-	defer repo.SetNamesTTL(200 * time.Millisecond)()
 	ctx := context.Background()
 	pool := dbtest.New(t)
 	s := repo.NewStore(pool, box(t), nil, known)
+	defer s.SetTTL(200 * time.Millisecond)()
 	if _, err := s.Get(ctx, "unannounced"); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatal(err)
 	}
@@ -342,6 +342,7 @@ func TestNameSetReadAcrossChange(t *testing.T) {
 // Without a set of names (reading it failed), Get reads the database: it never answers "not found" for a
 // repository that exists.
 func TestNameSetReadFails(t *testing.T) {
+	defer repo.SetNamesBackoff(0)() // TestNameSetBackoff covers waiting before trying again
 	ctx := context.Background()
 	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
 	if _, err := s.Create(ctx, &repo.Repository{Name: "exists", Format: "generic", Kind: repo.Local}); err != nil {
@@ -371,6 +372,9 @@ func TestDefinitionReadAcrossChangeNotCached(t *testing.T) {
 	if _, err := s.Create(ctx, &repo.Repository{Name: "cached", Format: "generic", Kind: repo.Local}); err != nil {
 		t.Fatal(err)
 	}
+	// Without a set of names, so Get reads the definition on its own (a set read with the names is guarded the same
+	// way: TestNameSetReadAcrossChange).
+	s.SetNamesErr(func() error { return errors.New("connection refused") })
 	s.Forget()
 	before := s.Loads()
 	s.SetLoaded(s.Forget)
@@ -381,6 +385,151 @@ func TestDefinitionReadAcrossChangeNotCached(t *testing.T) {
 	}
 	if n := s.Loads() - before; n != 2 {
 		t.Fatalf("reads = %d, want 2: a definition read across a change must not be cached", n)
+	}
+}
+
+// The definitions are read with the set of names: once the set is read, an existing repository that was never looked
+// up is answered from memory, as a missing one is, so the two take the same time.
+func TestNameSetReadsDefinitions(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	s := repo.NewStore(pool, box(t), nil, known)
+	for _, r := range []*repo.Repository{
+		{Name: "one", Format: "generic", Kind: repo.Local},
+		{Name: "two", Format: "generic", Kind: repo.Local},
+		{Name: "both", Format: "generic", Kind: repo.Virtual, Virtual: &repo.VirtualConfig{Members: []string{"two", "one"}}},
+	} {
+		if _, err := s.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Forget()
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatal(err)
+	}
+	before := s.Loads()
+	for _, name := range []string{"one", "two", "both"} {
+		r, err := s.Get(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "both" && strings.Join(r.Virtual.Members, ",") != "two,one" {
+			t.Errorf("members read with the names: %v", r.Virtual.Members)
+		}
+	}
+	if n := s.Loads() - before; n != 0 {
+		t.Errorf("Get read %d definitions on their own after the set of names was read, want none", n)
+	}
+	// A definition that does not decode is not kept with the names: Get reads it, and reports the error.
+	if _, err := pool.Exec(ctx, `INSERT INTO repositories (name, format, kind, description, config)
+		VALUES ('broken', 'generic', 'local', '', '{"local": 5}')`); err != nil {
+		t.Fatal(err)
+	}
+	s.Forget()
+	before = s.Loads()
+	if _, err := s.Get(ctx, "broken"); err == nil || !strings.Contains(err.Error(), "decode config of broken") {
+		t.Errorf("Get of a definition that does not decode: %v", err)
+	}
+	if n := s.Loads() - before; n != 1 {
+		t.Errorf("reads of the broken definition = %d, want 1", n)
+	}
+	if _, err := s.Get(ctx, "one"); err != nil {
+		t.Errorf("the others are still read with the names: %v", err)
+	}
+}
+
+// After a change, the lookups that need the set of names meanwhile share one read of it.
+func TestNameSetReadOnce(t *testing.T) {
+	ctx := context.Background()
+	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
+	if _, err := s.Create(ctx, &repo.Repository{Name: "exists", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	s.Forget()
+	release := make(chan struct{})
+	var once sync.Once
+	s.SetNamesLoaded(func() { once.Do(func() { <-release }) })
+	before := s.NameLoads()
+	const n = 100
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "exists"
+			if i%2 == 1 {
+				name = "missing"
+			}
+			_, err := s.Get(ctx, name)
+			if (name == "exists") != (err == nil) {
+				errs <- err
+			}
+		}()
+	}
+	// Let every Get reach the set before the read in progress ends.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("Get: %v", err)
+	}
+	if got := s.NameLoads() - before; got != 1 {
+		t.Errorf("%d concurrent lookups read the set of names %d times, want 1", n, got)
+	}
+}
+
+// After reading the set of names failed, Get does not try again on every lookup but for a while reads the
+// database for each name (still never hiding a repository that exists), then tries again.
+func TestNameSetBackoff(t *testing.T) {
+	defer repo.SetNamesBackoff(300 * time.Millisecond)()
+	ctx := context.Background()
+	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
+	if _, err := s.Create(ctx, &repo.Repository{Name: "exists", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	var fail sync.Mutex
+	failing := true
+	s.SetNamesErr(func() error {
+		fail.Lock()
+		defer fail.Unlock()
+		if failing {
+			return errors.New("connection refused")
+		}
+		return nil
+	})
+	s.Forget()
+	before := s.NameLoads()
+	for range 20 {
+		if _, err := s.Get(ctx, "exists"); err != nil {
+			t.Fatalf("while the names cannot be read: %v", err)
+		}
+		if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) {
+			t.Fatalf("while the names cannot be read: %v", err)
+		}
+	}
+	if got := s.NameLoads() - before; got != 1 {
+		t.Errorf("40 lookups while reading the names fails tried %d times, want 1", got)
+	}
+	fail.Lock()
+	failing = false
+	fail.Unlock()
+	time.Sleep(400 * time.Millisecond)
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) || s.NameCount() != 1 {
+		t.Fatalf("after the backoff: %v, %d names", err, s.NameCount())
+	}
+	if got := s.NameLoads() - before; got != 2 {
+		t.Errorf("after the backoff the names were read %d times in all, want 2", got)
+	}
+	// A change ends the backoff at once.
+	s.SetNamesErr(func() error { return errors.New("connection refused") })
+	s.Forget()
+	s.Get(ctx, "missing") //nolint:errcheck // fails the read, starting a backoff
+	s.SetNamesErr(nil)
+	s.Forget()
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) || s.NameCount() != 1 {
+		t.Fatalf("after a change during the backoff: %v, %d names", err, s.NameCount())
 	}
 }
 
