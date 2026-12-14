@@ -152,7 +152,8 @@ that timed out is followed by a probe of the home's `/info` (within `peerTimeout
 that either, the puller records the same failure for that home's other replicas in the round instead of waiting out
 a timeout for each (one slow repository fails only its own replica); the next round's first request then fails to
 connect. The state turns `stalled` after `stallAfter` failures. The bound is per home: the puller pulls one replica
-at a time, so with several homes cut off at once their timeouts add up. The status shows its cursor, the home's head, its lag (changes not
+at a time, so with several homes cut off at once their timeouts add up. Confirming and settling promotions
+([Promotion](#promotion)) run beside the pulls, and do not delay them. The status shows its cursor, the home's head, its lag (changes not
 applied yet, and the age of the oldest), the last error, open divergence, the paths whose replica version is
 [kept](#divergence), the home's epoch and fence, whether it can be promoted, and warnings about the home, such as
 nodes there whose build does not write the feed. Each action is audited. Alert on the

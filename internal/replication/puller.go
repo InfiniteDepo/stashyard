@@ -167,8 +167,16 @@ func (s *Service) RunPuller(ctx context.Context) {
 	}
 }
 
-// pullLoop pulls until ctx ends or the lock's connection fails.
+// pullLoop pulls until ctx ends or the lock's connection fails. Beside it, promotionLoop confirms and settles
+// promotions: their requests to a peer that does not answer must not hold up the pulls.
 func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
+	pctx, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { s.promotionLoop(pctx) })
+	defer func() {
+		stop()
+		wg.Wait()
+	}()
 	for {
 		if err := conn.Ping(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -176,8 +184,6 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 			}
 			return fmt.Errorf("the puller lock's connection: %w", err)
 		}
-		s.confirmPromotions(ctx)
-		s.settlePromotions(ctx)
 		busy, err := s.PullOnce(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("replication: list replicas", "err", err)
@@ -189,6 +195,19 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 		case <-ctx.Done():
 			return nil
 		case <-s.pull.wake:
+		case <-time.After(s.opts.PullInterval):
+		}
+	}
+}
+
+// promotionLoop retries the confirmations of committed promotions to their old homes and checks unsettled
+// promotions again (tell.go), every pullInterval, until ctx ends.
+func (s *Service) promotionLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		s.confirmPromotions(ctx)
+		s.settlePromotions(ctx)
+		select {
+		case <-ctx.Done():
 		case <-time.After(s.opts.PullInterval):
 		}
 	}

@@ -8,7 +8,9 @@
 #   - FROM lines (Dockerfiles, and Dockerfiles built from Go and shell strings): FROM at the start of a line, or of a
 #     string ("FROM, `FROM, 'FROM) or a line within one (\nFROM), followed by the image, an optional AS name, and the
 #     end of the line or string. Not SQL: FROM inside a line (SELECT ... FROM t), FROM followed by more than a table
-#     (FROM artifacts a WHERE ...), nor, in Go files, an indented FROM line (SQL in a raw string);
+#     (FROM artifacts a WHERE ...), nor, in Go files, an indented FROM line (SQL in a raw string). A Dockerfile in a
+#     Go raw string whose FROM lines are indented is therefore not caught: keep its FROM lines at the start of the
+#     line, or build it from interpreted strings ("FROM ...\n");
 #   - images named literally on a docker run, pull or create line;
 #   - image: and container: keys (compose files, GitHub services and job containers).
 #
