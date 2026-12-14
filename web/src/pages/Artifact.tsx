@@ -211,9 +211,23 @@ export function ArtifactPage({ name }: { name: string }) {
                         <strong>{f.id}</strong>
                         {f.summary && <div>{f.summary}</div>}
                         {f.aliases && <div className="muted">{f.aliases.join(", ")}</div>}
+                        {f.sources && f.sources.length > 0 && (
+                          <div className="muted">
+                            Source:{" "}
+                            {f.sources.map((s, i) => (
+                              <span key={s.url + s.name}>
+                                {i > 0 && ", "}
+                                <a href={s.url} target="_blank" rel="noopener noreferrer">
+                                  {s.name}
+                                </a>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <SeverityChip severity={f.severity} />
+                        {f.severitySource && <div className="muted">rated by {f.severitySource}</div>}
                         {f.malicious && (
                           <>
                             {" "}

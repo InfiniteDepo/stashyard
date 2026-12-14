@@ -943,9 +943,9 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
   /api/v1/vulnerabilities/import:
     post:
-      summary: Import an OSV export zip (admin; for air-gapped installs)
+      summary: Import an OSV export zip, or the Trivy DB's db.tar.gz (admin; for air-gapped installs)
       parameters:
-        - {name: feed, in: query, required: true, description: OSV ecosystem of the export, schema: {type: string, example: npm}}
+        - {name: feed, in: query, required: true, description: "OSV ecosystem of the export, or Trivy for the Trivy DB (refused unless vulnerabilities.trivyDB.enabled; its distributions are vulnerabilities.trivyDB.distributions)", schema: {type: string, example: npm}}
       requestBody:
         required: true
         content:
@@ -965,6 +965,7 @@ paths:
   /api/v1/vulnerabilities/advisories/{id}:
     get:
       summary: An advisory, by id or alias
+      description: The record named by the id first, then one that has it as an alias; OSV's before the Trivy DB's. `source` says which.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, example: CVE-2021-23337}}
       responses:
@@ -1970,7 +1971,7 @@ components:
               description: "Ordered rules deciding, before allowOverwrite, whether an upload may replace an existing artifact: the first rule whose pattern matches the path decides. Uploading the same content again is not refused (except in npm, where an immutable version is published once, as on the npm registry), and format rules that are part of a protocol (npm dist-tags move, Maven's non-unique SNAPSHOT files are replaced, content-addressed and generated files) stay in force (docs/how-to/overwrite-rules.md). A pattern that could never match (empty, absolute, ending with /, containing a backslash, with an empty, . or .. segment, or with ** inside a segment) is refused with 400."
             maxUploadSize: {type: integer, format: int64}
             versionPolicy: {type: string, enum: ["", releases, snapshots], description: "Maven only: accept release versions, snapshot versions, or both (empty)."}
-            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
+            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9, rhel:9, amzn:2023, sles:15.6, opensuse-leap:15.6). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
             exportTargets:
               type: array
               maxItems: 8
@@ -1990,7 +1991,7 @@ components:
             timeout: {type: string, example: 30s}
             include: {type: array, items: {type: string}}
             exclude: {type: array, items: {type: string}}
-            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
+            distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9, rhel:9, amzn:2023, sles:15.6, opensuse-leap:15.6). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}
             fileHosts:
               type: array
               items: {type: string}
@@ -2430,6 +2431,16 @@ components:
         references: {type: array, items: {type: string}}
         affected: {type: array, items: {type: object}}
         malicious: {type: boolean, description: "A known malicious package report (MAL-*), or an alias of one"}
+        source: {type: string, enum: [osv, trivy], description: The database the advisory was imported from}
+        attributions: {type: array, items: {$ref: "#/components/schemas/VulnAttribution"}}
+    VulnAttribution:
+      type: object
+      description: Where advisory data comes from, with a link, as the publishers' terms ask (see the vulnerability gate docs, advisory sources)
+      required: [source, name, url]
+      properties:
+        source: {type: string, enum: [osv, trivy], description: The database Stashyard imported it from}
+        name: {type: string, example: Red Hat OVAL v2, description: "The data's publisher: OSV, or the Trivy DB's data source"}
+        url: {type: string, format: uri, example: "https://access.redhat.com/security/cve/CVE-2026-1000", description: The advisory at its publisher, or the publisher's data}
     VulnFinding:
       type: object
       properties:
@@ -2437,10 +2448,18 @@ components:
         aliases: {type: array, items: {type: string}}
         summary: {type: string}
         severity: {$ref: "#/components/schemas/Severity"}
+        severitySource:
+          type: string
+          example: redhat
+          description: >-
+            Who rated the severity: osv for an OSV advisory's rating, or the Trivy DB source of a Trivy DB advisory's
+            (redhat, amazon, suse-cvrf, nvd, ghsa and others). A distribution vendor's rating wins over others; without
+            one, the highest does. Empty when no advisory rates it.
         score: {type: number}
         fixed: {type: array, items: {type: string}}
         references: {type: array, items: {type: string}}
         malicious: {type: boolean, description: "A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy's severities"}
+        sources: {type: array, items: {$ref: "#/components/schemas/VulnAttribution"}, description: The publishers of the merged advisories}
     VulnEvaluated:
       allOf:
         - {$ref: "#/components/schemas/VulnFinding"}

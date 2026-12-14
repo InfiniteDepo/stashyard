@@ -5,6 +5,7 @@ package rpm
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	rpmver "github.com/knqyf263/go-rpm-version"
@@ -15,7 +16,8 @@ import (
 // The vulnerability gate checks AlmaLinux and Rocky Linux packages against the advisories of their release, in
 // rpm's version order. Rocky Linux advisories name source packages in older records and binary packages in newer
 // ones, and AlmaLinux advisories binary packages, all with the versions the source and binaries share, so packages
-// match on both. Red Hat has no feed here; its ordering serves packages without a release (cleanup). A "~"
+// match on both. Red Hat Enterprise Linux, Amazon Linux, SUSE Linux Enterprise and openSUSE Leap have no OSV feed
+// here: their advisories come from the Trivy DB (vulnerabilities.trivyDB), which names binary packages. A "~"
 // sorts before everything, so marks a pre-release.
 func init() {
 	vuln.RegisterPURLType(vuln.PURLType{Type: "rpm", Release: rpmEcosystem, Version: epochVersion, SourceName: sourceName})
@@ -24,7 +26,8 @@ func init() {
 		name     string
 		feed     bool
 		priority int
-	}{{"AlmaLinux", true, 170}, {"Rocky Linux", true, 180}, {"Red Hat", false, 0}} {
+	}{{"AlmaLinux", true, 170}, {"Rocky Linux", true, 180}, {"Red Hat", false, 0}, {"Amazon Linux", false, 0},
+		{"SUSE Linux Enterprise", false, 0}, {"openSUSE Leap", false, 0}} {
 		vuln.RegisterEcosystem(vuln.Ecosystem{Name: eco.name, Feed: eco.feed, FeedPriority: eco.priority,
 			Compare: order.Compare, Prerelease: order.Prerelease, AdvisoryNames: vuln.ByNameAndSource})
 	}
@@ -65,15 +68,42 @@ func compareVersions(a, b string) (int, bool) {
 
 var distroVersionRE = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
 
+// rpmEcosystems are the ecosystems of package URL namespaces, and whether their releases keep the minor version
+// (SUSE's service packs: 15.5).
+var rpmEcosystems = map[string]struct {
+	name  string
+	minor bool
+}{
+	"almalinux": {"AlmaLinux", false}, "rocky": {"Rocky Linux", false}, "rocky-linux": {"Rocky Linux", false},
+	"redhat": {"Red Hat", false}, "rhel": {"Red Hat", false},
+	"amzn": {"Amazon Linux", false}, "amazon": {"Amazon Linux", false},
+	"suse": {"SUSE Linux Enterprise", true}, "sles": {"SUSE Linux Enterprise", true},
+	"opensuse": {"openSUSE Leap", true}, "opensuse-leap": {"openSUSE Leap", true},
+}
+
 func rpmEcosystem(ns, distro string) (string, error) {
-	names := map[string]string{"almalinux": "AlmaLinux", "rocky": "Rocky Linux", "rocky-linux": "Rocky Linux"}
-	eco, ok := names[ns]
+	eco, ok := rpmEcosystems[ns]
 	if !ok {
-		return "", fmt.Errorf("%w: rpm namespace %q (almalinux and rocky are supported)", vuln.ErrUnsupported, ns)
+		return "", fmt.Errorf("%w: rpm namespace %q (almalinux, rocky, redhat, amzn, suse and opensuse are supported)", vuln.ErrUnsupported, ns)
 	}
 	m := distroVersionRE.FindString(distro)
 	if m == "" {
 		return "", fmt.Errorf("%w: pkg:rpm needs a distro qualifier with the release, e.g. distro=almalinux-9", vuln.ErrUnsupported)
 	}
-	return eco + ":" + strings.Split(m, ".")[0], nil
+	if !eco.minor {
+		m = strings.Split(m, ".")[0]
+	}
+	if eco.name == "Amazon Linux" {
+		m = amazonRelease(m)
+	}
+	return eco.name + ":" + m, nil
+}
+
+// amazonRelease maps an Amazon Linux release to the Trivy DB's: Amazon Linux 1's releases are named by date
+// (2018.03, whose major part is 2018), Amazon Linux 2 is 2, and those since are named by year (2023).
+func amazonRelease(major string) string {
+	if y, err := strconv.Atoi(major); err == nil && y >= 2010 && y < 2022 {
+		return "1"
+	}
+	return major
 }

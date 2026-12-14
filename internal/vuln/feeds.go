@@ -133,8 +133,13 @@ func (s *Store) refreshFeed(ctx context.Context, base *url.URL, feed string, opt
 	return s.importStream(ctx, feed, res.Body, opts.MaxSize, res.Header.Get("ETag"), prev)
 }
 
-// ImportUpload imports an OSV export uploaded by an administrator (air-gapped installs).
+// ImportUpload imports an OSV export uploaded by an administrator (air-gapped installs), or the Trivy DB's
+// db.tar.gz for the feed TrivyFeed.
 func (s *Store) ImportUpload(ctx context.Context, feed string, r io.Reader, maxSize int64) (int, error) {
+	if feed == TrivyFeed {
+		// A Trivy DB archive (db.tar.gz): staged without the feeds' lock, which only its swap takes.
+		return s.importTrivyUpload(ctx, r, maxSize)
+	}
 	if !ValidFeed(feed) {
 		return 0, invalid("feed %q must be an OSV ecosystem name such as npm or Debian", feed)
 	}

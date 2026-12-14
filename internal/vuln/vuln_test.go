@@ -34,6 +34,14 @@ func TestParsePURL(t *testing.T) {
 		"pkg:apk/alpine/openssl@3.1.4-r0?distro=3.18.4":              {Ecosystem: "Alpine:v3.18", Name: "openssl", Version: "3.1.4-r0"},
 		"pkg:rpm/almalinux/openssl@3.0.7-1.el9?distro=almalinux-9.3": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "3.0.7-1.el9"},
 		"pkg:rpm/rocky/openssl@3.0.7-1.el9?distro=rocky-9":           {Ecosystem: "Rocky Linux:9", Name: "openssl", Version: "3.0.7-1.el9"},
+		// The Trivy DB's distributions: SUSE's keep the service pack.
+		"pkg:rpm/redhat/openssl@3.0.7-1.el9?distro=rhel-9.2":             {Ecosystem: "Red Hat:9", Name: "openssl", Version: "3.0.7-1.el9"},
+		"pkg:rpm/amzn/openssl@3.0.8-1.amzn2023?distro=amzn-2023":         {Ecosystem: "Amazon Linux:2023", Name: "openssl", Version: "3.0.8-1.amzn2023"},
+		"pkg:rpm/amzn/openssl@1.0.2k-1.amzn2?distro=amzn-2":              {Ecosystem: "Amazon Linux:2", Name: "openssl", Version: "1.0.2k-1.amzn2"},
+		"pkg:rpm/amzn/openssl@1.0.2k-16.159.amzn1?distro=amzn-2018.03":   {Ecosystem: "Amazon Linux:1", Name: "openssl", Version: "1.0.2k-16.159.amzn1"},
+		"pkg:rpm/amzn/openssl@1.0.2k-16.159.amzn1?distro=amzn-1":         {Ecosystem: "Amazon Linux:1", Name: "openssl", Version: "1.0.2k-16.159.amzn1"},
+		"pkg:rpm/suse/libopenssl3@3.1.4-150600.5.1?distro=sles-15.6":     {Ecosystem: "SUSE Linux Enterprise:15.6", Name: "libopenssl3", Version: "3.1.4-150600.5.1"},
+		"pkg:rpm/opensuse/libopenssl3@3.1.4-1?distro=opensuse-leap-15.6": {Ecosystem: "openSUSE Leap:15.6", Name: "libopenssl3", Version: "3.1.4-1"},
 		// The epoch qualifier becomes part of the version, as OSV writes RPM versions.
 		"pkg:rpm/almalinux/openssl@3.0.7-27.el9?distro=almalinux-9&epoch=1": {Ecosystem: "AlmaLinux:9", Name: "openssl", Version: "1:3.0.7-27.el9"},
 		"pkg:rpm/almalinux/bash@5.1.8-9.el9?distro=almalinux-9&epoch=0":     {Ecosystem: "AlmaLinux:9", Name: "bash", Version: "5.1.8-9.el9"},
@@ -61,7 +69,7 @@ func TestParsePURL(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "lodash@1", "pkg:npm/lodash", "pkg:deb/debian/openssl@1.0", "pkg:deb/fedora/x@1?distro=1",
-		"pkg:apk/alpine/x@1?distro=edge", "pkg:rpm/redhat/x@1?distro=rhel-9", "pkg:generic/thing@1.0", "pkg:rpm/rocky/x@1"} {
+		"pkg:apk/alpine/x@1?distro=edge", "pkg:rpm/fedora/x@1?distro=fedora-40", "pkg:generic/thing@1.0", "pkg:rpm/rocky/x@1"} {
 		if _, err := ParsePURL(bad); err == nil {
 			t.Errorf("ParsePURL(%q) accepted", bad)
 		}

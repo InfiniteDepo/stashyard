@@ -18,4 +18,6 @@ func (Format) UploadPlan() format.UploadPlan {
 }
 
 // Ecosystems are the OSV ecosystems osv.go registers for the format's packages.
-func (Format) Ecosystems() []string { return []string{"AlmaLinux", "Rocky Linux", "Red Hat"} }
+func (Format) Ecosystems() []string {
+	return []string{"AlmaLinux", "Rocky Linux", "Red Hat", "Amazon Linux", "SUSE Linux Enterprise", "openSUSE Leap"}
+}

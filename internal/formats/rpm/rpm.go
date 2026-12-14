@@ -107,12 +107,19 @@ func init() {
 	cleanup.RegisterScope("rpm", cleanup.DistroScope)
 	// The distribution setting places packages for the vulnerability gate.
 	repo.RegisterDistributions(Name, repo.Distributions{
-		Usage:   "rocky:<major> (9) or almalinux:<major> (9)",
+		Usage: "rocky:<major> (9), almalinux:<major> (9), rhel:<major> (9), amzn:<release> (2023), " +
+			"sles:<release> (15.6) or opensuse-leap:<release> (15.6)",
 		Example: "rocky:9 or almalinux:9",
+		Note:    "rhel, amzn, sles and opensuse-leap packages are checked against the Trivy DB, when it is enabled",
 		Families: []repo.DistroFamily{
 			// As Rocky Linux's own advisories spell it.
 			{ID: "rocky", Release: regexp.MustCompile(`^\d{1,2}$`), Namespace: "rocky-linux"},
 			{ID: "almalinux", Release: regexp.MustCompile(`^\d{1,2}$`)},
+			// The Trivy DB's (vulnerabilities.trivyDB).
+			{ID: "rhel", Release: regexp.MustCompile(`^\d{1,2}$`), Namespace: "redhat"},
+			{ID: "amzn", Release: regexp.MustCompile(`^(1|2|20\d\d)$`)},
+			{ID: "sles", Release: regexp.MustCompile(`^\d{2}(\.\d)?$`), Namespace: "suse"},
+			{ID: "opensuse-leap", Release: regexp.MustCompile(`^\d{2}\.\d$`), Namespace: "opensuse"},
 		},
 	})
 }

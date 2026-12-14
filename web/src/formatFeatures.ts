@@ -32,7 +32,13 @@ export const formatFeatures: Readonly<Record<string, FormatFeatures>> = {
   generic: { features: ["local.exportTargets", "promotion"] },
   go: { features: ["remote.sumdbKeys"] },
   maven: { features: ["local.versionPolicy"] },
-  rpm: { features: [], distribution: { example: "rocky:9 or almalinux:9" } },
+  rpm: {
+    features: [],
+    distribution: {
+      example: "rocky:9 or almalinux:9",
+      note: "rhel, amzn, sles and opensuse-leap packages are checked against the Trivy DB, when it is enabled",
+    },
+  },
 };
 
 /** Whether repositories of a format have a feature. */

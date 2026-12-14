@@ -38,6 +38,15 @@ type Package struct {
 	Version       string `json:"version"`
 }
 
+// arch returns the package URL's arch qualifier (rpm's x86_64, aarch64, noarch), if it has one.
+func (p Package) arch() string {
+	u, err := packageurl.FromString(p.PURL)
+	if err != nil {
+		return ""
+	}
+	return u.Qualifiers.Map()["arch"]
+}
+
 // Display is "name@version" for messages.
 func (p Package) Display() string { return p.Name + "@" + p.Version }
 

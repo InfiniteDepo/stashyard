@@ -350,6 +350,16 @@ export interface Finding {
   exception?: number;
   /** A known malicious package (an OpenSSF MAL-* report): it counts whatever the policy. */
   malicious?: boolean;
+  /** Who rated the severity: "osv", or a Trivy DB source such as "redhat" or "nvd". */
+  severitySource?: string;
+  /** The publishers of the merged advisories, with links, as their terms ask. */
+  sources?: Attribution[];
+}
+
+export interface Attribution {
+  source: string;
+  name: string;
+  url: string;
 }
 
 export interface Violation {
