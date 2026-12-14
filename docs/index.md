@@ -23,6 +23,23 @@ Sonatype Nexus Repository.
   [Docker and OCI images](formats/docker.md) and [npm](formats/npm.md) to [Maven and Gradle](formats/maven.md),
   [PyPI](formats/pypi.md) and [generic files](formats/generic.md).
 - **Automate:** the [REST API](api.md) and the `stashyard` [command line](cli.md).
+- **Questions:** the [FAQ](faq.md) answers the common ones, from "is it free?" to running it air-gapped.
+
+## Use cases
+
+- [Docker Hub rate-limit cache](use-cases/docker-hub-cache.md): pull each image once, serve every later pull from
+  the cache.
+- [Air-gapped and offline mirrors](use-cases/air-gapped-mirror.md): the only way into a restricted network, or no
+  network at all.
+- [CI cache for GitHub Actions and GitLab](use-cases/ci-cache.md): dependencies close to your runners, keyless
+  sign-in from the job.
+- [Homelab and NAS](use-cases/homelab-nas.md): one container, PostgreSQL and a disk.
+
+## Compared with
+
+- [JFrog Artifactory](compare/artifactory.md)
+- [Sonatype Nexus Repository](compare/nexus.md)
+- [Harbor, Gitea packages and GitHub Packages](compare/harbor-gitea-github-packages.md)
 
 ## What it does
 

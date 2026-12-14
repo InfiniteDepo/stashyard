@@ -91,6 +91,16 @@ validation:
 
 nav:
   - Home: index.md
+  - FAQ: faq.md
+  - Use cases:
+      - Docker Hub rate-limit cache: use-cases/docker-hub-cache.md
+      - Air-gapped and offline mirrors: use-cases/air-gapped-mirror.md
+      - CI cache for GitHub Actions and GitLab: use-cases/ci-cache.md
+      - Homelab and NAS: use-cases/homelab-nas.md
+  - Compare:
+      - Stashyard vs Artifactory: compare/artifactory.md
+      - Stashyard vs Nexus Repository: compare/nexus.md
+      - Stashyard vs Harbor, Gitea and GitHub Packages: compare/harbor-gitea-github-packages.md
   - Install:
       - Kubernetes (AKS, Helm chart): install/kubernetes-aks.md
       - VM (systemd): install/vm.md
