@@ -44,6 +44,8 @@ services:
       STASHYARD_STORAGE_TYPE: filesystem
       STASHYARD_STORAGE_PATH: /data/blobs
       STASHYARD_TRIVY_CACHE_DIR: /data/trivy
+      # Image scans with the bundled Trivy. Set STASHYARD_TRIVY_PATH= (empty) in .env to turn them off.
+      STASHYARD_TRIVY_PATH: ${STASHYARD_TRIVY_PATH-/usr/local/bin/trivy}
       # The address clients use: the NAS's Tailscale name (MagicDNS) or its 100.x address.
       STASHYARD_PUBLIC_URL: ${STASHYARD_PUBLIC_URL:?set STASHYARD_PUBLIC_URL in .env}
       # The first admin, created on the first start only.
