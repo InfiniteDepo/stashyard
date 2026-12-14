@@ -703,9 +703,11 @@ func (e CreatedTokenOrigin) Valid() bool {
 
 // Defines values for ReplicationErrorCode.
 const (
-	ReplicationErrorCodeCursorAhead   ReplicationErrorCode = "cursor_ahead"
-	ReplicationErrorCodeCursorExpired ReplicationErrorCode = "cursor_expired"
-	ReplicationErrorCodeNotFound      ReplicationErrorCode = "not_found"
+	ReplicationErrorCodeCursorAhead        ReplicationErrorCode = "cursor_ahead"
+	ReplicationErrorCodeCursorExpired      ReplicationErrorCode = "cursor_expired"
+	ReplicationErrorCodeNotFound           ReplicationErrorCode = "not_found"
+	ReplicationErrorCodeRepositoryReplaced ReplicationErrorCode = "repository_replaced"
+	ReplicationErrorCodeSnapshotRequired   ReplicationErrorCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the ReplicationErrorCode enum.
@@ -717,6 +719,10 @@ func (e ReplicationErrorCode) Valid() bool {
 		return true
 	case ReplicationErrorCodeNotFound:
 		return true
+	case ReplicationErrorCodeRepositoryReplaced:
+		return true
+	case ReplicationErrorCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -724,9 +730,11 @@ func (e ReplicationErrorCode) Valid() bool {
 
 // Defines values for GetApiReplicationV1Info401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1Info401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1Info401JSONResponseBodyCodeCursorExpired GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1Info401JSONResponseBodyCodeNotFound      GetApiReplicationV1Info401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Info401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1Info401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1Info401JSONResponseBodyCodeNotFound           GetApiReplicationV1Info401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Info401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1Info401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1Info401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1Info401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1Info401JSONResponseBodyCode enum.
@@ -738,6 +746,10 @@ func (e GetApiReplicationV1Info401JSONResponseBodyCode) Valid() bool {
 		return true
 	case GetApiReplicationV1Info401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -745,9 +757,11 @@ func (e GetApiReplicationV1Info401JSONResponseBodyCode) Valid() bool {
 
 // Defines values for GetApiReplicationV1Repositories401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorExpired GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1Repositories401JSONResponseBodyCodeNotFound      GetApiReplicationV1Repositories401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeNotFound           GetApiReplicationV1Repositories401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1Repositories401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1Repositories401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1Repositories401JSONResponseBodyCode enum.
@@ -759,6 +773,37 @@ func (e GetApiReplicationV1Repositories401JSONResponseBodyCode) Valid() bool {
 		return true
 	case GetApiReplicationV1Repositories401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesName400JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesName400JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesName400JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -766,9 +811,11 @@ func (e GetApiReplicationV1Repositories401JSONResponseBodyCode) Valid() bool {
 
 // Defines values for GetApiReplicationV1RepositoriesName401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesName401JSONResponseBodyCode enum.
@@ -780,6 +827,10 @@ func (e GetApiReplicationV1RepositoriesName401JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -787,9 +838,11 @@ func (e GetApiReplicationV1RepositoriesName401JSONResponseBodyCode) Valid() bool
 
 // Defines values for GetApiReplicationV1RepositoriesName404JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesName404JSONResponseBodyCode enum.
@@ -801,6 +854,64 @@ func (e GetApiReplicationV1RepositoriesName404JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesName409JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesName409JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesName409JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -808,9 +919,11 @@ func (e GetApiReplicationV1RepositoriesName404JSONResponseBodyCode) Valid() bool
 
 // Defines values for GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode enum.
@@ -822,6 +935,10 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -829,9 +946,11 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode) V
 
 // Defines values for GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode enum.
@@ -843,6 +962,37 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -850,9 +1000,11 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode) V
 
 // Defines values for GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode enum.
@@ -864,6 +1016,10 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -871,9 +1027,11 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode) V
 
 // Defines values for GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode enum.
@@ -885,6 +1043,10 @@ func (e GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -892,9 +1054,11 @@ func (e GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode) Valid() 
 
 // Defines values for GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode enum.
@@ -906,6 +1070,10 @@ func (e GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -913,9 +1081,11 @@ func (e GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode) Valid() 
 
 // Defines values for GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode enum.
@@ -927,6 +1097,10 @@ func (e GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -934,9 +1108,11 @@ func (e GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode) Valid() 
 
 // Defines values for GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode enum.
@@ -948,6 +1124,10 @@ func (e GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -955,9 +1135,11 @@ func (e GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode) Valid() 
 
 // Defines values for GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode enum.
@@ -969,6 +1151,37 @@ func (e GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -976,9 +1189,11 @@ func (e GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode) Valid() 
 
 // Defines values for GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode enum.
@@ -990,6 +1205,10 @@ func (e GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -997,9 +1216,11 @@ func (e GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode) Valid(
 
 // Defines values for GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode enum.
@@ -1011,6 +1232,37 @@ func (e GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -1018,9 +1270,11 @@ func (e GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode) Valid(
 
 // Defines values for GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode enum.
@@ -1032,6 +1286,10 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -1039,9 +1297,11 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode) Vali
 
 // Defines values for GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode enum.
@@ -1053,6 +1313,10 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeSnapshotRequired:
+		return true
 	default:
 		return false
 	}
@@ -1060,9 +1324,11 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode) Vali
 
 // Defines values for GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode.
 const (
-	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorAhead   GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_ahead"
-	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorExpired GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_expired"
-	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeNotFound      GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "snapshot_required"
 )
 
 // Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode enum.
@@ -1073,6 +1339,37 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode) Vali
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorExpired:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode.
+const (
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "cursor_ahead"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "cursor_expired"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "repository_replaced"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "snapshot_required"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode enum.
+func (e GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorAhead:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorExpired:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeRepositoryReplaced:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeSnapshotRequired:
 		return true
 	default:
 		return false
@@ -1988,7 +2285,7 @@ type ReplicationFeedStats struct {
 	Oldest            *time.Time          `json:"oldest,omitempty"`
 	OldestUnsequenced *time.Time          `json:"oldestUnsequenced,omitempty"`
 
-	// Retained Rows kept
+	// Retained Rows kept, estimated from PostgreSQL's table statistics
 	Retained *int64 `json:"retained,omitempty"`
 
 	// Retention replication.feedRetention
@@ -2026,8 +2323,8 @@ type ReplicationPeer struct {
 		// Behind The repository's rows after it
 		Behind *int64 `json:"behind,omitempty"`
 
-		// ExpiredSeq Rows up to this seq were deleted by retention before the peer read them: a cursor below it resyncs
-		ExpiredSeq *int64     `json:"expiredSeq,omitempty"`
+		// FloorSeq The lowest cursor the peer may still send: rows up to it were deleted by retention
+		FloorSeq   *int64     `json:"floorSeq,omitempty"`
 		Repository *string    `json:"repository,omitempty"`
 		UpdatedAt  *time.Time `json:"updatedAt,omitempty"`
 	} `json:"cursors,omitempty"`
@@ -2835,22 +3132,42 @@ type GetApiReplicationV1Info401JSONResponseBodyCode string
 // GetApiReplicationV1Repositories401JSONResponseBodyCode defines model for GetApiReplicationV1Repositories401JSONResponseBody.Code.
 type GetApiReplicationV1Repositories401JSONResponseBodyCode string
 
+// GetApiReplicationV1RepositoriesNameParams defines parameters for GetApiReplicationV1RepositoriesName.
+type GetApiReplicationV1RepositoriesNameParams struct {
+	// Uid The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another
+	Uid *openapi_types.UUID `form:"uid,omitempty" json:"uid,omitempty"`
+}
+
+// GetApiReplicationV1RepositoriesName400JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesName400JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesName400JSONResponseBodyCode string
+
 // GetApiReplicationV1RepositoriesName401JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesName401JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesName401JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesName404JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesName404JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesName404JSONResponseBodyCode string
 
+// GetApiReplicationV1RepositoriesName409JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesName409JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesName409JSONResponseBodyCode string
+
 // GetApiReplicationV1RepositoriesNameBlobsDigestParams defines parameters for GetApiReplicationV1RepositoriesNameBlobsDigest.
 type GetApiReplicationV1RepositoriesNameBlobsDigestParams struct {
-	Range *string `json:"Range,omitempty"`
+	// Uid The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another
+	Uid   openapi_types.UUID `form:"uid" json:"uid"`
+	Range *string            `json:"Range,omitempty"`
 }
+
+// GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode string
+
+// GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode string
@@ -2867,7 +3184,7 @@ type GetApiReplicationV1RepositoriesNameFeedParams struct {
 	// Exclude Path patterns left out
 	Exclude *[]string `form:"exclude,omitempty" json:"exclude,omitempty"`
 
-	// Uid The repository's uid
+	// Uid The uid of the repository the peer follows: a deleted one whose name was reused is still served; a uid that is neither answers 409 repository_replaced
 	Uid *openapi_types.UUID `form:"uid,omitempty" json:"uid,omitempty"`
 }
 
@@ -2889,7 +3206,13 @@ type GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode string
 // GetApiReplicationV1RepositoriesNameRecordParams defines parameters for GetApiReplicationV1RepositoriesNameRecord.
 type GetApiReplicationV1RepositoriesNameRecordParams struct {
 	Path string `form:"path" json:"path"`
+
+	// Uid The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another
+	Uid openapi_types.UUID `form:"uid" json:"uid"`
 }
+
+// GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameRecord400JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameRecord401JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode string
@@ -2897,8 +3220,14 @@ type GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode string
 // GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameRecord404JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode string
 
+// GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameRecord409JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode string
+
 // GetApiReplicationV1RepositoriesNameSnapshotParams defines parameters for GetApiReplicationV1RepositoriesNameSnapshot.
 type GetApiReplicationV1RepositoriesNameSnapshotParams struct {
+	// Uid The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another
+	Uid *openapi_types.UUID `form:"uid,omitempty" json:"uid,omitempty"`
+
 	// After The last path of the previous page; empty for the first
 	After   *string   `form:"after,omitempty" json:"after,omitempty"`
 	Limit   *int      `form:"limit,omitempty" json:"limit,omitempty"`
@@ -2914,6 +3243,9 @@ type GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode string
 
 // GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode string
+
+// GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBody.Code.
+type GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode string
 
 // GetApiV1AdminTokensParams defines parameters for GetApiV1AdminTokens.
 type GetApiV1AdminTokensParams struct {
