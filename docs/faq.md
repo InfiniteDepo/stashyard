@@ -97,8 +97,9 @@ or after its home site is lost.
 There is no one-step importer. Run Stashyard next to Artifactory: create remote repositories whose upstream is each
 Artifactory repository's URL, group them with the public upstreams in virtual repositories, and move clients over
 one team at a time; artifacts are cached as they are used. Publish new builds to Stashyard local repositories, and
-copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset (for the JFrog
-CLI and existing scripts) is planned, not available yet ([ADR 0020](adr/0020-artifactory-api.md)). See
+copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset for the JFrog
+CLI and existing scripts is being rolled out, off by default: today `jf c add` and `jf rt ping` connect and
+repositories can be listed; uploads, downloads and searches are planned ([Artifactory API](artifactory.md)). See
 [Stashyard vs Artifactory](compare/artifactory.md).
 
 ### How do I migrate from Sonatype Nexus Repository?

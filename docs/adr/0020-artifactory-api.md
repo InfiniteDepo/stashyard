@@ -158,7 +158,7 @@ search combines several keys.
 | `GET /artifactory/api/system/ping` | `200 OK`, `text/plain`. Anonymous is allowed (it reveals nothing). |
 | `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is `artifactory.version`, default `7.90.0` (Decisions 1). |
 | `GET /artifactory/api/v1/uploads/config` | `{"supported": false}`, so multipart upload is never attempted. |
-| `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (remotes only) and `packageType`. |
+| `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (the repository's own address under the prefix, as JFrog documents it; a remote's upstream is in the single-repository answer) and `packageType`. Supports `limit` and `offset`. |
 | `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote), `repositories` and `defaultDeploymentRepo` (virtual). Never includes credentials or secrets. |
 
 **Later, in the order of the PR list below, once v1 has shipped:**
@@ -167,7 +167,8 @@ search combines several keys.
   upload responses. Until then the `setup-jfrog-cli` docs say to set `disable-auto-build-publish: true`. This comes
   first: it is the most common call after upload, and the model already exists.
 - `POST /api/security/token`, minting a short-lived `sy_` key, scoped like the caller asks and never wider than its
-  owner, for `jf c add` with a password. Until then the docs show `--access-token` and `--basic-auth-only`.
+  owner, for `jf c add` with a password. Until then the docs show `--access-token`, and `--basic-auth-only` with `--enc-password=false` (there is no
+  `api/security/encryptedPassword`).
 - Multi-valued properties, with their own design note on the `/api/v1` shape and a migration of
   `artifact_properties`: `build.name`/`build.number`-style properties and AQL `@prop` matching rely on them, so they
   come before copy and move.
@@ -307,7 +308,7 @@ release.
 ```yaml
 artifactory:
   enabled: false          # STASHYARD_ARTIFACTORY_ENABLED
-  prefix: /artifactory    # must not collide with a format name, /api, /ui, /v2, /scim or /metrics
+  prefix: /artifactory    # not configurable in rollout PR 2: the prefix is fixed at /artifactory
   version: "7.90.0"       # reported by api/system/version; the CI job pins the CLI against it
   aliases: {}             # Artifactory key -> Stashyard repository name
   aql: {maxQueryLength: 6000, maxResults: 10000, timeout: 10s}
