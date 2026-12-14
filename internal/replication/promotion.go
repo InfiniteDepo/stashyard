@@ -430,26 +430,9 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 	if err := allNodesFence(ctx, tx); err != nil {
 		return err
 	}
-	var (
-		uid          string
-		acked, floor *int64
-	)
-	err := tx.QueryRow(ctx, `SELECT r.uid::text, c.acked_seq, c.floor_seq FROM repositories r
-		LEFT JOIN replication_peers p ON p.name = $2
-		LEFT JOIN replication_peer_cursors c ON c.repository_uid = r.uid AND c.peer_id = p.id
-		WHERE r.id = $1`, id, d.peer).Scan(&uid, &acked, &floor)
+	uid, acked, err := newHomeCursor(ctx, tx, cur.Name, d.peer, d.force)
 	if err != nil {
 		return err
-	}
-	switch {
-	case acked == nil && !d.force:
-		return fmt.Errorf("%w: peer %s never followed %s from this site (it has no cursor here), so the writes it "+
-			"lacks cannot be listed; with force, nothing is listed and the replica converges every path to its new "+
-			"home (replaced versions go to its trash only for deletions)", httpx.ErrConflict, d.peer, cur.Name)
-	case acked != nil && *floor > *acked && !d.force:
-		return fmt.Errorf("%w: retention deleted feed rows of %s that peer %s had not read (up to seq %d, it read "+
-			"up to %d), so the writes it lacks cannot all be listed; confirm with force", httpx.ErrConflict, cur.Name,
-			d.peer, *floor, *acked)
 	}
 	d.noCursor = acked == nil
 	if acked != nil {
@@ -491,6 +474,36 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM replication_peer_cursors WHERE repository_uid = $1::uuid`, uid)
 	return err
+}
+
+// newHomeCursor reads, at a home being demoted (repository name), the cursor of the new home (peer) in its feed:
+// the last seq it acknowledged, nil if it has none. Without force, it refuses a demotion that could not list every
+// write the new home lacks: it has no cursor, or retention deleted rows it had not read. It also returns the
+// repository's uid.
+func newHomeCursor(ctx context.Context, q dbq, name, peer string, force bool) (string, *int64, error) {
+	var (
+		uid          string
+		acked, floor *int64
+	)
+	err := q.QueryRow(ctx, `SELECT r.uid::text, c.acked_seq, c.floor_seq FROM repositories r
+		LEFT JOIN replication_peers p ON p.name = $2
+		LEFT JOIN replication_peer_cursors c ON c.repository_uid = r.uid AND c.peer_id = p.id
+		WHERE r.name = $1`, name, peer).Scan(&uid, &acked, &floor)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil, fmt.Errorf("%w repository %s", ErrNotFound, name)
+	case err != nil:
+		return "", nil, err
+	case acked == nil && !force:
+		return "", nil, fmt.Errorf("%w: peer %s never followed %s from this site (it has no cursor here), so the "+
+			"writes it lacks cannot be listed; with force, nothing is listed and the replica converges every path to "+
+			"its new home (replaced versions go to its trash only for deletions)", httpx.ErrConflict, peer, name)
+	case acked != nil && *floor > *acked && !force:
+		return "", nil, fmt.Errorf("%w: retention deleted feed rows of %s that peer %s had not read (up to seq %d, "+
+			"it read up to %d), so the writes it lacks cannot all be listed; confirm with force", httpx.ErrConflict,
+			name, peer, *floor, *acked)
+	}
+	return uid, acked, nil
 }
 
 // listNeverHeld lists, at a home being demoted (repository id) in tx, its artifacts the new home never held as this
@@ -853,6 +866,10 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 		d.home = nil
 		warnings = append(warnings, fmt.Sprintf("the new home could not be asked (%v): the replica follows it once "+
 			"it answers", err))
+	}
+	// The new home's cursor here, checked again in the demotion's transaction.
+	if _, _, err := newHomeCursor(ctx, s.pool, name, in.Peer, in.Force); err != nil {
+		return nil, err
 	}
 	if !rp.Fenced() {
 		// Writes stop first, in a transaction of their own: one that waited for the fence's lock is refused, rather

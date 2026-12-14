@@ -680,3 +680,19 @@ func TestReplicationTellsOnlyFromFencedPeer(t *testing.T) {
 		t.Errorf("the home after dr's confirmation = %+v", st)
 	}
 }
+
+// TestReplicationDemoteChecksCursorFirst: a demotion the new home's cursor cannot support (it never followed the
+// repository from here) is refused before the home is fenced: it changes nothing.
+func TestReplicationDemoteChecksCursorFirst(t *testing.T) {
+	a, b := replicaSite(t), replicaSite(t)
+	createRepo(t, a.url, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	createRepo(t, b.url, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	pairSites(t, b.url, a.url, "") // a pulls from b (its peer "home"), which never followed a's repository
+	if res := mustDo(t, 409, "POST", a.url+"/api/v1/replication/homes/files/demote", `{"peer":"home"}`, admin); !strings.Contains(string(res.body), "never followed") {
+		t.Errorf("a demotion to a peer without a cursor: %s", res.body)
+	}
+	if st := homeStatus(t, a.url, "files"); st.FencedAt != nil || st.Epoch != 1 {
+		t.Errorf("a refused demotion fenced the home: %+v", st)
+	}
+	mustDo(t, 201, "PUT", a.url+"/generic/files/x.txt", "x", admin)
+}
