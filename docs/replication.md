@@ -1,0 +1,59 @@
+# Replication (preview)
+
+Cross-site replication copies local repositories from their *home* site to read-only replicas at other Stashyard
+sites, each with its own database and storage. The design is in
+[ADR 0018](adr/0018-cross-site-replication.md).
+
+!!! warning "Only the home side exists so far"
+    This release records changes and serves them to peer sites, but no release yet includes the replica side
+    that pulls and applies them. Enabling replication on a repository costs one small feed row per change and
+    has no other effect.
+
+## Enable replication on a repository
+
+Replication is set per local repository, in the API, the portal's JSON definition or config-as-code. `peers` names
+the peer sites that may replicate it:
+
+```yaml
+repositories:
+  - name: libs
+    format: generic
+    kind: local
+    local:
+      replication: {enabled: true, peers: [dr-west]}
+```
+
+From then on every upload, overwrite, deletion, legal hold, property or metadata change, and change to the
+definition, writes a row to the replication feed in the same transaction. One node at a time, chosen by a database
+lock like the other cluster-wide work, numbers the rows in the order they commit.
+
+## Peer sites and their keys
+
+An administrator registers each peer site and makes it a replication key:
+
+```sh
+stashyard admin replication create-peer dr-west -description "DR site, west"
+stashyard admin replication create-key dr-west -expires-in 365d
+stashyard admin replication status
+```
+
+The key starts with `syr_` and is shown once; Stashyard stores only its hash. It is accepted only by the
+replication API, `/api/replication/v1`, and only for the repositories that name its peer: every other route
+refuses it, and the replication API refuses every other credential, administrators' included. Its first use from
+an address, and every refused key, are recorded in the audit log. `stashyard admin replication revoke-key` ends a
+key at once.
+
+## Feed retention
+
+A feed row is deleted once every peer the repository names has read past it, or after `replication.feedRetention`
+(7 days by default, [Configuration](configuration.md)). A peer that falls further behind is told its cursor expired
+and must resync from a snapshot: changes are never skipped silently. Watch
+`stashyard_replication_feed_pruned_total{reason="expired"}` and the other
+[replication metrics](observability.md#replication).
+
+## What is not replicated
+
+Users, groups and API keys, permissions, vulnerability policy and exceptions, cleanup policies, quotas, export
+targets, webhooks and the audit log stay per site. Declare them alike at every site with
+[config-as-code](config-as-code.md). In particular, a CI key made at one site does not work at another: declare
+the same service account at each site and give CI a key per site.

@@ -1,0 +1,97 @@
+# 0018. Cross-site replication: a pull feed from a single home per repository
+
+- Status: accepted
+- Date: 2026-12-14
+
+## Context
+
+Several Stashyard clusters, each with its own PostgreSQL and storage, may serve one organization: a second site
+for disaster recovery, or sites close to their users. Requirements §15 lists replication between clusters as later
+work; this record sets how it is built. Replication must keep the guarantees one cluster gives: artifacts are
+verified and never half-written (§1.2), nodes stay stateless (§1.3), secrets are never stored in plaintext (§1.4),
+background work survives node loss (§5, ADR 0006), access is permissioned and audited (§7), and upgrades are
+rolling (§10).
+
+The goals of the first version (goals, not service levels; they move to the requirements only once confirmed
+there):
+
+- **RPO:** a replica's metadata lags its home by under a minute in normal operation; blobs follow as fast as the
+  link allows.
+- **RTO:** a replica is promoted by hand, following a runbook, within minutes.
+- **Sites:** 2 to N sites, each repository with exactly one home.
+- **Out of scope:** air-gapped sites (a later export and import bundle).
+
+## Decision
+
+- **A single writer per repository.** Each replicated repository has a *home* site, the only one that accepts writes
+  to it; its replicas at other sites are read-only. Different repositories may have different homes, so every site
+  can take writes, but never two sites to one repository: mutable state (tags, dist-tags, generated metadata)
+  never conflicts.
+- **Replicas pull.** A home keeps one feed however many replicas read it. Each replica owns its cursor, rate and
+  backfill, and needs only outbound access to the home. Replication works at the artifact layer, which every
+  format keeps its state in, so it needs no work per format. Remote repositories are not the means: they are lazy,
+  carry no deletes, and cache metadata with a lifetime.
+- **The feed.** An `artifact.Hook`, beside exports (ADR 0016) and webhooks, writes a `replication_feed` row in the
+  transaction that commits each upload, overwrite or deletion, for local repositories that enable
+  `local.replication` and are at their home. Legal holds, properties, metadata, repository definition changes and
+  repository deletions write theirs in their own transactions. The row records the repository's stable `uid`
+  (names are reused after a delete and a re-create), its epoch, and the peers it grants. A change and its row
+  commit or roll back together.
+- **A gap-free sequence.** Row ids follow insert order, not commit order: a reader paging by id would skip a row
+  whose transaction commits late. A sequencer that runs on one node, chosen by an advisory lock (ADR 0006), stamps
+  each committed row with the next `seq` under a counter row lock, in batches that commit with the counter. A row
+  that commits late gets a seq above everything stamped before, so a reader never finds a new row below its cursor.
+  Replicas page by seq. The sequencer's transactions are fenced by its lock.
+- **Events are hints.** A replica fetches the home's current record for the path an event names and converges to
+  it: delivery is at least once, and applying is idempotent. Every blob is verified against its digest and size.
+- **The protocol.** `/api/replication/v1`, versioned by its path and a `Stashyard-Replication-Protocol` header.
+  Every answer carries the feed's id and epoch: a feed that was replaced (a database restore) or a home that was
+  fenced is detected, never skipped over. It serves the granted repositories, a repository's feed paged by seq
+  and filtered by include and exclude globs, the current record of a path, a snapshot paged by path with the
+  head it starts from, and blobs by digest with ranges.
+- **Cursors and retention.** A replica reports the cursor it has applied on each pull. A row is deleted once every
+  peer it grants has read it, or once it is older than `replication.feedRetention` (7 days by default). A peer
+  whose unread rows retention deleted gets `410 cursor_expired` and resyncs from a snapshot, with a metric and an
+  alert; changes are never skipped silently. A cursor that goes backwards is treated alike.
+- **Peer keys.** A peer site authenticates with a replication key (`syr_`), made by an administrator for a peer and
+  stored as a hash. It reads only the replication API, and only the repositories whose `local.replication.peers`
+  name its peer; it is no credential anywhere else, and the replication API takes no other credential. Its use and
+  refusals are audited. mTLS with a pinned client certificate is an option for later steps. The key a replica keeps
+  is sealed with its master key and rewrapped like other secrets. Peers agree a link key at pairing, stored sealed
+  on both sides, to carry the few sealed values that must replicate (format signing keys) without either site
+  learning the other's master key.
+- **What replicates.** Blobs, artifact rows with their metadata, properties and legal holds, sealed format files,
+  and the repository fields that shape serving (shown read-only at a replica). Deletions reach a replica's trash,
+  so a deletion at the home can be undone at the replica.
+- **What does not.** Permissions, vulnerability policy and exceptions, cleanup, quotas, export targets, webhooks,
+  secrets and the audit log stay per site: config-as-code declares the same settings at every site. Users, groups
+  and **API keys are not replicated**: a CI key made at one site does not work at another. The workaround is the
+  same service account declared at each site and a CI key per site; key replication is a later design (it needs
+  keys that are hashed, so a replica cannot re-derive them, to be replicated as hashes with their scopes, and
+  revocations to reach every site before a key could be used there).
+- **No automated failover.** Promotion is manual: the home is fenced (its epoch rises and it turns read-only), then
+  a replica is promoted. A replica rejects events from a lower epoch. A returning old home becomes a replica, and
+  its writes after the last seq its peers read are listed as divergence for an administrator to reconcile.
+- **In steps.** (a) the home side: the feed, sequencer, retention, protocol and keys, with every table the later
+  steps need in migration 0018; (b) the replica side: peers, the puller, applying, reconciling and status; (c)
+  promotion, divergence, the portal page, a two-site test stack and the runbook.
+
+Alternatives rejected:
+
+- **A push outbox per peer** (the export pattern): the home would track every replica's progress and retries, and
+  every replica would need to accept inbound connections from the home.
+- **Remote repositories pointing at another Stashyard:** lazy, without deletes, and needing work in every format.
+- **PostgreSQL logical replication with object store replication:** not selective per repository, and it would copy
+  users, API keys and secrets sealed with the other site's keys.
+
+## Consequences
+
+- Sites can be added without touching the home's write path: one feed row per change per replicated repository.
+- A repository is writable at one site only; moving its home is a promotion.
+- Sites must keep their identity, permissions and policies alike through config-as-code; CI needs a key per site.
+- A replica far behind (beyond retention) resyncs from a snapshot, which costs a full listing but never loses a
+  change.
+- Tests cover feed rows written only for replicated repositories and rolled back with their change, the sequencer
+  under concurrent and late commits, one sequencer leader among nodes, retention, feed filtering and paging, and
+  the replication key's scope in the authorization matrix. Later steps add a two-site stack in test/ha with node
+  kills, partitions, retention overrun, promotion and a mixed-version upgrade.

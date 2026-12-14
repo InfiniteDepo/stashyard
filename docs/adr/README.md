@@ -26,4 +26,5 @@ ADRs record *how* and *why*.
 | [0015](0015-container-registry.md) | Container registry: images as artifact folders, tag-based cleanup and Trivy scans | accepted |
 | [0016](0016-export-outbox.md) | Export targets through a transactional outbox | accepted |
 | [0017](0017-build-info-and-promotion.md) | Build info and promotion on the release pin | accepted |
+| [0018](0018-cross-site-replication.md) | Cross-site replication: a pull feed from a single home per repository | accepted |
 | [0019](0019-scim-provisioning.md) | SCIM provisioning bound to a sign-in provider | accepted |
