@@ -83,3 +83,31 @@ func TestCLICleanup(t *testing.T) {
 		t.Errorf("hold without path = %d %s", code, errb)
 	}
 }
+
+// TestCLIDemoteFilters: demote sends its -include and -exclude patterns, checked before anything changes.
+func TestCLIDemoteFilters(t *testing.T) {
+	base, _ := startNode(t)
+	dir := t.TempDir()
+	c := cli{t: t, env: map[string]string{"USER": "admin", "STASHYARD_URL": base,
+		"STASHYARD_CREDENTIALS": filepath.Join(dir, "none.json")}}
+	c.env["STASHYARD_TOKEN"] = strings.TrimSpace(c.ok("initial admin password\n", "login", "-url", base, "-print"))
+	cfgFile := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgFile, []byte(`repositories:
+  - name: libs
+    format: generic
+    kind: local
+    local:
+      replication: {enabled: true, peers: [dr]}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("", "apply", "-f", cfgFile)
+	code, _, errb := c.run("", "admin", "replication", "demote", "libs", "-peer", "dr", "-include", "a/**", "-exclude", "**.jar")
+	if code != 1 || !strings.Contains(errb, "path patterns") {
+		t.Errorf("demote with a bad exclude pattern = %d %s", code, errb)
+	}
+	code, _, errb = c.run("", "admin", "replication", "demote", "libs", "-peer", "dr", "-include", "a/**")
+	if code != 1 || !strings.Contains(errb, "no peer dr") {
+		t.Errorf("demote to an unknown peer = %d %s", code, errb)
+	}
+}

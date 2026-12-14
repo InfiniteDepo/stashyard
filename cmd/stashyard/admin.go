@@ -67,9 +67,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
                                   -force, its home must be fenced and every change up to the fence applied here;
                                   -force is for a home site that is lost (its later writes become divergence)
-  replication demote <repository> -peer <new home> [-home-repository r] [-force]   Make a repository homed here a
-                                  replica of the site promoted in its place; its writes that site never had are
-                                  listed as divergence
+  replication demote <repository> -peer <new home> [-home-repository r] [-include p]... [-exclude p]... [-force]
+                                  Make a repository homed here a replica of the site promoted in its place; its
+                                  writes that site never had are listed as divergence
   replication divergence [-repository r] [-status open|resolved|kept|all] [-reason r] [-limit n]
   replication get-divergence <id>
   replication resolve <id> home|replica|discard   Take the home's version, keep the replica's, or close the entry
@@ -204,7 +204,11 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		homeRepo      = fs.String("home-repository", "", "replication demote: the repository's name at the new home (default: the same)")
 		peerList      = fs.String("peers", "", "replication promote: comma-separated peer sites the promoted repository grants (default: its old home)")
 		divStatus     = fs.String("status", "", "replication divergence: open (default), resolved, kept or all")
+		include       listFlag
+		exclude       listFlag
 	)
+	fs.Var(&include, "include", "replication demote: a path pattern the replica replicates (repeatable; default: everything)")
+	fs.Var(&exclude, "exclude", "replication demote: a path pattern the replica leaves out (repeatable)")
 	// Accept flags after positional arguments too, as in "vuln report libs -format csv".
 	var positional []string
 	for {
@@ -480,7 +484,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		}
 		in := map[string]any{"force": *force}
 		if *peerList != "" {
-			in["peers"] = strings.Split(*peerList, ",")
+			in["peers"] = splitList(*peerList)
 		}
 		if *force {
 			fmt.Fprintln(os.Stderr, "warning: promoting without checking the home: if it still runs, it accepts "+
@@ -493,10 +497,11 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return err
 		}
 		if *peerName == "" {
-			return errors.New("usage: stashyard admin replication demote <repository> -peer <new home> [-home-repository r] [-force]")
+			return errors.New("usage: stashyard admin replication demote <repository> -peer <new home> [-home-repository r] " +
+				"[-include p]... [-exclude p]... [-force]")
 		}
-		return show("POST", "/api/v1/replication/homes/"+name+"/demote",
-			map[string]any{"peer": *peerName, "repository": *homeRepo, "force": *force})
+		return show("POST", "/api/v1/replication/homes/"+name+"/demote", map[string]any{"peer": *peerName,
+			"repository": *homeRepo, "include": []string(include), "exclude": []string(exclude), "force": *force})
 	case "replication divergence":
 		q := url.Values{}
 		for k, v := range map[string]string{"repository": *repository, "status": *divStatus, "reason": *reason} {

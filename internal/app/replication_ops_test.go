@@ -90,7 +90,7 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 
 	// A demotion that cannot go ahead changes nothing: it does not fence the home. Here the peer is unknown, the
 	// definition invalid, or the peer one this site cannot pull from yet.
-	for _, body := range []string{`{"peer":"drr"}`, `{"peer":"dr","include":["["]}`, `{"peer":"dr","repository":"no/such"}`, `{"peer":"dr"}`} {
+	for _, body := range []string{`{"peer":"drr"}`, `{"peer":"dr","include":["**.jar"]}`, `{"peer":"dr","repository":"no/such"}`, `{"peer":"dr"}`} {
 		mustDo(t, 400, "POST", h+"/api/v1/replication/homes/files/demote", body, admin)
 	}
 	var unfenced struct{ FencedAt *string }

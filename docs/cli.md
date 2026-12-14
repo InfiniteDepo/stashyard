@@ -164,9 +164,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
                                   -force, its home must be fenced and every change up to the fence applied here;
                                   -force is for a home site that is lost (its later writes become divergence)
-  replication demote <repository> -peer <new home> [-home-repository r] [-force]   Make a repository homed here a
-                                  replica of the site promoted in its place; its writes that site never had are
-                                  listed as divergence
+  replication demote <repository> -peer <new home> [-home-repository r] [-include p]... [-exclude p]... [-force]
+                                  Make a repository homed here a replica of the site promoted in its place; its
+                                  writes that site never had are listed as divergence
   replication divergence [-repository r] [-status open|resolved|kept|all] [-reason r] [-limit n]
   replication get-divergence <id>
   replication resolve <id> home|replica|discard   Take the home's version, keep the replica's, or close the entry
@@ -233,6 +233,8 @@ $ stashyard admin users list -h
     	users create: display name; scim link-group: the SCIM group's displayName
   -email string
     	users create: email address
+  -exclude value
+    	replication demote: a path pattern the replica leaves out (repeatable)
   -expired
     	vuln exceptions list: include expired exceptions
   -expires string
@@ -257,6 +259,8 @@ $ stashyard admin users list -h
     	replication demote: the repository's name at the new home (default: the same)
   -ids string
     	cleanup trash: comma-separated trash entry ids
+  -include value
+    	replication demote: a path pattern the replica replicates (repeatable; default: everything)
   -key-file string
     	replication create-peer, update-peer: file with the replication key (syr_...) the peer made for this site
   -limit int
