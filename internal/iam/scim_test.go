@@ -521,6 +521,79 @@ func TestSCIMUserNameChange(t *testing.T) {
 	}
 }
 
+// TestSCIMConcurrentAdminDisables: SCIM disables of two admins at once neither deadlock nor both pass the last-admin
+// check: with a third admin both succeed; with two, exactly one does and the other is a LastAdminError.
+func TestSCIMConcurrentAdminDisables(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	var ids []int64
+	for _, n := range []string{"a1@example.com", "a2@example.com", "a3@example.com"} {
+		res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpdateUser(ctx, n, iam.UserPatch{Admin: ptr(true)}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.User.ID)
+	}
+	names := []string{"a1@example.com", "a2@example.com"}
+	race := func() []error {
+		errs := make([]error, 2)
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		for i := range 2 {
+			go func() {
+				<-start
+				if i == 0 {
+					_, errs[i] = s.SCIMReplaceUser(ctx, entra, ids[i], iam.SCIMUser{UserName: names[i], Active: ptr(false)})
+				} else {
+					_, errs[i] = s.SCIMDeleteUser(ctx, entra, ids[i])
+				}
+				done <- struct{}{}
+			}()
+		}
+		close(start)
+		<-done
+		<-done
+		return errs
+	}
+	reset := func() {
+		t.Helper()
+		if _, err := s.Pool().Exec(ctx, `UPDATE users SET disabled = false, scim_disabled_at = NULL, scim_deleted_at = NULL
+			WHERE id = ANY($1)`, ids[:2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := range 20 {
+		reset()
+		if errs := race(); errs[0] != nil || errs[1] != nil {
+			t.Fatalf("round %d, three admins: %v", round, errs)
+		}
+	}
+	if _, err := s.Pool().Exec(ctx, "UPDATE users SET admin = false WHERE id = $1", ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 20 {
+		reset()
+		errs := race()
+		var la *iam.LastAdminError
+		failed := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+			case errors.As(err, &la):
+				failed++
+			default:
+				t.Fatalf("round %d, two admins: %v", round, err)
+			}
+		}
+		if failed != 1 {
+			t.Fatalf("round %d, two admins: %d refused, want 1 (%v)", round, failed, errs)
+		}
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {

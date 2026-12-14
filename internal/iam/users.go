@@ -639,9 +639,17 @@ func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, i
 	res := &SCIMResult{}
 	var lastAdmin *LastAdminError
 	if disabled {
-		switch err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return s.applyActive(ctx, tx, userID, false, res) }); {
-		case errors.As(err, &lastAdmin):
-			// The account is the last enabled admin: it stays enabled, and the audit entry says so.
+		// A sign-in holds the account's row before it could take the last-admin lock, so it never waits for it: an
+		// admin's disable (errRelock) is left to SCIM's next change, like that of the last enabled admin.
+		var relock *errRelock
+		switch err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+			return s.applyActive(ctx, tx, userID, false, res, scimLocks{})
+		}); {
+		case errors.As(err, &lastAdmin), errors.As(err, &relock):
+			// The account stays enabled, and the audit entry says so.
+			if lastAdmin == nil {
+				lastAdmin = &LastAdminError{Username: name}
+			}
 		case err != nil:
 			return err
 		case scimDisabled == nil: // an admin's disable stays an admin's

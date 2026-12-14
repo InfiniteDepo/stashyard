@@ -261,12 +261,12 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 	if err != nil {
 		return nil, err
 	}
-	res := &SCIMResult{}
-	var id int64
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockSCIMMatch(ctx, tx, sc.Source, key, in.ExternalID); err != nil {
-			return err
-		}
+	var (
+		res *SCIMResult
+		id  int64
+	)
+	err = s.scimTx(ctx, sc.Source, scimLocks{keys: []string{key, in.ExternalID}}, func(tx pgx.Tx, held scimLocks) error {
+		res = &SCIMResult{}
 		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
 			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2
 				OR ($3 <> '' AND lower(external_id) = lower($3)))
@@ -332,7 +332,7 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 			}
 			res.Created = true
 		}
-		if err := s.applyActive(ctx, tx, id, in.Active == nil || *in.Active, res); err != nil {
+		if err := s.applyActive(ctx, tx, id, in.Active == nil || *in.Active, res, held); err != nil {
 			return err
 		}
 		return s.changed(ctx, tx)
@@ -344,11 +344,56 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 	return res, err
 }
 
+// scimLocks are the advisory locks a SCIM change of users holds. scimTx takes them at the start of the transaction,
+// in one order and before any row lock: the match locks (lockSCIMMatch) on keys, then the last-admin lock. Taking
+// one after a row lock could deadlock with a transaction that holds it and waits for the row.
+type scimLocks struct {
+	keys  []string
+	admin bool
+}
+
+// has reports whether the match lock on key is held.
+func (l scimLocks) has(key string) bool {
+	return key == "" || slices.Contains(lowerNonEmpty(l.keys), strings.ToLower(key))
+}
+
+// errRelock asks scimTx to run the transaction again, holding more locks: what a change needs is known only once
+// its rows are read, and then it is too late to take them.
+type errRelock struct{ more scimLocks }
+
+func (e *errRelock) Error() string { return "iam: the change needs more locks than it holds" }
+
+// scimTx runs f in a transaction that first takes locks, and again with more if f asks for them (errRelock).
+func (s *Store) scimTx(ctx context.Context, source string, locks scimLocks, f func(tx pgx.Tx, held scimLocks) error) error {
+	for attempt := 1; ; attempt++ {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := lockSCIMMatch(ctx, tx, source, locks.keys...); err != nil {
+				return err
+			}
+			if locks.admin {
+				if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('scim-last-admin', 0))"); err != nil {
+					return err
+				}
+			}
+			return f(tx, locks)
+		})
+		var re *errRelock
+		if !errors.As(err, &re) {
+			return err
+		}
+		if attempt == 5 { // the rows keep changing under it
+			return fmt.Errorf("iam: SCIM change of a user that keeps changing; retry: %w", err)
+		}
+		locks = scimLocks{keys: append(slices.Clip(locks.keys), re.more.keys...), admin: locks.admin || re.more.admin}
+	}
+}
+
 // applyActive gives the user the state SCIM's active attribute asks for. active=false disables the user: their
 // sessions end, their stored refresh token is dropped, the user.disabled webhook fires, and their API keys are
 // disabled (not revoked: identity providers send active=false for reversible cases too). active=true enables a user
-// SCIM disabled, with their keys. A user an admin disabled stays disabled: SCIM does not override that.
-func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active bool, res *SCIMResult) error {
+// SCIM disabled, with their keys. A user an admin disabled stays disabled: SCIM does not override that. Disabling an
+// enabled admin needs the last-admin lock (held.admin); without it, applyActive asks for a retry holding it.
+func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active bool, res *SCIMResult, held scimLocks) error {
 	var (
 		username        string
 		admin, disabled bool
@@ -359,12 +404,16 @@ func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active boo
 		return err
 	}
 	if !active && admin && !disabled {
-		// The enabled admins, locked: two disables of the last two at once see each other's.
-		ids, err := firstIDs(ctx, tx, "SELECT id FROM users WHERE admin AND NOT disabled ORDER BY id FOR UPDATE")
-		if err != nil {
+		// Disables of admins run one at a time, under the last-admin lock, taken before any row lock: each counts
+		// the enabled admins after the one before it committed.
+		if !held.admin {
+			return &errRelock{more: scimLocks{admin: true}}
+		}
+		var enabled int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM users WHERE admin AND NOT disabled").Scan(&enabled); err != nil {
 			return err
 		}
-		if len(ids) <= 1 {
+		if enabled <= 1 {
 			la := &LastAdminError{Username: username}
 			return &SCIMError{Status: http.StatusBadRequest, Type: "invalidValue", Detail: la.Error(), Cause: la}
 		}
@@ -553,8 +602,9 @@ func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in 
 // patch returns. patch gets the user as they are, read and locked in the transaction that applies its result, so
 // concurrent PATCHes of one user apply one after the other and none undoes another.
 func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch func(cur *User) (SCIMUser, error)) (*SCIMResult, error) {
-	res := &SCIMResult{}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	var res *SCIMResult
+	err := s.scimTx(ctx, sc.Source, scimLocks{}, func(tx pgx.Tx, held scimLocks) error {
+		res = &SCIMResult{}
 		var err error
 		if id, err = scimUserID(ctx, tx, id); err != nil {
 			return err
@@ -596,7 +646,7 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 			return err
 		}
 		if in.Active != nil {
-			if err := s.applyActive(ctx, tx, id, *in.Active, res); err != nil {
+			if err := s.applyActive(ctx, tx, id, *in.Active, res, held); err != nil {
 				return err
 			}
 		}
@@ -613,8 +663,9 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 // and sessions are revoked, and SCIM's group memberships dropped; the account stays, for the audit log and the
 // names of what they uploaded, and SCIM no longer sees it. A later POST of the same userName restores it.
 func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SCIMResult, error) {
-	res := &SCIMResult{}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	var res *SCIMResult
+	err := s.scimTx(ctx, sc.Source, scimLocks{}, func(tx pgx.Tx, held scimLocks) error {
+		res = &SCIMResult{}
 		var err error
 		if id, err = scimUserID(ctx, tx, id); err != nil {
 			return err
@@ -628,7 +679,7 @@ func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SC
 		if err != nil {
 			return err
 		}
-		if err := s.applyActive(ctx, tx, id, false, res); err != nil {
+		if err := s.applyActive(ctx, tx, id, false, res, held); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE users SET scim_deleted_at = now(), updated_at = now() WHERE id = $1", id); err != nil {
