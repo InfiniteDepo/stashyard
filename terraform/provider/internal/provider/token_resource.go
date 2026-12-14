@@ -82,7 +82,9 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		MarkdownDescription: desc + "Keys cannot be changed: a change to anything but `rotate_when` replaces the key " +
 			"(a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new " +
 			"secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). " +
-			importNote + " An imported key's `secret` stays empty.",
+			importNote + " An imported key's `secret` stays empty. If the provider signs in with a limited key (some " +
+			"repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: " +
+			"manage keys with a username and password, or an unlimited key.",
 		Attributes: map[string]schema.Attribute{
 			"id":              schema.StringAttribute{MarkdownDescription: "The key's id.", Computed: true, PlanModifiers: keep},
 			"service_account": saAttr,

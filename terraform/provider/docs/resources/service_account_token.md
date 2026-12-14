@@ -3,12 +3,12 @@
 page_title: "stashyard_service_account_token Resource - Stashyard"
 subcategory: ""
 description: |-
-  An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with <service account>/<id>. An imported key's secret stays empty.
+  An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with <service account>/<id>. An imported key's secret stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 ---
 
 # stashyard_service_account_token (Resource)
 
-An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with `<service account>/<id>`. An imported key's `secret` stays empty.
+An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with `<service account>/<id>`. An imported key's `secret` stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 
 ## Example Usage
 

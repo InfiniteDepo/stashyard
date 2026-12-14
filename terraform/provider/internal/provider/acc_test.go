@@ -485,6 +485,55 @@ resource "stashyard_api_token" "plain" {
 	})
 }
 
+// A key made with a limited provider key is limited the same way: read_only and repositories are what the server
+// made them, not an inconsistent result. A limited key cannot revoke other keys, so the last step removes the key
+// with the unlimited credentials.
+func TestAccTokenFromScopedKey(t *testing.T) {
+	if os.Getenv(resource.EnvTfAcc) == "" {
+		t.Skip("acceptance test (TF_ACC)")
+	}
+	preCheck(t)
+	scope, key := name("tf-scope"), name("tf-scoped")
+	admin := testClient(t)
+	parent, err := admin.CreateToken(context.Background(), &apimodel.PostApiV1TokensJSONBody{
+		Name: scope, Repositories: &[]string{scope}, ReadOnly: ptrTo(true), ExpiresIn: ptrTo("1d")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.RevokeToken(context.Background(), int64(deref(parent.Id))) })
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+provider "stashyard" {
+  url   = %q
+  token = %q
+}
+resource "stashyard_api_token" "k" {
+  name = %q
+}`, os.Getenv(EnvURL), parent.Secret, key),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_api_token.k", "read_only", "true"),
+					resource.TestCheckResourceAttr("stashyard_api_token.k", "repositories.#", "1"),
+					resource.TestCheckTypeSetElemAttr("stashyard_api_token.k", "repositories.*", scope),
+					resource.TestCheckResourceAttrSet("stashyard_api_token.k", "secret"),
+				),
+			},
+			{Config: `data "stashyard_system_info" "s" {}`},
+		},
+		CheckDestroy: func(*terraform.State) error {
+			tokens, err := admin.ListTokens(context.Background(), "")
+			for _, tk := range tokens {
+				if deref(tk.Name) == key {
+					return fmt.Errorf("key %d is not revoked", deref(tk.Id))
+				}
+			}
+			return err
+		},
+	})
+}
+
 func TestAccWebhook(t *testing.T) {
 	repo := name("tf-wh")
 	cfg := func(url, events, extra string) string {
