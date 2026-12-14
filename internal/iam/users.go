@@ -281,36 +281,39 @@ type UserPatch struct {
 // them (those not revoked yet) and clears the SCIM marks; configuration as code checks those marks first and never
 // does this (declarative.Applier).
 func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*User, error) {
-	u, err := s.GetUser(ctx, username)
-	if err != nil {
-		return nil, err
-	}
-	if p.DisplayName != nil {
-		u.DisplayName = *p.DisplayName
-	}
-	if p.Email != nil {
-		u.Email = *p.Email
-	}
-	if p.Admin != nil {
-		if *p.Admin && u.Kind == KindService {
-			return nil, invalid("service accounts cannot be admins")
-		}
-		u.Admin = *p.Admin
-	}
-	if p.Disabled != nil {
-		u.Disabled = *p.Disabled
-	}
-	if err := validateProfile(u.Username, u.DisplayName, u.Email); err != nil {
-		return nil, err
-	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// The previous state, read under the row's lock: only a change from enabled to disabled is announced.
-		var wasDisabled bool
-		err := tx.QueryRow(ctx, "SELECT disabled FROM users WHERE id = $1 FOR UPDATE", u.ID).Scan(&wasDisabled)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The patch applies to the row as it is under its lock, so a change made meanwhile (a SCIM disable, say) is
+		// not written back over; and only a change from enabled to disabled is announced.
+		var (
+			u           User
+			wasDisabled bool
+		)
+		err := tx.QueryRow(ctx, `SELECT id, username, kind, display_name, email, admin, disabled FROM users
+			WHERE username = $1 FOR UPDATE`, strings.ToLower(username)).
+			Scan(&u.ID, &u.Username, &u.Kind, &u.DisplayName, &u.Email, &u.Admin, &wasDisabled)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return fmt.Errorf("user %w", ErrNotFound)
 		}
 		if err != nil {
+			return err
+		}
+		u.Disabled = wasDisabled
+		if p.DisplayName != nil {
+			u.DisplayName = *p.DisplayName
+		}
+		if p.Email != nil {
+			u.Email = *p.Email
+		}
+		if p.Admin != nil {
+			if *p.Admin && u.Kind == KindService {
+				return invalid("service accounts cannot be admins")
+			}
+			u.Admin = *p.Admin
+		}
+		if p.Disabled != nil {
+			u.Disabled = *p.Disabled
+		}
+		if err := validateProfile(u.Username, u.DisplayName, u.Email); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2, email = $3, admin = $4, disabled = $5,

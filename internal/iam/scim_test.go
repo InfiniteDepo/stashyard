@@ -439,6 +439,57 @@ func TestSCIMLastAdmin(t *testing.T) {
 	}
 }
 
+// TestUpdateUserAfterSCIMDisable: an admin's change of a user's name, made while SCIM disables the user, does not
+// write the user's old (enabled) state back: the patch applies to the row read under its lock.
+func TestUpdateUserAfterSCIMDisable(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "ivy@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SCIM's disable holds the row's lock while the admin's change starts.
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "UPDATE users SET disabled = true, scim_disabled_at = now() WHERE id = $1", res.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateUser(ctx, "ivy@example.com", iam.UserPatch{DisplayName: ptr("Ivy")})
+		done <- err
+	}()
+	// Wait until the admin's change waits for the lock.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+			AND datname = current_database()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the admin's change never waited for the lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.GetUserByID(ctx, res.User.ID)
+	if err != nil || !u.Disabled || u.DisplayName != "Ivy" || u.SCIM.DisabledAt == nil {
+		t.Errorf("after the admin's rename: disabled %v, name %q, %+v %v", u.Disabled, u.DisplayName, u.SCIM, err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {
