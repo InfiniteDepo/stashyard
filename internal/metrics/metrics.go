@@ -220,6 +220,33 @@ var (
 		Namespace: namespace, Name: "replication_feed_identity_unverified",
 		Help: "1 while the replication sequencer on this node cannot read part of the database server's identity (system identifier or WAL timeline), so a restore or failover could reuse seqs unnoticed.",
 	})
+	// ReplicationApplied counts the changes a replica's puller applied on this node, by result.
+	ReplicationApplied = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_applied_total",
+		Help: "Changes the replication puller on this node applied to replicas, by result (applied, deleted, unchanged, parked: a hold or release at the replica kept it as divergence, failed).",
+	}, []string{"result"})
+	// ReplicationReceivedBytes counts blob bytes this node received from home sites.
+	ReplicationReceivedBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_bytes_total",
+		Help: "Blob bytes this node received from home sites for replicas.",
+	})
+	// ReplicationDigestMismatch counts blobs from a home whose content did not match their digest or size: never
+	// committed.
+	ReplicationDigestMismatch = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_digest_mismatch_total",
+		Help: "Blobs received from home sites whose content did not match their digest or size; never committed.",
+	})
+	// ReplicationResyncs counts the replicas the puller on this node started again from a snapshot, by reason.
+	ReplicationResyncs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_resyncs_total",
+		Help: "Replicas resynced from a snapshot by the puller on this node because the home refused their cursor, by reason (the home's error code).",
+	}, []string{"reason"})
+	// ReplicationLinkKeyFailures counts the times a replica on this node could not open its home's signing material
+	// with the link key it holds for the peer, by peer.
+	ReplicationLinkKeyFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_link_key_failures_total",
+		Help: "Times the puller on this node could not open a home's signing material with the link key it holds for the peer (none, or not the home's), by peer.",
+	}, []string{"peer"})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
 	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "quota_refusals_total",
@@ -272,6 +299,7 @@ var all = []prometheus.Collector{
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures,
 	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned,
-	ReplicationFeedRestarts, ReplicationIdentityUnverified, QuotaRefusals, QuotaWarnings,
+	ReplicationFeedRestarts, ReplicationIdentityUnverified, ReplicationApplied, ReplicationReceivedBytes,
+	ReplicationDigestMismatch, ReplicationResyncs, ReplicationLinkKeyFailures, QuotaRefusals, QuotaWarnings,
 	db.Retries, db.PoolResets,
 }

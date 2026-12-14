@@ -69,6 +69,9 @@ var _ artifact.UpdateHook = (*Service)(nil).ArtifactUpdated
 // in its feed, so if it gets the repository back it starts again from a snapshot (the feed refuses a peer without a
 // cursor), and never takes up an old cursor across the gap.
 func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, old, cur *repo.Repository) error {
+	if cur != nil && (cur.IsReplica() || (old != nil && old.IsReplica())) {
+		return s.replicaChanged(ctx, tx, id, old, cur)
+	}
 	if cur == nil {
 		return write(ctx, tx, id, EventRepositoryDelete, "", "", nil)
 	}

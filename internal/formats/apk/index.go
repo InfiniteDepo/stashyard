@@ -238,7 +238,7 @@ func (h *handler) build(r *http.Request, rp *repo.Repository, dir string, p *pla
 			return nil, fmt.Errorf("the index of %s: %w", s.rp.Name, err)
 		}
 	}
-	return signIndex(k, keyName(rp), "Stashyard "+rp.Name+" "+dir, idx.Bytes())
+	return signIndex(k, keyName(rp), "Stashyard "+signedName(rp)+" "+dir, idx.Bytes())
 }
 
 // index serves a directory's APKINDEX.tar.gz: passed through from the upstream for a remote, generated otherwise.

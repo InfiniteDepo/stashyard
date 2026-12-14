@@ -417,8 +417,16 @@ func CheckQuota(ctx context.Context, tx pgx.Tx, repoID, addBytes, addArtifacts i
 	var res QuotaResult
 	// The limits are read from the repository's stored configuration (repo.LocalConfig.Quota), so a change made
 	// on any node applies at once.
-	err := tx.QueryRow(ctx, `SELECT name, config #> '{local,quota}' FROM repositories WHERE id = $1`, repoID).
-		Scan(&res.Repository, &res.Limits)
+	var replica bool
+	err := tx.QueryRow(ctx, `SELECT name, config #> '{local,quota}', config #> '{local,replica}' IS NOT NULL
+		FROM repositories WHERE id = $1`, repoID).Scan(&res.Repository, &res.Limits, &replica)
+	if err == nil && replica && res.Limits != nil {
+		// A replica holds what its home accepted (ADR 0018): its usage is tracked and its soft limits warn, but a
+		// hard limit refusing a change would only leave it behind its home.
+		l := *res.Limits
+		l.HardBytes, l.HardArtifacts = 0, 0
+		res.Limits = &l
+	}
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && res.Limits.IsZero()) {
 		return QuotaResult{}, nil
 	}

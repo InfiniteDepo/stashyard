@@ -207,12 +207,14 @@ func (s *Store) idpWrite(ctx context.Context, changes []change) (int, error) {
 }
 
 // peerColumns are the sealed columns of replication_peers: the key this site presents to the peer, and the link
-// key sealed values cross sites with.
-var peerColumns = map[string]string{"sealed_key": "key", "sealed_link_key": "link key"}
+// key sealed values cross sites with, and the next one during a rotation.
+var peerColumns = map[string]string{"sealed_key": "key", "sealed_link_key": "link key",
+	"sealed_next_link_key": "next link key"}
 
 // peerPage reads the sealed keys of replication peers, a value for each column that is set.
 func (s *Store) peerPage(ctx context.Context, after int64, limit int) ([]value, int64, bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, coalesce(sealed_key, ''), coalesce(sealed_link_key, '')
+	rows, err := s.pool.Query(ctx, `SELECT id, name, coalesce(sealed_key, ''), coalesce(sealed_link_key, ''),
+			coalesce(sealed_next_link_key, '')
 		FROM replication_peers WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, 0, false, err
@@ -225,14 +227,16 @@ func (s *Store) peerPage(ctx context.Context, after int64, limit int) ([]value, 
 	)
 	for rows.Next() {
 		var (
-			id                 int64
-			name, key, linkKey string
+			id                       int64
+			name, key, linkKey, next string
 		)
-		if err := rows.Scan(&id, &name, &key, &linkKey); err != nil {
+		if err := rows.Scan(&id, &name, &key, &linkKey, &next); err != nil {
 			return nil, 0, false, err
 		}
 		last, seen = id, true
-		for _, v := range []struct{ col, sealed string }{{"sealed_key", key}, {"sealed_link_key", linkKey}} {
+		for _, v := range []struct{ col, sealed string }{
+			{"sealed_key", key}, {"sealed_link_key", linkKey}, {"sealed_next_link_key", next},
+		} {
 			if v.sealed != "" {
 				out = append(out, value{ref: fmt.Sprintf("replication peer %s: %s", name, peerColumns[v.col]),
 					sealed: v.sealed, id: id, path: []string{v.col}})

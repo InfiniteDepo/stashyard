@@ -174,6 +174,14 @@ func Known(name string) bool {
 	return ok
 }
 
+// Lookup returns the registered format of that name.
+func Lookup(name string) (Format, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	f, ok := registry[name]
+	return f, ok
+}
+
 // All returns the registered formats ordered by name.
 func All() []Format {
 	mu.RLock()

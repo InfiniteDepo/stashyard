@@ -90,6 +90,50 @@ type LocalConfig struct {
 	Quota *quota.Limits `json:"quota,omitempty"`
 	// Replication publishes the repository's changes to peer sites (docs/replication.md); nil means off.
 	Replication *Replication `json:"replication,omitempty"`
+	// Replica makes the repository a read-only replica of a repository whose home is a peer site
+	// (docs/replication.md); nil means the repository is its own home.
+	Replica *Replica `json:"replica,omitempty"`
+}
+
+// Replica makes a local repository a read-only copy of a repository at its home, a peer site, which this site pulls
+// from (ADR 0018). Users cannot write to it: the home is the only site that accepts writes.
+type Replica struct {
+	// Peer names the home site (stashyard admin replication peers), with its URL and the replication key to pull with.
+	Peer string `json:"peer"`
+	// Repository is the repository's name at the home; the replica's own name if empty.
+	Repository string `json:"repository,omitempty"`
+	// Include and Exclude are path patterns: only the paths an include pattern matches (all, without one) and no
+	// exclude pattern matches are replicated.
+	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+// HomeRepository is the repository's name at its home.
+func (r *Replica) HomeRepository(own string) string {
+	if r.Repository != "" {
+		return r.Repository
+	}
+	return own
+}
+
+func (r *Replica) validate() error {
+	if !PeerNameRE.MatchString(r.Peer) {
+		return invalid("local.replica.peer: %q must name a replication peer: 1-63 characters of a-z, 0-9 and '-'", r.Peer)
+	}
+	if r.Repository != "" && !nameRE.MatchString(r.Repository) {
+		return invalid("local.replica.repository: %q is not a repository name", r.Repository)
+	}
+	for _, p := range append(slices.Clone(r.Include), r.Exclude...) {
+		if p == "" || pathmatch.Validate(p) != nil {
+			return invalid("local.replica: include and exclude must be path patterns: %q", p)
+		}
+	}
+	return nil
+}
+
+// IsReplica reports whether the repository is a read-only replica of a repository whose home is a peer site.
+func (r *Repository) IsReplica() bool {
+	return r.Kind == Local && r.Local != nil && r.Local.Replica != nil
 }
 
 // Replication makes a local repository's changes available to peer sites (ADR 0018). This site is the
@@ -408,6 +452,15 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 				return err
 			}
 		}
+		if r.Local.Replica != nil {
+			if r.Local.Replication != nil && r.Local.Replication.Enabled {
+				return invalid("a replica (local.replica) cannot also be the home of replication (local.replication): " +
+					"only its home site writes it")
+			}
+			if err := r.Local.Replica.validate(); err != nil {
+				return err
+			}
+		}
 	case Remote:
 		if r.Remote == nil {
 			return invalid("remote repositories need a remote block with a url")
@@ -596,6 +649,11 @@ func (r *Repository) Clone() *Repository {
 			rep := *r.Local.Replication
 			rep.Peers = slices.Clone(r.Local.Replication.Peers)
 			l.Replication = &rep
+		}
+		if r.Local.Replica != nil {
+			rep := *r.Local.Replica
+			rep.Include, rep.Exclude = slices.Clone(rep.Include), slices.Clone(rep.Exclude)
+			l.Replica = &rep
 		}
 		c.Local = &l
 	}

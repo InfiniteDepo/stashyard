@@ -46,6 +46,11 @@ const SystemActor = "system:cleanup"
 // ErrNoPolicy means the repository has no cleanup policy to run.
 var ErrNoPolicy = fmt.Errorf("%w: the repository has no cleanup policy", httpx.ErrBadRequest)
 
+// ErrReplica means the repository is a replica: it holds what its home site holds, and cleanup runs there
+// (ADR 0018).
+var ErrReplica = fmt.Errorf("%w: cleanup does not run on a replica; its home site's cleanup deletes here too",
+	httpx.ErrConflict)
+
 func init() {
 	// A trashed artifact keeps its blob until it is restored or purged.
 	blob.ReferenceChecks = append(blob.ReferenceChecks, "EXISTS (SELECT 1 FROM trash WHERE blob_digest = $1)")
@@ -298,6 +303,9 @@ func UniqueKey(repoID int64) string { return "cleanup:" + strconv.FormatInt(repo
 
 // Enqueue queues a run of the repository's policy. queued is false if one is already queued or running.
 func (s *Service) Enqueue(ctx context.Context, q jobs.Querier, rp *repo.Repository, trigger, actor string) (id int64, queued bool, err error) {
+	if rp.IsReplica() {
+		return 0, false, ErrReplica
+	}
 	if rp.Cleanup == nil {
 		return 0, false, ErrNoPolicy
 	}
@@ -315,6 +323,9 @@ const batchSize = 500
 // Run applies the repository's policy now. Only one run per repository happens at a time across the cluster: if
 // another node is running it, Run returns (nil, nil).
 func (s *Service) Run(ctx context.Context, rp *repo.Repository, trigger, actor string) (*RunRecord, error) {
+	if rp.IsReplica() {
+		return nil, ErrReplica
+	}
 	if rp.Cleanup == nil || rp.Kind == repo.Virtual {
 		return nil, ErrNoPolicy
 	}
@@ -520,7 +531,7 @@ func (s *Service) Dispatch(ctx context.Context) error {
 	enabled := []int64{}
 	var errs []error
 	for _, rp := range all {
-		if rp.Cleanup == nil || !rp.Cleanup.Enabled || rp.Kind == repo.Virtual {
+		if rp.Cleanup == nil || !rp.Cleanup.Enabled || rp.Kind == repo.Virtual || rp.IsReplica() {
 			continue
 		}
 		enabled = append(enabled, rp.ID)

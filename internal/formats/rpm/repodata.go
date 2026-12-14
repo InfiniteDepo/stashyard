@@ -141,7 +141,7 @@ func (h *handler) collect(r *http.Request, rp *repo.Repository, dir string, dept
 // or kept from an earlier request with the same inputs.
 func (h *handler) generate(r *http.Request, rp *repo.Repository, dir string) (*genRepo, error) {
 	ctx := r.Context()
-	e, err := h.signingKey(rp)
+	e, err := h.signingKey(ctx, rp)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func (h *handler) repodata(w http.ResponseWriter, r *http.Request, rp *repo.Repo
 		return
 	}
 	if name == "repomd.xml.key" {
-		e, err := h.signingKey(rp)
+		e, err := h.signingKey(r.Context(), rp)
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -520,6 +520,13 @@ func (h *handler) repoDate(ctx context.Context, rp *repo.Repository, dir string,
 		return st, json.Unmarshal(b, &st) == nil, nil
 	}
 	created := rp.CreatedAt.Unix()
+	if rp.IsReplica() {
+		ss, _, err := h.replicaSeed(ctx, rp)
+		if err != nil {
+			return 0, err
+		}
+		created = ss.CreatedAt.Unix()
+	}
 	want := func(st dateState, ok bool) (int64, dateState, bool) {
 		now := time.Now().Unix()
 		if !filtered {
@@ -537,6 +544,14 @@ func (h *handler) repoDate(ctx context.Context, rp *repo.Repository, dir string,
 		return 0, err
 	}
 	d, _, write := want(st, ok)
+	if rp.IsReplica() {
+		// A replica writes no dates of its own: its home's replicate to it, so both sign the same repomd.xml. Until
+		// the home has stored one, the date is the replica's own.
+		if ok && !filtered {
+			return max(st.Date, created), nil
+		}
+		return d, nil
+	}
 	if !write {
 		return d, nil
 	}

@@ -67,6 +67,15 @@ func (Format) Name() string { return Name }
 // HiddenFolders implements format.Lister: listings show the pool, not a remote's cached dists files.
 func (Format) HiddenFolders() []string { return []string{"dists", dirMeta} }
 
+// SeedFile implements format.Seeder: a replica keeps its home's signing seed, to sign as its home does.
+func (Format) SeedFile() format.SealedFile { return format.SealedFile{Path: seedPath, Lock: seedLock} }
+
+// SealedFiles implements format.Sealer: the seed file a replica keeps is sealed with the secrets key.
+func (f Format) SealedFiles() []format.SealedFile { return []format.SealedFile{f.SeedFile()} }
+
+// seedLock names the lock under which a replica's seed file is written (and re-wrapped).
+func seedLock(repository string) []string { return []string{Name, "seed", repository} }
+
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
 	return &handler{svc: svc, dists: map[string]*distFiles{}, pools: map[int64]*poolIdx{}}

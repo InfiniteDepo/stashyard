@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	neturl "net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,6 +31,21 @@ type Peer struct {
 	Repositories []string `json:"repositories"`
 	// Cursors say how far the peer has read each repository's feed, when Get fills them in.
 	Cursors []Cursor `json:"cursors,omitempty"`
+	// URL is the peer's base URL, for the repositories replicated here whose home it is (local.replica).
+	URL string `json:"url,omitempty"`
+	// CertSHA256 pins the TLS certificate the peer's URL must present: the SHA-256 of its DER, in hex.
+	CertSHA256 string `json:"certSha256,omitempty"`
+	// HasKey says a replication key to pull from the peer is stored. It is sealed and never returned.
+	HasKey bool `json:"hasKey"`
+	// Replicas are the repositories here that replicate from the peer.
+	Replicas []string `json:"replicas"`
+	// HasLinkKey says this site holds a link key for the peer, and LinkKeyRotating that it also holds the next one
+	// (a rotation is under way). Link keys are sealed and never returned, except LinkKey once, when this site made it.
+	HasLinkKey      bool `json:"hasLinkKey"`
+	LinkKeyRotating bool `json:"linkKeyRotating"`
+	// LinkKey is a link key this site just made for the peer (creating it, or rotating), shown only in that response:
+	// enter it at the peer.
+	LinkKey string `json:"linkKey,omitempty"`
 }
 
 // Cursor is how far a peer has read one repository's feed.
@@ -42,36 +59,114 @@ type Cursor struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// PeerInput creates a peer.
+// PeerInput creates or replaces a peer.
 type PeerInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// URL, Key and CertSHA256 are for a peer that is the home of repositories replicated here: its base URL, the
+	// replication key (syr_...) it made for this site, and optionally the SHA-256 (hex) of the TLS certificate its
+	// URL must present. Replacing a peer without a key keeps the stored one while the URL stays the same.
+	URL        string `json:"url,omitempty"`
+	Key        string `json:"key,omitempty"`
+	CertSHA256 string `json:"certSha256,omitempty"`
+	// LinkKey is the link key the pair of sites shares (base64 of 32 bytes), as the other site showed it. Without
+	// one, creating a peer that has no url (one that replicates from this site) makes a link key and returns it once.
+	// Given for a peer that holds another link key, it becomes the next link key (a rotation).
+	LinkKey string `json:"linkKey,omitempty"`
+}
+
+var certRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// connection validates a peer's URL, key and pinned certificate and seals the key: the values to store.
+func (s *Service) connection(in *PeerInput) (url, cert, sealed *string, err error) {
+	in.CertSHA256 = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(in.CertSHA256), ":", ""))
+	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
+	if in.URL == "" {
+		if in.Key != "" || in.CertSHA256 != "" {
+			return nil, nil, nil, invalid("key and certSha256 need the peer's url")
+		}
+		return nil, nil, nil, nil
+	}
+	u, perr := neturl.Parse(in.URL)
+	switch {
+	case perr != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
+		return nil, nil, nil, invalid("url must be the peer's base URL, such as https://registry.example.org")
+	case u.Scheme != "https" && (u.Scheme != "http" || !s.opts.AllowInsecureHTTP):
+		return nil, nil, nil, invalid("url must be https (replication.allowInsecureHTTP allows http, for tests)")
+	}
+	if in.CertSHA256 != "" && !certRE.MatchString(in.CertSHA256) {
+		return nil, nil, nil, invalid("certSha256 must be the SHA-256 of the peer's certificate: 64 hex digits")
+	}
+	url = &in.URL
+	if in.CertSHA256 != "" {
+		cert = &in.CertSHA256
+	}
+	if in.Key != "" {
+		if !strings.HasPrefix(in.Key, iam.ReplicationKeyPrefix) || len(in.Key) > 256 || strings.ContainsAny(in.Key, " \r\n\t") {
+			return nil, nil, nil, invalid("key must be a replication key the peer made for this site (syr_...)")
+		}
+		box := s.repos.Box()
+		if !box.Enabled() {
+			return nil, nil, nil, invalid("storing a peer's replication key needs a secrets key (secrets.key)")
+		}
+		v, err := box.Seal(in.Key)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		sealed = &v
+	}
+	return url, cert, sealed, nil
 }
 
 const peerColumns = `p.id, p.name, p.description, p.created_by, p.created_at, p.last_contact_at,
 	ARRAY(SELECT r.name FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
 		AND r.config #>> '{local,replication,enabled}' = 'true'
-		AND coalesce(r.config #> '{local,replication,peers}', '[]'::jsonb) ? p.name ORDER BY r.name)`
+		AND coalesce(r.config #> '{local,replication,peers}', '[]'::jsonb) ? p.name ORDER BY r.name),
+	coalesce(p.url, ''), coalesce(p.cert_sha256, ''), p.sealed_key IS NOT NULL,
+	ARRAY(SELECT r.name FROM repositories r WHERE r.replication_home = p.id ORDER BY r.name),
+	p.sealed_link_key IS NOT NULL, p.sealed_next_link_key IS NOT NULL`
 
 func scanPeer(row pgx.Row) (*Peer, error) {
 	var p Peer
-	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedBy, &p.CreatedAt, &p.LastContact, &p.Repositories)
+	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedBy, &p.CreatedAt, &p.LastContact, &p.Repositories,
+		&p.URL, &p.CertSHA256, &p.HasKey, &p.Replicas, &p.HasLinkKey, &p.LinkKeyRotating)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w peer", ErrNotFound)
 	}
 	return &p, err
 }
 
-// CreatePeer adds a peer site.
+// CreatePeer adds a peer site. A peer without a url or link key (one that replicates from this site) gets a new link
+// key, returned once in Peer.LinkKey.
 func (s *Service) CreatePeer(ctx context.Context, in PeerInput, by string) (*Peer, error) {
+	return s.createPeer(ctx, in, by, true)
+}
+
+func (s *Service) createPeer(ctx context.Context, in PeerInput, by string, makeLinkKey bool) (*Peer, error) {
 	if !repo.PeerNameRE.MatchString(in.Name) {
 		return nil, invalid("a peer name is 1-63 characters of a-z, 0-9 and '-', starting with a letter or digit")
 	}
 	if len(in.Description) > 500 || strings.ContainsAny(in.Description, "\x00") {
 		return nil, invalid("description must be at most 500 characters")
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO replication_peers (name, description, created_by) VALUES ($1, $2, $3)`,
-		in.Name, in.Description, by)
+	url, cert, sealed, err := s.connection(&in)
+	if err != nil {
+		return nil, err
+	}
+	made := ""
+	if in.LinkKey == "" && url == nil && makeLinkKey {
+		made = newLinkKey()
+		in.LinkKey = made
+	}
+	var sealedLink *string
+	if in.LinkKey != "" {
+		if sealedLink, err = s.sealLinkKey(in.LinkKey); err != nil {
+			return nil, err
+		}
+	}
+	_, err = s.pool.Exec(ctx, `INSERT INTO replication_peers (name, description, created_by, url, cert_sha256, sealed_key,
+			sealed_link_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, in.Name, in.Description, by, url, cert, sealed, sealedLink)
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return nil, ErrExists
@@ -79,7 +174,167 @@ func (s *Service) CreatePeer(ctx context.Context, in PeerInput, by string) (*Pee
 	if err != nil {
 		return nil, err
 	}
-	return s.Peer(ctx, in.Name)
+	p, err := s.Peer(ctx, in.Name)
+	if p != nil {
+		p.LinkKey = made
+	}
+	return p, err
+}
+
+// sealLinkKey checks a link key as entered and seals it with the secrets key.
+func (s *Service) sealLinkKey(v string) (*string, error) {
+	k, err := parseLinkKey(v)
+	if err != nil {
+		return nil, err
+	}
+	box := s.repos.Box()
+	if !box.Enabled() {
+		return nil, invalid("storing a link key needs a secrets key (secrets.key)")
+	}
+	sealed, err := box.Seal(k)
+	if err != nil {
+		return nil, err
+	}
+	return &sealed, nil
+}
+
+// PutPeer creates the peer, or replaces its description and connection (URL, key, pinned certificate). A replacement
+// without a key keeps the stored key while the URL stays the same; one without a URL removes the connection, which
+// a peer that is the home of replicas here cannot lose. A link key is set as SetLinkKey does; a created peer without
+// one gets a new link key (returned once) only if makeLinkKey is set. It reports whether the peer was created.
+func (s *Service) PutPeer(ctx context.Context, in PeerInput, by string, makeLinkKey bool) (*Peer, bool, error) {
+	if _, err := s.Peer(ctx, in.Name); errors.Is(err, ErrNotFound) {
+		p, err := s.createPeer(ctx, in, by, makeLinkKey)
+		if !errors.Is(err, ErrExists) {
+			return p, err == nil, err
+		}
+	} else if err != nil {
+		return nil, false, err
+	}
+	if len(in.Description) > 500 || strings.ContainsAny(in.Description, "\x00") {
+		return nil, false, invalid("description must be at most 500 characters")
+	}
+	url, cert, sealed, err := s.connection(&in)
+	if err != nil {
+		return nil, false, err
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE replication_peers SET description = $2, cert_sha256 = $4, updated_at = now(),
+			sealed_key = CASE WHEN $5::text IS NOT NULL THEN $5 WHEN url IS NOT DISTINCT FROM $3 THEN sealed_key END,
+			url = $3
+		WHERE name = $1 AND ($3::text IS NOT NULL OR NOT EXISTS (
+			SELECT 1 FROM repositories r WHERE r.replication_home = replication_peers.id))`,
+		in.Name, in.Description, url, cert, sealed)
+	if err != nil {
+		return nil, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, false, fmt.Errorf("%w: peer %s is the home of repositories replicated here: it needs its url",
+			httpx.ErrConflict, in.Name)
+	}
+	if in.LinkKey != "" {
+		if _, _, err := s.SetLinkKey(ctx, in.Name, in.LinkKey); err != nil {
+			return nil, false, err
+		}
+	}
+	s.KickPuller()
+	p, err := s.Peer(ctx, in.Name)
+	return p, false, err
+}
+
+// Link key changes, as SetLinkKey, RotateLinkKey and FinishLinkKey report them.
+const (
+	LinkKeyUnchanged = "unchanged" // the peer holds the key already, as its current or next link key
+	LinkKeySet       = "set"       // the peer had no link key: the key is its link key
+	LinkKeyNext      = "next"      // the peer holds another link key: the key is its next one (a rotation)
+	LinkKeyFinished  = "finished"  // the next link key became the current one
+)
+
+// SetLinkKey stores a link key the other site showed: the peer's link key if it has none, else its next one. It
+// reports which (LinkKeyUnchanged when the peer holds the key already).
+func (s *Service) SetLinkKey(ctx context.Context, peer, key string) (string, *Peer, error) {
+	k, err := parseLinkKey(key)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.storeLinkKey(ctx, peer, k)
+}
+
+// RotateLinkKey makes a new link key for the peer and stores it as the next one (or as the link key, if the peer has
+// none); it returns the key, which is shown only here. This site keeps sealing with the current link key until
+// FinishLinkKey, so the peer can take the new key in the meantime: a replica tries the current key, then the next.
+func (s *Service) RotateLinkKey(ctx context.Context, peer string) (string, string, *Peer, error) {
+	k := newLinkKey()
+	change, p, err := s.storeLinkKey(ctx, peer, k)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return k, change, p, nil
+}
+
+func (s *Service) storeLinkKey(ctx context.Context, peer, key string) (string, *Peer, error) {
+	box := s.repos.Box()
+	if !box.Enabled() {
+		return "", nil, invalid("storing a link key needs a secrets key (secrets.key)")
+	}
+	var id int64
+	var cur, next string
+	err := s.pool.QueryRow(ctx, `SELECT id, coalesce(sealed_link_key, ''), coalesce(sealed_next_link_key, '')
+		FROM replication_peers WHERE name = $1`, peer).Scan(&id, &cur, &next)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, fmt.Errorf("%w peer", ErrNotFound)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	for _, sealed := range []string{cur, next} {
+		if sealed == "" {
+			continue
+		}
+		if v, err := box.Open(sealed); err == nil && v == key {
+			p, err := s.Peer(ctx, peer)
+			return LinkKeyUnchanged, p, err
+		}
+	}
+	sealed, err := box.Seal(key)
+	if err != nil {
+		return "", nil, err
+	}
+	change, col := LinkKeySet, "sealed_link_key"
+	if cur != "" {
+		change, col = LinkKeyNext, "sealed_next_link_key"
+	}
+	// The keys read must still be the stored ones, so two changes at once cannot both win.
+	tag, err := s.pool.Exec(ctx, `UPDATE replication_peers SET `+col+` = $2, updated_at = now()
+		WHERE id = $1 AND coalesce(sealed_link_key, '') = $3 AND coalesce(sealed_next_link_key, '') = $4`,
+		id, sealed, cur, next)
+	if err != nil {
+		return "", nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", nil, fmt.Errorf("%w: the link keys of peer %s changed meanwhile; try again", httpx.ErrConflict, peer)
+	}
+	s.KickPuller()
+	p, err := s.Peer(ctx, peer)
+	return change, p, err
+}
+
+// FinishLinkKey ends a rotation: the next link key becomes the current one, and the previous key is forgotten. At
+// the home, finish once every replica site holds the new key; a replica finishes by itself once the home seals with
+// the new key.
+func (s *Service) FinishLinkKey(ctx context.Context, peer string) (*Peer, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE replication_peers SET sealed_link_key = sealed_next_link_key,
+		sealed_next_link_key = NULL, updated_at = now() WHERE name = $1 AND sealed_next_link_key IS NOT NULL`, peer)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := s.Peer(ctx, peer); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: peer %s has no next link key: rotate first", httpx.ErrConflict, peer)
+	}
+	s.KickPuller()
+	return s.Peer(ctx, peer)
 }
 
 // Peers returns every peer, by name.
