@@ -77,6 +77,9 @@ auth:
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
+  scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
+    revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
+    tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
   ldap:                           # LDAP and Active Directory sign-in, see "LDAP and Active Directory" below
     url: ""                       # STASHYARD_LDAP_URL: ldap://host:389 or ldaps://host:636; empty turns LDAP off
     startTLS: false               # STASHYARD_LDAP_START_TLS
@@ -248,6 +251,9 @@ deleted, the next start re-creates or re-enables it with that password. To recov
 `stashyard admin reset-password <user>` on a machine with the node configuration; it works directly against the
 database.
 
+Usernames are 1-256 characters of `a-z`, `0-9`, `.`, `_`, `@`, `+` and `-`, starting with a letter or digit, for
+every kind of user, so email addresses work as usernames.
+
 Credentials, in every API and package client:
 
 - API keys (`sy_...`) as a bearer token, or as the password of HTTP basic auth with any username. Users create
@@ -341,6 +347,7 @@ auth:
       scopes: [openid, profile, email]    # default; add what your provider needs for group claims
       usernameClaim: preferred_username   # default; falls back to email
       groupsClaim: groups                 # default
+      scimUserNameClaim: ""               # default: usernameClaim; matches SCIM userName (docs/how-to/scim.md)
       refreshCheck: false                 # keep refresh tokens and check users hourly; see below
   saml:
     - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata
@@ -352,7 +359,11 @@ auth:
       emailAttribute: email
       nameAttribute: displayName
       groupsAttribute: groups
+      scimUserNameAttribute: ""           # default: the NameID; matches SCIM userName (docs/how-to/scim.md)
 ```
+
+The provider can also create, disable and delete users and groups ahead of sign-in through
+[SCIM provisioning](how-to/scim.md).
 
 ### Sign in with GitHub
 
@@ -448,14 +459,15 @@ A removed user cannot sign in again, but API keys do not go through the provider
   shorter limit to narrow that, or `0` to turn the limit off (not recommended). On upgrade, existing SSO and LDAP
   users count as confirmed at the upgrade, so no one's keys stop at once.
 
-**Remaining gap until SCIM.** For SAML providers, GitHub providers without `membershipCheck`, and OIDC providers
+**SCIM closes the gap.** For SAML providers, GitHub providers without `membershipCheck`, and OIDC providers
 without `refreshCheck` or without refresh tokens, Stashyard has no way to ask whether a user still exists. A removed
 user's keys keep working until the inactivity limit passes (or forever with the limit off), unless an admin
 disables the user. With `refreshCheck` or `membershipCheck`, a removal can take up to an hour to be noticed, plus,
-for OIDC, however long the provider keeps refresh tokens valid after a removal. SCIM provisioning (phase 2), where the provider tells Stashyard about removals as they happen, closes this
-gap. Until then, set `ssoInactivityLimit`, turn on `refreshCheck` where the provider supports it and `membershipCheck` for
-GitHub, and disable
-departing users in Stashyard as part of offboarding.
+for OIDC, however long the provider keeps refresh tokens valid after a removal. With
+[SCIM provisioning](how-to/scim.md) (OIDC and SAML providers), the provider tells Stashyard about a removal as it
+happens: the user's keys and sessions stop at once on every node. Without SCIM, set `ssoInactivityLimit`, turn on
+`refreshCheck` where the provider supports it and `membershipCheck` for GitHub, and disable departing users in
+Stashyard as part of offboarding.
 
 ## LDAP and Active Directory
 
