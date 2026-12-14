@@ -1248,7 +1248,7 @@ func (s *Service) openMaterial(ctx context.Context, row *replicaRow, uid string,
 		}
 		out := make([][]byte, len(doc.Material))
 		for i, m := range doc.Material {
-			if out[i], err = openLink(key, sealAAD(uid, m.Kind, m.Path, doc.Epoch), m.Sealed); err != nil {
+			if out[i], err = openLink(key, sealAAD(uid, m.Kind, m.Path, doc.Epoch, doc.identity()), m.Sealed); err != nil {
 				return nil, err
 			}
 		}

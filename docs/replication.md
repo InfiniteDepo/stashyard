@@ -160,7 +160,9 @@ apt, rpm and apk repositories sign their indexes with keys each site keeps seale
 copies its home's signing material, so its indexes are signed with the same keys and are byte for byte the
 home's: clients need to trust one key, whichever site they use. The material crosses sites sealed with AES-256-GCM
 under a key derived (HKDF-SHA256) from the pair's link key and the home's feed id, and bound to the repository, the
-value's place and the feed's epoch, so it cannot be replayed into another repository or feed. The replica seals it
+value's place, the feed's epoch and the repository's identity at the home (its id, name, format and creation time,
+which keys and their creation times derive from), so it cannot be replayed into another repository or feed, nor
+served with another identity. The replica seals it
 again with its own secrets key. Neither site learns the other's secrets key, and the link key itself never crosses
 the network.
 

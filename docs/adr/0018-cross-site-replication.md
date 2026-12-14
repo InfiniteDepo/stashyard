@@ -97,8 +97,9 @@ there):
   stores it sealed with its master key (`replication_peers.sealed_link_key`), rewrapped like other secrets, and it
   never crosses the wire. Purpose-specific subkeys derive from it with HKDF-SHA256: values are sealed with the
   subkey of info `stashyard/replication/v1/seal`, salted with the home's feed id, under AES-256-GCM with a random
-  nonce and additional data binding the repository's uid, the value's kind and path, and the feed's epoch, so a
-  value cannot be replayed into another repository, slot, feed or epoch. Rotation keeps a next key
+  nonce and additional data binding the repository's uid, the value's kind and path, the feed's epoch, and the
+  identity the replica takes with it (the home's repository id, name, format and creation time), so a value cannot
+  be replayed into another repository, slot, feed or epoch, nor served with another identity. Rotation keeps a next key
   (`sealed_next_link_key`) beside the current one: the home seals with the current key until the rotation is
   finished, and a replica tries the current key, then the next, making the next one current once it is the one
   that opens. A replica holding no fitting key stalls with an alert. Creations, rotations and finishes are audited.

@@ -34,6 +34,11 @@ type SigningDoc struct {
 	Material  []Material `json:"material"`
 }
 
+// identity is the home's identity of the repository the material is sealed with (sealAAD).
+func (d *SigningDoc) identity() homeIdentity {
+	return homeIdentity{ID: d.HomeID, Name: d.Repository.Name, Format: d.Format, CreatedAt: d.CreatedAt}
+}
+
 // Material is one sealed value of a repository's signing material.
 type Material struct {
 	// Kind is MaterialFile (the content of a sealed file at Path) or MaterialSeed (the signing seed).
@@ -92,7 +97,7 @@ func (s *Service) signingMaterial(ctx context.Context, c *call, g *grantedRepo, 
 		return nil, err
 	}
 	add := func(kind, path string, plain []byte) error {
-		sealed, err := sealLink(key, sealAAD(g.UID, kind, path, c.state.Epoch), plain)
+		sealed, err := sealLink(key, sealAAD(g.UID, kind, path, c.state.Epoch, doc.identity()), plain)
 		if err != nil {
 			return err
 		}

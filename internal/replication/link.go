@@ -12,6 +12,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // sealInfo is the HKDF info of the subkey that seals values crossing sites (signing material). It is versioned, and
@@ -65,12 +66,23 @@ func sealKey(linkKey, feedID string) ([]byte, error) {
 	return hkdf.Key(sha256.New, b, []byte(feedID), sealInfo, 32)
 }
 
-// sealAAD binds a sealed value to its repository, its kind and path, and the epoch of the feed it was served from,
-// so it cannot be replayed into another repository, slot or epoch. Each field is length-prefixed.
-func sealAAD(repoUID, kind, path string, epoch int64) []byte {
+// homeIdentity is what a replica takes from its home's signing document along with the sealed material, and derives
+// keys, their names and creation times from: it is bound to the material too, so it cannot be changed in transit.
+type homeIdentity struct {
+	ID        int64
+	Name      string
+	Format    string
+	CreatedAt time.Time
+}
+
+// sealAAD binds a sealed value to its repository, its kind and path, the epoch of the feed it was served from and
+// the home's identity of the repository, so it cannot be replayed into another repository, slot or epoch, nor served
+// with another identity. Each field is length-prefixed.
+func sealAAD(repoUID, kind, path string, epoch int64, home homeIdentity) []byte {
 	var b strings.Builder
 	b.WriteString(sealInfo)
-	for _, f := range []string{repoUID, kind, path, strconv.FormatInt(epoch, 10)} {
+	for _, f := range []string{repoUID, kind, path, strconv.FormatInt(epoch, 10), strconv.FormatInt(home.ID, 10),
+		home.Name, home.Format, home.CreatedAt.UTC().Format(time.RFC3339Nano)} {
 		b.WriteString("\x00" + strconv.Itoa(len(f)) + ":" + f)
 	}
 	return []byte(b.String())
