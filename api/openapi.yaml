@@ -817,6 +817,7 @@ paths:
                   peers: {type: array, items: {$ref: "#/components/schemas/ReplicationPeer"}}
                   pulling: {type: boolean, description: "The puller runs on the node that answered (on one node at a time)"}
                   replicas: {type: array, items: {$ref: "#/components/schemas/ReplicationReplica"}}
+                  homes: {type: array, items: {$ref: "#/components/schemas/ReplicationHome"}}
   /api/v1/replication/peers:
     get:
       summary: List peer sites (admin)
@@ -987,6 +988,191 @@ paths:
         "200": {description: Replica, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationReplica"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/replicas/{name}/promote:
+    post:
+      summary: Promote a replica to be the home of its repository (admin)
+      description: |
+        Without `force`, the home is asked first: its repository must be fenced (`POST .../homes/{name}/fence` at the
+        home), and this replica must have applied every change up to the fence; else 409 says what is missing. With
+        `force` (the home site is lost) the replica is promoted at once, and `warnings` say what to do once the old
+        home is back: demote it, which lists its writes this site never had as divergence. The promoted repository
+        is writable, grants `peers` (its old home by default) and its epoch is above every epoch seen of its home.
+        Refused (409) while a node of an earlier release serves. Audited (`replication.promote`).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force: {type: boolean, default: false, description: "Promote without asking the home: for a home site that is lost"}
+                peers: {type: array, items: {type: string}, description: "The peer sites the promoted repository grants; default: its old home"}
+      responses:
+        "200":
+          description: Promoted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repository: {type: string}
+                  oldHome: {type: string}
+                  cursor: {type: integer, format: int64, description: "The seq of the old home's feed applied here"}
+                  epoch: {type: integer, format: int64}
+                  forced: {type: boolean}
+                  warnings: {type: array, items: {type: string}}
+                  home: {$ref: "#/components/schemas/ReplicationHome"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/homes:
+    get:
+      summary: The repositories homed at this site that replicate, are fenced or were promoted here (admin)
+      responses:
+        "200":
+          description: Homes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  homes: {type: array, items: {$ref: "#/components/schemas/ReplicationHome"}}
+  /api/v1/replication/homes/{name}:
+    get:
+      summary: A repository homed at this site, as far as replication goes (admin)
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Home, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationHome"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/homes/{name}/fence:
+    post:
+      summary: Fence a repository homed here for the promotion of a replica elsewhere (admin)
+      description: |
+        The repository's epoch goes up by one and it accepts no change (403 at the door, 409 from a write already
+        under way); its feed carries the fence, so a replica knows when it has every change. Fencing a fenced
+        repository changes nothing. Refused (409) while a node of an earlier release serves. Audited
+        (`replication.fence`).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Fenced, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationHome"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/homes/{name}/unfence:
+    post:
+      summary: Make a fenced repository writable again, to abort a switchover (admin)
+      description: |
+        Only if no replica was promoted in its place, else two sites accept writes: it needs `force`, and is refused
+        (409) once a peer has presented a higher epoch for the repository. The epoch stays raised. Audited
+        (`replication.unfence`).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force: {type: boolean, description: Confirms that no replica was promoted}
+      responses:
+        "200": {description: Unfenced, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationHome"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/homes/{name}/demote:
+    post:
+      summary: Make a repository homed here a replica of the site promoted in its place (admin)
+      description: |
+        Fences the repository first if it is not. Its writes after the last seq `peer` acknowledged here are listed as
+        divergence (`unreplicated`: path, digest, seq) and parked: never overwritten, deleted or applied anywhere until
+        resolved (`POST /api/v1/replication/divergence/{id}/resolve`). Then it follows the new home from a snapshot.
+        Without a cursor of `peer` here, or with feed rows it had not read deleted by retention, the writes cannot all
+        be listed: refused (409) unless `force`. Audited (`replication.demote`).
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [peer]
+              properties:
+                peer: {type: string, description: The peer site promoted in this site's place}
+                repository: {type: string, description: "The repository's name there; default: the same"}
+                include: {type: array, items: {type: string}}
+                exclude: {type: array, items: {type: string}}
+                force: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Demoted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repository: {type: string}
+                  newHome: {type: string}
+                  unreplicated: {type: integer, format: int64, description: Writes listed as divergence}
+                  warnings: {type: array, items: {type: string}}
+                  replica: {$ref: "#/components/schemas/ReplicationReplica"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/divergence:
+    get:
+      summary: Divergence entries, by id (admin)
+      parameters:
+        - {name: repository, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [open, resolved, kept, all], default: open}}
+        - {name: reason, in: query, schema: {type: string}}
+        - {name: after, in: query, schema: {type: integer, format: int64}, description: The id to list after}
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
+      responses:
+        "200":
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries: {type: array, items: {$ref: "#/components/schemas/ReplicationDivergence"}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/divergence/{id}:
+    get:
+      summary: A divergence entry, with what the replica holds at its path now (admin)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        "200": {description: Entry, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationDivergence"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/divergence/{id}/resolve:
+    post:
+      summary: Resolve a divergence entry (admin)
+      description: |
+        `home` takes the home's version: the path converges to it at the next pull (a hold placed at the replica on it
+        is released); refused for a repository that is no longer a replica. `replica` keeps the replica's version: the
+        path is left as it is while the home holds what it held then, and follows the home's next change of it (upload
+        the version at the home to make it permanent). `discard` closes the entry; the path follows the home from its
+        next change or the next reconcile. A hold placed at the replica (`local_hold`) is resolved only with `home`.
+        Audited (`replication.divergence.resolve`).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolution]
+              properties:
+                resolution: {type: string, enum: [home, replica, discard]}
+      responses:
+        "200": {description: Resolved, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationDivergence"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /api/v1/replication/peers/{name}/keys/{id}:
     delete:
       summary: Revoke a peer's replication key (admin); it stops working at once
@@ -2261,6 +2447,7 @@ paths:
         - {name: feedId, in: query, schema: {type: string, format: uuid}, description: "The feed the peer follows: another than this site's answers 410 feed_changed"}
         - {name: last, in: query, schema: {type: integer, format: int64}, description: "The seq of the last event the peer applied in the repository, sent with fingerprint"}
         - {name: fingerprint, in: query, schema: {type: string}, description: "The fingerprint of that event: hex of the first 16 bytes of the SHA-256 of its path, '/', its digest. If this site holds another event at that seq (a database restored from a backup), it answers 410 cursor_mismatch"}
+        - {name: epoch, in: query, schema: {type: integer, format: int64}, description: "The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded (another site was promoted to be the repository's home)"}
       responses:
         "200": {description: Events, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationFeedPage"}}}}
         "400": {$ref: "#/components/responses/ReplicationError"}
@@ -2281,6 +2468,7 @@ paths:
         - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
         - {name: after, in: query, schema: {type: string}, description: "The last path of the previous page; empty for the first"}
         - {name: feedId, in: query, schema: {type: string, format: uuid}, description: "The feed of the first page: another than this site's answers 410 feed_changed, so a backfill stops early when the home's feed restarts"}
+        - {name: epoch, in: query, schema: {type: integer, format: int64}, description: "The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded"}
         - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 500}}
         - {name: include, in: query, schema: {type: array, items: {type: string}}}
         - {name: exclude, in: query, schema: {type: array, items: {type: string}}}
@@ -2407,7 +2595,7 @@ components:
               - type: object
                 properties:
                   error: {type: string}
-                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, cursor_mismatch, feed_changed, repository_replaced, not_found]}
+                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, cursor_mismatch, feed_changed, repository_replaced, epoch_superseded, not_found]}
     CreatedSCIMToken:
       description: The token, with its secret (shown only once)
       content:
@@ -2460,15 +2648,17 @@ components:
       properties:
         protocol: {type: integer, example: 1}
         feedId: {type: string, format: uuid, description: "The feed's identity: a cursor from another feed is never valid here"}
-        epoch: {type: integer, format: int64, description: Raised when the feed is fenced}
+        epoch: {type: integer, format: int64, description: "The feed's epoch; reserved (fencing raises the repository's epoch, not this one)"}
         head: {type: integer, format: int64, description: The last seq the feed has handed out}
     ReplicationRepositoryRef:
       type: object
       properties:
         name: {type: string}
         uid: {type: string, format: uuid, description: "Stable across renames and reuse of the name: a new repository of the same name has another uid"}
-        epoch: {type: integer, format: int64}
+        epoch: {type: integer, format: int64, description: "The repository's epoch: raised by a fence and by a promotion; a replica refuses a home below the highest it has seen"}
         deleted: {type: boolean, description: The repository no longer exists; only its remaining feed rows are served}
+        fenced: {type: boolean, description: The repository is fenced (read-only) for the promotion of a replica elsewhere}
+        fencedSeq: {type: integer, format: int64, description: "The seq of the fence's feed row, once stamped: a replica that has applied up to it holds every change"}
     ReplicationEvent:
       type: object
       properties:
@@ -2600,12 +2790,44 @@ components:
             properties:
               id: {type: integer, format: int64}
               path: {type: string}
-              reason: {type: string, enum: [local_hold, held, local_hold_released, in_release, digest_mismatch]}
+              reason: {type: string, enum: [local_hold, held, local_hold_released, in_release, digest_mismatch, unreplicated, recheck]}
               homeSeq: {type: integer, format: int64}
               homeDigest: {type: string}
               localDigest: {type: string}
               detectedAt: {type: string, format: date-time}
+        openDivergence: {type: integer, format: int64, description: Open divergence entries (the list shows the first 100)}
+        keptPaths: {type: integer, format: int64, description: "Paths whose replica version an administrator kept: they differ from the home until it changes them"}
+        homeEpoch: {type: integer, format: int64, description: "The epoch of the home's repository last seen; a home below it is refused"}
+        homeFencedSeq: {type: integer, format: int64, description: "Set while the home is fenced: the seq of its fence"}
+        promotable: {type: boolean, description: "The home is fenced and the replica has applied up to the fence: it can be promoted without force"}
         updatedAt: {type: string, format: date-time}
+    ReplicationHome:
+      type: object
+      properties:
+        repository: {type: string}
+        enabled: {type: boolean, description: The repository writes the replication feed}
+        peers: {type: array, items: {type: string}}
+        epoch: {type: integer, format: int64}
+        fencedAt: {type: string, format: date-time, description: Set while the repository is fenced (read-only)}
+        supersededEpoch: {type: integer, format: int64, description: "A higher epoch a peer presented: another site was promoted; demote this one"}
+        warning: {type: string}
+    ReplicationDivergence:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        repository: {type: string}
+        path: {type: string}
+        reason: {type: string, enum: [local_hold, held, local_hold_released, in_release, digest_mismatch, unreplicated, recheck]}
+        homeSeq: {type: integer, format: int64}
+        homeDigest: {type: string, description: "What the home holds at the path, as last seen; empty for nothing"}
+        localDigest: {type: string, description: What the replica held when the entry was made}
+        details: {type: object, additionalProperties: true}
+        detectedAt: {type: string, format: date-time}
+        resolvedAt: {type: string, format: date-time}
+        resolvedBy: {type: string}
+        resolution: {type: string, enum: [home, replica, discarded]}
+        kept: {type: boolean, description: The replica's version is kept (the home has not changed the path since)}
+        currentDigest: {type: string, description: "What the replica holds at the path now (single entries)"}
     ReplicationKey:
       type: object
       properties:
@@ -2748,6 +2970,7 @@ components:
         cleanup: {$ref: "#/components/schemas/CleanupPolicy"}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}
+        replicationFencedAt: {type: string, format: date-time, readOnly: true, description: "Set while the repository is fenced (read-only) for the promotion of a replica at another site (docs/replication.md)"}
     OverwriteRule:
       type: object
       required: [pattern, allow]
