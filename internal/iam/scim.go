@@ -244,6 +244,9 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 	res := &SCIMResult{}
 	var id int64
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockSCIMMatch(ctx, tx, sc.Source, key, in.ExternalID); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
 			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2
 				OR ($3 <> '' AND lower(external_id) = lower($3)))
@@ -386,8 +389,38 @@ func enableSCIMDisabled(ctx context.Context, tx pgx.Tx, id int64) error {
 // scimUserWhere selects the users a SCIM client sees: the ones its provider manages, except those it deleted.
 const scimUserWhere = " WHERE u.scim_provider = $1 AND u.scim_deleted_at IS NULL "
 
+// scimUserIDs maps SCIM user ids to user ids: the SCIM id of a user SCIM created that was merged into an existing
+// account at sign-in (mergeProvisioned) names that account. The order is kept.
+func scimUserIDs(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	rows, err := q.Query(ctx, `SELECT coalesce(a.user_id, x.id) FROM unnest($1::bigint[]) WITH ORDINALITY x (id, n)
+		LEFT JOIN scim_user_aliases a ON a.old_id = x.id ORDER BY x.n`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+func scimUserID(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, id int64) (int64, error) {
+	ids, err := scimUserIDs(ctx, q, []int64{id})
+	if err != nil {
+		return 0, err
+	}
+	return ids[0], nil
+}
+
 // SCIMGetUser returns a user the provider manages by id (the SCIM id).
 func (s *Store) SCIMGetUser(ctx context.Context, sc SCIMScope, id int64) (*User, error) {
+	id, err := scimUserID(ctx, s.pool, id)
+	if err != nil {
+		return nil, err
+	}
 	u, err := scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2", sc.Provider, id))
 	if errors.Is(err, ErrNotFound) {
 		return nil, errSCIMNotFound
@@ -476,6 +509,12 @@ func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in 
 	}
 	res := &SCIMResult{}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if id, err = scimUserID(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := lockSCIMMatch(ctx, tx, sc.Source, key, in.ExternalID); err != nil {
+			return err
+		}
 		var username, oldKey string
 		err := tx.QueryRow(ctx, `SELECT username, coalesce(idp_user_name, '') FROM users
 			WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL FOR UPDATE`, id, sc.Provider).Scan(&username, &oldKey)
@@ -530,8 +569,12 @@ func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in 
 func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SCIMResult, error) {
 	res := &SCIMResult{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if id, err = scimUserID(ctx, tx, id); err != nil {
+			return err
+		}
 		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL
+		err = tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL
 			FOR UPDATE`, id, sc.Provider).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errSCIMNotFound
@@ -819,6 +862,20 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, exte
 
 func setSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, id int64, ch SCIMGroupChange) error {
 	src := sc.membership()
+	var err error
+	if ch.Add, err = scimUserIDs(ctx, tx, ch.Add); err != nil {
+		return err
+	}
+	if ch.Remove, err = scimUserIDs(ctx, tx, ch.Remove); err != nil {
+		return err
+	}
+	if ch.Replace != nil && *ch.Replace != nil {
+		ids, err := scimUserIDs(ctx, tx, *ch.Replace)
+		if err != nil {
+			return err
+		}
+		ch.Replace = &ids
+	}
 	add := ch.Add
 	if ch.Replace != nil {
 		keep := *ch.Replace

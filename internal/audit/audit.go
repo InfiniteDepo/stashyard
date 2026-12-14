@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -55,6 +56,20 @@ func (l *Log) Record(ctx context.Context, e Entry) {
 		VALUES ($1, $2, $3, $4, $5, $6)`, e.Actor, e.Action, e.Target, e.IP, e.Success, e.Details); err != nil {
 		l.log.Error("write audit log", "err", err, "action", e.Action)
 	}
+}
+
+// RecordTx appends an entry in tx, so it commits or rolls back with the change it records. Unlike Record it returns
+// the error, which fails the change.
+func (l *Log) RecordTx(ctx context.Context, tx pgx.Tx, e Entry) error {
+	if e.Details == nil {
+		e.Details = map[string]any{}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_log (actor, action, target, ip, success, details)
+		VALUES ($1, $2, $3, $4, $5, $6)`, e.Actor, e.Action, e.Target, e.IP, e.Success, e.Details); err != nil {
+		return err
+	}
+	l.log.Info("audit", "actor", e.Actor, "action", e.Action, "target", e.Target, "ip", e.IP, "success", e.Success)
+	return nil
 }
 
 // Filter selects entries. Zero fields do not filter.

@@ -123,6 +123,14 @@ Some SAML identity providers send a persistent, opaque NameID (Keycloak, for exa
 If no account matches, the sign-in creates a new user as usual; if its username is taken by the provisioned
 account, the sign-in is refused.
 
+If SCIM created a user for someone who already had an account that its matching did not find (they signed in
+before Stashyard knew their name at the provider, and SCIM's `userName` differs from their username), their next
+sign-in merges the SCIM user into their account, if the SCIM user's `externalId` (or `userName`, as above) matches
+that sign-in: the SCIM user's group memberships, permissions and API keys move to the account, which SCIM manages
+from then on, and the SCIM user is removed. The identity provider can keep using the SCIM id it was given; the
+resource it returns has the account's id. If the SCIM user was disabled, the account is disabled too. A provider
+never has two live SCIM users with the same `userName`.
+
 ## Deactivation and deletion
 
 **`active=false`** (Entra ID: the user is unassigned, blocked or soft-deleted; Okta: the user is deactivated or
@@ -200,4 +208,5 @@ Set up SCIM after the upgrade has finished.
 ([Observability](../observability.md)). The audit log records every change a SCIM client makes, with the actor
 `scim:<provider>` and the token used: `user.create`, `scim.user.adopt`, `scim.user.restore`, `scim.user.update`,
 `user.disable`, `user.enable`, `scim.user.delete`, `group.create`, `group.update`, `group.delete` and
-`scim.group.unlink`.
+`scim.group.unlink`. A merge of a user SCIM created into an existing account at sign-in is audited as
+`scim.user.merge` by `system`.

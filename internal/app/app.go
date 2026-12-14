@@ -198,6 +198,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.IAM = iam.NewStore(pool, a.Bus)
 	a.IAM.OnUserDisabled(a.Webhooks.UserDisabledTx)
 	a.Audit = audit.New(pool, log)
+	a.IAM.OnAudit(func(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error {
+		return a.Audit.RecordTx(ctx, tx, audit.Entry{Actor: "system", Action: action, Target: target, Success: true,
+			Details: details})
+	})
 	a.Queue.Register(pruneJobKind, func(ctx context.Context, _ jobs.Job) error {
 		n, err := jobs.Prune(ctx, pool, 7*24*time.Hour)
 		if n > 0 {

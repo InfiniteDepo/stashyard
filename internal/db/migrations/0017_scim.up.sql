@@ -28,6 +28,19 @@ ALTER TABLE users
     ADD COLUMN scim_deleted_at  timestamptz;
 CREATE INDEX users_source_lower_external_id ON users (source, lower(external_id));
 CREATE INDEX users_idp_user_name ON users (source, idp_user_name) WHERE idp_user_name IS NOT NULL;
+-- At most one live SCIM user of a provider per name, so a sign-in never has two to choose between.
+CREATE UNIQUE INDEX users_scim_idp_user_name ON users (source, lower(idp_user_name))
+    WHERE scim_provider IS NOT NULL AND scim_deleted_at IS NULL;
+CREATE INDEX users_unbound_scim_external_id ON users (source, lower(scim_external_id))
+    WHERE scim_provider IS NOT NULL AND external_id IS NULL;
+-- A user SCIM created for someone who already had an account (whose name at sign-in SCIM's matching did not know)
+-- is merged into that account at their next sign-in, and removed. The identity provider keeps the SCIM id it was
+-- given: it names the account it was merged into.
+CREATE TABLE scim_user_aliases (
+    old_id  bigint PRIMARY KEY,
+    user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX scim_user_aliases_user ON scim_user_aliases (user_id);
 
 -- A key disabled with its owner by SCIM: it is refused until the owner is enabled again, and revoked for good once
 -- it has been disabled for auth.scim.revokeDisabledAfter.

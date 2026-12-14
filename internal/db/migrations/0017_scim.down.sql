@@ -13,6 +13,9 @@ ALTER TABLE groups DROP CONSTRAINT groups_scim_link, DROP COLUMN scim_provider, 
     DROP COLUMN scim_external_id, DROP COLUMN scim_created;
 DROP INDEX tokens_disabled_at;
 ALTER TABLE tokens DROP COLUMN disabled_at;
+DROP TABLE scim_user_aliases;
+DROP INDEX users_unbound_scim_external_id;
+DROP INDEX users_scim_idp_user_name;
 DROP INDEX users_idp_user_name;
 DROP INDEX users_source_lower_external_id;
 ALTER TABLE users DROP COLUMN scim_provider, DROP COLUMN scim_external_id, DROP COLUMN scim_user_name,

@@ -204,6 +204,102 @@ func TestSCIMAdoptsAndBinds(t *testing.T) {
 	}
 }
 
+// TestSCIMMergesIntoExistingUser: SCIM created a second account for someone who already had one (its userName did
+// not match the name Stashyard knew them by). Their next sign-in merges it into their account: memberships and keys
+// move over, the SCIM id keeps working and names their account, SCIM's disable carries over, and the merge is
+// audited. A provider has at most one live SCIM user per name.
+func TestSCIMMergesIntoExistingUser(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	var audits []string
+	s.OnAudit(func(_ context.Context, _ pgx.Tx, action, target string, details map[string]any) error {
+		audits = append(audits, action+" "+target+" "+details["merged"].(string))
+		return nil
+	})
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	real, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-1", Username: "jdoe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "john.doe@example.com", ExternalID: "OBJ-1"})
+	if err != nil || !ghost.Created {
+		t.Fatalf("create: %+v %v", ghost, err)
+	}
+	g, err := s.SCIMCreateGroup(ctx, corp, "Devs", "", []int64{ghost.User.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, "INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local}')",
+		g.Group.ID, real.ID); err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := s.CreateToken(ctx, ghost.User.ID, iam.NewToken{Name: "ci"}, iam.TokenPolicy{MaxLifetime: time.Hour,
+		DefaultLifetime: time.Hour}, iam.OriginAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-1", Username: "jdoe",
+		SubjectIDs: []string{"pairwise-1", "obj-1"}})
+	if err != nil || u.ID != real.ID || u.SCIM == nil || u.SCIM.Provider != "corp" {
+		t.Fatalf("sign-in: %+v %v", u, err)
+	}
+	if _, err := s.GetUserByID(ctx, ghost.User.ID); !errors.Is(err, iam.ErrNotFound) {
+		t.Errorf("the provisioned account is still there: %v", err)
+	}
+	if got, err := s.SCIMGetUser(ctx, corp, ghost.User.ID); err != nil || got.ID != real.ID {
+		t.Errorf("the old SCIM id: %+v %v", got, err)
+	}
+	if members, err := s.SCIMGetGroup(ctx, corp, g.Group.ID, true); err != nil || len(members.Members) != 1 ||
+		members.Members[0].ID != real.ID {
+		t.Errorf("SCIM members after the merge: %+v %v", members, err)
+	}
+	var sources []string
+	if err := s.Pool().QueryRow(ctx, "SELECT sources FROM group_members WHERE group_id = $1 AND user_id = $2",
+		g.Group.ID, real.ID).Scan(&sources); err != nil || !slices.Equal(sources, []string{"local", "scim:corp"}) {
+		t.Errorf("membership sources: %v %v", sources, err)
+	}
+	if _, owner, err := s.ResolveToken(ctx, key); err != nil || owner.ID != real.ID {
+		t.Errorf("the provisioned account's key: %+v %v", owner, err)
+	}
+	if !slices.Equal(audits, []string{"scim.user.merge jdoe john.doe@example.com"}) {
+		t.Errorf("audits = %v", audits)
+	}
+	// SCIM changes made through the old id reach the merged account; a later sign-in merges nothing more.
+	if r, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: "john.doe@example.com",
+		ExternalID: "OBJ-1", Active: ptr(false)}); err != nil || r.User.ID != real.ID || !r.User.Disabled {
+		t.Fatalf("deactivate by the old id: %+v %v", r, err)
+	}
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-1",
+		Username: "jdoe", SubjectIDs: []string{"pairwise-1", "obj-1"}}); err != nil || len(audits) != 1 {
+		t.Errorf("second sign-in: %v, audits %v", err, audits)
+	}
+
+	// Found by name (the SAML NameID), a SCIM-disabled account carries its disable over.
+	kay, err := s.CreateExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "opaque-9", Username: "kay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "kay@example.com", Active: ptr(false)})
+	if err != nil || !off.Created {
+		t.Fatalf("create: %+v %v", off, err)
+	}
+	u, err = s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "opaque-9", Username: "kay",
+		UserNameKey: "Kay@Example.com", SubjectIDs: []string{"opaque-9"}})
+	if err != nil || u.ID != kay.ID || !u.Disabled || u.SCIM == nil || u.SCIM.DisabledAt == nil {
+		t.Fatalf("merge of a disabled account: %+v %v", u, err)
+	}
+
+	// Two live SCIM users of a provider never share a name.
+	other, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "lou@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, "UPDATE users SET idp_user_name = 'kay@example.com' WHERE id = $1", other.User.ID); err == nil {
+		t.Error("two SCIM users of a provider share a name")
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {

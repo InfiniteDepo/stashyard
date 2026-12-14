@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,21 @@ type Store struct {
 	policyGen uint64
 	// userDisabled runs in the transaction that disables a user (webhooks).
 	userDisabled func(ctx context.Context, tx pgx.Tx, username string) error
+	// audit records, in the transaction of the change, what the system did on its own (not at a request's behest).
+	audit func(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error
+}
+
+// OnAudit sets f to record, in the transaction that makes it, a change the store makes on its own: a SCIM user merged
+// into an existing account at sign-in, an API key revoked by a job. Call it before serving.
+func (s *Store) OnAudit(f func(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error) {
+	s.audit = f
+}
+
+func (s *Store) record(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error {
+	if s.audit == nil {
+		return nil
+	}
+	return s.audit(ctx, tx, action, target, details)
 }
 
 // OnUserDisabled sets f to run in the transaction that disables an enabled user, so what it writes commits or
@@ -470,9 +487,17 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 	}
 	var userID int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockSCIMMatch(ctx, tx, id.Source, append([]string{id.UserNameKey}, id.SubjectIDs...)...); err != nil {
+			return err
+		}
+		var managed bool
 		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now(),
 			idp_confirmed_at = now(), idp_rejected_at = NULL
-			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
+			WHERE source = $1 AND external_id = $2 RETURNING id, scim_provider IS NOT NULL`,
+			id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID, &managed)
+		if err == nil && !managed {
+			err = s.mergeProvisioned(ctx, tx, userID, id)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			userID, err = bindProvisioned(ctx, tx, id)
 		}
@@ -543,6 +568,88 @@ func firstIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]int6
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// lockSCIMMatch takes, until the end of tx, a lock on each of the names and ids (lowercased) under which SCIM and
+// sign-ins of source find the same person: SCIM's creation of a user and a sign-in that would bind or merge them
+// run one after the other, so neither misses the other and creates a second account.
+func lockSCIMMatch(ctx context.Context, tx pgx.Tx, source string, keys ...string) error {
+	keys = lowerNonEmpty(keys)
+	slices.Sort(keys) // one order everywhere: no deadlocks
+	for _, k := range slices.Compact(keys) {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "scim-match:"+source+":"+k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergeProvisioned runs at the sign-in of an existing user (userID) whom SCIM does not manage. If SCIM created,
+// for the same person, a second account that has not signed in (SCIM's userName did not match the existing user's
+// name, which the provider had not told Stashyard before), that account is found as bindProvisioned would bind
+// it and merged into the existing user, which then is the one SCIM manages: its group memberships, permission
+// grants and API keys move over, its SCIM id becomes an alias of the user's, its disabled state carries over, and
+// it is deleted. The merge is audited.
+func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, id ExternalIdentity) error {
+	const unbound = `SELECT id FROM users WHERE source = $1 AND kind = 'user' AND external_id IS NULL
+		AND scim_provider IS NOT NULL AND scim_deleted_at IS NULL AND `
+	ids, err := firstIDs(ctx, tx, unbound+"lower(scim_external_id) = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
+		id.Source, lowerNonEmpty(id.SubjectIDs))
+	if err == nil && len(ids) == 0 && id.UserNameKey != "" {
+		ids, err = firstIDs(ctx, tx, unbound+"idp_user_name = $2 ORDER BY id LIMIT 2 FOR UPDATE", id.Source, id.UserNameKey)
+	}
+	if err != nil || len(ids) != 1 {
+		return err // none, or two to choose between: leave them to an admin
+	}
+	ghost := ids[0]
+	var (
+		name, provider, userName string
+		externalID, idpUserName  *string
+		disabled                 bool
+		scimDisabled             *time.Time
+	)
+	if err := tx.QueryRow(ctx, `SELECT username, scim_provider, coalesce(scim_user_name, ''), scim_external_id,
+		idp_user_name, disabled, scim_disabled_at FROM users WHERE id = $1`, ghost).
+		Scan(&name, &provider, &userName, &externalID, &idpUserName, &disabled, &scimDisabled); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`INSERT INTO group_members (group_id, user_id, sources) SELECT group_id, $2, sources FROM group_members
+			WHERE user_id = $1 ON CONFLICT (group_id, user_id) DO UPDATE
+			SET sources = ARRAY(SELECT DISTINCT unnest(group_members.sources || excluded.sources) ORDER BY 1)`,
+		`INSERT INTO permission_grants (target_id, user_id, actions) SELECT target_id, $2, actions FROM permission_grants
+			WHERE user_id = $1 ON CONFLICT (target_id, user_id) WHERE user_id IS NOT NULL DO UPDATE
+			SET actions = ARRAY(SELECT DISTINCT unnest(permission_grants.actions || excluded.actions) ORDER BY 1)`,
+		"UPDATE tokens SET user_id = $2 WHERE user_id = $1",
+		"UPDATE scim_user_aliases SET user_id = $2 WHERE user_id = $1",
+		"INSERT INTO scim_user_aliases (old_id, user_id) VALUES ($1, $2)",
+		"DELETE FROM users WHERE id = $1 AND id <> $2",
+	} {
+		if _, err := tx.Exec(ctx, q, ghost, userID); err != nil {
+			return fmt.Errorf("merge provisioned user %s: %w", name, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET scim_provider = $2, scim_user_name = $3, scim_external_id = $4,
+		idp_user_name = $5, updated_at = now() WHERE id = $1`, userID, provider, userName, externalID, idpUserName); err != nil {
+		return err
+	}
+	res := &SCIMResult{}
+	if disabled {
+		if err := s.applyActive(ctx, tx, userID, false, res); err != nil {
+			return err
+		}
+		if scimDisabled == nil { // an admin's disable stays an admin's
+			if _, err := tx.Exec(ctx, "UPDATE users SET scim_disabled_at = NULL WHERE id = $1", userID); err != nil {
+				return err
+			}
+		}
+	}
+	var into string
+	if err := tx.QueryRow(ctx, "SELECT username FROM users WHERE id = $1", userID).Scan(&into); err != nil {
+		return err
+	}
+	return s.record(ctx, tx, "scim.user.merge", into, map[string]any{"provider": provider, "merged": name,
+		"scimId": strconv.FormatInt(ghost, 10), "userName": userName, "disabled": res.Disabled})
 }
 
 // lowerNonEmpty returns the non-empty values of ids, lowercased.
