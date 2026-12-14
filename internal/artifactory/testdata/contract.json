@@ -1,0 +1,13 @@
+{
+  "comment": "Response shapes of JFrog Artifactory's public REST API documentation (Get Repositories, Repository Configuration, the error schema) and of jfrog-client-go (api/system/version, api/v1/uploads/config), written by hand with placeholder data only (ADR 0020, Test plan).",
+  "error": {"errors": [{"status": 404, "message": "repository not found"}]},
+  "version": {"version": "7.90.0", "revision": "stashyard-dev", "addons": [], "license": ""},
+  "uploadsConfig": {"supported": false},
+  "repositories": [
+    {"key": "libs-release-local", "type": "LOCAL", "description": "Local repository for in-house libraries", "url": "https://registry.example.org/artifactory/libs-release-local", "packageType": "Maven"},
+    {"key": "npm-remote", "type": "REMOTE", "description": "", "url": "https://registry.example.org/artifactory/npm-remote", "packageType": "Npm"}
+  ],
+  "localConfig": {"key": "libs-release-local", "rclass": "local", "packageType": "maven", "description": "Local repository for in-house libraries"},
+  "remoteConfig": {"key": "npm-remote", "rclass": "remote", "packageType": "npm", "description": "", "url": "https://registry.example.org/npm"},
+  "virtualConfig": {"key": "libs-virtual", "rclass": "virtual", "packageType": "maven", "description": "", "repositories": ["libs-release-local", "npm-remote"], "defaultDeploymentRepo": "libs-release-local"}
+}

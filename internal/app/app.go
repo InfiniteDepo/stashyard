@@ -22,6 +22,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/api"
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/artifactory"
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/blob"
@@ -487,9 +488,22 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	a.Bus.Subscribe(repo.Topic, func(string) { services.ForgetRepositories() })
 	format.Mount(a.Server.Mux(), services)
+	if cfg.Artifactory.Enabled {
+		// Off, nothing under /artifactory is routed (ADR 0020): the generic 404, and none of its code runs.
+		art := artifactory.New(artifactory.Options{Repos: a.Repos, Auth: a.Auth, PublicURL: cfg.Server.PublicURL,
+			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log})
+		art.Register(a.Server.Mux())
+		a.Repos.SetNameCheck(art.CheckName)
+	}
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
 			return nil, err
+		}
+	}
+	if cfg.Artifactory.Enabled {
+		// After the config-as-code file, which may create the repositories the aliases name.
+		if err := artifactory.CheckRepositories(ctx, a.Repos, cfg.Artifactory.Aliases); err != nil {
+			return nil, fmt.Errorf("artifactory.enabled: %w", err)
 		}
 	}
 	ok = true

@@ -43,6 +43,9 @@ var (
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
+// ValidName reports whether s is a valid repository name.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
 // Repository is a repository definition. Exactly one of Local, Remote and Virtual is set, matching Kind.
 type Repository struct {
 	ID          int64  `json:"-"`

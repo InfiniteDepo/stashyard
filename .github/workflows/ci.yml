@@ -462,6 +462,7 @@ jobs:
         run: $COMPOSE up -d --build --wait
         env:
           STASHYARD_OSV_URL: ""
+          STASHYARD_ARTIFACTORY_ENABLED: "true"
       - name: Registry tests
         run: test/registry/run.sh
       - name: Podman client tests (podman login, build, push, pull)
@@ -534,6 +535,8 @@ jobs:
         run: test/clients/vagrant.sh
       - name: Set me up snippets (every format, run as the portal shows them with the real clients)
         run: test/clients/snippets.sh
+      - name: JFrog CLI tests (jf c add, jf rt ping)
+        run: test/clients/jfrog.sh
       - name: Compose logs
         if: failure()
         run: $COMPOSE logs --no-color

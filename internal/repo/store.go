@@ -36,7 +36,16 @@ type Store struct {
 	cache       *cache.Cache[*Repository]
 	formatKnown func(string) bool
 	changed     ChangeHook
+	nameCheck   NameCheck
 }
+
+// NameCheck sees every repository about to be created, in the transaction that creates it, and refuses a name that
+// would clash with another way of naming repositories (the Artifactory-compatible API's aliases and <remote>-cache
+// names) with an error wrapping ErrInvalid.
+type NameCheck func(ctx context.Context, tx pgx.Tx, r *Repository) error
+
+// SetNameCheck sets the check of new repositories' names. Call it before serving.
+func (s *Store) SetNameCheck(c NameCheck) { s.nameCheck = c }
 
 // ChangeHook sees every created, updated and deleted repository in the transaction that changes it (before the row
 // is deleted, for a delete), so what it writes commits or rolls back with the change. An error rolls the change back.
@@ -214,6 +223,11 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if s.nameCheck != nil {
+			if err := s.nameCheck(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		cfg, _ := json.Marshal(r.toStored())
 		err := tx.QueryRow(ctx, `INSERT INTO repositories (name, format, kind, description, config)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id`, r.Name, r.Format, r.Kind, r.Description, cfg).Scan(&r.ID)
