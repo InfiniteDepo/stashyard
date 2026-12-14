@@ -114,6 +114,21 @@ func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 	return r.Clone(), nil
 }
 
+// GetByID returns a repository by id.
+func (s *Store) GetByID(ctx context.Context, id int64) (*Repository, error) {
+	var name string
+	err := db.Retry(ctx, s.pool, func() error {
+		return s.pool.QueryRow(ctx, "SELECT name FROM repositories WHERE id = $1", id).Scan(&name)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: id %d", ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, name)
+}
+
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)

@@ -5,7 +5,9 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // Maven checksums
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -429,6 +431,72 @@ func TestReplicationPullKeyAfterBackfill(t *testing.T) {
 			return a.code == 200 && b.code == 200 && bytes.Equal(a.body, b.body),
 				fmt.Sprintf("home %d, replica %d %.300s", a.code, b.code, b.body)
 		})
+	}
+}
+
+// TestReplicaDownloadsRecordNothing: what a download derives from a stored artifact (an apt package's URL, Maven
+// checksums) is recorded at the home, never at a replica, whose artifacts replication alone writes.
+func TestReplicaDownloadsRecordNothing(t *testing.T) {
+	ctx := context.Background()
+	home := cluster(t, 1)[0]
+	replica := replicaSite(t)
+	h, r := home.url, replica.url
+	repl := `"local":{"replication":{"enabled":true,"peers":["dr"]}}`
+	createRepo(t, h, `{"name":"debs","format":"apt","kind":"local","anonymousRead":true,`+repl+`}`)
+	createRepo(t, h, `{"name":"jars","format":"maven","kind":"local","anonymousRead":true,`+repl+`}`)
+	mustDo(t, 201, "PUT", h+"/apt/debs/upload/stable/main/hello_1.0_amd64.deb",
+		string(makeDeb(t, "hello", "1.0", "amd64", "home")), admin)
+	const jar = "org/example/lib/1.0/lib-1.0.jar"
+	mustDo(t, 201, "PUT", h+"/maven/jars/"+jar, "the jar", admin)
+	pairSites(t, h, r, "")
+	for n, f := range map[string]string{"debs": "apt", "jars": "maven"} {
+		createRepo(t, r, `{"name":"mirror-`+n+`","format":"`+f+`","kind":"local","anonymousRead":true,
+			"local":{"replica":{"peer":"home","repository":"`+n+`"}}}`)
+		waitUntil(t, n+" live", func() (bool, string) {
+			st := getReplica(t, r, "mirror-"+n)
+			return st.State == "live" && st.LastError == "" && st.LagEvents == 0, fmt.Sprintf("%+v", st)
+		})
+	}
+	var deb string
+	if err := replica.app.Pool.QueryRow(ctx, `SELECT a.path FROM artifacts a JOIN repositories r ON r.id = a.repository_id
+		WHERE r.name = 'mirror-debs' AND a.path LIKE '%.deb'`).Scan(&deb); err != nil {
+		t.Fatal(err)
+	}
+	// As stored before the package URL or the checksums were recorded with an artifact.
+	for _, q := range []string{
+		`UPDATE artifacts SET purl = NULL WHERE path = $1`,
+		`UPDATE artifacts SET metadata = metadata - 'md5' - 'sha1' - 'sha512' WHERE path = $1`,
+	} {
+		for _, p := range []string{deb, jar} {
+			if _, err := replica.app.Pool.Exec(ctx, q, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mustDo(t, 200, "GET", r+"/apt/mirror-debs/"+deb, "", nil)
+	sum := sha1.Sum([]byte("the jar")) //nolint:gosec // Maven's checksum
+	if b := mustDo(t, 200, "GET", r+"/maven/mirror-jars/"+jar+".sha1", "", nil).body; string(b) != hex.EncodeToString(sum[:]) {
+		t.Errorf("sha1 at the replica = %q", b)
+	}
+	var purl *string
+	var sums int
+	if err := replica.app.Pool.QueryRow(ctx, `SELECT (SELECT purl FROM artifacts WHERE path = $1),
+		(SELECT count(*) FROM artifacts WHERE path = $2 AND metadata ? 'sha1')::int`, deb, jar).Scan(&purl, &sums); err != nil {
+		t.Fatal(err)
+	}
+	if purl != nil || sums != 0 {
+		t.Errorf("a download at the replica wrote its artifacts: purl recorded %v, checksums recorded %d", purl != nil, sums)
+	}
+	// At the home, the same downloads record what they derive.
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE artifacts SET purl = NULL WHERE path = $1`, deb); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 200, "GET", h+"/apt/debs/"+deb, "", nil)
+	if err := home.app.Pool.QueryRow(ctx, `SELECT purl FROM artifacts WHERE path = $1`, deb).Scan(&purl); err != nil {
+		t.Fatal(err)
+	}
+	if purl == nil {
+		t.Error("the home recorded no package URL")
 	}
 }
 
