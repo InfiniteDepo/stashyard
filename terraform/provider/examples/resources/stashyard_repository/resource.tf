@@ -55,3 +55,30 @@ resource "stashyard_repository" "npm" {
     default_deploy = stashyard_repository.npm_local.name
   }
 }
+
+# Cross-site replication: at the home site, a repository published to the peer site dr-west...
+resource "stashyard_repository" "libs" {
+  name   = "libs"
+  format = "generic"
+  type   = "local"
+  local = {
+    replication = { enabled = true, peers = ["dr-west"] }
+  }
+}
+
+# ...and at dr-west, its read-only replica, pulled from the peer hq (the home site, as dr-west names it). The
+# description and the upload settings are copied from the home: leave them out.
+provider "stashyard" {
+  alias = "dr_west"
+  url   = "https://dr-west.example.org"
+}
+
+resource "stashyard_repository" "libs_replica" {
+  provider = stashyard.dr_west
+  name     = "libs"
+  format   = "generic"
+  type     = "local"
+  local = {
+    replica = { peer = "hq", include = ["releases/**"] }
+  }
+}

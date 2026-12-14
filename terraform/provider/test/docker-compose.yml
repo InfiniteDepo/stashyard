@@ -44,6 +44,8 @@ services:
       STASHYARD_OSV_URL: ""
       STASHYARD_TRIVY_PATH: ""
       STASHYARD_SHUTDOWN_TIMEOUT: 5s
+      # A replica test replicates a home on this node from this node, through a peer whose url is http.
+      STASHYARD_REPLICATION_ALLOW_INSECURE_HTTP: "true"
     tmpfs:
       - /data:mode=1777
     ports:

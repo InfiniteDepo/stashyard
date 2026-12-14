@@ -10,8 +10,8 @@ sites, each with its own database and storage. The design is in
 
 ## Enable replication on a repository
 
-Replication is set per local repository, in the API, the portal's JSON definition or config-as-code. `peers` names
-the peer sites that may replicate it:
+Replication is set per local repository, in the API, the portal's JSON definition, config-as-code or the
+[Terraform provider](terraform-provider.md). `peers` names the peer sites that may replicate it:
 
 ```yaml
 repositories:

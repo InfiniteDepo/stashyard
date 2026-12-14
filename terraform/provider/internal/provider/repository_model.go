@@ -35,6 +35,22 @@ type localModel struct {
 	Distribution   types.String         `tfsdk:"distribution"`
 	Quota          *quotaModel          `tfsdk:"quota"`
 	ExportTargets  []exportTargetModel  `tfsdk:"export_targets"`
+	Replication    *replicationModel    `tfsdk:"replication"`
+	Replica        *replicaModel        `tfsdk:"replica"`
+}
+
+// replicationModel publishes a local repository's changes to peer sites, this site being its home.
+type replicationModel struct {
+	Enabled types.Bool `tfsdk:"enabled"`
+	Peers   types.Set  `tfsdk:"peers"`
+}
+
+// replicaModel makes a local repository a read-only replica of a repository at a peer site, its home.
+type replicaModel struct {
+	Peer       types.String `tfsdk:"peer"`
+	Repository types.String `tfsdk:"repository"`
+	Include    types.List   `tfsdk:"include"`
+	Exclude    types.List   `tfsdk:"exclude"`
 }
 
 type overwriteRuleModel struct {
@@ -178,6 +194,18 @@ func (m *repositoryModel) toAPI(ctx context.Context, prior *repositoryModel, dia
 				targets[i] = t.toAPI(findExportTarget(priorTargets, t.Name.ValueString()))
 			}
 			out.ExportTargets = &targets
+		}
+		if rp := l.Replication; rp != nil {
+			o := ensure(&out.Replication)
+			o.Enabled = boolPtr(rp.Enabled)
+			o.Peers = stringsOf(ctx, rp.Peers, diags)
+		}
+		if rc := l.Replica; rc != nil {
+			o := ensure(&out.Replica)
+			o.Peer = rc.Peer.ValueString()
+			o.Repository = strPtr(rc.Repository)
+			o.Include = stringsOf(ctx, rc.Include, diags)
+			o.Exclude = stringsOf(ctx, rc.Exclude, diags)
 		}
 	}
 	if rm := m.Remote; rm != nil {
@@ -411,6 +439,23 @@ func repositoryFromAPI(r *apimodel.Repository, prior *repositoryModel) repositor
 		} else if p.ExportTargets != nil {
 			out.ExportTargets = []exportTargetModel{}
 		}
+		// The server keeps the block, off and without peers included, as it was set; an empty set of peers and none
+		// are the same (the schema's defaults normalise the configuration the same way).
+		if rp := l.Replication; rp != nil {
+			out.Replication = &replicationModel{Enabled: types.BoolValue(deref(rp.Enabled)), Peers: setOf(deref(rp.Peers))}
+		}
+		if rc := l.Replica; rc != nil {
+			pr := p.Replica
+			if pr == nil {
+				pr = &replicaModel{}
+			}
+			out.Replica = &replicaModel{
+				Peer:       types.StringValue(rc.Peer),
+				Repository: optString(pr.Repository, rc.Repository, nil),
+				Include:    optList(pr.Include, rc.Include),
+				Exclude:    optList(pr.Exclude, rc.Exclude),
+			}
+		}
 		if prior.Local != nil || !out.isZero() {
 			m.Local = out
 		}
@@ -486,7 +531,8 @@ func allZero(q *quotaModel) bool {
 
 func (l *localModel) isZero() bool {
 	return l.AllowOverwrite.IsNull() && l.MaxUploadSize.IsNull() && l.VersionPolicy.IsNull() &&
-		l.Distribution.IsNull() && l.OverwriteRules == nil && l.Quota == nil && l.ExportTargets == nil
+		l.Distribution.IsNull() && l.OverwriteRules == nil && l.Quota == nil && l.ExportTargets == nil &&
+		l.Replication == nil && l.Replica == nil
 }
 
 func exportTargetFromAPI(t apimodel.ExportTarget, prior *exportTargetModel) exportTargetModel {
