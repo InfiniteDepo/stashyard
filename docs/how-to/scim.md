@@ -167,6 +167,21 @@ by `externalId` without waiting for another sign-in, which someone who works onl
 `POST` with that `externalId` adopts their account, and a `PATCH` that gives a provisioned user that
 `externalId` merges it into their account at once. `active=false` and `DELETE` then reach the account and its keys.
 
+Users whose last sign-in predates the upgrade to this version, or happened on a node still running the previous
+release, have no recorded ids yet. Until they sign in again, SCIM can find them only by `userName` (and the
+`externalId` if it equals their sign-in's subject), so a provider that sends another `userName` creates a second,
+provisioned user for them, whose `active=false` and `DELETE` do not reach their account or its API keys. To close
+that gap:
+
+- ask those users to sign in once after the upgrade has finished (`lastLoginAt` in the users API shows who has
+  not): the sign-in records their ids, and merges a second user SCIM created meanwhile into their account;
+- set `scimUserNameClaim` (OIDC) or `scimUserNameAttribute` (SAML) to a claim holding SCIM's `userName`: a
+  sign-in then also matches by name, so it merges that second user even when the provider's `externalId` is no
+  id its sign-ins carry.
+
+A user whose username here is SCIM's `userName` needs neither: SCIM finds them by it. Until the others have signed
+in, check the users the provider provisions for duplicates of existing accounts.
+
 ## Deactivation and deletion
 
 **`active=false`** (Entra ID: the user is unassigned, blocked or soft-deleted; Okta: the user is deactivated or
@@ -252,6 +267,8 @@ running while it is applied. Until every node runs this release:
 - removing a group member on an older node removes a membership that only SCIM gave; the provider adds it back
   when it next sends the group. This fails closed: no one gains access. A membership with other sources too keeps
   them;
+- a sign-in on an older node does not record the ids SCIM finds key-only users by (see
+  [Matching SCIM users to sign-ins](#matching-scim-users-to-sign-ins)): ask users to sign in once more after the upgrade has finished;
 - a sign-in on an older node does not record its group claims on a membership SCIM already gave (the row exists,
   and the older node's insert does nothing): the member stays, through SCIM, and the next sign-in on an upgraded
   node records the claims.
