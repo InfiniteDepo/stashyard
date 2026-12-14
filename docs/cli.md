@@ -145,7 +145,18 @@ Commands (through the REST API, as the signed-in user or -token):
   scim unlink-group <group>
   replication status              The replication feed, and how far each peer site has read it (docs/replication.md)
   replication peers | get-peer <name> | delete-peer <name>   Peer sites replicating repositories homed here
-  replication create-peer <name> [-description d]
+  replication create-peer <name> [-description d] [-peer-url u -key-file f [-cert-sha256 h]] [-link-key-file f]
+                                  A peer replicating from here gets a link key, printed once: enter it at the peer.
+                                  For a peer this site replicates from, give its url, the replication key it made
+                                  for this site, and the link key it showed
+  replication update-peer <name> [-description d] [-peer-url u] [-key-file f] [-cert-sha256 h] [-link-key-file f]
+                                  Change what is given; -peer-url "" removes the connection
+  replication link-key <peer> [-link-key-file f]   Without a file: make a new link key (the next one, if the peer
+                                  has one) and print it once; with: store the key the peer showed
+  replication finish-link-key <peer>   End a rotation: the next link key becomes the current one
+  replication replicas | get-replica <repository>   Repositories replicated here from their home sites
+  replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
+                                  replica now; stop or start pulling
   replication keys <peer>         A peer's replication keys
   replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
   replication revoke-key <peer> <id>
@@ -197,8 +208,10 @@ $ stashyard admin users list -h
     	vuln exceptions create: comma-separated advisory ids, or *
   -all
     	cleanup trash restore: restore every entry
+  -cert-sha256 string
+    	replication create-peer, update-peer: SHA-256 (hex) of the TLS certificate the peer's url must present
   -description string
-    	groups put, replication create-peer: description
+    	groups put, replication create-peer, update-peer: description
   -digest string
     	vuln exceptions create: artifact digest instead of a package
   -display-name string
@@ -225,8 +238,12 @@ $ stashyard admin users list -h
     	audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx
   -ids string
     	cleanup trash: comma-separated trash entry ids
+  -key-file string
+    	replication create-peer, update-peer: file with the replication key (syr_...) the peer made for this site
   -limit int
     	cleanup preview: list at most this many artifacts
+  -link-key-file string
+    	replication create-peer, update-peer, link-key: file with the link key the peer showed
   -members string
     	groups put: comma-separated usernames
   -name string
@@ -243,6 +260,8 @@ $ stashyard admin users list -h
     	users create: read the password from stdin
   -path string
     	vuln sbom: only this artifact
+  -peer-url string
+    	replication create-peer, update-peer: the base URL of a peer this site replicates from
   -prefix string
     	cleanup trash: only paths under this prefix
   -provider string

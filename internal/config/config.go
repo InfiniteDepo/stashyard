@@ -392,11 +392,35 @@ type Webhooks struct {
 	AllowInsecureHTTP bool `yaml:"allowInsecureHTTP"`
 }
 
-// Replication configures the replication feed of the repositories this site is the home of.
+// Replication configures the replication feed of the repositories this site is the home of, and the puller of the
+// repositories it replicates from peer sites (local.replica).
 type Replication struct {
 	// FeedRetention is how long a feed row stays when a peer it names has not read it. A peer that falls further
 	// behind resyncs from a snapshot.
 	FeedRetention time.Duration `yaml:"feedRetention"`
+	// PullInterval is how often the puller asks each home for new events when it is caught up.
+	PullInterval time.Duration `yaml:"pullInterval"`
+	// MaxBackoff bounds the wait between failed pulls of a replica; after StallAfter failures in a row it shows as
+	// stalled (and keeps retrying).
+	MaxBackoff time.Duration `yaml:"maxBackoff"`
+	StallAfter int           `yaml:"stallAfter"`
+	// ReconcileInterval is how often each replica compares itself with its home's snapshot and repairs what differs;
+	// 0 turns the reconcile off.
+	ReconcileInterval time.Duration `yaml:"reconcileInterval"`
+	// AutoResync starts a replica again from a snapshot when its home refuses its cursor (410: the feed restarted, the
+	// cursor expired, the repository was replaced), with an alert and an audit entry. Without it the replica stops as
+	// diverged until resynced by hand.
+	AutoResync bool `yaml:"autoResync"`
+	// TrashRetention is how long a replicated delete stays in the replica's trash.
+	TrashRetention time.Duration `yaml:"trashRetention"`
+	// Prefetch is how many blobs the puller downloads at once ahead of applying a page of events in order.
+	Prefetch int `yaml:"prefetch"`
+	// AllowInsecureHTTP lets a peer's url be http:// (for tests); replication keys then cross the network in clear.
+	AllowInsecureHTTP bool `yaml:"allowInsecureHTTP"`
+	// ClientCertFile and ClientKeyFile, if set, are the certificate and key (PEM) this site presents to homes that
+	// require mutual TLS.
+	ClientCertFile string `yaml:"clientCertFile"`
+	ClientKeyFile  string `yaml:"clientKeyFile"`
 }
 
 // Networks parses AllowedNetworks.
@@ -472,7 +496,9 @@ func Default() Config {
 			Lease: time.Minute},
 		Webhooks: Webhooks{Workers: 2, MaxAttempts: 10, Backoff: 10 * time.Second, MaxBackoff: time.Hour,
 			Timeout: 10 * time.Second, Lease: time.Minute, Retention: 30 * 24 * time.Hour},
-		Replication: Replication{FeedRetention: 7 * 24 * time.Hour},
+		Replication: Replication{FeedRetention: 7 * 24 * time.Hour, PullInterval: 2 * time.Second,
+			MaxBackoff: 5 * time.Minute, StallAfter: 6, ReconcileInterval: 6 * time.Hour, AutoResync: true,
+			TrashRetention: 30 * 24 * time.Hour, Prefetch: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
 			MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
@@ -582,6 +608,8 @@ func decodeYAML(data []byte, cfg *Config) error {
 
 func applyEnv(cfg *Config, lookup LookupEnv) error {
 	strs := map[string]*string{
+		"REPLICATION_CLIENT_CERT_FILE":    &cfg.Replication.ClientCertFile,
+		"REPLICATION_CLIENT_KEY_FILE":     &cfg.Replication.ClientKeyFile,
 		"NODE_ID":                         &cfg.Node.ID,
 		"LISTEN":                          &cfg.Server.Listen,
 		"LOG_LEVEL":                       &cfg.Log.Level,
@@ -647,24 +675,26 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	bools := map[string]*bool{
-		"DATABASE_AUTO_MIGRATE":       &cfg.Database.AutoMigrate,
-		"S3_USE_PATH_STYLE":           &cfg.Storage.S3.UsePathStyle,
-		"TRIVY_OFFLINE":               &cfg.Vulnerabilities.Trivy.Offline,
-		"TRIVY_SCAN_ARCHIVES":         &cfg.Vulnerabilities.Trivy.Archives.Enabled,
-		"TRIVY_DB_ENABLED":            &cfg.Vulnerabilities.TrivyDB.Enabled,
-		"TRIVY_DB_PLAIN_HTTP":         &cfg.Vulnerabilities.TrivyDB.PlainHTTP,
-		"AZURE_CREATE_CONTAINER":      &cfg.Storage.Azure.CreateContainer,
-		"TRUST_PROXY_HEADERS":         &cfg.Server.TrustProxyHeaders,
-		"TOKEN_ALLOW_NON_EXPIRING":    &cfg.Auth.Tokens.AllowNonExpiring,
-		"KEY_USE_NEW_NETWORK":         &cfg.Auth.KeyUse.NewNetwork,
-		"CLEANUP_ENABLED":             &cfg.Cleanup.Enabled,
-		"WEBHOOK_ALLOW_INSECURE_HTTP": &cfg.Webhooks.AllowInsecureHTTP,
-		"SECRETS_ALLOW_MISSING_KEYS":  &cfg.Secrets.AllowMissingKeys,
-		"METRICS_ENABLED":             &cfg.Metrics.Enabled,
-		"METRICS_PUBLIC":              &cfg.Metrics.Public,
-		"LDAP_START_TLS":              &cfg.Auth.LDAP.StartTLS,
-		"LDAP_ALLOW_INSECURE":         &cfg.Auth.LDAP.AllowInsecure,
-		"DATABASE_ENTRA_AUTH":         &cfg.Database.EntraAuth,
+		"DATABASE_AUTO_MIGRATE":           &cfg.Database.AutoMigrate,
+		"S3_USE_PATH_STYLE":               &cfg.Storage.S3.UsePathStyle,
+		"TRIVY_OFFLINE":                   &cfg.Vulnerabilities.Trivy.Offline,
+		"TRIVY_SCAN_ARCHIVES":             &cfg.Vulnerabilities.Trivy.Archives.Enabled,
+		"TRIVY_DB_ENABLED":                &cfg.Vulnerabilities.TrivyDB.Enabled,
+		"TRIVY_DB_PLAIN_HTTP":             &cfg.Vulnerabilities.TrivyDB.PlainHTTP,
+		"AZURE_CREATE_CONTAINER":          &cfg.Storage.Azure.CreateContainer,
+		"TRUST_PROXY_HEADERS":             &cfg.Server.TrustProxyHeaders,
+		"TOKEN_ALLOW_NON_EXPIRING":        &cfg.Auth.Tokens.AllowNonExpiring,
+		"KEY_USE_NEW_NETWORK":             &cfg.Auth.KeyUse.NewNetwork,
+		"CLEANUP_ENABLED":                 &cfg.Cleanup.Enabled,
+		"WEBHOOK_ALLOW_INSECURE_HTTP":     &cfg.Webhooks.AllowInsecureHTTP,
+		"REPLICATION_AUTO_RESYNC":         &cfg.Replication.AutoResync,
+		"REPLICATION_ALLOW_INSECURE_HTTP": &cfg.Replication.AllowInsecureHTTP,
+		"SECRETS_ALLOW_MISSING_KEYS":      &cfg.Secrets.AllowMissingKeys,
+		"METRICS_ENABLED":                 &cfg.Metrics.Enabled,
+		"METRICS_PUBLIC":                  &cfg.Metrics.Public,
+		"LDAP_START_TLS":                  &cfg.Auth.LDAP.StartTLS,
+		"LDAP_ALLOW_INSECURE":             &cfg.Auth.LDAP.AllowInsecure,
+		"DATABASE_ENTRA_AUTH":             &cfg.Database.EntraAuth,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -688,6 +718,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
 		"SMTP_PORT":               &cfg.SMTP.Port,
 		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
+		"REPLICATION_STALL_AFTER": &cfg.Replication.StallAfter,
+		"REPLICATION_PREFETCH":    &cfg.Replication.Prefetch,
 	}
 	for key, dst := range ints {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -755,33 +787,37 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	durations := map[string]*time.Duration{
-		"SHUTDOWN_TIMEOUT":           &cfg.Server.ShutdownTimeout,
-		"DATABASE_TCP_USER_TIMEOUT":  &cfg.Database.TCPUserTimeout,
-		"READ_HEADER_TIMEOUT":        &cfg.Server.ReadHeaderTimeout,
-		"GC_INTERVAL":                &cfg.GC.Interval,
-		"EXPORT_BACKOFF":             &cfg.Exports.Backoff,
-		"EXPORT_MAX_BACKOFF":         &cfg.Exports.MaxBackoff,
-		"EXPORT_LEASE":               &cfg.Exports.Lease,
-		"WEBHOOK_BACKOFF":            &cfg.Webhooks.Backoff,
-		"WEBHOOK_MAX_BACKOFF":        &cfg.Webhooks.MaxBackoff,
-		"WEBHOOK_TIMEOUT":            &cfg.Webhooks.Timeout,
-		"WEBHOOK_LEASE":              &cfg.Webhooks.Lease,
-		"WEBHOOK_RETENTION":          &cfg.Webhooks.Retention,
-		"REPLICATION_FEED_RETENTION": &cfg.Replication.FeedRetention,
-		"GC_GRACE":                   &cfg.GC.Grace,
-		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
-		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
-		"REMOTE_STALL_TIMEOUT":       &cfg.Remote.StallTimeout,
-		"REMOTE_RATE_LIMIT_WAIT":     &cfg.Remote.RateLimitWait,
-		"SESSION_TTL":                &cfg.Auth.SessionTTL,
-		"OSV_REFRESH_INTERVAL":       &cfg.Vulnerabilities.OSV.RefreshInterval,
-		"TRIVY_TIMEOUT":              &cfg.Vulnerabilities.Trivy.Timeout,
-		"TRIVY_RESCAN_AFTER":         &cfg.Vulnerabilities.Trivy.RescanAfter,
-		"TOKEN_MAX_LIFETIME":         &cfg.Auth.Tokens.MaxLifetime,
-		"TOKEN_DEFAULT_LIFETIME":     &cfg.Auth.Tokens.DefaultLifetime,
-		"TOKEN_SSO_INACTIVITY_LIMIT": &cfg.Auth.Tokens.SSOInactivityLimit,
-		"KEY_USE_IDLE_AFTER":         (*time.Duration)(&cfg.Auth.KeyUse.IdleAfter),
-		"KEY_USE_WRITE_INTERVAL":     &cfg.Auth.KeyUse.WriteInterval,
+		"SHUTDOWN_TIMEOUT":               &cfg.Server.ShutdownTimeout,
+		"DATABASE_TCP_USER_TIMEOUT":      &cfg.Database.TCPUserTimeout,
+		"READ_HEADER_TIMEOUT":            &cfg.Server.ReadHeaderTimeout,
+		"GC_INTERVAL":                    &cfg.GC.Interval,
+		"EXPORT_BACKOFF":                 &cfg.Exports.Backoff,
+		"EXPORT_MAX_BACKOFF":             &cfg.Exports.MaxBackoff,
+		"EXPORT_LEASE":                   &cfg.Exports.Lease,
+		"WEBHOOK_BACKOFF":                &cfg.Webhooks.Backoff,
+		"WEBHOOK_MAX_BACKOFF":            &cfg.Webhooks.MaxBackoff,
+		"WEBHOOK_TIMEOUT":                &cfg.Webhooks.Timeout,
+		"WEBHOOK_LEASE":                  &cfg.Webhooks.Lease,
+		"WEBHOOK_RETENTION":              &cfg.Webhooks.Retention,
+		"REPLICATION_FEED_RETENTION":     &cfg.Replication.FeedRetention,
+		"REPLICATION_PULL_INTERVAL":      &cfg.Replication.PullInterval,
+		"REPLICATION_MAX_BACKOFF":        &cfg.Replication.MaxBackoff,
+		"REPLICATION_RECONCILE_INTERVAL": &cfg.Replication.ReconcileInterval,
+		"REPLICATION_TRASH_RETENTION":    &cfg.Replication.TrashRetention,
+		"GC_GRACE":                       &cfg.GC.Grace,
+		"GC_UPLOAD_GRACE":                &cfg.GC.UploadGrace,
+		"REMOTE_TIMEOUT":                 &cfg.Remote.Timeout,
+		"REMOTE_STALL_TIMEOUT":           &cfg.Remote.StallTimeout,
+		"REMOTE_RATE_LIMIT_WAIT":         &cfg.Remote.RateLimitWait,
+		"SESSION_TTL":                    &cfg.Auth.SessionTTL,
+		"OSV_REFRESH_INTERVAL":           &cfg.Vulnerabilities.OSV.RefreshInterval,
+		"TRIVY_TIMEOUT":                  &cfg.Vulnerabilities.Trivy.Timeout,
+		"TRIVY_RESCAN_AFTER":             &cfg.Vulnerabilities.Trivy.RescanAfter,
+		"TOKEN_MAX_LIFETIME":             &cfg.Auth.Tokens.MaxLifetime,
+		"TOKEN_DEFAULT_LIFETIME":         &cfg.Auth.Tokens.DefaultLifetime,
+		"TOKEN_SSO_INACTIVITY_LIMIT":     &cfg.Auth.Tokens.SSOInactivityLimit,
+		"KEY_USE_IDLE_AFTER":             (*time.Duration)(&cfg.Auth.KeyUse.IdleAfter),
+		"KEY_USE_WRITE_INTERVAL":         &cfg.Auth.KeyUse.WriteInterval,
 	}
 	for key, dst := range durations {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -908,6 +944,16 @@ func (c Config) Validate() error {
 	}
 	if c.Replication.FeedRetention < time.Hour {
 		errs = append(errs, errors.New("replication.feedRetention must be at least 1h"))
+	}
+	if r := c.Replication; r.PullInterval < 100*time.Millisecond || r.MaxBackoff < r.PullInterval || r.StallAfter < 1 ||
+		r.ReconcileInterval < 0 || (r.ReconcileInterval > 0 && r.ReconcileInterval < time.Minute) ||
+		r.TrashRetention < time.Hour || r.Prefetch < 1 || r.Prefetch > 64 {
+		errs = append(errs, errors.New("replication.pullInterval must be at least 100ms and at most "+
+			"replication.maxBackoff, replication.stallAfter at least 1, replication.reconcileInterval 0 (off) or at "+
+			"least 1m, replication.trashRetention at least 1h and replication.prefetch 1-64"))
+	}
+	if (c.Replication.ClientCertFile == "") != (c.Replication.ClientKeyFile == "") {
+		errs = append(errs, errors.New("replication.clientCertFile and replication.clientKeyFile go together"))
 	}
 	if _, err := c.Webhooks.Networks(); err != nil {
 		errs = append(errs, err)

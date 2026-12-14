@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/all"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
+	"github.com/infinitedepo/stashyard/internal/keyvault"
 	"github.com/infinitedepo/stashyard/internal/ldapauth"
 	"github.com/infinitedepo/stashyard/internal/mail"
 	"github.com/infinitedepo/stashyard/internal/metrics"
@@ -190,9 +192,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Logger: log,
 	})
 	a.Audit = audit.New(pool, log)
+	var replCert *tls.Certificate
+	if rc := cfg.Replication; rc.ClientCertFile != "" {
+		c, err := tls.LoadX509KeyPair(rc.ClientCertFile, rc.ClientKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("replication.clientCertFile: %w", err)
+		}
+		replCert = &c
+	}
+	rc := cfg.Replication
 	a.Replication = replication.New(pool, a.Repos, a.Artifacts, a.Blobs, replication.Options{
-		Retention: cfg.Replication.FeedRetention, Audit: a.Audit, Logger: log,
-		ClientIP: func(r *http.Request) string { return a.Auth.ClientIP(r) },
+		Retention: rc.FeedRetention, Audit: a.Audit, Logger: log,
+		ClientIP:          func(r *http.Request) string { return a.Auth.ClientIP(r) },
+		AllowInsecureHTTP: rc.AllowInsecureHTTP, PullInterval: rc.PullInterval, AutoResync: rc.AutoResync,
+		ReconcileInterval: rc.ReconcileInterval, TrashRetention: rc.TrashRetention, MaxBackoff: rc.MaxBackoff,
+		StallAfter: rc.StallAfter, Prefetch: rc.Prefetch, ClientCert: replCert,
 	})
 	// Every artifact change queues its exports and its webhook deliveries, and goes to the replication feed, in the
 	// transaction that commits it; so do the other changes replication carries.
@@ -379,6 +393,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		return err
 	})
 	applier := &declarative.Applier{IAM: a.IAM, Repos: a.Repos, Settings: a.Settings, Artifacts: a.Artifacts,
+		Replication: declarativePeers{a.Replication},
 		Audit: func(ctx context.Context, actor, action, target string, details map[string]any) {
 			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
 		}}
@@ -402,7 +417,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if cfg.Metrics.Enabled {
 		a.Metrics = metrics.NewCollector(pool, log)
 		a.secretsMetrics = a.Secrets.Collector()
-		reg := metrics.NewRegistry(a.Metrics, a.secretsMetrics)
+		reg := metrics.NewRegistry(a.Metrics, a.secretsMetrics, a.Replication.PullCollector())
 		if cfg.Metrics.Listen != "" {
 			// Its own port, which is not exposed to clients: the token alone guards it.
 			var lc net.ListenConfig
@@ -555,6 +570,25 @@ func (a *App) bootstrapAdmin(ctx context.Context) error {
 }
 
 // applyFile applies the configuration-as-code file at startup, once at a time across the cluster.
+// declarativePeers applies the replication peers of a configuration document.
+type declarativePeers struct{ s *replication.Service }
+
+func (d declarativePeers) PutPeer(ctx context.Context, p declarative.ReplicationPeer, by string) (bool, string, error) {
+	before, _ := d.s.Peer(ctx, p.Name)
+	after, created, err := d.s.PutPeer(ctx, replication.PeerInput{Name: p.Name, Description: p.Description, URL: p.URL,
+		Key: p.Key, CertSHA256: p.CertSHA256, LinkKey: p.LinkKey}, by, false)
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case (before == nil || !before.HasLinkKey) && after.HasLinkKey:
+		return created, "create", nil
+	case before != nil && !before.LinkKeyRotating && after.LinkKeyRotating:
+		return created, "rotate", nil
+	}
+	return created, "", nil
+}
+
 func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path string) error {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the operator chooses the file.
 	if err != nil {
@@ -564,8 +598,18 @@ func (a *App) applyFile(ctx context.Context, ap *declarative.Applier, path strin
 	if err != nil {
 		return fmt.Errorf("apply %s: %w", path, err)
 	}
+	// The server's own file may name secrets in files and Key Vault (replicationPeers); documents sent to the API
+	// may not.
+	fileAp := *ap
+	fileAp.Secret = func(ctx context.Context, file, ref string) (string, error) {
+		if file != "" {
+			b, err := os.ReadFile(file) //nolint:gosec // G304: the operator chooses the file.
+			return strings.TrimSpace(string(b)), err
+		}
+		return keyvault.New(nil, nil, a.Config.Secrets.KeyVaultHostSuffix).Resolve(ctx, ref)
+	}
 	return db.WithLock(ctx, a.Pool, db.LockKey("apply"), func(ctx context.Context, _ *pgxpool.Conn) error {
-		res, err := ap.Apply(ctx, d, "system")
+		res, err := fileAp.Apply(ctx, d, "system")
 		if err != nil {
 			return fmt.Errorf("apply %s: %w", path, err)
 		}
@@ -619,6 +663,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { usage.Run(bgCtx, a.Pool, usageFoldInterval, a.Log) })
 	wg.Go(func() { a.Replication.RunSequencer(bgCtx) })
+	wg.Go(func() { a.Replication.RunPuller(bgCtx) })
 	wg.Go(func() {
 		a.Queue.Schedule(bgCtx, "replication-prune", replicationPruneInterval, replication.PruneJobKind, struct{}{})
 	})

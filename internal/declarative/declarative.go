@@ -19,18 +19,22 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/keyvault"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/settings"
 )
 
 // Document is a configuration-as-code file.
 type Document struct {
-	Users           []User            `json:"users"`
-	Groups          []iam.Group       `json:"groups"`
-	ServiceAccounts []ServiceAccount  `json:"serviceAccounts"`
-	Repositories    []repo.Repository `json:"repositories"`
-	Permissions     []iam.Target      `json:"permissions"`
-	CITrust         []iam.TrustRule   `json:"ciTrust"`
+	Users           []User           `json:"users"`
+	Groups          []iam.Group      `json:"groups"`
+	ServiceAccounts []ServiceAccount `json:"serviceAccounts"`
+	// ReplicationPeers are the peer sites of cross-site replication (docs/replication.md), applied before the
+	// repositories, whose local.replica names them.
+	ReplicationPeers []ReplicationPeer `json:"replicationPeers"`
+	Repositories     []repo.Repository `json:"repositories"`
+	Permissions      []iam.Target      `json:"permissions"`
+	CITrust          []iam.TrustRule   `json:"ciTrust"`
 	// Settings overrides server-wide settings, as the portal does (package settings).
 	Settings *Settings `json:"settings"`
 	// ArtifactProperties sets the properties of existing artifacts.
@@ -75,6 +79,28 @@ type User struct {
 	ExternalID string `json:"externalId,omitempty"`
 	Admin      bool   `json:"admin,omitempty"`
 	Disabled   bool   `json:"disabled,omitempty"`
+}
+
+// ReplicationPeer declares a peer site. For a peer this site replicates from, url, key and linkKey connect to it.
+// The key and link key may each be given inline, as a keyvault: reference, or with keyFile or linkKeyFile; references
+// and files are read only in the server's own apply file (apply.file), not in a document sent to the API. Left out, a
+// stored key or link key stays. A link key that differs from the stored one becomes the next link key (a rotation).
+type ReplicationPeer struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	CertSHA256  string `json:"certSha256,omitempty"`
+	Key         string `json:"key,omitempty"`
+	KeyFile     string `json:"keyFile,omitempty"`
+	LinkKey     string `json:"linkKey,omitempty"`
+	LinkKeyFile string `json:"linkKeyFile,omitempty"`
+}
+
+// Peers stores replication peers (replication.Service, through the app: this package cannot import it). PutPeer
+// takes a peer whose key and link key are resolved (no files or references), and reports whether it created the
+// peer and how its link keys changed: "create", "rotate" or "".
+type Peers interface {
+	PutPeer(ctx context.Context, p ReplicationPeer, by string) (created bool, linkKeyChange string, err error)
 }
 
 // Result lists what Apply did, as "kind/name" entries.
@@ -122,6 +148,11 @@ type Applier struct {
 	Settings *settings.Store
 	// Artifacts sets artifact properties; documents with artifactProperties need it.
 	Artifacts *artifact.Store
+	// Replication stores replication peers; documents with replicationPeers need it.
+	Replication Peers
+	// Secret reads a secret reference: a file (keyFile, linkKeyFile) or a keyvault: reference. Nil refuses them, as
+	// for documents sent to the API, which must not read the server's files.
+	Secret func(ctx context.Context, file, ref string) (string, error)
 	// Audit records a changed setting, with the value before and after, and changed artifact properties, like a
 	// change in the portal.
 	Audit func(ctx context.Context, actor, action, target string, details map[string]any)
@@ -200,6 +231,13 @@ func (a *Applier) Apply(ctx context.Context, d *Document, actor string) (*Result
 			return res, fmt.Errorf("group %s: %w", g.Name, err)
 		}
 		note(newGroups[g.Name], "group", g.Name)
+	}
+	for _, p := range d.ReplicationPeers {
+		created, err := a.applyPeer(ctx, p, actor)
+		if err != nil {
+			return res, fmt.Errorf("replication peer %s: %w", p.Name, err)
+		}
+		note(created, "replicationPeer", p.Name)
 	}
 	for _, i := range order {
 		r := d.Repositories[i]
@@ -378,6 +416,50 @@ func (a *Applier) applyUser(ctx context.Context, u User, actor string, res *Resu
 		res.Warnings = append(res.Warnings, "user "+u.Username+": "+w)
 	}
 	return created, err
+}
+
+// applyPeer creates or replaces a replication peer, reading its key and link key from their references.
+func (a *Applier) applyPeer(ctx context.Context, p ReplicationPeer, actor string) (bool, error) {
+	if a.Replication == nil {
+		return false, fmt.Errorf("%w: replicationPeers cannot be applied here", ErrInvalid)
+	}
+	secret := func(field, inline, file string) (string, error) {
+		switch {
+		case inline != "" && file != "":
+			return "", fmt.Errorf("%w: give %s or %sFile, not both", ErrInvalid, field, field)
+		case file == "" && !keyvault.IsReference(inline):
+			return inline, nil
+		case a.Secret == nil:
+			return "", fmt.Errorf("%w: %s: files and keyvault: references are read only in the server's apply file "+
+				"(apply.file)", ErrInvalid, field)
+		}
+		return a.Secret(ctx, file, inline)
+	}
+	key, err := secret("key", p.Key, p.KeyFile)
+	if err != nil {
+		return false, err
+	}
+	link, err := secret("linkKey", p.LinkKey, p.LinkKeyFile)
+	if err != nil {
+		return false, err
+	}
+	p.Key, p.KeyFile, p.LinkKey, p.LinkKeyFile = key, "", link, ""
+	created, change, err := a.Replication.PutPeer(ctx, p, actor+" (config as code)")
+	if err != nil {
+		return false, err
+	}
+	if a.Audit != nil {
+		action := "replication.peer.update"
+		if created {
+			action = "replication.peer.create"
+		}
+		a.Audit(ctx, actor, action, p.Name, map[string]any{"url": p.URL, "keyChanged": key != "",
+			"via": "config as code"})
+		if change != "" {
+			a.Audit(ctx, actor, "replication.link_key."+change, p.Name, map[string]any{"via": "config as code"})
+		}
+	}
+	return created, nil
 }
 
 // repositoryOrder returns the order to apply repositories in: local and remote ones first, in document order, then

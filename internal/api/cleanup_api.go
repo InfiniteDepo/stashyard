@@ -189,6 +189,11 @@ func (a *api) restoreTrash(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: at most 10000 ids at a time", httpx.ErrBadRequest))
 		return
 	}
+	// A replica holds what its home holds: a restore there would be undone by the next pull.
+	if err := auth.ReplicaWrite(rp, auth.Deploy); err != nil {
+		a.fail(w, err)
+		return
+	}
 	res, err := a.Cleanup.Restore(r.Context(), rp, in.IDs, in.Prefix, p.Name(), a.Auth.ClientIP(r))
 	if err != nil {
 		a.fail(w, err)
@@ -245,7 +250,14 @@ func (a *api) legalHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hold := r.Method == http.MethodPut
-	art, err := a.Artifacts.SetLegalHold(r.Context(), rp.ID, path, hold)
+	var art *artifact.Artifact
+	if rp.IsReplica() && a.Replication != nil {
+		// A hold placed at a replica is the replica's own: the puller parks the home's changes to the path as
+		// divergence until it is released (docs/replication.md).
+		art, err = a.Replication.SetLocalHold(r.Context(), rp, path, hold, a.Auth.Actor(r))
+	} else {
+		art, err = a.Artifacts.SetLegalHold(r.Context(), rp.ID, path, hold)
+	}
 	if err != nil {
 		a.fail(w, err)
 		return

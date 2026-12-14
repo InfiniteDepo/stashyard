@@ -21,17 +21,26 @@ func (a *api) registerReplication(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/replication/peers", a.listReplicationPeers)
 	mux.HandleFunc("POST /api/v1/replication/peers", a.createReplicationPeer)
 	mux.HandleFunc("GET /api/v1/replication/peers/{name}", a.getReplicationPeer)
+	mux.HandleFunc("PUT /api/v1/replication/peers/{name}", a.putReplicationPeer)
 	mux.HandleFunc("DELETE /api/v1/replication/peers/{name}", a.deleteReplicationPeer)
+	mux.HandleFunc("POST /api/v1/replication/peers/{name}/link-key", a.replicationLinkKey)
+	mux.HandleFunc("POST /api/v1/replication/peers/{name}/link-key/finish", a.finishReplicationLinkKey)
+	mux.HandleFunc("GET /api/v1/replication/replicas", a.listReplicas)
+	mux.HandleFunc("GET /api/v1/replication/replicas/{name}", a.getReplica)
+	mux.HandleFunc("POST /api/v1/replication/replicas/{name}/{action}", a.replicaAction)
 	mux.HandleFunc("GET /api/v1/replication/peers/{name}/keys", a.listReplicationKeys)
 	mux.HandleFunc("POST /api/v1/replication/peers/{name}/keys", a.createReplicationKey)
 	mux.HandleFunc("DELETE /api/v1/replication/peers/{name}/keys/{id}", a.deleteReplicationKey)
 }
 
-// ReplicationStatus is the state of this site's replication feed and its peers.
+// ReplicationStatus is the state of this site's replication feed, its peers, and the repositories it replicates.
 type ReplicationStatus struct {
 	Protocol int                   `json:"protocol"`
 	Feed     replication.FeedStats `json:"feed"`
 	Peers    []*replication.Peer   `json:"peers"`
+	// Pulling says the puller runs on the node that answered (it runs on one node at a time).
+	Pulling  bool                         `json:"pulling"`
+	Replicas []*replication.ReplicaStatus `json:"replicas"`
 }
 
 func (a *api) replicationStatus(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +63,13 @@ func (a *api) replicationStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.JSON(w, http.StatusOK, ReplicationStatus{Protocol: replication.Protocol, Feed: st, Peers: peers})
+	replicas, err := a.Replication.Replicas(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, ReplicationStatus{Protocol: replication.Protocol, Feed: st, Peers: peers,
+		Pulling: a.Replication.Pulling(), Replicas: replicas})
 }
 
 type replicationPeerList struct {
@@ -87,8 +102,160 @@ func (a *api) createReplicationPeer(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "replication.peer.create", p.Name, map[string]any{"description": p.Description})
+	a.audit(r, "replication.peer.create", p.Name, map[string]any{"description": p.Description, "url": p.URL})
+	if p.HasLinkKey {
+		a.audit(r, "replication.link_key.create", p.Name, map[string]any{"made": p.LinkKey != ""})
+	}
 	httpx.JSON(w, http.StatusCreated, p)
+}
+
+// putReplicationPeer creates the peer or replaces its description and connection (replication.PutPeer).
+func (a *api) putReplicationPeer(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	var in replication.PeerInput
+	if err := decode(r, &in); err != nil {
+		a.fail(w, err)
+		return
+	}
+	if in.Name != "" && in.Name != r.PathValue("name") {
+		a.fail(w, fmt.Errorf("%w: the name in the body differs from the path", httpx.ErrBadRequest))
+		return
+	}
+	in.Name = r.PathValue("name")
+	before, _ := a.Replication.Peer(r.Context(), in.Name)
+	p, created, err := a.Replication.PutPeer(r.Context(), in, a.Auth.Actor(r), true)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	details := map[string]any{"description": p.Description, "url": p.URL, "certSha256": p.CertSHA256,
+		"keyChanged": in.Key != ""}
+	status := http.StatusOK
+	if created {
+		a.audit(r, "replication.peer.create", p.Name, details)
+		status = http.StatusCreated
+	} else {
+		a.audit(r, "replication.peer.update", p.Name, details)
+	}
+	auditLinkKeyChange(a, r, before, p)
+	httpx.JSON(w, status, p)
+}
+
+// auditLinkKeyChange audits a change of a peer's link keys between before (nil: created) and after.
+func auditLinkKeyChange(a *api, r *http.Request, before, after *replication.Peer) {
+	switch {
+	case (before == nil || !before.HasLinkKey) && after.HasLinkKey:
+		a.audit(r, "replication.link_key.create", after.Name, map[string]any{"made": after.LinkKey != ""})
+	case before != nil && !before.LinkKeyRotating && after.LinkKeyRotating:
+		a.audit(r, "replication.link_key.rotate", after.Name, map[string]any{"made": after.LinkKey != ""})
+	}
+}
+
+// LinkKeyInput enters a link key another site showed; without one, this site makes a new link key.
+type LinkKeyInput struct {
+	LinkKey string `json:"linkKey,omitempty"`
+}
+
+// LinkKeyResult is a peer after a change of its link keys. LinkKey is a key this site made, shown only here; Change
+// is set (the key is the peer's link key), next (its next one: a rotation), or unchanged.
+type LinkKeyResult struct {
+	Peer    *replication.Peer `json:"peer"`
+	Change  string            `json:"change"`
+	LinkKey string            `json:"linkKey,omitempty"`
+}
+
+// replicationLinkKey makes a link key for a peer (to show once and enter at the other site), or stores one the other
+// site showed: the peer's link key if it has none, else its next one (a rotation, finished with .../finish).
+func (a *api) replicationLinkKey(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	var in LinkKeyInput
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	name := r.PathValue("name")
+	var (
+		res LinkKeyResult
+		err error
+	)
+	if in.LinkKey == "" {
+		res.LinkKey, res.Change, res.Peer, err = a.Replication.RotateLinkKey(r.Context(), name)
+	} else {
+		res.Change, res.Peer, err = a.Replication.SetLinkKey(r.Context(), name, in.LinkKey)
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	switch res.Change {
+	case replication.LinkKeySet:
+		a.audit(r, "replication.link_key.create", name, map[string]any{"made": res.LinkKey != ""})
+	case replication.LinkKeyNext:
+		a.audit(r, "replication.link_key.rotate", name, map[string]any{"made": res.LinkKey != ""})
+	}
+	httpx.JSON(w, http.StatusOK, res)
+}
+
+// finishReplicationLinkKey ends a rotation: the peer's next link key becomes its link key.
+func (a *api) finishReplicationLinkKey(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	p, err := a.Replication.FinishLinkKey(r.Context(), r.PathValue("name"))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	a.audit(r, "replication.link_key.finish", p.Name, nil)
+	httpx.JSON(w, http.StatusOK, LinkKeyResult{Peer: p, Change: replication.LinkKeyFinished})
+}
+
+type replicaList struct {
+	Replicas []*replication.ReplicaStatus `json:"replicas"`
+}
+
+func (a *api) listReplicas(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	rs, err := a.Replication.Replicas(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, replicaList{Replicas: rs})
+}
+
+func (a *api) getReplica(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	st, err := a.Replication.Replica(r.Context(), r.PathValue("name"))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, st)
+}
+
+// replicaAction resyncs, retries, pauses or resumes a replica (replication.Service.Act audits it).
+func (a *api) replicaAction(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	st, err := a.Replication.Act(r.Context(), r.PathValue("name"), r.PathValue("action"), a.Auth.Actor(r),
+		a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, st)
 }
 
 func (a *api) getReplicationPeer(w http.ResponseWriter, r *http.Request) {
