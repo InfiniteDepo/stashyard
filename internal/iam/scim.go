@@ -340,6 +340,10 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 	if err != nil {
 		return nil, err
 	}
+	// A merge may have taken the user since: return the account they are now.
+	if id, err = scimUserID(ctx, s.pool, id); err != nil {
+		return nil, err
+	}
 	res.User, err = s.GetUserByID(ctx, id)
 	return res, err
 }
@@ -529,6 +533,29 @@ func scimUserID(ctx context.Context, q interface {
 	return ids[0], nil
 }
 
+// relockMerged sets *id to the user scimID names and runs lock, which reads and locks that user. If lock finds no
+// such user because a merge deleted them while it waited (the alias committed with the delete), it resolves scimID
+// again and, if that names another user now, runs lock once more.
+func relockMerged(ctx context.Context, tx pgx.Tx, scimID int64, id *int64, lock func() error) error {
+	var err error
+	if *id, err = scimUserID(ctx, tx, scimID); err != nil {
+		return err
+	}
+	err = lock()
+	if !errors.Is(err, errSCIMNotFound) {
+		return err
+	}
+	again, rerr := scimUserID(ctx, tx, scimID)
+	if rerr != nil {
+		return rerr
+	}
+	if again == *id {
+		return err
+	}
+	*id = again
+	return lock()
+}
+
 // ResolveSCIMUserID returns the user id a SCIM user id names: itself, or the user it was merged into.
 func (s *Store) ResolveSCIMUserID(ctx context.Context, id int64) (int64, error) {
 	return scimUserID(ctx, s.pool, id)
@@ -645,15 +672,16 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, p
 	)
 	err := s.scimTx(ctx, sc.Source, scimLocks{}, func(tx pgx.Tx, held scimLocks) error {
 		res = &SCIMResult{}
-		var err error
-		if id, err = scimUserID(ctx, tx, scimID); err != nil {
+		var cur *User
+		err := relockMerged(ctx, tx, scimID, &id, func() error {
+			var err error
+			cur, err = scanUser(tx.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2 FOR UPDATE OF u",
+				sc.Provider, id))
+			if errors.Is(err, ErrNotFound) {
+				return errSCIMNotFound
+			}
 			return err
-		}
-		cur, err := scanUser(tx.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2 FOR UPDATE OF u",
-			sc.Provider, id))
-		if errors.Is(err, ErrNotFound) {
-			return errSCIMNotFound
-		}
+		})
 		if err != nil {
 			return err
 		}
@@ -731,6 +759,10 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, p
 	if err != nil {
 		return nil, err
 	}
+	// A merge may have taken the user since: return the account they are now.
+	if id, err = scimUserID(ctx, s.pool, id); err != nil {
+		return nil, err
+	}
 	res.User, err = s.GetUserByID(ctx, id)
 	return res, err
 }
@@ -738,20 +770,22 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, p
 // SCIMDeleteUser serves a SCIM DELETE: a soft delete. The user is disabled (as by active=false), their API keys
 // and sessions are revoked, and SCIM's group memberships dropped; the account stays, for the audit log and the
 // names of what they uploaded, and SCIM no longer sees it. A later POST of the same userName restores it.
-func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SCIMResult, error) {
-	var res *SCIMResult
+func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, scimID int64) (*SCIMResult, error) {
+	var (
+		res *SCIMResult
+		id  int64
+	)
 	err := s.scimTx(ctx, sc.Source, scimLocks{}, func(tx pgx.Tx, held scimLocks) error {
 		res = &SCIMResult{}
-		var err error
-		if id, err = scimUserID(ctx, tx, id); err != nil {
+		err := relockMerged(ctx, tx, scimID, &id, func() error {
+			var one int
+			err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL
+				FOR UPDATE`, id, sc.Provider).Scan(&one)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errSCIMNotFound
+			}
 			return err
-		}
-		var one int
-		err = tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL
-			FOR UPDATE`, id, sc.Provider).Scan(&one)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errSCIMNotFound
-		}
+		})
 		if err != nil {
 			return err
 		}
@@ -772,6 +806,10 @@ func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SC
 		return s.changed(ctx, tx)
 	})
 	if err != nil {
+		return nil, err
+	}
+	// A merge may have taken the user since: return the account they are now.
+	if id, err = scimUserID(ctx, s.pool, id); err != nil {
 		return nil, err
 	}
 	res.User, err = s.GetUserByID(ctx, id)

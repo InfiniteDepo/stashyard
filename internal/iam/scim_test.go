@@ -759,9 +759,10 @@ func TestSCIMFindsKeyOnlyUsers(t *testing.T) {
 	}
 }
 
-// TestSCIMRequestsRacingAMerge: a group add naming a provisioned user racing the merge of that user into an
-// existing account succeeds and reaches the account: the group add locks its members and resolves them again after
-// a merge (no foreign key violation, no lost membership), and the two do not deadlock.
+// TestSCIMRequestsRacingAMerge: a group add naming a provisioned user, and a PATCH of that user, racing the merge
+// of that user into an existing account both succeed and reach the account: the group add locks its members and
+// resolves them again after a merge (no foreign key violation, no lost membership, no deadlock), and the PATCH
+// resolves the id again when the merge deleted the row it waited for (no 404).
 func TestSCIMRequestsRacingAMerge(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -783,11 +784,12 @@ func TestSCIMRequestsRacingAMerge(t *testing.T) {
 			t.Fatalf("round %d: %+v %v", round, ghost, err)
 		}
 		var (
-			mergeErr, addErr error
-			wg               sync.WaitGroup
+			mergeErr, addErr, patchErr error
+			patched                    *iam.SCIMResult
+			wg                         sync.WaitGroup
 		)
 		start := make(chan struct{})
-		wg.Add(2)
+		wg.Add(3)
 		go func() {
 			defer wg.Done()
 			<-start
@@ -800,10 +802,21 @@ func TestSCIMRequestsRacingAMerge(t *testing.T) {
 			_, addErr = s.SCIMUpdateGroup(ctx, corp, g.Group.ID, iam.SCIMGroupChange{Add: []int64{ghost.User.ID},
 				DisplayName: ptr(fmt.Sprintf("Racers %d", round))})
 		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			patched, patchErr = s.SCIMPatchUser(ctx, corp, ghost.User.ID, func(cur *iam.User) (iam.SCIMUser, error) {
+				return iam.SCIMUser{UserName: cur.SCIM.UserName, ExternalID: cur.SCIM.ExternalID, DisplayName: "Racer"}, nil
+			})
+		}()
 		close(start)
 		wg.Wait()
-		if mergeErr != nil || addErr != nil {
-			t.Fatalf("round %d: merge %v, group add %v", round, mergeErr, addErr)
+		if mergeErr != nil || addErr != nil || patchErr != nil {
+			t.Fatalf("round %d: merge %v, group add %v, patch %v", round, mergeErr, addErr, patchErr)
+		}
+		// The PATCH served before the merge returns the provisioned user; after it, the account.
+		if id := patched.User.ID; id != acct.ID && id != ghost.User.ID {
+			t.Fatalf("round %d: the PATCH returned user %d, want %d or %d", round, id, ghost.User.ID, acct.ID)
 		}
 		var member bool
 		if err := s.Pool().QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2)",
