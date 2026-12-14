@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -150,9 +151,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/snapshot", s.serve("snapshot", s.snapshot))
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/record", s.serve("record", s.record))
 	mux.HandleFunc("GET /api/replication/v1/repositories/{name}/blobs/{digest}", s.serve("blob", s.blob))
-	mux.HandleFunc("/api/replication/", s.serve("other", func(w http.ResponseWriter, _ *http.Request, _ *call) {
-		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(ErrorBody{Error: "no such replication API endpoint", Code: CodeNotFound})
+	mux.HandleFunc("/api/replication/", s.serve("other", func(w http.ResponseWriter, _ *http.Request, c *call) {
+		s.fail(w, c, http.StatusNotFound, CodeNotFound, "no such replication API endpoint")
 	}))
 }
 
@@ -172,7 +172,9 @@ func (st feedState) header() FeedHeader {
 	return FeedHeader{Protocol: Protocol, FeedID: st.FeedID, Epoch: st.Epoch, Head: st.Head}
 }
 
-// statusWriter records the status for the request metric.
+// statusWriter records the status for the request metric. It overrides WriteHeader only: bodies are written by
+// the handlers to the response writer itself, JSON with its content type set (httpx.JSON) and blobs as
+// application/octet-stream attachments.
 type statusWriter struct {
 	http.ResponseWriter
 	code int
@@ -185,17 +187,12 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.code == 0 {
-		w.code = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
 // serve authenticates a peer's request (only a replication key is accepted) and runs f.
 func (s *Service) serve(endpoint string, f func(http.ResponseWriter, *http.Request, *call)) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
 		w := &statusWriter{ResponseWriter: rw}
+		// Nothing this API serves is for a browser to render, or to guess the type of.
+		rw.Header().Set("X-Content-Type-Options", "nosniff")
 		peer := ""
 		defer func() {
 			code := w.code
@@ -666,6 +663,10 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	digest := r.PathValue("digest")
+	if !digestRE.MatchString(digest) {
+		httpx.Error(w, s.log, invalid("a blob is named by its digest, sha256:<64 hex digits>"))
+		return
+	}
 	var size int64
 	err := s.pool.QueryRow(r.Context(), `SELECT size FROM artifacts WHERE repository_id = $1 AND blob_digest = $2 LIMIT 1`,
 		g.ID, digest).Scan(&size)
@@ -678,7 +679,9 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	h := w.Header()
+	// Blob bytes are served as an opaque download, never with the artifact's own content type.
 	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", "attachment")
 	h.Set("ETag", `"`+digest+`"`)
 	h.Set("Accept-Ranges", "bytes")
 	offset, length, status := int64(0), size, http.StatusOK
@@ -712,6 +715,8 @@ func (s *Service) blob(w http.ResponseWriter, r *http.Request, c *call) {
 		s.log.Warn("replication: blob transfer interrupted", "peer", c.key.Peer, "digest", digest, "err", err)
 	}
 }
+
+var digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // parseRange parses a single "bytes=a-b", "bytes=a-" or "bytes=-n" range of a blob of size bytes.
 func parseRange(h string, size int64) (start, end int64, ok bool) {

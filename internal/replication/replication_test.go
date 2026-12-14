@@ -151,6 +151,20 @@ func (e *env) get(key, path string, v any) int {
 
 func (e *env) call(key, path string, hdr map[string]string, v any) int {
 	e.t.Helper()
+	code, _, b := e.do(key, path, hdr)
+	if v != nil {
+		if bp, ok := v.(*[]byte); ok {
+			*bp = b
+		} else if err := json.Unmarshal(b, v); err != nil {
+			e.t.Fatalf("GET %s: %d %q: %v", path, code, b, err)
+		}
+	}
+	return code
+}
+
+// do calls the replication API and returns the status, the headers and the body.
+func (e *env) do(key, path string, hdr map[string]string) (int, http.Header, []byte) {
+	e.t.Helper()
 	req, err := http.NewRequest(http.MethodGet, e.srv.URL+path, nil)
 	if err != nil {
 		e.t.Fatal(err)
@@ -167,14 +181,17 @@ func (e *env) call(key, path string, hdr map[string]string, v any) int {
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, _ := io.ReadAll(res.Body)
-	if v != nil {
-		if bp, ok := v.(*[]byte); ok {
-			*bp = b
-		} else if err := json.Unmarshal(b, v); err != nil {
-			e.t.Fatalf("GET %s: %d %q: %v", path, res.StatusCode, b, err)
-		}
+	return res.StatusCode, res.Header, b
+}
+
+// uid returns a live repository's uid.
+func (e *env) uid(name string) string {
+	e.t.Helper()
+	var uid string
+	if err := e.pool.QueryRow(ctx, "SELECT uid::text FROM repositories WHERE name = $1", name).Scan(&uid); err != nil {
+		e.t.Fatal(err)
 	}
-	return res.StatusCode
+	return uid
 }
 
 func types(rs []row) []string {
@@ -924,5 +941,56 @@ func TestPeersAndKeys(t *testing.T) {
 	}
 	if code := e.get(secret, "/api/replication/v1/info", nil); code != 401 {
 		t.Errorf("a deleted peer's key: %d, want 401", code)
+	}
+}
+
+// Every answer of the replication API says what it is: JSON with its content type, or blob bytes as an
+// application/octet-stream attachment (never the artifact's own content type), and none may be sniffed.
+func TestResponseHeaders(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	page := "<html><script>alert(1)</script></html>"
+	a, err := e.arts.Put(ctx, r.ID, "page.html", e.upload(page), artifact.PutOptions{ContentType: "text/html"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.sequence()
+	uid := e.uid("libs")
+	blobPath := "/api/replication/v1/repositories/libs/blobs/" + a.Digest + "?uid=" + uid
+	for _, c := range []struct {
+		key, path string
+		hdr       map[string]string
+		code      int
+		ctype     string
+	}{
+		{key, "/api/replication/v1/info", nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories", nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories/libs", nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/snapshot", nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/feed?after=0", nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/record?path=page.html&uid=" + uid, nil, 200, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/record?path=<script>&uid=" + uid, nil, 404, "application/json"},
+		{key, "/api/replication/v1/repositories/<script>/feed", nil, 404, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/feed?after=<script>", nil, 400, "application/json"},
+		{key, "/api/replication/v1/<script>", nil, 404, "application/json"},
+		{key, "/api/replication/v1/repositories/libs/blobs/<script>?uid=" + uid, nil, 400, "application/json"},
+		{"", "/api/replication/v1/<script>", nil, 401, "application/json"},
+		{key, "/api/replication/v1/info", map[string]string{HeaderProtocol: "<script>"}, 400, "application/json"},
+		{key, blobPath, map[string]string{"Range": "bytes=9999-"}, 416, "application/json"},
+		{key, blobPath, nil, 200, "application/octet-stream"},
+		{key, blobPath, map[string]string{"Range": "bytes=1-"}, 206, "application/octet-stream"},
+	} {
+		code, h, body := e.do(c.key, c.path, c.hdr)
+		if code != c.code || h.Get("Content-Type") != c.ctype || h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("GET %s: %d %q nosniff=%q, want %d %q nosniff", c.path, code, h.Get("Content-Type"),
+				h.Get("X-Content-Type-Options"), c.code, c.ctype)
+		}
+		if c.ctype == "application/octet-stream" && h.Get("Content-Disposition") != "attachment" {
+			t.Errorf("GET %s: Content-Disposition %q, want attachment", c.path, h.Get("Content-Disposition"))
+		}
+		if c.ctype == "application/json" && !json.Valid(body) {
+			t.Errorf("GET %s: not JSON: %q", c.path, body)
+		}
 	}
 }
