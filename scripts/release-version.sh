@@ -5,6 +5,7 @@
 # its "v": vYYYY.M.N, the year, the month (1 to 12) and a patch number counting from 0 within the month, with no
 # leading zeros, so every version is valid semver and sorts by date (v2026.12.0, v2026.12.1, v2027.1.0). A
 # pre-release adds a semver suffix: v2026.12.0-rc.1. .github/workflows/release.yml runs it on every release.
+# Terraform provider tags (provider/vX.Y.Z) are not server releases: provider-release.yml checks those.
 # Usage: scripts/release-version.sh <tag>
 set -euo pipefail
 

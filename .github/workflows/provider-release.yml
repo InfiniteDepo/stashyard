@@ -102,6 +102,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$TAG" "${files[@]}" --verify-tag --title "Terraform provider ${VERSION}" \
+            # --latest=false: the repository's latest release (/releases/latest) stays the server's.
+            gh release create "$TAG" "${files[@]}" --verify-tag --latest=false --title "Terraform provider ${VERSION}" \
               --notes "Terraform and OpenTofu provider ${VERSION}. Install it from a mirror: docs/terraform-provider.md."
           fi

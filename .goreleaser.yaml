@@ -11,6 +11,12 @@ version: 2
 
 project_name: stashyard
 
+git:
+  # The Terraform provider is released from its own tags (provider/vX.Y.Z, .github/workflows/provider-release.yml).
+  # Without this the changelog of a server release would start at the latest provider tag.
+  ignore_tags:
+    - "provider/*"
+
 before:
   hooks:
     # The binaries embed internal/portal/dist; refuse to release a build without the portal.
