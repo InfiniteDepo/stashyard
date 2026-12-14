@@ -1,3 +1,7 @@
+---
+title: "0009. Test the S3 driver against Garage"
+description: "ADR 0009: Stashyard's S3 storage driver is tested against Garage in CI, since MinIO stopped publishing community container images that the tests could pull."
+---
 # 0009. Test the S3 driver against Garage
 
 - Status: accepted

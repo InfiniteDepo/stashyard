@@ -1,3 +1,7 @@
+---
+title: "Terraform and OpenTofu provider"
+description: "Manage Stashyard repositories, users, groups, permissions and CI trust with the Terraform and OpenTofu provider: plans, state, imports and examples for each."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Terraform and OpenTofu provider
 

@@ -1,3 +1,7 @@
+---
+title: "Architecture decision records"
+description: "The architecture decision records (ADRs) behind Stashyard: licensing, the Go single binary, PostgreSQL, blob storage, formats, security, HA and replication."
+---
 # Architecture decision records
 
 Short records of decisions that shape Stashyard. Scope lives in [`../requirements.md`](../requirements.md);

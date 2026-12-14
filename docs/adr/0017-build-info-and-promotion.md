@@ -1,3 +1,7 @@
+---
+title: "0017. Build info and promotion on the release pin"
+description: "ADR 0017: Stashyard records CI build info (artifacts, dependencies, commit and run) and promotes a build's artifacts between repositories with an audit trail."
+---
 # 0017. Build info and promotion on the release pin
 
 - Status: accepted

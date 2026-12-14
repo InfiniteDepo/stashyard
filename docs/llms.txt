@@ -1,0 +1,62 @@
+# Stashyard
+
+> Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: a caching proxy and private registry for Docker and OCI images, npm, Maven and Gradle, PyPI and 21 more formats, with local, remote (caching) and virtual repositories. High availability, SSO (OIDC, SAML, LDAP), SCIM, cross-site replication and vulnerability and malware blocking (OSV, Trivy) are all in its one open source build; there is no paid tier. It is an open source alternative to JFrog Artifactory and Sonatype Nexus Repository.
+
+Stashyard runs as one static Go binary (or a multi-arch container image for linux/amd64 and linux/arm64) on PostgreSQL, with Azure Blob, S3-compatible or filesystem storage. Nodes are stateless, so any number can run behind a load balancer. Releases use calendar versions (vYYYY.M.N). An Artifactory-compatible API subset is planned but not available yet. The full text of the key pages is at https://infinitedepo.github.io/stashyard/llms-full.txt.
+
+## Start
+
+- [Home](https://infinitedepo.github.io/stashyard/): what Stashyard is and where to start
+- [FAQ](https://infinitedepo.github.io/stashyard/faq/): cost, licence, formats, migration, air-gapped use, hardware
+- [Install on a VM (systemd)](https://infinitedepo.github.io/stashyard/install/vm/): the binary, PostgreSQL, a TLS reverse proxy
+- [Install on Kubernetes (Helm chart)](https://infinitedepo.github.io/stashyard/install/kubernetes-aks/): the chart, shown on AKS
+- [Install on Proxmox VE](https://infinitedepo.github.io/stashyard/install/proxmox/): an LXC container or a VM
+- [Quick start with Docker Compose](https://github.com/InfiniteDepo/stashyard#quick-start): two nodes behind a load balancer
+
+## Compare
+
+- [Stashyard vs JFrog Artifactory](https://infinitedepo.github.io/stashyard/compare/artifactory/): features, cost, migration, with sources
+- [Stashyard vs Sonatype Nexus Repository](https://infinitedepo.github.io/stashyard/compare/nexus/): features, limits, cost, migration, with sources
+- [Stashyard vs Harbor, Gitea packages and GitHub Packages](https://infinitedepo.github.io/stashyard/compare/harbor-gitea-github-packages/): where each fits
+
+## Use cases
+
+- [Docker Hub rate-limit cache](https://infinitedepo.github.io/stashyard/use-cases/docker-hub-cache/): a pull-through cache for Docker Hub
+- [Air-gapped and offline mirrors](https://infinitedepo.github.io/stashyard/use-cases/air-gapped-mirror/): restricted and offline networks
+- [CI cache for GitHub Actions and GitLab](https://infinitedepo.github.io/stashyard/use-cases/ci-cache/): dependency caching with keyless OIDC sign-in
+- [Homelab and NAS](https://infinitedepo.github.io/stashyard/use-cases/homelab-nas/): one node with Docker Compose
+
+## Configure and operate
+
+- [Configuration](https://infinitedepo.github.io/stashyard/configuration/): every setting, as YAML and environment variables
+- [Configuration as code](https://infinitedepo.github.io/stashyard/config-as-code/): users, repositories and permissions in one YAML file
+- [Vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/): OSV and Trivy, policies, exceptions, SBOMs
+- [High availability](https://infinitedepo.github.io/stashyard/ha/): stateless nodes, database failover, rolling upgrades
+- [Replication](https://infinitedepo.github.io/stashyard/replication/): cross-site replicas and promotion
+- [Provision users with SCIM](https://infinitedepo.github.io/stashyard/how-to/scim/): Entra ID, Okta and other identity providers
+- [Cleanup and retention](https://infinitedepo.github.io/stashyard/cleanup/): rules, previews, trash and legal holds
+- [Observability](https://infinitedepo.github.io/stashyard/observability/): metrics, health checks, logs and traces
+
+## Formats
+
+- [Docker and OCI images](https://infinitedepo.github.io/stashyard/formats/docker/): OCI distribution v1.1 registry and pull-through cache
+- [npm](https://infinitedepo.github.io/stashyard/formats/npm/): npm, pnpm and Yarn
+- [Maven and Gradle](https://infinitedepo.github.io/stashyard/formats/maven/): Maven, Gradle and sbt
+- [PyPI](https://infinitedepo.github.io/stashyard/formats/pypi/): pip, uv, Poetry and twine
+- [Go modules](https://infinitedepo.github.io/stashyard/formats/go/): a GOPROXY
+- [NuGet](https://infinitedepo.github.io/stashyard/formats/nuget/): dotnet and NuGet v3
+- [Helm charts](https://infinitedepo.github.io/stashyard/formats/helm/): classic chart repositories
+- [Every other format](https://github.com/InfiniteDepo/stashyard#feature-matrix): RubyGems, Cargo, apt, apk, RPM, Conda, Composer, Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files
+
+## Reference
+
+- [REST API overview](https://infinitedepo.github.io/stashyard/api/): authentication and the OpenAPI document
+- [CLI reference](https://infinitedepo.github.io/stashyard/cli/): the stashyard command
+- [Architecture](https://infinitedepo.github.io/stashyard/architecture/): how Stashyard is built
+- [Architecture decision records](https://infinitedepo.github.io/stashyard/adr/): the reasons behind the design
+
+## Optional
+
+- [Full text of the key pages](https://infinitedepo.github.io/stashyard/llms-full.txt): this documentation as one markdown file
+- [Source code](https://github.com/InfiniteDepo/stashyard): Apache-2.0, on GitHub
+- [Releases](https://github.com/InfiniteDepo/stashyard/releases): binaries, container image, Helm chart, SBOMs

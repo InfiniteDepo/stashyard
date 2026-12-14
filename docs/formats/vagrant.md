@@ -1,3 +1,7 @@
+---
+title: "Vagrant box server and Vagrant Cloud proxy"
+description: "Host Vagrant boxes and proxy Vagrant Cloud with Stashyard: the Vagrant Cloud API v2 for vagrant box add and vagrant cloud publish, with versions and providers."
+---
 # Vagrant boxes (Vagrant Cloud API)
 
 A Vagrant repository serves the Vagrant Cloud API (version 2), so `vagrant box add` adds boxes from it and

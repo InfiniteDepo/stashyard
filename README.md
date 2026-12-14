@@ -1,12 +1,67 @@
-# Stashyard
+# Stashyard: free, open source universal artifact repository
+
+**Self-hosted Docker, npm, Maven, PyPI and Go proxy and private registry for 25 formats: a free, Apache-2.0
+alternative to JFrog Artifactory and Sonatype Nexus, with high availability, SSO and vulnerability blocking
+included.**
+
+[![CI](https://github.com/InfiniteDepo/stashyard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/InfiniteDepo/stashyard/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/InfiniteDepo/stashyard)](https://github.com/InfiniteDepo/stashyard/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/github/license/InfiniteDepo/stashyard)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-infinitedepo.github.io%2Fstashyard-blue)](https://infinitedepo.github.io/stashyard/)
 
 Stashyard is a fully open source (Apache-2.0) universal artifact repository: it caches external registries, hosts
 your own packages, scans everything, blocks and reports vulnerable artifacts, and scales horizontally from one node
 to many. Every feature is in the open source build: high availability, SSO, RBAC, vulnerability blocking and
 cleanup policies included. There is no paid tier.
 
-> **Status:** phase 1 is feature complete and heading for its first release. Every feature below works and is
-> tested in CI; expect rough edges in the first releases.
+> **Status:** the first calendar-versioned release, [v2026.12.0](https://github.com/InfiniteDepo/stashyard/releases), shipped in
+> December 2026. Every feature below works and is tested in CI; expect rough edges in the first releases.
+
+**Documentation:** <https://infinitedepo.github.io/stashyard/>. If Stashyard is useful to you, please
+[star it on GitHub](https://github.com/InfiniteDepo/stashyard) and [contribute](CONTRIBUTING.md): issues, docs and
+code are all welcome.
+
+## What is Stashyard?
+
+Stashyard is a **free, Apache-2.0, self-hosted universal artifact repository**. It stores and serves the packages
+and container images your builds use and produce, in 25 formats, through three kinds of repository:
+
+- **remote** repositories, caching proxies of public registries such as Docker Hub, npmjs, PyPI and Maven Central;
+- **local** repositories, private registries for your own packages and images;
+- **virtual** repositories, one address that combines several of the others.
+
+Every download passes a vulnerability gate that can block vulnerable and known malicious packages. Stashyard is
+one static Go binary on PostgreSQL, with Azure Blob, S3-compatible or filesystem storage, and runs as one node or
+many behind a load balancer. It fills the role of JFrog Artifactory or Sonatype Nexus Repository, without a paid
+tier: high availability, SSO, SCIM, replication and vulnerability blocking are all in the open source build.
+
+## Why Stashyard (vs Artifactory/Nexus)
+
+- **Everything is free.** As of December 2026, per their public pricing pages and docs, Artifactory lists high
+  availability, SCIM and multi-site replication in its Enterprise tiers, and Nexus lists HA, SSO and replication as
+  Pro features and caps its free Community Edition's usage. Stashyard has no tiers, no usage limits and no licence
+  key. The comparisons, with sources, are on the docs site:
+  [vs Artifactory](https://infinitedepo.github.io/stashyard/compare/artifactory/),
+  [vs Nexus](https://infinitedepo.github.io/stashyard/compare/nexus/) and
+  [vs Harbor, Gitea and GitHub Packages](https://infinitedepo.github.io/stashyard/compare/harbor-gitea-github-packages/).
+- **Open source, all of it.** Apache-2.0, developed in the open, so you can audit and patch what runs your
+  software supply chain.
+- **Simple to run.** One binary and PostgreSQL; no Redis, broker or search cluster.
+- **Supply-chain security built in.** OSV and Trivy checks on every download, malware blocking, licence and
+  minimum-age rules, exceptions and SBOMs.
+- **Honest about the gaps.** Artifactory supports many more formats, and Nexus has a few Stashyard lacks (p2,
+  Bower); both offer SaaS and commercial support, and the Artifactory-compatible API is planned, not released yet:
+  see "Where they are stronger" on each comparison page.
+
+_JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is
+a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here
+only to identify those products; Stashyard is not affiliated with or endorsed by them._
+
+Common uses: a [Docker Hub rate-limit cache](https://infinitedepo.github.io/stashyard/use-cases/docker-hub-cache/),
+an [air-gapped mirror](https://infinitedepo.github.io/stashyard/use-cases/air-gapped-mirror/), a
+[CI cache for GitHub Actions and GitLab](https://infinitedepo.github.io/stashyard/use-cases/ci-cache/) and a
+[homelab or NAS](https://infinitedepo.github.io/stashyard/use-cases/homelab-nas/) package cache. Questions are
+answered in the [FAQ](https://infinitedepo.github.io/stashyard/faq/).
 
 ## Quick start
 
@@ -52,8 +107,8 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   archive content scans), with block or report-only policies per repository, license and minimum-age rules,
   exceptions and exception requests, reports and SBOMs. Packages reported as malware (OpenSSF `MAL-` advisories)
   are blocked whatever the policy's severities, and only an administrator can make an exception for one.
-- Local, OIDC, SAML, GitHub and LDAP/Active Directory sign-in; groups; permission targets; self-service expiring API
-  keys with expiry reminders; [service accounts](docs/how-to/service-accounts.md) whose keys their owner group
+- Local, OIDC, SAML, GitHub and LDAP/Active Directory sign-in; [SCIM 2.0 provisioning](docs/how-to/scim.md);
+  groups; permission targets; self-service expiring API keys with expiry reminders; [service accounts](docs/how-to/service-accounts.md) whose keys their owner group
   manages; [keyless CI](docs/configuration.md#keyless-ci) (a CI job's OIDC token exchanged for a short-lived key);
   audit log.
 - [Artifact properties](docs/properties.md): key/value labels on artifacts, set with their own permission and
@@ -78,6 +133,8 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   Entra ID), with cluster-wide single-flight downloads; nodes follow a database failover to the new primary without
   a restart. Azure Blob, S3-compatible or filesystem storage, with an optional per-node disk cache. Secrets from
   files, the environment or Azure Key Vault.
+- [Cross-site replication](docs/replication.md): local repositories copied from their home site to read-only
+  replicas at other sites, with planned switchover and failover promotion.
 - [Master key rotation](docs/how-to/rotate-master-key.md): stored secrets are envelope-encrypted and name their
   master key; previous keys stay decrypt-only while `stashyard admin rewrap` moves every value to the new key, and
   the `stashyard_secrets_on_old_keys` and `stashyard_secrets_unreadable` metrics show when the old key can go.
@@ -91,7 +148,9 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   ([SECURITY.md](SECURITY.md) shows how to verify them). Install from the binaries, the image or the chart:
   `go install` does not work with these tags ([releases and versions](docs/releasing.md))
 
-Later, outside phase 1: replication between clusters, a Terraform provider and an Artifactory-compatible API.
+Also available: a [Terraform and OpenTofu provider](docs/terraform-provider.md). Planned: an Artifactory-compatible
+API subset, so the JFrog CLI and existing scripts work against Stashyard
+([ADR 0020](docs/adr/0020-artifactory-api.md)); it is not available yet.
 
 ## Feature matrix
 
@@ -168,9 +227,20 @@ All settings are in [docs/configuration.md](docs/configuration.md).
 
 ## Documentation
 
-The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `mkdocs.yml`). Its pages:
+The documentation site, <https://infinitedepo.github.io/stashyard/>, is built from `docs/` with MkDocs
+(`mkdocs serve`, see `mkdocs.yml`). Its pages:
 
 - [Home](docs/index.md)
+- [FAQ](docs/faq.md)
+- Use cases:
+  - [Docker Hub rate-limit cache](docs/use-cases/docker-hub-cache.md)
+  - [Air-gapped and offline mirrors](docs/use-cases/air-gapped-mirror.md)
+  - [CI cache for GitHub Actions and GitLab](docs/use-cases/ci-cache.md)
+  - [Homelab and NAS](docs/use-cases/homelab-nas.md)
+- Compare:
+  - [Stashyard vs Artifactory](docs/compare/artifactory.md)
+  - [Stashyard vs Nexus Repository](docs/compare/nexus.md)
+  - [Stashyard vs Harbor, Gitea and GitHub Packages](docs/compare/harbor-gitea-github-packages.md)
 - Install:
   - [Kubernetes (AKS, Helm chart)](docs/install/kubernetes-aks.md)
   - [VM (systemd)](docs/install/vm.md)
@@ -178,6 +248,7 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
 - Configure:
   - [Configuration](docs/configuration.md)
   - [Configuration as code](docs/config-as-code.md)
+  - [Terraform and OpenTofu provider](docs/terraform-provider.md)
   - [Web portal](docs/portal.md)
   - [Artifact properties](docs/properties.md)
   - [Vulnerability gate](docs/vulnerabilities.md)
@@ -188,9 +259,12 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
   - [Send repository events to webhooks](docs/how-to/webhooks.md)
   - [Build info and promotion](docs/how-to/builds.md)
   - [Service accounts and their keys](docs/how-to/service-accounts.md)
+  - [Provision users with SCIM](docs/how-to/scim.md)
   - [Rotate the master key](docs/how-to/rotate-master-key.md)
   - [Observability](docs/observability.md)
   - [High availability](docs/ha.md)
+  - [Replication](docs/replication.md)
+  - [Replication runbook](docs/replication-runbook.md)
   - [Performance](docs/performance.md)
 - Formats:
   - [Generic files](docs/formats/generic.md)
@@ -222,6 +296,7 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
   - [REST API overview](docs/api.md)
   - [REST API reference](docs/api-reference.md), generated on the docs site from [`api/openapi.yaml`](api/openapi.yaml)
   - [CLI reference](docs/cli.md)
+  - [Releases and versions](docs/releasing.md)
 - Architecture:
   - [Overview](docs/architecture.md)
   - [Requirements](docs/requirements.md)
@@ -243,11 +318,20 @@ The documentation site is built from `docs/` with MkDocs (`mkdocs serve`, see `m
     - [0015. Container registry: images as artifact folders, tag-based cleanup and Trivy scans](docs/adr/0015-container-registry.md)
     - [0016. Export targets through a transactional outbox](docs/adr/0016-export-outbox.md)
     - [0017. Build info and promotion on the release pin](docs/adr/0017-build-info-and-promotion.md)
+    - [0018. Cross-site replication: a pull feed from a single home per repository](docs/adr/0018-cross-site-replication.md)
+    - [0019. SCIM provisioning bound to a sign-in provider](docs/adr/0019-scim-provisioning.md)
+    - [0020. An Artifactory-compatible API subset under /artifactory](docs/adr/0020-artifactory-api.md)
     - [Template for new records](docs/adr/0000-template.md)
+
+For AI assistants and other tools, the site also serves [`llms.txt`](https://infinitedepo.github.io/stashyard/llms.txt)
+and the full text of its key pages, [`llms-full.txt`](https://infinitedepo.github.io/stashyard/llms-full.txt).
+To cite Stashyard, see [CITATION.cff](CITATION.cff).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) (setup, tests, adding a format, DCO sign-off), the
+Stars, issues and pull requests all help: [star the repository](https://github.com/InfiniteDepo/stashyard) to
+follow releases, and [open an issue](https://github.com/InfiniteDepo/stashyard/issues) for a bug, a missing format or
+a question. See [CONTRIBUTING.md](CONTRIBUTING.md) (setup, tests, adding a format, DCO sign-off), the
 [code of conduct](CODE_OF_CONDUCT.md), [governance](GOVERNANCE.md) and, for vulnerabilities,
 [SECURITY.md](SECURITY.md).
 

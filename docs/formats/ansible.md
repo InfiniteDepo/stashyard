@@ -1,3 +1,7 @@
+---
+title: "Ansible Galaxy server and proxy"
+description: "Host Ansible collections and proxy Ansible Galaxy with Stashyard: ansible-galaxy install and publish over the Galaxy v3 API, local, remote and virtual repos."
+---
 # Ansible collections (Ansible Galaxy)
 
 An Ansible repository serves the Galaxy API (version 3), so `ansible-galaxy` installs collections from it and

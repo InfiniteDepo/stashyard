@@ -1,3 +1,7 @@
+---
+title: "REST API overview"
+description: "Stashyard's REST API under /api/v1: API key and service account authentication, the stashyard CLI that wraps it, and the OpenAPI 3 document that describes it."
+---
 # REST API
 
 Stashyard's management API is versioned under `/api/v1` and described by an OpenAPI 3 document,

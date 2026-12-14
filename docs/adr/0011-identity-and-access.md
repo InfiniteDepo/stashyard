@@ -1,3 +1,7 @@
+---
+title: "0011. Identity and access: users, groups, permission targets and API keys in Postgres"
+description: "ADR 0011: Stashyard keeps users, groups, permission targets, API keys and service accounts in PostgreSQL, with local, OIDC, SAML sign-in and keyless CI."
+---
 # 0011. Identity and access: users, groups, permission targets and API keys in Postgres
 
 - Status: accepted

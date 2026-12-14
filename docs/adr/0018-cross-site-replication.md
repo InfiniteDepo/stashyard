@@ -1,3 +1,7 @@
+---
+title: "0018. Cross-site replication: a pull feed from a single home per repository"
+description: "ADR 0018: Stashyard replicates local repositories between sites through a pull feed from a single home per repository, with epochs, fencing and promotion."
+---
 # 0018. Cross-site replication: a pull feed from a single home per repository
 
 - Status: accepted

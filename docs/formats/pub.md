@@ -1,3 +1,7 @@
+---
+title: "Pub (Dart, Flutter) repository and pub.dev proxy"
+description: "Host Dart and Flutter packages and proxy pub.dev with Stashyard: the hosted Pub repository API v2 for dart pub and flutter pub get, upgrade and publish."
+---
 # Dart and Flutter packages (Pub)
 
 A Pub repository speaks the hosted Pub repository API (version 2): `dart pub get`, `dart pub upgrade`,

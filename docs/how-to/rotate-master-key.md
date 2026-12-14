@@ -1,3 +1,7 @@
+---
+title: "Rotate the master key"
+description: "Rotate the Stashyard master key that wraps stored secrets: add the new key, keep old ones decrypt-only, run stashyard admin rewrap and watch metrics to finish."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Rotating the master key

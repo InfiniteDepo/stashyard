@@ -1,4 +1,12 @@
+---
+title: "Install on a VM (systemd)"
+description: "Install Stashyard on a Linux VM as a systemd service: the release binary, PostgreSQL, configuration, a TLS reverse proxy, upgrades and backups on Debian."
+---
 # Install on a VM (systemd)
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository that ships as one static binary. This
+guide installs it on a Linux VM with systemd, PostgreSQL and a TLS reverse proxy; the same steps on two or more VMs,
+with shared storage, give a highly available cluster.
 
 Stashyard is one static binary. On a Linux VM it runs as a systemd service (`deploy/systemd/stashyard.service`)
 next to PostgreSQL, behind a reverse proxy that terminates TLS. For high availability, run the same setup on two or

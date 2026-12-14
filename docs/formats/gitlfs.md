@@ -1,3 +1,7 @@
+---
+title: "Git LFS server and proxy"
+description: "Use Stashyard as a Git LFS server for large files of Git repos hosted on GitHub, GitLab or anywhere: uploads, downloads, file locks and a cache of upstream LFS."
+---
 # Git LFS
 
 A Git LFS repository is a Git LFS server: `git lfs` uploads the large files of a Git repository to it, downloads them,

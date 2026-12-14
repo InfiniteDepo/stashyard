@@ -1,4 +1,12 @@
+---
+title: "Vulnerability gate"
+description: "How Stashyard blocks vulnerable and malicious packages: OSV and Trivy advisories, block or report-only policies, license and age rules, exceptions and SBOMs."
+---
 # Vulnerability gate
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository whose vulnerability gate is part of the
+open source build: OSV advisories for language and OS packages, Trivy scans for container images, and blocking of
+known malicious packages, with no extra product to buy.
 
 Stashyard checks every download against vulnerability advisories and a policy. A download that breaks the policy
 is refused (or only reported, in report-only mode), on every node at once, as soon as an advisory arrives.

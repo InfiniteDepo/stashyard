@@ -1,3 +1,7 @@
+---
+title: "Overwrite and immutability rules"
+description: "Decide per path or tag whether an upload may replace what Stashyard stores: let Docker latest or Maven snapshots move while release versions stay immutable."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Overwrite and immutability rules

@@ -1,3 +1,7 @@
+---
+title: "Conan 2 server and ConanCenter proxy"
+description: "A private Conan 2 server and ConanCenter proxy with Stashyard: the v2 REST API with revisions, conan install, upload, search, list and remove, plus OSV checks."
+---
 # C and C++ packages (Conan 2)
 
 A Conan repository speaking the Conan v2 REST API with revisions: `conan install`, `conan upload`, `conan search`,

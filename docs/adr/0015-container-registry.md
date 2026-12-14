@@ -1,3 +1,7 @@
+---
+title: "0015. Container registry: images as artifact folders, tag-based cleanup and Trivy scans"
+description: "ADR 0015: Stashyard's OCI registry stores images as artifact folders, cleans up by tag, shares layers safely across repos and scans images with Trivy on pull."
+---
 # 0015. Container registry: images as artifact folders, tag-based cleanup and Trivy scans
 
 - Status: accepted

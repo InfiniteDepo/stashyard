@@ -1,3 +1,7 @@
+---
+title: "0020. An Artifactory-compatible API subset under /artifactory"
+description: "ADR 0020: the plan for an Artifactory-compatible REST API subset in Stashyard under /artifactory, so the JFrog CLI and scripts work; rolled out in steps."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 0020. An Artifactory-compatible API subset under /artifactory
 

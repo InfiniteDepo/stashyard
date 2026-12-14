@@ -1,3 +1,7 @@
+---
+title: "Replication runbook"
+description: "Step-by-step Stashyard replication procedures: pair two sites, watch replicas, run a planned switchover, fail over after losing a site and resolve divergence."
+---
 # Replication runbook
 
 Step-by-step procedures for running [cross-site replication](replication.md): pairing sites, watching replicas, a

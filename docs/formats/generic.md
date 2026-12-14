@@ -1,3 +1,7 @@
+---
+title: "Generic files: private file repository and proxy"
+description: "Store any file in Stashyard generic repositories: build outputs, installers and archives over plain HTTP PUT and GET, proxied URLs, and package URL scanning."
+---
 # Generic files
 
 Any file at any path. Use it for build outputs, installers, archives and anything without a dedicated format.

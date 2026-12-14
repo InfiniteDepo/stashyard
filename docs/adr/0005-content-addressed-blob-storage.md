@@ -1,3 +1,7 @@
+---
+title: "0005. Content-addressed blob storage and the upload commit protocol"
+description: "ADR 0005: Stashyard stores content by sha256 on Azure Blob, S3 or a filesystem, with an upload commit protocol that never leaves lost or half-written artifacts."
+---
 # 0005. Content-addressed blob storage and the upload commit protocol
 
 - Status: accepted

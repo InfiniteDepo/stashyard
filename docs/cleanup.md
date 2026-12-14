@@ -1,3 +1,7 @@
+---
+title: "Cleanup and retention"
+description: "Stashyard cleanup policies: path rules by age, last download and count, dry-run previews, trash with restore, legal holds and tag-based image cleanup per repo."
+---
 # Cleanup and retention
 
 Every local repository, and every remote repository's cache, can clean itself up on a schedule. You describe what

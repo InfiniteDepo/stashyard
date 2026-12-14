@@ -1,6 +1,15 @@
+---
+title: "Architecture"
+description: "How Stashyard is built: stateless Go nodes on PostgreSQL, content-addressed blob storage, format modules, cluster-wide locks, request flow and access checks."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Architecture
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository written in Go. Each node is one static
+binary with the web portal built in; PostgreSQL holds all metadata and coordination, and an object store (Azure
+Blob, S3-compatible or a filesystem) holds the content, addressed by sha256. Nodes are stateless and identical, so
+any number of them can run behind a load balancer.
 
 This page is a map of how Stashyard is built: the parts, what a request goes through, where data lives, how nodes
 coordinate and how access is checked. The reasons behind each choice are in the

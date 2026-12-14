@@ -1,3 +1,7 @@
+---
+title: "0014. Web portal: a React build embedded in the binary, served at /ui/"
+description: "ADR 0014: Stashyard's web portal is a TypeScript, React and Vite build embedded in the Go binary and served at /ui/, using only the public REST API to work."
+---
 # 0014. Web portal: a React build embedded in the binary, served at /ui/
 
 - Status: accepted

@@ -1,3 +1,7 @@
+---
+title: "0001. Record architecture decisions"
+description: "ADR 0001: Stashyard records significant architecture decisions as short markdown files in docs/adr, so their reasons outlive pull request threads and chats."
+---
 # 0001. Record architecture decisions
 
 - Status: accepted

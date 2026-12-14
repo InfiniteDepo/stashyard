@@ -1,3 +1,7 @@
+---
+title: "Go module proxy (GOPROXY) and cache"
+description: "A private Go module proxy with Stashyard: the GOPROXY protocol, a proxy.golang.org cache, checksum database pass-through, private modules and OSV checks."
+---
 # Go modules (GOPROXY)
 
 A module proxy for the go command, speaking the [GOPROXY protocol](https://go.dev/ref/mod#goproxy-protocol)

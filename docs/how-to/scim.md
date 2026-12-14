@@ -1,3 +1,7 @@
+---
+title: "Provision users with SCIM"
+description: "Provision Stashyard users and groups from Microsoft Entra ID, Okta or another IdP with SCIM 2.0, so deactivated users lose their API keys and sessions at once."
+---
 # Provision users with SCIM
 
 Identity providers such as Microsoft Entra ID and Okta can create, update, disable and delete Stashyard users and

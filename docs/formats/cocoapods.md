@@ -1,3 +1,7 @@
+---
+title: "CocoaPods spec repository and trunk proxy"
+description: "Host Swift and Objective-C pods and proxy the CocoaPods trunk with Stashyard: CDN-layout spec repository, pod install and update, source archives cached."
+---
 # Swift and Objective-C pods (CocoaPods)
 
 A CocoaPods repository is a spec repository in the CDN layout CocoaPods 1.7.2 and later read (the trunk's own

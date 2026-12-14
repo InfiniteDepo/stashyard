@@ -73,10 +73,18 @@ jobs:
             grep -qix "$pin \\\\" requirements-docs.lock || { echo "requirements-docs.lock lacks $pin"; exit 1; }
           done
       - run: pip install --require-hashes -r requirements-docs.lock
+      - name: Every page has a title and a unique 150-160 character description (scripts/check-docs-descriptions.py)
+        run: scripts/check-docs-descriptions.py
+      - name: Links to github.com/InfiniteDepo/stashyard/blob/main/... name files on main (scripts/check-docs-repo-links.py)
+        run: scripts/check-docs-repo-links.py
+      - name: docs/llms-full.txt is current (run scripts/gen-llms-full.py and commit the result)
+        run: scripts/gen-llms-full.py --check
       - name: mkdocs build --strict (broken links, anchors and pages missing from the nav fail)
         env:
           NO_MKDOCS_2_WARNING: "1"
         run: mkdocs build --strict
+      - name: JSON-LD, Open Graph, canonical links and sitemap of the built site (scripts/check-docs-seo.py)
+        run: scripts/check-docs-seo.py site
 
   release-config:
     name: Release config (goreleaser check)

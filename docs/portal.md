@@ -1,3 +1,7 @@
+---
+title: "Web portal"
+description: "The Stashyard web portal at /ui/: browse repositories and artifacts, copy Set me up snippets, review scans and exceptions, and manage users, keys and settings."
+---
 # Web portal
 
 The portal is served by every node at `/ui/`; `/` redirects there. It is built into the binary, so there is nothing

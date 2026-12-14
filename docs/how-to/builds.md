@@ -1,3 +1,7 @@
+---
+title: "Build info and promotion"
+description: "Record what a CI build produced and consumed in Stashyard, then promote its artifacts to a release repository by copy or move, with an audit trail of each step."
+---
 # Build info and promotion
 
 A CI job can record a **build**: what it produced, what it consumed, the commit it built and the run that built it.

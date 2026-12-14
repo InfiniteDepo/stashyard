@@ -1,3 +1,7 @@
+---
+title: "Send repository events to webhooks"
+description: "Send signed Stashyard webhooks for uploads, deletes, blocked downloads, releases and account events, delivered via an outbox with retries and a delivery log."
+---
 # Send repository events to webhooks
 
 Webhooks tell scripts and other systems what happens in Stashyard: a file uploaded, overwritten or deleted, a

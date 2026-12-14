@@ -1,3 +1,7 @@
+---
+title: "npm: private registry and npmjs proxy"
+description: "A private npm registry and npmjs.org proxy with Stashyard for npm, pnpm and Yarn: publish, dist-tags, npm audit, scoped packages and vulnerability blocking."
+---
 # npm packages
 
 An npm registry for the npm CLI and clients that speak its registry API (pnpm, Yarn): install, `npm ci` with

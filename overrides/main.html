@@ -1,0 +1,45 @@
+{#- SPDX-License-Identifier: Apache-2.0 -#}
+{#-
+  Search and social metadata for every page: the home page's <title> is its front matter title alone, and every
+  page gets Open Graph and Twitter card tags (the social preview image is docs/assets/social-preview.png) and the
+  JSON-LD blocks hooks/seo.py prepares. scripts/check-docs-seo.py checks the built pages.
+-#}
+{% extends "base.html" %}
+
+{% block htmltitle %}
+  {%- if page and page.is_homepage and page.meta and page.meta.title %}
+    <title>{{ page.meta.title | e }}</title>
+  {%- else %}
+    {{ super() }}
+  {%- endif %}
+{% endblock %}
+
+{% block extrahead %}
+  {%- if page %}
+    {%- if page.is_homepage and page.meta and page.meta.title %}
+      {%- set seo_title = page.meta.title %}
+    {%- elif page.meta and page.meta.title %}
+      {%- set seo_title = page.meta.title ~ " - " ~ config.site_name %}
+    {%- else %}
+      {%- set seo_title = (page.title | striptags) ~ " - " ~ config.site_name %}
+    {%- endif %}
+    {%- set seo_description = (page.meta and page.meta.description) or config.site_description %}
+    {%- set seo_image = config.site_url ~ "assets/social-preview.png" %}
+    <meta property="og:site_name" content="{{ config.site_name | e }}">
+    <meta property="og:title" content="{{ seo_title | e }}">
+    <meta property="og:description" content="{{ seo_description | e }}">
+    <meta property="og:url" content="{{ page.canonical_url | e }}">
+    <meta property="og:type" content="{{ 'website' if page.is_homepage else 'article' }}">
+    <meta property="og:image" content="{{ seo_image | e }}">
+    <meta property="og:image:width" content="1280">
+    <meta property="og:image:height" content="640">
+    <meta property="og:image:alt" content="Stashyard: free, open source universal artifact repository">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{{ seo_title | e }}">
+    <meta name="twitter:description" content="{{ seo_description | e }}">
+    <meta name="twitter:image" content="{{ seo_image | e }}">
+    {%- for block in seo_jsonld or [] %}
+    <script type="application/ld+json">{{ block | safe }}</script>
+    {%- endfor %}
+  {%- endif %}
+{% endblock %}

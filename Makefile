@@ -186,12 +186,19 @@ e2e: e2e-up ## Run the Playwright browser tests against the compose stack
 e2e-down: ## Stop the browser-test stack and delete its volumes
 	$(E2E_COMPOSE) down -v
 
-.PHONY: docs docs-serve release-snapshot
+.PHONY: docs docs-llms docs-serve release-snapshot
 
-docs: ## Build the docs site into site/ with mkdocs --strict (pip install --require-hashes -r requirements-docs.lock)
+docs: ## Build the docs site into site/ with mkdocs --strict and check it as CI does (pip install --require-hashes -r requirements-docs.lock)
+	scripts/check-docs-descriptions.py
+	scripts/check-docs-repo-links.py
+	scripts/gen-llms-full.py --check
 	mkdocs build --strict
+	scripts/check-docs-seo.py site
 
-docs-serve: ## Serve the docs site with live reload on :8000
+docs-llms: ## Regenerate docs/llms-full.txt from the documentation pages
+	scripts/gen-llms-full.py
+
+docs-serve: ## Serve the docs site with live reload on :8000/stashyard/
 	mkdocs serve
 
 release-snapshot: web ## Dry-run the release: GoReleaser builds everything into dist/ without publishing or signing

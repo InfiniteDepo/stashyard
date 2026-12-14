@@ -1,3 +1,7 @@
+---
+title: "RPM: private dnf and yum repository and mirror"
+description: "Host and mirror RPM packages with Stashyard for dnf, yum and zypper: signed repomd.xml, uploads over HTTP PUT, caches of upstream mirrors and OSV checks."
+---
 # RPM packages (dnf and yum)
 
 An RPM repository: `dnf` (and `yum`, `zypper`) reads its signed `repodata/repomd.xml` and the metadata it lists,

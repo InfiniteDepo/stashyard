@@ -57,3 +57,6 @@ go.work.sum
 
 # Helm chart packaged by the release (.goreleaser.yaml)
 /.chart-dist/
+
+# Python bytecode (mkdocs imports hooks/seo.py)
+__pycache__/

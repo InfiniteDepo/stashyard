@@ -1,3 +1,7 @@
+---
+title: "RubyGems server and rubygems.org proxy"
+description: "A private gem server and rubygems.org proxy with Stashyard for gem and Bundler: the compact index, gem push and yank, caching and OSV vulnerability blocking."
+---
 # Ruby gems (RubyGems and Bundler)
 
 A gem server for gem and Bundler: install through the
