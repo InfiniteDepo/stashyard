@@ -545,6 +545,67 @@ resource "stashyard_vulnerability_exception" "e" {
 	})
 }
 
+// The server normalises a package's name and trims the reason. The configured spelling is no change, after an
+// apply and after an import (a plannable import must plan nothing but the import).
+func TestAccVulnerabilityExceptionNormalised(t *testing.T) {
+	npm, pypi := name("tf-exn"), name("tf-exp")
+	expires := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	cfg := fmt.Sprintf(`
+resource "stashyard_repository" "npm" {
+  name   = %[1]q
+  format = "npm"
+  type   = "local"
+}
+resource "stashyard_repository" "pypi" {
+  name   = %[2]q
+  format = "pypi"
+  type   = "local"
+}
+resource "stashyard_vulnerability_exception" "scoped" {
+  repository = stashyard_repository.npm.name
+  package    = "pkg:npm/@angular/core"
+  advisories = ["CVE-2025-66035"]
+  reason     = <<-EOT
+    The affected API is not used.
+    Reviewed by the platform team.
+  EOT
+  expires_at = %[3]q
+}
+resource "stashyard_vulnerability_exception" "case" {
+  repository = stashyard_repository.pypi.name
+  package    = "pkg:pypi/Django"
+  advisories = ["*"]
+  reason     = "  Internal admin only.  "
+  expires_at = %[3]q
+}
+resource "stashyard_vulnerability_exception" "underscore" {
+  repository = stashyard_repository.pypi.name
+  package    = "pkg:pypi/Foo_Bar"
+  rules      = ["license"]
+  reason     = "Licence reviewed."
+  expires_at = %[3]q
+}`, npm, pypi, expires)
+	importStep := func(addr string) resource.TestStep {
+		return resource.TestStep{Config: cfg, ResourceName: addr, ImportState: true, ImportStateKind: resource.ImportBlockWithID}
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{Config: cfg, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("stashyard_vulnerability_exception.scoped", "package", "pkg:npm/@angular/core"),
+				resource.TestCheckResourceAttr("stashyard_vulnerability_exception.scoped", "package_name", "@angular/core"),
+				resource.TestCheckResourceAttr("stashyard_vulnerability_exception.case", "package_name", "django"),
+				resource.TestCheckResourceAttr("stashyard_vulnerability_exception.case", "reason", "  Internal admin only.  "),
+				resource.TestCheckResourceAttr("stashyard_vulnerability_exception.underscore", "package_name", "foo-bar"),
+			)},
+			importStep("stashyard_vulnerability_exception.scoped"),
+			importStep("stashyard_vulnerability_exception.case"),
+			importStep("stashyard_vulnerability_exception.underscore"),
+		},
+	})
+}
+
 func TestAccSetting(t *testing.T) {
 	cfg := func(maxLife string) string {
 		return fmt.Sprintf(`
