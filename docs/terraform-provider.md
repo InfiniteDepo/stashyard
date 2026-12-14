@@ -61,6 +61,11 @@ provider_installation {
   detected, a secret cleared outside Terraform is set again by the next apply, and an import leaves them empty.
 - API keys cannot be changed: a change replaces the key; a change to `rotate_when` rotates it (a new secret). The
   secret is in the state, marked sensitive.
+- An expired API key is replaced by the next apply, which also revokes it. To get a new secret before a key expires,
+  change `rotate_when` on a schedule, for example from a `time_rotating` resource (hashicorp/time) with a rotation
+  shorter than `expires_in`.
+- A vulnerability exception that has expired fails the plan until `expires_at` moves to the future (which replaces it
+  and deletes the expired one) or the resource is removed.
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,
   are no change.
 - Requests answered with 429 are retried, honouring `Retry-After` (`max_retries`); 503 is retried for everything

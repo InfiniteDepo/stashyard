@@ -82,6 +82,9 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		MarkdownDescription: desc + "Keys cannot be changed: a change to anything but `rotate_when` replaces the key " +
 			"(a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new " +
 			"secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). " +
+			"An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, " +
+			"change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose " +
+			"rotation is shorter than `expires_in`. " +
 			importNote + " An imported key's `secret` stays empty. If the provider signs in with a limited key (some " +
 			"repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: " +
 			"manage keys with a username and password, or an unlimited key.",
@@ -128,7 +131,7 @@ func replaceUnlessImported(ctx context.Context, req planmodifier.StringRequest, 
 	}
 }
 
-// ModifyPlan marks what a rotation changes as unknown when rotate_when changes.
+// ModifyPlan marks what a rotation changes as unknown when rotate_when changes, and replaces an expired key.
 func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -139,12 +142,26 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if expired(state.ExpiresAt, time.Now()) {
+		// The server keeps an expired key listed for a while: replace it, which also revokes the expired one.
+		for _, a := range []string{"id", "secret", "hint", "expires_at", "owner"} {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(a), types.StringUnknown())...)
+		}
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("expires_at"))
+		return
+	}
 	if plan.RotateWhen.Equal(state.RotateWhen) {
 		return
 	}
 	for _, a := range []string{"secret", "hint", "expires_at"} {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(a), types.StringUnknown())...)
 	}
+}
+
+// expired reports whether an RFC 3339 expires_at is not after now. Empty (no expiry) is not expired.
+func expired(at types.String, now time.Time) bool {
+	t, err := time.Parse(time.RFC3339, at.ValueString())
+	return err == nil && !t.After(now)
 }
 
 func tokenFromAPI(t *apimodel.Token, secret string, prior *tokenModel) tokenModel {
@@ -245,8 +262,9 @@ func (r *tokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		apiError(&resp.Diagnostics, "Reading the API key", err)
 		return
 	}
-	if t == nil || (t.ExpiresAt != nil && t.ExpiresAt.Before(time.Now())) {
-		// Revoked, or expired: plan a new one.
+	if t == nil {
+		// Revoked, or deleted (with its owner, or a while after it expired): plan a new one. A key that has
+		// expired but is still listed stays in the state, and ModifyPlan replaces it.
 		resp.State.RemoveResource(ctx)
 		return
 	}

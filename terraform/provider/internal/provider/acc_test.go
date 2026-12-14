@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"testing"
 	"time"
@@ -801,6 +802,79 @@ resource "stashyard_vulnerability_exception" "underscore" {
 			importStep("stashyard_vulnerability_exception.scoped"),
 			importStep("stashyard_vulnerability_exception.case"),
 			importStep("stashyard_vulnerability_exception.underscore"),
+		},
+	})
+}
+
+// An expired key is replaced by the next apply, which revokes it. An expired exception fails the plan until its
+// expires_at moves to the future, which replaces it and deletes the expired one.
+func TestAccExpiry(t *testing.T) {
+	if os.Getenv(resource.EnvTfAcc) == "" {
+		t.Skip("acceptance test (TF_ACC)")
+	}
+	preCheck(t)
+	ctx := context.Background()
+	admin := testClient(t)
+	repo, key := name("tf-expiry"), name("tf-expiring")
+	if _, err := admin.CreateRepository(ctx, &apimodel.Repository{Name: repo, Format: "npm", Kind: apimodel.Local}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.DeleteRepository(context.Background(), repo) })
+	soon := time.Now().Add(5 * time.Second).UTC().Truncate(time.Second)
+	tk, err := admin.CreateToken(ctx, &apimodel.PostApiV1TokensJSONBody{Name: key, ExpiresAt: &soon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, err := admin.CreateException(ctx, &apimodel.VulnException{Repository: repo, Package: ptrTo("pkg:npm/lodash"),
+		Advisories: &[]string{"CVE-2021-23337"}, Reason: "Short-lived.", ExpiresAt: soon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey, oldEx := deref(tk.Id), deref(ex.Id)
+	cfg := func(expiresAt string) string {
+		return fmt.Sprintf(`
+resource "stashyard_api_token" "k" {
+  name = %q
+}
+resource "stashyard_vulnerability_exception" "e" {
+  repository = %q
+  package    = "pkg:npm/lodash"
+  advisories = ["CVE-2021-23337"]
+  reason     = "Short-lived."
+  expires_at = %q
+}`, key, repo, expiresAt)
+	}
+	later := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{Config: cfg(soon.Format(time.RFC3339)), ResourceName: "stashyard_api_token.k", ImportState: true, ImportStatePersist: true,
+				ImportStateId: strconv.Itoa(oldKey)},
+			{Config: cfg(soon.Format(time.RFC3339)), ResourceName: "stashyard_vulnerability_exception.e", ImportState: true,
+				ImportStatePersist: true, ImportStateId: strconv.FormatInt(oldEx, 10)},
+			{PreConfig: func() { time.Sleep(time.Until(soon) + time.Second) },
+				Config:      cfg(soon.Format(time.RFC3339)),
+				ExpectError: regexp.MustCompile(`expired at`)},
+			{Config: cfg(later),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_api_token.k", plancheck.ResourceActionReplace),
+					plancheck.ExpectResourceAction("stashyard_vulnerability_exception.e", plancheck.ResourceActionReplace),
+				}},
+				Check: func(*terraform.State) error {
+					tokens, err := admin.ListTokens(ctx, "")
+					if err != nil {
+						return err
+					}
+					for _, tk := range tokens {
+						if deref(tk.Id) == oldKey {
+							return fmt.Errorf("the expired key %d was not revoked", oldKey)
+						}
+					}
+					if _, err := admin.GetException(ctx, oldEx); !client.IsNotFound(err) {
+						return fmt.Errorf("the expired exception %d was not deleted: %v", oldEx, err)
+					}
+					return nil
+				}},
 		},
 	})
 }

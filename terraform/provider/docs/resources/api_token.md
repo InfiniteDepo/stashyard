@@ -3,24 +3,29 @@
 page_title: "stashyard_api_token Resource - Stashyard"
 subcategory: ""
 description: |-
-  An API key of the account the provider signs in with. Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with the key's numeric id. An imported key's secret stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
+  An API key of the account the provider signs in with. Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change rotate_when on a schedule, for example with a time_rotating resource (hashicorp/time) whose rotation is shorter than expires_in. Import with the key's numeric id. An imported key's secret stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 ---
 
 # stashyard_api_token (Resource)
 
-An API key of the account the provider signs in with. Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). Import with the key's numeric id. An imported key's `secret` stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
+An API key of the account the provider signs in with. Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose rotation is shorter than `expires_in`. Import with the key's numeric id. An imported key's `secret` stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 
 ## Example Usage
 
 ```terraform
 # SPDX-License-Identifier: Apache-2.0
 
-# A key of the account the provider signs in with, rotated each quarter.
+# A key of the account the provider signs in with, valid for 90 days and rotated (a new secret) every 80, so it
+# never expires in use. time_rotating is from the hashicorp/time provider.
+resource "time_rotating" "deploy_key" {
+  rotation_days = 80
+}
+
 resource "stashyard_api_token" "deploy" {
   name         = "deploy"
   repositories = ["builds"]
   expires_in   = "90d"
-  rotate_when  = { quarter = "2026-Q4" }
+  rotate_when  = { rotation = time_rotating.deploy_key.id }
 }
 
 output "deploy_key" {

@@ -24,7 +24,10 @@ import (
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
 )
 
-var _ resource.ResourceWithImportState = (*exceptionResource)(nil)
+var (
+	_ resource.ResourceWithImportState = (*exceptionResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*exceptionResource)(nil)
+)
 
 type exceptionResource struct{ base }
 
@@ -84,7 +87,8 @@ func (r *exceptionResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"ecosystem":    computed("The OSV ecosystem of the package."),
 			"package_name": computed("The package name."),
 			"approver":     computed("Who created it."),
-			"expired": schema.BoolAttribute{MarkdownDescription: "Whether it has expired; an expired exception is planned for replacement.",
+			"expired": schema.BoolAttribute{MarkdownDescription: "Whether it has expired. Plans fail while `expires_at` is in the " +
+				"past: set a new `expires_at` (which replaces the exception and deletes the expired one), or remove the resource.",
 				Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}},
 		},
 	}
@@ -175,13 +179,37 @@ func (r *exceptionResource) Read(ctx context.Context, req resource.ReadRequest, 
 		apiError(&resp.Diagnostics, "Reading the vulnerability exception", err)
 		return
 	}
+	// An expired exception stays in the state (and on the server) until its expires_at changes: ModifyPlan says so.
 	state := exceptionFromAPI(out, &prior)
-	if state.Expired.ValueBool() {
-		// It no longer applies: plan a new one (with a new expires_at).
-		resp.State.RemoveResource(ctx)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// ModifyPlan refuses an expires_at in the past, before the server does, with what to do: also for an exception
+// that has expired since it was created, which is not replaced with the same, past, expires_at.
+func (r *exceptionResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var exp types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("expires_at"), &exp)...)
+	if resp.Diagnostics.HasError() || exp.IsNull() || exp.IsUnknown() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	t, err := time.Parse(time.RFC3339, exp.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("expires_at"), "Invalid expires_at", "expires_at must be an RFC 3339 time: "+err.Error())
+		return
+	}
+	if t.After(time.Now()) {
+		return
+	}
+	what := "expires_at is in the past"
+	if !req.State.Raw.IsNull() {
+		what = "This vulnerability exception expired at " + exp.ValueString() + " and no longer applies"
+	}
+	resp.Diagnostics.AddAttributeError(path.Root("expires_at"), "Expired vulnerability exception",
+		what+". Set expires_at to a future time to accept the risk again (the exception is replaced, and the expired "+
+			"one deleted), or remove the resource to delete it.")
 }
 
 // Update is never called: every attribute requires replacement.
