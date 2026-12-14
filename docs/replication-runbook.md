@@ -177,7 +177,14 @@ it:
     If dr-west cannot be reached from hq at all, `-force` demotes without asking it, but then needs dr-west's epoch
     for the repository, which the replica refuses it below: give it with `-home-epoch` (dr-west's `get-home` shows
     it). Without it, the epoch dr-west confirmed to hq of its promotion is taken; if it never did, the demotion is
-    refused.
+    refused. While dr-west can be asked, `-home-epoch` must be the epoch it reports (409 otherwise); one it could
+    not check is audited as unverified (`replication.demote`, `homeEpochVerified: false`).
+
+    Read the epoch from dr-west; never guess it high. Too low does no harm: the replica takes dr-west's epoch
+    when it answers. Too high does: hq refuses dr-west's real epoch as below the one it has seen (the replica stops
+    as `diverged`), and dr-west refuses hq's requests (`epoch_superseded`), so nothing is replicated. To recover,
+    promote hq's replica with `-force` (it is writable again: keep clients away), then demote it once more, with
+    `-force` but without `-home-epoch`, while dr-west can be asked: its epoch is then read from dr-west.
 
 4. [Resolve the divergence](#resolve-divergence) at hq, then update config-as-code as in the switchover.
 

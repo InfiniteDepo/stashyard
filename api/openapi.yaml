@@ -1117,7 +1117,7 @@ paths:
                 include: {type: array, items: {type: string}}
                 exclude: {type: array, items: {type: string}}
                 force: {type: boolean, default: false, description: "Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked"}
-                homeEpoch: {type: integer, format: int64, description: "With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)"}
+                homeEpoch: {type: integer, format: int64, description: "With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below), audited as unverified. Default: the epoch it confirmed here of its promotion; with neither, refused (409). If the new home answers, it must be the epoch it reports (409 otherwise). Never set it above the new home's epoch: the replica would refuse the new home, and the new home the replica, until it is promoted with force and demoted again"}
       responses:
         "200":
           description: Demoted

@@ -361,8 +361,10 @@ type demotion struct {
 	force bool
 	// home is the new home's answer for the repository, or nil if it could not be asked (with force).
 	home *RepositoryDoc
-	// homeEpoch is the new home's epoch for the repository: as it reported it, else as given or confirmed here.
-	homeEpoch int64
+	// homeEpoch is the new home's epoch for the repository: as it reported it, else as given or confirmed here
+	// (unverified).
+	homeEpoch  int64
+	unverified bool
 	// listed counts the writes listed as divergence; noCursor says the new home had no cursor here.
 	listed   int64
 	noCursor bool
@@ -835,8 +837,9 @@ type DemoteInput struct {
 	Force bool `json:"force"`
 	// HomeEpoch is the new home's epoch for the repository, for a forced demotion that cannot ask the new home:
 	// the replica refuses the new home below it. Without it, the epoch the new home confirmed to this site of its
-	// promotion (supersededEpoch) is taken; if there is none, the demotion is refused. Ignored when the new home
-	// answers.
+	// promotion (supersededEpoch) is taken; if there is none, the demotion is refused. When the new home answers,
+	// a HomeEpoch given must be the epoch it reports (else 409). One taken unverified is audited as such: set too
+	// high, the replica refuses its real home's epoch (it stops as diverged) until it is demoted again.
 	HomeEpoch int64 `json:"homeEpoch,omitempty"`
 }
 
@@ -892,6 +895,7 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 				"this site is demoted without asking it", httpx.ErrConflict, in.Peer, rc.HomeRepository(name), err)
 		}
 		d.home = nil
+		d.unverified = true
 		var superseded *int64
 		if err := s.pool.QueryRow(ctx, `SELECT replication_superseded_epoch FROM repositories WHERE name = $1`, name).
 			Scan(&superseded); err != nil {
@@ -909,8 +913,19 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 		}
 		warnings = append(warnings, fmt.Sprintf("the new home could not be asked (%v): the replica follows it once "+
 			"it answers, at epoch %d or above", err, d.homeEpoch))
+		if in.HomeEpoch > 0 {
+			warnings = append(warnings, fmt.Sprintf("the epoch given (%d) could not be checked with the new home: if "+
+				"it is above the new home's, the replica refuses the new home (diverged) and the new home refuses it "+
+				"(epoch_superseded), until this site is demoted again with the right epoch (docs/replication-runbook.md)",
+				in.HomeEpoch))
+		}
 	} else {
 		d.homeEpoch = d.home.Repository.Epoch
+		if in.HomeEpoch > 0 && in.HomeEpoch != d.homeEpoch {
+			return nil, fmt.Errorf("%w: the new home, peer site %s, holds %s at epoch %d, not %d as given "+
+				"(homeEpoch): check which site is the home; leave homeEpoch out while the new home can be asked",
+				httpx.ErrConflict, in.Peer, rc.HomeRepository(name), d.homeEpoch, in.HomeEpoch)
+		}
 	}
 	// The new home's cursor here, checked again in the demotion's transaction.
 	if _, _, err := newHomeCursor(ctx, s.pool, name, in.Peer, in.Force); err != nil {
@@ -946,7 +961,8 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	s.KickPuller()
 	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.demote", Target: name, IP: ip, Success: true,
 		Details: map[string]any{"newHome": in.Peer, "homeRepository": next.Local.Replica.HomeRepository(name),
-			"unreplicated": d.listed, "force": in.Force, "noCursor": d.noCursor}})
+			"unreplicated": d.listed, "force": in.Force, "noCursor": d.noCursor, "homeEpoch": d.homeEpoch,
+			"homeEpochVerified": !d.unverified}})
 	s.log.Warn("replication: repository demoted to a replica", "repository", name, "newHome", in.Peer,
 		"unreplicated", d.listed, "by", actor)
 	if res.Replica, err = s.Replica(ctx, name); err != nil {

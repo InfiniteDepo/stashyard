@@ -186,15 +186,25 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 		t.Errorf("homes at the new home = %+v", homes)
 	}
 
-	// The old home follows the new one.
+	// The old home follows the new one. An epoch given for the new home that it does not report is refused,
+	// changing nothing; one that it does is taken, and the demotion is audited as verified.
 	pairBack(t, h, r)
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror","force":true,"homeEpoch":9}`, admin); !strings.Contains(string(res.body), "epoch 3, not 9") {
+		t.Errorf("a demotion with a wrong homeEpoch: %s", res.body)
+	}
+	mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin)
 	var demoted struct {
 		Unreplicated int64
 		Warnings     []string
 	}
-	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror"}`, admin).json(t, &demoted)
-	if demoted.Unreplicated != 0 {
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror","homeEpoch":3}`, admin).json(t, &demoted)
+	if demoted.Unreplicated != 0 || len(demoted.Warnings) != 0 {
 		t.Errorf("a planned switchover listed divergence: %+v", demoted)
+	}
+	var details string
+	if err := home.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log WHERE action = 'replication.demote'
+		ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"homeEpochVerified": true`) {
+		t.Errorf("the demotion's audit entry = %s %v", details, err)
 	}
 	waitBody(t, h+"/generic/files/c.txt", 200, "c1")
 	st = waitReplica(t, h, "files", "the old home follows the new one", func(s replicaOpsStatus) bool { return s.State == "live" })
@@ -752,10 +762,20 @@ func TestReplicationForcedDemoteEpoch(t *testing.T) {
 		t.Errorf("a refused demotion fenced the home: %+v", st)
 	}
 	mustDo(t, 400, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":-1}`, admin)
-	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":7}`, admin)
+	var demoted struct{ Warnings []string }
+	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":7}`, admin).json(t, &demoted)
+	if len(demoted.Warnings) < 2 || !strings.Contains(demoted.Warnings[1], "could not be checked") {
+		t.Errorf("a demotion with an unverified homeEpoch: %+v", demoted)
+	}
 	var st replicaOpsStatus
 	if mustDo(t, 200, "GET", h.url+"/api/v1/replication/replicas/files", "", admin).json(t, &st); st.HomeEpoch != 7 {
 		t.Errorf("the replica's view of the new home's epoch = %d, want 7 (as given)", st.HomeEpoch)
+	}
+	var details string
+	if err := h.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log WHERE action = 'replication.demote'
+		AND target = 'files' ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil ||
+		!strings.Contains(details, `"homeEpoch": 7`) || !strings.Contains(details, `"homeEpochVerified": false`) {
+		t.Errorf("the forced demotion's audit entry = %s %v", details, err)
 	}
 
 	// The new home confirmed its promotion at epoch 5 before it became unreachable.

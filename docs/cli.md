@@ -262,7 +262,7 @@ $ stashyard admin users list -h
   -format string
     	audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx
   -home-epoch int
-    	replication demote -force: the new home's epoch for the repository (its get-home shows it), if it cannot be asked
+    	replication demote -force: the new home's epoch for the repository (its get-home shows it), if it cannot be asked (if it can, it must match). Never guess it high: the replica would refuse the new home's real epoch until promoted and demoted again
   -home-repository string
     	replication demote: the repository's name at the new home (default: the same)
   -ids string
