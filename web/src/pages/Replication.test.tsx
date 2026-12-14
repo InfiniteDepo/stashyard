@@ -380,6 +380,14 @@ describe("ReplicationPanel", () => {
       return undefined;
     });
     const user = userEvent.setup();
+    const { unmount } = render(<ReplicationPanel />);
+    await user.click(await screen.findByRole("button", { name: "Inspect entry 7" }));
+    await screen.findByText("Current digest here");
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringMatching(/replaced by the home's at its next change there/),
+    );
+    unmount();
     reason = "local_hold";
     render(<ReplicationPanel />);
     await user.click(await screen.findByRole("button", { name: "Inspect entry 7" }));

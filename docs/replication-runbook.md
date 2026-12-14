@@ -190,8 +190,9 @@ For each `unreplicated` path, decide which version wins:
   reaches hq through the feed, and `resolve 42 discard`). Keeping it at hq only, with `resolve 42 replica`, leaves
   the two sites different until the path next changes at dr-west; such paths show as kept (`-status kept`,
   `keptPaths`, `stashyard_replication_kept_paths`). Use it to keep a version while you decide, not for good.
-- **Neither matters**: `resolve 42 discard` closes the entry; the path follows dr-west from its next change there,
-  or the next reconcile.
+- **Neither matters**: `resolve 42 discard` closes the entry; the path is no longer parked, and hq's version is
+  replaced by dr-west's (or moved to the trash, if dr-west has none) when dr-west next changes the path, or at the
+  next reconcile.
 
 Holds placed at the replica (`local_hold`) are resolved only by `home`, which releases the hold (audited as
 `artifact.release`); while such a hold is in place, `home` is refused for the path's other entries. Every resolution is

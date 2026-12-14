@@ -1057,7 +1057,10 @@ function DivergenceDetail({
           ? "release the legal hold placed at this site on the path (audited as a release), and take the home's version"
           : "take the home's version (the replica converges the path to its home; refused while a legal hold placed at this site holds it)",
       replica: "keep this site's version (it stays until the path changes at the home)",
-      discard: "close the entry without changing anything",
+      discard:
+        reason === "unreplicated"
+          ? "close the entry: the path is no longer parked, and this site's version is replaced by the home's at its next change there or the next reconcile"
+          : "close the entry; nothing changes now, and the path follows its home from its next change there or the next reconcile",
     }[resolution];
     if (!confirmed(`Resolve divergence entry ${id}: ${what}?`)) return;
     await api.post(apiPath`/replication/divergence/${id}/resolve`, { resolution });

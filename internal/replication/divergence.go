@@ -37,8 +37,9 @@ const (
 	// when the entry was resolved. The next change of the path at the home converges it as usual. To make the
 	// replica's version the home's for good, upload it at the home.
 	ResolveReplica = "replica"
-	// ResolveDiscard closes the entry and changes nothing: the path follows its home from the next change there, or
-	// the next reconcile.
+	// ResolveDiscard closes the entry and changes nothing now: the path follows its home from the next change there,
+	// or the next reconcile. An unreplicated entry no longer parks its path: the old home's write there is replaced
+	// by the home's version at the next change there, or the next reconcile.
 	ResolveDiscard = "discard"
 )
 

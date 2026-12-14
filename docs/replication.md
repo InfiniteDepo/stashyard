@@ -253,7 +253,9 @@ stashyard admin replication resolve 42 home|replica|discard
   replica's version the home's for good, download it at the replica and upload it at the home. For an `unreplicated` entry
   it is refused (409) until the replica has compared the path with its new home (its next pull after the demotion).
 - **discard** closes the entry and changes nothing now: the path follows its home from the next change there, or
-  the next reconcile.
+  the next reconcile. For an `unreplicated` entry that means the path is no longer parked: the old home's write is
+  replaced by the new home's version (or moved to the trash, if the new home has none) when the new home next
+  changes the path, or at the next reconcile.
 
 Every resolution is audited (`replication.divergence.resolve`) and an entry is resolved once. Alert on
 `stashyard_replication_divergence_open`.
