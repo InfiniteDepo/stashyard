@@ -487,11 +487,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Pool: a.Pool, MaxLFSObjectSize: cfg.Remote.MaxLFSObjectSize,
 	}
 	a.Bus.Subscribe(repo.Topic, func(string) { services.ForgetRepositories() })
-	format.Mount(a.Server.Mux(), services)
+	handlers := format.Mount(a.Server.Mux(), services)
 	if cfg.Artifactory.Enabled {
 		// Off, nothing under /artifactory is routed (ADR 0020): the generic 404, and none of its code runs.
 		art := artifactory.New(artifactory.Options{Repos: a.Repos, Auth: a.Auth, PublicURL: cfg.Server.PublicURL,
-			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log})
+			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log, Services: services,
+			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}

@@ -258,6 +258,17 @@ func TestLocalUploadDownload(t *testing.T) {
 		"Authorization": "Bearer " + token, "X-Checksum-Sha256": sum([]byte("y"))}); r.code != 400 {
 		t.Errorf("checksum mismatch = %d", r.code)
 	}
+	for _, hdr := range []string{"X-Checksum-Sha1", "X-Checksum-Md5"} {
+		if r := do(t, "PUT", n.url+"/generic/files/bad", strings.NewReader("x"), map[string]string{
+			"Authorization": "Bearer " + token, hdr: "00"}); r.code != 400 || !strings.Contains(string(r.body), hdr) {
+			t.Errorf("%s mismatch = %d %s", hdr, r.code, r.body)
+		}
+	}
+	if r := do(t, "PUT", n.url+"/generic/files/good-sums", strings.NewReader("x"), map[string]string{
+		"Authorization": "Bearer " + token, "X-Checksum-Sha1": "11F6AD8EC52A2984ABAAFD7C3B516503785C2072",
+		"X-Checksum-Md5": "9dd4e461268c8034f5c8564e155c67a6"}); r.code != 201 {
+		t.Errorf("matching sha1 and md5 = %d %s", r.code, r.body)
+	}
 	if r := do(t, "PUT", n.url+"/generic/files/big", bytes.NewReader(make([]byte, 2000)), admin); r.code != 413 {
 		t.Errorf("too large = %d %s", r.code, r.body)
 	}

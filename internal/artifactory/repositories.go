@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -58,6 +59,12 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 // name it asked for. Only while the set cannot be read at all do lookups read the database for each name, and then a
 // hidden repository's answer can take one round trip longer than a missing one's.
 func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
+	return h.readableAt(r, p, key, "")
+}
+
+// readableAt is readable for a path in the repository (the repository itself for ""): a grant limited to other
+// paths, or a folder the format hides, makes it unreadable too.
+func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path string) (*repo.Repository, error) {
 	rp, err := h.resolve(r.Context(), key)
 	if err != nil {
 		return nil, err
@@ -66,14 +73,20 @@ func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*rep
 	if target == nil {
 		target = &repo.Repository{Name: key}
 	}
-	ok, err := h.allowed(r.Context(), p, target, "", auth.Read)
+	ok, err := h.allowed(r.Context(), p, target, path, auth.Read)
 	if err != nil {
 		return nil, err
 	}
-	if rp == nil || !ok {
+	if rp == nil || !ok || format.Hidden(rp.Format, path) {
 		return nil, nil
 	}
 	return rp, nil
+}
+
+// cacheKey reports whether key named rp as <remote>-cache, its cached content.
+func (h *Handler) cacheKey(key string, rp *repo.Repository) bool {
+	_, aliased := h.opts.Aliases[key]
+	return !aliased && rp.Name != key
 }
 
 // notFound is the answer for a repository that does not exist and for one the caller may not read: 401 with

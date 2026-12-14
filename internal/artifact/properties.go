@@ -59,6 +59,41 @@ func ValidatePropertyKey(k string) error {
 	return nil
 }
 
+// deployPropertiesKey is the context key of WithDeployProperties.
+type deployPropertiesKey struct{}
+
+// WithDeployProperties returns a context under which Put and Link give the artifact they create or replace exactly
+// these properties, in the transaction that writes the artifact, so the file and its properties commit together
+// (the Artifactory-compatible API's matrix parameters, ADR 0020). Validate them first: an invalid set fails the
+// write. Storing the same file again, which changes nothing, still sets them. Without it, Put and Link treat
+// properties as they always do.
+func WithDeployProperties(ctx context.Context, props map[string]string) context.Context {
+	return context.WithValue(ctx, deployPropertiesKey{}, maps.Clone(props))
+}
+
+// deployProperties returns the properties of WithDeployProperties, if any.
+func deployProperties(ctx context.Context) (map[string]string, bool) {
+	props, ok := ctx.Value(deployPropertiesKey{}).(map[string]string)
+	return props, ok
+}
+
+// replaceProperties sets the properties of the artifact id to props, in tx.
+func replaceProperties(ctx context.Context, tx pgx.Tx, id int64, props map[string]string) error {
+	if err := ValidateProperties(props); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM artifact_properties WHERE artifact_id = $1", id); err != nil {
+		return err
+	}
+	for _, k := range slices.Sorted(maps.Keys(props)) {
+		if _, err := tx.Exec(ctx, "INSERT INTO artifact_properties (artifact_id, key, value) VALUES ($1, $2, $3)",
+			id, k, props[k]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Properties returns the properties of the artifact with this id; an empty map if it has none.
 func (s *Store) Properties(ctx context.Context, artifactID int64) (map[string]string, error) {
 	rows, err := s.q.Query(ctx, "SELECT key, value FROM artifact_properties WHERE artifact_id = $1", artifactID)

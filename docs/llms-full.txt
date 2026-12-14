@@ -166,8 +166,9 @@ There is no one-step importer. Run Stashyard next to Artifactory: create remote 
 Artifactory repository's URL, group them with the public upstreams in virtual repositories, and move clients over
 one team at a time; artifacts are cached as they are used. Publish new builds to Stashyard local repositories, and
 copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset for the JFrog
-CLI and existing scripts is being rolled out, off by default: today `jf c add` and `jf rt ping` connect and
-repositories can be listed; uploads, downloads and searches are planned ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)). See
+CLI and existing scripts is being rolled out, off by default: today `jf c add` and `jf rt ping` connect,
+repositories can be listed, and files can be deployed (`jf rt upload`), downloaded and deleted; `jf rt download`,
+`jf rt delete`, searches and properties are planned ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)). See
 [Stashyard vs Artifactory](https://infinitedepo.github.io/stashyard/compare/artifactory/).
 
 ### How do I migrate from Sonatype Nexus Repository?
@@ -245,7 +246,7 @@ the two honestly, with sources, and describes a migration path.
 | SCIM | Yes, SCIM 2.0 ([SCIM](https://infinitedepo.github.io/stashyard/how-to/scim/)) | Enterprise X and above; not in Pro X [^pricing] |
 | Multi-site replication | Yes, pull-based, with promotion ([replication](https://infinitedepo.github.io/stashyard/replication/)) | Multisite replication and repository federation in Enterprise X; not in Pro X [^pricing] |
 | Vulnerability blocking | OSV advisories for every format with an OSV ecosystem, Trivy image scans, block or report-only policies, malicious package blocking ([vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/)) | Container scanning, code and binary SCA and malicious package detection included in self-managed Pro X and Enterprise X; Curation is an add-on [^pricing] |
-| Artifactory REST API and JFrog CLI | **Partial, being rolled out**: an opt-in subset under `/artifactory/` lets `jf c add` and `jf rt ping` connect and lists repositories; uploads, downloads and searches are planned ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
+| Artifactory REST API and JFrog CLI | **Partial, being rolled out**: an opt-in subset under `/artifactory/` lets `jf c add` and `jf rt ping` connect, lists repositories, and deploys, downloads and deletes files (`jf rt upload`, curl; other formats than generic and Maven download cache-only); `jf rt download`, `jf rt delete`, searches and properties are planned ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
 | Hosted SaaS | No; self-hosted only | Yes [^pricing] |
 
 ## Where Artifactory is stronger
@@ -254,8 +255,9 @@ the two honestly, with sources, and describes a migration path.
   one Stashyard lacks (Chef, Puppet, Bazel modules, Hex, Nix and others on JFrog's list), Stashyard does not
   replace it today.
 - **The JFrog API and CLI.** Pipelines built on the JFrog CLI or Artifactory's REST API work with Artifactory as is.
-  Stashyard's compatible subset so far only connects the CLI and lists repositories; the rest is planned
-  ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)).
+  Stashyard's compatible subset so far connects the CLI, lists repositories, and deploys, downloads and deletes
+  files (`jf rt upload`, curl scripts); `jf rt download`, `jf rt delete` (which need AQL), searches and properties
+  are planned ([Artifactory API](https://infinitedepo.github.io/stashyard/artifactory/)).
 - **A hosted service and a vendor.** JFrog sells SaaS plans and commercial support [^pricing]. Stashyard is
   self-hosted only, with community support on GitHub.
 - **Federation and security add-ons.** Federated repositories, Platform Federation, Advanced Security and Curation
@@ -477,8 +479,10 @@ Source: https://infinitedepo.github.io/stashyard/artifactory/
 Stashyard can answer part of JFrog Artifactory's REST API under `/artifactory/`, so the JFrog CLI (`jf`), the
 `setup-jfrog-cli` GitHub Action and scripts written for Artifactory can move to Stashyard with a new URL and key.
 The subset is being rolled out in steps ([ADR 0020](https://infinitedepo.github.io/stashyard/adr/0020-artifactory-api/)). **Today it covers connecting
-(`jf c add`, `jf rt ping`) and listing repositories; uploads, downloads, searches and properties are planned.** This
-page lists exactly what answers now and keeps that list current as each step ships.
+(`jf c add`, `jf rt ping`), listing repositories, and deploying, downloading and deleting files (`jf rt upload`, and
+plain `GET`, `PUT` and `DELETE` from scripts). `jf rt download` and `jf rt delete`, searches and the storage and
+properties APIs are planned.** This page lists exactly what answers now and keeps that list current as each step
+ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
 format's own path, `/<format>/<repo>/` ([formats](https://infinitedepo.github.io/stashyard/formats/generic/)).
@@ -563,9 +567,10 @@ A repository the caller may not read answers exactly like one that does not exis
 `404` with the same body to a signed-in caller, and `401` asking for credentials to an anonymous one. Its name does
 not show through the repositories the caller can read either: a virtual repository lists only the members the
 caller can read, and a remote whose upstream is a repository of this server shows no `url` unless the caller can
-read that repository. Once uploads and deletes ship, `403` will appear only when the caller can read the repository
-but lacks the action (deploy, delete or annotate). This differs from `/api/v1` on purpose: Artifactory clients probe
-paths blindly.
+read that repository. The same goes for files: `GET`, `PUT` and `DELETE` of a path the caller may not read (in a
+repository it may not read, or outside the paths it may) answer exactly as for a repository that does not exist.
+`403` appears only when the caller can read the target but lacks the action (deploy or delete). This differs from
+`/api/v1` on purpose: Artifactory clients probe paths blindly.
 
 ## Endpoints
 
@@ -578,6 +583,9 @@ paths blindly.
 | `GET`/`HEAD /artifactory/api/v1/uploads/config` | `{"supported":false}`, so `jf` never tries multipart uploads. |
 | `GET`/`HEAD /artifactory/api/repositories[?type=&packageType=&limit=&offset=]` | The repositories the caller can read: `key`, `type` (`LOCAL`, `REMOTE`, `VIRTUAL`), `description`, `url` (the repository's address under `/artifactory/`) and `packageType`. |
 | `GET`/`HEAD /artifactory/api/repositories/<key>` | `key`, `rclass`, `packageType`, `description`, the upstream `url` of a remote (without credentials or query), and a virtual's `repositories` and `defaultDeploymentRepo` (only those the caller can read). Never credentials or other secrets. |
+| `GET`/`HEAD /artifactory/<key>/<path>` | The file, with `X-Checksum-Sha256`, `X-Checksum-Sha1` and `X-Checksum-Md5` (sha1 and md5 once known for older files), `ETag` and `Range` as on the native path. See [Files](https://infinitedepo.github.io/stashyard/artifactory/#files). |
+| `PUT /artifactory/<key>/<path>[;key=value...]` | Deploys a file to a `generic` or `maven` repository; `201` with the deploy JSON. Checksum deploy, checksum verification and matrix properties are described under [Files](https://infinitedepo.github.io/stashyard/artifactory/#files). |
+| `DELETE /artifactory/<key>/<path>` | Deletes a file, or every file under a folder (at most `artifactory.folderDelete.maxFiles`, 10,000), from a `generic` or `maven` local repository; `204`. |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -589,28 +597,76 @@ Package types follow the JFrog CLI's names: `apt` is `debian`, `apk` is `alpine`
 repositories also match `packageType=gradle`. `ansible`, `huggingface` and `pub` report
 their own names.
 
+### Files
+
+`GET`, `HEAD`, `PUT` and `DELETE` of `/artifactory/<key>/<path>` go through the same code as the format's own path,
+`/<format>/<repo>/<path>`, for `generic` and `maven` repositories: the same handler, so the version policy, overwrite
+rules, upload size limits, quotas, the vulnerability gate, Maven metadata, replication, metrics and the audit log
+all apply as they do there. Audit entries of requests made here carry `"api": "artifactory"` in their details.
+
+- **Download** (`GET`, `HEAD`). A `generic` or `maven` repository answers as on its native path: a remote fetches
+  from its upstream, a virtual searches its members. A remote's cache, `<remote>-cache`, serves only what is
+  cached. **Every other format is cache-only**: files in local repositories and files a remote has already cached,
+  never fetched from an upstream. A file not yet cached answers `404` with "not cached; fetch it through
+  /<format>/<repo>/ first": fetch it through the format's own path (`/npm/<repo>/`, `/pypi/<repo>/` and so on), as the
+  native clients do, and it is then available here too. A folder has no content here (`404`); listings come with the
+  storage API.
+- **Deploy** (`PUT`), to `generic` and `maven` repositories only (local, or virtual with a default deployment
+  repository). Other formats answer `405`: use the format's client. A remote's cache takes no deploys.
+  - Checksums sent as `X-Checksum-Sha256`, `X-Checksum-Sha1`, `X-Checksum-Md5` or `X-Checksum` (its algorithm told by
+    its length, as the JFrog CLI sends the SHA-256) are compared with the content; a mismatch discards the upload and
+    answers `400`.
+  - The answer is `201` with Artifactory's deploy JSON: `repo`, `path`, `created`, `createdBy`, `downloadUri`,
+    `mimeType`, `size` (a string), `checksums`, `originalChecksums` (the same values: content is verified, never
+    taken from the client) and `uri`. A Maven checksum file a client uploads after its jar is checked against the
+    stored jar and answered with `repo`, `path`, `created`, `createdBy`, `downloadUri` and `uri` only.
+  - `X-Explode-Archive` answers `400`.
+- **Checksum deploy** (`X-Checksum-Deploy: true`, no body) needs the SHA-256 (`X-Checksum-Sha256`, or a
+  64-character `X-Checksum`), and a file with that content that the caller can read, in any repository. Then the
+  stored content is deployed as if it had been uploaded, through the same checks. Otherwise the answer is `404`, the
+  same whether the content is not stored at all or only in files the caller cannot read; a request with only a SHA-1
+  or MD5 is always `404`, because those collisions can be made on purpose. Clients then send the content: the JFrog
+  CLI does for any answer but `2xx`, and tries a checksum deploy only for files of 10 KiB or more.
+- **Matrix properties.** `PUT .../file.jar;build.name=app;team=infra` sets the file's properties with the file, in
+  the same transaction: a deploy that is refused stores neither. They replace the file's properties, also when the
+  same file is deployed again; a deploy without them keeps the properties a file has (new content clears them, as
+  everywhere). Keys and values are percent-decoded as the JFrog CLI encodes them (`+` is a space): a literal `;` in a
+  path is `%3B`, a literal `,` in a value is `%2C`, and an encoded `/` (`%2F`) in a path segment is refused. Matrix
+  parameters must come at the end of the path. Multi-valued properties (`key=a,b`, or a key twice) answer `400`:
+  they come later. Other methods answer `400` when given matrix parameters.
+- **Delete** (`DELETE`), from `generic` and `maven` local repositories. A file is deleted as on its native path:
+  legal holds and releases still protect it. A folder deletes every file under it that the caller can read; the
+  caller needs delete on each, checked before any is deleted. A folder with more than
+  `artifactory.folderDelete.maxFiles` (10,000) such files is left whole, with `409`: delete a deeper path. A folder
+  delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
+  deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
+
+With the JFrog CLI:
+
+```sh
+jf rt upload "build/*.tar.gz" files-local/app/1.0/ --target-props "build.name=app;build.number=42"
+# Downloads and deletes: jf rt download and jf rt delete search with AQL first, which is planned; meanwhile
+jf rt curl -XGET /files-local/app/1.0/app-1.0.tar.gz -o app-1.0.tar.gz
+jf rt curl -XDELETE /files-local/app/1.0/
+```
+
+`jf rt upload` sends a checksum deploy first for files of 10 KiB or more, then the content when that fails;
+`--target-props` (and the CI's `vcs.*` properties `jf` adds by itself) become matrix properties; a property with several values is refused. `jf rt download` and `jf rt delete` cannot be used yet: they always search
+with `api/search/aql` first, whatever the flags. `jf rt curl` passes the request on to `curl` with the server's URL
+and credentials, so it works for single files and folders.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](https://infinitedepo.github.io/stashyard/adr/0020-artifactory-api/#rollout)):
 
-1. Deploy, download, `HEAD` and delete of files (`jf rt upload`), with checksum headers, checksum deploy and matrix
-   properties.
-2. The storage API: file and folder info, `?list`, and properties.
-3. AQL (`jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`).
-4. Artifact, GAVC, property and checksum searches.
-5. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
-6. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. The storage API: file and folder info, `?list`, and properties.
+2. AQL (`jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`).
+3. Artifact, GAVC, property and checksum searches.
+4. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
+5. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
-Every other path under `/artifactory/` answers `404` with `{"errors":[{"status":404,"message":"not found: no such
-resource"}]}` today, including `GET /artifactory/<repo>/<path>`.
-
-### Downloads of other formats will be cache-only
-
-When file downloads ship, `GET /artifactory/<repo>/<path>` will delegate to the repository's handler for `generic`
-and `maven`. For every other format it will serve only what is stored: files in local repositories and files a
-remote has already cached. It will not fetch from a remote's upstream. A file not yet cached will answer `404` with
-"not cached; fetch it through /<format>/<repo>/ first". Fetch through the format's own path (`/npm/<repo>/`,
-`/pypi/<repo>/` and so on), as the native clients do, and the file is then available here too.
+Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
+such resource"}]}` today.
 
 ## Known differences from Artifactory
 
@@ -624,6 +680,12 @@ remote has already cached. It will not fetch from a remote's upstream. A file no
 | Users, groups, permissions, replication | REST API | Not here, by design: the models differ ([ADR 0020](https://infinitedepo.github.io/stashyard/adr/0020-artifactory-api/)) |
 | Per-format API paths (`api/npm`, `api/docker`, ...) | Yes | No: native clients use `/<format>/<repo>/` |
 | Multipart upload, archive explode | Yes | No; a single `PUT` already streams |
+| Downloads of formats other than `generic` and `maven` | Fetched from a remote's upstream | Cache-only: fetch through `/<format>/<repo>/` first |
+| Deploy and delete | Any repository type | `generic` and `maven` only; other formats use their clients |
+| Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
+| Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only |
+| Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
+| `jf rt download`, `jf rt delete` | Yes | Not yet (they need AQL): use `jf rt curl` or `curl` |
 | Prefix | `/artifactory` | `/artifactory`, fixed |
 | Cookies | Web UI sessions | Ignored under `/artifactory/`, which closes off cross-site requests |
 

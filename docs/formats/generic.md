@@ -49,6 +49,9 @@ optionally `X-Stashyard-Package-Licenses` (comma-separated SPDX ids) and `X-Stas
 time, for the minimum-age rule). A package URL the gate cannot check (an unsupported type, or a distribution
 package without its `distro` qualifier) is refused with `400`.
 
+An upload may also send `X-Checksum-Sha1` and `X-Checksum-Md5`; every checksum sent is compared with the content,
+and a mismatch discards the upload with `400`.
+
 Downloads carry `ETag` (the sha256 digest) and `X-Checksum-Sha256` headers. Every stored file is verified by sha256
 on the way in, and full downloads are verified again as they stream.
 

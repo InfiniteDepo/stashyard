@@ -9,7 +9,9 @@
 //   - errors are Artifactory's {"errors":[{"status":N,"message":"..."}]}, with the messages of httpx.Message;
 //   - credentials are adapted (adapt): X-JFrog-Art-Api carries a Stashyard API key, JFrog keys and tokens are
 //     refused with a hint, and the portal's session cookie is ignored;
-//   - a repository the caller may not read answers exactly like one that does not exist (notFound).
+//   - a repository the caller may not read answers exactly like one that does not exist (notFound);
+//   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
+//     (content.go).
 package artifactory
 
 import (
@@ -20,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -37,6 +40,12 @@ type Options struct {
 	// Aliases maps Artifactory keys to Stashyard repository names (artifactory.aliases).
 	Aliases map[string]string
 	Log     *slog.Logger
+	// Services are the formats' services, and Handlers the formats' handlers by name (format.Mount): files are
+	// served, deployed and deleted through them.
+	Services *format.Services
+	Handlers map[string]http.Handler
+	// FolderDeleteMax is the most files a DELETE of a folder removes (artifactory.folderDelete.maxFiles).
+	FolderDeleteMax int
 }
 
 // Handler serves the API.
@@ -102,8 +111,12 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
 	ep, rest, ok := lookup(p)
 	if !ok {
-		// Everything not served yet (deploy, download, storage, search) and everything never served: the same
-		// answer whatever the path names, so it tells nothing about repositories.
+		if p != "/api" && !strings.HasPrefix(p, "/api/") {
+			h.file(w, r, p) // /<key>/<path>: files
+			return
+		}
+		// Everything under api/ not served yet (storage, search) and everything never served: the same answer
+		// whatever the path names, so it tells nothing about repositories.
 		h.fail(w, errNotFound)
 		return
 	}

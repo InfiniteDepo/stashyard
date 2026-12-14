@@ -358,6 +358,14 @@ type Artifactory struct {
 	// Aliases maps an Artifactory repository key (matched exactly) to a Stashyard repository name, for keys that
 	// are not valid Stashyard names or that a migration renamed. Checked at startup when Enabled.
 	Aliases map[string]string `yaml:"aliases"`
+	// FolderDelete bounds deleting a folder.
+	FolderDelete ArtifactoryFolderDelete `yaml:"folderDelete"`
+}
+
+// ArtifactoryFolderDelete bounds a DELETE of a folder under /artifactory.
+type ArtifactoryFolderDelete struct {
+	// MaxFiles is the most files one folder delete removes; a folder with more is refused whole (409).
+	MaxFiles int `yaml:"maxFiles"`
 }
 
 // artifactoryKeyRE matches an Artifactory repository key usable as an alias.
@@ -370,6 +378,9 @@ func (a Artifactory) validate(publicURL string) []error {
 	var errs []error
 	if a.Enabled && publicURL == "" {
 		errs = append(errs, errors.New("artifactory.enabled needs server.publicURL (STASHYARD_PUBLIC_URL): the API's URLs are absolute"))
+	}
+	if a.FolderDelete.MaxFiles < 1 || a.FolderDelete.MaxFiles > 1000000 {
+		errs = append(errs, fmt.Errorf("artifactory.folderDelete.maxFiles must be between 1 and 1000000, not %d", a.FolderDelete.MaxFiles))
 	}
 	if !artifactoryVersionRE.MatchString(a.Version) {
 		errs = append(errs, fmt.Errorf("artifactory.version %q must be a version such as 7.90.0", a.Version))
@@ -550,7 +561,7 @@ func Default() Config {
 		Storage:     Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:          GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:     Cleanup{Enabled: true},
-		Artifactory: Artifactory{Version: "7.90.0"},
+		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -784,16 +795,17 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	}
 
 	ints := map[string]*int{
-		"JOBS_WORKERS":            &cfg.Jobs.Workers,
-		"EXPORT_WORKERS":          &cfg.Exports.Workers,
-		"EXPORT_MAX_ATTEMPTS":     &cfg.Exports.MaxAttempts,
-		"WEBHOOK_WORKERS":         &cfg.Webhooks.Workers,
-		"WEBHOOK_MAX_ATTEMPTS":    &cfg.Webhooks.MaxAttempts,
-		"REMOTE_ATTEMPTS":         &cfg.Remote.Attempts,
-		"SMTP_PORT":               &cfg.SMTP.Port,
-		"TRIVY_ARCHIVE_MAX_FILES": &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
-		"REPLICATION_STALL_AFTER": &cfg.Replication.StallAfter,
-		"REPLICATION_PREFETCH":    &cfg.Replication.Prefetch,
+		"ARTIFACTORY_FOLDER_DELETE_MAX_FILES": &cfg.Artifactory.FolderDelete.MaxFiles,
+		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
+		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
+		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,
+		"WEBHOOK_WORKERS":                     &cfg.Webhooks.Workers,
+		"WEBHOOK_MAX_ATTEMPTS":                &cfg.Webhooks.MaxAttempts,
+		"REMOTE_ATTEMPTS":                     &cfg.Remote.Attempts,
+		"SMTP_PORT":                           &cfg.SMTP.Port,
+		"TRIVY_ARCHIVE_MAX_FILES":             &cfg.Vulnerabilities.Trivy.Archives.MaxFiles,
+		"REPLICATION_STALL_AFTER":             &cfg.Replication.StallAfter,
+		"REPLICATION_PREFETCH":                &cfg.Replication.Prefetch,
 	}
 	for key, dst := range ints {
 		if v, ok := lookup(EnvPrefix + key); ok {

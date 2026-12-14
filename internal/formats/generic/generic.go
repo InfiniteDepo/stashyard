@@ -6,7 +6,8 @@
 //	PUT      /generic/<repo>/<path>   upload (local, or virtual with a default deploy target)
 //	DELETE   /generic/<repo>/<path>   delete (local)
 //
-// Uploads may send X-Checksum-Sha256 (hex) to have the content verified before it is stored, and
+// Uploads may send X-Checksum-Sha256, X-Checksum-Sha1 and X-Checksum-Md5 (hex) to have the content verified before
+// it is stored, and
 // X-Stashyard-Package (a package URL) with optional X-Stashyard-Package-Licenses and X-Stashyard-Package-Published
 // so the vulnerability gate checks downloads of the file.
 package generic
@@ -250,6 +251,15 @@ func (h *handler) put(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, fmt.Errorf("%w: X-Checksum-Sha256 does not match the content (expected %s)",
 			blob.ErrDigestMismatch, u.Digest))
 		return
+	}
+	// X-Checksum-Sha1 and X-Checksum-Md5 too, as Artifactory clients send them (the JFrog CLI, ADR 0020).
+	for name, want := range map[string]string{"X-Checksum-Sha1": u.SHA1, "X-Checksum-Md5": u.MD5} {
+		if got := r.Header.Get(name); got != "" && !strings.EqualFold(strings.TrimSpace(got), want) {
+			u.Discard(r.Context())
+			httpx.Error(w, h.svc.Log, fmt.Errorf("%w: %s does not match the content (expected %s)",
+				blob.ErrDigestMismatch, name, want))
+			return
+		}
 	}
 	digest := u.Digest
 	a, err := h.svc.Artifacts.Put(r.Context(), rp.ID, path, u, artifact.PutOptions{

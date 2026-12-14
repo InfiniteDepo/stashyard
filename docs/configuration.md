@@ -223,6 +223,8 @@ artifactory:                      # the Artifactory-compatible API under /artifa
   enabled: false                  # STASHYARD_ARTIFACTORY_ENABLED: serve it; needs server.publicURL
   version: "7.90.0"               # STASHYARD_ARTIFACTORY_VERSION: the version api/system/version reports
   aliases: {}                     # STASHYARD_ARTIFACTORY_ALIASES (key=name,key2=name2): Artifactory key -> repository
+  folderDelete:
+    maxFiles: 10000               # STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES: a DELETE of a folder with more files is refused (409)
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -1032,6 +1034,10 @@ gate is on, creating a repository that would cause such a conflict is refused: a
 `<remote>-cache` repository, or a remote whose `<remote>-cache` name is a repository or an alias. An alias whose
 target does not exist (deleted since, for example) is not a conflict: a node logs a warning for it at startup and
 starts, and the alias answers like a missing repository until the target is created again or the alias removed.
+
+`artifactory.folderDelete.maxFiles` (`STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES`, default 10,000, at most
+1,000,000) bounds a `DELETE` of a folder under `/artifactory/`: a folder holding more files the caller can read is
+left whole, and the answer is `409`.
 
 ## Settings changed at run time
 

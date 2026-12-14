@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // TestContract compares what each endpoint encodes with the hand-written shapes in testdata/contract.json.
@@ -37,6 +38,7 @@ func TestContract(t *testing.T) {
 			URL: upstreamURL("https://registry.example.org/npm?token=placeholder")},
 		"virtualConfig": repositoryConfig{Key: "libs-virtual", RClass: "virtual", PackageType: "maven",
 			Repositories: []string{"libs-release-local", "npm-remote"}, DefaultDeploymentRepo: "libs-release-local"},
+		"deploy": deployOf(),
 	} {
 		got, err := json.Marshal(v)
 		if err != nil {
@@ -53,6 +55,18 @@ func TestContract(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, golden[name])
 		}
 	}
+}
+
+// deployOf is the deploy answer for the example of the contract, built as deploy builds it.
+func deployOf() deployResult {
+	h := New(Options{PublicURL: "https://registry.example.org/"})
+	c := checksums{SHA1: "0123456789abcdef0123456789abcdef01234567", MD5: "0123456789abcdef0123456789abcdef",
+		SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+	const key, path = "libs-release-local", "org/acme/lib/1.0/lib-1.0.jar"
+	return deployResult{Repo: key, Path: "/" + path, CreatedBy: "deployer",
+		Created:     time.Date(2026, 1, 2, 3, 4, 5, 678e6, time.UTC).Format(timeFormat),
+		DownloadURI: h.fileURL("", key, path), URI: h.fileURL("api/storage/", key, path),
+		MimeType: "application/java-archive", Size: "1024", Checksums: &c, OriginalChecksums: &c}
 }
 
 func TestPackageTypes(t *testing.T) {
