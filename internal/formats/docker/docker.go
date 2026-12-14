@@ -302,10 +302,10 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		ec, detail = d.errCode, d.detail
 	} else if !errors.As(err, &ec) {
 		status := httpx.Status(err)
-		ec = errCode{status: status, message: err.Error()}
+		ec = errCode{status: status}
 		switch {
 		case status == http.StatusServiceUnavailable:
-			ec = errCode{status, "UNAVAILABLE", httpx.Message(w, svc.Log, status, err)}
+			ec.code = "UNAVAILABLE"
 		case status == http.StatusUnauthorized:
 			ec.code = "UNAUTHORIZED"
 		case status == http.StatusForbidden:
@@ -313,7 +313,7 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		case errors.Is(err, blob.ErrSessionNotFound):
 			ec = errCode{http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "upload not found; start it again"}
 		case errors.Is(err, blob.ErrBadOffset):
-			ec = errCode{http.StatusRequestedRangeNotSatisfiable, "BLOB_UPLOAD_INVALID", err.Error()}
+			ec = errCode{status: http.StatusRequestedRangeNotSatisfiable, code: "BLOB_UPLOAD_INVALID"}
 		case errors.Is(err, blob.ErrDigestMismatch):
 			ec.code = "DIGEST_INVALID"
 		case errors.Is(err, blob.ErrSizeMismatch):
@@ -323,9 +323,9 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		case errors.Is(err, quota.ErrExceeded):
 			// 413 like every format (no client retries a 4xx), with DENIED so docker and containerd print the
 			// message and do not retry.
-			ec = errCode{http.StatusRequestEntityTooLarge, "DENIED", err.Error()}
+			ec = errCode{status: http.StatusRequestEntityTooLarge, code: "DENIED"}
 		case errors.Is(err, artifact.ErrExists), errors.Is(err, artifact.ErrHeld), errors.Is(err, artifact.ErrInRelease):
-			ec = errCode{http.StatusConflict, "DENIED", err.Error()}
+			ec = errCode{status: http.StatusConflict, code: "DENIED"}
 		case errors.Is(err, remote.ErrAuth), errors.Is(err, remote.ErrUpstream):
 			ec.code = "UNAVAILABLE"
 		case status == http.StatusNotFound:
@@ -335,8 +335,11 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		case status == http.StatusBadRequest:
 			ec.code = "UNSUPPORTED"
 		default:
-			svc.Log.Error("registry request failed", "err", err)
-			ec = errCode{http.StatusInternalServerError, "UNKNOWN", "internal error"}
+			ec = errCode{status: http.StatusInternalServerError, code: "UNKNOWN"}
+		}
+		if ec.message == "" {
+			// The message, like every format's, comes from httpx: it withholds internal and upstream details.
+			ec.message = httpx.Message(w, svc.Log, ec.status, err)
 		}
 	}
 	if ec.status == http.StatusUnauthorized {

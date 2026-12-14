@@ -16,6 +16,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
@@ -86,14 +87,14 @@ type Result struct {
 func (c *CIExchange) Exchange(ctx context.Context, raw string) (*Result, error) {
 	iss, err := unverifiedIssuer(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUntrusted, err)
+		return nil, httpx.Publicf("%w: %w", ErrUntrusted, err) // a token that does not parse: the caller's own input
 	}
 	rules, err := c.store.ListTrustRules(ctx, iss)
 	if err != nil {
 		return nil, err
 	}
 	if len(rules) == 0 {
-		return nil, fmt.Errorf("%w: no rule for issuer %s", ErrUntrusted, iss)
+		return nil, httpx.Publicf("%w: no rule for issuer %s", ErrUntrusted, iss)
 	}
 	p, err := c.provider(ctx, iss)
 	if err != nil {
@@ -101,7 +102,8 @@ func (c *CIExchange) Exchange(ctx context.Context, raw string) (*Result, error) 
 	}
 	tok, err := p.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(oidc.ClientContext(ctx, c.client), raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUntrusted, err)
+		// The verifier's error may hold the issuer's key set address and network errors: only the audit log has it.
+		return nil, fmt.Errorf("%w: %w", httpx.Publicf("%w: the token does not verify", ErrUntrusted), err)
 	}
 	var claims map[string]any
 	if err := tok.Claims(&claims); err != nil {
@@ -116,7 +118,7 @@ func (c *CIExchange) Exchange(ctx context.Context, raw string) (*Result, error) 
 			return nil, err
 		}
 		if sa.Disabled {
-			return nil, fmt.Errorf("%w: service account %s is disabled", ErrUntrusted, sa.Username)
+			return nil, httpx.Publicf("%w: service account %s is disabled", ErrUntrusted, sa.Username)
 		}
 		life := min(time.Duration(r.TokenLifetime), iam.MaxCITokenLifetime)
 		secret, t, err := c.store.CreateCIToken(ctx, sa.ID, "ci:"+r.Name, r.Repositories, r.ReadOnly, life)

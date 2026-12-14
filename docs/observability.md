@@ -18,6 +18,13 @@ Logs are structured JSON on standard error by default, one object per line (`STA
 development). Every line carries the node ID; request and job lines carry the repository, path, job kind and
 error where they apply. Set the level with `STASHYARD_LOG_LEVEL` (`debug`, `info`, `warn`, `error`).
 
+Error responses never carry internal details such as database errors, file paths, storage or upstream addresses,
+or signed URLs. A server error answers `internal error`, an upstream failure `upstream error` or `upstream rejected
+the credentials`, and a client error caused by a network, file or database error the status text (`bad request`).
+Each of these answers carries a request ID, in its message and in the `X-Request-Id` response header, and the full
+error is logged with the same `request_id`: users quote the ID, operators find the cause. Validation messages
+(`invalid version`, a quota exceeded) are shown as they are.
+
 ## Prometheus metrics
 
 `GET /metrics` serves the metrics of the node it reaches, in the Prometheus text format. Scrape every node (not

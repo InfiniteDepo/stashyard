@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -199,7 +200,7 @@ func serveJSON(w http.ResponseWriter, r *http.Request, doc any) {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(doc); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, httpx.Message(w, slog.Default(), http.StatusInternalServerError, err), http.StatusInternalServerError)
 		return
 	}
 	s := sha256.Sum256(b.Bytes())
