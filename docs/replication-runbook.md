@@ -57,6 +57,11 @@ key stays the one hq made: both sites already hold it.
 
 Alert on the [replication metrics](observability.md#replication). The ones that need a person:
 
+A cut link shows within 4 x `replication.peerTimeout` + `replication.pullInterval` (2m2s by default) as each
+replica's last error (`get-replica`), and as `stalled` after `replication.stallAfter` failures in a row: set alert
+windows longer than that, and lower `peerTimeout` if the link answers fast and you need to know sooner. The bound is
+per home site: with several homes cut off at once, their timeouts add up, as the puller pulls one replica at a time.
+
 | Alert | What to do |
 | --- | --- |
 | `stashyard_replication_lag_seconds` above 10 minutes | Check the link and the home's load; `get-replica` shows the last error. |
@@ -177,7 +182,14 @@ it:
     If dr-west cannot be reached from hq at all, `-force` demotes without asking it, but then needs dr-west's epoch
     for the repository, which the replica refuses it below: give it with `-home-epoch` (dr-west's `get-home` shows
     it). Without it, the epoch dr-west confirmed to hq of its promotion is taken; if it never did, the demotion is
-    refused.
+    refused. While dr-west can be asked, `-home-epoch` must be the epoch it reports (409 otherwise); one it could
+    not check is audited as unverified (`replication.demote`, `homeEpochVerified: false`).
+
+    Read the epoch from dr-west; never guess it high. Too low does no harm: the replica takes dr-west's epoch
+    when it answers. Too high does: hq refuses dr-west's real epoch as below the one it has seen (the replica stops
+    as `diverged`), and dr-west refuses hq's requests (`epoch_superseded`), so nothing is replicated. To recover,
+    promote hq's replica with `-force` (it is writable again: keep clients away), then demote it once more, with
+    `-force` but without `-home-epoch`, while dr-west can be asked: its epoch is then read from dr-west.
 
 4. [Resolve the divergence](#resolve-divergence) at hq, then update config-as-code as in the switchover.
 
@@ -228,10 +240,20 @@ A promotion tells the old home it is pending before it commits, and confirms it 
 promoting site cancels it at the old home and answers 409, saying so: the old home stays fenced, and you can promote
 again, or [unfence](#undo-a-fence) to abort the switchover.
 
+If the promotion's database transaction failed while its COMMIT was under way, whether it committed is not known at
+once: the 409 says so, and the promoting site never cancels such a promotion until it knows. Its `get-replica` shows
+it as `unsettledPromotion` (the epoch, and why the outcome is not known yet), and the replica cannot be promoted
+again meanwhile. The promoting site keeps checking the transaction's status: if it committed, the repository is a
+home there (`get-home`) and the old home is told; if it did not, the old home is told it is cancelled and
+`unsettledPromotion` goes. Do not cancel it at the old home while it shows.
+
 If the promoting site could not cancel it (the 409 says so), or was lost before it confirmed, the old home shows the
 promotion as `pending` (peer, epoch, since when) with a warning, and refuses to be unfenced. If the promotion did
 commit and only its confirmation is late, the new home shows it as unconfirmed (`tell` in `get-home`) and keeps
-retrying: once it gets through, the old home records that it was superseded; demote it.
+retrying: once it gets through, the old home records that it was superseded; demote it. If the old home is demoted
+before the confirmation gets through (or after it refused one), the new home sees it follow the repository as a
+replica, stops retrying, and shows the `tell` as resolved (`confirmed`, with `resolved` saying how), without a
+warning; this is audited as `replication.promotion.confirm` with `resolved`.
 
 To give up on a pending promotion:
 

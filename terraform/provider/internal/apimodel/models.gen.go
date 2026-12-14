@@ -3326,7 +3326,7 @@ type ReplicationHome struct {
 	// SupersededEpoch The epoch of a peer's confirmed promotion: another site was promoted; demote this one
 	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
 
-	// Tell At a site promoted to be the home, until its old home confirms the promotion
+	// Tell At a site promoted to be the home, until its old home confirms the promotion; it stays, resolved, if the old home was demoted to a replica of this site without the confirmation getting through
 	Tell *struct {
 		Attempts  *int    `json:"attempts,omitempty"`
 		Confirmed *bool   `json:"confirmed,omitempty"`
@@ -3339,7 +3339,10 @@ type ReplicationHome struct {
 		// Refused The old home refused the confirmation: it may be writable
 		Refused    *bool   `json:"refused,omitempty"`
 		Repository *string `json:"repository,omitempty"`
-		Uid        *string `json:"uid,omitempty"`
+
+		// Resolved Set, with confirmed, once the old home follows this site's repository as a replica (it was demoted): the confirmation is no longer needed
+		Resolved *string `json:"resolved,omitempty"`
+		Uid      *string `json:"uid,omitempty"`
 	} `json:"tell,omitempty"`
 	Warning *string `json:"warning,omitempty"`
 }
@@ -3512,7 +3515,26 @@ type ReplicationReplica struct {
 	// SiteWarning What is wrong at this site, such as nodes of an earlier release that do not know replicas (they would accept writes to them)
 	SiteWarning *string                  `json:"siteWarning,omitempty"`
 	State       *ReplicationReplicaState `json:"state,omitempty"`
-	UpdatedAt   *time.Time               `json:"updatedAt,omitempty"`
+
+	// UnsettledPromotion A promotion of the replica that failed after its home was told it is pending, in a way that leaves open whether it committed. This site keeps checking: if it committed, the repository is a home here; if not, it is cancelled at the home. The replica is not promoted again meanwhile
+	UnsettledPromotion *struct {
+		// Error Why the outcome is not known, as last checked
+		Error *string    `json:"error,omitempty"`
+		Since *time.Time `json:"since,omitempty"`
+		Tell  *struct {
+			// Epoch The epoch the promotion sets
+			Epoch *int64 `json:"epoch,omitempty"`
+
+			// Peer The home
+			Peer       *string `json:"peer,omitempty"`
+			Repository *string `json:"repository,omitempty"`
+			Uid        *string `json:"uid,omitempty"`
+		} `json:"tell,omitempty"`
+
+		// Txid The promotion's database transaction
+		Txid *int64 `json:"txid,omitempty"`
+	} `json:"unsettledPromotion,omitempty"`
+	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 }
 
 // ReplicationReplicaDivergenceReason defines model for ReplicationReplica.Divergence.Reason.
@@ -4397,8 +4419,9 @@ type GetApiReplicationV1RepositoriesNameFeedParams struct {
 	// before it commits (the home, fenced, records it, and is not unfenced while it is pending), then `confirm`
 	// once it committed (the home records the epoch as superseding its own) or `cancel` if it failed. Taken
 	// only from the peer the repository is fenced for, while it is fenced. Answered with 409:
-	// `promotion_pending`, `epoch_superseded`, `promotion_cancelled`, or `promotion_refused` (the message says
-	// why). Audited at the home, refusals included.
+	// `promotion_pending`, `epoch_superseded`, `promotion_cancelled` (also when there was nothing to cancel, which
+	// the message says), or `promotion_refused` (the message says why; a `cancel` of another peer's pending
+	// promotion is refused). Audited at the home, refusals included.
 	Promotion *GetApiReplicationV1RepositoriesNameFeedParamsPromotion `form:"promotion,omitempty" json:"promotion,omitempty"`
 }
 
@@ -4688,7 +4711,7 @@ type PostApiV1ReplicationHomesNameDemoteJSONBody struct {
 	// Force Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked
 	Force *bool `json:"force,omitempty"`
 
-	// HomeEpoch With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)
+	// HomeEpoch With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below), audited as unverified. Default: the epoch it confirmed here of its promotion; with neither, refused (409). If the new home answers, it must be the epoch it reports (409 otherwise). Never set it above the new home's epoch: the replica would refuse the new home, and the new home the replica, until it is promoted with force and demoted again
 	HomeEpoch *int64    `json:"homeEpoch,omitempty"`
 	Include   *[]string `json:"include,omitempty"`
 

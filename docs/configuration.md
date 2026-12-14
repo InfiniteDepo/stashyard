@@ -150,6 +150,9 @@ replication:                      # cross-site replication (docs/replication.md)
   pullInterval: 2s                # STASHYARD_REPLICATION_PULL_INTERVAL: how often a caught-up replica asks its home (at least 100ms)
   maxBackoff: 5m                  # STASHYARD_REPLICATION_MAX_BACKOFF: longest wait between failed pulls of a replica
   stallAfter: 6                   # STASHYARD_REPLICATION_STALL_AFTER: failed pulls in a row before a replica shows as stalled
+  peerTimeout: 30s                # STASHYARD_REPLICATION_PEER_TIMEOUT: connecting to a home, waiting for its answer's headers,
+                                  # a blob transfer without bytes (a document: twice as long); at least 1s. A cut link
+                                  # shows as a pull error within 4 x peerTimeout + pullInterval
   reconcileInterval: 6h           # STASHYARD_REPLICATION_RECONCILE_INTERVAL: compare each replica with its home's snapshot
                                   # and repair what differs; 0 turns it off, else at least 1m
   autoResync: true                # STASHYARD_REPLICATION_AUTO_RESYNC: when the home refuses a replica's cursor (410), start

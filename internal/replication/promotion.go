@@ -54,7 +54,8 @@ type HomeStatus struct {
 	// Pending is a promotion a peer told this site it is about to commit, and has neither confirmed nor cancelled
 	// (tell.go): the repository is not unfenced while it is pending.
 	Pending *PendingPromotion `json:"pending,omitempty"`
-	// Tell is set at a site promoted to be the repository's home until its old home confirms the promotion.
+	// Tell is set at a site promoted to be the repository's home until its old home confirms the promotion; it stays,
+	// resolved, if the old home was demoted to a replica of this site without the confirmation getting through.
 	Tell *PromotionTell `json:"tell,omitempty"`
 	// Warning says what to do next, if anything.
 	Warning string `json:"warning,omitempty"`
@@ -65,7 +66,8 @@ const homeColumns = `r.name, r.config #>> '{local,replication,enabled}' = 'true'
 		THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END)),
 	r.replication_epoch, r.replication_fenced_at, coalesce(r.replication_fenced_for, ''), r.replication_superseded_epoch,
 	r.replication_pending_epoch, coalesce(r.replication_pending_peer, ''), r.replication_pending_at,
-	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' THEN r.replication_promoted->'tell' END
+	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' OR r.replication_promoted->'tell' ? 'resolved'
+		THEN r.replication_promoted->'tell' END
 	FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
 	  AND (r.config #>> '{local,replication,enabled}' = 'true' OR r.replication_fenced_at IS NOT NULL
 	  	OR r.replication_epoch > 1)`
@@ -95,6 +97,7 @@ func scanHome(row pgx.CollectableRow) (*HomeStatus, error) {
 			"promote, cancel it here from %s on (unfence with cancelPending %d)", h.Pending.Peer,
 			h.Pending.Since.UTC().Format(time.RFC3339), h.Pending.Epoch,
 			h.Pending.CancellableAt.UTC().Format(time.RFC3339), h.Pending.Epoch)
+	case h.Tell != nil && h.Tell.Resolved != "":
 	case h.Tell != nil && h.Tell.Refused:
 		h.Warning = fmt.Sprintf("the old home, peer site %s, refused to confirm this promotion (%s): it may be "+
 			"writable; fence it there and demote it to a replica of this site", h.Tell.Peer, h.Tell.Error)
@@ -354,6 +357,9 @@ type promotion struct {
 	seen, epoch int64
 	// tell is the promotion as the old home was told it is pending (nil with force): it must set that epoch.
 	tell *PromotionTell
+	// txid is the id of the transaction that makes the promotion (pg_current_xact_id), once it got that far: if the
+	// promotion fails, its status says whether it committed (tell.go).
+	txid int64
 }
 
 type demotion struct {
@@ -361,8 +367,10 @@ type demotion struct {
 	force bool
 	// home is the new home's answer for the repository, or nil if it could not be asked (with force).
 	home *RepositoryDoc
-	// homeEpoch is the new home's epoch for the repository: as it reported it, else as given or confirmed here.
-	homeEpoch int64
+	// homeEpoch is the new home's epoch for the repository: as it reported it, else as given or confirmed here
+	// (unverified).
+	homeEpoch  int64
+	unverified bool
 	// listed counts the writes listed as divergence; noCursor says the new home had no cursor here.
 	listed   int64
 	noCursor bool
@@ -378,6 +386,9 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 			"(stashyard admin replication promote %s)", httpx.ErrConflict, old.Name, old.Local.Replica.Peer, old.Name)
 	}
 	if err := allNodesFence(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `SELECT pg_current_xact_id()::text::bigint`).Scan(&p.txid); err != nil {
 		return err
 	}
 	// What the replica did not hold of its home: the old home, demoted, lists its artifacts there.
@@ -428,8 +439,13 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 		return fmt.Errorf("%w: the promotion would set epoch %d, not %d as its home was told: the replica has seen a "+
 			"higher epoch since; promote again", httpx.ErrConflict, p.epoch, p.tell.Epoch)
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id)
-	return err
+	if _, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id); err != nil {
+		return err
+	}
+	if s.promoting != nil {
+		return s.promoting(ctx, p.txid)
+	}
+	return nil
 }
 
 // demoted completes the demotion of a home to a replica in tx (replicaChanged has made it one): the writes in its feed
@@ -656,6 +672,17 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 	if row == nil {
 		return nil, fmt.Errorf("%w replica %s", ErrNotFound, name)
 	}
+	var unsettled *UnsettledPromotion
+	if err := s.pool.QueryRow(ctx, `SELECT replication_promoted->'unsettled' FROM repositories WHERE id = $1`,
+		row.repoID).Scan(&unsettled); err != nil {
+		return nil, err
+	}
+	if unsettled != nil {
+		return nil, fmt.Errorf("%w: an earlier promotion of %s at epoch %d failed, and whether it committed is not "+
+			"known yet (%s); this site keeps checking, and cancels it at the old home if it did not commit: wait "+
+			"until get-replica %s no longer shows it (unsettledPromotion)", httpx.ErrConflict, name,
+			unsettled.Tell.Epoch, unsettled.Error, name)
+	}
 	row.rp = rp
 	peers := in.Peers
 	if len(peers) == 0 {
@@ -691,7 +718,7 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 			return nil, err
 		}
 		// The old home was told the promotion is pending: unless it committed after all, it is cancelled there.
-		if err := s.abandonPromotion(ctx, row.repoID, name, p.tell, err); err != nil {
+		if err := s.abandonPromotion(ctx, row.repoID, name, p.tell, p.txid, err); err != nil {
 			return nil, err
 		}
 		p.epoch = p.tell.Epoch
@@ -835,8 +862,9 @@ type DemoteInput struct {
 	Force bool `json:"force"`
 	// HomeEpoch is the new home's epoch for the repository, for a forced demotion that cannot ask the new home:
 	// the replica refuses the new home below it. Without it, the epoch the new home confirmed to this site of its
-	// promotion (supersededEpoch) is taken; if there is none, the demotion is refused. Ignored when the new home
-	// answers.
+	// promotion (supersededEpoch) is taken; if there is none, the demotion is refused. When the new home answers,
+	// a HomeEpoch given must be the epoch it reports (else 409). One taken unverified is audited as such: set too
+	// high, the replica refuses its real home's epoch (it stops as diverged) until it is demoted again.
 	HomeEpoch int64 `json:"homeEpoch,omitempty"`
 }
 
@@ -892,6 +920,7 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 				"this site is demoted without asking it", httpx.ErrConflict, in.Peer, rc.HomeRepository(name), err)
 		}
 		d.home = nil
+		d.unverified = true
 		var superseded *int64
 		if err := s.pool.QueryRow(ctx, `SELECT replication_superseded_epoch FROM repositories WHERE name = $1`, name).
 			Scan(&superseded); err != nil {
@@ -909,8 +938,19 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 		}
 		warnings = append(warnings, fmt.Sprintf("the new home could not be asked (%v): the replica follows it once "+
 			"it answers, at epoch %d or above", err, d.homeEpoch))
+		if in.HomeEpoch > 0 {
+			warnings = append(warnings, fmt.Sprintf("the epoch given (%d) could not be checked with the new home: if "+
+				"it is above the new home's, the replica refuses the new home (diverged) and the new home refuses it "+
+				"(epoch_superseded), until this site is demoted again with the right epoch (docs/replication-runbook.md)",
+				in.HomeEpoch))
+		}
 	} else {
 		d.homeEpoch = d.home.Repository.Epoch
+		if in.HomeEpoch > 0 && in.HomeEpoch != d.homeEpoch {
+			return nil, fmt.Errorf("%w: the new home, peer site %s, holds %s at epoch %d, not %d as given "+
+				"(homeEpoch): check which site is the home; leave homeEpoch out while the new home can be asked",
+				httpx.ErrConflict, in.Peer, rc.HomeRepository(name), d.homeEpoch, in.HomeEpoch)
+		}
 	}
 	// The new home's cursor here, checked again in the demotion's transaction.
 	if _, _, err := newHomeCursor(ctx, s.pool, name, in.Peer, in.Force); err != nil {
@@ -946,7 +986,8 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	s.KickPuller()
 	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.demote", Target: name, IP: ip, Success: true,
 		Details: map[string]any{"newHome": in.Peer, "homeRepository": next.Local.Replica.HomeRepository(name),
-			"unreplicated": d.listed, "force": in.Force, "noCursor": d.noCursor}})
+			"unreplicated": d.listed, "force": in.Force, "noCursor": d.noCursor, "homeEpoch": d.homeEpoch,
+			"homeEpochVerified": !d.unverified}})
 	s.log.Warn("replication: repository demoted to a replica", "repository", name, "newHome", in.Peer,
 		"unreplicated", d.listed, "by", actor)
 	if res.Replica, err = s.Replica(ctx, name); err != nil {

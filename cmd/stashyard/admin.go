@@ -208,7 +208,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		homeRepo      = fs.String("home-repository", "", "replication demote: the repository's name at the new home (default: the same)")
 		peerList      = fs.String("peers", "", "replication promote: comma-separated peer sites the promoted repository grants (default: its old home)")
 		divStatus     = fs.String("status", "", "replication divergence: open (default), resolved, kept or all")
-		homeEpoch     = fs.Int64("home-epoch", 0, "replication demote -force: the new home's epoch for the repository (its get-home shows it), if it cannot be asked")
+		homeEpoch     = fs.Int64("home-epoch", 0, "replication demote -force: the new home's epoch for the repository (its get-home shows it), if it cannot be asked (if it can, it must match). Never guess it high: the replica would refuse the new home's real epoch until promoted and demoted again")
 		cancelPending = fs.Int64("cancel-pending", 0, "replication unfence: cancel the pending promotion at this epoch (get-home shows it); only once the peer is known not to have promoted")
 		include       listFlag
 		exclude       listFlag

@@ -28,6 +28,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/replication"
+)
+
+// The puller's settings in test/ha/twosite/docker-compose.twosite.yml (STASHYARD_REPLICATION_PEER_TIMEOUT and
+// STASHYARD_REPLICATION_PULL_INTERVAL).
+const (
+	twoSitePeerTimeout  = 5 * time.Second
+	twoSitePullInterval = 200 * time.Millisecond
 )
 
 var (
@@ -418,10 +427,11 @@ func TestTwoSitePartition(t *testing.T) {
 	call(t, 204, "DELETE", fmt.Sprintf("%s/generic/%s/before.txt", siteA1, repo), "")
 	delete(want, "before.txt")
 
-	// A cut link drops packets rather than refusing them: each pull fails only after the client's 30-second dial or
-	// response-header timeout, so the error shows after one pull and the stall (STASHYARD_REPLICATION_STALL_AFTER=2
-	// failures in a row, plus the backoff) after a little over a minute.
-	st := waitReplicaState(t, siteB, repo, "B shows the error", time.Minute, func(s twoSiteReplica) bool {
+	// A cut link drops packets rather than refusing them: a pull fails only when it times out, so the error shows
+	// within the documented bound (docs/replication.md) for the stack's settings, and the stall after
+	// STASHYARD_REPLICATION_STALL_AFTER=2 failures in a row, plus the backoff.
+	bound := replication.PartitionDetectionBound(twoSitePeerTimeout, twoSitePullInterval)
+	st := waitReplicaState(t, siteB, repo, "B shows the error", bound+15*time.Second, func(s twoSiteReplica) bool {
 		return s.LastError != ""
 	})
 	t.Logf("replica after the first failed pull: %+v", st)

@@ -92,7 +92,7 @@ func TestClientTLS(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := tlsHome(t, c.cert, c.key)
-			cl, err := newClient(peerConn{Name: "hq", URL: u, CACert: c.caCert, Pin: c.pin}, nil, nil)
+			cl, err := newClient(peerConn{Name: "hq", URL: u, CACert: c.caCert, Pin: c.pin}, nil, nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,10 +109,10 @@ func TestClientTLS(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newClient(peerConn{Pin: "abcd"}, nil, nil); err == nil {
+	if _, err := newClient(peerConn{Pin: "abcd"}, nil, nil, 0); err == nil {
 		t.Error("a short pin is accepted")
 	}
-	if _, err := newClient(peerConn{CACert: "not PEM"}, nil, nil); err == nil {
+	if _, err := newClient(peerConn{CACert: "not PEM"}, nil, nil, 0); err == nil {
 		t.Error("a CA certificate that is not PEM is accepted")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // divergenceEntry is the part of a divergence entry the tests read.
@@ -186,15 +187,25 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 		t.Errorf("homes at the new home = %+v", homes)
 	}
 
-	// The old home follows the new one.
+	// The old home follows the new one. An epoch given for the new home that it does not report is refused,
+	// changing nothing; one that it does is taken, and the demotion is audited as verified.
 	pairBack(t, h, r)
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror","force":true,"homeEpoch":9}`, admin); !strings.Contains(string(res.body), "epoch 3, not 9") {
+		t.Errorf("a demotion with a wrong homeEpoch: %s", res.body)
+	}
+	mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin)
 	var demoted struct {
 		Unreplicated int64
 		Warnings     []string
 	}
-	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror"}`, admin).json(t, &demoted)
-	if demoted.Unreplicated != 0 {
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror","homeEpoch":3}`, admin).json(t, &demoted)
+	if demoted.Unreplicated != 0 || len(demoted.Warnings) != 0 {
 		t.Errorf("a planned switchover listed divergence: %+v", demoted)
+	}
+	var details string
+	if err := home.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log WHERE action = 'replication.demote'
+		ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"homeEpochVerified": true`) {
+		t.Errorf("the demotion's audit entry = %s %v", details, err)
 	}
 	waitBody(t, h+"/generic/files/c.txt", 200, "c1")
 	st = waitReplica(t, h, "files", "the old home follows the new one", func(s replicaOpsStatus) bool { return s.State == "live" })
@@ -494,6 +505,7 @@ type homeOpsStatus struct {
 		Confirmed bool
 		Attempts  int
 		Error     string
+		Resolved  string
 	}
 	Warning string
 }
@@ -602,6 +614,72 @@ func TestReplicationPromotionFailsAfterTell(t *testing.T) {
 	}
 }
 
+// TestReplicationLostConfirmationResolvedByDemotion: a promotion whose confirmation never reaches the old home is
+// retried until the old home is demoted to a replica of the new one; then the new home sees it follow, stops
+// retrying, and shows the confirmation as resolved, with no warning. A confirmation the old home refused (it was not
+// retried) is resolved the same way once the old home follows.
+func TestReplicationLostConfirmationResolvedByDemotion(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unconfirmed", true: "refused"}[refused], func(t *testing.T) {
+			lostConfirmation(t, refused)
+		})
+	}
+}
+
+func lostConfirmation(t *testing.T, refused bool) {
+	home, replica := switchoverSites(t)
+	h, r := home.url, replica.url
+	ctx := context.Background()
+	if _, err := home.app.Pool.Exec(ctx, `CREATE FUNCTION fail_confirm() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.replication_superseded_epoch IS DISTINCT FROM OLD.replication_superseded_epoch THEN
+				RAISE EXCEPTION 'injected failure';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_confirm BEFORE UPDATE ON repositories FOR EACH ROW EXECUTE FUNCTION fail_confirm()`); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin)
+	waitUntil(t, "the confirmation retried", func() (bool, string) {
+		st := homeStatus(t, r, "mirror")
+		return st.Tell != nil && !st.Tell.Confirmed && st.Tell.Attempts >= 4, fmt.Sprintf("%+v", st)
+	})
+	if refused {
+		if _, err := replica.app.Pool.Exec(ctx, `UPDATE repositories SET replication_promoted =
+			jsonb_set(replication_promoted, '{tell,refused}', 'true') WHERE name = 'mirror'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The old home is demoted without the confirmation (it never recorded it), and follows the new home.
+	pairBack(t, h, r)
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror"}`, admin)
+	waitReplica(t, h, "files", "the old home follows the new one", func(s replicaOpsStatus) bool { return s.State == "live" })
+	var st homeOpsStatus
+	waitUntil(t, "the lost confirmation resolved", func() (bool, string) {
+		st = homeStatus(t, r, "mirror")
+		return st.Tell != nil && st.Tell.Confirmed && st.Tell.Resolved != "", fmt.Sprintf("%+v", st)
+	})
+	if st.Warning != "" || !strings.Contains(st.Tell.Resolved, "follows this site") {
+		t.Errorf("the new home with the confirmation resolved = %+v", st)
+	}
+	// No more retries: the attempts stay as they were.
+	attempts := st.Tell.Attempts
+	time.Sleep(time.Second)
+	if st = homeStatus(t, r, "mirror"); st.Tell == nil || st.Tell.Attempts != attempts {
+		t.Errorf("the confirmation is still retried after it was resolved: %+v", st)
+	}
+	if !refused {
+		var details string
+		if err := replica.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log
+			WHERE action = 'replication.promotion.confirm' ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil ||
+			!strings.Contains(details, `"resolved"`) {
+			t.Errorf("the resolution's audit entry = %s %v", details, err)
+		}
+	}
+}
+
 // TestReplicationCancelPendingPromotion: a promotion a peer told the home of and never confirmed or cancelled (the
 // promoting site was lost) keeps the home fenced, until an administrator cancels it there by its epoch, once it is
 // old enough; that is audited. The peer's confirmation is refused afterwards.
@@ -633,7 +711,11 @@ func TestReplicationCancelPendingPromotion(t *testing.T) {
 		ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"cancelledPromotion"`) {
 		t.Errorf("the unfence's audit entry = %s %v", details, err)
 	}
-	// The lost site comes back and confirms: refused, and nothing is recorded.
+	// The lost site comes back: its cancel finds nothing to cancel, and its confirmation is refused, recording nothing.
+	if res := mustDo(t, 409, "GET", feed+"cancel&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_cancelled") ||
+		!strings.Contains(string(res.body), "nothing to cancel") {
+		t.Errorf("a cancel after the administrator's: %s", res.body)
+	}
 	if res := mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_refused") {
 		t.Errorf("a confirmation after the cancel: %s", res.body)
 	}
@@ -693,6 +775,18 @@ func TestReplicationTellsOnlyFromFencedPeer(t *testing.T) {
 	// While dr's promotion is pending, the fence cannot be moved to another peer.
 	mustDo(t, 409, "GET", feed+"pending&epoch=3", "", dr)
 	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/fence", `{"peer":"third"}`, admin)
+	// Nor can another peer cancel it: refused (not answered as cancelled), audited, and it stays pending.
+	if res := mustDo(t, 409, "GET", feed+"cancel&epoch=3", "", third); !strings.Contains(string(res.body), "promotion_refused") ||
+		!strings.Contains(string(res.body), "peer dr's") {
+		t.Errorf("third's cancel of dr's pending promotion: %s", res.body)
+	}
+	if st = homeStatus(t, h, "files"); st.Pending == nil || st.Pending.Peer != "dr" || st.Pending.Epoch != 3 {
+		t.Fatalf("dr's promotion after third's cancel = %+v", st)
+	}
+	if err := home.app.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE actor = 'peer:third'
+		AND action = 'replication.promotion.cancel' AND NOT success`).Scan(&refusals); err != nil || refusals != 1 {
+		t.Errorf("audited cancel refusals = %d %v", refusals, err)
+	}
 	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", third)
 	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", dr)
 	if st = homeStatus(t, h, "files"); st.SupersededEpoch == nil || *st.SupersededEpoch != 3 || st.Pending != nil {
@@ -736,10 +830,20 @@ func TestReplicationForcedDemoteEpoch(t *testing.T) {
 		t.Errorf("a refused demotion fenced the home: %+v", st)
 	}
 	mustDo(t, 400, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":-1}`, admin)
-	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":7}`, admin)
+	var demoted struct{ Warnings []string }
+	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":7}`, admin).json(t, &demoted)
+	if len(demoted.Warnings) < 2 || !strings.Contains(demoted.Warnings[1], "could not be checked") {
+		t.Errorf("a demotion with an unverified homeEpoch: %+v", demoted)
+	}
 	var st replicaOpsStatus
 	if mustDo(t, 200, "GET", h.url+"/api/v1/replication/replicas/files", "", admin).json(t, &st); st.HomeEpoch != 7 {
 		t.Errorf("the replica's view of the new home's epoch = %d, want 7 (as given)", st.HomeEpoch)
+	}
+	var details string
+	if err := h.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log WHERE action = 'replication.demote'
+		AND target = 'files' ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil ||
+		!strings.Contains(details, `"homeEpoch": 7`) || !strings.Contains(details, `"homeEpochVerified": false`) {
+		t.Errorf("the forced demotion's audit entry = %s %v", details, err)
 	}
 
 	// The new home confirmed its promotion at epoch 5 before it became unreachable.

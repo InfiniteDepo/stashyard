@@ -1117,7 +1117,7 @@ paths:
                 include: {type: array, items: {type: string}}
                 exclude: {type: array, items: {type: string}}
                 force: {type: boolean, default: false, description: "Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked"}
-                homeEpoch: {type: integer, format: int64, description: "With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)"}
+                homeEpoch: {type: integer, format: int64, description: "With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below), audited as unverified. Default: the epoch it confirmed here of its promotion; with neither, refused (409). If the new home answers, it must be the epoch it reports (409 otherwise). Never set it above the new home's epoch: the replica would refuse the new home, and the new home the replica, until it is promoted with force and demoted again"}
       responses:
         "200":
           description: Demoted
@@ -2482,8 +2482,9 @@ paths:
             before it commits (the home, fenced, records it, and is not unfenced while it is pending), then `confirm`
             once it committed (the home records the epoch as superseding its own) or `cancel` if it failed. Taken
             only from the peer the repository is fenced for, while it is fenced. Answered with 409:
-            `promotion_pending`, `epoch_superseded`, `promotion_cancelled`, or `promotion_refused` (the message says
-            why). Audited at the home, refusals included.
+            `promotion_pending`, `epoch_superseded`, `promotion_cancelled` (also when there was nothing to cancel, which
+            the message says), or `promotion_refused` (the message says why; a `cancel` of another peer's pending
+            promotion is refused). Audited at the home, refusals included.
       responses:
         "200": {description: Events, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationFeedPage"}}}}
         "400": {$ref: "#/components/responses/ReplicationError"}
@@ -2836,6 +2837,20 @@ components:
         homeEpoch: {type: integer, format: int64, description: "The epoch of the home's repository last seen; a home below it is refused"}
         homeFencedSeq: {type: integer, format: int64, description: "Set while the home is fenced: the seq of its fence"}
         promotable: {type: boolean, description: "The home is fenced and the replica has applied up to the fence: it can be promoted without force"}
+        unsettledPromotion:
+          type: object
+          description: "A promotion of the replica that failed after its home was told it is pending, in a way that leaves open whether it committed. This site keeps checking: if it committed, the repository is a home here; if not, it is cancelled at the home. The replica is not promoted again meanwhile"
+          properties:
+            tell:
+              type: object
+              properties:
+                peer: {type: string, description: The home}
+                repository: {type: string}
+                uid: {type: string}
+                epoch: {type: integer, format: int64, description: The epoch the promotion sets}
+            txid: {type: integer, format: int64, description: "The promotion's database transaction"}
+            since: {type: string, format: date-time}
+            error: {type: string, description: "Why the outcome is not known, as last checked"}
         updatedAt: {type: string, format: date-time}
     ReplicationHome:
       type: object
@@ -2857,7 +2872,7 @@ components:
             cancellableAt: {type: string, format: date-time, description: "From when it can be cancelled here (unfence with cancelPending)"}
         tell:
           type: object
-          description: At a site promoted to be the home, until its old home confirms the promotion
+          description: "At a site promoted to be the home, until its old home confirms the promotion; it stays, resolved, if the old home was demoted to a replica of this site without the confirmation getting through"
           properties:
             peer: {type: string, description: The old home}
             repository: {type: string}
@@ -2867,6 +2882,7 @@ components:
             refused: {type: boolean, description: "The old home refused the confirmation: it may be writable"}
             attempts: {type: integer}
             error: {type: string}
+            resolved: {type: string, description: "Set, with confirmed, once the old home follows this site's repository as a replica (it was demoted): the confirmation is no longer needed"}
         warning: {type: string}
     ReplicationDivergence:
       type: object

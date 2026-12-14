@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -76,6 +78,12 @@ type puller struct {
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
 	confirmAt map[int64]time.Time // when to retry confirming each promotion to its old home, by repository id
+	// settleTries counts the checks of each unsettled promotion of a replica (tell.go), by repository id; its next
+	// check is due at confirmAt.
+	settleTries map[int64]int
+	// unreachable holds, for the current round of pulls (PullOnce), the peers a pull found unreachable, by peer id:
+	// the round skips their other replicas, recording the same failure, rather than waiting out a timeout for each.
+	unreachable map[int64]error
 }
 
 type retryState struct {
@@ -112,7 +120,7 @@ func (p *puller) reset() {
 	p.clients, p.retries, p.retryNext = map[int64]*client{}, map[int64]*retryState{}, map[string]bool{}
 	p.gauges, p.contact, p.infoAt, p.selfName = map[int64]*gauge{}, map[string]time.Time{}, map[int64]time.Time{}, map[int64]string{}
 	p.oldNodes, p.reconcile, p.parkedAt = map[string]int{}, map[int64]*reconcileState{}, map[int64]time.Time{}
-	p.confirmAt = map[int64]time.Time{}
+	p.confirmAt, p.settleTries = map[int64]time.Time{}, map[int64]int{}
 }
 
 func (p *puller) retryNow(name string) {
@@ -159,8 +167,16 @@ func (s *Service) RunPuller(ctx context.Context) {
 	}
 }
 
-// pullLoop pulls until ctx ends or the lock's connection fails.
+// pullLoop pulls until ctx ends or the lock's connection fails. Beside it, promotionLoop confirms and settles
+// promotions: their requests to a peer that does not answer must not hold up the pulls.
 func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
+	pctx, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { s.promotionLoop(pctx) })
+	defer func() {
+		stop()
+		wg.Wait()
+	}()
 	for {
 		if err := conn.Ping(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -168,7 +184,6 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 			}
 			return fmt.Errorf("the puller lock's connection: %w", err)
 		}
-		s.confirmPromotions(ctx)
 		busy, err := s.PullOnce(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("replication: list replicas", "err", err)
@@ -180,6 +195,19 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 		case <-ctx.Done():
 			return nil
 		case <-s.pull.wake:
+		case <-time.After(s.opts.PullInterval):
+		}
+	}
+}
+
+// promotionLoop retries the confirmations of committed promotions to their old homes and checks unsettled
+// promotions again (tell.go), every pullInterval, until ctx ends.
+func (s *Service) promotionLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		s.confirmPromotions(ctx)
+		s.settlePromotions(ctx)
+		select {
+		case <-ctx.Done():
 		case <-time.After(s.opts.PullInterval):
 		}
 	}
@@ -256,6 +284,7 @@ func (s *Service) PullOnce(ctx context.Context) (busy bool, err error) {
 			delete(p.reconcile, id)
 		}
 	}
+	p.unreachable = map[int64]error{}
 	due := len(rows) > 0 && time.Since(p.localAt) >= infoInterval
 	if due {
 		p.localAt = time.Now()
@@ -313,6 +342,14 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	if row.state == StatePaused || row.state == StateDiverged || !due {
 		return false
 	}
+	p.mu.Lock()
+	down := p.unreachable[row.peer.ID]
+	p.mu.Unlock()
+	if down != nil {
+		s.failed(ctx, row, rs, fmt.Errorf("peer %s did not answer another replica's pull just now, so this one was not "+
+			"tried: %w", row.peer.Name, down))
+		return false
+	}
 	var rp *repo.Repository
 	rp, err := s.repos.Get(ctx, row.name)
 	if err == nil && !rp.IsReplica() {
@@ -332,8 +369,50 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	if errors.Is(err, errStale) || ctx.Err() != nil {
 		return true
 	}
+	if s.peerDown(ctx, row, err) {
+		p.mu.Lock()
+		if p.unreachable == nil {
+			p.unreachable = map[int64]error{}
+		}
+		p.unreachable[row.peer.ID] = err
+		p.mu.Unlock()
+	}
 	s.failed(ctx, row, rs, err)
 	return false
+}
+
+// peerDown reports whether a failed pull of a replica (err) shows that its peer cannot be reached at all, so that
+// the peer's other replicas would fail the same way. A connection that could not be made is enough. A request that
+// timed out or whose connection broke is confirmed with a probe of the peer's info, within peerTimeout: one
+// repository's page may just be slow to come, and then the peer's other replicas are pulled as usual. A peer found
+// down has its idle connections closed, so that the next request connects afresh (and fails to, while the link is
+// cut) rather than waiting on a dead connection.
+func (s *Service) peerDown(ctx context.Context, row *replicaRow, err error) bool {
+	var (
+		ue *url.Error
+		oe *net.OpError
+		pe *PeerError
+	)
+	if !errors.As(err, &ue) {
+		return false
+	}
+	c, cerr := s.clientFor(row)
+	if cerr != nil {
+		return false
+	}
+	if !errors.As(ue.Err, &oe) || oe.Op != "dial" {
+		if !ue.Timeout() && oe == nil {
+			return false
+		}
+		pctx, cancel := context.WithTimeout(ctx, s.opts.PeerTimeout)
+		_, perr := c.info(pctx)
+		cancel()
+		if perr == nil || errors.As(perr, &pe) || ctx.Err() != nil {
+			return false // the peer answers
+		}
+	}
+	c.close()
+	return true
 }
 
 // save updates a replica's row with set (its arguments from $3), if nobody changed it since the puller read it.
@@ -450,7 +529,7 @@ func (s *Service) clientFor(row *replicaRow) (*client, error) {
 	} else if c != nil {
 		c.close()
 	}
-	c, err := newClient(conn, s.opts.ClientCert, s.blobs)
+	c, err := newClient(conn, s.opts.ClientCert, s.blobs, s.opts.PeerTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("peer %s: %w", conn.Name, err)
 	}

@@ -391,14 +391,19 @@ func TestWebhookNetworks(t *testing.T) {
 func TestReplicationPuller(t *testing.T) {
 	cfg, err := Load("", base(map[string]string{"STASHYARD_REPLICATION_AUTO_RESYNC": "false",
 		"STASHYARD_REPLICATION_PULL_INTERVAL": "500ms", "STASHYARD_REPLICATION_RECONCILE_INTERVAL": "0s",
-		"STASHYARD_REPLICATION_PREFETCH": "8", "STASHYARD_REPLICATION_STALL_AFTER": "3"}))
+		"STASHYARD_REPLICATION_PREFETCH": "8", "STASHYARD_REPLICATION_STALL_AFTER": "3",
+		"STASHYARD_REPLICATION_PEER_TIMEOUT": "5s"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := cfg.Replication
 	if r.AutoResync || r.PullInterval != 500*time.Millisecond || r.ReconcileInterval != 0 || r.Prefetch != 8 ||
-		r.StallAfter != 3 || r.MaxBackoff != 5*time.Minute || r.TrashRetention != 30*24*time.Hour {
+		r.StallAfter != 3 || r.MaxBackoff != 5*time.Minute || r.TrashRetention != 30*24*time.Hour ||
+		r.PeerTimeout != 5*time.Second {
 		t.Errorf("replication = %+v", r)
+	}
+	if Default().Replication.PeerTimeout != 30*time.Second {
+		t.Errorf("replication.peerTimeout defaults to %s", Default().Replication.PeerTimeout)
 	}
 	if !Default().Replication.AutoResync {
 		t.Error("replication.autoResync is off by default")
@@ -410,6 +415,7 @@ func TestReplicationPuller(t *testing.T) {
 		"prefetch":          "replication:\n  prefetch: 0\n",
 		"stall":             "replication:\n  stallAfter: 0\n",
 		"trash":             "replication:\n  trashRetention: 1m\n",
+		"peer timeout":      "replication:\n  peerTimeout: 100ms\n",
 		"cert without key":  "replication:\n  clientCertFile: /etc/stashyard/client.pem\n",
 	} {
 		if _, err := Load(writeFile(t, file), base(nil)); err == nil || !strings.Contains(err.Error(), "replication.") {

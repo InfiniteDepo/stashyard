@@ -57,6 +57,7 @@ license-check: ## Check SPDX license headers
 
 image-pins: ## Check that test and CI images are pinned by digest
 	./scripts/check-image-pins.sh
+	./scripts/check-image-pins_test.sh
 
 # Pinned; the go command checks the module against the Go checksum database.
 GOVULNCHECK_VERSION := v1.11.0

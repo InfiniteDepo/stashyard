@@ -104,6 +104,10 @@ type Options struct {
 	StallAfter int
 	// Prefetch is how many blobs a replica fetches at once ahead of applying; DefaultPrefetch if 0.
 	Prefetch int
+	// PeerTimeout bounds each step of a request to a peer site: connecting (with TLS), waiting for its answer's
+	// headers, and a blob transfer delivering no bytes; a document as a whole gets twice as long. DefaultPeerTimeout
+	// if 0. A cut link (packets dropped) shows on every replica of the peer within PartitionDetectionBound.
+	PeerTimeout time.Duration
 	// ClientCert, if set, is presented to homes (mTLS).
 	ClientCert *tls.Certificate
 }
@@ -116,7 +120,18 @@ const (
 	DefaultMaxBackoff        = 5 * time.Minute
 	DefaultStallAfter        = 6
 	DefaultPrefetch          = 4
+	DefaultPeerTimeout       = 30 * time.Second
 )
+
+// PartitionDetectionBound is the longest a replica takes to show a failed pull (lastError) after the link to its home
+// site is cut, dropping packets. It holds per peer: replicas of other peers that are slow to answer delay the round,
+// as they always do. A request in flight fails within a document's timeout (twice peerTimeout); a probe of the
+// peer's info, within peerTimeout, confirms that the peer is down (rather than one repository slow), and the round
+// then records the failure for the peer's other replicas at once; in the next round, after pullInterval, the first
+// request to the peer fails to connect within peerTimeout, and the rest of that peer's replicas with it.
+func PartitionDetectionBound(peerTimeout, pullInterval time.Duration) time.Duration {
+	return 4*peerTimeout + pullInterval
+}
 
 // Service writes the replication feed, sequences and prunes it, stores peers and their keys, and serves the
 // replication API.
@@ -134,6 +149,9 @@ type Service struct {
 
 	// stamped, in tests, runs in a stamping transaction after the rows are numbered and before the counter moves.
 	stamped func(ctx context.Context, tx pgx.Tx)
+	// promoting, in tests, runs in a promotion's transaction once the promotion is made, with the transaction's id:
+	// after the id's capture and before the COMMIT.
+	promoting func(ctx context.Context, txid int64) error
 }
 
 // New returns a Service.
@@ -158,6 +176,9 @@ func New(pool *pgxpool.Pool, repos *repo.Store, artifacts *artifact.Store, blobs
 	}
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = DefaultMaxBackoff
+	}
+	if opts.PeerTimeout <= 0 {
+		opts.PeerTimeout = DefaultPeerTimeout
 	}
 	if opts.StallAfter <= 0 {
 		opts.StallAfter = DefaultStallAfter
