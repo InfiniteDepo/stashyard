@@ -48,6 +48,9 @@ const (
 	// CodeSnapshotRequired: the peer has no cursor in the repository's feed: it never started one with a snapshot,
 	// or lost the repository since (its grant ended, or the peer was deleted). The peer starts with a snapshot.
 	CodeSnapshotRequired = "snapshot_required"
+	// CodeRepositoryReplaced: the repository of that name is not the one with the uid asked for: it was deleted and
+	// another created under its name. The peer treats the one it followed as deleted.
+	CodeRepositoryReplaced = "repository_replaced"
 	// CodeNotFound: no such repository granted to the peer, or no artifact at the path.
 	CodeNotFound = "not_found"
 )
@@ -313,22 +316,38 @@ var (
 	grantsPeer   = grants("p.name")
 )
 
-// resolve finds the repository a request names, if the peer may read it: the live repository of that name that
-// grants the peer (and has the uid asked for, if one is), or else a deleted repository of that name whose remaining
-// feed rows name the peer. The deleted one serves only its feed.
-func (s *Service) resolve(ctx context.Context, c *call, name, uid string) (*grantedRepo, error) {
+// uidRE matches a repository uid.
+var uidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// uidParam reads the request's uid parameter: "" if absent.
+func uidParam(r *http.Request) (string, error) {
+	uid := strings.ToLower(r.URL.Query().Get("uid"))
+	if uid != "" && !uidRE.MatchString(uid) {
+		return "", invalid("uid must be a repository's uid (a UUID)")
+	}
+	return uid, nil
+}
+
+// live finds the live repository of that name, if it grants the peer.
+func (s *Service) live(ctx context.Context, c *call, name string) (*grantedRepo, error) {
 	var g grantedRepo
 	err := s.pool.QueryRow(ctx, `SELECT r.id, r.name, r.uid::text, r.replication_epoch FROM repositories r
-		WHERE r.name = $2 AND ($3 = '' OR r.uid::text = $3) AND `+grantedWhere, c.key.Peer, name, uid).
-		Scan(&g.ID, &g.Name, &g.UID, &g.Epoch)
-	if err == nil {
-		return &g, nil
+		WHERE r.name = $2 AND `+grantedWhere, c.key.Peer, name).Scan(&g.ID, &g.Name, &g.UID, &g.Epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return nil, err
 	}
-	err = s.pool.QueryRow(ctx, `SELECT f.repository, f.repository_uid::text, f.repository_epoch FROM replication_feed f
-		WHERE f.repository = $2 AND ($3 = '' OR f.repository_uid::text = $3) AND $1 = ANY (f.peers)
+	return &g, nil
+}
+
+// deleted finds a deleted repository of that name (with that uid, if one is given; else the last one deleted)
+// whose remaining feed rows name the peer. Only its feed is served.
+func (s *Service) deleted(ctx context.Context, c *call, name, uid string) (*grantedRepo, error) {
+	var g grantedRepo
+	err := s.pool.QueryRow(ctx, `SELECT f.repository, f.repository_uid::text, f.repository_epoch FROM replication_feed f
+		WHERE f.repository = $2 AND ($3 = '' OR f.repository_uid = nullif($3, '')::uuid) AND $1 = ANY (f.peers)
 		  AND NOT EXISTS (SELECT 1 FROM repositories r WHERE r.uid = f.repository_uid)
 		ORDER BY f.id DESC LIMIT 1`, c.key.Peer, name, uid).Scan(&g.Name, &g.UID, &g.Epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -341,15 +360,35 @@ func (s *Service) resolve(ctx context.Context, c *call, name, uid string) (*gran
 	return &g, nil
 }
 
-// repoFor resolves the request's {name} for a live repository, writing the error if there is none.
-func (s *Service) repoFor(w http.ResponseWriter, r *http.Request, c *call) *grantedRepo {
-	g, err := s.resolve(r.Context(), c, r.PathValue("name"), "")
+// replaced answers that the repository of that name is not the one with the uid the peer follows: it was deleted
+// and another created under its name.
+func (s *Service) replaced(w http.ResponseWriter, c *call, g *grantedRepo, uid string) {
+	s.fail(w, c, http.StatusConflict, CodeRepositoryReplaced, fmt.Sprintf(
+		"repository %s is now %s, not %s: the repository this peer followed was deleted; replicate the new one from a snapshot",
+		g.Name, g.UID, uid))
+}
+
+// repoFor resolves the request's {name} for a live repository that grants the peer, writing the error if there is
+// none. The request's uid, required if needUID, must be the repository's: else it answers 409 repository_replaced.
+func (s *Service) repoFor(w http.ResponseWriter, r *http.Request, c *call, needUID bool) *grantedRepo {
+	uid, err := uidParam(r)
+	if err == nil && needUID && uid == "" {
+		err = invalid("uid is required: the uid of the repository the peer replicates")
+	}
+	if err != nil {
+		httpx.Error(w, s.log, err)
+		return nil
+	}
+	g, err := s.live(r.Context(), c, r.PathValue("name"))
 	switch {
 	case err != nil:
 		httpx.Error(w, s.log, err)
 		return nil
-	case g == nil || g.Deleted:
+	case g == nil:
 		s.notFound(w, c, "repository "+r.PathValue("name"))
+		return nil
+	case uid != "" && uid != g.UID:
+		s.replaced(w, c, g, uid)
 		return nil
 	}
 	return g
@@ -380,7 +419,7 @@ func (s *Service) listRepositories(w http.ResponseWriter, r *http.Request, c *ca
 }
 
 func (s *Service) repository(w http.ResponseWriter, r *http.Request, c *call) {
-	g := s.repoFor(w, r, c)
+	g := s.repoFor(w, r, c, false)
 	if g == nil {
 		return
 	}
@@ -463,13 +502,8 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		httpx.Error(w, s.log, err)
 		return
 	}
-	g, err := s.resolve(r.Context(), c, r.PathValue("name"), q.Get("uid"))
-	if err != nil {
-		httpx.Error(w, s.log, err)
-		return
-	}
-	if g == nil {
-		s.notFound(w, c, "repository "+r.PathValue("name"))
+	g, ok := s.feedRepo(w, r, c)
+	if !ok {
 		return
 	}
 	page := FeedPage{Repository: g.RepositoryRef, After: after, Events: []Event{}}
@@ -544,6 +578,41 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 	httpx.JSON(w, http.StatusOK, page)
 }
 
+// feedRepo resolves the repository whose feed a request reads: the live repository of that name (if the request's
+// uid is absent or its own), or else a deleted repository of that name that the peer followed (the one with the
+// request's uid, or the last one deleted). A uid that names neither, while a live repository has the name, answers
+// 409 repository_replaced.
+func (s *Service) feedRepo(w http.ResponseWriter, r *http.Request, c *call) (*grantedRepo, bool) {
+	uid, err := uidParam(r)
+	if err != nil {
+		httpx.Error(w, s.log, err)
+		return nil, false
+	}
+	name := r.PathValue("name")
+	g, err := s.live(r.Context(), c, name)
+	if err == nil && (g == nil || (uid != "" && uid != g.UID)) {
+		var d *grantedRepo
+		if d, err = s.deleted(r.Context(), c, name, uid); err == nil {
+			switch {
+			case d != nil:
+				g = d
+			case g != nil:
+				s.replaced(w, c, g, uid)
+				return nil, false
+			}
+		}
+	}
+	if err != nil {
+		httpx.Error(w, s.log, err)
+		return nil, false
+	}
+	if g == nil {
+		s.notFound(w, c, "repository "+name)
+		return nil, false
+	}
+	return g, true
+}
+
 // ack records how far a peer has read a repository's feed: every row up to after is applied there. It only moves a
 // cursor up, and never creates one: a cursor removed meanwhile (the grant ended) stays removed.
 func (s *Service) ack(ctx context.Context, peerID int64, uid string, after int64) {
@@ -590,7 +659,7 @@ func scanRecord(row pgx.Row) (*Record, error) {
 
 // record serves the current record of one path.
 func (s *Service) record(w http.ResponseWriter, r *http.Request, c *call) {
-	g := s.repoFor(w, r, c)
+	g := s.repoFor(w, r, c, true)
 	if g == nil {
 		return
 	}
@@ -624,7 +693,7 @@ func (s *Service) record(w http.ResponseWriter, r *http.Request, c *call) {
 // the head of its first page as the cursor to follow the feed from once it has every page: a change committed
 // after it has a seq above it, and one committed before is in the pages.
 func (s *Service) snapshot(w http.ResponseWriter, r *http.Request, c *call) {
-	g := s.repoFor(w, r, c)
+	g := s.repoFor(w, r, c, false)
 	if g == nil {
 		return
 	}
@@ -693,7 +762,7 @@ func (s *Service) snapshot(w http.ResponseWriter, r *http.Request, c *call) {
 // blob serves a blob of a repository by digest, with single byte ranges, so a peer resumes an interrupted
 // transfer. Only blobs an artifact of the repository holds are served.
 func (s *Service) blob(w http.ResponseWriter, r *http.Request, c *call) {
-	g := s.repoFor(w, r, c)
+	g := s.repoFor(w, r, c, true)
 	if g == nil {
 		return
 	}

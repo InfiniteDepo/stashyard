@@ -2125,6 +2125,7 @@ paths:
       security: [{replicationKey: []}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
       responses:
         "200":
           description: Definition
@@ -2139,8 +2140,10 @@ paths:
                       format: {type: string}
                       kind: {type: string}
                       definition: {type: object}
+        "400": {$ref: "#/components/responses/ReplicationError"}
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories/{name}/feed:
     get:
       summary: A page of a granted repository's feed after a cursor, which is recorded as how far the peer has read (replication key)
@@ -2162,7 +2165,7 @@ paths:
         - {name: limit, in: query, schema: {type: integer, default: 1000, maximum: 1000}}
         - {name: include, in: query, schema: {type: array, items: {type: string}}, description: "Path patterns: only matching paths (repository events always)"}
         - {name: exclude, in: query, schema: {type: array, items: {type: string}}, description: Path patterns left out}
-        - {name: uid, in: query, schema: {type: string, format: uuid}, description: The repository's uid, for a deleted repository whose name was reused}
+        - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer follows: a deleted one whose name was reused is still served; a uid that is neither answers 409 repository_replaced"}
       responses:
         "200": {description: Events, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationFeedPage"}}}}
         "400": {$ref: "#/components/responses/ReplicationError"}
@@ -2175,10 +2178,12 @@ paths:
       summary: A page of every current record of a granted repository, by path, for backfill and resync (replication key)
       description: |
         Keep the `head` of the first page: once every page is applied, follow the feed from it. A change committed
-        after it has a higher seq, and one committed before it is in the pages.
+        after it has a higher seq, and one committed before it is in the pages. The first page starts the peer's
+        cursor in the repository's feed, if it has none.
       security: [{replicationKey: []}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: uid, in: query, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
         - {name: after, in: query, schema: {type: string}, description: "The last path of the previous page; empty for the first"}
         - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 500}}
         - {name: include, in: query, schema: {type: array, items: {type: string}}}
@@ -2188,6 +2193,7 @@ paths:
         "400": {$ref: "#/components/responses/ReplicationError"}
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories/{name}/record:
     get:
       summary: The current record of one path of a granted repository (replication key); 404 when the path holds nothing
@@ -2195,6 +2201,7 @@ paths:
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: path, in: query, required: true, schema: {type: string}}
+        - {name: uid, in: query, required: true, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
       responses:
         "200":
           description: Record
@@ -2207,22 +2214,29 @@ paths:
                     properties:
                       repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
                       record: {$ref: "#/components/schemas/ReplicationRecord"}
+        "400": {$ref: "#/components/responses/ReplicationError"}
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
   /api/replication/v1/repositories/{name}/blobs/{digest}:
     get:
       summary: A blob an artifact of a granted repository holds, by digest, with single byte ranges (replication key)
-      description: Verify the digest and size of what arrives before storing it. A Range header resumes an interrupted transfer.
+      description: |
+        Verify the digest and size of what arrives before storing it. A Range header resumes an interrupted transfer.
+        Served as an `application/octet-stream` attachment, whatever the artifact's own content type.
       security: [{replicationKey: []}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: digest, in: path, required: true, schema: {type: string, example: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+        - {name: uid, in: query, required: true, schema: {type: string, format: uuid}, description: "The uid of the repository the peer replicates: 409 repository_replaced if the repository of that name has another"}
         - {name: Range, in: header, schema: {type: string, example: bytes=1048576-}}
       responses:
         "200": {description: The blob, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
         "206": {description: The range asked for, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        "400": {$ref: "#/components/responses/ReplicationError"}
         "401": {$ref: "#/components/responses/ReplicationError"}
         "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
         "416": {$ref: "#/components/responses/ReplicationError"}
 components:
   securitySchemes:
@@ -2254,7 +2268,7 @@ components:
               - type: object
                 properties:
                   error: {type: string}
-                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, not_found]}
+                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, repository_replaced, not_found]}
     CreatedSCIMToken:
       description: The token, with its secret (shown only once)
       content:

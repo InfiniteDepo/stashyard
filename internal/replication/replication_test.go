@@ -672,7 +672,7 @@ func TestKeyScope(t *testing.T) {
 		if name == "granted" {
 			want = 200
 		}
-		for _, p := range []string{"", "/feed", "/snapshot", "/record?path=f.txt"} {
+		for _, p := range []string{"", "/feed", "/snapshot", "/record?path=f.txt&uid=" + e.uid("granted")} {
 			if code := e.get(key, "/api/replication/v1/repositories/"+name+p, nil); code != want {
 				t.Errorf("%s%s = %d, want %d", name, p, code, want)
 			}
@@ -682,7 +682,7 @@ func TestKeyScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code := e.get(key, "/api/replication/v1/repositories/other-peer/blobs/"+a.Digest, nil); code != 404 {
+	if code := e.get(key, "/api/replication/v1/repositories/other-peer/blobs/"+a.Digest+"?uid="+e.uid("other-peer"), nil); code != 404 {
 		t.Errorf("a blob through another peer's repository = %d, want 404", code)
 	}
 
@@ -766,7 +766,8 @@ func TestRecordSnapshotAndBlob(t *testing.T) {
 	e.sequence()
 
 	var rec RecordDoc
-	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=b/big.bin", &rec); code != 200 {
+	uid := e.uid("libs")
+	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=b/big.bin&uid="+uid, &rec); code != 200 {
 		t.Fatalf("record = %d", code)
 	}
 	if rec.Record.Digest != a.Digest || rec.Record.Size != int64(len(content)) || !rec.Record.LegalHold ||
@@ -774,7 +775,7 @@ func TestRecordSnapshotAndBlob(t *testing.T) {
 		t.Errorf("record = %+v %+v", rec.Record, rec.FeedHeader)
 	}
 	var missing ErrorBody
-	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=nope", &missing); code != 404 ||
+	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=nope&uid="+uid, &missing); code != 404 ||
 		missing.Code != CodeNotFound || missing.FeedHeader == nil || missing.FeedID == "" {
 		t.Errorf("missing record = %d %+v", code, missing)
 	}
@@ -804,7 +805,7 @@ func TestRecordSnapshotAndBlob(t *testing.T) {
 	}
 
 	var body []byte
-	blobPath := "/api/replication/v1/repositories/libs/blobs/" + a.Digest
+	blobPath := "/api/replication/v1/repositories/libs/blobs/" + a.Digest + "?uid=" + uid
 	if code := e.get(key, blobPath, &body); code != 200 || string(body) != content {
 		t.Errorf("blob = %d, %d bytes", code, len(body))
 	}
@@ -814,7 +815,7 @@ func TestRecordSnapshotAndBlob(t *testing.T) {
 	if code := e.call(key, blobPath, map[string]string{"Range": "bytes=5000-"}, nil); code != 416 {
 		t.Errorf("blob range past the end = %d, want 416", code)
 	}
-	if code := e.get(key, "/api/replication/v1/repositories/libs/blobs/sha256:"+strings.Repeat("0", 64), nil); code != 404 {
+	if code := e.get(key, "/api/replication/v1/repositories/libs/blobs/sha256:"+strings.Repeat("0", 64)+"?uid="+uid, nil); code != 404 {
 		t.Errorf("unknown blob = %d, want 404", code)
 	}
 }
@@ -860,6 +861,42 @@ func TestDeletedRepositoryFeed(t *testing.T) {
 	if code := e.get(key, "/api/replication/v1/repositories/libs/feed?uid="+oldUID+fmt.Sprintf("&after=%d", first.Next), &old); code != 200 ||
 		!old.Repository.Deleted || len(old.Events) != 1 {
 		t.Errorf("the old repository by uid = %d %+v", code, old)
+	}
+	// A replica following the old repository is not handed the new one's records or blobs: its uid is asked for,
+	// and does not match (409). Without a uid, the repository and snapshot are the new one's; record and blob
+	// require it.
+	g, err := e.arts.Get(ctx, again.ID, "g.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newUID := e.uid("libs")
+	for _, p := range []string{"", "/snapshot", "/record?path=g.txt", "/blobs/" + g.Digest} {
+		sep := "?"
+		if strings.Contains(p, "?") {
+			sep = "&"
+		}
+		var body ErrorBody
+		if code := e.get(key, "/api/replication/v1/repositories/libs"+p+sep+"uid="+oldUID, &body); code != 409 ||
+			body.Code != CodeRepositoryReplaced {
+			t.Errorf("%s with the old uid = %d %+v, want 409 repository_replaced", p, code, body)
+		}
+		if code := e.get(key, "/api/replication/v1/repositories/libs"+p+sep+"uid="+newUID, nil); code != 200 {
+			t.Errorf("%s with the new uid = %d, want 200", p, code)
+		}
+	}
+	for _, p := range []string{"/record?path=g.txt", "/blobs/" + g.Digest} {
+		if code := e.get(key, "/api/replication/v1/repositories/libs"+p, nil); code != 400 {
+			t.Errorf("%s without a uid = %d, want 400", p, code)
+		}
+	}
+	// A uid that is no repository the peer followed: 409 while the name is someone else's; a malformed one: 400.
+	var body ErrorBody
+	if code := e.get(key, "/api/replication/v1/repositories/libs/feed?uid=00000000-0000-4000-8000-000000000000", &body); code != 409 ||
+		body.Code != CodeRepositoryReplaced {
+		t.Errorf("feed with an unknown uid = %d %+v, want 409", code, body)
+	}
+	if code := e.get(key, "/api/replication/v1/repositories/libs/feed?uid=not-a-uuid", nil); code != 400 {
+		t.Errorf("feed with a malformed uid = %d, want 400", code)
 	}
 }
 

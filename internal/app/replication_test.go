@@ -84,6 +84,8 @@ func TestReplicationAuthMatrix(t *testing.T) {
 	mustDo(t, 200, "GET", a+"/api/v1/repositories/priv/artifact?path=f.txt", "", admin).json(t, &art)
 	key := replicationKey(t, a, "dr")
 	head := follow(t, a, key, "priv")
+	var privRef struct{ Repository struct{ UID string } }
+	mustDo(t, 200, "GET", a+"/api/replication/v1/repositories/priv", "", bearerOf(key)).json(t, &privRef)
 	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"plain","password":"`+userPW+`","admin":true}`, admin)
 	adminKey := newKey(t, a, "plain")
 
@@ -108,7 +110,7 @@ func TestReplicationAuthMatrix(t *testing.T) {
 		if row.path != "" {
 			path = row.path
 		}
-		path = strings.ReplaceAll(path, "{digest}", art.Digest)
+		path = strings.NewReplacer("{digest}", art.Digest, "{uid}", privRef.Repository.UID).Replace(path)
 		for name, hdr := range others {
 			if r := do(t, "GET", a+strings.ReplaceAll(path, "{name}", "priv"), nil, hdr); r.code != 401 {
 				t.Errorf("GET %s with %s: %d, want 401", path, name, r.code)

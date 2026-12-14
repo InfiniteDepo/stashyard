@@ -244,9 +244,9 @@ var routeMatrix = map[string]matrixRoute{
 	"GET /api/replication/v1/repositories/{name}/feed":     {class: replicationOnly},
 	"GET /api/replication/v1/repositories/{name}/snapshot": {class: replicationOnly},
 	"GET /api/replication/v1/repositories/{name}/record": {class: replicationOnly,
-		path: "/api/replication/v1/repositories/{name}/record?path=f.txt"},
+		path: "/api/replication/v1/repositories/{name}/record?path=f.txt&uid={uid}"},
 	"GET /api/replication/v1/repositories/{name}/blobs/{digest}": {class: replicationOnly,
-		path: "/api/replication/v1/repositories/{name}/blobs/{digest}"},
+		path: "/api/replication/v1/repositories/{name}/blobs/{digest}?uid={uid}"},
 	"/api/replication/": {class: replicationOnly, path: "/api/replication/v1/no-such-route"},
 
 	// The generic format registers its own routes (mounted under /generic).
