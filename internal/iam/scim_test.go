@@ -759,6 +759,96 @@ func TestSCIMFindsKeyOnlyUsers(t *testing.T) {
 	}
 }
 
+// TestSCIMRequestsRacingAMerge: a group add naming a provisioned user racing the merge of that user into an
+// existing account succeeds and reaches the account: the group add locks its members and resolves them again after
+// a merge (no foreign key violation, no lost membership), and the two do not deadlock.
+func TestSCIMRequestsRacingAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	g, err := s.SCIMCreateGroup(ctx, corp, "Racers", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 40 {
+		oid := fmt.Sprintf("obj-r%d", round)
+		acct, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-r" + strconv.Itoa(round),
+			Username: fmt.Sprintf("racer%d", round), SubjectIDs: []string{"pairwise-r" + strconv.Itoa(round), oid}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		userName := fmt.Sprintf("racer%d@example.com", round)
+		ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: userName})
+		if err != nil || !ghost.Created {
+			t.Fatalf("round %d: %+v %v", round, ghost, err)
+		}
+		var (
+			mergeErr, addErr error
+			wg               sync.WaitGroup
+		)
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, mergeErr = s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: userName, ExternalID: oid})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			// Renamed too: the update of its key columns must not hold up the merge's move of memberships.
+			_, addErr = s.SCIMUpdateGroup(ctx, corp, g.Group.ID, iam.SCIMGroupChange{Add: []int64{ghost.User.ID},
+				DisplayName: ptr(fmt.Sprintf("Racers %d", round))})
+		}()
+		close(start)
+		wg.Wait()
+		if mergeErr != nil || addErr != nil {
+			t.Fatalf("round %d: merge %v, group add %v", round, mergeErr, addErr)
+		}
+		var member bool
+		if err := s.Pool().QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2)",
+			g.Group.ID, acct.ID).Scan(&member); err != nil || !member {
+			t.Fatalf("round %d: the account is not a member of the group (%v)", round, err)
+		}
+	}
+}
+
+// TestSCIMGroupUpdateDuringAMerge: a SCIM group change does not wait for a merge in flight that is moving
+// memberships into the group (which holds the group FOR KEY SHARE, through the foreign key): it locks the group FOR
+// NO KEY UPDATE. FOR UPDATE would wait, and could deadlock with that merge.
+func TestSCIMGroupUpdateDuringAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	var ids []int64
+	for _, n := range []string{"m1@example.com", "m2@example.com"} {
+		res, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.User.ID)
+	}
+	g, err := s.SCIMCreateGroup(ctx, corp, "Movers", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for a merge moving a membership into the group, not yet committed.
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, ARRAY['scim:corp'])",
+		g.Group.ID, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := s.SCIMUpdateGroup(wctx, corp, g.Group.ID, iam.SCIMGroupChange{Add: []int64{ids[1]}}); err != nil {
+		t.Fatalf("group change while a merge moves a membership into the group: %v", err)
+	}
+}
+
 // TestSCIMPatchHoldsMatchLocks: a PATCH that changes externalId holds the match lock on the new value, as SCIM's
 // POST and a sign-in carrying that id do, so it does not run alongside the sign-in of the same person (each would
 // miss the other, and both accounts would stay).

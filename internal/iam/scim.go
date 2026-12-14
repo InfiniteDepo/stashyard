@@ -706,7 +706,7 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, p
 			// A user SCIM created who never signed in, given the immutable id of an existing account's sign-ins:
 			// the same person. Merge them now, so SCIM's later changes reach that account.
 			ids, err := firstIDs(ctx, tx, `SELECT id FROM users WHERE source = $1 AND kind = 'user' AND scim_provider IS NULL
-				AND (external_id = $2 OR idp_subject_ids @> ARRAY[$2::text]) ORDER BY id LIMIT 2 FOR UPDATE`,
+				AND (external_id = $2 OR idp_subject_ids @> ARRAY[$2::text]) ORDER BY id LIMIT 2 FOR NO KEY UPDATE`,
 				sc.Source, in.ExternalID)
 			if err != nil {
 				return err
@@ -1046,6 +1046,10 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, exte
 	}
 	var id int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		ch := SCIMGroupChange{Replace: &members}
+		if err := lockSCIMMembers(ctx, tx, &ch); err != nil {
+			return err
+		}
 		var name string
 		err := tx.QueryRow(ctx, `SELECT name FROM groups WHERE scim_provider = $1
 			AND (lower(scim_display_name) = lower($2) OR ($3 <> '' AND scim_external_id = $3)) LIMIT 1`,
@@ -1071,7 +1075,7 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, exte
 		if err != nil {
 			return err
 		}
-		if err := setSCIMMembers(ctx, tx, sc, id, SCIMGroupChange{Replace: &members}); err != nil {
+		if err := setSCIMMembers(ctx, tx, sc, id, ch); err != nil {
 			return err
 		}
 		return s.changed(ctx, tx)
@@ -1082,22 +1086,58 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, exte
 	return s.SCIMGetGroup(ctx, sc, id, true)
 }
 
+// lockSCIMMembers resolves the user ids ch names (a merged user's id names the user it was merged into) and locks
+// those users FOR KEY SHARE until the end of tx, so none of them is merged away (deleted) before their memberships
+// are written: a merge that deleted one after it was resolved would otherwise fail the insert (foreign key) or miss
+// the removal. A user merged away while it waited for the lock is resolved again. The caller takes this before it
+// locks the group: a merge holds the user it deletes, then the group (its memberships move).
+//
+// FOR KEY SHARE is what the memberships' foreign key takes, only earlier: it blocks a delete, not the update a
+// merge or a disable makes of the user it keeps.
+func lockSCIMMembers(ctx context.Context, tx pgx.Tx, ch *SCIMGroupChange) error {
+	resolve := func() ([]int64, error) {
+		var err error
+		if ch.Add, err = scimUserIDs(ctx, tx, ch.Add); err != nil {
+			return nil, err
+		}
+		if ch.Remove, err = scimUserIDs(ctx, tx, ch.Remove); err != nil {
+			return nil, err
+		}
+		all := append(slices.Clip(ch.Add), ch.Remove...)
+		if ch.Replace != nil && *ch.Replace != nil {
+			ids, err := scimUserIDs(ctx, tx, *ch.Replace)
+			if err != nil {
+				return nil, err
+			}
+			ch.Replace = &ids
+			all = append(all, ids...)
+		}
+		all = uniqueIDs(all)
+		slices.Sort(all)
+		return all, nil
+	}
+	ids, err := resolve()
+	for attempt := 0; err == nil && len(ids) > 0; attempt++ {
+		if _, err = tx.Exec(ctx, "SELECT FROM users WHERE id = ANY($1) ORDER BY id FOR KEY SHARE", ids); err != nil {
+			break
+		}
+		// Each statement sees what committed before it began: a user merged away while this waited resolves to
+		// the user they were merged into now. Ids of no user (refused later) resolve to themselves.
+		var again []int64
+		if again, err = resolve(); err != nil || slices.Equal(again, ids) {
+			break
+		}
+		if attempt == 4 {
+			return fmt.Errorf("scim members: still being merged after %d attempts", attempt+1)
+		}
+		ids = again
+	}
+	return err
+}
+
+// setSCIMMembers applies ch's member changes to group id. The caller holds lockSCIMMembers(ch).
 func setSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, id int64, ch SCIMGroupChange) error {
 	src := sc.membership()
-	var err error
-	if ch.Add, err = scimUserIDs(ctx, tx, ch.Add); err != nil {
-		return err
-	}
-	if ch.Remove, err = scimUserIDs(ctx, tx, ch.Remove); err != nil {
-		return err
-	}
-	if ch.Replace != nil && *ch.Replace != nil {
-		ids, err := scimUserIDs(ctx, tx, *ch.Replace)
-		if err != nil {
-			return err
-		}
-		ch.Replace = &ids
-	}
 	add := ch.Add
 	if ch.Replace != nil {
 		keep := *ch.Replace
@@ -1136,16 +1176,25 @@ func (s *Store) SCIMUpdateGroup(ctx context.Context, sc SCIMScope, id int64, ch 
 		}
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The members first, then the group, as a merge locks them. The group is locked FOR NO KEY UPDATE, which a
+		// merge's move of memberships into it (the foreign key's KEY SHARE) does not wait for; and its members are
+		// written before its key columns (scim_display_name, name), whose update would block that move.
+		if err := lockSCIMMembers(ctx, tx, &ch); err != nil {
+			return err
+		}
 		var (
 			created bool
 			display string
 		)
-		err := tx.QueryRow(ctx, "SELECT scim_created, scim_display_name FROM groups WHERE id = $1 AND scim_provider = $2 FOR UPDATE",
-			id, sc.Provider).Scan(&created, &display)
+		err := tx.QueryRow(ctx, `SELECT scim_created, scim_display_name FROM groups WHERE id = $1 AND scim_provider = $2
+			FOR NO KEY UPDATE`, id, sc.Provider).Scan(&created, &display)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errSCIMNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if err := setSCIMMembers(ctx, tx, sc, id, ch); err != nil {
 			return err
 		}
 		if d := ch.DisplayName; d != nil && *d != display {
@@ -1178,9 +1227,6 @@ func (s *Store) SCIMUpdateGroup(ctx context.Context, sc SCIMScope, id int64, ch 
 			if _, err := tx.Exec(ctx, "UPDATE groups SET scim_external_id = nullif($2, '') WHERE id = $1", id, *ch.ExternalID); err != nil {
 				return err
 			}
-		}
-		if err := setSCIMMembers(ctx, tx, sc, id, ch); err != nil {
-			return err
 		}
 		return s.changed(ctx, tx)
 	})
