@@ -341,10 +341,17 @@ func (s *Service) AuthorizeEverywhere(r *http.Request, rp *repo.Repository, acti
 }
 
 // ReplicaWrite refuses a change to a replica's content (ADR 0018): only its home site accepts writes, so uploads,
-// deletes and annotations are refused with the home named. Reads, and managing what stays each site's own (a
-// legal hold, cleanup settings), are allowed.
+// deletes and annotations are refused with the home named. A home fenced for a promotion refuses them too. Reads, and
+// managing what stays each site's own (a legal hold, cleanup settings), are allowed.
 func ReplicaWrite(rp *repo.Repository, action Action) error {
-	if !rp.IsReplica() || (action != Deploy && action != Delete && action != Annotate) {
+	if action != Deploy && action != Delete && action != Annotate {
+		return nil
+	}
+	if rp.Fenced() && !rp.IsReplica() {
+		return fmt.Errorf("%w: repository %s is fenced (read-only) while a replica at another site is promoted to "+
+			"be its home; write to the new home", ErrForbidden, rp.Name)
+	}
+	if !rp.IsReplica() {
 		return nil
 	}
 	rc := rp.Local.Replica

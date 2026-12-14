@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package replication
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/infinitedepo/stashyard/internal/audit"
+	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/system"
+)
+
+// Moving a repository's home to another site (ADR 0018, docs/replication-runbook.md) takes three explicit,
+// audited steps, none of them automatic:
+//
+//  1. Fence the home: its repository's epoch goes up by one and it accepts no change (replication_fenced_at). Its
+//     feed carries the fence, so its replicas learn where the home's last change is (RepositoryRef.FencedSeq).
+//  2. Promote a replica: once it has applied up to the fence, it becomes the home, writable, with an epoch above the
+//     fenced home's, and its own feed for the repository. A promotion with force skips the checks, for a home that
+//     is lost.
+//  3. Demote the old home to a replica of the new one. Its writes after the last seq the new home acknowledged (none
+//     after a fence the new home applied; some after a forced promotion) are listed as divergence and parked: never
+//     overwritten, never applied to the new home, until an administrator resolves them.
+//
+// Replicas track the highest epoch of their home's repository they have seen, and refuse a home below it: an old
+// home that was not fenced (it was unreachable when its replica was forcibly promoted) is never followed again.
+
+// HomeStatus is a repository whose home is this site, as far as replication goes.
+type HomeStatus struct {
+	Repository string `json:"repository"`
+	// Enabled says the repository writes the replication feed; Peers are the peer sites it grants.
+	Enabled bool     `json:"enabled"`
+	Peers   []string `json:"peers"`
+	// Epoch is the repository's replication epoch: raised by a fence, and by the promotion that made this site its
+	// home.
+	Epoch int64 `json:"epoch"`
+	// FencedAt is set while the repository is fenced (read-only) for a promotion elsewhere.
+	FencedAt *time.Time `json:"fencedAt,omitempty"`
+	// SupersededEpoch is a higher epoch a peer has presented for the repository: another site was promoted to be its
+	// home. It cannot be unfenced; demote it to a replica of the new home.
+	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
+	// Warning says what to do next, if anything.
+	Warning string `json:"warning,omitempty"`
+}
+
+const homeColumns = `r.name, r.config #>> '{local,replication,enabled}' = 'true',
+	ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.config #> '{local,replication,peers}') = 'array'
+		THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END)),
+	r.replication_epoch, r.replication_fenced_at, r.replication_superseded_epoch
+	FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
+	  AND (r.config #>> '{local,replication,enabled}' = 'true' OR r.replication_fenced_at IS NOT NULL
+	  	OR r.replication_epoch > 1)`
+
+func scanHome(row pgx.CollectableRow) (*HomeStatus, error) {
+	var h HomeStatus
+	var enabled *bool
+	err := row.Scan(&h.Repository, &enabled, &h.Peers, &h.Epoch, &h.FencedAt, &h.SupersededEpoch)
+	h.Enabled = enabled != nil && *enabled
+	switch {
+	case h.SupersededEpoch != nil:
+		h.Warning = fmt.Sprintf("a peer has seen this repository at epoch %d: another site was promoted to be its "+
+			"home; demote this one to a replica of it", *h.SupersededEpoch)
+	case h.FencedAt != nil:
+		h.Warning = "fenced: read-only until a replica is promoted (then demote this one) or it is unfenced"
+	}
+	return &h, err
+}
+
+// Homes lists the repositories whose home is this site that replicate, are fenced, or were promoted here.
+func (s *Service) Homes(ctx context.Context) ([]*HomeStatus, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+homeColumns+" ORDER BY r.name")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanHome)
+}
+
+// Home returns one repository whose home is this site.
+func (s *Service) Home(ctx context.Context, name string) (*HomeStatus, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+homeColumns+" AND r.name = $1", name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := pgx.CollectExactlyOneRow(rows, scanHome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s is not a replicated repository whose home is this site", ErrNotFound, name)
+	}
+	return h, err
+}
+
+// allNodesFence refuses a fence, promotion or demotion while a live node runs a build without FeatureFence: such a
+// node would accept writes to a fenced repository.
+func allNodesFence(ctx context.Context, q system.Querier) error {
+	old, err := system.NodesWithout(ctx, q, system.FeatureFence)
+	if err != nil {
+		return err
+	}
+	if len(old) > 0 {
+		return fmt.Errorf("%w: nodes of an earlier release serve, which do not refuse writes to a fenced repository: "+
+			"%s; finish the upgrade first", httpx.ErrConflict, strings.Join(old, ", "))
+	}
+	return nil
+}
+
+// Fence makes a repository whose home is this site read-only, and raises its epoch, so a replica at another site can
+// be promoted in its place without losing a change: every change committed before the fence is in the feed before the
+// fence's own row, and none is accepted after it. Fencing a fenced repository changes nothing.
+func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatus, error) {
+	changed := false
+	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		changed = false
+		if err := allNodesFence(ctx, tx); err != nil {
+			return err
+		}
+		var (
+			id                 int64
+			kind               string
+			replica, fenced    bool
+			replicated, exists bool
+		)
+		err := tx.QueryRow(ctx, `SELECT id, kind, replication_home IS NOT NULL, replication_fenced_at IS NOT NULL,
+				coalesce(config #>> '{local,replication,enabled}' = 'true', false), true
+			FROM repositories WHERE name = $1 FOR UPDATE`, name).Scan(&id, &kind, &replica, &fenced, &replicated, &exists)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%w repository %s", ErrNotFound, name)
+		case err != nil:
+			return err
+		case replica:
+			return fmt.Errorf("%w: %s is a replica; fence its home site instead", httpx.ErrConflict, name)
+		case kind != string(repo.Local) || !replicated:
+			return fmt.Errorf("%w: %s is not a local repository with replication enabled: there is no replica to "+
+				"promote in its place", httpx.ErrConflict, name)
+		case fenced:
+			return nil
+		}
+		// now() is the transaction's time, which the feed row below is created at too (fenceColumns finds it so).
+		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_epoch = replication_epoch + 1,
+			replication_fenced_at = now() WHERE id = $1`, id); err != nil {
+			return err
+		}
+		if err := insert(ctx, tx, id, EventRepositoryUpdate, true); err != nil {
+			return err
+		}
+		changed = true
+		return s.repos.Changed(ctx, tx, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.repos.Forget()
+	h, err := s.Home(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		s.Kick()
+		s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.fence", Target: name, IP: ip, Success: true,
+			Details: map[string]any{"epoch": h.Epoch}})
+		s.log.Warn("replication: repository fenced (read-only) for a promotion at another site", "repository", name,
+			"epoch", h.Epoch, "by", actor)
+	}
+	return h, nil
+}
+
+// Unfence makes a fenced repository writable again, to abort a planned switchover before any replica was promoted.
+// It needs force, and is refused once a peer has presented a higher epoch for the repository (another site was
+// promoted): unfencing then would make two sites writable. The raised epoch stays.
+func (s *Service) Unfence(ctx context.Context, name string, force bool, actor, ip string) (*HomeStatus, error) {
+	if !force {
+		return nil, invalid("unfencing makes the repository writable here again: do it only if no replica was " +
+			"promoted in its place (else two sites accept writes); confirm with force")
+	}
+	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := allNodesFence(ctx, tx); err != nil {
+			return err
+		}
+		var (
+			id         int64
+			fenced     bool
+			epoch      int64
+			superseded *int64
+		)
+		err := tx.QueryRow(ctx, `SELECT id, replication_fenced_at IS NOT NULL, replication_epoch,
+				replication_superseded_epoch
+			FROM repositories WHERE name = $1 AND replication_home IS NULL FOR UPDATE`, name).
+			Scan(&id, &fenced, &epoch, &superseded)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("%w repository %s (or it is a replica)", ErrNotFound, name)
+		case err != nil:
+			return err
+		case !fenced:
+			return fmt.Errorf("%w: %s is not fenced", httpx.ErrConflict, name)
+		case superseded != nil && *superseded > epoch:
+			return fmt.Errorf("%w: a peer has seen %s at epoch %d, above this site's %d: another site was promoted "+
+				"to be its home, and unfencing would make two sites writable; demote this one to a replica instead",
+				httpx.ErrConflict, name, *superseded, epoch)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL WHERE id = $1`, id); err != nil {
+			return err
+		}
+		if err := insert(ctx, tx, id, EventRepositoryUpdate, true); err != nil {
+			return err
+		}
+		return s.repos.Changed(ctx, tx, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.repos.Forget()
+	s.Kick()
+	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.unfence", Target: name, IP: ip, Success: true})
+	s.log.Warn("replication: repository unfenced; it accepts writes again", "repository", name, "by", actor)
+	return s.Home(ctx, name)
+}
+
+// changeKey carries a promotion or a demotion to the repository change hook, in the context of the update that makes
+// it: only Promote and Demote turn a replica into a home and a home into a replica.
+type changeKey struct{}
+
+type promotion struct {
+	// seen is the home's epoch as the replica saw it live (0 if not asked); epoch is the epoch the promotion set.
+	seen, epoch int64
+}
+
+type demotion struct {
+	peer  string
+	force bool
+	// listed counts the writes listed as divergence; noCursor says the new home had no cursor here.
+	listed   int64
+	noCursor bool
+}
+
+// promoted makes a replica, whose definition no longer names a home, the home of its repository in tx: its epoch
+// goes above every epoch it has seen of its home, and its replica state goes.
+func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.Repository) error {
+	p, ok := ctx.Value(changeKey{}).(*promotion)
+	if !ok {
+		return fmt.Errorf("%w: %s is a replica of a repository at peer site %s; promote it to make it the home "+
+			"(stashyard admin replication promote %s)", httpx.ErrConflict, old.Name, old.Local.Replica.Peer, old.Name)
+	}
+	if err := allNodesFence(ctx, tx); err != nil {
+		return err
+	}
+	err := tx.QueryRow(ctx, `UPDATE repositories r SET replication_home = NULL, replication_fenced_at = NULL,
+			replication_superseded_epoch = NULL,
+			replication_epoch = greatest(r.replication_epoch,
+				coalesce((SELECT x.home_epoch FROM replication_replicas x WHERE x.repository_id = r.id), 0), $2) + 1
+		WHERE r.id = $1 RETURNING r.replication_epoch`, id, p.seen).Scan(&p.epoch)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id)
+	return err
+}
+
+// demoted completes the demotion of a home to a replica in tx (replicaChanged has made it one): the writes in its feed
+// after the last seq the new home acknowledged are listed as divergence, parked until resolved; the fence ends (a
+// replica is read-only anyway), the epoch it reached is the least the new home must have, and the cursors of its
+// peers go.
+func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *repo.Repository) error {
+	d, ok := ctx.Value(changeKey{}).(*demotion)
+	if !ok {
+		if old.Replicated() || old.Fenced() {
+			return fmt.Errorf("%w: %s is the home of replicas at other sites; demote it to make it a replica "+
+				"(stashyard admin replication demote %s -peer ...)", httpx.ErrConflict, old.Name, old.Name)
+		}
+		return nil
+	}
+	if err := allNodesFence(ctx, tx); err != nil {
+		return err
+	}
+	var (
+		uid          string
+		acked, floor *int64
+	)
+	err := tx.QueryRow(ctx, `SELECT r.uid::text, c.acked_seq, c.floor_seq FROM repositories r
+		LEFT JOIN replication_peers p ON p.name = $2
+		LEFT JOIN replication_peer_cursors c ON c.repository_uid = r.uid AND c.peer_id = p.id
+		WHERE r.id = $1`, id, d.peer).Scan(&uid, &acked, &floor)
+	if err != nil {
+		return err
+	}
+	switch {
+	case acked == nil && !d.force:
+		return fmt.Errorf("%w: peer %s never followed %s from this site (it has no cursor here), so the writes it "+
+			"lacks cannot be listed; with force, nothing is listed and the replica converges every path to its new "+
+			"home (replaced versions go to its trash only for deletions)", httpx.ErrConflict, d.peer, cur.Name)
+	case acked != nil && *floor > *acked && !d.force:
+		return fmt.Errorf("%w: retention deleted feed rows of %s that peer %s had not read (up to seq %d, it read "+
+			"up to %d), so the writes it lacks cannot all be listed; confirm with force", httpx.ErrConflict, cur.Name,
+			d.peer, *floor, *acked)
+	}
+	d.noCursor = acked == nil
+	if acked != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, local_digest, details)
+			SELECT $1, f.path, $4, a.blob_digest,
+				jsonb_build_object('seq', f.seq, 'event', f.type, 'epoch', f.repository_epoch, 'at', f.created_at)
+			FROM (SELECT DISTINCT ON (path) path, seq, type, repository_epoch, created_at FROM replication_feed
+				WHERE repository_uid = $2::uuid AND path <> '' AND (seq IS NULL OR seq > $3)
+				ORDER BY path, id DESC) f
+			LEFT JOIN artifacts a ON a.repository_id = $1 AND a.path = f.path`, id, uid, *acked, DivergenceUnreplicated)
+		if err != nil {
+			return err
+		}
+		d.listed = tag.RowsAffected()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_superseded_epoch = NULL
+		WHERE id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE replication_replicas x SET home_epoch = r.replication_epoch
+		FROM repositories r WHERE r.id = x.repository_id AND x.repository_id = $1`, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM replication_peer_cursors WHERE repository_uid = $1::uuid`, uid)
+	return err
+}
+
+// PromoteInput promotes a replica.
+type PromoteInput struct {
+	// Force promotes without checking that the home is fenced and every change of it applied here: for a home that
+	// is lost. Its writes this replica had not applied are listed as divergence when it is demoted.
+	Force bool `json:"force"`
+	// Peers are the peer sites the promoted repository grants (local.replication.peers); its old home by default, so
+	// that it can be demoted to a replica of this site.
+	Peers []string `json:"peers,omitempty"`
+}
+
+// PromoteResult is a promoted repository.
+type PromoteResult struct {
+	Repository string `json:"repository"`
+	// OldHome is the peer site that was the repository's home, and Cursor the seq of its feed applied here.
+	OldHome string `json:"oldHome"`
+	Cursor  int64  `json:"cursor"`
+	Epoch   int64  `json:"epoch"`
+	Forced  bool   `json:"forced"`
+	// Warnings say what to do at the old home.
+	Warnings []string    `json:"warnings"`
+	Home     *HomeStatus `json:"home"`
+}
+
+// errHomeCheck wraps a failed check of the home for a promotion without force.
+var errHomeCheck = fmt.Errorf("%w: the replica cannot be promoted yet", httpx.ErrConflict)
+
+// Promote makes a replica the home of its repository, as actor. Without force it first asks the home: the home's
+// repository must be fenced, and this replica must have applied every change up to the fence, so nothing is lost and
+// the old home accepts no more writes. With force (the home is lost) it promotes at once, with a warning: the old
+// home, if it still runs, accepts writes until it is fenced and demoted.
+func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, actor, ip string) (*PromoteResult, error) {
+	if err := allNodesFence(ctx, s.pool); err != nil {
+		return nil, err
+	}
+	rp, err := s.repos.Get(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if !rp.IsReplica() {
+		return nil, fmt.Errorf("%w: %s is not a replica", httpx.ErrConflict, name)
+	}
+	rows, err := s.replicaRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var row *replicaRow
+	for _, r := range rows {
+		if r.name == name {
+			row = r
+		}
+	}
+	if row == nil {
+		return nil, fmt.Errorf("%w replica %s", ErrNotFound, name)
+	}
+	row.rp = rp
+	p := &promotion{}
+	res := &PromoteResult{Repository: name, OldHome: row.peer.Name, Cursor: row.cursor, Forced: in.Force,
+		Warnings: []string{}}
+	if !in.Force {
+		if p.seen, err = s.checkPromotable(ctx, row); err != nil {
+			return nil, err
+		}
+	} else {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("promoted without checking the home: if peer site %s still "+
+			"runs, it accepts writes to %s until it is fenced. When it is back, demote it to a replica of this site "+
+			"(at %s: stashyard admin replication demote %s -peer <this site>): its writes after seq %d are then "+
+			"listed there as divergence, to reconcile by hand", row.peer.Name, row.homeRepo, row.peer.Name,
+			row.homeRepo, row.cursor))
+		if row.state != StateLive {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("the replica was %s, not live: it may lack changes the "+
+				"home made", row.state))
+		}
+	}
+	next := rp.Clone()
+	peers := in.Peers
+	if len(peers) == 0 {
+		peers = []string{row.peer.Name}
+	}
+	next.Local.Replica = nil
+	next.Local.Replication = &repo.Replication{Enabled: true, Peers: peers}
+	if _, err := s.repos.UpdateFromHome(context.WithValue(ctx, changeKey{}, p), name, next); err != nil {
+		return nil, err
+	}
+	res.Epoch = p.epoch
+	s.Kick()
+	s.KickPuller()
+	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.promote", Target: name, IP: ip, Success: true,
+		Details: map[string]any{"oldHome": row.peer.Name, "homeRepository": row.homeRepo, "cursor": row.cursor,
+			"epoch": p.epoch, "force": in.Force, "state": row.state, "peers": peers}})
+	if in.Force {
+		s.log.Warn("replication: replica promoted by force", "repository", name, "oldHome", row.peer.Name,
+			"cursor", row.cursor, "epoch", p.epoch, "by", actor)
+	} else {
+		s.log.Info("replication: replica promoted", "repository", name, "oldHome", row.peer.Name, "epoch", p.epoch,
+			"by", actor)
+	}
+	if res.Home, err = s.Home(ctx, name); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// checkPromotable asks a replica's home whether the replica can be promoted without force: the home is fenced, and
+// the replica has applied every change up to the fence. It returns the home's epoch.
+func (s *Service) checkPromotable(ctx context.Context, row *replicaRow) (int64, error) {
+	if row.feedID == "" || row.backfillHead != nil || row.state != StateLive {
+		return 0, fmt.Errorf("%w: it is %s, not live; wait until it follows its home, or promote with force if "+
+			"the home is lost", errHomeCheck, row.state)
+	}
+	c, err := s.clientFor(row)
+	if err != nil {
+		return 0, err
+	}
+	// A feed request from the replica's cursor: it reports the cursor to the home, which then knows that this site
+	// holds everything up to it (a demotion of the home lists nothing it has), and names the home's fence.
+	rc := row.rp.Local.Replica
+	args := feedArgs{uid: row.homeUID, feedID: row.feedID, after: row.cursor, include: rc.Include, exclude: rc.Exclude,
+		epoch: row.homeEpoch, limit: 1}
+	if row.lastSeq != nil {
+		args.last, args.fingerprint = *row.lastSeq, row.lastFP
+	}
+	page, err := c.feed(ctx, row.homeRepo, args)
+	if err != nil {
+		return 0, fmt.Errorf("%w: its home, peer site %s, cannot be asked (%v); if the home site is lost, promote "+
+			"with force", errHomeCheck, row.peer.Name, err)
+	}
+	ref := page.Repository
+	switch {
+	case ref.Epoch < row.homeEpoch:
+		return 0, fmt.Errorf("%w: the home's repository is at epoch %d, below epoch %d this replica has seen",
+			errHomeCheck, ref.Epoch, row.homeEpoch)
+	case !ref.Fenced:
+		return 0, fmt.Errorf("%w: its home is not fenced; fence %s at peer site %s first (stashyard admin replication "+
+			"fence %s), or promote with force if the home site is lost", errHomeCheck, row.homeRepo, row.peer.Name,
+			row.homeRepo)
+	case ref.FencedSeq == nil:
+		return 0, fmt.Errorf("%w: the home's fence is not in its feed yet; try again in a few seconds", errHomeCheck)
+	case row.cursor < *ref.FencedSeq || len(page.Events) > 0:
+		return 0, fmt.Errorf("%w: it has applied the home's feed up to seq %d, and the fence is at seq %d; try again "+
+			"once it has caught up (stashyard admin replication get-replica %s)", errHomeCheck, row.cursor,
+			*ref.FencedSeq, row.name)
+	}
+	return ref.Epoch, nil
+}
+
+// DemoteInput demotes a home to a replica of the site promoted in its place.
+type DemoteInput struct {
+	// Peer is the new home; Repository the repository's name there (this one's by default); Include and Exclude
+	// filter the paths replicated, as local.replica does.
+	Peer       string   `json:"peer"`
+	Repository string   `json:"repository,omitempty"`
+	Include    []string `json:"include,omitempty"`
+	Exclude    []string `json:"exclude,omitempty"`
+	// Force demotes even if the new home's cursor here cannot tell which writes it lacks (it never followed the
+	// repository from this site, or retention deleted rows it had not read): then nothing, or not everything, is
+	// listed.
+	Force bool `json:"force"`
+}
+
+// DemoteResult is a demoted repository.
+type DemoteResult struct {
+	Repository string `json:"repository"`
+	NewHome    string `json:"newHome"`
+	// Unreplicated counts the writes listed as divergence: made here after the last seq the new home acknowledged.
+	Unreplicated int64          `json:"unreplicated"`
+	Warnings     []string       `json:"warnings"`
+	Replica      *ReplicaStatus `json:"replica"`
+}
+
+// Demote makes a repository whose home is this site a replica of the site promoted in its place, as actor. It fences
+// the repository first (if it is not), then, in one transaction, lists the writes the new home never acknowledged as
+// divergence, which stay parked until an administrator resolves them, and makes it a replica: it follows the new home
+// from a snapshot.
+func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor, ip string) (*DemoteResult, error) {
+	if !repo.PeerNameRE.MatchString(in.Peer) {
+		return nil, invalid("peer must name the peer site promoted in this site's place")
+	}
+	rp, err := s.repos.Get(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if rp.IsReplica() {
+		return nil, fmt.Errorf("%w: %s is a replica already", httpx.ErrConflict, name)
+	}
+	if rp.Kind != repo.Local {
+		return nil, fmt.Errorf("%w: %s is not a local repository", httpx.ErrConflict, name)
+	}
+	if !rp.Fenced() {
+		// Writes stop first, in a transaction of their own: one that waited for the fence's lock is refused, rather
+		// than committed after the listing below.
+		if _, err := s.Fence(ctx, name, actor, ip); err != nil && !errors.Is(err, httpx.ErrConflict) {
+			return nil, err
+		} else if err != nil && rp.Replicated() {
+			return nil, err
+		}
+		if rp, err = s.repos.Get(ctx, name); err != nil {
+			return nil, err
+		}
+	}
+	next := rp.Clone()
+	next.Local.Replication = nil
+	next.Local.Replica = &repo.Replica{Peer: in.Peer, Repository: in.Repository, Include: in.Include, Exclude: in.Exclude}
+	if next.Local.Replica.Repository == name {
+		next.Local.Replica.Repository = ""
+	}
+	d := &demotion{peer: in.Peer, force: in.Force}
+	if _, err := s.repos.Update(context.WithValue(ctx, changeKey{}, d), name, next); err != nil {
+		return nil, err
+	}
+	res := &DemoteResult{Repository: name, NewHome: in.Peer, Unreplicated: d.listed, Warnings: []string{}}
+	if d.noCursor {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("peer %s had no cursor here: no writes were listed as "+
+			"divergence; the replica converges every path to its new home", in.Peer))
+	}
+	if d.listed > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%d paths written here were never acknowledged by %s: they "+
+			"are listed as divergence (unreplicated) and kept as they are until resolved", d.listed, in.Peer))
+	}
+	s.KickPuller()
+	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.demote", Target: name, IP: ip, Success: true,
+		Details: map[string]any{"newHome": in.Peer, "homeRepository": next.Local.Replica.HomeRepository(name),
+			"unreplicated": d.listed, "force": in.Force, "noCursor": d.noCursor}})
+	s.log.Warn("replication: repository demoted to a replica", "repository", name, "newHome", in.Peer,
+		"unreplicated", d.listed, "by", actor)
+	if res.Replica, err = s.Replica(ctx, name); err != nil {
+		return nil, err
+	}
+	return res, nil
+}

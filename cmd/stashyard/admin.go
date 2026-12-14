@@ -60,6 +60,19 @@ Commands (through the REST API, as the signed-in user or -token):
   replication replicas | get-replica <repository>   Repositories replicated here from their home sites
   replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
                                   replica now; stop or start pulling
+  replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
+  replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
+                                  of it at another site (docs/replication-runbook.md)
+  replication unfence <repository> -force   Make it writable again; only if no replica was promoted meanwhile
+  replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
+                                  -force, its home must be fenced and every change up to the fence applied here;
+                                  -force is for a home site that is lost (its later writes become divergence)
+  replication demote <repository> -peer <new home> [-home-repository r] [-force]   Make a repository homed here a
+                                  replica of the site promoted in its place; its writes that site never had are
+                                  listed as divergence
+  replication divergence [-repository r] [-status open|resolved|kept|all] [-reason r] [-limit n]
+  replication get-divergence <id>
+  replication resolve <id> home|replica|discard   Take the home's version, keep the replica's, or close the entry
   replication keys <peer>         A peer's replication keys
   replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
   replication revoke-key <peer> <id>
@@ -172,20 +185,25 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		format        = fs.String("format", "", "audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx")
 		feed          = fs.String("feed", "", "vuln import: the ecosystem of the export, e.g. npm, or Trivy for the Trivy DB")
 		expired       = fs.Bool("expired", false, "vuln exceptions list: include expired exceptions")
-		repository    = fs.String("repository", "", "vuln exceptions create: the repository, or * for all (admin)")
+		repository    = fs.String("repository", "", "vuln exceptions create: the repository, or * for all (admin); replication divergence: only this repository")
 		pkg           = fs.String("package", "", "vuln exceptions create: package URL without a version; vuln report, vuln sbom: only this package (or version, with @)")
 		artifactPath  = fs.String("path", "", "vuln sbom: only this artifact")
 		versions      = fs.String("versions", "", "vuln exceptions create: version constraint, e.g. \"<4.17.21\"")
 		digest        = fs.String("digest", "", "vuln exceptions create: artifact digest instead of a package")
 		advisories    = fs.String("advisories", "", "vuln exceptions create: comma-separated advisory ids, or *")
 		rules         = fs.String("rules", "", "vuln exceptions create: comma-separated policy rules to waive (license, min-age, content-scan, or malicious: admins only)")
-		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted")
+		reason        = fs.String("reason", "", "vuln exceptions create: why the risk is accepted; replication divergence: only this reason")
 		expires       = fs.String("expires", "30d", "vuln exceptions create: lifetime, e.g. 30d")
 		failedOnly    = fs.Bool("failed", false, "vuln report: only artifacts failing the policy")
-		limit         = fs.Int("limit", 0, "cleanup preview: list at most this many artifacts")
+		limit         = fs.Int("limit", 0, "cleanup preview: list at most this many artifacts; replication divergence: at most this many entries")
 		prefix        = fs.String("prefix", "", "cleanup trash: only paths under this prefix")
 		ids           = fs.String("ids", "", "cleanup trash: comma-separated trash entry ids")
 		all           = fs.Bool("all", false, "cleanup trash restore: restore every entry")
+		force         = fs.Bool("force", false, "replication promote: without checking the home (it is lost); unfence: confirm; demote: even if the writes the new home lacks cannot all be listed")
+		peerName      = fs.String("peer", "", "replication demote: the peer site promoted in this site's place")
+		homeRepo      = fs.String("home-repository", "", "replication demote: the repository's name at the new home (default: the same)")
+		peerList      = fs.String("peers", "", "replication promote: comma-separated peer sites the promoted repository grants (default: its old home)")
+		divStatus     = fs.String("status", "", "replication divergence: open (default), resolved, kept or all")
 	)
 	// Accept flags after positional arguments too, as in "vuln report libs -format csv".
 	var positional []string
@@ -437,6 +455,75 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return show("GET", "/api/v1/replication/replicas/"+name, nil)
 		}
 		return show("POST", "/api/v1/replication/replicas/"+name+"/"+verb, nil)
+	case "replication homes":
+		return show("GET", "/api/v1/replication/homes", nil)
+	case "replication get-home", "replication fence", "replication unfence":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		switch verb {
+		case "get-home":
+			return show("GET", "/api/v1/replication/homes/"+name, nil)
+		case "unfence":
+			if !*force {
+				return errors.New("unfencing makes the repository writable here again: only if no replica was promoted " +
+					"in its place (else two sites accept writes); confirm with -force")
+			}
+			return show("POST", "/api/v1/replication/homes/"+name+"/unfence", map[string]any{"force": true})
+		}
+		return show("POST", "/api/v1/replication/homes/"+name+"/fence", nil)
+	case "replication promote":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		in := map[string]any{"force": *force}
+		if *peerList != "" {
+			in["peers"] = strings.Split(*peerList, ",")
+		}
+		if *force {
+			fmt.Fprintln(os.Stderr, "warning: promoting without checking the home: if it still runs, it accepts "+
+				"writes until it is fenced and demoted")
+		}
+		return show("POST", "/api/v1/replication/replicas/"+name+"/promote", in)
+	case "replication demote":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		if *peerName == "" {
+			return errors.New("usage: stashyard admin replication demote <repository> -peer <new home> [-home-repository r] [-force]")
+		}
+		return show("POST", "/api/v1/replication/homes/"+name+"/demote",
+			map[string]any{"peer": *peerName, "repository": *homeRepo, "force": *force})
+	case "replication divergence":
+		q := url.Values{}
+		for k, v := range map[string]string{"repository": *repository, "status": *divStatus, "reason": *reason} {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+		if *limit > 0 {
+			q.Set("limit", strconv.Itoa(*limit))
+		}
+		p := "/api/v1/replication/divergence"
+		if len(q) > 0 {
+			p += "?" + q.Encode()
+		}
+		return show("GET", p, nil)
+	case "replication get-divergence":
+		id, err := arg()
+		if err != nil {
+			return err
+		}
+		return show("GET", "/api/v1/replication/divergence/"+id, nil)
+	case "replication resolve":
+		if fs.NArg() != 2 {
+			return errors.New("usage: stashyard admin replication resolve <id> home|replica|discard")
+		}
+		return show("POST", "/api/v1/replication/divergence/"+url.PathEscape(fs.Arg(0))+"/resolve",
+			map[string]any{"resolution": fs.Arg(1)})
 	case "replication create-key":
 		name, err := arg()
 		if err != nil {

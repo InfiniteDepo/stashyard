@@ -74,10 +74,12 @@ func (s *Service) replicaChanged(ctx context.Context, tx pgx.Tx, id int64, old, 
 			repo.ErrInvalid, rc.Peer)
 	}
 	restart := old == nil || !old.IsReplica()
+	// A new home (another peer or repository) has epochs of its own: what the replica saw of the old one goes.
+	newHome := restart
 	if !restart {
 		o := old.Local.Replica
-		restart = o.Peer != rc.Peer || o.HomeRepository(old.Name) != rc.HomeRepository(cur.Name) ||
-			!slices.Equal(o.Include, rc.Include) || !slices.Equal(o.Exclude, rc.Exclude)
+		newHome = o.Peer != rc.Peer || o.HomeRepository(old.Name) != rc.HomeRepository(cur.Name)
+		restart = newHome || !slices.Equal(o.Include, rc.Include) || !slices.Equal(o.Exclude, rc.Exclude)
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO replication_replicas AS x (repository_id, home_repository) VALUES ($1, $2)
 		ON CONFLICT (repository_id) DO UPDATE SET home_repository = excluded.home_repository, updated_at = clock_timestamp(),
@@ -85,6 +87,8 @@ func (s *Service) replicaChanged(ctx context.Context, tx pgx.Tx, id int64, old, 
 			home_uid = CASE WHEN $3 THEN NULL ELSE x.home_uid END,
 			feed_id = CASE WHEN $3 THEN NULL ELSE x.feed_id END,
 			epoch = CASE WHEN $3 THEN NULL ELSE x.epoch END,
+			home_epoch = CASE WHEN $4 THEN NULL ELSE x.home_epoch END,
+			home_fenced_seq = CASE WHEN $3 THEN NULL ELSE x.home_fenced_seq END,
 			cursor = CASE WHEN $3 THEN 0 ELSE x.cursor END,
 			backfill_head = CASE WHEN $3 THEN NULL ELSE x.backfill_head END,
 			backfill_after = CASE WHEN $3 THEN NULL ELSE x.backfill_after END,
@@ -92,7 +96,7 @@ func (s *Service) replicaChanged(ctx context.Context, tx pgx.Tx, id int64, old, 
 			last_fingerprint = CASE WHEN $3 THEN NULL ELSE x.last_fingerprint END,
 			last_error = CASE WHEN $3 THEN NULL ELSE x.last_error END
 		-- Other changes (such as the puller copying the home's definition) leave the row, and its updated_at, as is.
-		WHERE $3 OR x.home_repository <> excluded.home_repository`, id, rc.HomeRepository(cur.Name), restart)
+		WHERE $3 OR x.home_repository <> excluded.home_repository`, id, rc.HomeRepository(cur.Name), restart, newHome)
 	if err == nil {
 		s.KickPuller()
 	}
@@ -143,9 +147,19 @@ type ReplicaStatus struct {
 	// SiteWarning is what is wrong at this site, such as live nodes whose build does not know replicas (they would
 	// accept writes to the replica).
 	SiteWarning string `json:"siteWarning,omitempty"`
-	// Divergence lists the changes not applied because they conflict with the replica's own state (open ones).
-	Divergence []Divergence `json:"divergence"`
-	UpdatedAt  time.Time    `json:"updatedAt"`
+	// Divergence lists the changes not applied because they conflict with the replica's own state (open ones, the
+	// first 100); OpenDivergence counts them all. KeptPaths counts the paths whose replica version an administrator
+	// kept: they differ from the home until it changes them.
+	Divergence     []Divergence `json:"divergence"`
+	OpenDivergence int64        `json:"openDivergence"`
+	KeptPaths      int64        `json:"keptPaths"`
+	// HomeEpoch is the epoch of the home's repository last seen: a home below it is refused (it was superseded by a
+	// promotion). HomeFencedSeq is set while the home is fenced: the seq of its fence. Promotable says the replica
+	// has applied up to the fence, so it can be promoted without force.
+	HomeEpoch     int64     `json:"homeEpoch,omitempty"`
+	HomeFencedSeq *int64    `json:"homeFencedSeq,omitempty"`
+	Promotable    bool      `json:"promotable"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 // Divergence is a change of the home a replica did not apply, or a legal hold placed at the replica.
@@ -166,7 +180,8 @@ const replicaStatusColumns = `r.name, p.name, x.home_repository, coalesce(x.home
 	coalesce(x.feed_id::text, ''), coalesce(x.epoch, 0), x.cursor, x.home_head, x.backfill_head,
 	coalesce(x.backfill_after, ''), x.lag_events,
 	coalesce(extract(epoch FROM now() - x.oldest_unapplied_at), 0)::float8, x.last_contact_at, x.last_applied_at,
-	x.reconciled_at, coalesce(x.last_error, ''), coalesce(x.home_warning, ''), x.updated_at, r.id
+	x.reconciled_at, coalesce(x.last_error, ''), coalesce(x.home_warning, ''), x.updated_at, r.id,
+	coalesce(x.home_epoch, 0), x.home_fenced_seq, ` + divergenceCounts + `
 	FROM replication_replicas x JOIN repositories r ON r.id = x.repository_id
 	JOIN replication_peers p ON p.id = r.replication_home`
 
@@ -205,9 +220,10 @@ func (s *Service) replicaStatus(ctx context.Context, where, name string) ([]*Rep
 		if err := rows.Scan(&st.Repository, &st.Peer, &st.HomeRepository, &st.HomeUID, &st.State, &st.FeedID,
 			&st.Epoch, &st.Cursor, &st.Head, &st.BackfillHead, &st.BackfillAfter, &st.LagEvents, &st.LagSeconds,
 			&st.LastContactAt, &st.LastAppliedAt, &st.ReconciledAt, &st.LastError, &st.HomeWarning, &st.UpdatedAt,
-			&id); err != nil {
+			&id, &st.HomeEpoch, &st.HomeFencedSeq, &st.OpenDivergence, &st.KeptPaths); err != nil {
 			return nil, err
 		}
+		st.Promotable = st.State == StateLive && st.HomeFencedSeq != nil && st.Cursor >= *st.HomeFencedSeq
 		if st.LagEvents == 0 {
 			st.LagSeconds = 0
 		}

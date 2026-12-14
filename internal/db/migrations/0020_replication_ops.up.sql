@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Promotion and divergence management for cross-site replication (ADR 0018, docs/replication.md). Expand-only: nodes
+-- of the previous release never read these columns, and the new ones have no default to fill in.
+--
+-- home_epoch is the epoch of the home's repository a replica last saw (repositories.replication_epoch at the home): a
+-- home whose epoch is lower was superseded by a promotion, and the replica refuses it. home_fenced_seq is the seq of
+-- the feed row the home wrote when it was fenced (NULL while it is not): a replica that has applied up to it holds
+-- everything the home will ever write, and can be promoted without losing a change.
+--
+-- repositories.replication_superseded_epoch is the highest epoch a peer presented for a repository homed here that is
+-- above its own: another site was promoted for it. A fenced home with one is not unfenced (that would make two
+-- writable sites).
+--
+-- resolution records how an administrator resolved a divergence entry: home (the home's version was taken), replica
+-- (the replica's version was kept: the path is not converged again while the home holds home_digest), or discarded.
+
+-- The replication tables are small, and adding nullable columns is instant; give up rather than queue behind a long
+-- transaction, and retry on the next start.
+SET LOCAL lock_timeout = '10s';
+
+ALTER TABLE repositories ADD COLUMN replication_superseded_epoch bigint;
+
+ALTER TABLE replication_replicas
+    ADD COLUMN home_epoch      bigint,
+    ADD COLUMN home_fenced_seq bigint;
+
+ALTER TABLE replication_divergence
+    ADD COLUMN resolution text CHECK (resolution IN ('home', 'replica', 'discarded'));
+
+-- The paths whose replica version was kept, looked up for every path a replica converges.
+CREATE INDEX replication_divergence_kept ON replication_divergence (repository_id, path)
+    WHERE resolution = 'replica';

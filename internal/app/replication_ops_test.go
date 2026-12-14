@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// divergenceEntry is the part of a divergence entry the tests read.
+type divergenceEntry struct {
+	ID          int64
+	Path        string
+	Reason      string
+	HomeDigest  string
+	LocalDigest string
+	Resolution  string
+	Kept        bool
+}
+
+func divergence(t *testing.T, base, query string) []divergenceEntry {
+	t.Helper()
+	var l struct{ Entries []divergenceEntry }
+	mustDo(t, 200, "GET", base+"/api/v1/replication/divergence?"+query, "", admin).json(t, &l)
+	return l.Entries
+}
+
+// pairBack lets the home site pull from the replica site, for demoting the home once the replica is promoted: the
+// replica site makes a replication key for the home's peer entry there, and the home stores it with the replica
+// site's url under its own entry for the replica site. Both entries already share the pair's link key.
+func pairBack(t *testing.T, home, replica string) {
+	t.Helper()
+	secret := replicationKey(t, replica, "home")
+	in, _ := json.Marshal(map[string]string{"url": replica, "key": secret})
+	mustDo(t, 200, "PUT", home+"/api/v1/replication/peers/dr", string(in), admin)
+}
+
+// waitReplica waits until the replica's status satisfies cond.
+func waitReplica(t *testing.T, base, name, what string, cond func(replicaOpsStatus) bool) replicaOpsStatus {
+	t.Helper()
+	var st replicaOpsStatus
+	waitUntil(t, what, func() (bool, string) {
+		mustDo(t, 200, "GET", base+"/api/v1/replication/replicas/"+name, "", admin).json(t, &st)
+		return cond(st), fmt.Sprintf("%+v", st)
+	})
+	return st
+}
+
+type replicaOpsStatus struct {
+	State          string
+	Cursor         int64
+	LastError      string
+	HomeEpoch      int64
+	HomeFencedSeq  *int64
+	Promotable     bool
+	OpenDivergence int64
+	KeptPaths      int64
+}
+
+// TestReplicationPlannedSwitchover moves a repository's home to the replica's site: refused while a node of an
+// earlier release serves, or before the home is fenced; the fence makes the home read-only (and refuses, in the
+// committing transaction, a write a node let through on a stale definition); the replica is promoted once it has
+// applied up to the fence, with a higher epoch, and writable; the old home is demoted to a replica of it, with
+// nothing to list as divergence, and follows it.
+func TestReplicationPlannedSwitchover(t *testing.T) {
+	home, replica := replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	ctx := context.Background()
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a1", admin)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"mirror","format":"generic","kind":"local","local":{"replica":{"peer":"home","repository":"files"}}}`)
+	waitBody(t, r+"/generic/mirror/a.txt", 200, "a1")
+	waitReplica(t, r, "mirror", "live", func(s replicaOpsStatus) bool { return s.State == "live" && s.HomeEpoch == 1 })
+
+	// A node of an earlier release, which would accept writes to a fenced repository, blocks fencing and promotion.
+	if _, err := home.app.Pool.Exec(ctx, `INSERT INTO nodes (id, version, commit, started_at, features, features_build)
+		VALUES ('node-old', 'v0.9.0', 'abc', now(), '{replication,replica}', 'v0.9.0 abc')`); err != nil {
+		t.Fatal(err)
+	}
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/fence", "", admin); !strings.Contains(string(res.body), "node-old") {
+		t.Errorf("the refusal does not name the old node: %s", res.body)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `DELETE FROM nodes WHERE id = 'node-old'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Not fenced yet: no promotion without force.
+	if res := mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin); !strings.Contains(string(res.body), "not fenced") {
+		t.Errorf("promotion before the fence: %s", res.body)
+	}
+	mustDo(t, 201, "PUT", h+"/generic/files/b.txt", "b1", admin)
+
+	var fenced struct {
+		Epoch    int64
+		FencedAt *string
+	}
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin).json(t, &fenced)
+	if fenced.Epoch != 2 || fenced.FencedAt == nil {
+		t.Fatalf("fence = %+v", fenced)
+	}
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin) // again: nothing changes
+	if res := mustDo(t, 403, "PUT", h+"/generic/files/c.txt", "c1", admin); !strings.Contains(string(res.body), "fenced") {
+		t.Errorf("a write to the fenced home: %s", res.body)
+	}
+
+	// The fence holds in the transaction too: a node whose cached definition is from before the fence lets a write
+	// through its authorization, and the commit refuses it. The cache is filled before the row changes behind it.
+	createRepo(t, h, `{"name":"stale","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/stale/x.txt", "x1", admin)
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_fenced_at = now() WHERE name = 'stale'`); err != nil {
+		t.Fatal(err)
+	}
+	if res := do(t, "PUT", h+"/generic/stale/y.txt", strings.NewReader("y1"), admin); res.code != 409 || !strings.Contains(string(res.body), "fenced") {
+		t.Errorf("a write committed to a fenced repository = %d %s, want 409", res.code, res.body)
+	}
+	mustDo(t, 404, "GET", h+"/generic/stale/y.txt", "", admin)
+
+	st := waitReplica(t, r, "mirror", "the replica applies up to the fence", func(s replicaOpsStatus) bool { return s.Promotable })
+	if st.HomeEpoch != 2 || st.HomeFencedSeq == nil || st.Cursor < *st.HomeFencedSeq {
+		t.Fatalf("promotable replica = %+v", st)
+	}
+	waitBody(t, r+"/generic/mirror/b.txt", 200, "b1")
+
+	var promoted struct {
+		Epoch    int64
+		OldHome  string
+		Forced   bool
+		Warnings []string
+	}
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin).json(t, &promoted)
+	if promoted.Epoch != 3 || promoted.OldHome != "home" || promoted.Forced || len(promoted.Warnings) != 0 {
+		t.Fatalf("promotion = %+v", promoted)
+	}
+	mustDo(t, 404, "GET", r+"/api/v1/replication/replicas/mirror", "", admin)
+	mustDo(t, 201, "PUT", r+"/generic/mirror/c.txt", "c1", admin)
+	mustDo(t, 403, "PUT", h+"/generic/files/c.txt", "c1", admin)
+	mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin) // not a replica any more
+	var homes struct {
+		Homes []struct {
+			Repository string
+			Epoch      int64
+			Peers      []string
+		}
+	}
+	mustDo(t, 200, "GET", r+"/api/v1/replication/homes", "", admin).json(t, &homes)
+	if len(homes.Homes) != 1 || homes.Homes[0].Repository != "mirror" || homes.Homes[0].Epoch != 3 ||
+		len(homes.Homes[0].Peers) != 1 || homes.Homes[0].Peers[0] != "home" {
+		t.Errorf("homes at the new home = %+v", homes)
+	}
+
+	// The old home follows the new one.
+	pairBack(t, h, r)
+	var demoted struct {
+		Unreplicated int64
+		Warnings     []string
+	}
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr","repository":"mirror"}`, admin).json(t, &demoted)
+	if demoted.Unreplicated != 0 {
+		t.Errorf("a planned switchover listed divergence: %+v", demoted)
+	}
+	waitBody(t, h+"/generic/files/c.txt", 200, "c1")
+	st = waitReplica(t, h, "files", "the old home follows the new one", func(s replicaOpsStatus) bool { return s.State == "live" })
+	if st.HomeEpoch != 3 {
+		t.Errorf("the old home's view of the new home's epoch = %d, want 3", st.HomeEpoch)
+	}
+	mustDo(t, 403, "PUT", h+"/generic/files/d.txt", "d1", admin)
+	if res := mustDo(t, 409, "PUT", h+"/api/v1/repositories/files", `{"format":"generic","kind":"local","local":{}}`, admin); !strings.Contains(string(res.body), "promote") {
+		t.Errorf("turning a replica into a home without promoting it: %s", res.body)
+	}
+}
+
+// TestReplicationForcedPromotion promotes a replica whose home did not answer, with force: the old home, unfenced,
+// takes more writes. When it is demoted to a replica of the promoted site, every write the new home never
+// acknowledged is listed as divergence and parked: never overwritten or deleted. Each is then resolved: taking the
+// home's version, keeping the replica's (until the home changes the path), discarding.
+func TestReplicationForcedPromotion(t *testing.T) {
+	home, replica := replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"allowOverwrite":true,"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a1", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/k.txt", "k1", admin)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"files","format":"generic","kind":"local","local":{"replica":{"peer":"home"}}}`)
+	waitBody(t, r+"/generic/files/k.txt", 200, "k1")
+	waitReplica(t, r, "files", "live", func(s replicaOpsStatus) bool { return s.State == "live" })
+
+	// The home goes quiet for the replica (paused here, as an unreachable home would be): its writes do not arrive.
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/files/pause", "", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a2", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/x.txt", "x1", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/k.txt", "k2", admin)
+
+	mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/files/promote", `{}`, admin) // paused, and the home unfenced
+	var promoted struct {
+		Epoch    int64
+		Forced   bool
+		Warnings []string
+	}
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/files/promote", `{"force":true}`, admin).json(t, &promoted)
+	if !promoted.Forced || promoted.Epoch != 2 || len(promoted.Warnings) == 0 || !strings.Contains(promoted.Warnings[0], "demote") {
+		t.Fatalf("forced promotion = %+v", promoted)
+	}
+	// Split brain while the old home is unfenced: it still takes writes. The new home takes its own.
+	mustDo(t, 201, "PUT", h+"/generic/files/y.txt", "y1", admin)
+	mustDo(t, 201, "PUT", r+"/generic/files/z.txt", "z1", admin)
+
+	// The old home returns and is demoted: its writes after what the new home acknowledged are listed, path and
+	// digest, and parked.
+	pairBack(t, h, r)
+	var demoted struct{ Unreplicated int64 }
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr"}`, admin).json(t, &demoted)
+	if demoted.Unreplicated != 4 {
+		t.Errorf("listed %d unreplicated writes, want 4 (a.txt, x.txt, k.txt, y.txt)", demoted.Unreplicated)
+	}
+	waitBody(t, h+"/generic/files/z.txt", 200, "z1")
+	waitReplica(t, h, "files", "live", func(s replicaOpsStatus) bool { return s.State == "live" && s.OpenDivergence == 4 })
+	// Parked: not overwritten with the new home's version, not deleted for being absent there.
+	for path, body := range map[string]string{"a.txt": "a2", "x.txt": "x1", "k.txt": "k2", "y.txt": "y1"} {
+		if res := mustDo(t, 200, "GET", h+"/generic/files/"+path, "", admin); string(res.body) != body {
+			t.Errorf("%s at the old home = %q, want its own %q", path, res.body, body)
+		}
+	}
+	entries := divergence(t, h, "repository=files")
+	byPath := map[string]divergenceEntry{}
+	for _, e := range entries {
+		if e.Reason != "unreplicated" || e.LocalDigest == "" {
+			t.Errorf("entry %+v", e)
+		}
+		byPath[e.Path] = e
+	}
+	if len(byPath) != 4 || byPath["a.txt"].HomeDigest == "" || byPath["x.txt"].HomeDigest != "" {
+		t.Fatalf("divergence = %+v", entries)
+	}
+	mustDo(t, 400, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["a.txt"].ID), `{"resolution":"merge"}`, admin)
+
+	// Take the home's version of a.txt; keep the replica's x.txt and k.txt; discard y.txt's entry.
+	resolve := func(path, how string) {
+		mustDo(t, 200, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath[path].ID),
+			`{"resolution":"`+how+`"}`, admin)
+	}
+	resolve("a.txt", "home")
+	resolve("x.txt", "replica")
+	resolve("k.txt", "replica")
+	resolve("y.txt", "discard")
+	mustDo(t, 409, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["y.txt"].ID), `{"resolution":"home"}`, admin)
+	waitBody(t, h+"/generic/files/a.txt", 200, "a1")
+	waitReplica(t, h, "files", "resolved", func(s replicaOpsStatus) bool { return s.OpenDivergence == 0 && s.KeptPaths == 2 })
+	if res := mustDo(t, 200, "GET", h+"/generic/files/x.txt", "", admin); string(res.body) != "x1" {
+		t.Errorf("kept x.txt = %q", res.body)
+	}
+	if kept := divergence(t, h, "status=kept"); len(kept) != 2 {
+		t.Errorf("kept entries = %+v", kept)
+	}
+	// The gauge is what the puller counted at its last pull, which may come after the status, read from the database.
+	waitFor(t, func() bool {
+		m := mustDo(t, 200, "GET", h+"/metrics", "", admin).body
+		return strings.Contains(string(m), `stashyard_replication_kept_paths{peer="dr",repository="files"} 2`)
+	})
+
+	// A kept path follows its home again once the home changes it.
+	mustDo(t, 201, "PUT", r+"/generic/files/k.txt", "k3", admin)
+	waitBody(t, h+"/generic/files/k.txt", 200, "k3")
+	waitReplica(t, h, "files", "one kept path left", func(s replicaOpsStatus) bool { return s.KeptPaths == 1 })
+	if res := mustDo(t, 200, "GET", h+"/generic/files/x.txt", "", admin); string(res.body) != "x1" {
+		t.Errorf("kept x.txt = %q", res.body)
+	}
+}
+
+// TestReplicationEpochFence: a home whose repository's epoch is below what its replica has seen (an old home that
+// came back after another site was promoted) is refused on both sides: it answers 409 epoch_superseded and records
+// the higher epoch, which keeps it from being unfenced; the replica stops as diverged and applies nothing from it.
+func TestReplicationEpochFence(t *testing.T) {
+	home, replica := replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	ctx := context.Background()
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"files","format":"generic","kind":"local","local":{"replica":{"peer":"home"}}}`)
+	mustDo(t, 400, "POST", h+"/api/v1/replication/homes/files/unfence", `{}`, admin) // needs force
+	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin)
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
+	waitReplica(t, r, "files", "the fence seen", func(s replicaOpsStatus) bool { return s.HomeEpoch == 2 && s.HomeFencedSeq != nil })
+
+	// The home goes back to an earlier epoch (a restore of an old home) and takes a write.
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_epoch = 1 WHERE name = 'files'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL WHERE name = 'files'`); err != nil {
+		t.Fatal(err)
+	}
+	home.app.Repos.Forget()
+	mustDo(t, 201, "PUT", h+"/generic/files/late.txt", "late", admin)
+	st := waitReplica(t, r, "files", "diverged", func(s replicaOpsStatus) bool { return s.State == "diverged" })
+	if !strings.Contains(st.LastError, "epoch") {
+		t.Errorf("diverged without naming the epoch: %+v", st)
+	}
+	mustDo(t, 404, "GET", r+"/generic/files/late.txt", "", admin)
+	var superseded *int64
+	if err := home.app.Pool.QueryRow(ctx, `SELECT replication_superseded_epoch FROM repositories WHERE name = 'files'`).
+		Scan(&superseded); err != nil || superseded == nil || *superseded != 2 {
+		t.Fatalf("the home recorded no superseding epoch: %v %v", superseded, err)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_fenced_at = now() WHERE name = 'files'`); err != nil {
+		t.Fatal(err)
+	}
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin); !strings.Contains(string(res.body), "two sites") {
+		t.Errorf("unfencing a superseded home: %s", res.body)
+	}
+	var hs struct{ Warning string }
+	mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin).json(t, &hs)
+	if !strings.Contains(hs.Warning, "demote") {
+		t.Errorf("home status warning = %q", hs.Warning)
+	}
+}

@@ -4,6 +4,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,23 +16,57 @@ import (
 	"github.com/infinitedepo/stashyard/internal/system"
 )
 
-// write inserts a feed row for a change of the repository repoID in tx, if the repository is a local one with
-// replication enabled whose home is this site; otherwise it writes nothing. The row records the repository's uid,
-// name and epoch, and the peers it grants now. Its seq is stamped later, by the sequencer.
+// ErrFenced is returned for a change to a repository fenced for the promotion of a replica at another site.
+var ErrFenced = fmt.Errorf("%w: the repository is fenced", httpx.ErrConflict)
+
+// write inserts a feed row for a change of an artifact of the repository repoID in tx, if the repository is a local
+// one with replication enabled whose home is this site; otherwise it writes nothing. The row records the repository's
+// uid, name and epoch, and the peers it grants now. Its seq is stamped later, by the sequencer.
+//
+// It also refuses the change (ErrFenced, rolling the transaction back) if the repository is fenced. The repository
+// row is share-locked to read that, so a fence, which updates the row, either commits first and is seen here, or
+// waits until this change commits: every change of a fenced repository is in the feed before the fence's own row.
 func write(ctx context.Context, tx pgx.Tx, repoID int64, typ, path, digest string, size *int64) error {
-	return insert(ctx, tx, repoID, typ, path, digest, size, false)
+	var (
+		name   string
+		fenced bool
+	)
+	err := tx.QueryRow(ctx, `WITH r AS (SELECT id, uid, name, kind, replication_epoch, replication_home,
+			replication_fenced_at, config FROM repositories WHERE id = $1 FOR SHARE),
+		ins AS (INSERT INTO replication_feed (repository_uid, repository, repository_epoch, type, path, digest, size,
+				peers)
+			SELECT r.uid, r.name, r.replication_epoch, $2, $3, nullif($4, ''), $5, `+feedPeers+` FROM r
+			WHERE r.kind = 'local' AND r.replication_home IS NULL AND r.replication_fenced_at IS NULL
+			  AND r.config #>> '{local,replication,enabled}' = 'true'
+			RETURNING 1)
+		SELECT r.name, r.replication_fenced_at IS NOT NULL FROM r`, repoID, typ, path, digest, size).Scan(&name, &fenced)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("write replication feed: %w", err)
+	}
+	if fenced {
+		return fmt.Errorf("%w: repository %s is fenced (read-only) while a replica at another site is promoted to be "+
+			"its home; write to the new home", ErrFenced, name)
+	}
+	return nil
 }
 
-// insert is write; with always, the row is written even if replication is off now (the change that turned it off).
-func insert(ctx context.Context, tx pgx.Tx, repoID int64, typ, path, digest string, size *int64, always bool) error {
+// feedPeers is the peers a repository r grants, for a feed row.
+const feedPeers = `ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.config #> '{local,replication,peers}') = 'array'
+	THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END))`
+
+// insert writes a feed row for a change of the repository repoID itself (its definition, its deletion, a fence), if it
+// is a local repository whose home is this site and replication is enabled, or always is set (the change that turned
+// it off).
+func insert(ctx context.Context, tx pgx.Tx, repoID int64, typ string, always bool) error {
 	_, err := tx.Exec(ctx, `INSERT INTO replication_feed (repository_uid, repository, repository_epoch, type, path,
 			digest, size, peers)
-		SELECT r.uid, r.name, r.replication_epoch, $2, $3, nullif($4, ''), $5,
-			ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.config #> '{local,replication,peers}') = 'array'
-				THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END))
+		SELECT r.uid, r.name, r.replication_epoch, $2, '', NULL, NULL, `+feedPeers+`
 		FROM repositories r
 		WHERE r.id = $1 AND r.kind = 'local' AND r.replication_home IS NULL
-		  AND ($6 OR r.config #>> '{local,replication,enabled}' = 'true')`, repoID, typ, path, digest, size, always)
+		  AND ($3 OR r.config #>> '{local,replication,enabled}' = 'true')`, repoID, typ, always)
 	if err != nil {
 		return fmt.Errorf("write replication feed: %w", err)
 	}
@@ -69,11 +104,23 @@ var _ artifact.UpdateHook = (*Service)(nil).ArtifactUpdated
 // in its feed, so if it gets the repository back it starts again from a snapshot (the feed refuses a peer without a
 // cursor), and never takes up an old cursor across the gap.
 func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, old, cur *repo.Repository) error {
-	if cur != nil && (cur.IsReplica() || (old != nil && old.IsReplica())) {
-		return s.replicaChanged(ctx, tx, id, old, cur)
+	switch {
+	case old != nil && cur != nil && old.IsReplica() && !cur.IsReplica():
+		// A replica promoted to be the home (Promote): from here on it is a home like any other.
+		if err := s.promoted(ctx, tx, id, old); err != nil {
+			return err
+		}
+	case cur != nil && (cur.IsReplica() || (old != nil && old.IsReplica())):
+		if err := s.replicaChanged(ctx, tx, id, old, cur); err != nil {
+			return err
+		}
+		if old != nil && !old.IsReplica() {
+			return s.demoted(ctx, tx, id, old, cur)
+		}
+		return nil
 	}
 	if cur == nil {
-		return write(ctx, tx, id, EventRepositoryDelete, "", "", nil)
+		return insert(ctx, tx, id, EventRepositoryDelete, false)
 	}
 	if cur.Replicated() && (old == nil || !old.Replicated()) {
 		if err := allNodesReplicate(ctx, tx); err != nil {
@@ -81,12 +128,12 @@ func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, ol
 		}
 	}
 	if old == nil {
-		return write(ctx, tx, id, EventRepositoryUpdate, "", "", nil)
+		return insert(ctx, tx, id, EventRepositoryUpdate, false)
 	}
 	if !old.Replicated() && !cur.Replicated() {
 		return nil
 	}
-	if err := insert(ctx, tx, id, EventRepositoryUpdate, "", "", nil, true); err != nil {
+	if err := insert(ctx, tx, id, EventRepositoryUpdate, true); err != nil {
 		return err
 	}
 	// The repository row is updated already: the cursors of peers it does not grant now go.

@@ -62,6 +62,10 @@ type Repository struct {
 	Cleanup   *CleanupPolicy `json:"cleanup,omitempty"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
+	// ReplicationFencedAt is set while the repository is fenced for the promotion of a replica at another site
+	// (docs/replication.md): it accepts no change. Read-only: only stashyard admin replication fence and unfence change
+	// it.
+	ReplicationFencedAt *time.Time `json:"replicationFencedAt,omitempty"`
 
 	// exportSealed holds the encrypted secrets of the export targets, by target name.
 	exportSealed map[string]sealedExport
@@ -145,6 +149,9 @@ func (r *Replica) validate() error {
 	}
 	return nil
 }
+
+// Fenced reports whether the repository is fenced for the promotion of a replica at another site: read-only.
+func (r *Repository) Fenced() bool { return r.ReplicationFencedAt != nil }
 
 // IsReplica reports whether the repository is a read-only replica of a repository whose home is a peer site.
 func (r *Repository) IsReplica() bool {

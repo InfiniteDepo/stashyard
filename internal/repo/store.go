@@ -68,6 +68,15 @@ func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown 
 	return s
 }
 
+// Changed announces, in tx, that the row of the repository name changed outside Create, Update and Delete (a fence
+// for a promotion): every node drops its cached definitions once tx commits. Call Forget on this node then.
+func (s *Store) Changed(ctx context.Context, tx pgx.Tx, name string) error {
+	return notify.Publish(ctx, tx, Topic, name)
+}
+
+// Forget drops this node's cached definitions.
+func (s *Store) Forget() { s.cache.Clear() }
+
 // Box returns the secret box used for upstream credentials.
 func (s *Store) Box() *secret.Box { return s.box }
 
@@ -139,9 +148,11 @@ func (s *Store) load(ctx context.Context, q querier, name string) (*Repository, 
 		r   Repository
 		raw []byte
 	)
-	err := q.QueryRow(ctx, `SELECT id, name, format, kind, description, config, created_at, updated_at
+	err := q.QueryRow(ctx, `SELECT id, name, format, kind, description, config, created_at, updated_at,
+			replication_fenced_at
 		FROM repositories WHERE name = $1`, name).
-		Scan(&r.ID, &r.Name, &r.Format, &r.Kind, &r.Description, &raw, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.ID, &r.Name, &r.Format, &r.Kind, &r.Description, &raw, &r.CreatedAt, &r.UpdatedAt,
+			&r.ReplicationFencedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
 	}

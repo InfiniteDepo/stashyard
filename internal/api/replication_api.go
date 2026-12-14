@@ -28,6 +28,15 @@ func (a *api) registerReplication(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/replication/replicas", a.listReplicas)
 	mux.HandleFunc("GET /api/v1/replication/replicas/{name}", a.getReplica)
 	mux.HandleFunc("POST /api/v1/replication/replicas/{name}/{action}", a.replicaAction)
+	mux.HandleFunc("POST /api/v1/replication/replicas/{name}/promote", a.promoteReplica)
+	mux.HandleFunc("GET /api/v1/replication/homes", a.listReplicationHomes)
+	mux.HandleFunc("GET /api/v1/replication/homes/{name}", a.getReplicationHome)
+	mux.HandleFunc("POST /api/v1/replication/homes/{name}/fence", a.fenceHome)
+	mux.HandleFunc("POST /api/v1/replication/homes/{name}/unfence", a.unfenceHome)
+	mux.HandleFunc("POST /api/v1/replication/homes/{name}/demote", a.demoteHome)
+	mux.HandleFunc("GET /api/v1/replication/divergence", a.listDivergence)
+	mux.HandleFunc("GET /api/v1/replication/divergence/{id}", a.getDivergence)
+	mux.HandleFunc("POST /api/v1/replication/divergence/{id}/resolve", a.resolveDivergence)
 	mux.HandleFunc("GET /api/v1/replication/peers/{name}/keys", a.listReplicationKeys)
 	mux.HandleFunc("POST /api/v1/replication/peers/{name}/keys", a.createReplicationKey)
 	mux.HandleFunc("DELETE /api/v1/replication/peers/{name}/keys/{id}", a.deleteReplicationKey)
@@ -41,6 +50,8 @@ type ReplicationStatus struct {
 	// Pulling says the puller runs on the node that answered (it runs on one node at a time).
 	Pulling  bool                         `json:"pulling"`
 	Replicas []*replication.ReplicaStatus `json:"replicas"`
+	// Homes are the repositories whose home is this site that replicate, are fenced, or were promoted here.
+	Homes []*replication.HomeStatus `json:"homes"`
 }
 
 func (a *api) replicationStatus(w http.ResponseWriter, r *http.Request) {
@@ -68,8 +79,13 @@ func (a *api) replicationStatus(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
+	homes, err := a.Replication.Homes(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, ReplicationStatus{Protocol: replication.Protocol, Feed: st, Peers: peers,
-		Pulling: a.Replication.Pulling(), Replicas: replicas})
+		Pulling: a.Replication.Pulling(), Replicas: replicas, Homes: homes})
 }
 
 type replicationPeerList struct {
@@ -339,4 +355,191 @@ func (a *api) deleteReplicationKey(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, "replication.key.revoke", k.Peer, map[string]any{"id": k.ID, "name": k.Name})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// promoteReplica makes a replica the home of its repository (replication.Service.Promote audits it).
+func (a *api) promoteReplica(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	var in replication.PromoteInput
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	res, err := a.Replication.Promote(r.Context(), r.PathValue("name"), in, a.Auth.Actor(r), a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, res)
+}
+
+type replicationHomeList struct {
+	Homes []*replication.HomeStatus `json:"homes"`
+}
+
+func (a *api) listReplicationHomes(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	hs, err := a.Replication.Homes(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, replicationHomeList{Homes: hs})
+}
+
+func (a *api) getReplicationHome(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	h, err := a.Replication.Home(r.Context(), r.PathValue("name"))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, h)
+}
+
+// fenceHome makes a repository whose home is this site read-only for a promotion elsewhere (audited by the service).
+func (a *api) fenceHome(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	h, err := a.Replication.Fence(r.Context(), r.PathValue("name"), a.Auth.Actor(r), a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, h)
+}
+
+// UnfenceInput confirms unfencing a repository.
+type UnfenceInput struct {
+	// Force confirms that no replica was promoted in the repository's place.
+	Force bool `json:"force"`
+}
+
+func (a *api) unfenceHome(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	var in UnfenceInput
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	h, err := a.Replication.Unfence(r.Context(), r.PathValue("name"), in.Force, a.Auth.Actor(r), a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, h)
+}
+
+// demoteHome makes a repository whose home is this site a replica of the site promoted in its place.
+func (a *api) demoteHome(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	var in replication.DemoteInput
+	if err := decode(r, &in); err != nil {
+		a.fail(w, err)
+		return
+	}
+	res, err := a.Replication.Demote(r.Context(), r.PathValue("name"), in, a.Auth.Actor(r), a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, res)
+}
+
+type divergenceList struct {
+	Entries []*replication.DivergenceEntry `json:"entries"`
+}
+
+func (a *api) listDivergence(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	in := replication.DivergenceQuery{Repository: q.Get("repository"), Status: q.Get("status"), Reason: q.Get("reason")}
+	var err error
+	if v := q.Get("after"); v != "" {
+		if in.After, err = strconv.ParseInt(v, 10, 64); err != nil {
+			a.fail(w, fmt.Errorf("%w: after must be an entry id", httpx.ErrBadRequest))
+			return
+		}
+	}
+	if v := q.Get("limit"); v != "" {
+		if in.Limit, err = strconv.Atoi(v); err != nil || in.Limit < 1 {
+			a.fail(w, fmt.Errorf("%w: limit must be a positive number", httpx.ErrBadRequest))
+			return
+		}
+	}
+	es, err := a.Replication.ListDivergence(r.Context(), in)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, divergenceList{Entries: es})
+}
+
+func divergenceID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w divergence entry", replication.ErrNotFound)
+	}
+	return id, nil
+}
+
+func (a *api) getDivergence(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	id, err := divergenceID(r)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	e, err := a.Replication.GetDivergence(r.Context(), id)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, e)
+}
+
+// ResolveInput resolves a divergence entry: home (take the home's version), replica (keep the replica's), discard.
+type ResolveInput struct {
+	Resolution string `json:"resolution"`
+}
+
+func (a *api) resolveDivergence(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	id, err := divergenceID(r)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	var in ResolveInput
+	if err := decode(r, &in); err != nil {
+		a.fail(w, err)
+		return
+	}
+	e, err := a.Replication.ResolveDivergence(r.Context(), id, in.Resolution, a.Auth.Actor(r), a.Auth.ClientIP(r))
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, e)
 }
