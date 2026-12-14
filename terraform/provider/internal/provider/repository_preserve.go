@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
+	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
 )
 
 // The repository API replaces a definition whole (PUT), so a field the provider does not model would be cleared by
@@ -54,8 +55,9 @@ func preserveUnmanaged(in *apimodel.Repository, cur map[string]any) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
+	// Numbers stay json.Number: a float64 would round integers above 2^53 (sizes, quotas).
+	out, err := client.DecodeDocument(data)
+	if err != nil {
 		return nil, fmt.Errorf("encoding the repository: %w", err)
 	}
 	mergeUnmanaged(out, cur, managedRepositoryFields, true)

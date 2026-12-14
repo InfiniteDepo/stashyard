@@ -14,8 +14,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -78,12 +80,15 @@ func checkPathPattern(p string) error {
 func replicationAttribute() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: "Publish the repository's changes to peer sites, this site being its home: the only site " +
-			"that accepts writes to it. Cannot be enabled on a replica.",
+			"that accepts writes to it. Cannot be enabled on a replica. The server keeps the block when it is off, so " +
+			"`replication = { enabled = false }` and `replication = {}` are the same, and an import reads either.",
 		Optional: true,
 		Attributes: map[string]schema.Attribute{
-			"enabled": optBoolAttr("Write every change to the replication feed. Default `false`."),
+			"enabled": schema.BoolAttribute{MarkdownDescription: "Write every change to the replication feed. Default `false`.",
+				Optional: true, Computed: true, Default: booldefault.StaticBool(false)},
 			"peers": schema.SetAttribute{MarkdownDescription: "The replication peers whose replication keys may read " +
-				"the repository: names of 1-63 characters of `a-z`, `0-9` and `-`.", Optional: true,
+				"the repository: names of 1-63 characters of `a-z`, `0-9` and `-`. Default: none.", Optional: true,
+				Computed: true, Default: setdefault.StaticValue(types.SetValueMust(types.StringType, nil)),
 				ElementType: types.StringType,
 				Validators: []validator.Set{setvalidator.ValueStringsAre(
 					stringvalidator.RegexMatches(peerNameRE, peerNameRule))}},
@@ -239,4 +244,18 @@ func validateReplica(m *repositoryModel, diags *diag.Diagnostics) {
 				"A replica copies this from its home, and the server keeps the home's value whatever an update sets: leave it out.")
 		}
 	}
+}
+
+// keepPlannedHomeFields gives a replica's new state, after a create or update, the planned values of the fields it
+// copies from its home rather than the server's answer: replication may have copied new values from the home since
+// the plan was made (the same apply may change the home), and Terraform refuses a result that differs from the plan.
+// They are Computed, so the next refresh reads the server's values without planning a change.
+func keepPlannedHomeFields(state, plan *repositoryModel) {
+	if plan.Local == nil || plan.Local.Replica == nil || state.Local == nil {
+		return
+	}
+	state.Description = plan.Description
+	s, p := state.Local, plan.Local
+	s.AllowOverwrite, s.OverwriteRules, s.MaxUploadSize = p.AllowOverwrite, p.OverwriteRules, p.MaxUploadSize
+	s.VersionPolicy, s.Distribution = p.VersionPolicy, p.Distribution
 }

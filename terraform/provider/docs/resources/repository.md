@@ -84,12 +84,18 @@ resource "stashyard_repository" "libs" {
   }
 }
 
-# ...and at dr-west (another provider configuration), its read-only replica, pulled from the peer hq. The description
-# and the upload settings are copied from the home: leave them out.
+# ...and at dr-west, its read-only replica, pulled from the peer hq (the home site, as dr-west names it). The
+# description and the upload settings are copied from the home: leave them out.
+provider "stashyard" {
+  alias = "dr_west"
+  url   = "https://dr-west.example.org"
+}
+
 resource "stashyard_repository" "libs_replica" {
-  name   = "libs"
-  format = "generic"
-  type   = "local"
+  provider = stashyard.dr_west
+  name     = "libs"
+  format   = "generic"
+  type     = "local"
   local = {
     replica = { peer = "hq", include = ["releases/**"] }
   }
@@ -199,7 +205,7 @@ Optional:
 - `overwrite_rules` (Attributes List) Ordered rules deciding whether an upload may replace an existing artifact: the first whose pattern matches decides. On a replica, copied from its home: leave it out. (see [below for nested schema](#nestedatt--local--overwrite_rules))
 - `quota` (Attributes) Storage limits; 0 or unset means no limit. An upload over a hard limit is refused. (see [below for nested schema](#nestedatt--local--quota))
 - `replica` (Attributes) Make the repository a read-only replica of a repository at a peer site, its home, which this site pulls from. Its description, `allow_overwrite`, `overwrite_rules`, `max_upload_size`, `version_policy` and `distribution` are copied from the home: leave them out. A change of the peer, the repository or the filters is made in place and starts the replica again from a snapshot of its home. A replica stays one: removing this block **replaces the repository**, deleting its artifacts. (see [below for nested schema](#nestedatt--local--replica))
-- `replication` (Attributes) Publish the repository's changes to peer sites, this site being its home: the only site that accepts writes to it. Cannot be enabled on a replica. (see [below for nested schema](#nestedatt--local--replication))
+- `replication` (Attributes) Publish the repository's changes to peer sites, this site being its home: the only site that accepts writes to it. Cannot be enabled on a replica. The server keeps the block when it is off, so `replication = { enabled = false }` and `replication = {}` are the same, and an import reads either. (see [below for nested schema](#nestedatt--local--replication))
 - `version_policy` (String) Maven only: `releases` or `snapshots`; unset accepts both. On a replica, copied from its home: leave it out.
 
 <a id="nestedatt--local--export_targets"></a>
@@ -275,7 +281,7 @@ Optional:
 Optional:
 
 - `enabled` (Boolean) Write every change to the replication feed. Default `false`.
-- `peers` (Set of String) The replication peers whose replication keys may read the repository: names of 1-63 characters of `a-z`, `0-9` and `-`.
+- `peers` (Set of String) The replication peers whose replication keys may read the repository: names of 1-63 characters of `a-z`, `0-9` and `-`. Default: none.
 
 
 

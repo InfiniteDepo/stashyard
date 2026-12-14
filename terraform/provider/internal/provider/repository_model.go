@@ -439,16 +439,10 @@ func repositoryFromAPI(r *apimodel.Repository, prior *repositoryModel) repositor
 		} else if p.ExportTargets != nil {
 			out.ExportTargets = []exportTargetModel{}
 		}
+		// The server keeps the block, off and without peers included, as it was set; an empty set of peers and none
+		// are the same (the schema's defaults normalise the configuration the same way).
 		if rp := l.Replication; rp != nil {
-			pr := p.Replication
-			if pr == nil {
-				pr = &replicationModel{}
-			}
-			o := &replicationModel{Enabled: optBool(pr.Enabled, rp.Enabled), Peers: optSet(pr.Peers, rp.Peers)}
-			// Replication the server reports off with no peers is no setting, unless the configuration has the block.
-			if p.Replication != nil || !o.Enabled.IsNull() || !o.Peers.IsNull() {
-				out.Replication = o
-			}
+			out.Replication = &replicationModel{Enabled: types.BoolValue(deref(rp.Enabled)), Peers: setOf(deref(rp.Peers))}
 		}
 		if rc := l.Replica; rc != nil {
 			pr := p.Replica

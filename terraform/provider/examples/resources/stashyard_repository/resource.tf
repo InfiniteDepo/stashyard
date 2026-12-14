@@ -66,12 +66,18 @@ resource "stashyard_repository" "libs" {
   }
 }
 
-# ...and at dr-west (another provider configuration), its read-only replica, pulled from the peer hq. The description
-# and the upload settings are copied from the home: leave them out.
+# ...and at dr-west, its read-only replica, pulled from the peer hq (the home site, as dr-west names it). The
+# description and the upload settings are copied from the home: leave them out.
+provider "stashyard" {
+  alias = "dr_west"
+  url   = "https://dr-west.example.org"
+}
+
 resource "stashyard_repository" "libs_replica" {
-  name   = "libs"
-  format = "generic"
-  type   = "local"
+  provider = stashyard.dr_west
+  name     = "libs"
+  format   = "generic"
+  type     = "local"
   local = {
     replica = { peer = "hq", include = ["releases/**"] }
   }

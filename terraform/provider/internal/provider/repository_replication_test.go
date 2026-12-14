@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
+	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
 )
 
 func localRepository(l *localModel) repositoryModel {
@@ -38,7 +39,8 @@ func TestReplicationRoundTrip(t *testing.T) {
 	home := emptyLocal()
 	home.Replication = &replicationModel{Enabled: types.BoolValue(true), Peers: setOf([]string{"dr-west", "dr-east"})}
 	homeOff := emptyLocal()
-	homeOff.Replication = &replicationModel{Enabled: types.BoolValue(false), Peers: types.SetNull(types.StringType)}
+	// The schema's defaults fill a configuration's replication = {}.
+	homeOff.Replication = &replicationModel{Enabled: types.BoolValue(false), Peers: setOf(nil)}
 	replica := emptyLocal()
 	replica.Replica = &replicaModel{Peer: types.StringValue("hq"), Repository: types.StringValue("libs"),
 		Include: listOf([]string{"releases/**"}), Exclude: listOf([]string{"**/*.tmp"})}
@@ -62,15 +64,9 @@ func TestReplicationRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(got, m) {
 			t.Errorf("%s: read back\n%+v\nwant\n%+v", name, got.Local, m.Local)
 		}
-		// Imported (no prior state): the same, but replication off without peers, which is the server's default.
-		imported := repositoryFromAPI(serverRoundTrip(t, in), nil)
-		if name == "home, off" {
-			if imported.Local != nil {
-				t.Errorf("%s: imported %+v", name, imported.Local)
-			}
-		} else if imported.Local == nil || !reflect.DeepEqual(imported.Local.Replication, m.Local.Replication) ||
-			!reflect.DeepEqual(imported.Local.Replica, m.Local.Replica) {
-			t.Errorf("%s: imported %+v", name, imported.Local)
+		// Imported (no prior state): the same.
+		if imported := repositoryFromAPI(serverRoundTrip(t, in), nil); !reflect.DeepEqual(imported, m) {
+			t.Errorf("%s: imported\n%+v\nwant\n%+v", name, imported.Local, m.Local)
 		}
 	}
 	// The JSON sent is the API's.
@@ -84,15 +80,56 @@ func TestReplicationRoundTrip(t *testing.T) {
 	}
 }
 
-// Replication the server reports off with no peers, which it writes for a repository that never had any, stays out
-// of the state of a configuration without it, and of an import.
-func TestReplicationOffStaysNull(t *testing.T) {
-	api := &apimodel.Repository{Name: "r1", Format: "generic", Kind: "local", Description: ptrTo("")}
-	ensure(&ensure(&api.Local).Replication).Enabled = ptrTo(false)
-	for _, prior := range []*repositoryModel{nil, {Description: types.StringNull(), AnonymousRead: types.BoolNull()}} {
-		if got := repositoryFromAPI(api, prior); got.Local != nil {
-			t.Errorf("prior %v: local %+v", prior, got.Local)
+// The server keeps a replication block as it was set: off, with no peers or an empty list of them, reads back as
+// the block (replication = {} or { enabled = false }, as the schema's defaults fill them), with no update after an
+// import; no block reads back as none.
+func TestReplicationOffImported(t *testing.T) {
+	want := &replicationModel{Enabled: types.BoolValue(false), Peers: setOf(nil)}
+	for _, peers := range []*[]string{nil, {}} {
+		api := &apimodel.Repository{Name: "r1", Format: "generic", Kind: "local", Description: ptrTo("")}
+		rp := ensure(&ensure(&api.Local).Replication)
+		rp.Enabled, rp.Peers = ptrTo(false), peers
+		for _, prior := range []*repositoryModel{nil, {Description: types.StringNull(), AnonymousRead: types.BoolNull(),
+			Local: &localModel{Replication: want}}} {
+			if got := repositoryFromAPI(api, prior); got.Local == nil || !reflect.DeepEqual(got.Local.Replication, want) {
+				t.Errorf("peers %v, prior %v: local %+v", peers, prior, got.Local)
+			}
 		}
+	}
+	api := &apimodel.Repository{Name: "r1", Format: "generic", Kind: "local", Description: ptrTo("")}
+	ensure(&api.Local).AllowOverwrite = ptrTo(false)
+	if got := repositoryFromAPI(api, nil); got.Local != nil {
+		t.Errorf("no replication: local %+v", got.Local)
+	}
+}
+
+// A replica's new state keeps the planned values of what it copies from its home, whatever the server answers:
+// replication may have copied new ones since the plan.
+func TestKeepPlannedHomeFields(t *testing.T) {
+	l := emptyLocal()
+	l.Replica = &replicaModel{Peer: types.StringValue("hq"), Repository: types.StringNull(),
+		Include: types.ListNull(types.StringType), Exclude: types.ListNull(types.StringType)}
+	l.MaxUploadSize = types.Int64Value(10)
+	plan := localRepository(l)
+	plan.Description = types.StringValue("The home")
+	api := &apimodel.Repository{Name: "r1", Format: "generic", Kind: "local", Description: ptrTo("The home, v2")}
+	al := ensure(&api.Local)
+	al.MaxUploadSize, al.AllowOverwrite = ptrTo(int64(20)), ptrTo(true)
+	al.OverwriteRules = &[]apimodel.OverwriteRule{{Pattern: "**", Allow: true}}
+	ensure(&al.Replica).Peer = "hq"
+	state := repositoryFromAPI(api, &plan)
+	keepPlannedHomeFields(&state, &plan)
+	if !reflect.DeepEqual(state, plan) {
+		t.Errorf("state\n%+v\nwant the plan\n%+v", state.Local, plan.Local)
+	}
+	// Not a replica: the server's answer stands.
+	plain := localRepository(emptyLocal())
+	state = repositoryFromAPI(api, &plain)
+	state.Local.Replica = nil
+	got := state
+	keepPlannedHomeFields(&got, &plain)
+	if !reflect.DeepEqual(got, state) {
+		t.Error("changed the state of an ordinary repository")
 	}
 }
 
@@ -334,6 +371,34 @@ func TestPreserveUnmanaged(t *testing.T) {
 	}
 	if !reflect.DeepEqual(body["local"], map[string]any{"futureLocal": "keep"}) {
 		t.Errorf("no local block: %v", body["local"])
+	}
+}
+
+// Integers above 2^53, which a float64 would round, go back to the server exactly: the server's own and the
+// configured ones.
+func TestPreserveUnmanagedBigNumbers(t *testing.T) {
+	ctx := context.Background()
+	cur, err := client.DecodeDocument([]byte(`{"name": "r1", "format": "generic", "kind": "local",
+		"local": {"maxUploadSize": 9007199254740993, "futureSize": 9223372036854775807}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := emptyLocal()
+	l.MaxUploadSize = types.Int64Value(9007199254740993)
+	l.Quota = &quotaModel{SoftBytes: types.Int64Null(), HardBytes: types.Int64Value(9223372036854775807),
+		SoftArtifacts: types.Int64Null(), HardArtifacts: types.Int64Null()}
+	m := localRepository(l)
+	var diags diag.Diagnostics
+	body, err := preserveUnmanaged(m.toAPI(ctx, nil, &diags), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(body)
+	for _, want := range []string{`"maxUploadSize":9007199254740993`, `"futureSize":9223372036854775807`,
+		`"hardBytes":9223372036854775807`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("sent %s, want %s in it", data, want)
+		}
 	}
 }
 

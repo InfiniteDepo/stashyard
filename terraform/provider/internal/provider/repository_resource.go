@@ -275,6 +275,7 @@ func (r *repositoryResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 	state := repositoryFromAPI(out, &plan)
+	keepPlannedHomeFields(&state, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -329,6 +330,7 @@ func (r *repositoryResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	state := repositoryFromAPI(out, &plan)
+	keepPlannedHomeFields(&state, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 

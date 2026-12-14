@@ -93,6 +93,14 @@ resource "stashyard_repository" "r" {
 			{ResourceName: r, ImportState: true, ImportStateId: n, ImportStateVerify: true},
 			// Imported with an import block, the configuration plans no change.
 			{ResourceName: r, ImportState: true, ImportStateKind: resource.ImportBlockWithID, ImportStateId: n},
+			// Turned off, keeping the block: an import, and the same configuration with peers = [], plan no change.
+			{Config: cfg("Libraries, mirrored", `replication = { enabled = false }`), Check: serverReplication(t, n, false)},
+			{ResourceName: r, ImportState: true, ImportStateId: n, ImportStateVerify: true},
+			{ResourceName: r, ImportState: true, ImportStateKind: resource.ImportBlockWithID, ImportStateId: n},
+			{Config: cfg("Libraries, mirrored", `replication = { peers = [] }`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(r, plancheck.ResourceActionNoop),
+				}}},
 			// Removed from the configuration: off.
 			{Config: cfg("Libraries, mirrored", ""), Check: serverReplication(t, n, false)},
 		},
@@ -153,13 +161,13 @@ func waitForHomeCopy(t *testing.T, replica, desc string) resource.TestCheckFunc 
 func TestAccRepositoryReplica(t *testing.T) {
 	home, replica := name("tf-home"), name("tf-replica")
 	var peer string
-	cfg := func(replicaLocal string) string {
+	cfg := func(homeDesc, replicaLocal string) string {
 		return fmt.Sprintf(`
 resource "stashyard_repository" "home" {
   name        = %q
   format      = "generic"
   type        = "local"
-  description = "The home"
+  description = %q
   local = {
     allow_overwrite = true
     max_upload_size = 2097152
@@ -172,7 +180,7 @@ resource "stashyard_repository" "replica" {
   type       = "local"
   local      = %s
   depends_on = [stashyard_repository.home]
-}`, home, peer, replica, replicaLocal)
+}`, home, homeDesc, peer, replica, replicaLocal)
 	}
 	replicaOf := func(extra string) string {
 		return fmt.Sprintf(`{
@@ -191,13 +199,13 @@ resource "stashyard_repository" "replica" {
 		ProtoV6ProviderFactories: protoV6Providers,
 		CheckDestroy:             repositoryGone(t),
 		Steps: []resource.TestStep{
-			{Config: cfg(replicaOf("")), Check: resource.ComposeAggregateTestCheckFunc(
+			{Config: cfg("The home", replicaOf("")), Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr(r, "local.replica.peer", peer),
 				resource.TestCheckResourceAttr(r, "local.replica.repository", home),
 				waitForHomeCopy(t, replica, "The home"),
 			)},
 			// The home's values are in the state now, with no change planned.
-			{Config: cfg(replicaOf("")), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			{Config: cfg("The home", replicaOf("")), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 				plancheck.ExpectResourceAction(r, plancheck.ResourceActionNoop),
 			}}, Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr(r, "description", "The home"),
@@ -205,7 +213,7 @@ resource "stashyard_repository" "replica" {
 				resource.TestCheckResourceAttr(r, "local.max_upload_size", "2097152"),
 			)},
 			// Filters change in place; the copied values stay.
-			{Config: cfg(replicaOf(`, include = ["releases/**"], exclude = ["**/*.tmp"]`)),
+			{Config: cfg("The home", replicaOf(`, include = ["releases/**"], exclude = ["**/*.tmp"]`)),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(r, plancheck.ResourceActionUpdate),
 				}},
@@ -223,11 +231,25 @@ resource "stashyard_repository" "replica" {
 						return nil
 					},
 				)},
+			// One apply changes the home's description and the replica, and replication copies the new description to
+			// the replica before the replica is updated (made certain here, between the plan and the apply): the
+			// result is still the plan, and the next refresh reads the copy without planning a change.
+			{Config: cfg("The home, v2", replicaOf(`, include = ["releases/**", "docs/**"], exclude = ["**/*.tmp"]`)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(r, plancheck.ResourceActionUpdate),
+					homeChangedBeforeApply{t: t, home: home, replica: replica, desc: "The home, v2"},
+				}},
+				Check: resource.TestCheckResourceAttr(r, "local.replica.include.1", "docs/**")},
+			{Config: cfg("The home, v2", replicaOf(`, include = ["releases/**", "docs/**"], exclude = ["**/*.tmp"]`)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(r, plancheck.ResourceActionNoop),
+				}},
+				Check: resource.TestCheckResourceAttr(r, "description", "The home, v2")},
 			{ResourceName: r, ImportState: true, ImportStateId: replica, ImportStateVerify: true},
 			// Imported with an import block, the configuration plans no change.
 			{ResourceName: r, ImportState: true, ImportStateKind: resource.ImportBlockWithID, ImportStateId: replica},
 			// A replica stays one: without local.replica it is replaced by an ordinary repository.
-			{Config: cfg("{}"), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			{Config: cfg("The home, v2", "{}"), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 				plancheck.ExpectResourceAction(r, plancheck.ResourceActionReplace),
 			}}, Check: func(*terraform.State) error {
 				rp, err := testClient(t).GetRepository(context.Background(), replica)
@@ -236,6 +258,82 @@ resource "stashyard_repository" "replica" {
 				}
 				return err
 			}},
+		},
+	})
+}
+
+// homeChangedBeforeApply is a plan check with a side effect: it sets the home's description through the API and
+// waits until replication has copied it to the replica, between a step's plan and its apply.
+type homeChangedBeforeApply struct {
+	t                   *testing.T
+	home, replica, desc string
+}
+
+func (h homeChangedBeforeApply) CheckPlan(ctx context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	c := testClient(h.t)
+	r, err := c.GetRepository(ctx, h.home)
+	if err == nil {
+		r.Description = ptrTo(h.desc)
+		_, err = c.UpdateRepository(ctx, h.home, r)
+	}
+	if err == nil {
+		err = waitForHomeCopy(h.t, h.replica, h.desc)(nil)
+	}
+	resp.Error = err
+}
+
+// An ordinary repository becomes a replica in place. (It is not replicated itself: a replicated home made a replica
+// in place is a server matter, see feat/replication-ops.)
+func TestAccRepositoryBecomesReplica(t *testing.T) {
+	if os.Getenv(resource.EnvTfAcc) == "" {
+		t.Skip("acceptance test: set " + resource.EnvTfAcc)
+	}
+	preCheck(t)
+	peer := selfPeer(t)
+	home, repo := name("tf-home"), name("tf-convert")
+	cfg := func(local string) string {
+		return fmt.Sprintf(`
+resource "stashyard_repository" "home" {
+  name        = %q
+  format      = "generic"
+  type        = "local"
+  description = "The home"
+  local = {
+    replication = { enabled = true, peers = [%q] }
+  }
+}
+resource "stashyard_repository" "r" {
+  name        = %q
+  format      = "generic"
+  type        = "local"
+  local       = %s
+  depends_on  = [stashyard_repository.home]
+}`, home, peer, repo, local)
+	}
+	const r = "stashyard_repository.r"
+	replicaOf := fmt.Sprintf(`{ replica = { peer = %q, repository = stashyard_repository.home.name } }`, peer)
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Providers,
+		CheckDestroy:             repositoryGone(t),
+		Steps: []resource.TestStep{
+			{Config: cfg(`{ max_upload_size = 1024 }`)},
+			{Config: cfg(replicaOf), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(r, plancheck.ResourceActionUpdate),
+			}}, Check: resource.ComposeAggregateTestCheckFunc(
+				func(*terraform.State) error {
+					rp, err := testClient(t).GetRepository(context.Background(), repo)
+					if err == nil && (rp.Local == nil || rp.Local.Replica == nil || rp.Local.Replica.Peer != peer) {
+						err = fmt.Errorf("not a replica: %+v", rp.Local)
+					}
+					return err
+				},
+				waitForHomeCopy(t, repo, "The home"),
+			)},
+			{Config: cfg(replicaOf), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(r, plancheck.ResourceActionNoop),
+			}}, Check: resource.TestCheckResourceAttr(r, "description", "The home")},
+			{ResourceName: r, ImportState: true, ImportStateId: repo, ImportStateVerify: true},
 		},
 	})
 }
