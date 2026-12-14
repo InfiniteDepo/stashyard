@@ -51,7 +51,7 @@ const probeCost = 64 << 10
 // BackfillOptions bounds one BackfillChecksums run.
 type BackfillOptions struct {
 	// Budget is how long the run may read; it stops after the blob it is reading when the budget is spent, but
-	// never before it has gone through its first batch, so every run makes progress however short the budget.
+	// never before it has read one blob, so every run makes progress however short the budget.
 	Budget time.Duration
 	// BytesPerSecond caps the read rate, so a backfill does not compete with clients for the object store. Zero
 	// means no cap.
@@ -126,7 +126,7 @@ func (s *Store) backfill(ctx context.Context, conn *pgxpool.Conn, opts BackfillO
 	}
 	start := time.Now()
 	pace := newPacer(opts.BytesPerSecond)
-	visited, firstBatch := 0, true
+	visited := 0
 	var cursor string
 	var resting bool
 	var pending *int64
@@ -195,7 +195,7 @@ func (s *Store) backfill(ctx context.Context, conn *pgxpool.Conn, opts BackfillO
 			if err := ctx.Err(); err != nil {
 				return st, err
 			}
-			if opts.Budget > 0 && !firstBatch && time.Since(start) >= opts.Budget || opts.MaxBlobs > 0 && visited >= opts.MaxBlobs {
+			if opts.Budget > 0 && visited > 0 && time.Since(start) >= opts.Budget || opts.MaxBlobs > 0 && visited >= opts.MaxBlobs {
 				return st, nil
 			}
 			visited++
@@ -232,7 +232,6 @@ func (s *Store) backfill(ctx context.Context, conn *pgxpool.Conn, opts BackfillO
 				return st, err
 			}
 		}
-		firstBatch = false
 	}
 }
 

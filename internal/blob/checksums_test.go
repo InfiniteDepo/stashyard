@@ -344,13 +344,14 @@ func TestBackfillChecksumsBudgetResumes(t *testing.T) {
 		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
 		clearChecksums(t, pool, digest(c))
 	}
-	// A budget spent before the run starts reading still lets it go through its first batch: every run progresses.
+	// A budget spent before the run starts reading still lets it read one blob: every run progresses, and only by
+	// one blob past its budget.
 	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{Budget: time.Nanosecond, BatchSize: 2}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Filled != 2 || st.Done || st.Pending != 3 {
-		t.Fatalf("a run without budget = %+v, want its first batch (2) filled, 3 pending, not done", st)
+	if st.Filled != 1 || st.Done || st.Pending != 4 {
+		t.Fatalf("a run without budget = %+v, want its first blob filled, 4 pending, not done", st)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -358,8 +359,8 @@ func TestBackfillChecksumsBudgetResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st2.Filled != 3 || !st2.Done || st2.Pending != 0 {
-		t.Fatalf("second run = %+v, want 3 filled, done, none pending", st2)
+	if st2.Filled != 4 || !st2.Done || st2.Pending != 0 {
+		t.Fatalf("second run = %+v, want 4 filled, done, none pending", st2)
 	}
 }
 
@@ -483,20 +484,23 @@ func TestBackfillChecksumsPendingExtrapolated(t *testing.T) {
 		clearChecksums(t, pool, digest(c))
 	}
 	defer blob.SetPendingWindow(2)()
-	var reltuples float64
-	if err := pool.QueryRow(ctx, "SELECT reltuples FROM pg_class WHERE oid = 'blobs'::regclass").Scan(&reltuples); err != nil {
+	// A table never analysed has no statistics: reltuples -1, as a new install has until autovacuum or ANALYZE
+	// gets to it. Set so (the tests' database user is a superuser), in case autovacuum already did.
+	if _, err := pool.Exec(ctx, "UPDATE pg_class SET reltuples = -1 WHERE oid = 'blobs'::regclass"); err != nil {
 		t.Fatal(err)
+	}
+	var reltuples float64
+	if err := pool.QueryRow(ctx, "SELECT reltuples FROM pg_class WHERE oid = 'blobs'::regclass").Scan(&reltuples); err != nil || reltuples != -1 {
+		t.Fatalf("reltuples = %v (%v), want -1", reltuples, err)
 	}
 	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{MaxBlobs: 1}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The cursor is now past one blob: of the 7 after it, the window sees 2, all pending. A new table has no
-	// statistics (reltuples -1) until autovacuum or ANALYZE gets to it.
-	if reltuples < 0 && st.Pending != 2 {
+	// The cursor is now past one blob: of the 7 after it, the window sees 2, all pending, and without statistics
+	// that is the estimate, a lower bound.
+	if st.Pending != 2 {
 		t.Errorf("without statistics: pending = %d, want the window's 2", st.Pending)
-	} else if reltuples >= 0 {
-		t.Logf("the table already had statistics (reltuples %v): the lower-bound case is not exercised", reltuples)
 	}
 	if _, err := pool.Exec(ctx, "ANALYZE blobs"); err != nil {
 		t.Fatal(err)
