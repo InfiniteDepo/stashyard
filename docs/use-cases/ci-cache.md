@@ -1,5 +1,5 @@
 ---
-title: "CI dependency cache for GitHub Actions and GitLab CI with Stashyard"
+title: "CI cache for GitHub Actions and GitLab CI"
 description: "Cache npm, PyPI, Maven and Docker dependencies for GitHub Actions and GitLab CI in Stashyard, with keyless sign-in from each job's OIDC token, no stored secret."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->

@@ -1,5 +1,5 @@
 ---
-title: "FAQ: Stashyard, the free self-hosted artifact repository"
+title: "FAQ: the free self-hosted artifact repository"
 description: "Answers about Stashyard: is it free, is HA free, which formats it supports, moving from Artifactory or Nexus, air-gapped use, vulnerability blocking, NAS, Pi."
 faq_schema: true
 ---
@@ -126,7 +126,7 @@ database. See [Air-gapped and offline mirrors](use-cases/air-gapped-mirror.md).
 ### Can I run Stashyard on a NAS or a Raspberry Pi?
 
 The container image is multi-architecture (linux/amd64 and linux/arm64), and release binaries are built for both,
-so it runs on Intel and ARM NAS models and other 64-bit ARM boards. One node with PostgreSQL and filesystem storage
+so it runs on Intel and ARM NAS models and on a Raspberry Pi 4 or 5 running a 64-bit OS. One node with PostgreSQL and filesystem storage
 is enough for a homelab. ARM hardware is not part of CI, and Trivy image scans need the most memory; they can be
 turned off. See [Homelab and NAS](use-cases/homelab-nas.md).
 

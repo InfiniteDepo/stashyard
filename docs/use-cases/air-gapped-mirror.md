@@ -1,5 +1,5 @@
 ---
-title: "Air-gapped and offline package mirrors with Stashyard"
+title: "Air-gapped and offline package mirrors"
 description: "Run Stashyard as the only way into a restricted network, or fully offline: caching mirrors, replicas fed from a DMZ, offline OSV and Trivy vulnerability data."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->

@@ -60,5 +60,3 @@ Stashyard runs as one static Go binary (or a multi-arch container image for linu
 - [Full text of the key pages](https://infinitedepo.github.io/stashyard/llms-full.txt): this documentation as one markdown file
 - [Source code](https://github.com/InfiniteDepo/stashyard): Apache-2.0, on GitHub
 - [Releases](https://github.com/InfiniteDepo/stashyard/releases): binaries, container image, Helm chart, SBOMs
-
-<!-- SPDX-License-Identifier: Apache-2.0 -->

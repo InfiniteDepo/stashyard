@@ -1,5 +1,5 @@
 ---
-title: "Stashyard vs Sonatype Nexus Repository: a free, open source alternative"
+title: "Stashyard vs Sonatype Nexus: free alternative"
 description: "Stashyard compared with Sonatype Nexus Repository: formats, usage limits, HA, SSO, replication, vulnerability blocking, licence and cost, and how to migrate."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -45,7 +45,7 @@ the two honestly, with sources, and describes a migration path.
 
 - **No limits and no paywall.** No component or request caps, and HA, SSO, SCIM, replication and vulnerability and
   malware blocking are in the free build.
-- **Open source that is maintained.** Every line is Apache-2.0 and developed in the open.
+- **Open source, all of it.** Every line is Apache-2.0 and developed in the open.
 - **Simple to run.** One static binary and PostgreSQL, with S3, Azure Blob or a filesystem for content
   ([architecture](../architecture.md)).
 - **Tested against the real clients and registries** on every pull request
@@ -68,6 +68,10 @@ There is no one-step importer. A side-by-side move works with what exists today:
    set-up, and publish new builds to Stashyard local repositories.
 5. **Copy what must be kept** with each format's own client, or `curl` for generic files.
 6. **Retire Nexus** once Stashyard's metrics show no more traffic to the Nexus remotes.
+
+## Trademarks
+
+JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
 
 ## Sources
 

@@ -10,6 +10,8 @@ site_description: >-
 # sets SITE_URL to the address GitHub Pages reports; `mkdocs serve` then serves the site under /stashyard/.
 site_url: !ENV [SITE_URL, "https://infinitedepo.github.io/stashyard/"]
 repo_url: https://github.com/InfiniteDepo/stashyard
+copyright: >-
+  Copyright Stashyard contributors. Apache-2.0. JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
 repo_name: InfiniteDepo/stashyard
 edit_uri: edit/main/docs/
 docs_dir: docs

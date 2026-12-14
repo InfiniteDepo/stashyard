@@ -14,7 +14,7 @@ your own packages, scans everything, blocks and reports vulnerable artifacts, an
 to many. Every feature is in the open source build: high availability, SSO, RBAC, vulnerability blocking and
 cleanup policies included. There is no paid tier.
 
-> **Status:** the first release, [v2026.12.0](https://github.com/InfiniteDepo/stashyard/releases), shipped in
+> **Status:** the first calendar-versioned release, [v2026.12.0](https://github.com/InfiniteDepo/stashyard/releases), shipped in
 > December 2026. Every feature below works and is tested in CI; expect rough edges in the first releases.
 
 **Documentation:** <https://infinitedepo.github.io/stashyard/>. If Stashyard is useful to you, please
@@ -49,9 +49,13 @@ tier: high availability, SSO, SCIM, replication and vulnerability blocking are a
 - **Simple to run.** One binary and PostgreSQL; no Redis, broker or search cluster.
 - **Supply-chain security built in.** OSV and Trivy checks on every download, malware blocking, licence and
   minimum-age rules, exceptions and SBOMs.
-- **Honest about the gaps.** Artifactory and Nexus support more formats and offer SaaS and commercial support, and
-  the Artifactory-compatible API is planned, not released yet: see "Where they are stronger" on each comparison
-  page.
+- **Honest about the gaps.** Artifactory supports many more formats, and Nexus has a few Stashyard lacks (p2,
+  Bower); both offer SaaS and commercial support, and the Artifactory-compatible API is planned, not released yet:
+  see "Where they are stronger" on each comparison page.
+
+_JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is
+a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here
+only to identify those products; Stashyard is not affiliated with or endorsed by them._
 
 Common uses: a [Docker Hub rate-limit cache](https://infinitedepo.github.io/stashyard/use-cases/docker-hub-cache/),
 an [air-gapped mirror](https://infinitedepo.github.io/stashyard/use-cases/air-gapped-mirror/), a

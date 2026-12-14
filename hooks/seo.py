@@ -105,7 +105,7 @@ def on_page_context(context, page, config, nav):
             "name": config["site_name"],
             "description": description,
             "applicationCategory": "DeveloperApplication",
-            "operatingSystem": "Linux, Kubernetes, Docker",
+            "operatingSystem": "Linux, macOS, Windows",
             "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
             "license": LICENSE,
             "url": site_url,

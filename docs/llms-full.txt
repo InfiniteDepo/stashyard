@@ -14,7 +14,7 @@ https://infinitedepo.github.io/stashyard/llms.txt; the source is https://github.
 
 Source: https://infinitedepo.github.io/stashyard/
 
-# Stashyard
+# Stashyard: free open source artifact repository (Artifactory and Nexus alternative)
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: a caching proxy and private registry for
 Docker and OCI images, npm, Maven, PyPI and 21 more package formats. It caches external registries, hosts your own
@@ -194,7 +194,7 @@ database. See [Air-gapped and offline mirrors](https://infinitedepo.github.io/st
 ### Can I run Stashyard on a NAS or a Raspberry Pi?
 
 The container image is multi-architecture (linux/amd64 and linux/arm64), and release binaries are built for both,
-so it runs on Intel and ARM NAS models and other 64-bit ARM boards. One node with PostgreSQL and filesystem storage
+so it runs on Intel and ARM NAS models and on a Raspberry Pi 4 or 5 running a 64-bit OS. One node with PostgreSQL and filesystem storage
 is enough for a homelab. ARM hardware is not part of CI, and Trivy image scans need the most memory; they can be
 turned off. See [Homelab and NAS](https://infinitedepo.github.io/stashyard/use-cases/homelab-nas/).
 
@@ -235,7 +235,7 @@ the two honestly, with sources, and describes a migration path.
 
 | | Stashyard | JFrog Artifactory (as of December 2026, per their public docs) |
 | --- | --- | --- |
-| Licence | Apache-2.0, every feature ([ADR 0002](https://infinitedepo.github.io/stashyard/adr/0002-apache-2-license-everything-open/)) | Commercial. Free editions: Artifactory OSS "to manage Java binary artifacts", and a Community Edition for C/C++ (Conan and generic binaries) [^oss] |
+| Licence | Apache-2.0, every feature ([ADR 0002](https://infinitedepo.github.io/stashyard/adr/0002-apache-2-license-everything-open/)) | Commercial. Free editions: Artifactory OSS ("manage Java binary artifacts centrally"), a Community Edition for C/C++, and JFrog Container Registry for Docker and Helm [^oss] [^jcr] |
 | Cost | Free; you run the servers | Self-managed: Pro X "starting at $27,000 / year" (1 server), Enterprise X "starting at $51,000 / year" (3 servers), Enterprise+ custom; SaaS plans too [^pricing] |
 | Package formats | 25: Docker/OCI, npm, Maven/Gradle, PyPI, RubyGems, Go, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer, Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible, Vagrant, generic ([feature matrix](https://github.com/InfiniteDepo/stashyard#feature-matrix)) | "60+ package and technologies" in every paid tier [^pricing] [^types] |
 | Repository kinds | Local, remote, virtual | Local, remote, virtual, federated [^repos] |
@@ -291,10 +291,15 @@ There is no one-step importer yet. A side-by-side move works with what exists to
 Scripts that call Artifactory's REST API need rewriting against [Stashyard's API](https://infinitedepo.github.io/stashyard/api/) until the compatible
 subset ships.
 
+## Trademarks
+
+JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
+
 ## Sources
 
 [^pricing]: JFrog pricing, <https://jfrog.com/pricing/>, read December 2026.
 [^oss]: JFrog open source, <https://jfrog.com/community/open-source/>, read December 2026.
+[^jcr]: JFrog Container Registry, <https://jfrog.com/container-registry/>, read December 2026: "a free, standalone solution for on-prem deployments only".
 [^types]: JFrog, supported package types, <https://docs.jfrog.com/artifactory/docs/supported-package-types>, read December 2026.
 [^repos]: JFrog, repository management, <https://docs.jfrog.com/artifactory/docs/repository-management>, read December 2026.
 [^cli]: JFrog CLI README, <https://github.com/jfrog/jfrog-cli>, read December 2026.
@@ -345,7 +350,7 @@ the two honestly, with sources, and describes a migration path.
 
 - **No limits and no paywall.** No component or request caps, and HA, SSO, SCIM, replication and vulnerability and
   malware blocking are in the free build.
-- **Open source that is maintained.** Every line is Apache-2.0 and developed in the open.
+- **Open source, all of it.** Every line is Apache-2.0 and developed in the open.
 - **Simple to run.** One static binary and PostgreSQL, with S3, Azure Blob or a filesystem for content
   ([architecture](https://infinitedepo.github.io/stashyard/architecture/)).
 - **Tested against the real clients and registries** on every pull request
@@ -368,6 +373,10 @@ There is no one-step importer. A side-by-side move works with what exists today:
    set-up, and publish new builds to Stashyard local repositories.
 5. **Copy what must be kept** with each format's own client, or `curl` for generic files.
 6. **Retire Nexus** once Stashyard's metrics show no more traffic to the Nexus remotes.
+
+## Trademarks
+
+JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
 
 ## Sources
 
@@ -400,11 +409,11 @@ with sources, so you can pick the right tool or combine them.
 | What it is | Universal artifact repository | "An open source registry that secures artifacts with policies and role-based access control", a CNCF Graduated project [^harbor] | The package registry built into Gitea, a self-hosted Git service [^gitea] [^gitea-repo] | GitHub's package hosting service [^ghp] |
 | Licence and cost | Apache-2.0, free | Apache 2.0, free [^harbor-repo] | MIT, free [^gitea-repo] | "Free for public packages"; private packages get plan-based free storage and transfer [^ghp] |
 | Self-hosted | Yes | Yes | Yes | On GitHub Enterprise Server 3.0 or later, with external blob storage (S3, Azure Blob or MinIO) [^ghes] |
-| Formats | 25: container images and language, OS and ML packages ([feature matrix](https://github.com/InfiniteDepo/stashyard#feature-matrix)) | "Container images and other OCI artifacts", including Helm charts [^harbor-repo] | 23 package types, from Alpine and Cargo to Swift, Terraform and Vagrant [^gitea] | npm, RubyGems, Maven, Gradle, NuGet, Docker and the Container registry [^ghp] |
+| Formats | 25: container images and language, OS and ML packages ([feature matrix](https://github.com/InfiniteDepo/stashyard#feature-matrix)) | "Container images and other OCI artifacts", including Helm charts [^harbor-repo] | 23 package types, from Alpine and Cargo to Swift, Terraform and Vagrant [^gitea] | npm, RubyGems, Maven, Gradle, NuGet and the Container registry (Docker and OCI images) [^ghp] |
 | Proxy cache of public registries | Every format (remote repositories) | Container registries: Docker Hub, Quay, GitHub Container Registry, ECR, ACR, GCR, other Harbors and more [^harbor-proxy] | Not described in its packages docs: check their docs [^gitea] | Not described in its introduction: check their docs [^ghp] |
 | Aggregated (virtual) repositories | Yes | Check their docs | Check their docs | Check their docs |
-| High availability | Stateless nodes on PostgreSQL ([HA](https://infinitedepo.github.io/stashyard/ha/)) | Check their docs | Check their docs | On GitHub Enterprise Server, packages "does not currently support clustering" [^ghes] |
-| SSO | OIDC, SAML, GitHub, LDAP/AD, SCIM ([configuration](https://infinitedepo.github.io/stashyard/configuration/#single-sign-on)) | LDAP/AD and OIDC [^harbor-repo] | Check their docs | Check their docs |
+| High availability | Stateless nodes on PostgreSQL ([HA](https://infinitedepo.github.io/stashyard/ha/)) | A Helm deployment on Kubernetes "to make it highly available", with a highly available PostgreSQL and Redis that Harbor does not provide [^harbor-ha] | Check their docs | On GitHub Enterprise Server, packages "does not currently support clustering" [^ghes] |
+| SSO | OIDC, SAML, GitHub, LDAP/AD, SCIM ([configuration](https://infinitedepo.github.io/stashyard/configuration/#single-sign-on)) | LDAP/AD and OIDC [^harbor-repo] | LDAP, OAuth2 and OpenID Connect, SMTP, PAM, SSPI (SPNEGO) and reverse-proxy headers; SAML is not listed [^gitea-auth] | SAML single sign-on for organizations "must use GitHub Enterprise Cloud" [^gh-saml] |
 | Replication | Local repositories to other sites ([replication](https://infinitedepo.github.io/stashyard/replication/)) | "Policy based replication" of images and charts between registries [^harbor-repo] | Check their docs | Check their docs |
 | Vulnerability blocking | OSV for language and OS packages, Trivy for images, malicious package blocking ([vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/)) | Trivy scans [^harbor-scan]; a project can stop images at or above a severity from being pulled [^harbor-project] | Check their docs | Check their docs |
 
@@ -436,6 +445,10 @@ Stashyard can sit in front of them: a remote repository can proxy a Harbor proje
 can merge it with the public upstreams.
 See [Docker and OCI images](https://infinitedepo.github.io/stashyard/formats/docker/) for registry remotes.
 
+## Trademarks
+
+JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
+
 ## Sources
 
 [^harbor]: Harbor, <https://goharbor.io/>, read December 2026.
@@ -443,6 +456,9 @@ See [Docker and OCI images](https://infinitedepo.github.io/stashyard/formats/doc
 [^harbor-proxy]: Harbor, configure a proxy cache, <https://goharbor.io/docs/main/administration/configure-proxy-cache/>, read December 2026.
 [^harbor-scan]: Harbor, vulnerability scanning, <https://goharbor.io/docs/main/administration/vulnerability-scanning/>, read December 2026.
 [^harbor-project]: Harbor, project configuration, <https://goharbor.io/docs/main/working-with-projects/project-configuration/>, read December 2026.
+[^harbor-ha]: Harbor, deploying Harbor with high availability via Helm, <https://goharbor.io/docs/main/install-config/harbor-ha-helm/>, read December 2026.
+[^gitea-auth]: Gitea, authentication, <https://docs.gitea.com/usage/authentication>, read December 2026.
+[^gh-saml]: GitHub Docs, about identity and access management with SAML single sign-on, <https://docs.github.com/en/enterprise-cloud@latest/organizations/managing-saml-single-sign-on-for-your-organization/about-identity-and-access-management-with-saml-single-sign-on>, read December 2026.
 [^gitea]: Gitea, package registry overview, <https://docs.gitea.com/usage/packages/overview>, read December 2026.
 [^gitea-repo]: Gitea on GitHub, <https://github.com/go-gitea/gitea>, read December 2026.
 [^ghp]: GitHub Docs, introduction to GitHub Packages, <https://docs.github.com/en/packages/learn-github-packages/introduction-to-github-packages>, read December 2026.
@@ -813,9 +829,9 @@ PostgreSQL, with packages on the local disk. It caches Docker Hub, npm, PyPI, Ma
 registries for every machine at home, and hosts your own images and packages. The container image is built for
 linux/amd64 and linux/arm64, so it runs on Intel and ARM NAS models and on 64-bit ARM boards.
 
-A complete NAS setup, with Tailscale access and backups, is in
-[`nas/README.md`](https://github.com/InfiniteDepo/stashyard/blob/main/nas/README.md) in the repository. The rest of
-this page is the short version.
+This page is the short version of a single-node install. For a VM or an LXC container with systemd, a TLS reverse
+proxy and backups, see [Install on a VM](https://infinitedepo.github.io/stashyard/install/vm/) and [Proxmox VE](https://infinitedepo.github.io/stashyard/install/proxmox/); to try a two-node
+cluster first, use the [quick start](https://github.com/InfiniteDepo/stashyard#quick-start)'s Docker Compose stack.
 
 ## Docker Compose
 

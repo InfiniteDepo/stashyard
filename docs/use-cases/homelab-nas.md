@@ -1,5 +1,5 @@
 ---
-title: "Homelab and NAS: a self-hosted package cache and registry with Stashyard"
+title: "Homelab and NAS package cache and registry"
 description: "Run Stashyard on a NAS, a homelab server or an arm64 board with Docker Compose: one node, PostgreSQL and local disk, caching Docker Hub, npm and PyPI at home."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -10,9 +10,9 @@ PostgreSQL, with packages on the local disk. It caches Docker Hub, npm, PyPI, Ma
 registries for every machine at home, and hosts your own images and packages. The container image is built for
 linux/amd64 and linux/arm64, so it runs on Intel and ARM NAS models and on 64-bit ARM boards.
 
-A complete NAS setup, with Tailscale access and backups, is in
-[`nas/README.md`](https://github.com/InfiniteDepo/stashyard/blob/main/nas/README.md) in the repository. The rest of
-this page is the short version.
+This page is the short version of a single-node install. For a VM or an LXC container with systemd, a TLS reverse
+proxy and backups, see [Install on a VM](../install/vm.md) and [Proxmox VE](../install/proxmox.md); to try a two-node
+cluster first, use the [quick start](https://github.com/InfiniteDepo/stashyard#quick-start)'s Docker Compose stack.
 
 ## Docker Compose
 

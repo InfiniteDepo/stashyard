@@ -5,7 +5,8 @@
 #   - each page has a title and a description;
 #   - each description is 150 to 160 characters long, the length search results show in full;
 #   - no two pages share a description or a title;
-#   - the home page's title is the one below.
+#   - the <title> of the pages people search for fits in a search result (60 characters): the home page's title is
+#     its <title> as is, and the FAQ, use case and comparison pages' titles get " - Stashyard" appended.
 # docs/requirements.md is the project's specification and is left as written; it falls back to site_description.
 #
 # Usage: scripts/check-docs-descriptions.py [DOCS_DIR]   (default: docs). Needs PyYAML, which MkDocs installs.
@@ -16,7 +17,17 @@ import yaml
 
 EXCLUDED = {"requirements.md"}
 MIN_LEN, MAX_LEN = 150, 160
-HOME_TITLE = "Stashyard: free open source artifact repository (Artifactory and Nexus alternative)"
+MAX_TITLE = 60
+SUFFIX = " - Stashyard"  # what the theme appends to every title but the home page's (overrides/main.html)
+
+
+def html_title(rel, title):
+    """The <title> a page gets, for the pages whose length is checked; None for the others."""
+    if rel == "index.md":
+        return title
+    if rel == "faq.md" or rel.startswith(("compare/", "use-cases/")):
+        return title + SUFFIX
+    return None
 
 
 def front_matter(path):
@@ -48,6 +59,9 @@ def main():
             problems.append(f"{rel}: same title as {seen_title[title]}")
         else:
             seen_title[title] = rel
+            shown = html_title(rel, title)
+            if shown is not None and len(shown) > MAX_TITLE:
+                problems.append(f"{rel}: <title> {shown!r} is {len(shown)} characters, over {MAX_TITLE}")
         if not isinstance(desc, str) or not desc.strip():
             problems.append(f"{rel}: no description")
             continue
@@ -57,9 +71,6 @@ def main():
             problems.append(f"{rel}: same description as {seen_desc[desc]}")
         else:
             seen_desc[desc] = rel
-    home = front_matter(docs / "index.md") or {}
-    if home.get("title") != HOME_TITLE:
-        problems.append(f"index.md: title must be {HOME_TITLE!r}")
     for p in problems:
         print(p)
     if problems:

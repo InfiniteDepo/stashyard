@@ -1,5 +1,5 @@
 ---
-title: "Docker Hub pull-through cache: avoid rate limits with Stashyard"
+title: "Docker Hub pull-through rate-limit cache"
 description: "Use Stashyard as a self-hosted Docker Hub pull-through cache: pull each image once, serve every later pull from cache and stop hitting Docker Hub rate limits."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->

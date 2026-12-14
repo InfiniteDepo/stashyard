@@ -1,5 +1,5 @@
 ---
-title: "Stashyard vs JFrog Artifactory: a free, open source alternative"
+title: "Stashyard vs JFrog Artifactory: free alternative"
 description: "Stashyard compared with JFrog Artifactory: formats, high availability, SSO and SCIM, replication, vulnerability blocking, licence and cost, and how to migrate."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -19,7 +19,7 @@ the two honestly, with sources, and describes a migration path.
 
 | | Stashyard | JFrog Artifactory (as of December 2026, per their public docs) |
 | --- | --- | --- |
-| Licence | Apache-2.0, every feature ([ADR 0002](../adr/0002-apache-2-license-everything-open.md)) | Commercial. Free editions: Artifactory OSS "to manage Java binary artifacts", and a Community Edition for C/C++ (Conan and generic binaries) [^oss] |
+| Licence | Apache-2.0, every feature ([ADR 0002](../adr/0002-apache-2-license-everything-open.md)) | Commercial. Free editions: Artifactory OSS ("manage Java binary artifacts centrally"), a Community Edition for C/C++, and JFrog Container Registry for Docker and Helm [^oss] [^jcr] |
 | Cost | Free; you run the servers | Self-managed: Pro X "starting at $27,000 / year" (1 server), Enterprise X "starting at $51,000 / year" (3 servers), Enterprise+ custom; SaaS plans too [^pricing] |
 | Package formats | 25: Docker/OCI, npm, Maven/Gradle, PyPI, RubyGems, Go, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer, Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible, Vagrant, generic ([feature matrix](https://github.com/InfiniteDepo/stashyard#feature-matrix)) | "60+ package and technologies" in every paid tier [^pricing] [^types] |
 | Repository kinds | Local, remote, virtual | Local, remote, virtual, federated [^repos] |
@@ -75,10 +75,15 @@ There is no one-step importer yet. A side-by-side move works with what exists to
 Scripts that call Artifactory's REST API need rewriting against [Stashyard's API](../api.md) until the compatible
 subset ships.
 
+## Trademarks
+
+JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here only to identify those products; Stashyard is not affiliated with or endorsed by them.
+
 ## Sources
 
 [^pricing]: JFrog pricing, <https://jfrog.com/pricing/>, read December 2026.
 [^oss]: JFrog open source, <https://jfrog.com/community/open-source/>, read December 2026.
+[^jcr]: JFrog Container Registry, <https://jfrog.com/container-registry/>, read December 2026: "a free, standalone solution for on-prem deployments only".
 [^types]: JFrog, supported package types, <https://docs.jfrog.com/artifactory/docs/supported-package-types>, read December 2026.
 [^repos]: JFrog, repository management, <https://docs.jfrog.com/artifactory/docs/repository-management>, read December 2026.
 [^cli]: JFrog CLI README, <https://github.com/jfrog/jfrog-cli>, read December 2026.
