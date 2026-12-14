@@ -404,6 +404,10 @@ type Replication struct {
 	// stalled (and keeps retrying).
 	MaxBackoff time.Duration `yaml:"maxBackoff"`
 	StallAfter int           `yaml:"stallAfter"`
+	// PeerTimeout bounds connecting to a peer site, waiting for its answer's headers, and a blob transfer that
+	// delivers no bytes; a document request as a whole gets twice as long. A cut link shows on the replicas of the
+	// peer within 3 x peerTimeout + pullInterval (docs/replication.md).
+	PeerTimeout time.Duration `yaml:"peerTimeout"`
 	// ReconcileInterval is how often each replica compares itself with its home's snapshot and repairs what differs;
 	// 0 turns the reconcile off.
 	ReconcileInterval time.Duration `yaml:"reconcileInterval"`
@@ -497,7 +501,7 @@ func Default() Config {
 		Webhooks: Webhooks{Workers: 2, MaxAttempts: 10, Backoff: 10 * time.Second, MaxBackoff: time.Hour,
 			Timeout: 10 * time.Second, Lease: time.Minute, Retention: 30 * 24 * time.Hour},
 		Replication: Replication{FeedRetention: 7 * 24 * time.Hour, PullInterval: 2 * time.Second,
-			MaxBackoff: 5 * time.Minute, StallAfter: 6, ReconcileInterval: 6 * time.Hour, AutoResync: true,
+			MaxBackoff: 5 * time.Minute, StallAfter: 6, PeerTimeout: 30 * time.Second, ReconcileInterval: 6 * time.Hour, AutoResync: true,
 			TrashRetention: 30 * 24 * time.Hour, Prefetch: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
 			MaxLFSObjectSize: 100 << 30},
@@ -802,6 +806,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"REPLICATION_FEED_RETENTION":     &cfg.Replication.FeedRetention,
 		"REPLICATION_PULL_INTERVAL":      &cfg.Replication.PullInterval,
 		"REPLICATION_MAX_BACKOFF":        &cfg.Replication.MaxBackoff,
+		"REPLICATION_PEER_TIMEOUT":       &cfg.Replication.PeerTimeout,
 		"REPLICATION_RECONCILE_INTERVAL": &cfg.Replication.ReconcileInterval,
 		"REPLICATION_TRASH_RETENTION":    &cfg.Replication.TrashRetention,
 		"GC_GRACE":                       &cfg.GC.Grace,
@@ -947,10 +952,11 @@ func (c Config) Validate() error {
 	}
 	if r := c.Replication; r.PullInterval < 100*time.Millisecond || r.MaxBackoff < r.PullInterval || r.StallAfter < 1 ||
 		r.ReconcileInterval < 0 || (r.ReconcileInterval > 0 && r.ReconcileInterval < time.Minute) ||
-		r.TrashRetention < time.Hour || r.Prefetch < 1 || r.Prefetch > 64 {
+		r.TrashRetention < time.Hour || r.Prefetch < 1 || r.Prefetch > 64 || r.PeerTimeout < time.Second {
 		errs = append(errs, errors.New("replication.pullInterval must be at least 100ms and at most "+
 			"replication.maxBackoff, replication.stallAfter at least 1, replication.reconcileInterval 0 (off) or at "+
-			"least 1m, replication.trashRetention at least 1h and replication.prefetch 1-64"))
+			"least 1m, replication.trashRetention at least 1h, replication.prefetch 1-64 and replication.peerTimeout "+
+			"at least 1s"))
 	}
 	if (c.Replication.ClientCertFile == "") != (c.Replication.ClientKeyFile == "") {
 		errs = append(errs, errors.New("replication.clientCertFile and replication.clientKeyFile go together"))

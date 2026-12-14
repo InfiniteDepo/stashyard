@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -76,6 +78,9 @@ type puller struct {
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
 	confirmAt map[int64]time.Time // when to retry confirming each promotion to its old home, by repository id
+	// unreachable holds, for the current round of pulls (PullOnce), the peers a pull found unreachable, by peer id:
+	// the round skips their other replicas, recording the same failure, rather than waiting out a timeout for each.
+	unreachable map[int64]error
 }
 
 type retryState struct {
@@ -256,6 +261,7 @@ func (s *Service) PullOnce(ctx context.Context) (busy bool, err error) {
 			delete(p.reconcile, id)
 		}
 	}
+	p.unreachable = map[int64]error{}
 	due := len(rows) > 0 && time.Since(p.localAt) >= infoInterval
 	if due {
 		p.localAt = time.Now()
@@ -313,6 +319,14 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	if row.state == StatePaused || row.state == StateDiverged || !due {
 		return false
 	}
+	p.mu.Lock()
+	down := p.unreachable[row.peer.ID]
+	p.mu.Unlock()
+	if down != nil {
+		s.failed(ctx, row, rs, fmt.Errorf("peer %s did not answer another replica's pull just now, so this one was not "+
+			"tried: %w", row.peer.Name, down))
+		return false
+	}
 	var rp *repo.Repository
 	rp, err := s.repos.Get(ctx, row.name)
 	if err == nil && !rp.IsReplica() {
@@ -332,8 +346,29 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	if errors.Is(err, errStale) || ctx.Err() != nil {
 		return true
 	}
+	if unreachable(err) {
+		p.mu.Lock()
+		if p.unreachable == nil {
+			p.unreachable = map[int64]error{}
+		}
+		p.unreachable[row.peer.ID] = err
+		p.mu.Unlock()
+	}
 	s.failed(ctx, row, rs, err)
 	return false
+}
+
+// unreachable reports whether err is a request to a peer that failed for want of an answer: it timed out, or the
+// connection could not be made or broke. Every other replica of that peer would fail the same way.
+func unreachable(err error) bool {
+	var (
+		ue *url.Error
+		oe *net.OpError
+	)
+	if !errors.As(err, &ue) {
+		return false
+	}
+	return ue.Timeout() || errors.As(ue.Err, &oe)
 }
 
 // save updates a replica's row with set (its arguments from $3), if nobody changed it since the puller read it.
@@ -450,7 +485,7 @@ func (s *Service) clientFor(row *replicaRow) (*client, error) {
 	} else if c != nil {
 		c.close()
 	}
-	c, err := newClient(conn, s.opts.ClientCert, s.blobs)
+	c, err := newClient(conn, s.opts.ClientCert, s.blobs, s.opts.PeerTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("peer %s: %w", conn.Name, err)
 	}

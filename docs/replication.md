@@ -145,7 +145,11 @@ stashyard admin replication pause libs-release    # and resume
 
 A replica's state is `backfill`, `live`, `stalled` (pulls keep failing; they are retried with backoff up to
 `replication.maxBackoff`, and the state shows after `replication.stallAfter` failures in a row), `diverged` (it
-cannot follow without a resync) or `paused`. The status shows its cursor, the home's head, its lag (changes not
+cannot follow without a resync) or `paused`. A cut link to the home shows as the replica's last error within
+3 x `replication.peerTimeout` + `replication.pullInterval` (1m32s by default): each connection, and each wait for
+an answer's headers, times out after `peerTimeout` (30s), a document request in flight after twice that, and once one
+pull finds the home unreachable, the puller records the same failure for that home's other replicas in the round
+instead of waiting out a timeout for each; the state turns `stalled` after `stallAfter` failures. The status shows its cursor, the home's head, its lag (changes not
 applied yet, and the age of the oldest), the last error, open divergence, the paths whose replica version is
 [kept](#divergence), the home's epoch and fence, whether it can be promoted, and warnings about the home, such as
 nodes there whose build does not write the feed. Each action is audited. Alert on the

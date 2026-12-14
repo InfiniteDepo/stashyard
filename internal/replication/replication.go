@@ -104,6 +104,10 @@ type Options struct {
 	StallAfter int
 	// Prefetch is how many blobs a replica fetches at once ahead of applying; DefaultPrefetch if 0.
 	Prefetch int
+	// PeerTimeout bounds each step of a request to a peer site: connecting (with TLS), waiting for its answer's
+	// headers, and a blob transfer delivering no bytes; a document as a whole gets twice as long. DefaultPeerTimeout
+	// if 0. A cut link (packets dropped) shows on every replica of the peer within PartitionDetectionBound.
+	PeerTimeout time.Duration
 	// ClientCert, if set, is presented to homes (mTLS).
 	ClientCert *tls.Certificate
 }
@@ -116,7 +120,17 @@ const (
 	DefaultMaxBackoff        = 5 * time.Minute
 	DefaultStallAfter        = 6
 	DefaultPrefetch          = 4
+	DefaultPeerTimeout       = 30 * time.Second
 )
+
+// PartitionDetectionBound is the longest a replica takes to show a failed pull (lastError) after the link to its home
+// site is cut, dropping packets: a request in flight fails within a document's timeout (twice peerTimeout); the round
+// of pulls then ends at once for the other replicas of that peer (the puller skips a peer found unreachable in the
+// round, recording the failure); and in the next round, after pullInterval, the first request to the peer fails
+// within peerTimeout (connecting, or waiting for the answer's headers), and the rest of that peer's replicas with it.
+func PartitionDetectionBound(peerTimeout, pullInterval time.Duration) time.Duration {
+	return 3*peerTimeout + pullInterval
+}
 
 // Service writes the replication feed, sequences and prunes it, stores peers and their keys, and serves the
 // replication API.
@@ -158,6 +172,9 @@ func New(pool *pgxpool.Pool, repos *repo.Store, artifacts *artifact.Store, blobs
 	}
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = DefaultMaxBackoff
+	}
+	if opts.PeerTimeout <= 0 {
+		opts.PeerTimeout = DefaultPeerTimeout
 	}
 	if opts.StallAfter <= 0 {
 		opts.StallAfter = DefaultStallAfter

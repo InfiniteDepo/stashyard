@@ -30,10 +30,8 @@ import (
 
 // Client timeouts.
 const (
-	// docTimeout bounds a request for a document (a feed page, a record, a snapshot page).
+	// docTimeout bounds a tell (tell.go) sent detached from the request that made it.
 	docTimeout = time.Minute
-	// stallTimeout aborts a blob transfer that delivers no bytes for this long; it then resumes with a range.
-	stallTimeout = 30 * time.Second
 	// blobAttempts bounds the requests one blob transfer makes, resumes included.
 	blobAttempts = 5
 	// maxDoc bounds a document read from a home.
@@ -83,6 +81,9 @@ type client struct {
 	conn  peerConn
 	http  *http.Client
 	blobs *blob.Store
+	// timeout is Options.PeerTimeout: connecting, waiting for an answer's headers, and a blob transfer that delivers
+	// no bytes (then resumed with a range) each get this long; a document request as a whole twice as long.
+	timeout time.Duration
 	// lastContact is when the home last answered (UnixNano), for the gauge; blob downloads set it concurrently.
 	lastContact atomic.Int64
 }
@@ -117,7 +118,10 @@ func certPool(pemData string) (*x509.CertPool, error) {
 // newClient returns a client for conn. clientCert, if set, is presented for mTLS. The home's certificate is always
 // verified, its chain and its name: against conn.CACert if set (the home's self-signed certificate or its CA), else
 // the system's roots. A pin is checked in addition.
-func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store) (*client, error) {
+func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store, timeout time.Duration) (*client, error) {
+	if timeout <= 0 {
+		timeout = DefaultPeerTimeout
+	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if clientCert != nil {
 		cfg.Certificates = []tls.Certificate{*clientCert}
@@ -147,16 +151,16 @@ func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store) (*
 	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:       cfg,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   30 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
 		DisableCompression:    true,
 	}
-	return &client{conn: conn, blobs: blobs, http: &http.Client{Transport: tr,
+	return &client{conn: conn, blobs: blobs, timeout: timeout, http: &http.Client{Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
@@ -214,7 +218,7 @@ var errVersion = errors.New("replication: protocol version skew")
 
 // get decodes the JSON document at path into out.
 func (c *client) get(ctx context.Context, path string, q url.Values, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, docTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 2*c.timeout)
 	defer cancel()
 	resp, err := c.request(ctx, path, q, nil)
 	if err != nil {
@@ -375,7 +379,7 @@ func (r *resuming) open() error {
 		return fmt.Errorf("replication: the home cannot resume the blob at byte %d (status %d)", r.n, resp.StatusCode)
 	}
 	r.body, r.cancel = resp.Body, cancel
-	r.deadline = time.AfterFunc(stallTimeout, cancel)
+	r.deadline = time.AfterFunc(r.c.timeout, cancel)
 	return nil
 }
 
@@ -391,7 +395,7 @@ func (r *resuming) Read(p []byte) (int, error) {
 		}
 		n, err := r.body.Read(p)
 		if n > 0 {
-			r.deadline.Reset(stallTimeout)
+			r.deadline.Reset(r.c.timeout)
 			r.n += int64(n)
 			metrics.ReplicationReceivedBytes.Add(float64(n))
 			return n, nil

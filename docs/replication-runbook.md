@@ -57,6 +57,10 @@ key stays the one hq made: both sites already hold it.
 
 Alert on the [replication metrics](observability.md#replication). The ones that need a person:
 
+A cut link shows within 3 x `replication.peerTimeout` + `replication.pullInterval` (1m32s by default) as each
+replica's last error (`get-replica`), and as `stalled` after `replication.stallAfter` failures in a row: set alert
+windows longer than that, and lower `peerTimeout` if the link answers fast and you need to know sooner.
+
 | Alert | What to do |
 | --- | --- |
 | `stashyard_replication_lag_seconds` above 10 minutes | Check the link and the home's load; `get-replica` shows the last error. |

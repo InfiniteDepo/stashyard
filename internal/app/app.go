@@ -206,7 +206,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		ClientIP:          func(r *http.Request) string { return a.Auth.ClientIP(r) },
 		AllowInsecureHTTP: rc.AllowInsecureHTTP, PullInterval: rc.PullInterval, AutoResync: rc.AutoResync,
 		ReconcileInterval: rc.ReconcileInterval, TrashRetention: rc.TrashRetention, MaxBackoff: rc.MaxBackoff,
-		StallAfter: rc.StallAfter, Prefetch: rc.Prefetch, ClientCert: replCert,
+		StallAfter: rc.StallAfter, Prefetch: rc.Prefetch, ClientCert: replCert, PeerTimeout: rc.PeerTimeout,
 	})
 	// Every artifact change queues its exports and its webhook deliveries, and goes to the replication feed, in the
 	// transaction that commits it; so do the other changes replication carries.

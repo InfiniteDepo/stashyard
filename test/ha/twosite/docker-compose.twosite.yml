@@ -40,6 +40,8 @@ x-node: &node
     STASHYARD_REPLICATION_PULL_INTERVAL: 200ms
     STASHYARD_REPLICATION_MAX_BACKOFF: 2s
     STASHYARD_REPLICATION_STALL_AFTER: "2"
+    # A cut link shows within 3 x peerTimeout + pullInterval (TestTwoSitePartition waits that long, plus a margin).
+    STASHYARD_REPLICATION_PEER_TIMEOUT: 5s
     STASHYARD_REPLICATION_AUTO_RESYNC: "true"
 
 x-site-a-env: &site-a-env
