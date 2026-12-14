@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# GoReleaser output and a local build.
+/dist/
+/terraform-provider-stashyard

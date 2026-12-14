@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+# Release of the Terraform and OpenTofu provider (terraform/provider), on a tag provider/vX.Y.Z only: semver, separate
+# from the server's calendar versions (the registries require semver). GoReleaser (terraform/provider/.goreleaser.yml)
+# builds the registry zips, the manifest and <name>_<version>_SHA256SUMS signed with GPG; this workflow attaches them
+# to the tag's GitHub release, for a network or filesystem mirror (docs/terraform-provider.md).
+#
+# Signing needs two repository secrets the maintainers supply: PROVIDER_GPG_PRIVATE_KEY (an ASCII-armoured RSA or
+# ECC private key) and PROVIDER_GPG_PASSPHRASE. Without them the workflow builds nothing and ends with a notice, so a
+# tag pushed before they exist fails nothing. Publishing to the public registries also needs the public key in the
+# registry namespace and a terraform-provider-stashyard repository; see terraform/provider/README.md.
+# Every job gets only the permissions it needs; actions are pinned to commits.
+name: Provider release
+
+on:
+  push:
+    tags: ["provider/v*"]
+
+permissions: {}
+
+concurrency:
+  group: provider-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and attach the provider
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag's release and upload its files
+    defaults:
+      run:
+        working-directory: terraform/provider
+    steps:
+      - name: Version from the tag, and the signing secrets
+        id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          HAS_KEY: ${{ secrets.PROVIDER_GPG_PRIVATE_KEY != '' && secrets.PROVIDER_GPG_PASSPHRASE != '' }}
+        working-directory: .
+        run: |
+          if ! [[ "$TAG" =~ ^provider/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG is not provider/vX.Y.Z (semver)"
+            exit 1
+          fi
+          echo "version=${TAG#provider/v}" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_KEY" != true ]; then
+            msg="Skipped: the repository secrets PROVIDER_GPG_PRIVATE_KEY and PROVIDER_GPG_PASSPHRASE are not set, and the registries accept only signed releases. Add them and push the tag again (terraform/provider/README.md)."
+            echo "::notice::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.check.outputs.ready == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.check.outputs.ready == 'true'
+        with:
+          go-version-file: terraform/provider/go.mod
+          cache-dependency-path: terraform/provider/go.sum
+      - name: Import the signing key
+        id: gpg
+        if: steps.check.outputs.ready == 'true'
+        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
+        with:
+          gpg_private_key: ${{ secrets.PROVIDER_GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.PROVIDER_GPG_PASSPHRASE }}
+      - name: GoReleaser (zips, manifest, signed SHA256SUMS)
+        if: steps.check.outputs.ready == 'true'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          workdir: terraform/provider
+          args: release --snapshot --clean
+        env:
+          PROVIDER_VERSION: ${{ steps.check.outputs.version }}
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+      - name: Check the signature and the checksums
+        if: steps.check.outputs.ready == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          cd dist
+          sums="terraform-provider-stashyard_${VERSION}_SHA256SUMS"
+          cp ../terraform-registry-manifest.json "terraform-provider-stashyard_${VERSION}_manifest.json"
+          gpg --verify "$sums.sig" "$sums"
+          sha256sum -c "$sums"
+      - name: Attach to the tag's release
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          cd dist
+          files=(terraform-provider-stashyard_"${VERSION}"_*.zip terraform-provider-stashyard_"${VERSION}"_manifest.json
+            terraform-provider-stashyard_"${VERSION}"_SHA256SUMS terraform-provider-stashyard_"${VERSION}"_SHA256SUMS.sig)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            # --latest=false: the repository's latest release (/releases/latest) stays the server's.
+            gh release create "$TAG" "${files[@]}" --verify-tag --latest=false --title "Terraform provider ${VERSION}" \
+              --notes "Terraform and OpenTofu provider ${VERSION}. Install it from a mirror: docs/terraform-provider.md."
+          fi

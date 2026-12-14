@@ -77,6 +77,7 @@ nav:
   - Configure:
       - Configuration: configuration.md
       - Configuration as code: config-as-code.md
+      - Terraform and OpenTofu provider: terraform-provider.md
       - Web portal: portal.md
       - Artifact properties: properties.md
       - Vulnerability gate: vulnerabilities.md

@@ -34,7 +34,9 @@ jobs:
           go-version-file: go.mod
           # The module and build caches, govulncheck included (go run downloads and builds it).
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            terraform/provider/go.sum
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -43,6 +45,8 @@ jobs:
       - name: govulncheck (version pinned in the Makefile), then the exceptions gate
         # One retry of the whole scan, for a network blip fetching modules or the vulnerability database.
         run: make vulncheck || { echo "::warning::govulncheck failed; retrying once"; sleep 30; make vulncheck; }
+      - name: govulncheck of the Terraform provider's module (terraform/provider), then the exceptions gate
+        run: make vulncheck-provider || { echo "::warning::govulncheck failed; retrying once"; sleep 30; make vulncheck-provider; }
 
   pip-audit:
     name: pip-audit
