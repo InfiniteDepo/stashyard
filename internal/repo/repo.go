@@ -77,7 +77,8 @@ type LocalConfig struct {
 	OverwriteRules []OverwriteRule `json:"overwriteRules,omitempty"`
 	// MaxUploadSize caps a single upload in bytes; 0 means no limit.
 	MaxUploadSize int64 `json:"maxUploadSize,omitempty"`
-	// VersionPolicy restricts the versions a Maven repository accepts: "releases", "snapshots", or "" for both.
+	// VersionPolicy restricts the versions a Maven repository accepts: "releases", "snapshots", or "" for both. It
+	// applies to formats with FeatureVersionPolicy.
 	VersionPolicy string `json:"versionPolicy,omitempty"`
 	// Distribution is the distribution release an apt, apk or rpm repository holds packages of ("debian:12",
 	// "ubuntu:22.04", "alpine:v3.18", "rocky:9", "almalinux:9"). The vulnerability gate needs it to check them.
@@ -346,8 +347,8 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		switch r.Local.VersionPolicy {
 		case "":
 		case "releases", "snapshots":
-			if r.Format != "maven" {
-				return invalid("local.versionPolicy applies to maven repositories only")
+			if !HasFeature(r.Format, FeatureVersionPolicy) {
+				return invalid("local.versionPolicy applies to %s repositories only", FormatsWithText(FeatureVersionPolicy))
 			}
 		default:
 			return invalid("local.versionPolicy must be \"releases\", \"snapshots\" or empty")
@@ -395,8 +396,8 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		}
 		if ca := r.Remote.CloudAuth; ca != nil {
 			switch {
-			case r.Format != "docker":
-				return invalid("remote.cloudAuth applies to docker repositories only")
+			case !HasFeature(r.Format, FeatureCloudAuth):
+				return invalid("remote.cloudAuth applies to %s repositories only", FormatsWithText(FeatureCloudAuth))
 			case ca.Type != CloudECR && ca.Type != CloudACR:
 				return invalid("remote.cloudAuth.type must be %q or %q", CloudECR, CloudACR)
 			case ca.Type == CloudACR && (ca.Region != "" || ca.RoleARN != "" || ca.ExternalID != ""):

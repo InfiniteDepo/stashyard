@@ -2,6 +2,8 @@
 
 package format
 
+import "github.com/infinitedepo/stashyard/internal/repo"
+
 // UploadKind is how the portal uploads a file to a repository of a format.
 type UploadKind string
 
@@ -60,6 +62,20 @@ type Descriptor struct {
 	Upload UploadPlan `json:"upload"`
 	// Ecosystems are the OSV ecosystems of the format's packages.
 	Ecosystems []string `json:"ecosystems"`
+	// Features are the format-specific repository settings and operations its repositories have
+	// (repo.RegisterFeatures), e.g. "local.versionPolicy".
+	Features []repo.Feature `json:"features"`
+	// Distribution describes the distribution setting, for formats whose repositories have one
+	// (repo.RegisterDistributions).
+	Distribution *DistributionSetting `json:"distribution,omitempty"`
+}
+
+// DistributionSetting describes a format's distribution setting to the portal.
+type DistributionSetting struct {
+	// Example is an example setting, e.g. "debian:12 or ubuntu:22.04".
+	Example string `json:"example"`
+	// Note, if set, qualifies what the setting is for.
+	Note string `json:"note,omitempty"`
 }
 
 // Describe returns the descriptor of a registered format.
@@ -80,6 +96,10 @@ func Describe(name string) (Descriptor, bool) {
 	}
 	if e, ok := f.(Ecosystemer); ok && e.Ecosystems() != nil {
 		d.Ecosystems = e.Ecosystems()
+	}
+	d.Features = repo.Features(name)
+	if ds, ok := repo.FormatDistributions(name); ok {
+		d.Distribution = &DistributionSetting{Example: ds.Example, Note: ds.Note}
 	}
 	return d, true
 }

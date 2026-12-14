@@ -29,7 +29,11 @@ const (
 	reasonOrphan   = "no manifest references this blob"
 )
 
-func init() { cleanup.RegisterPlanner(Name, planCleanup) }
+func init() {
+	cleanup.RegisterPlanner(Name, planCleanup)
+	// A remote of Amazon ECR or Azure Container Registry may get its credentials from a cloud identity.
+	repo.RegisterFeatures(Name, repo.FeatureCloudAuth)
+}
 
 // splitStored splits a stored path into image, folder (_tags, _manifests or _blobs) and name. ok is false for
 // paths of another shape.

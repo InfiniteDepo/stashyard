@@ -15,6 +15,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/all"
+	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
@@ -388,6 +389,78 @@ func TestGateAndCleanupHooksAreExplicit(t *testing.T) {
 			if _, ok := archives[ext]; !ok && notScanned[ext] == "" {
 				t.Errorf("format %s accepts %s files: register them with vuln.RegisterArchiveSuffixes or list them as not scanned", f.Name(), ext)
 			}
+		}
+	}
+}
+
+// TestRepositoryFeaturesAreExplicit fails when a format is registered without deciding which format-specific
+// repository settings and operations it has (repo.RegisterFeatures) and whether its repositories have a
+// distribution setting (repo.RegisterDistributions), or when those change. Add the new format's row; an empty one
+// is an answer.
+func TestRepositoryFeaturesAreExplicit(t *testing.T) {
+	all.Register()
+	type row struct {
+		features []repo.Feature
+		// distros are the distribution IDs the setting accepts, nil for no setting.
+		distros []string
+	}
+	none := row{features: []repo.Feature{}}
+	rows := map[string]row{
+		"ansible": none, "cargo": none, "cocoapods": none, "composer": none, "conan": none, "conda": none,
+		"cran": none, "gitlfs": none, "helm": none, "huggingface": none, "npm": none, "nuget": none, "pub": none,
+		"pypi": none, "rubygems": none, "swift": none, "terraform": none, "vagrant": none,
+		"apk":     {features: []repo.Feature{}, distros: []string{"alpine"}},
+		"apt":     {features: []repo.Feature{}, distros: []string{"debian", "ubuntu"}},
+		"rpm":     {features: []repo.Feature{}, distros: []string{"almalinux", "rocky"}},
+		"docker":  {features: []repo.Feature{repo.FeatureCloudAuth}},
+		"generic": {features: []repo.Feature{repo.FeatureExportTargets, repo.FeaturePromotion}},
+		"go":      {features: []repo.Feature{repo.FeatureSumdbKeys}},
+		"maven":   {features: []repo.Feature{repo.FeatureVersionPolicy}},
+	}
+	var names []string
+	for _, f := range format.All() {
+		names = append(names, f.Name())
+	}
+	if want := slices.Sorted(maps.Keys(rows)); !slices.Equal(slices.Sorted(slices.Values(names)), want) {
+		t.Errorf("formats = %v, the table has %v: decide the new format's repository features", names, want)
+	}
+	for name, want := range rows {
+		if got := repo.Features(name); !slices.Equal(got, want.features) {
+			t.Errorf("format %s registers repository features %v, want %v", name, got, want.features)
+		}
+		d, ok := format.Describe(name)
+		if ok && !slices.Equal(d.Features, want.features) {
+			t.Errorf("format %s describes features %v, want %v", name, d.Features, want.features)
+		}
+		ds, hasDistros := repo.FormatDistributions(name)
+		if hasDistros != (want.distros != nil) || (ok && (d.Distribution != nil) != hasDistros) {
+			t.Errorf("format %s has a distribution setting: %v (described %+v), want %v", name, hasDistros,
+				d.Distribution, want.distros != nil)
+			continue
+		}
+		if !hasDistros {
+			continue
+		}
+		var ids []string
+		for _, f := range ds.Families {
+			ids = append(ids, f.ID)
+		}
+		if slices.Sort(ids); !slices.Equal(ids, want.distros) {
+			t.Errorf("format %s holds distributions %v, want %v", name, ids, want.distros)
+		}
+		if ds.Example == "" || d.Distribution.Example != ds.Example || d.Distribution.Note != ds.Note {
+			t.Errorf("format %s describes its distribution setting as %+v, registered %+v", name, d.Distribution, ds)
+		}
+		// The example is a valid setting, which the portal shows as the field's placeholder.
+		if _, err := repo.ParseDistribution(name, strings.Fields(ds.Example)[0]); err != nil {
+			t.Errorf("format %s: example %q: %v", name, ds.Example, err)
+		}
+	}
+	// Every feature applies to some format: one that none registers is dead code.
+	for _, f := range []repo.Feature{repo.FeatureVersionPolicy, repo.FeatureExportTargets, repo.FeatureCloudAuth,
+		repo.FeatureSumdbKeys, repo.FeaturePromotion} {
+		if len(repo.FormatsWith(f)) == 0 {
+			t.Errorf("no format registers %s", f)
 		}
 	}
 }

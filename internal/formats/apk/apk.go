@@ -85,6 +85,14 @@ func init() {
 	cleanup.RegisterProtector(Name, protectMetadata)
 	// Cleanup keeps a package's newest versions in each branch and repository, and architecture.
 	cleanup.RegisterScope("apk", cleanup.DistroScope)
+	// The distribution setting places packages for the vulnerability gate; packages under a release branch are
+	// placed by it (local.go).
+	repo.RegisterDistributions(Name, repo.Distributions{
+		Usage:    "alpine:<release> (v3.18)",
+		Example:  "alpine:v3.18",
+		Note:     "apk packages under a release branch such as v3.18/ are checked without it",
+		Families: []repo.DistroFamily{{ID: "alpine", Release: regexp.MustCompile(`^v?\d+\.\d+$`)}},
+	})
 }
 
 type handler struct {

@@ -242,8 +242,8 @@ paths:
     get:
       summary: Describe a package format
       description: >-
-        How the portal uploads files to repositories of the format, and the OSV ecosystems its packages are checked
-        against. Each format describes itself.
+        How the portal uploads files to repositories of the format, the OSV ecosystems its packages are checked
+        against, and the format-specific settings its repositories have. Each format describes itself.
       security: [{}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string, example: apt}}
@@ -254,7 +254,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [name, upload, ecosystems]
+                required: [name, upload, ecosystems, features]
                 properties:
                   name: {type: string}
                   upload:
@@ -283,6 +283,23 @@ paths:
                       tool: {type: string, description: "The client that publishes packages (client plans)", example: npm publish}
                       why: {type: string, description: "Why the portal does not upload them (client plans)"}
                   ecosystems: {type: array, items: {type: string}, description: "OSV ecosystems of the format's packages", example: [Debian, Ubuntu]}
+                  features:
+                    type: array
+                    description: >-
+                      Repository settings and operations that apply to some formats only, which this format's
+                      repositories have. Settings are named by their path in the repository; promotion means build
+                      promotion may copy or move the repository's artifacts.
+                    items:
+                      type: string
+                      enum: [local.versionPolicy, local.exportTargets, remote.cloudAuth, remote.sumdbKeys, promotion]
+                    example: [local.versionPolicy]
+                  distribution:
+                    type: object
+                    description: The distribution setting (local.distribution, remote.distribution), for formats whose repositories have one
+                    required: [example]
+                    properties:
+                      example: {type: string, example: "debian:12 or ubuntu:22.04"}
+                      note: {type: string, description: "Qualifies what the setting is for"}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/system/apply:
     post:

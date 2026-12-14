@@ -105,6 +105,16 @@ func init() {
 	cleanup.RegisterProtector(Name, protectMetadata)
 	// Cleanup keeps a package's newest versions in each repository directory, and architecture.
 	cleanup.RegisterScope("rpm", cleanup.DistroScope)
+	// The distribution setting places packages for the vulnerability gate.
+	repo.RegisterDistributions(Name, repo.Distributions{
+		Usage:   "rocky:<major> (9) or almalinux:<major> (9)",
+		Example: "rocky:9 or almalinux:9",
+		Families: []repo.DistroFamily{
+			// As Rocky Linux's own advisories spell it.
+			{ID: "rocky", Release: regexp.MustCompile(`^\d{1,2}$`), Namespace: "rocky-linux"},
+			{ID: "almalinux", Release: regexp.MustCompile(`^\d{1,2}$`)},
+		},
+	})
 }
 
 type handler struct {
