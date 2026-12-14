@@ -13,7 +13,7 @@ LDFLAGS  := -s -w \
 
 export CGO_ENABLED ?= 0
 
-.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check image-pins vulncheck pip-audit pip-audit-lock check clean help
+.PHONY: all build build-go web web-deps web-check run test cover lint fmt vet license-check image-pins vulncheck vulncheck-provider pip-audit pip-audit-lock check clean help
 
 all: check build ## Run all checks, then build
 
@@ -64,6 +64,10 @@ GOVULNCHECK_VERSION := v1.11.0
 vulncheck: ## Fail on reachable known vulnerabilities in the Go module (exceptions: .github/vuln-exceptions.toml)
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -format json ./... > govulncheck.json
 	scripts/vuln-gate.py govulncheck govulncheck.json
+
+vulncheck-provider: ## The same for the Terraform provider's module (terraform/provider)
+	cd terraform/provider && $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -format json ./... > ../../govulncheck-provider.json
+	scripts/vuln-gate.py govulncheck govulncheck-provider.json
 
 # pip-audit exits 1 both on findings and on errors, so the gate decides: it fails on a missing or partial report.
 pip-audit: ## Fail on known vulnerabilities in the Python tooling (pip install --require-hashes -r requirements-audit.txt)

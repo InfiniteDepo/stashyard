@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+# Release build of the provider (terraform-provider-stashyard): the zips the Terraform and OpenTofu registries and
+# network mirrors expect, for linux, darwin, windows and freebsd on amd64 and arm64; terraform-registry-manifest.json
+# (plugin protocol 6); and <name>_<version>_SHA256SUMS with a detached GPG signature (.sig).
+#
+# .github/workflows/provider-release.yml runs it on a tag provider/vX.Y.Z (semver, separate from the server's
+# calendar versions). GoReleaser cannot read a version from a tag with a prefix, so it runs as a snapshot named
+# PROVIDER_VERSION (X.Y.Z, from the tag), and the workflow attaches dist/ to the tag's GitHub release itself.
+#
+# Dry run, unsigned, from terraform/provider:
+#   PROVIDER_VERSION=0.0.0-dev goreleaser release --snapshot --clean --skip=sign
+version: 2
+
+project_name: terraform-provider-stashyard
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows, freebsd]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # Reproducible: file times come from the commit, not the build machine.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    binary: "{{ .ProjectName }}_v{{ .Version }}"
+
+snapshot:
+  version_template: "{{ .Env.PROVIDER_VERSION }}"
+
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # The registries want the binary alone in the zip.
+    files:
+      - none*
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+
+signs:
+  # The key is imported by the workflow from the PROVIDER_GPG_PRIVATE_KEY secret; GPG_FINGERPRINT names it.
+  - artifacts: checksum
+    args:
+      - --batch
+      - --local-user
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - --output
+      - "${signature}"
+      - --detach-sign
+      - "${artifact}"
+
+changelog:
+  disable: true
+
+# The workflow attaches the files to the tag's release (see the top); GoReleaser publishes nothing.
+release:
+  disable: true
