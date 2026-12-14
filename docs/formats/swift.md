@@ -1,5 +1,5 @@
 ---
-title: "Swift package registry: private registry and proxy"
+title: "Swift package registry and proxy"
 description: "A private Swift package registry with Stashyard (SE-0292 API v1): swift package resolve, package-registry login and publish, and caches of upstream registries."
 ---
 # Swift packages (Swift package registry)

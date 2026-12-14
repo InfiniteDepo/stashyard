@@ -1,5 +1,5 @@
 ---
-title: "PHP Composer: private repository and Packagist proxy"
+title: "Composer repository and Packagist proxy"
 description: "A private Composer repository and Packagist proxy with Stashyard: Composer 2 metadata, zip archives cached from GitHub, composer audit and OSV checks."
 ---
 # PHP packages (Composer)

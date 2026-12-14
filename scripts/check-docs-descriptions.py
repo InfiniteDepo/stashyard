@@ -6,7 +6,7 @@
 #   - each description is 150 to 160 characters long, the length search results show in full;
 #   - no two pages share a description or a title;
 #   - the <title> of the pages people search for fits in a search result (60 characters): the home page's title is
-#     its <title> as is, and the FAQ, use case and comparison pages' titles get " - Stashyard" appended.
+#     its <title> as is, and the FAQ, use case, comparison and format pages' titles get " - Stashyard" appended.
 # docs/requirements.md is the project's specification and is left as written; it falls back to site_description.
 #
 # Usage: scripts/check-docs-descriptions.py [DOCS_DIR]   (default: docs). Needs PyYAML, which MkDocs installs.
@@ -25,7 +25,7 @@ def html_title(rel, title):
     """The <title> a page gets, for the pages whose length is checked; None for the others."""
     if rel == "index.md":
         return title
-    if rel == "faq.md" or rel.startswith(("compare/", "use-cases/")):
+    if rel == "faq.md" or rel.startswith(("compare/", "use-cases/", "formats/")):
         return title + SUFFIX
     return None
 

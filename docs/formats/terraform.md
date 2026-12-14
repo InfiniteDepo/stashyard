@@ -1,5 +1,5 @@
 ---
-title: "Terraform: private module registry and provider mirror"
+title: "Terraform module registry and provider mirror"
 description: "A private Terraform module registry and provider network mirror with Stashyard: terraform init installs modules and providers through it, cached and versioned."
 ---
 # Terraform modules and providers

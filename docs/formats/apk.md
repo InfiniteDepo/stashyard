@@ -1,5 +1,5 @@
 ---
-title: "Alpine apk packages: private repository and mirror"
+title: "Alpine apk repository and mirror"
 description: "Host and mirror Alpine Linux apk packages with Stashyard: signed APKINDEX, uploads over HTTP PUT, remote caches of Alpine mirrors and OSV vulnerability checks."
 ---
 # Alpine packages (apk)

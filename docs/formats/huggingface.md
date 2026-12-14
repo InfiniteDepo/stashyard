@@ -1,5 +1,5 @@
 ---
-title: "Hugging Face: private model and dataset hub and proxy"
+title: "Hugging Face model and dataset proxy"
 description: "Cache and host Hugging Face models and datasets with Stashyard: the Hub HTTP API for huggingface_hub, the hf CLI, transformers and datasets libraries."
 ---
 # Hugging Face models and datasets

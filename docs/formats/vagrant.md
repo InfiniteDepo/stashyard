@@ -1,5 +1,5 @@
 ---
-title: "Vagrant boxes: private box server and Vagrant Cloud proxy"
+title: "Vagrant box server and Vagrant Cloud proxy"
 description: "Host Vagrant boxes and proxy Vagrant Cloud with Stashyard: the Vagrant Cloud API v2 for vagrant box add and vagrant cloud publish, with versions and providers."
 ---
 # Vagrant boxes (Vagrant Cloud API)

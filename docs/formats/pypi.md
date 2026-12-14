@@ -1,5 +1,5 @@
 ---
-title: "PyPI: private Python package index and pypi.org proxy"
+title: "Private PyPI index and pypi.org proxy"
 description: "A private PyPI index and pypi.org proxy with Stashyard for pip, uv, Poetry, pdm and twine: the simple API, the JSON API, uploads and vulnerability blocking."
 ---
 # Python packages (PyPI)

@@ -1,5 +1,5 @@
 ---
-title: "Rust Cargo crates: private registry and crates.io proxy"
+title: "Cargo registry and crates.io proxy"
 description: "A private Cargo registry and crates.io proxy with Stashyard: the sparse index protocol, cargo publish, yank and search, caching and vulnerability blocking."
 ---
 # Rust crates (Cargo sparse registry)

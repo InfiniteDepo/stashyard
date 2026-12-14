@@ -1,5 +1,5 @@
 ---
-title: "Stashyard: open source Artifactory and Nexus alternative"
+title: "Stashyard: free artifact repository, Artifactory alternative"
 description: "Stashyard is a free, Apache-2.0, self-hosted artifact repository: a Docker, npm, Maven and PyPI proxy and private registry for 25 formats, with HA and SSO free."
 ---
 # Stashyard: free open source artifact repository (Artifactory and Nexus alternative)

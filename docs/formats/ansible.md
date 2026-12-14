@@ -1,5 +1,5 @@
 ---
-title: "Ansible Galaxy collections: private server and proxy"
+title: "Ansible Galaxy server and proxy"
 description: "Host Ansible collections and proxy Ansible Galaxy with Stashyard: ansible-galaxy install and publish over the Galaxy v3 API, local, remote and virtual repos."
 ---
 # Ansible collections (Ansible Galaxy)

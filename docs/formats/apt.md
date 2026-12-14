@@ -1,5 +1,5 @@
 ---
-title: "Debian and Ubuntu apt packages: private repository and mirror"
+title: "Debian and Ubuntu apt repository and mirror"
 description: "Host and mirror Debian and Ubuntu .deb packages with Stashyard: signed InRelease, uploads over HTTP PUT, apt-get proxy caching and OSV vulnerability checks."
 ---
 # Debian and Ubuntu packages (apt)

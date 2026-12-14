@@ -1,5 +1,5 @@
 ---
-title: "Maven and Gradle: private repository and Maven Central proxy"
+title: "Maven repository and Maven Central proxy"
 description: "A private Maven repository and Maven Central proxy with Stashyard for Maven, Gradle and sbt: releases, snapshots, plugins, checksums and vulnerability gates."
 ---
 # Maven and Gradle
