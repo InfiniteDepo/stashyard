@@ -17,6 +17,7 @@ const sections: Record<string, string> = {
   groups: "Groups",
   permissions: "Permissions",
   "ci-trust": "CI trust",
+  scim: "SCIM",
   system: "System",
   tokens: "API keys",
   account: "Account",

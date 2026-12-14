@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 )
 
@@ -64,6 +66,10 @@ func TestRunCommands(t *testing.T) {
 func TestMigrateCommands(t *testing.T) {
 	env := envMap(map[string]string{"STASHYARD_DATABASE_URL": dbtest.URL(t)})
 	ctx := context.Background()
+	migs, err := db.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
 	steps := []struct {
 		args       []string
 		wantCode   int
@@ -71,7 +77,7 @@ func TestMigrateCommands(t *testing.T) {
 	}{
 		{[]string{"migrate", "status"}, 0, "schema version 0"},
 		{[]string{"migrate", "up"}, 0, ""},
-		{[]string{"migrate", "status"}, 0, "schema version 16"},
+		{[]string{"migrate", "status"}, 0, fmt.Sprintf("schema version %d", len(migs))},
 		{[]string{"migrate", "down", "1"}, 0, ""},
 		{[]string{"migrate", "status"}, 0, "schema version 1"},
 		{[]string{"migrate", "up"}, 0, ""},

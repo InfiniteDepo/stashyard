@@ -149,6 +149,8 @@ type harness struct {
 	client   *http.Client
 	sessions []string
 	audits   []string
+	// auditErrors are the error details of failed logins.
+	auditErrors []string
 }
 
 func newHarness(t *testing.T, idpClient *http.Client, oidcs []OIDCConfig, samls func(base string) []SAMLConfig,
@@ -180,8 +182,11 @@ func newHarnessWith(t *testing.T, idpClient *http.Client, secrets Sealer, oidcs 
 			http.SetCookie(w, &http.Cookie{Name: "stashyard_session", Value: "s", Path: "/"})
 			return nil
 		},
-		Audit: func(_ *http.Request, actor, action, _ string, success bool, _ map[string]any) {
+		Audit: func(_ *http.Request, actor, action, _ string, success bool, details map[string]any) {
 			h.audits = append(h.audits, actor+" "+action+" "+map[bool]string{true: "ok", false: "failed"}[success])
+			if e, ok := details["error"].(string); ok {
+				h.auditErrors = append(h.auditErrors, e)
+			}
 		},
 	}, oidcs, sc, githubs)
 	if err != nil {
@@ -250,6 +255,68 @@ func TestOIDCLogin(t *testing.T) {
 	}
 	if !slices.Contains(h.audits, "dana login failed") || !slices.Contains(h.audits, "dana login ok") {
 		t.Errorf("audits = %v", h.audits)
+	}
+}
+
+// TestOIDCBindsSCIMUsers: a user SCIM created is bound at their first OIDC sign-in by an externalId equal to the sub
+// or oid claim; by name only when the provider sets scimUserNameClaim (a name claim can change and be reused).
+func TestOIDCBindsSCIMUsers(t *testing.T) {
+	idp := newFakeOIDC(t)
+	h := newHarness(t, idp.Client(), []OIDCConfig{
+		{Name: "corp", Issuer: idp.URL, ClientID: "stashyard", ClientSecret: "s"},
+		{Name: "named", Issuer: idp.URL, ClientID: "stashyard", ClientSecret: "s", SCIMUserNameClaim: "upn"},
+	}, nil)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	byOID, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "ada@example.com", ExternalID: "obj-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "bo@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := h.store.SCIMCreateUser(ctx, iam.SCIMScope{Provider: "named", Source: "oidc:named"},
+		iam.SCIMUser{UserName: "cy@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(provider string) int {
+		t.Helper()
+		res, err := h.client.Get(h.srv.URL + "/api/v1/auth/oidc/" + provider + "/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	subject := func(id int64) string {
+		t.Helper()
+		u, err := h.store.GetUserByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Subject
+	}
+
+	idp.claims = map[string]any{"sub": "pairwise-1", "oid": "obj-7", "preferred_username": "ada"}
+	if st := login("corp"); st != http.StatusOK || subject(byOID.User.ID) != "pairwise-1" {
+		t.Errorf("sign-in by oid: %d, subject %q", st, subject(byOID.User.ID))
+	}
+	// Without scimUserNameClaim, a name claim equal to the userName does not bind: the sign-in is refused, as the
+	// username is taken, and the SCIM user stays unbound.
+	idp.claims = map[string]any{"sub": "sub-2", "preferred_username": "bo@example.com", "upn": "bo@example.com"}
+	if st := login("corp"); st == http.StatusOK || subject(byName.User.ID) != "" {
+		t.Errorf("sign-in by name without scimUserNameClaim: %d, subject %q", st, subject(byName.User.ID))
+	}
+	// The refusal's audit entry (and log line) says why, for the admin: the user sees a generic message.
+	if last := h.auditErrors[len(h.auditErrors)-1]; !strings.Contains(last, "provisioned") ||
+		!strings.Contains(last, "objectId") || !strings.Contains(last, "scimUserNameClaim") {
+		t.Errorf("audited error: %q", last)
+	}
+	idp.claims = map[string]any{"sub": "sub-3", "preferred_username": "someone", "upn": "CY@example.com"}
+	if st := login("named"); st != http.StatusOK || subject(named.User.ID) != "sub-3" {
+		t.Errorf("sign-in by scimUserNameClaim: %d, subject %q", st, subject(named.User.ID))
 	}
 }
 
@@ -425,6 +492,51 @@ func TestSAMLLogin(t *testing.T) {
 
 func htmlUnescape(s string) string {
 	return strings.NewReplacer("&#43;", "+", "&#61;", "=", "&amp;", "&", "&#34;", `"`, "&#39;", "'", "&lt;", "<", "&gt;", ">").Replace(s)
+}
+
+// TestSAMLBindsSCIMUserByExternalID: a user SCIM created with an externalId equal to the NameID is bound at their
+// first SAML sign-in, though their userName matches neither the NameID nor any attribute.
+func TestSAMLBindsSCIMUserByExternalID(t *testing.T) {
+	idp := newFakeIdP(t)
+	h := newHarness(t, http.DefaultClient, nil, func(string) []SAMLConfig {
+		return []SAMLConfig{{Name: "corp", IDPMetadataURL: idp.URL + "/metadata", UsernameAttribute: "uid"}}
+	})
+	idp.spMeta = func() (*saml.EntityDescriptor, error) {
+		res, err := http.Get(h.srv.URL + "/api/v1/auth/saml/corp/metadata")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = res.Body.Close() }()
+		var ed saml.EntityDescriptor
+		err = xml.NewDecoder(res.Body).Decode(&ed)
+		return &ed, err
+	}
+	ctx := context.Background()
+	prov, err := h.store.SCIMCreateUser(ctx, iam.SCIMScope{Provider: "corp", Source: "saml:corp"},
+		iam.SCIMUser{UserName: "frank.x@example.com", ExternalID: "frank-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.session = &saml.Session{ID: "s1", NameID: "frank-id", UserName: "frank",
+		CreateTime: time.Now(), ExpireTime: time.Now().Add(time.Hour)}
+	res, err := h.client.Get(h.srv.URL + "/api/v1/auth/saml/corp/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	form := url.Values{}
+	for _, m := range formField.FindAllStringSubmatch(string(page), -1) {
+		form.Set(m[1], htmlUnescape(m[2]))
+	}
+	if res, err = h.client.PostForm(h.srv.URL+"/api/v1/auth/saml/corp/acs", form); err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	u, err := h.store.GetUserByID(ctx, prov.User.ID)
+	if res.StatusCode != http.StatusOK || err != nil || u.Subject != "frank-id" {
+		t.Errorf("sign-in: %d, provisioned user %+v %v", res.StatusCode, u, err)
+	}
 }
 
 func TestReplayCache(t *testing.T) {

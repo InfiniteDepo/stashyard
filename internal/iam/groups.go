@@ -37,7 +37,54 @@ func (g *Group) validate() error {
 	if g.ExternalNames == nil {
 		g.ExternalNames = []string{}
 	}
+	if l := g.SCIM; l != nil {
+		if !ProviderNameRE.MatchString(l.Provider) {
+			return invalid("scim.provider must name an OIDC or SAML provider (1-32 characters of a-z, 0-9 and '-')")
+		}
+		if err := validSCIMDisplayName(l.DisplayName); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validSCIMDisplayName checks a SCIM group's displayName.
+func validSCIMDisplayName(n string) error {
+	if strings.TrimSpace(n) == "" || len(n) > 512 || strings.ContainsAny(n, "\r\n\x00") {
+		return invalid("a SCIM group's displayName must be a single line of 1-512 bytes")
+	}
+	return nil
+}
+
+// SourceSSO is the membership source (group_members.sources) of the group claims of a member's last sign-in.
+// Members an admin or configuration as code added have the source SourceLocal, and those a SCIM client added
+// SCIMSource(provider). A member stays in a group while any source has them there.
+const SourceSSO = "sso"
+
+// SCIMSource is the membership source of a provider's SCIM client.
+func SCIMSource(provider string) string { return "scim:" + provider }
+
+// addSource is the ON CONFLICT (group_id, user_id) update that adds the source in param to an existing membership.
+func addSource(param string) string {
+	return "CASE WHEN " + param + " = ANY(group_members.sources) THEN group_members.sources ELSE group_members.sources || " +
+		param + "::text END"
+}
+
+// removeSource takes src from the memberships whose col ("user_id" or "group_id") is id, deleting those it was the
+// last source of. extra, if set, further limits the rows ("AND ...", with $3 its one argument).
+func removeSource(ctx context.Context, tx pgx.Tx, col string, id int64, src string, extra ...any) error {
+	cond := ""
+	args := []any{id, src}
+	if len(extra) == 2 {
+		cond = " " + extra[0].(string)
+		args = append(args, extra[1])
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM group_members WHERE "+col+" = $1 AND sources = ARRAY[$2::text]"+cond, args...); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE group_members SET sources = array_remove(sources, $2) WHERE "+col+
+		" = $1 AND $2 = ANY(sources)"+cond, args...)
+	return err
 }
 
 func interval(d *Duration) *time.Duration {
@@ -66,6 +113,11 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (*Group, error) {
 		if err := setMembers(ctx, tx, g.ID, g.Members); err != nil {
 			return err
 		}
+		if g.SCIM != nil {
+			if err := linkGroup(ctx, tx, g.ID, *g.SCIM); err != nil {
+				return err
+			}
+		}
 		return s.changed(ctx, tx)
 	})
 	if err != nil {
@@ -75,9 +127,7 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (*Group, error) {
 }
 
 func setMembers(ctx context.Context, tx pgx.Tx, groupID int64, members []string) error {
-	if _, err := tx.Exec(ctx, "DELETE FROM group_members WHERE group_id = $1 AND origin = 'manual'", groupID); err != nil {
-		return err
-	}
+	ids := make([]int64, 0, len(members))
 	for _, m := range members {
 		var uid int64
 		err := tx.QueryRow(ctx, "SELECT id FROM users WHERE username = $1", strings.ToLower(m)).Scan(&uid)
@@ -87,8 +137,14 @@ func setMembers(ctx context.Context, tx pgx.Tx, groupID int64, members []string)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'manual')
-			ON CONFLICT (group_id, user_id) DO UPDATE SET origin = 'manual'`, groupID, uid); err != nil {
+		ids = append(ids, uid)
+	}
+	if err := removeSource(ctx, tx, "group_id", groupID, SourceLocal, "AND NOT (user_id = ANY($3))", ids); err != nil {
+		return err
+	}
+	for _, uid := range ids {
+		if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local}')
+			ON CONFLICT (group_id, user_id) DO UPDATE SET sources = `+addSource("$3"), groupID, uid, SourceLocal); err != nil {
 			return err
 		}
 	}
@@ -100,17 +156,22 @@ const groupColumns = `g.id, g.name, g.description, g.external_names,
 	CASE WHEN g.token_default_lifetime IS NULL THEN NULL ELSE extract(epoch FROM g.token_default_lifetime)::bigint END,
 	g.created_at, g.updated_at,
 	coalesce((SELECT array_agg(u.username ORDER BY u.username) FROM group_members m JOIN users u ON u.id = m.user_id
-		WHERE m.group_id = g.id AND m.origin = 'manual'), '{}'),
+		WHERE m.group_id = g.id AND 'local' = ANY(m.sources)), '{}'),
 	coalesce((SELECT array_agg(u.username ORDER BY u.username) FROM group_members m JOIN users u ON u.id = m.user_id
-		WHERE m.group_id = g.id AND m.origin = 'sso'), '{}')`
+		WHERE m.group_id = g.id AND 'sso' = ANY(m.sources)), '{}'),
+	coalesce((SELECT array_agg(u.username ORDER BY u.username) FROM group_members m JOIN users u ON u.id = m.user_id
+		WHERE m.group_id = g.id AND EXISTS (SELECT 1 FROM unnest(m.sources) src WHERE src LIKE 'scim:%')), '{}'),
+	g.scim_provider, coalesce(g.scim_display_name, ''), coalesce(g.scim_external_id, ''), g.scim_created`
 
 func scanGroup(row pgx.Row) (*Group, error) {
 	var (
 		g             Group
 		secs, defSecs *int64
+		scimProvider  *string
+		link          GroupSCIM
 	)
 	err := row.Scan(&g.ID, &g.Name, &g.Description, &g.ExternalNames, &secs, &defSecs, &g.CreatedAt, &g.UpdatedAt,
-		&g.Members, &g.SSOMembers)
+		&g.Members, &g.SSOMembers, &g.SCIMMembers, &scimProvider, &link.DisplayName, &link.ExternalID, &link.Created)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("group %w", ErrNotFound)
 	}
@@ -124,6 +185,13 @@ func scanGroup(row pgx.Row) (*Group, error) {
 	if defSecs != nil {
 		d := Duration(time.Duration(*defSecs) * time.Second)
 		g.TokenDefaultLifetime = &d
+	}
+	if scimProvider != nil {
+		link.Provider = *scimProvider
+		g.SCIM = &link
+	}
+	if len(g.SCIMMembers) == 0 {
+		g.SCIMMembers = nil
 	}
 	return &g, nil
 }
@@ -151,24 +219,43 @@ func (s *Store) ListGroups(ctx context.Context) ([]*Group, error) {
 	return out, rows.Err()
 }
 
-// UpdateGroup replaces a group's description, external names, token policy and manual members.
+// UpdateGroup replaces a group's description, external names, token policy and manual members, and links it to a
+// SCIM group if g.SCIM is set (an unset g.SCIM keeps the link). The description of a group SCIM created is the
+// SCIM client's to change.
 func (s *Store) UpdateGroup(ctx context.Context, name string, g *Group) (*Group, error) {
 	g.Name = name
 	if err := g.validate(); err != nil {
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE groups SET description = $2, external_names = $3, token_max_lifetime = $4,
-			token_default_lifetime = $5, updated_at = now() WHERE name = $1 RETURNING id`, name, g.Description,
-			g.ExternalNames, interval(g.TokenMaxLifetime), interval(g.TokenDefaultLifetime)).Scan(&g.ID)
+		var (
+			desc     string
+			created  bool
+			provider *string
+		)
+		err := tx.QueryRow(ctx, "SELECT id, description, scim_created, scim_provider FROM groups WHERE name = $1 FOR UPDATE",
+			name).Scan(&g.ID, &desc, &created, &provider)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("group %w", ErrNotFound)
 		}
 		if err != nil {
 			return err
 		}
+		if created && desc != g.Description {
+			return invalid("group %s was created by the SCIM client of provider %s, which manages its description", name, *provider)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE groups SET description = $2, external_names = $3, token_max_lifetime = $4,
+			token_default_lifetime = $5, updated_at = now() WHERE id = $1`, g.ID, g.Description,
+			g.ExternalNames, interval(g.TokenMaxLifetime), interval(g.TokenDefaultLifetime)); err != nil {
+			return err
+		}
 		if err := setMembers(ctx, tx, g.ID, g.Members); err != nil {
 			return err
+		}
+		if g.SCIM != nil {
+			if err := linkGroup(ctx, tx, g.ID, *g.SCIM); err != nil {
+				return err
+			}
 		}
 		return s.changed(ctx, tx)
 	})
@@ -178,9 +265,19 @@ func (s *Store) UpdateGroup(ctx context.Context, name string, g *Group) (*Group,
 	return s.GetGroup(ctx, name)
 }
 
-// DeleteGroup removes a group. A group that owns service accounts cannot be deleted.
+// DeleteGroup removes a group. A group that owns service accounts cannot be deleted, nor can one a SCIM client
+// created (delete it at the identity provider, or unlink it first).
 func (s *Store) DeleteGroup(ctx context.Context, name string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var provider *string
+		err := tx.QueryRow(ctx, "SELECT scim_provider FROM groups WHERE name = $1 AND scim_created", name).Scan(&provider)
+		if err == nil {
+			return fmt.Errorf("group %s was created by the SCIM client of provider %s: delete it at the identity provider, "+
+				"or unlink it from SCIM first: %w", name, *provider, ErrInUse)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		tag, err := tx.Exec(ctx, "DELETE FROM groups WHERE name = $1", name)
 		if isForeignKeyViolation(err) {
 			return fmt.Errorf("group %s owns service accounts: %w", name, ErrInUse)

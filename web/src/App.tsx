@@ -21,6 +21,7 @@ import { Groups, GroupPage } from "./pages/Groups";
 import { Permissions, PermissionPage } from "./pages/Permissions";
 import { Tokens } from "./pages/Tokens";
 import { CITrust } from "./pages/CITrust";
+import { SCIM } from "./pages/SCIM";
 import { Security } from "./pages/Security";
 import { System } from "./pages/System";
 import { Account } from "./pages/Account";
@@ -42,6 +43,7 @@ const routes: Route[] = [
   ["/permissions", () => <Permissions />, true],
   ["/permissions/:name", (p) => <PermissionPage name={p.name as string} />, true],
   ["/ci-trust", () => <CITrust />, true],
+  ["/scim", () => <SCIM />, true],
   ["/tokens", () => <Tokens />],
   ["/security", () => <Security tab="overview" />],
   ["/security/:tab", (p) => <Security tab={p.tab as string} />],

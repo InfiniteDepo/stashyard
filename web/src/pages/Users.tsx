@@ -5,7 +5,7 @@ import { apiPath, api } from "../api";
 import { Badge } from "../chips";
 import { Await, Check, Empty, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
-import { relative } from "../format";
+import { date, relative } from "../format";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
 import type { Group, User } from "../types";
@@ -179,8 +179,16 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
   const [disabled, setDisabled] = useState(u.disabled);
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState<string>();
+  const [warnings, setWarnings] = useState<string[]>([]);
   const save = useAction(async () => {
-    await api.patch(apiPath`/users/${u.username}`, { displayName, email, admin, disabled });
+    const r = await api.patch<User & { warnings?: string[] }>(apiPath`/users/${u.username}`, {
+      displayName,
+      email,
+      admin,
+      disabled,
+    });
+    setWarnings(r.warnings ?? []);
+    setDisabled(r.disabled);
     setMsg("Saved.");
     reload();
   });
@@ -197,6 +205,10 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
     <Page title={u.username}>
       <Notice kind="error">{save.error || setPw.error || remove.error}</Notice>
       {msg && <Notice kind="success">{msg}</Notice>}
+      {warnings.map((w) => (
+        <Notice key={w}>{w}</Notice>
+      ))}
+      {u.scim && <SCIMStatus scim={u.scim} disabled={u.disabled} />}
       <p>
         {u.kind === "service" ? (
           <>
@@ -307,5 +319,29 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
         Delete {u.username}
       </button>
     </Page>
+  );
+}
+
+/** What the identity provider's SCIM client did to the user, and what enabling them does. */
+export function SCIMStatus({ scim, disabled }: { scim: NonNullable<User["scim"]>; disabled: boolean }) {
+  return (
+    <>
+      <p>
+        Provisioned by the identity provider {scim.provider} (SCIM) as {scim.userName}.
+        {scim.deletedAt
+          ? ` Deleted by the identity provider ${relative(scim.deletedAt)}: their API keys were revoked.`
+          : scim.disabledAt && disabled
+            ? ` Disabled by the identity provider ${relative(scim.disabledAt)}: enabling them here, or the identity provider setting them active again, enables them.`
+            : ""}
+      </p>
+      {scim.inactiveRequestedAt && disabled && (
+        <Notice>
+          The identity provider deactivated this user (SCIM active=false) on {date(scim.inactiveRequestedAt)},
+          while they were disabled here. Enabling them applies that deactivation instead: they stay disabled,
+          now by the identity provider, until it sets them active again. Enable them a second time to override
+          it. The only enabled administrator is always enabled.
+        </Notice>
+      )}
+    </>
   );
 }

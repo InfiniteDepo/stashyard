@@ -100,6 +100,10 @@ func adminExport(ctx context.Context, args []string, stdout, stderr io.Writer, l
 					"ownerGroup": "ownerGroup", "disabled": "disabled"}))
 				continue
 			}
+			if u["source"] != "local" && u["externalId"] == nil {
+				// Provisioned by SCIM and not signed in yet: SCIM provisions them on the other server too.
+				continue
+			}
 			p := pick(u, map[string]string{"username": "username", "displayName": "displayName", "email": "email",
 				"source": "source", "externalId": "externalId", "admin": "admin", "disabled": "disabled"})
 			if p["source"] == "local" {
@@ -124,7 +128,12 @@ func adminExport(ctx context.Context, args []string, stdout, stderr io.Writer, l
 			return err
 		}
 		for _, g := range groups {
-			delete(g, "ssoMembers") // set at each sign-in from the provider's claims
+			delete(g, "ssoMembers")  // set at each sign-in from the provider's claims
+			delete(g, "scimMembers") // set by the SCIM client
+			if l, ok := g["scim"].(map[string]any); ok {
+				// The link, without what the SCIM client set: the group is linked, not created, on import.
+				g["scim"] = map[string]any{"provider": l["provider"], "displayName": l["displayName"]}
+			}
 		}
 		if err := section("groups", groups); err != nil {
 			return err

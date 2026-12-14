@@ -32,6 +32,9 @@ const (
 	// objectScoped routes act on a real exception or exception request on the private repository, allowed per
 	// that repository: readable rows serve users who may read it; the others need scan-exception (admins here).
 	objectScoped = "object-scoped"
+	// scimOnly routes serve SCIM clients with a SCIM token only: every other credential, the administrator's
+	// included, is refused with 401 (the SCIM token's side is checked in TestSCIMAuthMatrix).
+	scimOnly = "scim"
 )
 
 // matrixRoute is one row of the matrix: the access class of a route, and the request that exercises it.
@@ -197,6 +200,31 @@ var routeMatrix = map[string]matrixRoute{
 		path: "/api/v1/vulnerabilities/exception-requests/{req2}/reject", note: "the reader made the request"},
 	"POST /api/v1/vulnerabilities/import":  {class: adminOnly},
 	"POST /api/v1/vulnerabilities/refresh": {class: adminOnly},
+	"GET /api/v1/scim/tokens":              {class: adminOnly},
+	"POST /api/v1/scim/tokens":             {class: adminOnly, body: `{"provider":"ghost"}`, note: "400: no such provider"},
+	"POST /api/v1/scim/tokens/{id}/rotate": {class: adminOnly},
+	"DELETE /api/v1/scim/tokens/{id}":      {class: adminOnly},
+	"PUT /api/v1/groups/{name}/scim":       {class: adminOnly, body: `{"provider":"ghost","displayName":"x"}`},
+	"DELETE /api/v1/groups/{name}/scim":    {class: adminOnly},
+
+	"GET /scim/v2/ServiceProviderConfig": {class: scimOnly},
+	"GET /scim/v2/ResourceTypes":         {class: scimOnly},
+	"GET /scim/v2/ResourceTypes/{id}":    {class: scimOnly, path: "/scim/v2/ResourceTypes/User"},
+	"GET /scim/v2/Schemas":               {class: scimOnly},
+	"GET /scim/v2/Schemas/{id}":          {class: scimOnly, path: "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User"},
+	"GET /scim/v2/Users":                 {class: scimOnly},
+	"POST /scim/v2/Users":                {class: scimOnly, body: `{"userName":"matrix-new@example.com"}`},
+	"GET /scim/v2/Users/{id}":            {class: scimOnly},
+	"PUT /scim/v2/Users/{id}":            {class: scimOnly, body: `{"userName":"matrix@example.com"}`},
+	"PATCH /scim/v2/Users/{id}":          {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"active","value":false}]}`},
+	"DELETE /scim/v2/Users/{id}":         {class: scimOnly},
+	"GET /scim/v2/Groups":                {class: scimOnly},
+	"POST /scim/v2/Groups":               {class: scimOnly, body: `{"displayName":"Matrix New"}`},
+	"GET /scim/v2/Groups/{id}":           {class: scimOnly},
+	"PUT /scim/v2/Groups/{id}":           {class: scimOnly, body: `{"displayName":"Matrix"}`},
+	"PATCH /scim/v2/Groups/{id}":         {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"displayName","value":"Matrix"}]}`},
+	"DELETE /scim/v2/Groups/{id}":        {class: scimOnly},
+	"/scim/":                             {class: scimOnly, path: "/scim/v2/Bulk"},
 
 	// The generic format registers its own routes (mounted under /generic).
 	"GET /{repo}/{path...}":    {class: repoRead, path: "/generic/priv/f.txt"},
@@ -479,6 +507,10 @@ func TestAuthMatrix(t *testing.T) {
 			refused(reader, 403)
 			check(deployer, path)
 			adminChecks = append(adminChecks, func() { check(adm, adminPath) })
+		case scimOnly:
+			for _, r := range []role{anon, nobody, reader, deployer, adm} {
+				refused(r, 401)
+			}
 		case repoManage, adminOnly:
 			refused(anon, 401)
 			refused(nobody, 403)

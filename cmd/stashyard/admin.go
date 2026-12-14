@@ -39,6 +39,13 @@ Commands (through the REST API, as the signed-in user or -token):
                                   Create a key, yours or a service account's; prints the secret once
   tokens rotate <id>              Replace a key's secret and renew its expiry; prints the new secret once
   tokens revoke <id>
+  scim tokens                     SCIM provisioning tokens (docs/how-to/scim.md)
+  scim create-token -provider <oidc|saml provider> [-name <n>]   Prints the secret once
+  scim rotate-token <id>          A new token for the same provider; the old one works until deleted
+  scim delete-token <id>
+  scim link-group <group> -provider <p> -display-name <SCIM displayName>   Let the provider's SCIM client manage
+                                  the members of an existing group
+  scim unlink-group <group>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
@@ -119,7 +126,8 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		pwStdin       = fs.Bool("password-stdin", false, "users create: read the password from stdin")
 		service       = fs.Bool("service", false, "users create: create a service account")
 		ownerGroup    = fs.String("owner-group", "", "users create: the group owning the service account")
-		displayName   = fs.String("display-name", "", "users create: display name")
+		displayName   = fs.String("display-name", "", "users create: display name; scim link-group: the SCIM group's displayName")
+		provider      = fs.String("provider", "", "scim create-token, scim link-group: the OIDC or SAML provider")
 		email         = fs.String("email", "", "users create: email address")
 		members       = fs.String("members", "", "groups put: comma-separated usernames")
 		externalNames = fs.String("external-names", "", "groups put: comma-separated SSO group names or ids")
@@ -129,7 +137,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip, or the Trivy DB's db.tar.gz")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
 		saName        = fs.String("service-account", "", "tokens list, tokens create: the service account whose keys to list or create")
-		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds")
+		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds; scim create-token: the token's name")
 		repoList      = fs.String("repositories", "", "tokens create: comma-separated repositories the key is limited to")
 		readOnly      = fs.Bool("read-only", false, "tokens create: the key can only read")
 		expiresIn     = fs.String("expires-in", "", "tokens create: lifetime, e.g. 90d; default: the server's")
@@ -289,6 +297,37 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		// Reuse config as code, which accepts YAML or JSON and creates or replaces.
 		doc := append([]byte("permissions:\n  - "), indentYAML(data)...)
 		return show("POST", "/api/v1/system/apply", doc)
+	case "scim tokens":
+		return show("GET", "/api/v1/scim/tokens", nil)
+	case "scim create-token":
+		if *provider == "" || fs.NArg() > 0 {
+			return errors.New("usage: stashyard admin scim create-token -provider <provider> [-name <name>]")
+		}
+		return show("POST", "/api/v1/scim/tokens", map[string]string{"provider": *provider, "name": *tokenName})
+	case "scim rotate-token", "scim delete-token":
+		id, err := arg()
+		if err != nil {
+			return err
+		}
+		if verb == "rotate-token" {
+			return show("POST", "/api/v1/scim/tokens/"+id+"/rotate", nil)
+		}
+		return show("DELETE", "/api/v1/scim/tokens/"+id, nil)
+	case "scim link-group":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		if *provider == "" || *displayName == "" {
+			return errors.New("scim link-group needs -provider and -display-name")
+		}
+		return show("PUT", "/api/v1/groups/"+name+"/scim", map[string]string{"provider": *provider, "displayName": *displayName})
+	case "scim unlink-group":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		return show("DELETE", "/api/v1/groups/"+name+"/scim", nil)
 	case "tokens list":
 		if *saName != "" {
 			if *owner != "" || *expiring != "" || *query != "" {

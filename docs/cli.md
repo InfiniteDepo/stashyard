@@ -136,6 +136,13 @@ Commands (through the REST API, as the signed-in user or -token):
                                   Create a key, yours or a service account's; prints the secret once
   tokens rotate <id>              Replace a key's secret and renew its expiry; prints the new secret once
   tokens revoke <id>
+  scim tokens                     SCIM provisioning tokens (docs/how-to/scim.md)
+  scim create-token -provider <oidc|saml provider> [-name <n>]   Prints the secret once
+  scim rotate-token <id>          A new token for the same provider; the old one works until deleted
+  scim delete-token <id>
+  scim link-group <group> -provider <p> -display-name <SCIM displayName>   Let the provider's SCIM client manage
+                                  the members of an existing group
+  scim unlink-group <group>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
@@ -189,7 +196,7 @@ $ stashyard admin users list -h
   -digest string
     	vuln exceptions create: artifact digest instead of a package
   -display-name string
-    	users create: display name
+    	users create: display name; scim link-group: the SCIM group's displayName
   -email string
     	users create: email address
   -expired
@@ -217,7 +224,7 @@ $ stashyard admin users list -h
   -members string
     	groups put: comma-separated usernames
   -name string
-    	tokens create: what uses the key, e.g. ci-builds
+    	tokens create: what uses the key, e.g. ci-builds; scim create-token: the token's name
   -never-expires
     	tokens create: a key that does not expire, if the policy allows it
   -owner string
@@ -232,6 +239,8 @@ $ stashyard admin users list -h
     	vuln sbom: only this artifact
   -prefix string
     	cleanup trash: only paths under this prefix
+  -provider string
+    	scim create-token, scim link-group: the OIDC or SAML provider
   -q string
     	tokens list: name contains
   -read-only

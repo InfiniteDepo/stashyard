@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 
@@ -100,21 +99,6 @@ func (a *api) getUser(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, u)
 }
 
-// keepsAnAdmin refuses changes that would leave no enabled admin, which only the bootstrap token could repair.
-func (a *api) keepsAnAdmin(ctx context.Context, u *iam.User, stillAdmin bool) error {
-	if !u.Admin || u.Disabled || stillAdmin {
-		return nil
-	}
-	n, err := a.IAM.CountAdmins(ctx)
-	if err != nil {
-		return err
-	}
-	if n <= 1 {
-		return fmt.Errorf("%w: %s is the last enabled admin", iam.ErrInvalid, u.Username)
-	}
-	return nil
-}
-
 func (a *api) updateUser(w http.ResponseWriter, r *http.Request) {
 	if !a.admin(w, r) {
 		return
@@ -130,12 +114,8 @@ func (a *api) updateUser(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	still := (p.Admin == nil || *p.Admin) && (p.Disabled == nil || !*p.Disabled)
-	if err := a.keepsAnAdmin(r.Context(), cur, still); err != nil {
-		a.fail(w, err)
-		return
-	}
-	u, err := a.IAM.UpdateUser(r.Context(), name, p)
+	// The store refuses to leave no enabled admin, under the lock SCIM's disables take too.
+	u, warnings, err := a.IAM.UpdateUserWithWarnings(r.Context(), name, p)
 	if err != nil {
 		a.fail(w, err)
 		return
@@ -151,8 +131,18 @@ func (a *api) updateUser(w http.ResponseWriter, r *http.Request) {
 	if p.Disabled != nil && *p.Disabled != cur.Disabled {
 		action = map[bool]string{true: "user.disable", false: "user.enable"}[*p.Disabled]
 	}
+	if len(warnings) > 0 {
+		details["warnings"] = warnings
+	}
 	a.audit(r, action, u.Username, details)
-	httpx.JSON(w, http.StatusOK, u)
+	httpx.JSON(w, http.StatusOK, userWithWarnings{User: u, Warnings: warnings})
+}
+
+// userWithWarnings is a user, and what the change that returns it should tell the admin: an enable that the
+// identity provider's deactivation (SCIM) turned into its disable, say.
+type userWithWarnings struct {
+	*iam.User
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (a *api) deleteUser(w http.ResponseWriter, r *http.Request) {
@@ -162,10 +152,7 @@ func (a *api) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	cur, err := a.IAM.GetUser(r.Context(), name)
 	if err == nil {
-		err = a.keepsAnAdmin(r.Context(), cur, false)
-	}
-	if err == nil {
-		err = a.IAM.DeleteUser(r.Context(), name)
+		err = a.IAM.DeleteUser(r.Context(), name) // refuses the last enabled admin
 	}
 	if err != nil {
 		a.fail(w, err)
