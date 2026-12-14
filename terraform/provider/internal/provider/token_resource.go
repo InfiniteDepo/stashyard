@@ -69,7 +69,10 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	desc := "An API key of the account the provider signs in with. "
 	importNote := "Import with the key's numeric id."
 	if r.serviceAccount {
-		desc = "An API key of a service account, which you manage as a member of its owner group (or as an admin). "
+		desc = "An API key of a service account, which you manage as a member of its owner group (or as an admin). " +
+			"Replacing the service account (a new `stashyard_user`) deletes its keys, which Terraform does not see until " +
+			"the next refresh: add `lifecycle { replace_triggered_by = [stashyard_user.<name>] }` so the key is replaced " +
+			"in the same apply. "
 		importNote = "Import with `<service account>/<id>`."
 	}
 	saAttr := schema.StringAttribute{MarkdownDescription: "The service account the key belongs to. Changing it replaces the key.",

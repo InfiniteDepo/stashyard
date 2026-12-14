@@ -584,6 +584,59 @@ resource "stashyard_api_token" "k" {
 	})
 }
 
+// The documented replace_triggered_by makes a new key in the apply that replaces its service account (which
+// deletes the account's keys).
+func TestAccServiceAccountReplaced(t *testing.T) {
+	g1, g2, sa := name("tf-rg1"), name("tf-rg2"), name("tf-rsa")
+	cfg := func(owner string) string {
+		return fmt.Sprintf(`
+resource "stashyard_group" "a" {
+  name = %q
+}
+resource "stashyard_group" "b" {
+  name = %q
+}
+resource "stashyard_user" "sa" {
+  username    = %q
+  kind        = "service"
+  owner_group = stashyard_group.%s.name
+}
+resource "stashyard_service_account_token" "k" {
+  service_account = stashyard_user.sa.username
+  name            = "ci"
+  lifecycle {
+    replace_triggered_by = [stashyard_user.sa]
+  }
+}`, g1, g2, sa, owner)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{Config: cfg("a")},
+			{Config: cfg("b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_user.sa", plancheck.ResourceActionReplace),
+					plancheck.ExpectResourceAction("stashyard_service_account_token.k", plancheck.ResourceActionReplace),
+				}},
+				Check: func(s *terraform.State) error {
+					// The new key exists and belongs to the new account.
+					id := s.RootModule().Resources["stashyard_service_account_token.k"].Primary.ID
+					tokens, err := testClient(t).ListTokens(context.Background(), sa)
+					if err != nil {
+						return err
+					}
+					for _, tk := range tokens {
+						if strconv.Itoa(deref(tk.Id)) == id {
+							return nil
+						}
+					}
+					return fmt.Errorf("key %s is not a key of the new %s", id, sa)
+				}},
+		},
+	})
+}
+
 func TestAccWebhook(t *testing.T) {
 	repo := name("tf-wh")
 	cfg := func(url, events, extra string) string {

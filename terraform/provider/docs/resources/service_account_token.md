@@ -3,23 +3,34 @@
 page_title: "stashyard_service_account_token Resource - Stashyard"
 subcategory: ""
 description: |-
-  An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change rotate_when on a schedule, for example with a time_rotating resource (hashicorp/time) whose rotation is shorter than expires_in. Import with <service account>/<id>. An imported key's secret stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
+  An API key of a service account, which you manage as a member of its owner group (or as an admin). Replacing the service account (a new stashyard_user) deletes its keys, which Terraform does not see until the next refresh: add lifecycle { replace_triggered_by = [stashyard_user.<name>] } so the key is replaced in the same apply. Keys cannot be changed: a change to anything but rotate_when replaces the key (a new key, then the old one is revoked). A change to rotate_when rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change rotate_when on a schedule, for example with a time_rotating resource (hashicorp/time) whose rotation is shorter than expires_in. Import with <service account>/<id>. An imported key's secret stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 ---
 
 # stashyard_service_account_token (Resource)
 
-An API key of a service account, which you manage as a member of its owner group (or as an admin). Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose rotation is shorter than `expires_in`. Import with `<service account>/<id>`. An imported key's `secret` stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
+An API key of a service account, which you manage as a member of its owner group (or as an admin). Replacing the service account (a new `stashyard_user`) deletes its keys, which Terraform does not see until the next refresh: add `lifecycle { replace_triggered_by = [stashyard_user.<name>] }` so the key is replaced in the same apply. Keys cannot be changed: a change to anything but `rotate_when` replaces the key (a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose rotation is shorter than `expires_in`. Import with `<service account>/<id>`. An imported key's `secret` stays empty. If the provider signs in with a limited key (some repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: manage keys with a username and password, or an unlimited key.
 
 ## Example Usage
 
 ```terraform
 # SPDX-License-Identifier: Apache-2.0
 
+resource "stashyard_user" "ci" {
+  username    = "ci-publisher"
+  kind        = "service"
+  owner_group = "platform"
+}
+
 resource "stashyard_service_account_token" "ci" {
-  service_account = "ci-publisher"
+  service_account = stashyard_user.ci.username
   name            = "github-actions"
   repositories    = ["npm-local"]
   expires_in      = "30d"
+
+  # A replaced service account loses its keys: make a new key in the same apply.
+  lifecycle {
+    replace_triggered_by = [stashyard_user.ci]
+  }
 }
 ```
 
