@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Two Stashyard sites for the cross-site replication HA tests (docs/replication.md, test/ha/twosite_test.go): site A
+# (two nodes behind a load balancer) and site B (one node), each with its own PostgreSQL, its own storage and its
+# own secrets key. The sites reach each other over the "wan" network only: site B pulls from site A's load balancer
+# (http://site-a-lb), site A from site B's node (http://site-b-1:8080), so cutting site A's load balancer off "wan"
+# partitions B from A while both sites keep their databases. Replication over plain http is allowed for the test.
+#
+#   docker build -t stashyard-twosite:dev .
+#   docker compose -p stashyard-twosite -f test/ha/twosite/docker-compose.twosite.yml up -d --wait
+#   go test -tags ha,twosite -count=1 -v -run TestTwoSite ./test/ha/...
+#   docker compose -p stashyard-twosite -f test/ha/twosite/docker-compose.twosite.yml down -v
+#
+# scripts/ha-twosite.sh does all of it, the mixed-version rolling upgrade included. Each node's image can be set on
+# its own (STASHYARD_TWOSITE_IMAGE_A1, _A2, _B1; all default to STASHYARD_TWOSITE_IMAGE, stashyard-twosite:dev), so
+# a test can start a site on an earlier release and replace its nodes one at a time.
+#
+# Not for production: the secrets below are well-known test values.
+name: stashyard-twosite
+
+x-node: &node
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/stashyard", "health"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+  environment: &node-env
+    STASHYARD_LOG_FORMAT: json
+    # Each site's storage is a volume over the image's non-root home (so it starts owned by that user), shared by
+    # the site's nodes.
+    STASHYARD_STORAGE_TYPE: filesystem
+    STASHYARD_STORAGE_PATH: /home/nonroot/data
+    STASHYARD_BOOTSTRAP_TOKEN: ${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
+    STASHYARD_SHUTDOWN_TIMEOUT: 5s
+    STASHYARD_OSV_URL: ""
+    STASHYARD_TRIVY_PATH: ""
+    # The sites talk plain http on the test network; quick pulls and retries keep the tests short.
+    STASHYARD_REPLICATION_ALLOW_INSECURE_HTTP: "true"
+    STASHYARD_REPLICATION_PULL_INTERVAL: 200ms
+    STASHYARD_REPLICATION_MAX_BACKOFF: 2s
+    STASHYARD_REPLICATION_STALL_AFTER: "2"
+    STASHYARD_REPLICATION_AUTO_RESYNC: "true"
+
+x-site-a-env: &site-a-env
+  <<: *node-env
+  STASHYARD_DATABASE_URL: postgres://stashyard:stashyard@site-a-pg:5432/stashyard?sslmode=disable
+  # Test-only key (base64 of 32 bytes), different from site B's.
+  STASHYARD_SECRETS_KEY: c2l0ZS1hLXRlc3Qta2V5LW5vdC1hLXNlY3JldCEhISE=
+  STASHYARD_PUBLIC_URL: http://site-a-lb
+
+services:
+  site-a-pg:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    environment: {POSTGRES_USER: stashyard, POSTGRES_PASSWORD: stashyard, POSTGRES_DB: stashyard}
+    volumes: [site-a-pg:/var/lib/postgresql/data]
+    networks: [site-a]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stashyard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  site-a-1:
+    <<: *node
+    image: ${STASHYARD_TWOSITE_IMAGE_A1:-${STASHYARD_TWOSITE_IMAGE:-stashyard-twosite:dev}}
+    depends_on: {site-a-pg: {condition: service_healthy}}
+    environment:
+      <<: *site-a-env
+      STASHYARD_NODE_ID: site-a-1
+    volumes: [site-a-data:/home/nonroot]
+    networks: [site-a, wan]
+    ports: ["127.0.0.1:${STASHYARD_TWOSITE_A1_PORT:-18101}:8080"]
+
+  site-a-2:
+    <<: *node
+    image: ${STASHYARD_TWOSITE_IMAGE_A2:-${STASHYARD_TWOSITE_IMAGE:-stashyard-twosite:dev}}
+    depends_on: {site-a-pg: {condition: service_healthy}}
+    environment:
+      <<: *site-a-env
+      STASHYARD_NODE_ID: site-a-2
+    volumes: [site-a-data:/home/nonroot]
+    networks: [site-a, wan]
+    ports: ["127.0.0.1:${STASHYARD_TWOSITE_A2_PORT:-18102}:8080"]
+
+  # Site A's address for site B: both of its nodes, so either can be killed.
+  site-a-lb:
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    volumes: [./nginx.conf:/etc/nginx/nginx.conf:ro]
+    networks: [site-a, wan]
+    ports: ["127.0.0.1:${STASHYARD_TWOSITE_A_PORT:-18100}:80"]
+    depends_on:
+      site-a-1: {condition: service_healthy}
+      site-a-2: {condition: service_healthy}
+
+  site-b-pg:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    environment: {POSTGRES_USER: stashyard, POSTGRES_PASSWORD: stashyard, POSTGRES_DB: stashyard}
+    volumes: [site-b-pg:/var/lib/postgresql/data]
+    networks: [site-b]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stashyard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  site-b-1:
+    <<: *node
+    image: ${STASHYARD_TWOSITE_IMAGE_B1:-${STASHYARD_TWOSITE_IMAGE:-stashyard-twosite:dev}}
+    depends_on: {site-b-pg: {condition: service_healthy}}
+    environment:
+      <<: *node-env
+      STASHYARD_NODE_ID: site-b-1
+      STASHYARD_DATABASE_URL: postgres://stashyard:stashyard@site-b-pg:5432/stashyard?sslmode=disable
+      STASHYARD_SECRETS_KEY: c2l0ZS1iLXRlc3Qta2V5LW5vdC1hLXNlY3JldCEhISE=
+      STASHYARD_PUBLIC_URL: http://site-b-1:8080
+    volumes: [site-b-data:/home/nonroot]
+    networks: [site-b, wan]
+    ports: ["127.0.0.1:${STASHYARD_TWOSITE_B1_PORT:-18111}:8080"]
+
+networks:
+  site-a:
+  site-b:
+  wan:
+
+volumes:
+  site-a-pg:
+  site-a-data:
+  site-b-pg:
+  site-b-data:
