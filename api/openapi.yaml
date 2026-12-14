@@ -39,6 +39,10 @@ info:
     locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), Ansible collections through the Galaxy API at
     `/ansible/<repository>/` (docs/formats/ansible.md), and Vagrant boxes through the Vagrant Cloud API at
     `/vagrant/<repository>` (docs/formats/vagrant.md).
+
+    Identity providers provision users and groups through SCIM 2.0 (RFC 7643, RFC 7644) at `/scim/v2`, outside
+    this API too (docs/how-to/scim.md). Only a SCIM token (`syscim_...`, created with
+    `POST /api/v1/scim/tokens`) is accepted there, and a SCIM token is accepted nowhere else.
 servers:
   - url: http://localhost:8080
 security:
@@ -695,6 +699,82 @@ paths:
       responses:
         "204": {description: Deleted}
         "409": {$ref: "#/components/responses/Error"}
+  /api/v1/groups/{name}/scim:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    put:
+      summary: Map a group to a SCIM group of a provider, by the SCIM group's displayName (admin)
+      description: |
+        SCIM provisioning (docs/how-to/scim.md) never adopts an existing group by its name: a SCIM group whose
+        displayName matches no mapped group is created as a new group. Map an existing group first to have the
+        identity provider manage its SCIM members. The group's own members, SSO members and settings stay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, displayName]
+              properties:
+                provider: {type: string, description: An OIDC or SAML provider of the server}
+                displayName: {type: string, description: "The SCIM group's displayName, compared case-insensitively"}
+      responses:
+        "200": {description: Mapped, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Remove a group's SCIM mapping (admin); its SCIM members are removed from it
+      responses:
+        "200": {description: Unmapped, content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/scim/tokens:
+    get:
+      summary: List SCIM tokens (admin); secrets are never shown
+      responses:
+        "200":
+          description: SCIM tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens: {type: array, items: {$ref: "#/components/schemas/SCIMToken"}}
+    post:
+      summary: Create a SCIM token for an OIDC or SAML provider (admin); the secret is returned only once
+      description: |
+        A SCIM token authenticates an identity provider's SCIM client at `/scim/v2` (docs/how-to/scim.md) and is
+        accepted nowhere else. It acts on the users and groups of its provider only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider]
+              properties:
+                provider: {type: string}
+                name: {type: string, description: "A label; default: the provider's name"}
+      responses:
+        "201": {$ref: "#/components/responses/CreatedSCIMToken"}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/v1/scim/tokens/{id}/rotate:
+    post:
+      summary: Create a new token for the same provider (admin); the old one works until it is deleted
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "201": {$ref: "#/components/responses/CreatedSCIMToken"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/scim/tokens/{id}:
+    delete:
+      summary: Delete a SCIM token (admin); it stops working at once
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "204": {description: Deleted}
+        "404": {$ref: "#/components/responses/Error"}
   /api/v1/permissions:
     get:
       summary: List permission targets (admin)
@@ -1882,6 +1962,16 @@ components:
       name: stashyard_session
       description: "The portal's session cookie, stashyard_session. Requests that change state also need the header X-Stashyard-Request: 1."
   responses:
+    CreatedSCIMToken:
+      description: The token, with its secret (shown only once)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: "#/components/schemas/SCIMToken"}
+              - type: object
+                properties:
+                  secret: {type: string, description: "syscim_..., for the identity provider's SCIM settings"}
     Setting:
       description: The setting after the change
       content:
@@ -2557,8 +2647,28 @@ components:
         lastLoginAt: {type: string, format: date-time}
         idpConfirmedAt: {type: string, format: date-time, description: When the identity provider last vouched for an SSO or LDAP user}
         idpRejectedAt: {type: string, format: date-time, description: Set when the provider refused the user's token; their API keys stop until they sign in again}
+        scim:
+          type: object
+          readOnly: true
+          description: Set for users SCIM provisioning manages (docs/how-to/scim.md)
+          properties:
+            provider: {type: string}
+            userName: {type: string, description: "The SCIM userName as the identity provider sent it; the username is its lowercase form"}
+            externalId: {type: string}
+            disabledAt: {type: string, format: date-time, description: "When SCIM set active=false; configuration as code does not enable the user again"}
+            deletedAt: {type: string, format: date-time, description: "When SCIM deleted the user: keys and sessions were revoked and the account kept, disabled"}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+    SCIMToken:
+      type: object
+      properties:
+        id: {type: integer}
+        provider: {type: string, description: The OIDC or SAML provider whose users and groups the token manages}
+        name: {type: string}
+        hint: {type: string, description: First characters of the secret}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        lastUsedAt: {type: string, format: date-time}
     Group:
       type: object
       required: [name]
@@ -2568,6 +2678,16 @@ components:
         externalNames: {type: array, items: {type: string}, description: SSO group names or ids mapped to this group}
         members: {type: array, items: {type: string}}
         ssoMembers: {type: array, items: {type: string}, readOnly: true}
+        scimMembers: {type: array, items: {type: string}, readOnly: true, description: Members the SCIM group gives}
+        scim:
+          type: object
+          readOnly: true
+          description: "The SCIM group this group is mapped to (PUT /api/v1/groups/{name}/scim), or that created it"
+          properties:
+            provider: {type: string}
+            displayName: {type: string}
+            externalId: {type: string}
+            created: {type: boolean, description: "SCIM created the group: it owns the group's name and description"}
         tokenMaxLifetime: {type: string, example: 30d, description: "Maximum API key lifetime for members; the largest of a user's groups wins over the global value"}
         tokenDefaultLifetime: {type: string, example: 7d, description: "Lifetime of members' keys created without an expiry; the largest of a user's groups wins over the global value, capped at the user's maximum"}
         createdAt: {type: string, format: date-time, readOnly: true}
@@ -2601,6 +2721,7 @@ components:
         readOnly: {type: boolean}
         origin: {type: string, enum: [api, ci]}
         expiresAt: {type: [string, "null"], format: date-time}
+        disabledAt: {type: string, format: date-time, description: "Set while SCIM has the owner disabled (active=false); the key is revoked if it stays disabled for auth.scim.revokeDisabledAfter"}
         createdAt: {type: string, format: date-time}
         lastUsedAt: {type: string, format: date-time}
         lastUsedIP: {type: string}
