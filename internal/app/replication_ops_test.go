@@ -4,6 +4,8 @@ package app_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -387,8 +389,20 @@ func TestReplicationDemoteListsNeverHeld(t *testing.T) {
 	mustDo(t, 200, "PUT", r+"/api/v1/repositories/files/legal-hold?path=held.txt", "", admin)
 	mustDo(t, 201, "PUT", h+"/generic/files/held.txt", "h2", admin)
 	waitReplica(t, r, "files", "the change behind the hold is parked", func(s replicaOpsStatus) bool { return s.OpenDivergence >= 2 })
+	// An administrator kept the replica's version of k.txt over the home's: resolved, not open, yet the home's
+	// version there was never held at the replica either.
+	// (Made here by hand: the home holds k1 there, the digest the entry names, so the path stays kept.)
+	mustDo(t, 201, "PUT", h+"/generic/files/k.txt", "k1", admin)
+	waitBody(t, r+"/generic/files/k.txt", 200, "k1")
+	sum := sha256.Sum256([]byte("k1"))
+	if _, err := replica.app.Pool.Exec(context.Background(), `INSERT INTO replication_divergence
+			(repository_id, path, reason, home_digest, local_digest, resolution, resolved_at, resolved_by)
+		SELECT id, 'k.txt', 'digest_mismatch', $1, 'sha256:01', 'replica', now(), 'admin'
+		FROM repositories WHERE name = 'files'`, "sha256:"+hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
 
-	// A planned switchover: nothing after the fence is missing, yet two paths never reached the new home as here.
+	// A planned switchover: nothing after the fence is missing, yet three paths never reached the new home as here.
 	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
 	waitReplica(t, r, "files", "promotable", func(s replicaOpsStatus) bool { return s.Promotable })
 	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/files/promote", "{}", admin)
@@ -396,8 +410,8 @@ func TestReplicationDemoteListsNeverHeld(t *testing.T) {
 	pairBack(t, h, r)
 	var demoted struct{ Unreplicated int64 }
 	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr"}`, admin).json(t, &demoted)
-	if demoted.Unreplicated != 2 {
-		t.Errorf("listed %d paths, want 2 (held.txt, skip/s.txt)", demoted.Unreplicated)
+	if demoted.Unreplicated != 3 {
+		t.Errorf("listed %d paths, want 3 (held.txt, k.txt, skip/s.txt)", demoted.Unreplicated)
 	}
 	waitBody(t, h+"/generic/files/a.txt", 200, "a2")
 	waitReplica(t, h, "files", "live", func(s replicaOpsStatus) bool { return s.State == "live" })
@@ -410,9 +424,14 @@ func TestReplicationDemoteListsNeverHeld(t *testing.T) {
 		}
 	}
 	for _, e := range divergence(t, h, "repository=files") {
-		if e.Reason != "unreplicated" || (e.Path != "held.txt" && e.Path != "skip/s.txt") {
+		if e.Reason != "unreplicated" || (e.Path != "held.txt" && e.Path != "skip/s.txt" && e.Path != "k.txt") {
 			t.Errorf("unexpected divergence %+v", e)
 		}
+	}
+	var neverHeld string
+	if err := home.app.Pool.QueryRow(context.Background(), `SELECT d.details->>'neverHeld' FROM replication_divergence d
+		JOIN repositories r ON r.id = d.repository_id WHERE r.name = 'files' AND d.path = 'k.txt'`).Scan(&neverHeld); err != nil || neverHeld != "kept" {
+		t.Errorf("k.txt listed as never held = %q %v", neverHeld, err)
 	}
 }
 

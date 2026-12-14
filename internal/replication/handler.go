@@ -182,12 +182,13 @@ type RepositoryDoc struct {
 }
 
 // Promoted describes what a replica promoted to be its repository's home did not hold of the old home's: the paths
-// outside the include and exclude patterns it replicated with, and the paths whose changes it had parked (open
-// divergence). The old home, demoted, lists its own artifacts there as divergence rather than converging them.
+// outside the include and exclude patterns it replicated with, the paths whose changes it had parked (open
+// divergence), and the paths where an administrator had kept its version over the home's. The old home, demoted, lists its own artifacts there as divergence rather than converging them.
 type Promoted struct {
 	Include []string  `json:"include,omitempty"`
 	Exclude []string  `json:"exclude,omitempty"`
 	Parked  []string  `json:"parked,omitempty"`
+	Kept    []string  `json:"kept,omitempty"`
 	At      time.Time `json:"at"`
 }
 

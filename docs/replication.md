@@ -208,8 +208,9 @@ stashyard admin replication demote libs-release -peer dr-west
 
 Demotion lists every write of the old home that the new home never acknowledged as divergence (`unreplicated`), and
 every artifact the new home never held as the old home had it while it was a replica: paths outside the include and
-exclude patterns it replicated with, and paths whose changes it had parked (behind a hold placed there, a release, or
-content that did not verify). After a planned switchover of a replica that replicated everything and parked nothing,
+exclude patterns it replicated with, paths whose changes it had parked (behind a hold placed there, a release, or
+content that did not verify), and paths where an administrator had kept its own version over the old home's
+(resolved as `replica`). After a planned switchover of a replica that replicated everything and parked nothing,
 there is none. The old home's own replicas at other sites must then be pointed at the new home
 (update their `local.replica.peer`), as the old one no longer writes the feed for them.
 

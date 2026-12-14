@@ -2435,12 +2435,13 @@ paths:
                         type: object
                         description: |
                           Set if the repository here was a replica promoted to be the home: what it did not hold of its
-                          old home then. The old home, demoted, lists its own artifacts at the parked paths and outside
+                          old home then. The old home, demoted, lists its own artifacts at the parked and kept paths and outside
                           the patterns as divergence instead of converging them.
                         properties:
                           include: {type: array, items: {type: string}, description: "The include patterns it replicated with"}
                           exclude: {type: array, items: {type: string}, description: "The exclude patterns it replicated with"}
                           parked: {type: array, items: {type: string}, description: "Paths with open divergence when it was promoted"}
+                          kept: {type: array, items: {type: string}, description: "Paths where it kept its own version over the old home's (divergence resolved as replica)"}
                           at: {type: string, format: date-time}
         "400": {$ref: "#/components/responses/ReplicationError"}
         "401": {$ref: "#/components/responses/ReplicationError"}

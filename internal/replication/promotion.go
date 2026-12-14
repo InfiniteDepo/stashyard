@@ -380,7 +380,7 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 	}
 	// What the replica did not hold of its home: the old home, demoted, lists its artifacts there.
 	rc := old.Local.Replica
-	promotedInfo := Promoted{Include: rc.Include, Exclude: rc.Exclude, Parked: []string{}}
+	promotedInfo := Promoted{Include: rc.Include, Exclude: rc.Exclude}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT path FROM replication_divergence
 		WHERE repository_id = $1 AND resolved_at IS NULL ORDER BY path`, id)
 	if err != nil {
@@ -388,6 +388,22 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 	}
 	if promotedInfo.Parked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return err
+	}
+	// The paths whose version here an administrator kept over the home's (divergence resolved as "replica", while
+	// the home has not changed them since): the old home's version there was never held here either.
+	rows, err = tx.Query(ctx, `SELECT DISTINCT path FROM replication_divergence
+		WHERE repository_id = $1 AND resolution = 'replica' AND NOT details ? 'superseded' ORDER BY path`, id)
+	if err != nil {
+		return err
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, path := range kept {
+		if !slices.Contains(promotedInfo.Parked, path) {
+			promotedInfo.Kept = append(promotedInfo.Kept, path)
+		}
 	}
 	var tell any
 	if p.tell != nil {
@@ -398,11 +414,11 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 			replication_fenced_for = NULL, replication_superseded_epoch = NULL, replication_pending_epoch = NULL, replication_pending_peer = NULL,
 			replication_pending_at = NULL,
 			replication_promoted = jsonb_build_object('include', $3::jsonb, 'exclude', $4::jsonb, 'parked', $5::jsonb,
-				'at', now()) || CASE WHEN $6::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('tell', $6::jsonb) END,
+				'kept', $7::jsonb, 'at', now()) || CASE WHEN $6::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('tell', $6::jsonb) END,
 			replication_epoch = greatest(r.replication_epoch,
 				coalesce((SELECT x.home_epoch FROM replication_replicas x WHERE x.repository_id = r.id), 0), $2) + 1
 		WHERE r.id = $1 RETURNING r.replication_epoch`, id, p.seen, jsonList(promotedInfo.Include),
-		jsonList(promotedInfo.Exclude), jsonList(promotedInfo.Parked), tell).Scan(&p.epoch)
+		jsonList(promotedInfo.Exclude), jsonList(promotedInfo.Parked), tell, jsonList(promotedInfo.Kept)).Scan(&p.epoch)
 	if err != nil {
 		return err
 	}
@@ -507,32 +523,39 @@ func newHomeCursor(ctx context.Context, q dbq, name, peer string, force bool) (s
 }
 
 // listNeverHeld lists, at a home being demoted (repository id) in tx, its artifacts the new home never held as this
-// site had them, by what the new home reported of its promotion: paths outside the patterns it replicated with, and
-// paths whose changes it had parked. Each is listed as unreplicated divergence, unless listed already; paths the
+// site had them, by what the new home reported of its promotion: paths outside the patterns it replicated with, paths
+// whose changes it had parked, and paths where an administrator kept its own version over this site's. Each is listed as unreplicated divergence, unless listed already; paths the
 // replica this site becomes leaves out (rc's patterns) are left as they are anyway. It returns how many it listed.
 func (s *Service) listNeverHeld(ctx context.Context, tx pgx.Tx, id int64, p *Promoted, rc *repo.Replica) (int64, error) {
-	parked := map[string]bool{}
+	// The reason each listed path was not held: parked or kept; "filtered" for the paths outside the patterns.
+	held := map[string]string{}
 	for _, path := range p.Parked {
-		parked[path] = true
+		held[path] = "parked"
 	}
+	for _, path := range p.Kept {
+		if held[path] == "" {
+			held[path] = "kept"
+		}
+	}
+	paths := append(slices.Clone(p.Parked), p.Kept...)
 	type entry struct{ path, digest string }
 	var list []entry
-	// Without patterns, only the parked paths are looked at, not every artifact.
+	// Without patterns, only the parked and kept paths are looked at, not every artifact.
 	filtered := len(p.Include) > 0 || len(p.Exclude) > 0
-	if !filtered && len(p.Parked) == 0 {
+	if !filtered && len(paths) == 0 {
 		return 0, nil
 	}
 	rows, err := tx.Query(ctx, `SELECT a.path, a.blob_digest FROM artifacts a WHERE a.repository_id = $1
 		AND ($3 OR a.path = ANY($4))
 		AND NOT EXISTS (SELECT 1 FROM replication_divergence d WHERE d.repository_id = a.repository_id
 			AND d.path = a.path AND d.reason = $2 AND d.resolved_at IS NULL)
-		ORDER BY a.path`, id, DivergenceUnreplicated, filtered, p.Parked)
+		ORDER BY a.path`, id, DivergenceUnreplicated, filtered, paths)
 	if err != nil {
 		return 0, err
 	}
 	var e entry
 	if _, err := pgx.ForEachRow(rows, []any{&e.path, &e.digest}, func() error {
-		if wanted(rc.Include, rc.Exclude, e.path) && (parked[e.path] || !wanted(p.Include, p.Exclude, e.path)) {
+		if wanted(rc.Include, rc.Exclude, e.path) && (held[e.path] != "" || !wanted(p.Include, p.Exclude, e.path)) {
 			list = append(list, e)
 		}
 		return nil
@@ -540,8 +563,8 @@ func (s *Service) listNeverHeld(ctx context.Context, tx pgx.Tx, id int64, p *Pro
 		return 0, err
 	}
 	for _, e := range list {
-		reason := "parked"
-		if !parked[e.path] {
+		reason := held[e.path]
+		if reason == "" {
 			reason = "filtered"
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, local_digest, details)

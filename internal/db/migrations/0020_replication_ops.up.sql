@@ -17,8 +17,10 @@
 -- enough. replication_fenced_for is the peer a home was fenced for: the only one whose tells it takes.
 --
 -- repositories.replication_promoted is set when a replica is promoted: the include and exclude patterns it replicated
--- with, and the paths whose changes it had parked (divergence still open). The old home, when it is demoted, lists its
--- artifacts at those paths, and outside those patterns, as divergence: the new home never had its versions of them.
+-- with, the paths whose changes it had parked (divergence still open), and the paths where it kept its own version
+-- (resolved as replica). The old home, when it is demoted, lists its artifacts at those paths, and outside those
+-- patterns, as divergence: the new home never had its versions of them. Until its old home confirms the promotion,
+-- it also holds the promotion as the old home was told of it (tell).
 --
 -- resolution records how an administrator resolved a divergence entry: home (the home's version was taken), replica
 -- (the replica's version was kept: the path is not converged again while the home holds home_digest), or discarded.
