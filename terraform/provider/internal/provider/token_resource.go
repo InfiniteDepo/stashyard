@@ -286,7 +286,8 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 
 // expirySkew is how long after its expires_at a key counts as expired here: the server judges expiry by its own
 // clock, and a key replaced while the server still takes it would be revoked early by a client clock running ahead.
-const expirySkew = 5 * time.Minute
+// A variable for the acceptance tests, which cannot wait that long.
+var expirySkew = 5 * time.Minute
 
 // expired reports whether now is more than expirySkew past an RFC 3339 expires_at. Empty (no expiry) is not
 // expired.

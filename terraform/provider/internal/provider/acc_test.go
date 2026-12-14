@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -925,13 +924,17 @@ resource "stashyard_vulnerability_exception" "underscore" {
 	})
 }
 
-// An expired key is replaced by the next apply, which revokes it. An expired exception fails the plan until its
-// expires_at moves to the future, which replaces it and deletes the expired one.
+// An expired key is replaced by the next apply, which revokes it. An expired exception warns and plans no change
+// until its expires_at moves to the future, which replaces it and deletes the expired one.
 func TestAccExpiry(t *testing.T) {
 	if os.Getenv(resource.EnvTfAcc) == "" {
 		t.Skip("acceptance test (TF_ACC)")
 	}
 	preCheck(t)
+	// The provider runs in this process: a key counts as expired at once, not five minutes after its expiry.
+	skew := expirySkew
+	expirySkew = 0
+	t.Cleanup(func() { expirySkew = skew })
 	ctx := context.Background()
 	admin := testClient(t)
 	repo, key := name("tf-expiry"), name("tf-expiring")
@@ -971,24 +974,34 @@ resource "stashyard_vulnerability_exception" "e" {
 				ImportStateId: strconv.Itoa(oldKey)},
 			{Config: cfg(soon.Format(time.RFC3339)), ResourceName: "stashyard_vulnerability_exception.e", ImportState: true,
 				ImportStatePersist: true, ImportStateId: strconv.FormatInt(oldEx, 10)},
+			// Both expired: the key is replaced (and revoked); the exception, whose expires_at is in the past, is not.
 			{PreConfig: func() { time.Sleep(time.Until(soon) + time.Second) },
-				Config:      cfg(soon.Format(time.RFC3339)),
-				ExpectError: regexp.MustCompile(`expired at`)},
-			{Config: cfg(later),
+				Config: cfg(soon.Format(time.RFC3339)),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("stashyard_api_token.k", plancheck.ResourceActionReplace),
+					plancheck.ExpectResourceAction("stashyard_vulnerability_exception.e", plancheck.ResourceActionNoop),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_vulnerability_exception.e", "expired", "true"),
+					func(*terraform.State) error {
+						tokens, err := admin.ListTokens(ctx, "")
+						if err != nil {
+							return err
+						}
+						for _, tk := range tokens {
+							if deref(tk.Id) == oldKey {
+								return fmt.Errorf("the expired key %d was not revoked", oldKey)
+							}
+						}
+						return nil
+					},
+				)},
+			{Config: cfg(later),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_api_token.k", plancheck.ResourceActionNoop),
 					plancheck.ExpectResourceAction("stashyard_vulnerability_exception.e", plancheck.ResourceActionReplace),
 				}},
 				Check: func(*terraform.State) error {
-					tokens, err := admin.ListTokens(ctx, "")
-					if err != nil {
-						return err
-					}
-					for _, tk := range tokens {
-						if deref(tk.Id) == oldKey {
-							return fmt.Errorf("the expired key %d was not revoked", oldKey)
-						}
-					}
 					if _, err := admin.GetException(ctx, oldEx); !client.IsNotFound(err) {
 						return fmt.Errorf("the expired exception %d was not deleted: %w", oldEx, err)
 					}
