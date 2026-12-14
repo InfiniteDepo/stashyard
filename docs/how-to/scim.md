@@ -75,7 +75,8 @@ email-style user names such as `ada.lovelace+ops@example.com` work as they are.
 
 The service provider configuration (`/scim/v2/ServiceProviderConfig`) advertises what is supported: `PATCH`,
 filters of the form `attribute eq "value"` joined with `and` (on `userName`, `externalId` and `id` for users;
-`displayName`, `externalId` and `id` for groups), and pagination with `startIndex` and `count` (at most 1000 per
+`displayName`, `externalId` and `id` for groups; at most 10 comparisons and 1 KiB, else `400 invalidFilter`), and
+pagination with `startIndex` and `count` (at most 1000 per
 page). Bulk requests, sorting, ETags and password changes are not. Stashyard accepts the forms Entra ID and Okta
 send besides the RFC's: operation names in any case, booleans as the strings `"True"` and `"False"`, operations
 without a path whose value is an object, `members[value eq "<id>"]` paths, `emails[type eq "work"].value`, and

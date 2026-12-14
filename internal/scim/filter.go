@@ -25,12 +25,22 @@ func attrName(a string) string {
 	return strings.ToLower(a)
 }
 
+// Limits of a filter: identity providers send one or two comparisons. Longer filters only cost queries.
+const (
+	maxFilterBytes = 1024
+	maxFilterConds = 10
+)
+
 // parseFilter parses the filters Stashyard supports: one or more `attribute eq "value"` comparisons joined with
 // `and` (RFC 7644 §3.4.2.2), which is what identity providers send to find a resource before creating it. allowed
-// lists the attributes (lowercased) that may be compared. Anything else is an invalidFilter error.
+// lists the attributes (lowercased) that may be compared. Anything else, or a filter longer than maxFilterBytes or
+// with more than maxFilterConds comparisons, is an invalidFilter error.
 func parseFilter(f string, allowed ...string) ([]iam.SCIMCond, error) {
 	bad := func(format string, args ...any) error {
 		return &iam.SCIMError{Status: 400, Type: "invalidFilter", Detail: fmt.Sprintf(format, args...)}
+	}
+	if len(f) > maxFilterBytes {
+		return nil, bad("the filter is longer than %d bytes", maxFilterBytes)
 	}
 	var conds []iam.SCIMCond
 	rest := strings.TrimSpace(f)
@@ -54,6 +64,9 @@ func parseFilter(f string, allowed ...string) ([]iam.SCIMCond, error) {
 		}
 		if !found {
 			return nil, bad("filtering on %q is not supported; use %s", attr, strings.Join(allowed, ", "))
+		}
+		if len(conds) == maxFilterConds {
+			return nil, bad("the filter has more than %d comparisons", maxFilterConds)
 		}
 		conds = append(conds, iam.SCIMCond{Attr: a, Value: value})
 		rest = strings.TrimSpace(after)

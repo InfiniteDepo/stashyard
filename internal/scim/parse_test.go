@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/infinitedepo/stashyard/internal/iam"
@@ -39,6 +41,11 @@ func TestParseFilter(t *testing.T) {
 		{in: `userName eq "a\n"`, bad: true},
 		{in: `userName pr`, bad: true},
 		{in: ``, bad: true},
+		// Ten comparisons and 1 KiB at most.
+		{in: strings.Repeat(`id eq "1" and `, 9) + `id eq "1"`, want: slices.Repeat([]iam.SCIMCond{{Attr: "id", Value: "1"}}, 10)},
+		{in: strings.Repeat(`id eq "1" and `, 10) + `id eq "1"`, bad: true},
+		{in: `userName eq "` + strings.Repeat("a", 1010) + `"`, want: []iam.SCIMCond{{Attr: "username", Value: strings.Repeat("a", 1010)}}},
+		{in: `userName eq "` + strings.Repeat("a", 1011) + `"`, bad: true},
 	} {
 		got, err := parseFilter(tc.in, "username", "externalid", "id")
 		if tc.bad {
