@@ -143,7 +143,9 @@ webhooks:                         # deliveries of repository events to webhooks 
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
-  attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS
+  attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS: tries after failures other than rate limits
+  rateLimitWait: 2m               # STASHYARD_REMOTE_RATE_LIMIT_WAIT: how long to retry an upstream answering 429/503
+                                  # before the client gets a 503 with Retry-After; a remote's rateLimitWait overrides it
   maxLFSObjectSize: 107374182400   # STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE: bytes (100 GiB); caps a Git LFS object from an upstream
 vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities.md)
   policy:                         # global policy; repositories override parts of it; editable at run time
@@ -202,6 +204,14 @@ its derivation key, and a node whose derivation key differs refuses to start, na
 another derivation key then refuses again). A master key given as `derivationKey` is still
 accepted, with a warning.
 
+Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
+
+OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
+when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
+[observability](observability.md).
+
+## Remote repositories
+
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
 credentials to another host, and never to another host that is not a public address (loopback, private,
 link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
@@ -210,11 +220,30 @@ at its own network. A redirect to an internal address is still followed when it 
 an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
 
-Remote repositories retry an upstream that answers `429` or `5xx` (up to `remote.attempts` tries, with backoff
-that honours `Retry-After`). Some upstreams answer a rate-limited client with `200` and an error page instead of the
-file: Maven Central sends `Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic treats
-these answers like a `429` (retried, never cached, a `502` if every try gets one) and counts them in
-`stashyard_upstream_error_pages_total`:
+### Upstream rate limits
+
+Remote repositories retry an upstream that answers `5xx` or fails to connect up to `remote.attempts` tries, with
+backoff. A `429 Too Many Requests` or `503 Service Unavailable` is a rate limit instead: it is retried for as long as
+the rate-limit wait allows: the repository's own `remote.rateLimitWait` (API, portal or config as code), or else
+this file's `remote.rateLimitWait` (2 minutes by default). Each retry comes after the wait its `Retry-After`
+asks for (seconds or an HTTP date) or, without one, after an exponential backoff with jitter (1s, 2s, 4s ... up to
+30s). The backoff is kept per upstream host and shared by every request on the node: while a host backs off, new
+requests to it wait for the end of the backoff instead of asking it, then one goes first and the others follow once
+it gets through. A caller that disconnects stops waiting at once.
+
+When the upstream asks for longer than the time left (a `Retry-After` past it, or a backoff that would end after
+it), the request fails at once with `503 Service Unavailable` and a `Retry-After` of the time the upstream still
+asks for, so clients back off too; the message names no upstream detail. A request that arrives while the host
+backs off for longer than it may wait fails the same way at once, without asking the host. A `Retry-After` over an
+hour counts as an hour. Nodes waiting for another node's fetch of the same file get
+its rate limit too. Rate-limit answers are counted in `stashyard_upstream_rate_limited_total` by host. Clients'
+own timeouts should allow for the wait: Gradle's and pip's defaults (30s and 15s) are shorter than it, while Maven's,
+npm's and most others' are longer.
+
+Some upstreams answer a rate-limited client with `200` and an error page instead of the file: Maven Central sends
+`Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic treats these answers like a
+`429` (retried as above, never cached, a `503` with `Retry-After` if the rate limit outlasts the wait) and counts
+them in `stashyard_upstream_error_pages_total`:
 
 - a body that starts with a known rate-limit text (today Maven Central's), or, for a binary archive or a checksum
   file, holds one in its first 4 KiB (a `.pom` or other document that merely mentions the text is left alone);
@@ -234,12 +263,6 @@ container, Composer dists, CocoaPods sources, Terraform modules) rely on the heu
 When nodes of a cluster ask for the same uncached file at once, one fetches it and the others wait; if that fetch
 fails (an upstream `404`, say), the waiting callers on every node get its result instead of asking the upstream
 again. Failures are not cached: the next request tries again.
-
-Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
-
-OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
-when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
-[observability](observability.md).
 
 ## Users, API keys and permissions
 

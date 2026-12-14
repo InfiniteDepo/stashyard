@@ -253,6 +253,13 @@ describe("repository form", () => {
     };
     const d = draftOf(gocache);
     expect([d.fileHosts, d.sumdbKeys]).toEqual(["sum.example.org", key]);
+    expect(d.rateLimitWait).toBe("");
+    expect(repositoryOf({ ...d, rateLimitWait: " 5m " }, gocache).remote?.rateLimitWait).toBe("5m");
+    const limited = {
+      ...gocache,
+      remote: { url: "https://proxy.example.org/", offline: false, rateLimitWait: "5m0s" },
+    };
+    expect(draftOf(limited).rateLimitWait).toBe("5m0s");
     expect(repositoryOf({ ...d, offline: true }, gocache).remote).toEqual({
       ...gocache.remote,
       offline: true,

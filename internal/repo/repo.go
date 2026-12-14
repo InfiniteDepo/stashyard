@@ -157,6 +157,9 @@ type RemoteConfig struct {
 	MetadataTTL Duration `json:"metadataTTL,omitempty"`
 	// Timeout bounds connecting to the upstream and waiting for its response headers.
 	Timeout Duration `json:"timeout,omitempty"`
+	// RateLimitWait is how long a download keeps retrying an upstream that rate limits it (429 or 503) before the
+	// client gets a 503 with Retry-After. Zero means the server's remote.rateLimitWait.
+	RateLimitWait Duration `json:"rateLimitWait,omitempty"`
 	// Include and Exclude are path patterns (see internal/pathmatch). A path is fetched only if it matches an
 	// Include pattern (or Include is empty) and no Exclude pattern.
 	Include []string `json:"include,omitempty"`
@@ -378,7 +381,7 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		if u.User != nil {
 			return invalid("put upstream credentials in remote.username and remote.password, not in the URL")
 		}
-		if r.Remote.MetadataTTL < 0 || r.Remote.Timeout < 0 {
+		if r.Remote.MetadataTTL < 0 || r.Remote.Timeout < 0 || r.Remote.RateLimitWait < 0 {
 			return invalid("remote durations must not be negative")
 		}
 		for _, h := range r.Remote.FileHosts {
@@ -455,6 +458,7 @@ type storedRemote struct {
 	Offline        bool       `json:"offline,omitempty"`
 	MetadataTTL    Duration   `json:"metadataTTL,omitempty"`
 	Timeout        Duration   `json:"timeout,omitempty"`
+	RateLimitWait  Duration   `json:"rateLimitWait,omitempty"`
 	Include        []string   `json:"include,omitempty"`
 	Exclude        []string   `json:"exclude,omitempty"`
 	FileHosts      []string   `json:"fileHosts,omitempty"`
@@ -485,7 +489,8 @@ func (r *Repository) toStored() storedConfig {
 		sc.Remote = &storedRemote{
 			URL: r.Remote.URL, Username: r.Remote.Username, SealedPassword: r.Remote.sealedPassword,
 			Offline: r.Remote.Offline, MetadataTTL: r.Remote.MetadataTTL, Timeout: r.Remote.Timeout,
-			Include: r.Remote.Include, Exclude: r.Remote.Exclude, FileHosts: r.Remote.FileHosts,
+			RateLimitWait: r.Remote.RateLimitWait, Include: r.Remote.Include, Exclude: r.Remote.Exclude,
+			FileHosts: r.Remote.FileHosts,
 			SumdbKeys: r.Remote.SumdbKeys, CloudAuth: r.Remote.CloudAuth, Distribution: r.Remote.Distribution,
 		}
 	}
@@ -525,7 +530,7 @@ func (r *Repository) fromStored(sc storedConfig, members []string) {
 			r.Remote = &RemoteConfig{
 				URL: sc.Remote.URL, Username: sc.Remote.Username, sealedPassword: sc.Remote.SealedPassword,
 				PasswordSet: sc.Remote.SealedPassword != "", Offline: sc.Remote.Offline,
-				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout,
+				MetadataTTL: sc.Remote.MetadataTTL, Timeout: sc.Remote.Timeout, RateLimitWait: sc.Remote.RateLimitWait,
 				Include: sc.Remote.Include, Exclude: sc.Remote.Exclude, FileHosts: sc.Remote.FileHosts,
 				SumdbKeys: sc.Remote.SumdbKeys, CloudAuth: sc.Remote.CloudAuth, Distribution: sc.Remote.Distribution,
 			}

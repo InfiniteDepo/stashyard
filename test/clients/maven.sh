@@ -211,7 +211,8 @@ application { mainClass = "org.example.Use" }
 EOF
 echo "package org.example; public class Use { public static void main(String[] a) { System.out.println(Greet.greet() + \" \" + Hello.hi()); } }" \
 	> src/main/java/org/example/Use.java
-out=$(gradle -q --no-daemon run)
+# Read timeout past Stashyard's rate-limit wait (remote.rateLimitWait, 2m): Gradle's default is 30s.
+out=$(gradle -q --no-daemon -Dorg.gradle.internal.http.socketTimeout=300000 run)
 [ "$out" = "greetings hello 1.0.0" ] || fail "gradle run printed: $out"
 '
 echo "Maven and Gradle client tests passed"

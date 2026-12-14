@@ -85,6 +85,13 @@ var (
 		Namespace: namespace, Name: "upstream_error_pages_total",
 		Help: "HTTP 200 answers recognised as an error page (such as a rate-limit page) instead of the file, by upstream (the remote repository); handled like a 429.",
 	}, []string{"upstream"})
+	// UpstreamRateLimited counts upstream answers that rate limit Stashyard (429, 503, or an error page handled as
+	// a 429), by the host the request went to: the hosts of the remotes' URLs and fileHosts, at most 100 of them
+	// (any further host is "other").
+	UpstreamRateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "upstream_rate_limited_total",
+		Help: "Upstream answers that rate limit Stashyard (HTTP 429, 503, or an error page handled as a 429), by upstream host.",
+	}, []string{"host"})
 	// UpstreamUnverified counts immutable files cached without checking an upstream checksum because the upstream
 	// publishes none for them (it answered 404 or 410 for every checksum file).
 	UpstreamUnverified = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -209,7 +216,7 @@ func ForgetRepository(name string) {
 var all = []prometheus.Collector{
 	HTTPRequests, HTTPDuration, HTTPResponseBytes, HTTPInFlight, CacheRequests,
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
-	UpstreamErrorPages, UpstreamUnverified,
+	UpstreamErrorPages, UpstreamRateLimited, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,

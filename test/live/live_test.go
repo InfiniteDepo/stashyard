@@ -870,6 +870,8 @@ func pypiFormat() *format {
 		spec := p.Name + "==" + p.Version
 		out := docker(t, "run", "--rm", "--network", "host", "-e", "PIP_INDEX_URL="+index, "-e", "SPEC="+spec,
 			"-e", "PIP_TRUSTED_HOST=localhost", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1", "-e", "PIP_ROOT_USER_ACTION=ignore",
+			// Past Stashyard's rate-limit wait (remote.rateLimitWait, 2m): pip's default is 15s.
+			"-e", "PIP_TIMEOUT=300",
 			pythonImage, "sh", "-euc", sums+`
 pip install -q "$SPEC" >&2
 pip download -q --no-deps -d /tmp/dl "$SPEC" >&2

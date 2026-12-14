@@ -110,7 +110,8 @@ func TestPubRepository(t *testing.T) {
 			archiveHits.Add(1)
 			_, _ = w.Write(remoteArchive)
 		case "/archives/remote_lib-0.9.0.tar.gz", "/archives/hello-9.0.0.tar.gz":
-			_, _ = w.Write([]byte("other bytes"))
+			// Another archive (gzip magic, so not taken for a rate-limit page): its checksum differs.
+			_, _ = w.Write([]byte("\x1f\x8b\x08\x00 other bytes"))
 		default:
 			http.NotFound(w, r)
 		}
