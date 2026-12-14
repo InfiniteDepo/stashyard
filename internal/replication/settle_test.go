@@ -171,11 +171,11 @@ func TestUnsettledPromotion(t *testing.T) {
 	if !errors.Is(err, httpx.ErrConflict) || !strings.Contains(err.Error(), "not known yet") {
 		t.Fatalf("an unsettled promotion: %v", err)
 	}
-	var st *ReplicaStatus
-	waitFor(t, "the unsettled promotion recorded", func() bool {
-		st, err = e.svc.Replica(ctx, "mirror")
-		return err == nil && st.UnsettledPromotion != nil
-	})
+	// Recorded before the answer: another promotion is refused at once.
+	st, err := e.svc.Replica(ctx, "mirror")
+	if err != nil || st.UnsettledPromotion == nil {
+		t.Fatalf("the replica right after the 409 = %+v %v", st, err)
+	}
 	if u := st.UnsettledPromotion; u.TxID != txid || u.Tell.Epoch != tell.Epoch || !strings.Contains(u.Error, "in progress") ||
 		st.Promotable {
 		b, _ := json.Marshal(st)
@@ -199,5 +199,44 @@ func TestUnsettledPromotion(t *testing.T) {
 	})
 	if n := home.count(tellCancel); n != 1 {
 		t.Errorf("the old home was told %d times that the promotion is cancelled, want 1", n)
+	}
+}
+
+// TestSettleLaterStops: the background check of an unsettled promotion stops, rather than retrying for good, once
+// there is nothing to record it at: the repository was deleted, or is not a replica.
+func TestSettleLaterStops(t *testing.T) {
+	e, _, r := promotionEnv(t)
+	plain := e.repo("plain", false)
+	conn, err := e.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var txid int64 // in progress throughout: the outcome stays unknown
+	if err := tx.QueryRow(ctx, `SELECT pg_current_xact_id()::text::bigint`).Scan(&txid); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repos.Delete(ctx, "mirror"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id   int64
+		name string
+	}{{r.ID, "mirror"}, {plain.ID, "plain"}} {
+		done := make(chan struct{})
+		go func() {
+			e.svc.settleLater(ctx, c.id, c.name, &UnsettledPromotion{Tell: PromotionTell{Peer: "hq", Epoch: 2}, TxID: txid})
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the check of an unsettled promotion of %s did not stop", c.name)
+		}
 	}
 }

@@ -445,7 +445,18 @@ func (s *Service) abandonPromotion(ctx context.Context, id int64, name string, t
 		return nil
 	case outcomeUnknown:
 		u := &UnsettledPromotion{Tell: *t, TxID: txid, Since: time.Now().UTC(), Error: why}
-		go s.settleLater(context.WithoutCancel(ctx), id, name, u)
+		// Recorded before answering, so that another promotion of the replica is refused at once; if it cannot be
+		// recorded yet (the promotion's transaction still holds the repository, or the database does not answer),
+		// it is recorded, or settled, in the background.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		stopped, err := s.recordUnsettled(rctx, id, u)
+		cancel()
+		switch {
+		case err != nil:
+			go s.settleLater(context.WithoutCancel(ctx), id, name, u)
+		case stopped != "":
+			s.log.Warn("replication: an unsettled promotion is not recorded", "repository", name, "reason", stopped)
+		}
 		s.log.Error("replication: a failed promotion may have committed; checking until it is known", "repository",
 			name, "oldHome", t.Peer, "epoch", t.Epoch, "txid", txid, "reason", why, "err", cause)
 		return fmt.Errorf("%w: the promotion of %s failed (%v), and whether it committed is not known yet: %s. Its "+
@@ -479,8 +490,9 @@ func (s *Service) cancelTell(ctx context.Context, t *PromotionTell) error {
 }
 
 // settleLater records an unsettled promotion of a replica (repository id) and checks it again with a backoff, until
-// it is recorded (the puller then takes over: settlePromotions) or settled. It runs detached from the request that
-// promoted (ctx carries no cancellation): the database may not answer at first.
+// it is settled, recorded (the puller then takes over: settlePromotions), or there is nothing to record: the
+// repository was deleted, or is no longer a replica (and not by this promotion), which it logs and audits. It runs
+// detached from the request that promoted (ctx carries no cancellation): the database may not answer at first.
 func (s *Service) settleLater(ctx context.Context, id int64, name string, u *UnsettledPromotion) {
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
@@ -490,16 +502,50 @@ func (s *Service) settleLater(ctx context.Context, id int64, name string, u *Uns
 			return
 		}
 		wctx, cancel := context.WithTimeout(ctx, docTimeout)
-		b, _ := json.Marshal(u)
-		// Only while still a replica: a promotion that committed meanwhile has replaced replication_promoted.
-		tag, err := s.pool.Exec(wctx, `UPDATE repositories SET replication_promoted = jsonb_build_object('unsettled',
-				$2::jsonb)
-			WHERE id = $1 AND replication_home IS NOT NULL AND replication_promoted IS NULL`, id, string(b))
+		stopped, err := s.recordUnsettled(wctx, id, u)
 		cancel()
-		if err == nil && tag.RowsAffected() == 1 {
-			return
+		if err != nil {
+			continue
 		}
+		if stopped != "" {
+			s.log.Warn("replication: stopped checking an unsettled promotion", "repository", name,
+				"oldHome", u.Tell.Peer, "epoch", u.Tell.Epoch, "reason", stopped)
+			actx, cancel := bg(ctx)
+			s.audit(actx, audit.Entry{Actor: "system", Action: "replication.promotion.unsettled", Target: name,
+				Details: map[string]any{"oldHome": u.Tell.Peer, "epoch": u.Tell.Epoch, "stopped": stopped}})
+			cancel()
+		}
+		return
 	}
+}
+
+// recordUnsettled records an unsettled promotion at its replica (repository id), or updates the record. It returns
+// "" once recorded, else why there is nothing to record: the repository was deleted, or it is no longer a replica
+// (a promotion that committed meanwhile, or another change), or it records something else. An error means the
+// database could not be asked: try again.
+func (s *Service) recordUnsettled(ctx context.Context, id int64, u *UnsettledPromotion) (string, error) {
+	b, _ := json.Marshal(u)
+	tag, err := s.pool.Exec(ctx, `UPDATE repositories SET replication_promoted = jsonb_build_object('unsettled',
+			$2::jsonb)
+		WHERE id = $1 AND replication_home IS NOT NULL
+		  AND (replication_promoted IS NULL OR replication_promoted ? 'unsettled')`, id, string(b))
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 1 {
+		return "", nil
+	}
+	var replica bool
+	err = s.pool.QueryRow(ctx, `SELECT replication_home IS NOT NULL FROM repositories WHERE id = $1`, id).Scan(&replica)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "the repository was deleted", nil
+	case err != nil:
+		return "", err
+	case !replica:
+		return "the repository is no longer a replica", nil
+	}
+	return "the repository records another promotion", nil
 }
 
 // settle checks an unsettled promotion of a replica (repository id) once: if it committed, there is nothing more to
