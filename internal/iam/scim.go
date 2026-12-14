@@ -588,8 +588,9 @@ type SCIMCond struct {
 	Value string
 }
 
-// scimFilterSQL turns conditions on attrs (SCIM attribute name to SQL expression; a name ending in "!" compares
-// lowercased) into SQL appended to a WHERE clause, with arguments numbered from next.
+// scimFilterSQL turns conditions on attrs (SCIM attribute name to SQL expression; one ending in "!" compares
+// lowercased, one ending in "#" is a number, and one ending in "@" is a SCIM user id, which names the user it was
+// merged into, if any) into SQL appended to a WHERE clause, with arguments numbered from next.
 func scimFilterSQL(conds []SCIMCond, attrs map[string]string, next int) (string, []any, error) {
 	var (
 		b    strings.Builder
@@ -601,39 +602,32 @@ func scimFilterSQL(conds []SCIMCond, attrs map[string]string, next int) (string,
 			return "", nil, &SCIMError{Status: http.StatusBadRequest, Type: "invalidFilter",
 				Detail: fmt.Sprintf("filtering on %q is not supported", c.Attr)}
 		}
-		v := any(c.Value)
+		v, cond := any(c.Value), " AND %[1]s = $%[2]d"
 		switch {
 		case strings.HasSuffix(expr, "!"):
 			expr, v = strings.TrimSuffix(expr, "!"), strings.ToLower(c.Value)
-		case strings.HasSuffix(expr, "#"):
+		case strings.HasSuffix(expr, "#"), strings.HasSuffix(expr, "@"):
 			n, err := strconv.ParseInt(c.Value, 10, 64)
 			if err != nil {
 				n = -1 // matches nothing
 			}
-			expr, v = strings.TrimSuffix(expr, "#"), n
+			if strings.HasSuffix(expr, "@") { // resolved in the statement, as scimUserNow does
+				cond = " AND %[1]s = coalesce((SELECT a.user_id FROM scim_user_aliases a WHERE a.old_id = $%[2]d), $%[2]d)"
+			}
+			expr, v = expr[:len(expr)-1], n
 		}
-		fmt.Fprintf(&b, " AND %s = $%d", expr, next)
+		fmt.Fprintf(&b, cond, expr, next)
 		args = append(args, v)
 		next++
 	}
 	return b.String(), args, nil
 }
 
-var scimUserAttrs = map[string]string{"username": "u.idp_user_name!", "externalid": "u.scim_external_id", "id": "u.id#"}
+var scimUserAttrs = map[string]string{"username": "u.idp_user_name!", "externalid": "u.scim_external_id", "id": "u.id@"}
 
 // SCIMListUsers returns the provider's users matching conds, by id, from the 1-based start, at most count, and how
 // many match in all.
 func (s *Store) SCIMListUsers(ctx context.Context, sc SCIMScope, conds []SCIMCond, start, count int) ([]*User, int, error) {
-	conds = slices.Clone(conds)
-	for i, c := range conds { // an id may be one of a merged user (mergeSCIMUser)
-		if n, err := strconv.ParseInt(c.Value, 10, 64); c.Attr == "id" && err == nil {
-			id, err := scimUserID(ctx, s.pool, n)
-			if err != nil {
-				return nil, 0, err
-			}
-			conds[i].Value = strconv.FormatInt(id, 10)
-		}
-	}
 	where, args, err := scimFilterSQL(conds, scimUserAttrs, 2)
 	if err != nil {
 		return nil, 0, err
