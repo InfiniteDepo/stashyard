@@ -63,7 +63,8 @@ provider_installation {
   secret is in the state, marked sensitive. Removing `repositories`, `read_only = true` or `never_expires = true`
   from a key's configuration also replaces it, with a key the server limits as it decides (an imported key, only
   after its first apply).
-- An expired API key is replaced by the next apply, which also revokes it. To get a new secret before a key expires,
+- An expired API key is replaced by the next apply, which also revokes it, from five minutes after its `expires_at`
+  (allowing for a difference between the client's and the server's clocks). To get a new secret before a key expires,
   change `rotate_when` on a schedule, for example from a `time_rotating` resource (hashicorp/time) with a rotation
   shorter than `expires_in`.
 - A vulnerability exception that has expired, or whose `expires_at` is set in the past, gets a warning and no change

@@ -89,7 +89,8 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		MarkdownDescription: desc + "Keys cannot be changed: a change to anything but `rotate_when` replaces the key " +
 			"(a new key, then the old one is revoked). A change to `rotate_when` rotates it: same key and lifetime, a new " +
 			"secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). " +
-			"An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, " +
+			"An expired key is replaced by the next apply (and revoked), from five minutes after `expires_at` (for clock " +
+			"skew); to have a new secret before the key expires, " +
 			"change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose " +
 			"rotation is shorter than `expires_in`. Removing `repositories`, `read_only = true` or `never_expires = true` " +
 			"from the configuration replaces the key, which would otherwise keep the restriction (or the missing expiry): " +
@@ -283,10 +284,15 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	}
 }
 
-// expired reports whether an RFC 3339 expires_at is not after now. Empty (no expiry) is not expired.
+// expirySkew is how long after its expires_at a key counts as expired here: the server judges expiry by its own
+// clock, and a key replaced while the server still takes it would be revoked early by a client clock running ahead.
+const expirySkew = 5 * time.Minute
+
+// expired reports whether now is more than expirySkew past an RFC 3339 expires_at. Empty (no expiry) is not
+// expired.
 func expired(at types.String, now time.Time) bool {
 	t, err := time.Parse(time.RFC3339, at.ValueString())
-	return err == nil && !t.After(now)
+	return err == nil && now.After(t.Add(expirySkew))
 }
 
 func tokenFromAPI(t *apimodel.Token, secret string, prior *tokenModel) tokenModel {

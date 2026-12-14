@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
@@ -131,6 +133,42 @@ func TestTokenImportedFlagClears(t *testing.T) {
 			"hint": p.str("sy_ab")}, map[string]tftypes.Value{"name": p.str("ci"), "expires_in": p.str("30d")}, private(kv))
 		if got := replaces(resp); !slices.Equal(got, want) {
 			t.Errorf("imported %q: replaced for %v, want %v", flag, got, want)
+		}
+	}
+}
+
+// A key counts as expired, and is replaced, only five minutes after its expires_at: the server judges expiry by its
+// own clock, and a client clock running ahead would otherwise replace (and revoke) a key the server still takes.
+func TestTokenExpiryAllowsForClockSkew(t *testing.T) {
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	exp := types.StringValue(at.Format(time.RFC3339))
+	for _, tc := range []struct {
+		now  time.Time
+		want bool
+	}{
+		{at.Add(-time.Minute), false},
+		{at, false},
+		{at.Add(time.Minute), false},
+		{at.Add(5 * time.Minute), false},
+		{at.Add(5*time.Minute + time.Second), true},
+		{at.Add(24 * time.Hour), true},
+	} {
+		if got := expired(exp, tc.now); got != tc.want {
+			t.Errorf("%v after expires_at: expired %v, want %v", tc.now.Sub(at), got, tc.want)
+		}
+	}
+	if expired(types.StringValue(""), at) {
+		t.Error("a key without expiry expired")
+	}
+	// Through the plan: a key a minute past its expires_at is kept, one an hour past it is replaced.
+	p := newPlanner(t, "stashyard_api_token")
+	for age, want := range map[time.Duration]bool{time.Minute: false, time.Hour: true} {
+		resp := p.plan(map[string]tftypes.Value{"id": p.str("7"), "name": p.str("ci"), "repositories": p.strSet(),
+			"read_only": p.boolean(false), "never_expires": p.boolean(false), "owner": p.str("admin"), "hint": p.str("sy_ab"),
+			"expires_at": p.str(time.Now().Add(-age).UTC().Format(time.RFC3339))},
+			map[string]tftypes.Value{"name": p.str("ci")}, nil)
+		if got := slices.Contains(replaces(resp), "expires_at"); got != want {
+			t.Errorf("%v past expires_at: replaced %v, want %v; %s", age, got, want, diagnostics(resp.Diagnostics))
 		}
 	}
 }
