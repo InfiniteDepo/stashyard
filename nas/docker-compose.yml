@@ -15,6 +15,10 @@ services:
       POSTGRES_DB: stashyard
     volumes:
       - postgres:/var/lib/postgresql/data
+    # Cap PostgreSQL so it cannot crowd out the NAS. Raise for many users or a large catalogue.
+    cpus: ${POSTGRES_CPUS:-1}
+    mem_limit: ${POSTGRES_MEMORY:-512m}
+    shm_size: 128m
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "stashyard"]
       interval: 5s
@@ -29,7 +33,13 @@ services:
         condition: service_healthy
     ports:
       - "8080:8080"
+    # Cap Stashyard. Trivy image scans run inside this container and are the memory-hungry part: give it at least
+    # 1.5 GB if you proxy large container images, or set STASHYARD_TRIVY_PATH to "" to turn image scans off.
+    cpus: ${STASHYARD_CPUS:-2}
+    mem_limit: ${STASHYARD_MEMORY:-1536m}
     environment:
+      # Makes the Go runtime collect garbage before the container limit is hit (about 80% of mem_limit).
+      GOMEMLIMIT: ${STASHYARD_GOMEMLIMIT:-1200MiB}
       STASHYARD_DATABASE_URL: postgres://stashyard:${POSTGRES_PASSWORD}@postgres:5432/stashyard?sslmode=disable
       STASHYARD_STORAGE_TYPE: filesystem
       STASHYARD_STORAGE_PATH: /data/blobs
