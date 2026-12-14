@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 0020. An Artifactory-compatible API subset under /artifactory
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 
 ## Context
@@ -9,8 +9,8 @@
 Requirements §9 and §15 list "an Artifactory-compatible API subset" as a later goal, after phase 1; issue #43 asks
 for "the commonly used parts of JFrog Artifactory's REST API, so existing scripts, the JFrog CLI and CI plugins work
 against Stashyard": repository list and config, artifact deploy, download and info, storage and file list, search by
-name and checksum, and API keys, with every supported endpoint documented. This record sets the scope only. Nothing
-is built until it is accepted.
+name and checksum, and API keys, with every supported endpoint documented. This record sets the scope and the rollout;
+the answers to the questions raised while it was proposed are under Decisions at the end.
 
 What Stashyard already has, and where it differs from Artifactory:
 
@@ -137,22 +137,22 @@ search combines several keys.
 
 | Endpoint | Behaviour in Stashyard |
 | --- | --- |
-| `GET`/`HEAD /artifactory/<repo>/<path>` | Delegates in-process to the repository's format handler for `generic` and `maven`, whose client paths are their stored paths. For other formats, serves stored files from local repositories and remote caches through `format.ServeArtifact`, with the vulnerability gate and no upstream fetch. Adds `X-Checksum-Sha1`, `X-Checksum-Md5` and `X-Checksum-Sha256`, plus Range support as today. |
+| `GET`/`HEAD /artifactory/<repo>/<path>` | Delegates in-process to the repository's format handler for `generic` and `maven`, whose client paths are their stored paths. For other formats, serves stored files from local repositories and remote caches through `format.ServeArtifact`, with the vulnerability gate and **cache only, no upstream fetch**: a file not yet cached answers `404` with "not cached; fetch it through /<format>/<repo>/ first", and docs/artifactory.md says so. Adds `X-Checksum-Sha1`, `X-Checksum-Md5` and `X-Checksum-Sha256`, plus Range support as today. |
 | `PUT /artifactory/<repo>/<path>[;k=v...]` | `generic` and `maven` only, through their handlers, so version policy, overwrite rules, quotas, Maven metadata, hooks and audit all apply. Other formats answer `405`, saying "use the format's client". Supplied `X-Checksum-Sha1`, `-Md5`, `-Sha256` and `X-Checksum` are verified after ingest; a mismatch discards the upload and answers `400`. Matrix properties are validated before ingest and committed in the same transaction as the artifact. The answer is `201` with the deploy JSON (`repo`, `path`, `created`, `createdBy`, `downloadUri`, `mimeType`, `size` as a string, `checksums`, `originalChecksums`, `uri`). `X-Explode-Archive` answers `400`. |
 | Checksum deploy (`X-Checksum-Deploy: true`) | Links an existing blob, with no body. It needs a **sha256** (`X-Checksum-Sha256`, or a 64-character `X-Checksum`). The blob must back an artifact the caller can **read**, in any repository. Otherwise the answer is `404`, the same whether the blob is missing or unreadable, and every client falls back to sending the content. Requests with only sha1 or md5 always get `404` (see Security). |
 | `DELETE /artifactory/<repo>/<path>` | A file: `artifact.Store.Delete`, which honours legal holds and release and build pins. A folder: deletes the files under it, needing `delete` on each, up to `folderDelete.maxFiles` (10,000). Above that, nothing is deleted and the answer is `409`, saying to delete a deeper path. |
 | `GET /artifactory/api/storage/<repo>/<path>` | File info and folder info. A folder exists only as a prefix of readable files: its `created` and `lastModified` come from the oldest and newest file under it, and `children` comes from `artifact.Store.Tree`. Remote caches answer as `<remote>-cache`. |
 | `...?list[&deep=1&depth=N&listFolders=1&mdTimestamps=1&includeRootPath=1]` | Lists readable files only, with `sha1` once known. The answer is counted before it is written: above `listing.maxEntries` (100,000) it is `400`, saying to narrow the path. |
 | `GET ...?properties[=k1,k2]` | Each value as a one-element array, as Artifactory's multi-value shape needs. `404` when none of the requested keys is present, which the CLI reads as "none". |
-| `PUT ...?properties=k=v;k2=v2[&recursive=0\|1]` and `DELETE ...?properties=k1,k2` | Needs `annotate` on each path. Both `;` and `\|` are accepted as separators. A value list with more than one value answers `400` in v1 (Open questions). `recursive=1` on a folder applies to the readable files under it, bounded like folder delete. `recursive=0` on a folder answers `400`: there are no folder properties. |
+| `PUT ...?properties=k=v;k2=v2[&recursive=0\|1]` and `DELETE ...?properties=k1,k2` | Needs `annotate` on each path. Both `;` and `\|` are accepted as separators. A value list with more than one value answers `400` in v1, saying that multi-valued properties are not supported yet (Decisions 2). `recursive=1` on a folder applies to the readable files under it, bounded like folder delete. `recursive=0` on a folder answers `400`: there are no folder properties. |
 | `POST /artifactory/api/search/aql` | The bounded subset described under AQL below. |
 | `GET /artifactory/api/search/artifact?name=&repos=` | A name substring, or `*` and `?` wildcards, over local repositories and remote caches. |
 | `GET /artifactory/api/search/gavc?g=&a=&v=&c=&repos=` | Maven repositories, from the purl and the Maven layout. Needs at least one of `g`, `a`, `v` and `c`. `specific` answers `400` in v1. |
-| `GET /artifactory/api/search/prop?k=v1,v2&k2=&repos=` | A key with no value matches any value. Keys combine with AND (to be confirmed against Artifactory; Open questions). |
+| `GET /artifactory/api/search/prop?k=v1,v2&k2=&repos=` | A key with no value matches any value. Keys combine with AND; a comma list within one key is OR. Documented as not verified against a live Artifactory (Decisions 5). |
 | `GET /artifactory/api/search/checksum?sha256=\|sha1=\|md5=&repos=` | Exactly one checksum. sha1 and md5 use the 0021 indexes. |
 | `X-Result-Detail: info, properties` on the four searches | Adds the file info and the properties of each result. |
 | `GET /artifactory/api/system/ping` | `200 OK`, `text/plain`. Anonymous is allowed (it reveals nothing). |
-| `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is configurable; see Open questions. |
+| `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is `artifactory.version`, default `7.90.0` (Decisions 1). |
 | `GET /artifactory/api/v1/uploads/config` | `{"supported": false}`, so multipart upload is never attempted. |
 | `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (remotes only) and `packageType`. |
 | `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote), `repositories` and `defaultDeploymentRepo` (virtual). Never includes credentials or secrets. |
@@ -162,8 +162,11 @@ search combines several keys.
 - `PUT /api/build` (build-info publish), mapped onto ADR 0017 builds. Its artifacts carry sha256 from the CLI's
   upload responses. Until then the `setup-jfrog-cli` docs say to set `disable-auto-build-publish: true`. This comes
   first: it is the most common call after upload, and the model already exists.
-- `POST /api/security/token`, to mint a short-lived `sy_` key for `jf c add` with a password. Until then, use
-  `--access-token` or `--basic-auth-only`.
+- `POST /api/security/token`, minting a short-lived `sy_` key, scoped like the caller asks and never wider than its
+  owner, for `jf c add` with a password. Until then the docs show `--access-token` and `--basic-auth-only`.
+- Multi-valued properties, with their own design note on the `/api/v1` shape and a migration of
+  `artifact_properties`: `build.name`/`build.number`-style properties and AQL `@prop` matching rely on them, so they
+  come before copy and move.
 - `POST /api/copy` and `POST /api/move` for `generic`, reusing promotion's blob-linking copy (ADR 0017).
 - `POST /access/api/v1/oidc/token`, mapped onto the existing keyless CI exchange (`sso.CIExchange`), for
   `setup-jfrog-cli` OIDC.
@@ -234,7 +237,11 @@ handlers called through delegation get it through the response writer. `/api/v1`
 ### Repository name mapping
 
 - A key is our repository name, matched exactly. Keys that break our name rule (upper case, for example) answer like
-  a missing repository. Aliases are an open question.
+  a missing repository, unless `artifactory.aliases` maps them.
+- `artifactory.aliases` maps an Artifactory key to a Stashyard repository name (exact match, both ways). An alias
+  goes through the same hidden-equals-missing rule as the name it maps to, and results name the key the client used
+  in its request where one was given. Startup validation fails if a target does not exist, or if an alias equals a
+  real repository name or a `<remote>-cache` form, naming the conflict. Aliases arrive in rollout PR 2.
 - `local`, `remote` and `virtual` map one to one (rclass and `type`). A remote's cached content is addressed as
   `<remote>-cache`: in storage URLs, in AQL and search results, and in `repos=`. `<name>-cache` resolves to the remote
   `<name>` only if no repository is really called `<name>-cache`. Creating a repository `<x>-cache` while a remote
@@ -286,13 +293,19 @@ handlers called through delegation get it through the response writer. `/api/v1`
 ### Feature gate and configuration
 
 The surface stays small for installs that do not need it, and the server has no cost when the gate is off. It is
-**off by default** in v1: an opt-in for a new parser surface, not a paid tier (requirements §1, principle 1).
+**off by default** in v1: an opt-in for a new parser surface, not a paid tier (requirements §1, principle 1). It is
+node configuration, not a run-time setting, because it changes routing. When it is off, nothing under the prefix is
+routed: every path there answers the generic `404`, and the AQL parser cannot be reached. A test pins that from the
+PR that adds the prefix. Enabling it is one line, shown commented out in the docs, the Helm values and the NAS
+compose `.env.example`. "On by default" is revisited after the AQL fuzzing and the leak matrix have shipped in a
+release.
 
 ```yaml
 artifactory:
   enabled: false          # STASHYARD_ARTIFACTORY_ENABLED
   prefix: /artifactory    # must not collide with a format name, /api, /ui, /v2, /scim or /metrics
-  version: "7.90.0"       # reported by api/system/version; see Open questions
+  version: "7.90.0"       # reported by api/system/version; the CI job pins the CLI against it
+  aliases: {}             # Artifactory key -> Stashyard repository name
   aql: {maxQueryLength: 6000, maxResults: 10000, timeout: 10s}
   rate: {perSecond: 200, burst: 400}
   search: {rate: {perSecond: 10, burst: 20}}
@@ -327,7 +340,7 @@ CREATE INDEX blobs_md5  ON blobs (md5)  WHERE md5  IS NOT NULL;
 - Replicas compute the hashes when they ingest.
 
 Multi-valued properties are **not** in 0021. They would change the `artifact_properties` key and the semantics of
-`/api/v1` properties, so v1 refuses multi-value writes (Open questions).
+`/api/v1` properties, so v1 refuses multi-value writes with a clear `400`; they are the second later item.
 
 ### Test plan
 
@@ -346,9 +359,11 @@ Multi-valued properties are **not** in 0021. They would change the `artifact_pro
   - a hidden repository behaving as missing.
 - **`setup-jfrog-cli`.** A workflow in this repository runs the action against a service-container Stashyard with
   `disable-auto-build-publish: true`.
-- **Gradle and Maven plugins.** A smoke test runs `artifactoryPublish` with the Gradle plugin, and
-  `mvn deploy` with the Maven plugin's deploy goal, against `generic` and `maven` repositories. This goes in
-  `test/live` if pulling the plugins from their portals is acceptable; otherwise it is dropped (Open questions).
+- **Gradle and Maven plugins.** A smoke test in `test/live` runs `artifactoryPublish` with the Gradle plugin (from
+  the Gradle Plugin Portal) and `mvn deploy` with the Maven plugin (from Maven Central), against `generic` and
+  `maven` repositories. Exact plugin versions are pinned and their checksums verified.
+- **Gate off.** From PR 2 on, a test asserts that with the gate off every path under the prefix answers the generic
+  `404` and the AQL parser is never called.
 - **Contract tests.** Golden JSON is built by hand from the shapes in JFrog's public docs cited above, with
   placeholder data only (`registry.example.org`, `example-org/example-repo`, `owner@example.com`). No captures from
   any real Artifactory server are used. The tests cover every v1 endpoint, the error shape and the status codes.
@@ -363,21 +378,24 @@ Multi-valued properties are **not** in 0021. They would change the `artifact_pro
 
 ### Rollout
 
-After acceptance, the work is one PR at a time, in this order. Each PR updates `docs/artifactory.md` (the supported
-endpoints, kept exact) and the mkdocs nav.
+One PR at a time, in this order. Every PR keeps the gate off by default. `docs/artifactory.md` first appears in PR 2,
+with the supported endpoints (kept exact), the cache-only rule for other formats, and a migration guide: moving a
+JFrog CLI pipeline (URL, key, `jf c add`), `setup-jfrog-cli` settings, and a known-differences table. Each later PR
+grows it.
 
 1. Migration 0021: sha1 and md5 at ingest, the backfill job, and `sha1` and `md5` in `/api/v1` artifact details.
-2. The `internal/artifactory` skeleton: config and gate, prefix routing, the error writer, the authentication
-   adapter and the hidden-equals-missing rule, ping, version, `uploads/config`, and `api/repositories`. Contract
-   tests. The CLI CI job starts with `ping`.
+2. The `internal/artifactory` skeleton: config and gate (with the gate-off test), aliases, prefix routing, the error
+   writer, the authentication adapter and the hidden-equals-missing rule, ping, version, `uploads/config`, and
+   `api/repositories`. Contract tests. `docs/artifactory.md` with the migration guide. The CLI CI job starts with
+   `ping`.
 3. Deploy, download, `HEAD` and delete: checksum headers, checksum deploy, matrix properties, the deploy JSON, and
    bounded folder delete. CLI `upload`. The leak matrix starts here.
 4. The storage API: info, `?list`, and properties `GET`, `PUT` and `DELETE`.
 5. AQL: the parser, compiler, limits, timeout, rate limiter and fuzz test. CLI `download`, `search`, `delete` and
    props.
 6. The quick searches (artifact, GAVC, prop and checksum) and `X-Result-Detail`.
-7. The `setup-jfrog-cli` workflow and the Gradle and Maven smoke tests. Then the first later item: build-info
-   publish.
+7. The `setup-jfrog-cli` workflow and the Gradle and Maven smoke tests. Then the later items, in the order listed
+   under Endpoint tiers.
 
 ## Consequences
 
@@ -391,19 +409,26 @@ endpoints, kept exact) and the mkdocs nav.
   `400`, documented per endpoint, never a silent difference.
 - AQL is a parser that must be maintained and fuzzed. Its subset is what the CLI emits, plus the documented fields.
 
-## Open questions
+## Decisions
 
-1. **Compat version.** Which `api/system/version` should be reported? Anything at least 7.82.2 makes the CLI probe
-   `uploads/config` (answered `supported: false`), and other commands compare versions too (`.transitive()` needs
-   7.17.4). The proposal is a configurable value defaulting to a current 7.x, pinned by the CI job.
-2. **Multi-valued properties.** Should they be refused in v1 (as proposed), or should the `artifact_properties` key
-   change in a later migration, with an `/api/v1` shape change?
-3. **The default gate.** Off in v1 (as proposed), or on? Should the setting move to the run-time settings store?
-4. **Name aliases.** Should uppercase or legacy Artifactory keys be mapped to Stashyard names (for example a
-   `artifactory.aliases` map), or should migrating users rename?
-5. **Property search.** Do several keys combine with AND (as proposed)? This must be confirmed against Artifactory's
-   behaviour.
-6. **Plugin smoke tests.** Is it acceptable to pull the Gradle plugin and the Maven plugin from their public
-   portals in `test/live`, or should these tests be dropped?
-7. **`api/security/token`.** Should `jf c add` with a password mint short-lived `sy_` keys (later tier), or should
-   `--access-token` and `--basic-auth-only` stay the only documented paths?
+Answers to the questions raised while this record was proposed, folded into the sections above:
+
+1. **Compat version.** `artifactory.version`, default `7.90.0`. The CI job pins the JFrog CLI against it, and
+   `uploads/config` answering `supported: false` is fine.
+2. **Multi-valued properties.** Refused in v1 with a clear `400`. They are a later item ahead of copy and move,
+   with their own design note on the `/api/v1` shape.
+3. **Gate.** Off by default in v1, in node configuration rather than the run-time settings store, because it changes
+   routing. Enabling it is one line in the docs, the Helm values and the NAS compose `.env.example` (commented out).
+   "On by default" is revisited after the AQL fuzzing and the leak matrix have shipped in a release.
+4. **Name aliases.** Yes: `artifactory.aliases` in rollout PR 2, under the hidden-equals-missing rule, validated at
+   startup (targets exist; no collision with real names or `-cache` forms).
+5. **Property search.** AND across keys, OR within one key's comma list. Documented with a note that it was not
+   verified against a live Artifactory.
+6. **Plugin smoke tests.** In `test/live`, from the Gradle Plugin Portal and Maven Central, with exact versions
+   pinned and checksums verified.
+7. **`api/security/token`.** A later item minting a short-lived, scoped `sy_` key. Until then, `--access-token` and
+   `--basic-auth-only` are documented.
+
+Also required of every rollout PR: the gate stays off by default and, when off, the whole surface is unreachable
+(the generic `404` at the prefix, the parser never reached); non-generic, non-Maven reads under the prefix are cache
+only, as the `404` message and docs/artifactory.md say; and docs/artifactory.md's migration guide grows with each PR.
