@@ -48,11 +48,11 @@ Commands (through the REST API, as the signed-in user or -token):
   scim unlink-group <group>
   replication status              The replication feed, and how far each peer site has read it (docs/replication.md)
   replication peers | get-peer <name> | delete-peer <name>   Peer sites replicating repositories homed here
-  replication create-peer <name> [-description d] [-peer-url u -key-file f [-cert-sha256 h]] [-link-key-file f]
+  replication create-peer <name> [-description d] [-peer-url u -key-file f [-ca-cert-file f] [-cert-sha256 h]] [-link-key-file f]
                                   A peer replicating from here gets a link key, printed once: enter it at the peer.
                                   For a peer this site replicates from, give its url, the replication key it made
                                   for this site, and the link key it showed
-  replication update-peer <name> [-description d] [-peer-url u] [-key-file f] [-cert-sha256 h] [-link-key-file f]
+  replication update-peer <name> [-description d] [-peer-url u] [-key-file f] [-ca-cert-file f] [-cert-sha256 h] [-link-key-file f]
                                   Change what is given; -peer-url "" removes the connection
   replication link-key <peer> [-link-key-file f]   Without a file: make a new link key (the next one, if the peer
                                   has one) and print it once; with: store the key the peer showed
@@ -151,6 +151,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		description   = fs.String("description", "", "groups put, replication create-peer, update-peer: description")
 		peerURL       = fs.String("peer-url", "", "replication create-peer, update-peer: the base URL of a peer this site replicates from")
 		keyFile       = fs.String("key-file", "", "replication create-peer, update-peer: file with the replication key (syr_...) the peer made for this site")
+		caCertFile    = fs.String("ca-cert-file", "", "replication create-peer, update-peer: PEM file with the certificate to trust for the peer's url instead of the system's roots: its self-signed certificate (with the url's host name as a subject alternative name) or its CA")
 		certSHA256    = fs.String("cert-sha256", "", "replication create-peer, update-peer: SHA-256 (hex) of the TLS certificate the peer's url must present")
 		linkKeyFile   = fs.String("link-key-file", "", "replication create-peer, update-peer, link-key: file with the link key the peer showed")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
@@ -378,12 +379,13 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			var cur struct {
 				Description string `json:"description"`
 				URL         string `json:"url"`
+				CACert      string `json:"caCert"`
 				CertSHA256  string `json:"certSha256"`
 			}
 			if err := c.do(ctx, "GET", "/api/v1/replication/peers/"+url.PathEscape(fs.Arg(0)), nil, &cur, nil); err != nil {
 				return err
 			}
-			in["description"], in["url"], in["certSha256"] = cur.Description, cur.URL, cur.CertSHA256
+			in["description"], in["url"], in["caCert"], in["certSha256"] = cur.Description, cur.URL, cur.CACert, cur.CertSHA256
 		}
 		for _, f := range []struct{ flag, field, v string }{
 			{"description", "description", *description}, {"peer-url", "url", *peerURL},
@@ -393,7 +395,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 				in[f.field] = f.v
 			}
 		}
-		for name, f := range map[string]string{"key": *keyFile, "linkKey": *linkKeyFile} {
+		for name, f := range map[string]string{"key": *keyFile, "linkKey": *linkKeyFile, "caCert": *caCertFile} {
 			if f == "" {
 				continue
 			}

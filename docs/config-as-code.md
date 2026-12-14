@@ -49,7 +49,11 @@ replicationPeers:                        # cross-site replication peers (docs/re
     description: DR site, west
   - name: hq                             # the home of repositories replicated here (local.replica)
     url: https://registry.example.org
-    certSha256: ""                       # optional: pin the TLS certificate the url presents (SHA-256, hex)
+    caCert: |                            # optional: trust this PEM certificate for the url instead of the system's roots
+      -----BEGIN CERTIFICATE-----        # (hq's self-signed certificate, naming its host as a SAN, or its CA)
+      ...
+      -----END CERTIFICATE-----
+    certSha256: ""                       # optional: pin, in addition, the certificate the url presents (SHA-256, hex)
     keyFile: /run/secrets/hq-replication-key        # or key: the replication key (syr_...) hq made for this site
     linkKeyFile: /run/secrets/hq-link-key           # or linkKey: the link key hq showed; a different one starts a rotation
     # key and linkKey may be keyvault: references. Files and references are read only from the server's own file

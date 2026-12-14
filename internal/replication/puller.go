@@ -203,7 +203,7 @@ type replicaRow struct {
 
 func (s *Service) replicaRows(ctx context.Context) ([]*replicaRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT x.repository_id, r.name, p.id, p.name, coalesce(p.url, ''),
-			coalesce(p.cert_sha256, ''), coalesce(p.sealed_key, ''), x.home_repository, coalesce(x.home_uid::text, ''),
+			coalesce(p.cert_sha256, ''), coalesce(p.ca_cert, ''), coalesce(p.sealed_key, ''), x.home_repository, coalesce(x.home_uid::text, ''),
 			x.state, coalesce(x.feed_id::text, ''), coalesce(x.epoch, 0), x.cursor, x.backfill_head,
 			coalesce(x.backfill_after, ''), x.last_seq, coalesce(x.last_fingerprint, ''), x.lag_events,
 			x.oldest_unapplied_at, x.reconciled_at, x.updated_at
@@ -214,7 +214,7 @@ func (s *Service) replicaRows(ctx context.Context) ([]*replicaRow, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*replicaRow, error) {
 		var x replicaRow
-		err := row.Scan(&x.repoID, &x.name, &x.peer.ID, &x.peer.Name, &x.peer.URL, &x.peer.Cert, &x.sealedKey,
+		err := row.Scan(&x.repoID, &x.name, &x.peer.ID, &x.peer.Name, &x.peer.URL, &x.peer.Pin, &x.peer.CACert, &x.sealedKey,
 			&x.homeRepo, &x.homeUID, &x.state, &x.feedID, &x.epoch, &x.cursor, &x.backfillHead, &x.backfillAfter,
 			&x.lastSeq, &x.lastFP, &x.lagEvents, &x.oldest, &x.reconciledAt, &x.updatedAt)
 		return &x, err
@@ -411,7 +411,10 @@ func (s *Service) clientFor(row *replicaRow) (*client, error) {
 	} else if c != nil {
 		c.close()
 	}
-	c := newClient(conn, s.opts.ClientCert, s.blobs)
+	c, err := newClient(conn, s.opts.ClientCert, s.blobs)
+	if err != nil {
+		return nil, fmt.Errorf("peer %s: %w", conn.Name, err)
+	}
 	s.pull.clients[conn.ID] = c
 	return c, nil
 }

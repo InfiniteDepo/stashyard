@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -68,7 +70,8 @@ type peerConn struct {
 	ID     int64
 	Name   string
 	URL    string
-	Cert   string // pinned SHA-256 of the leaf certificate (hex), or ""
+	CACert string // PEM certificates trusted instead of the system's roots, or ""
+	Pin    string // pinned SHA-256 of the leaf certificate (hex), or ""
 	Secret string
 }
 
@@ -81,17 +84,53 @@ type client struct {
 	lastContact atomic.Int64
 }
 
-// newClient returns a client for conn. clientCert, if set, is presented for mTLS.
-func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store) *client {
+// certPool parses PEM certificates into a pool: at least one, and nothing else.
+func certPool(pemData string) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	rest := []byte(pemData)
+	n := 0
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		if b.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("a PEM block of type %q, not CERTIFICATE", b.Type)
+		}
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("certificate %d: %w", n+1, err)
+		}
+		pool.AddCert(c)
+		n++
+	}
+	if n == 0 || len(bytes.TrimSpace(rest)) > 0 {
+		return nil, errors.New("not PEM certificates (-----BEGIN CERTIFICATE----- ...)")
+	}
+	return pool, nil
+}
+
+// newClient returns a client for conn. clientCert, if set, is presented for mTLS. The home's certificate is always
+// verified, its chain and its name: against conn.CACert if set (the home's self-signed certificate or its CA), else
+// the system's roots. A pin is checked in addition.
+func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store) (*client, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if clientCert != nil {
 		cfg.Certificates = []tls.Certificate{*clientCert}
 	}
-	if conn.Cert != "" {
-		pin, _ := hex.DecodeString(conn.Cert)
-		// The pinned certificate is the trust: a home with a self-signed certificate is reached by its pin alone,
-		// and one with a CA-signed certificate must still present exactly the pinned one.
-		cfg.InsecureSkipVerify = true //nolint:gosec // G402: replaced by the pin check in VerifyConnection.
+	if conn.CACert != "" {
+		pool, err := certPool(conn.CACert)
+		if err != nil {
+			return nil, fmt.Errorf("the CA certificate: %w", err)
+		}
+		cfg.RootCAs = pool
+	}
+	if conn.Pin != "" {
+		pin, err := hex.DecodeString(conn.Pin)
+		if err != nil || len(pin) != sha256.Size {
+			return nil, errors.New("the pinned certificate is not a SHA-256 in hex (64 digits)")
+		}
 		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("replication: the home presented no certificate")
@@ -115,7 +154,7 @@ func newClient(conn peerConn, clientCert *tls.Certificate, blobs *blob.Store) *c
 		DisableCompression:    true,
 	}
 	return &client{conn: conn, blobs: blobs, http: &http.Client{Transport: tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (c *client) close() { c.http.CloseIdleConnections() }

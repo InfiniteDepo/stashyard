@@ -89,6 +89,7 @@ type ReplicationPeer struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	URL         string `json:"url,omitempty"`
+	CACert      string `json:"caCert,omitempty"`
 	CertSHA256  string `json:"certSha256,omitempty"`
 	Key         string `json:"key,omitempty"`
 	KeyFile     string `json:"keyFile,omitempty"`

@@ -76,10 +76,24 @@ repositories:
 
 Both can be declared with [config-as-code](config-as-code.md) (`replicationPeers`, with the keys in files or Key
 Vault references). The URL must be `https` (`replication.allowInsecureHTTP` allows `http`, for tests only).
-`-cert-sha256` pins the certificate the home must present: the SHA-256 of its DER encoding, in hex, as
-`openssl x509 -noout -fingerprint -sha256` prints it; with a pin, the certificate is not checked against the
-system's roots. Redirects are never followed. If the home requires mutual TLS, set `replication.clientCertFile` and
+Redirects are never followed. If the home requires mutual TLS, set `replication.clientCertFile` and
 `replication.clientKeyFile`.
+
+The home's certificate is always verified, its chain and its host name, against the system's roots by default.
+For a home whose certificate a private CA issued, give that CA's certificate with `-ca-cert-file` (`caCert`); for a
+self-signed home, give the home's own certificate. Either way the certificate must name the host of the URL as a
+subject alternative name (a DNS name, or an IP address for a URL by address): the common name is not enough. A
+self-signed certificate for a home could be made with
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
+  -keyout home.key -out home.crt -subj "/CN=registry.example.org" \
+  -addext "subjectAltName=DNS:registry.example.org,IP:192.0.2.10"
+```
+
+`-cert-sha256` pins, in addition, the exact certificate the home must present: the SHA-256 of its DER encoding, in
+hex, as `openssl x509 -noout -fingerprint -sha256` prints it. The pin and the PEM are checked when the peer is saved;
+a malformed one is refused there.
 
 One node at a time pulls (chosen by a database lock like the sequencer). For each replica it:
 

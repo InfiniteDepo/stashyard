@@ -576,7 +576,7 @@ type declarativePeers struct{ s *replication.Service }
 func (d declarativePeers) PutPeer(ctx context.Context, p declarative.ReplicationPeer, by string) (bool, string, error) {
 	before, _ := d.s.Peer(ctx, p.Name)
 	after, created, err := d.s.PutPeer(ctx, replication.PeerInput{Name: p.Name, Description: p.Description, URL: p.URL,
-		Key: p.Key, CertSHA256: p.CertSHA256, LinkKey: p.LinkKey}, by, false)
+		Key: p.Key, CACert: p.CACert, CertSHA256: p.CertSHA256, LinkKey: p.LinkKey}, by, false)
 	if err != nil {
 		return false, "", err
 	}

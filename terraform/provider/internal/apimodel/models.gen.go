@@ -2800,6 +2800,9 @@ type ReplicationLinkKeyResultChange string
 
 // ReplicationPeer defines model for ReplicationPeer.
 type ReplicationPeer struct {
+	// CaCert PEM certificate trusted for the url instead of the system's roots (the peer's self-signed certificate or its CA)
+	CaCert *string `json:"caCert,omitempty"`
+
 	// CertSha256 SHA-256 (hex) of the TLS certificate the url must present
 	CertSha256 *string    `json:"certSha256,omitempty"`
 	CreatedAt  *time.Time `json:"createdAt,omitempty"`
@@ -2844,7 +2847,10 @@ type ReplicationPeer struct {
 
 // ReplicationPeerInput defines model for ReplicationPeerInput.
 type ReplicationPeerInput struct {
-	// CertSha256 SHA-256 of the TLS certificate the url must present (pinned; redirects are never followed)
+	// CaCert PEM certificates trusted for the url instead of the system's roots: the peer's self-signed certificate, which must name the url's host as a subject alternative name, or the CA that issued its certificate. The chain and the host name are always verified.
+	CaCert *string `json:"caCert,omitempty"`
+
+	// CertSha256 SHA-256 of the TLS certificate the url must present, checked in addition to the usual verification (redirects are never followed)
 	CertSha256  *string `json:"certSha256,omitempty"`
 	Description *string `json:"description,omitempty"`
 

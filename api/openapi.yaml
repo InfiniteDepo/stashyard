@@ -2533,6 +2533,7 @@ components:
         lastContactAt: {type: string, format: date-time}
         repositories: {type: array, items: {type: string}, description: Repositories with replication enabled that grant the peer}
         url: {type: string, description: The base URL of a peer this site replicates from}
+        caCert: {type: string, description: "PEM certificate trusted for the url instead of the system's roots (the peer's self-signed certificate or its CA)"}
         certSha256: {type: string, description: "SHA-256 (hex) of the TLS certificate the url must present"}
         hasKey: {type: boolean, description: A replication key to pull from the peer is stored (it is never returned)}
         replicas: {type: array, items: {type: string}, description: The repositories here that replicate from the peer}
@@ -2557,7 +2558,8 @@ components:
         description: {type: string, maxLength: 500}
         url: {type: string, format: uri, description: "For a peer this site replicates from: its base URL (https, unless replication.allowInsecureHTTP)"}
         key: {type: string, writeOnly: true, description: "The replication key (syr_...) the peer made for this site; sealed, never returned"}
-        certSha256: {type: string, pattern: "^[0-9a-fA-F:]{64,95}$", description: "SHA-256 of the TLS certificate the url must present (pinned; redirects are never followed)"}
+        caCert: {type: string, maxLength: 65536, description: "PEM certificates trusted for the url instead of the system's roots: the peer's self-signed certificate, which must name the url's host as a subject alternative name, or the CA that issued its certificate. The chain and the host name are always verified."}
+        certSha256: {type: string, pattern: "^[0-9a-fA-F:]{64,95}$", description: "SHA-256 of the TLS certificate the url must present, checked in addition to the usual verification (redirects are never followed)"}
         linkKey: {type: string, writeOnly: true, description: "The link key the peer showed (base64 of 32 bytes); sealed, never returned"}
     ReplicationLinkKeyResult:
       type: object

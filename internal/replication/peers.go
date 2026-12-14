@@ -33,7 +33,10 @@ type Peer struct {
 	Cursors []Cursor `json:"cursors,omitempty"`
 	// URL is the peer's base URL, for the repositories replicated here whose home it is (local.replica).
 	URL string `json:"url,omitempty"`
-	// CertSHA256 pins the TLS certificate the peer's URL must present: the SHA-256 of its DER, in hex.
+	// CACert is the certificate (PEM) trusted for the peer's URL instead of the system's roots: the home's own
+	// self-signed certificate or the CA that issued it. CertSHA256 pins, in addition, the certificate the URL must
+	// present: the SHA-256 of its DER, in hex.
+	CACert     string `json:"caCert,omitempty"`
 	CertSHA256 string `json:"certSha256,omitempty"`
 	// HasKey says a replication key to pull from the peer is stored. It is sealed and never returned.
 	HasKey bool `json:"hasKey"`
@@ -63,11 +66,15 @@ type Cursor struct {
 type PeerInput struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// URL, Key and CertSHA256 are for a peer that is the home of repositories replicated here: its base URL, the
-	// replication key (syr_...) it made for this site, and optionally the SHA-256 (hex) of the TLS certificate its
-	// URL must present. Replacing a peer without a key keeps the stored one while the URL stays the same.
+	// URL, Key, CACert and CertSHA256 are for a peer that is the home of repositories replicated here: its base
+	// URL, the replication key (syr_...) it made for this site, optionally the certificate (PEM) to trust for the
+	// URL instead of the system's roots (the home's self-signed certificate, or its CA), and optionally the SHA-256
+	// (hex) of the certificate the URL must present. The certificate is verified as usual, its name included, and
+	// the pin is checked in addition. Replacing a peer without a key keeps the stored one while the URL stays the
+	// same.
 	URL        string `json:"url,omitempty"`
 	Key        string `json:"key,omitempty"`
+	CACert     string `json:"caCert,omitempty"`
 	CertSHA256 string `json:"certSha256,omitempty"`
 	// LinkKey is the link key the pair of sites shares (base64 of 32 bytes), as the other site showed it. Without
 	// one, creating a peer that has no url (one that replicates from this site) makes a link key and returns it once.
@@ -77,59 +84,77 @@ type PeerInput struct {
 
 var certRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// connection validates a peer's URL, key and pinned certificate and seals the key: the values to store.
-func (s *Service) connection(in *PeerInput) (url, cert, sealed *string, err error) {
+// peerConnection is what connection validated: the values to store.
+type peerConnection struct {
+	url, cert, caCert, sealed *string
+}
+
+// maxCACert bounds a peer's CA certificate (PEM).
+const maxCACert = 64 << 10
+
+// connection validates a peer's URL, key, CA certificate and pin, and seals the key: the values to store.
+func (s *Service) connection(in *PeerInput) (pc peerConnection, err error) {
 	in.CertSHA256 = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(in.CertSHA256), ":", ""))
+	in.CACert = strings.TrimSpace(in.CACert)
 	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
 	if in.URL == "" {
-		if in.Key != "" || in.CertSHA256 != "" {
-			return nil, nil, nil, invalid("key and certSha256 need the peer's url")
+		if in.Key != "" || in.CertSHA256 != "" || in.CACert != "" {
+			return pc, invalid("key, caCert and certSha256 need the peer's url")
 		}
-		return nil, nil, nil, nil
+		return pc, nil
 	}
 	u, perr := neturl.Parse(in.URL)
 	switch {
 	case perr != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
-		return nil, nil, nil, invalid("url must be the peer's base URL, such as https://registry.example.org")
+		return pc, invalid("url must be the peer's base URL, such as https://registry.example.org")
 	case u.Scheme != "https" && (u.Scheme != "http" || !s.opts.AllowInsecureHTTP):
-		return nil, nil, nil, invalid("url must be https (replication.allowInsecureHTTP allows http, for tests)")
+		return pc, invalid("url must be https (replication.allowInsecureHTTP allows http, for tests)")
 	}
 	if in.CertSHA256 != "" && !certRE.MatchString(in.CertSHA256) {
-		return nil, nil, nil, invalid("certSha256 must be the SHA-256 of the peer's certificate: 64 hex digits")
+		return pc, invalid("certSha256 must be the SHA-256 of the peer's certificate: 64 hex digits (32 bytes)")
 	}
-	url = &in.URL
+	if in.CACert != "" {
+		if len(in.CACert) > maxCACert {
+			return pc, invalid("caCert must be at most %d bytes of PEM", maxCACert)
+		}
+		if _, err := certPool(in.CACert); err != nil {
+			return pc, invalid("caCert: %v", err)
+		}
+		pc.caCert = &in.CACert
+	}
+	pc.url = &in.URL
 	if in.CertSHA256 != "" {
-		cert = &in.CertSHA256
+		pc.cert = &in.CertSHA256
 	}
 	if in.Key != "" {
 		if !strings.HasPrefix(in.Key, iam.ReplicationKeyPrefix) || len(in.Key) > 256 || strings.ContainsAny(in.Key, " \r\n\t") {
-			return nil, nil, nil, invalid("key must be a replication key the peer made for this site (syr_...)")
+			return pc, invalid("key must be a replication key the peer made for this site (syr_...)")
 		}
 		box := s.repos.Box()
 		if !box.Enabled() {
-			return nil, nil, nil, invalid("storing a peer's replication key needs a secrets key (secrets.key)")
+			return pc, invalid("storing a peer's replication key needs a secrets key (secrets.key)")
 		}
 		v, err := box.Seal(in.Key)
 		if err != nil {
-			return nil, nil, nil, err
+			return pc, err
 		}
-		sealed = &v
+		pc.sealed = &v
 	}
-	return url, cert, sealed, nil
+	return pc, nil
 }
 
 const peerColumns = `p.id, p.name, p.description, p.created_by, p.created_at, p.last_contact_at,
 	ARRAY(SELECT r.name FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
 		AND r.config #>> '{local,replication,enabled}' = 'true'
 		AND coalesce(r.config #> '{local,replication,peers}', '[]'::jsonb) ? p.name ORDER BY r.name),
-	coalesce(p.url, ''), coalesce(p.cert_sha256, ''), p.sealed_key IS NOT NULL,
+	coalesce(p.url, ''), coalesce(p.ca_cert, ''), coalesce(p.cert_sha256, ''), p.sealed_key IS NOT NULL,
 	ARRAY(SELECT r.name FROM repositories r WHERE r.replication_home = p.id ORDER BY r.name),
 	p.sealed_link_key IS NOT NULL, p.sealed_next_link_key IS NOT NULL`
 
 func scanPeer(row pgx.Row) (*Peer, error) {
 	var p Peer
 	err := row.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedBy, &p.CreatedAt, &p.LastContact, &p.Repositories,
-		&p.URL, &p.CertSHA256, &p.HasKey, &p.Replicas, &p.HasLinkKey, &p.LinkKeyRotating)
+		&p.URL, &p.CACert, &p.CertSHA256, &p.HasKey, &p.Replicas, &p.HasLinkKey, &p.LinkKeyRotating)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w peer", ErrNotFound)
 	}
@@ -149,12 +174,12 @@ func (s *Service) createPeer(ctx context.Context, in PeerInput, by string, makeL
 	if len(in.Description) > 500 || strings.ContainsAny(in.Description, "\x00") {
 		return nil, invalid("description must be at most 500 characters")
 	}
-	url, cert, sealed, err := s.connection(&in)
+	pc, err := s.connection(&in)
 	if err != nil {
 		return nil, err
 	}
 	made := ""
-	if in.LinkKey == "" && url == nil && makeLinkKey {
+	if in.LinkKey == "" && pc.url == nil && makeLinkKey {
 		made = newLinkKey()
 		in.LinkKey = made
 	}
@@ -165,8 +190,9 @@ func (s *Service) createPeer(ctx context.Context, in PeerInput, by string, makeL
 		}
 	}
 	_, err = s.pool.Exec(ctx, `INSERT INTO replication_peers (name, description, created_by, url, cert_sha256, sealed_key,
-			sealed_link_key)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, in.Name, in.Description, by, url, cert, sealed, sealedLink)
+			sealed_link_key, ca_cert)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, in.Name, in.Description, by, pc.url, pc.cert, pc.sealed, sealedLink,
+		pc.caCert)
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return nil, ErrExists
@@ -214,16 +240,17 @@ func (s *Service) PutPeer(ctx context.Context, in PeerInput, by string, makeLink
 	if len(in.Description) > 500 || strings.ContainsAny(in.Description, "\x00") {
 		return nil, false, invalid("description must be at most 500 characters")
 	}
-	url, cert, sealed, err := s.connection(&in)
+	pc, err := s.connection(&in)
 	if err != nil {
 		return nil, false, err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE replication_peers SET description = $2, cert_sha256 = $4, updated_at = now(),
+	tag, err := s.pool.Exec(ctx, `UPDATE replication_peers SET description = $2, cert_sha256 = $4, ca_cert = $6,
+			updated_at = now(),
 			sealed_key = CASE WHEN $5::text IS NOT NULL THEN $5 WHEN url IS NOT DISTINCT FROM $3 THEN sealed_key END,
 			url = $3
 		WHERE name = $1 AND ($3::text IS NOT NULL OR NOT EXISTS (
 			SELECT 1 FROM repositories r WHERE r.replication_home = replication_peers.id))`,
-		in.Name, in.Description, url, cert, sealed)
+		in.Name, in.Description, pc.url, pc.cert, pc.sealed, pc.caCert)
 	if err != nil {
 		return nil, false, err
 	}

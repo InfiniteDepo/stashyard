@@ -24,3 +24,7 @@ ALTER TABLE replication_replicas
 -- A peer's next link key during a rotation, sealed with the master key like sealed_link_key: values cross sites
 -- sealed with the current key, and a replica also tries the next one, so a rotation needs no downtime.
 ALTER TABLE replication_peers ADD COLUMN sealed_next_link_key text;
+
+-- The certificate (PEM) a replica trusts for a peer's url instead of the system's roots: the home's own self-signed
+-- certificate, or the CA that issued it. Public data, not sealed.
+ALTER TABLE replication_peers ADD COLUMN ca_cert text;
