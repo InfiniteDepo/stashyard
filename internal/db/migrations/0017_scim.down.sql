@@ -19,7 +19,8 @@ DROP INDEX users_scim_idp_user_name;
 DROP INDEX users_idp_user_name;
 DROP INDEX users_source_lower_external_id;
 ALTER TABLE users DROP COLUMN scim_provider, DROP COLUMN scim_external_id, DROP COLUMN scim_user_name,
-    DROP COLUMN idp_user_name, DROP COLUMN idp_subject_ids, DROP COLUMN scim_disabled_at, DROP COLUMN scim_deleted_at;
+    DROP COLUMN idp_user_name, DROP COLUMN idp_subject_ids, DROP COLUMN scim_disabled_at, DROP COLUMN scim_deleted_at,
+    DROP COLUMN scim_inactive_requested_at;
 -- Usernames created under the wider rule stay; NOT VALID keeps them while refusing new ones.
 ALTER TABLE users DROP CONSTRAINT users_username_check;
 ALTER TABLE users ADD CONSTRAINT users_username_check CHECK (username ~ '^[a-z0-9][a-z0-9._@-]{0,127}$') NOT VALID;

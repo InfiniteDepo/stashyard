@@ -28,7 +28,10 @@ ALTER TABLE users
     -- When SCIM set active=false (the user and their keys are disabled, reversibly), and when SCIM deleted the user
     -- (their keys and sessions are revoked; the row stays for the audit log and uploader names).
     ADD COLUMN scim_disabled_at timestamptz,
-    ADD COLUMN scim_deleted_at  timestamptz;
+    ADD COLUMN scim_deleted_at  timestamptz,
+    -- When SCIM asked to disable a user an admin had already disabled: SCIM does not take that disable over, but an
+    -- admin who enables the user later gets SCIM's disable in its place.
+    ADD COLUMN scim_inactive_requested_at timestamptz;
 CREATE INDEX users_source_lower_external_id ON users (source, lower(external_id));
 CREATE INDEX users_idp_user_name ON users (source, idp_user_name) WHERE idp_user_name IS NOT NULL;
 -- At most one live SCIM user of a provider per name, so a sign-in never has two to choose between.

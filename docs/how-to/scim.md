@@ -191,7 +191,10 @@ Who decides wins in this order:
   that: `active=false` and `DELETE` are refused with `400` (`invalidValue`), which the provider reports, and audited
   as `scim.user.refused`. Make another user an admin first.
 - **An admin** can disable a user, and SCIM's `active=true` does not enable them again. An admin who enables a user
-  SCIM disabled enables their disabled keys too.
+  SCIM disabled enables their disabled keys too. If SCIM sent `active=false` (or `DELETE`) while an admin had the
+  user disabled, an admin who enables them later gets SCIM's disable instead: the user stays disabled, now by
+  SCIM, with their keys, until SCIM sends `active=true`. That is audited as `scim.user.inactive-applied`, and the
+  user's `scim.inactiveRequestedAt` shows the pending request in the API.
 - **Configuration as code** never enables a user SCIM disabled: it keeps them disabled, returns a warning in the
   apply result and audits `user.enable-refused`. Otherwise every `apply.file` at startup would undo the provider's
   decision.
@@ -241,8 +244,12 @@ running while it is applied. Until every node runs this release:
 
 - older nodes refuse usernames with `+`, or longer than 128 characters, in their own API requests and
   sign-ins;
-- removing a group member on an older node removes the membership whatever its source, including a SCIM one; the
-  provider adds it back when it next sends the group. This fails closed: no one gains access.
+- removing a group member on an older node removes a membership that only SCIM gave; the provider adds it back
+  when it next sends the group. This fails closed: no one gains access. A membership with other sources too keeps
+  them;
+- a sign-in on an older node does not record its group claims on a membership SCIM already gave (the row exists,
+  and the older node's insert does nothing): the member stays, through SCIM, and the next sign-in on an upgraded
+  node records the claims.
 
 Set up SCIM after the upgrade has finished.
 

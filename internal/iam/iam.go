@@ -110,6 +110,9 @@ type UserSCIM struct {
 	DisabledAt *time.Time `json:"disabledAt,omitempty"`
 	// DeletedAt is when SCIM deleted the user: their keys and sessions were revoked and the account kept, disabled.
 	DeletedAt *time.Time `json:"deletedAt,omitempty"`
+	// InactiveRequestedAt is when SCIM set active=false on the user while an admin had them disabled: an admin who
+	// enables them gets them disabled by SCIM instead, until SCIM sets active=true.
+	InactiveRequestedAt *time.Time `json:"inactiveRequestedAt,omitempty"`
 }
 
 // ExternalID is the user's id in their identity provider (Source); empty for local users.

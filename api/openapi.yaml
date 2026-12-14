@@ -2676,10 +2676,11 @@ components:
           description: Set for users SCIM provisioning manages (docs/how-to/scim.md)
           properties:
             provider: {type: string}
-            userName: {type: string, description: "The SCIM userName as the identity provider sent it; the username is its lowercase form"}
+            userName: {type: string, description: "The SCIM userName as the identity provider sent it; a user SCIM created got its lowercase form as username, which a later userName change does not rename"}
             externalId: {type: string}
             disabledAt: {type: string, format: date-time, description: "When SCIM set active=false; configuration as code does not enable the user again"}
             deletedAt: {type: string, format: date-time, description: "When SCIM deleted the user: keys and sessions were revoked and the account kept, disabled"}
+            inactiveRequestedAt: {type: string, format: date-time, description: "When SCIM set active=false while an admin had the user disabled; enabling the user applies SCIM's disable instead (audited as scim.user.inactive-applied), until SCIM sets active=true"}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     SCIMToken:

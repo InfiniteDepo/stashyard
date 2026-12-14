@@ -421,7 +421,12 @@ func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active boo
 	switch {
 	case !active && scimDisabled == nil && disabled:
 		// An admin disabled the user: that stays their decision, which SCIM's active=true must not undo, so SCIM
-		// does not take the disable over. The keys already stop with their disabled owner.
+		// does not take the disable over. The keys already stop with their disabled owner. SCIM's request is
+		// recorded: an admin who enables the user gets it applied (UpdateUser).
+		if _, err := tx.Exec(ctx, `UPDATE users SET scim_inactive_requested_at = coalesce(scim_inactive_requested_at, now())
+			WHERE id = $1`, id); err != nil {
+			return err
+		}
 	case !active && scimDisabled == nil:
 		if _, err := tx.Exec(ctx, "UPDATE users SET disabled = true, scim_disabled_at = now(), updated_at = now() WHERE id = $1", id); err != nil {
 			return err
@@ -452,8 +457,25 @@ func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active boo
 			return err
 		}
 		res.KeysEnabled = tag.RowsAffected()
+	case active:
+		// SCIM no longer asks for the user to be inactive (an admin's disable, if any, stays).
+		if _, err := tx.Exec(ctx, `UPDATE users SET scim_inactive_requested_at = NULL
+			WHERE id = $1 AND scim_inactive_requested_at IS NOT NULL`, id); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// applySCIMInactive disables the user as SCIM's active=false does, in place of an admin's enable (UpdateUser): their
+// API keys are disabled with them, and SCIM's active=true enables both.
+func applySCIMInactive(ctx context.Context, tx pgx.Tx, id int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET disabled = true, scim_disabled_at = now(), scim_inactive_requested_at = NULL,
+		updated_at = now() WHERE id = $1`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE tokens SET disabled_at = now() WHERE user_id = $1 AND disabled_at IS NULL", id)
+	return err
 }
 
 // enableSCIMDisabled runs when an admin enables a user: the keys SCIM disabled with them work again, and the SCIM

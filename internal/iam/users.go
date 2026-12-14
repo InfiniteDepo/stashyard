@@ -189,7 +189,7 @@ const userColumns = `u.id, u.username, u.display_name, u.email, u.kind, u.source
 	coalesce((SELECT array_agg(g.name ORDER BY g.name) FROM group_members m JOIN groups g ON g.id = m.group_id
 		WHERE m.user_id = u.id), '{}'),
 	u.scim_provider, coalesce(u.scim_user_name, ''), coalesce(u.scim_external_id, ''), u.scim_disabled_at,
-	u.scim_deleted_at, coalesce(u.idp_user_name, '')`
+	u.scim_deleted_at, coalesce(u.idp_user_name, ''), u.scim_inactive_requested_at`
 
 const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id `
 
@@ -203,7 +203,7 @@ func scanUser(row pgx.Row) (*User, error) {
 		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.IdPConfirmedAt,
 		&u.IdPRejectedAt, &u.CreatedAt,
 		&u.UpdatedAt, &u.Groups, &scimProvider, &sc.UserName, &sc.ExternalID, &sc.DisabledAt, &sc.DeletedAt,
-		&u.idpUserName)
+		&u.idpUserName, &sc.InactiveRequestedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("user %w", ErrNotFound)
 	}
@@ -326,7 +326,23 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 			}
 		}
 		if !u.Disabled && wasDisabled {
-			if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
+			var requested bool
+			if err := tx.QueryRow(ctx, "SELECT scim_inactive_requested_at IS NOT NULL FROM users WHERE id = $1", u.ID).
+				Scan(&requested); err != nil {
+				return err
+			}
+			if requested {
+				// SCIM asked for the user to be inactive while the admin had them disabled: that applies now. The user
+				// stays disabled, as by SCIM, until SCIM sets active=true.
+				u.Disabled = true
+				if err := applySCIMInactive(ctx, tx, u.ID); err != nil {
+					return err
+				}
+				if err := s.record(ctx, tx, "scim.user.inactive-applied", u.Username, map[string]any{
+					"reason": "SCIM set active=false while an admin had the user disabled; enabling them applied it"}); err != nil {
+					return err
+				}
+			} else if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
 				return err
 			}
 		}

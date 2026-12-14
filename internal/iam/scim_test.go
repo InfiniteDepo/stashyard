@@ -877,6 +877,39 @@ func TestAdminDisableWinsOverSCIM(t *testing.T) {
 			t.Fatalf("active=%v after an admin disable: %+v %+v %v", active, r, r.User.SCIM, err)
 		}
 	}
+	// SCIM's last word was active=true: an admin's enable is an enable.
+	if u := mustGetUser(t, s, "lee@example.com"); u.SCIM.InactiveRequestedAt != nil {
+		t.Errorf("an inactive request after active=true: %+v", u.SCIM)
+	}
+	// SCIM's active=false on the admin-disabled user is recorded; the admin enabling them gets it applied, audited.
+	var audits []string
+	s.OnAudit(func(_ context.Context, _ pgx.Tx, action, target string, _ map[string]any) error {
+		audits = append(audits, action+" "+target)
+		return nil
+	})
+	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "lee@example.com", Active: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if u := mustGetUser(t, s, "lee@example.com"); u.SCIM.InactiveRequestedAt == nil || u.SCIM.DisabledAt != nil {
+		t.Fatalf("active=false on an admin-disabled user: %+v", u.SCIM)
+	}
+	leeKey, _, _ := s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "k"}, iam.TokenPolicy{MaxLifetime: time.Hour,
+		DefaultLifetime: time.Hour}, iam.OriginAPI)
+	u, err := s.UpdateUser(ctx, "lee@example.com", iam.UserPatch{Disabled: ptr(false)})
+	if err != nil || !u.Disabled || u.SCIM.DisabledAt == nil || u.SCIM.InactiveRequestedAt != nil || keyWorks(t, s, leeKey) ||
+		!slices.Equal(audits, []string{"scim.user.inactive-applied lee@example.com"}) {
+		t.Fatalf("admin enable after SCIM's active=false: %+v %+v %v, audits %v", u, u.SCIM, err, audits)
+	}
+	s.OnAudit(nil)
+	// Now SCIM's disable: active=true enables the user and the key.
+	if r, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "lee@example.com", Active: ptr(true)}); err != nil ||
+		r.User.Disabled || !keyWorks(t, s, leeKey) {
+		t.Fatalf("active=true after the applied request: %+v %v", r, err)
+	}
+	if _, err := s.UpdateUser(ctx, "lee@example.com", iam.UserPatch{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Nor does a SCIM DELETE followed by a POST (a restore) enable them.
 	if _, err := s.SCIMDeleteUser(ctx, entra, res.User.ID); err != nil {
 		t.Fatal(err)
@@ -903,7 +936,7 @@ func TestAdminDisableWinsOverSCIM(t *testing.T) {
 	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "max@example.com", Active: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	u, err := s.UpdateUser(ctx, "max@example.com", iam.UserPatch{Disabled: ptr(false)})
+	u, err = s.UpdateUser(ctx, "max@example.com", iam.UserPatch{Disabled: ptr(false)})
 	if err != nil || u.Disabled || u.SCIM.DisabledAt != nil || !keyWorks(t, s, secret) {
 		t.Errorf("admin enable: %+v %v, key works %v", u, err, keyWorks(t, s, secret))
 	}
@@ -1147,4 +1180,13 @@ func TestSCIMGroupLinking(t *testing.T) {
 	if _, deleted, err := s.SCIMDeleteGroup(ctx, okta, og.Group.ID); err != nil || !deleted {
 		t.Errorf("SCIM DELETE of its own group: %v %v", deleted, err)
 	}
+}
+
+func mustGetUser(t *testing.T, s *iam.Store, name string) *iam.User {
+	t.Helper()
+	u, err := s.GetUser(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
