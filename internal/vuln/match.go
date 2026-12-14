@@ -51,6 +51,9 @@ func match(cands []candidate, version string) []Finding {
 		if c.version != "" {
 			v = c.version
 		}
+		if len(c.aff.Arches) > 0 && c.arch != "" && !slices.Contains(c.aff.Arches, c.arch) {
+			continue // an entry for other architectures
+		}
 		ok, fixed := c.aff.Match(v)
 		if !ok {
 			continue

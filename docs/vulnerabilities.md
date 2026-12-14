@@ -206,15 +206,14 @@ vulnerabilities:
 - **What is imported.** The packages of the configured distributions, as advisories of the ecosystems
   `Red Hat:<major>`, `Amazon Linux:<release>`, `SUSE Linux Enterprise:<release>`, `openSUSE Leap:<release>`,
   `Rocky Linux:<major>` and `AlmaLinux:<major>`, each with the fixed version (or none, for a vulnerability not
-  fixed yet). Entries saying a package is not affected are skipped. Language packages are not imported from the
+  fixed yet). Rocky Linux and AlmaLinux publish a fix per architecture: a package whose package URL has an `arch`
+  qualifier is checked against the fixes for its architecture, one without against all of them. Entries saying a package is not affected are skipped. Language packages are not imported from the
   Trivy DB: OSV covers them.
 - **Merging.** A Trivy DB record and an OSV record of the same vulnerability (Rocky Linux's `RLSA-...` listing the
   CVE, say, with `rocky` enabled) are one finding, with both [sources](#advisory-sources-and-their-terms) listed.
   A version counts as affected if either source says so; the fixed versions of both are listed. Records with the
   same id in both (OSV's Alpine advisories are named by CVE) are kept apart: `GET
-  /api/v1/vulnerabilities/advisories/{id}` returns OSV's, and its `source` says which. (In the database, the Trivy
-  DB's records are stored as `trivy:<id>`, with the id as an alias, so nodes of earlier versions keep working
-  during a rolling upgrade and merge them with OSV's the same way.)
+  /api/v1/vulnerabilities/advisories/{id}` returns OSV's, and its `source` says which.
 - **Red Hat.** Red Hat's data is per product stream (CPE). The gate checks a package against the main streams of
   its major release (`cpe:/o:redhat:enterprise_linux:9::baseos`, AppStream and the like); fixes published only for
   extended support streams (EUS, AUS, E4S) are not applied, and packages of module streams (`nodejs:18`) are not
@@ -228,6 +227,14 @@ vulnerabilities:
   swap commits.
 - **Status.** `stashyard admin vuln status` lists the feed `Trivy` with its advisory count, last import and last
   error; `stashyard admin vuln refresh` checks it now.
+- **Upgrading.** The Trivy DB needs no schema change: its records are stored as `trivy:<id>`, with the id as an
+  alias, so nodes of the previous release keep working beside nodes of this one during a rolling upgrade, and
+  merge those records with OSV's into one finding. Until every node runs this release, the older nodes are
+  stricter in two ways: they rate a finding by its highest rating, not the vendor's (a Rocky Linux finding that
+  this release rates low, as Rocky Linux does, is critical there, as NVD rates it), and they check a package
+  against every architecture's fix. They also do not skip OSV records whose id starts with `trivy:`, as this
+  release does (OSV publishes none). Turn on `rocky` and `alma`, whose findings OSV and the Trivy DB both rate,
+  after every node runs this release.
 - **Turning it off.** With `enabled: false`, the next advisory refresh (or `stashyard admin vuln refresh`)
   removes the Trivy DB's advisories and the feed, in one transaction (turn it off on every node: a node that still
   has it on imports it again).

@@ -107,10 +107,13 @@ type trivyAdvisory struct {
 	FixedVersion string
 	Severity     int
 	Status       int
-	// Entries are Red Hat's: one per fixed version, with the CVEs it fixes and the CPEs (indices) it applies to.
+	// Entries are Red Hat's (one per fixed version, with the CVEs it fixes and the CPEs, as indices, it applies
+	// to), or Rocky Linux's and AlmaLinux's (one per fix, with the architectures it was published for; FixedVersion
+	// above is then only the x86_64 or noarch one, or "0.0.0" when there is none).
 	Entries []struct {
 		FixedVersion string
 		Status       int
+		Arches       []string
 		Affected     []int
 		Cves         []struct {
 			ID       string
@@ -338,7 +341,7 @@ func (w *trivyBucketWalk) advisory(pkg, id string, adv *trivyAdvisory) error {
 			}
 			for _, c := range cves {
 				for _, rel := range releases {
-					if err := w.row(pkg, c.ID, rel, e.FixedVersion, c.Severity); err != nil {
+					if err := w.row(pkg, c.ID, rel, e.FixedVersion, c.Severity, nil); err != nil {
 						return err
 					}
 				}
@@ -349,10 +352,22 @@ func (w *trivyBucketWalk) advisory(pkg, id string, adv *trivyAdvisory) error {
 	if adv.Status == trivyStatusNotAffected {
 		return nil
 	}
-	return w.row(pkg, id, w.release, adv.FixedVersion, adv.Severity)
+	if len(adv.Entries) == 0 {
+		return w.row(pkg, id, w.release, adv.FixedVersion, adv.Severity, nil)
+	}
+	// Rocky Linux and AlmaLinux: a range per fix, for the architectures it was published for.
+	for _, e := range adv.Entries {
+		if e.Status == trivyStatusNotAffected {
+			continue
+		}
+		if err := w.row(pkg, id, w.release, e.FixedVersion, adv.Severity, e.Arches); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (w *trivyBucketWalk) row(pkg, id, release, fixed string, own int) error {
+func (w *trivyBucketWalk) row(pkg, id, release, fixed string, own int, arches []string) error {
 	if id == "" {
 		return nil
 	}
@@ -371,7 +386,7 @@ func (w *trivyBucketWalk) row(pkg, id, release, fixed string, own int) error {
 	}
 	return w.emit(trivyRow{id: id, aff: Affected{Ecosystem: eco, Name: NormalizeName(eco, pkg),
 		Ranges: []Range{{Type: "ECOSYSTEM", Events: events}}, Severity: sev, SeveritySource: src, VendorSeverity: vendor,
-		Attribution: &att}})
+		Attribution: &att, Arches: slices.Clone(arches)}})
 }
 
 // trivyAdvisoryRow is the vuln_advisories row of a Trivy DB vulnerability: the gate rates its packages by their

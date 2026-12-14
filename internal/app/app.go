@@ -592,11 +592,11 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	if a.Mail != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "token-reminders", remindersInterval, remindersJobKind, struct{}{}) })
 	}
-	if a.Config.Vulnerabilities.OSV.URL != "" || a.Config.Vulnerabilities.TrivyDB.Enabled {
-		wg.Go(func() {
-			a.Queue.Schedule(bgCtx, "vuln-refresh", a.Config.Vulnerabilities.OSV.RefreshInterval, vuln.RefreshJobKind, struct{}{})
-		})
-	}
+	// Always: with no OSV URL and the Trivy DB off, the refresh still removes an earlier Trivy DB import (a cheap
+	// check when there is none).
+	wg.Go(func() {
+		a.Queue.Schedule(bgCtx, "vuln-refresh", a.Config.Vulnerabilities.OSV.RefreshInterval, vuln.RefreshJobKind, struct{}{})
+	})
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "vuln-reevaluate", 15*time.Minute, vuln.ReevaluateJobKind, struct{}{}) })
 	if a.Config.Cleanup.Enabled {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "cleanup-dispatch", time.Minute, cleanup.DispatchJobKind, struct{}{}) })

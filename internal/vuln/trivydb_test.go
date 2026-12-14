@@ -382,6 +382,46 @@ func TestTrivyDBSettings(t *testing.T) {
 	}
 }
 
+// TestTrivyDBArches reads Rocky Linux's and AlmaLinux's entries per fix: the top-level fixed version is only the
+// x86_64 or noarch one ("0.0.0" for a package built for aarch64 only), so each entry is a range of its own, for the
+// architectures it names.
+func TestTrivyDBArches(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	fx := newTrivyFixture()
+	fx.put("rocky 9/kernel-64k", "CVE-2026-1000", map[string]any{"FixedVersion": "0.0.0", "Entries": []map[string]any{
+		{"FixedVersion": "5.14.0-427.13.1.el9_4", "Arches": []string{"aarch64"}, "VendorIDs": []string{"RLSA-2026:0002"}}}})
+	fx.put("alma 9/kernel", "CVE-2026-1000", map[string]any{"FixedVersion": "5.14.0-427.13.1.el9_4", "Entries": []map[string]any{
+		{"FixedVersion": "5.14.0-427.13.1.el9_4", "Arches": []string{"x86_64", "noarch"}},
+		{"FixedVersion": "5.14.0-430.1.1.el9_4", "Arches": []string{"aarch64"}}}})
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Distributions: []string{"rocky", "alma"}})
+	if _, err := st.ImportUpload(ctx, vuln.TrivyFeed, bytes.NewReader(fx.archive(t)), 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	g := vuln.NewGate(st, nil, vuln.Options{})
+	for purl, want := range map[string]string{
+		"pkg:rpm/rocky-linux/kernel-64k@5.14.0-362.8.1.el9_3?arch=aarch64&distro=rocky-linux-9":  "5.14.0-427.13.1.el9_4",
+		"pkg:rpm/rocky-linux/kernel-64k@5.14.0-362.8.1.el9_3?distro=rocky-linux-9":               "5.14.0-427.13.1.el9_4",
+		"pkg:rpm/rocky-linux/kernel-64k@5.14.0-427.13.1.el9_4?arch=aarch64&distro=rocky-linux-9": "-",
+		"pkg:rpm/almalinux/kernel@5.14.0-428.1.1.el9_4?arch=x86_64&distro=almalinux-9":           "-",
+		"pkg:rpm/almalinux/kernel@5.14.0-428.1.1.el9_4?arch=aarch64&distro=almalinux-9":          "5.14.0-430.1.1.el9_4",
+		// No arch: every entry counts.
+		"pkg:rpm/almalinux/kernel@5.14.0-428.1.1.el9_4?distro=almalinux-9": "5.14.0-430.1.1.el9_4",
+		"pkg:rpm/almalinux/kernel@5.14.0-362.8.1.el9_3?distro=almalinux-9": "5.14.0-427.13.1.el9_4,5.14.0-430.1.1.el9_4",
+	} {
+		fs := findings(t, g, purl)
+		got := "-"
+		if len(fs) == 1 {
+			got = strings.Join(fs[0].Fixed, ",")
+		} else if len(fs) > 1 {
+			got = fmt.Sprintf("%d findings", len(fs))
+		}
+		if got != want {
+			t.Errorf("%s: fixed %s, want %s (%+v)", purl, got, want, fs)
+		}
+	}
+}
+
 // TestTrivyDBCorrupt imports a DB file whose pages are corrupt, which bbolt answers with a panic: the import fails
 // and the feed says why, and the process lives on.
 func TestTrivyDBCorrupt(t *testing.T) {

@@ -117,6 +117,9 @@ type candidate struct {
 	aff Affected
 	// version, if set, is the version to match aff against instead of the package's: a source package's version.
 	version string
+	// arch is the package's architecture, if its package URL names one: entries for other architectures
+	// (Affected.Arches) are skipped.
+	arch string
 }
 
 // candidates returns every affected entry naming the package in its ecosystem (or a release of it).

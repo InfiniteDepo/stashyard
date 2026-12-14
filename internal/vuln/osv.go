@@ -121,6 +121,9 @@ type Affected struct {
 	VendorSeverity bool `json:"vendorSeverity,omitempty"`
 	// Attribution names the entry's publisher, for Trivy DB entries (whose publisher differs per distribution).
 	Attribution *Attribution `json:"attribution,omitempty"`
+	// Arches, if set, are the architectures the entry applies to (a Trivy DB entry of Rocky Linux or AlmaLinux):
+	// a package whose package URL names another arch skips it; one that names none is checked against all.
+	Arches []string `json:"arches,omitempty"`
 }
 
 // Match reports whether version is affected and, if so, the fixed versions above it (lowest first).

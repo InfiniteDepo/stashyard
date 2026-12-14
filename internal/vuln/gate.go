@@ -157,6 +157,7 @@ func (g *Gate) Policy(rp *repo.Repository) Policy {
 // Findings returns the known vulnerabilities of a package version, merged by alias, most severe first.
 func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 	var all []candidate
+	arch := pkg.arch()
 	for _, name := range pkg.matchNames() {
 		key := pkg.Ecosystem + "\x00" + name
 		// A source package's advisories hold source versions, which may differ from the binary's (gcc 4:12.2.0-3
@@ -174,7 +175,7 @@ func (g *Gate) Findings(ctx context.Context, pkg Package) ([]Finding, error) {
 			g.cands.Set(key, cands)
 		}
 		for _, c := range cands { // an advisory naming both the binary and its source merges into one finding
-			c.version = version
+			c.version, c.arch = version, arch
 			all = append(all, c)
 		}
 	}
