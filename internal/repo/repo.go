@@ -88,6 +88,39 @@ type LocalConfig struct {
 	ExportTargets []ExportTarget `json:"exportTargets,omitempty"`
 	// Quota limits the repository's storage (docs/how-to/storage-quotas.md); nil means no limits.
 	Quota *quota.Limits `json:"quota,omitempty"`
+	// Replication publishes the repository's changes to peer sites (docs/replication.md); nil means off.
+	Replication *Replication `json:"replication,omitempty"`
+}
+
+// Replication makes a local repository's changes available to peer sites (ADR 0018). This site is the
+// repository's home: the only site that accepts writes to it.
+type Replication struct {
+	// Enabled writes every change of the repository to the replication feed, in the transaction that commits it.
+	Enabled bool `json:"enabled"`
+	// Peers names the peer sites (stashyard admin replication peers) whose replication keys may read the repository.
+	Peers []string `json:"peers,omitempty"`
+}
+
+// PeerNameRE matches a replication peer's name.
+var PeerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func (r *Replication) validate() error {
+	seen := map[string]bool{}
+	for _, p := range r.Peers {
+		if !PeerNameRE.MatchString(p) {
+			return invalid("local.replication.peers: %q must be 1-63 characters of a-z, 0-9 and '-', starting with a letter or digit", p)
+		}
+		if seen[p] {
+			return invalid("local.replication.peers: %q is listed twice", p)
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
+// Replicated reports whether the repository's changes go to the replication feed.
+func (r *Repository) Replicated() bool {
+	return r.Kind == Local && r.Local != nil && r.Local.Replication != nil && r.Local.Replication.Enabled
 }
 
 // OverwriteRule lets uploads replace the artifacts at the paths its pattern matches, or makes them immutable.
@@ -370,6 +403,11 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		} else if err := r.Local.Quota.Validate(); err != nil {
 			return invalid("local.%s", err)
 		}
+		if r.Local.Replication != nil {
+			if err := r.Local.Replication.validate(); err != nil {
+				return err
+			}
+		}
 	case Remote:
 		if r.Remote == nil {
 			return invalid("remote repositories need a remote block with a url")
@@ -553,6 +591,11 @@ func (r *Repository) Clone() *Repository {
 		if r.Local.Quota != nil {
 			q := *r.Local.Quota
 			l.Quota = &q
+		}
+		if r.Local.Replication != nil {
+			rep := *r.Local.Replication
+			rep.Peers = slices.Clone(r.Local.Replication.Peers)
+			l.Replication = &rep
 		}
 		c.Local = &l
 	}

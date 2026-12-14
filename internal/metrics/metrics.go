@@ -186,6 +186,28 @@ var (
 		Namespace: namespace, Name: "scim_requests_total",
 		Help: "SCIM provisioning requests, by provider (empty when the token was refused), resource, method and status code.",
 	}, []string{"provider", "resource", "method", "code"})
+	// ReplicationRequests counts requests of peer sites to the replication API (docs/replication.md): a peer
+	// whose count stops growing has stopped pulling.
+	ReplicationRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_requests_total",
+		Help: "Requests to the replication API, by peer (empty when the key was refused), endpoint and status code.",
+	}, []string{"peer", "endpoint", "code"})
+	// ReplicationBytes counts blob bytes sent to peer sites.
+	ReplicationBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_sent_bytes_total",
+		Help: "Blob bytes this node sent to peer sites through the replication API.",
+	})
+	// ReplicationSequenced counts feed rows the sequencer numbered on this node.
+	ReplicationSequenced = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_sequenced_total",
+		Help: "Replication feed rows the sequencer numbered while it ran on this node.",
+	})
+	// ReplicationPruned counts feed rows retention deleted, by reason.
+	ReplicationPruned = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_feed_pruned_total",
+		Help: "Replication feed rows deleted by retention on this node, by reason (read: every peer had read them; " +
+			"expired: older than replication.feedRetention, so a peer that had not read them must resync).",
+	}, []string{"reason"})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
 	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "quota_refusals_total",
@@ -237,6 +259,6 @@ var all = []prometheus.Collector{
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures,
-	SCIMRequests, QuotaRefusals, QuotaWarnings,
+	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned, QuotaRefusals, QuotaWarnings,
 	db.Retries, db.PoolResets,
 }

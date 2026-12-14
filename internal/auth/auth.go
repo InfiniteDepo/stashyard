@@ -200,6 +200,11 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 		// credential anywhere else.
 		return nil, unauthenticated("SCIM tokens are accepted only by /scim/v2")
 	}
+	if strings.HasPrefix(secret, iam.ReplicationKeyPrefix) {
+		// Replication keys serve peer sites at /api/replication/v1 (package replication), which checks them itself;
+		// they are no credential anywhere else.
+		return nil, unauthenticated("replication keys are accepted only by /api/replication/v1")
+	}
 	if strings.HasPrefix(secret, iam.TokenPrefix) {
 		t, u, err := s.store.ResolveToken(ctx, secret)
 		if errors.Is(err, iam.ErrNotFound) {

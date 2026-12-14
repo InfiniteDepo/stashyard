@@ -43,6 +43,14 @@ info:
     Identity providers provision users and groups through SCIM 2.0 (RFC 7643, RFC 7644) at `/scim/v2`, outside
     this API too (docs/how-to/scim.md). Only a SCIM token (`syscim_...`, created with
     `POST /api/v1/scim/tokens`) is accepted there, and a SCIM token is accepted nowhere else.
+
+    Peer sites replicate the repositories this site is the home of through the replication API at
+    `/api/replication/v1` (docs/replication.md, ADR 0018), versioned on its own: protocol 1. Only a replication key
+    (`syr_...`, created with `POST /api/v1/replication/peers/{name}/keys`) is accepted there, as a bearer token, and
+    a replication key is accepted nowhere else. A key reads only the repositories whose `local.replication.peers`
+    name its peer. Every answer to a peer carries the protocol version and the feed's id and epoch, in the body and
+    in the `Stashyard-Replication-Protocol`, `Stashyard-Replication-Feed-Id` and `Stashyard-Replication-Epoch`
+    headers.
 servers:
   - url: http://localhost:8080
 security:
@@ -789,6 +797,117 @@ paths:
         - {name: id, in: path, required: true, schema: {type: integer}}
       responses:
         "204": {description: Deleted}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/status:
+    get:
+      summary: The replication feed of the repositories homed at this site, and how far each peer has read it (admin)
+      responses:
+        "200":
+          description: Feed and peers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  protocol: {type: integer, example: 1}
+                  feed: {$ref: "#/components/schemas/ReplicationFeedStats"}
+                  peers: {type: array, items: {$ref: "#/components/schemas/ReplicationPeer"}}
+  /api/v1/replication/peers:
+    get:
+      summary: List peer sites (admin)
+      responses:
+        "200":
+          description: Peers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  peers: {type: array, items: {$ref: "#/components/schemas/ReplicationPeer"}}
+    post:
+      summary: Add a peer site (admin)
+      description: |
+        A peer is another Stashyard site that replicates repositories homed here. Grant it repositories with
+        `local.replication.peers`, and give it a key with `POST /api/v1/replication/peers/{name}/keys`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
+                description: {type: string, maxLength: 500}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/peers/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: A peer site, the repositories it is granted and how far it has read each (admin)
+      responses:
+        "200": {description: Peer, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationPeer"}}}}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a peer site with its keys (admin); its keys stop working at once
+      responses:
+        "204": {description: Deleted}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/peers/{name}/keys:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      summary: A peer's replication keys (admin); secrets are never shown
+      responses:
+        "200":
+          description: Keys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys: {type: array, items: {$ref: "#/components/schemas/ReplicationKey"}}
+        "404": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Create a replication key for a peer (admin); the secret is returned only once
+      description: |
+        A replication key (`syr_...`) authenticates the peer at `/api/replication/v1` and is accepted nowhere else.
+        Only its hash is stored. A peer can hold several keys: to replace one, create the new key, switch the peer
+        to it, then revoke the old one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, description: "A label; default: the peer's name"}
+                expiresIn: {type: string, example: 90d, description: "Lifetime; default: the key does not expire"}
+      responses:
+        "201":
+          description: The key, with its secret (shown only once)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationKey"}
+                  - type: object
+                    properties:
+                      secret: {type: string, example: syr_EXAMPLEONLY}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/v1/replication/peers/{name}/keys/{id}:
+    delete:
+      summary: Revoke a peer's replication key (admin); it stops working at once
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "204": {description: Revoked}
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/permissions:
     get:
@@ -1962,6 +2081,146 @@ paths:
       responses:
         "204": {description: Deleted}
         "404": {$ref: "#/components/responses/Error"}
+  /api/replication/v1/info:
+    get:
+      summary: The feed this site serves, and the protocol versions and event types it speaks (replication key)
+      security: [{replicationKey: []}]
+      responses:
+        "200":
+          description: Feed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+                  - type: object
+                    properties:
+                      peer: {type: string, description: The peer the key belongs to}
+                      versions: {type: array, items: {type: integer}}
+                      events: {type: array, items: {type: string}}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories:
+    get:
+      summary: The repositories granted to the key's peer (replication key)
+      security: [{replicationKey: []}]
+      responses:
+        "200":
+          description: Repositories
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+                  - type: object
+                    properties:
+                      repositories: {type: array, items: {$ref: "#/components/schemas/ReplicationRepositoryRef"}}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}:
+    get:
+      summary: A granted repository's definition, as far as it shapes serving (replication key)
+      description: |
+        Format, kind, description and the local settings that decide what clients may store and how it is served
+        (allowOverwrite, overwriteRules, maxUploadSize, versionPolicy, distribution). Permissions, vulnerability
+        policy, cleanup, quotas, export targets and webhooks are each site's own and are not sent.
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Definition
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+                  - type: object
+                    properties:
+                      repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
+                      format: {type: string}
+                      kind: {type: string}
+                      definition: {type: object}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}/feed:
+    get:
+      summary: A page of a granted repository's feed after a cursor, which is recorded as how far the peer has read (replication key)
+      description: |
+        Events are hints: for each, fetch the path's current record (`/record`) and converge to it. Page with `next`
+        until `more` is false; filtered-out rows advance `next` too. Asking with a cursor records it as applied, and
+        retention deletes rows every peer has read. A cursor below rows that retention deleted before the peer read
+        them is refused with 410 `cursor_expired` (resync from `/snapshot`); a cursor past the head with 409
+        `cursor_ahead` (another feed, or this one restored from a backup). After a repository is deleted, the peers
+        it granted can still read its remaining rows, the `repository.delete` event among them; pass `uid` to read
+        a deleted repository whose name has been reused.
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: after, in: query, schema: {type: integer, format: int64, default: 0}, description: "The cursor: the last seq applied"}
+        - {name: limit, in: query, schema: {type: integer, default: 1000, maximum: 1000}}
+        - {name: include, in: query, schema: {type: array, items: {type: string}}, description: "Path patterns: only matching paths (repository events always)"}
+        - {name: exclude, in: query, schema: {type: array, items: {type: string}}, description: Path patterns left out}
+        - {name: uid, in: query, schema: {type: string, format: uuid}, description: The repository's uid, for a deleted repository whose name was reused}
+      responses:
+        "200": {description: Events, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationFeedPage"}}}}
+        "400": {$ref: "#/components/responses/ReplicationError"}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+        "409": {$ref: "#/components/responses/ReplicationError"}
+        "410": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}/snapshot:
+    get:
+      summary: A page of every current record of a granted repository, by path, for backfill and resync (replication key)
+      description: |
+        Keep the `head` of the first page: once every page is applied, follow the feed from it. A change committed
+        after it has a higher seq, and one committed before it is in the pages.
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: after, in: query, schema: {type: string}, description: "The last path of the previous page; empty for the first"}
+        - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 500}}
+        - {name: include, in: query, schema: {type: array, items: {type: string}}}
+        - {name: exclude, in: query, schema: {type: array, items: {type: string}}}
+      responses:
+        "200": {description: Records, content: {application/json: {schema: {$ref: "#/components/schemas/ReplicationSnapshotPage"}}}}
+        "400": {$ref: "#/components/responses/ReplicationError"}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}/record:
+    get:
+      summary: The current record of one path of a granted repository (replication key); 404 when the path holds nothing
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: path, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Record
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+                  - type: object
+                    properties:
+                      repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
+                      record: {$ref: "#/components/schemas/ReplicationRecord"}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+  /api/replication/v1/repositories/{name}/blobs/{digest}:
+    get:
+      summary: A blob an artifact of a granted repository holds, by digest, with single byte ranges (replication key)
+      description: Verify the digest and size of what arrives before storing it. A Range header resumes an interrupted transfer.
+      security: [{replicationKey: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: digest, in: path, required: true, schema: {type: string, example: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+        - {name: Range, in: header, schema: {type: string, example: bytes=1048576-}}
+      responses:
+        "200": {description: The blob, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        "206": {description: The range asked for, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        "401": {$ref: "#/components/responses/ReplicationError"}
+        "404": {$ref: "#/components/responses/ReplicationError"}
+        "416": {$ref: "#/components/responses/ReplicationError"}
 components:
   securitySchemes:
     bearer:
@@ -1977,7 +2236,22 @@ components:
       in: cookie
       name: stashyard_session
       description: "The portal's session cookie, stashyard_session. Requests that change state also need the header X-Stashyard-Request: 1."
+    replicationKey:
+      type: http
+      scheme: bearer
+      description: A peer site's replication key (syr_...), accepted only by /api/replication/v1.
   responses:
+    ReplicationError:
+      description: An error of the replication API; answers to an authenticated peer carry the feed's header
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+              - type: object
+                properties:
+                  error: {type: string}
+                  code: {type: string, enum: [cursor_expired, cursor_ahead, not_found]}
     CreatedSCIMToken:
       description: The token, with its secret (shown only once)
       content:
@@ -2025,6 +2299,107 @@ components:
                 properties:
                   secret: {type: string, example: sy_EXAMPLEONLY}
   schemas:
+    ReplicationFeedHeader:
+      type: object
+      properties:
+        protocol: {type: integer, example: 1}
+        feedId: {type: string, format: uuid, description: "The feed's identity: a cursor from another feed is never valid here"}
+        epoch: {type: integer, format: int64, description: Raised when the feed is fenced}
+        head: {type: integer, format: int64, description: The last seq the feed has handed out}
+    ReplicationRepositoryRef:
+      type: object
+      properties:
+        name: {type: string}
+        uid: {type: string, format: uuid, description: "Stable across renames and reuse of the name: a new repository of the same name has another uid"}
+        epoch: {type: integer, format: int64}
+        deleted: {type: boolean, description: The repository no longer exists; only its remaining feed rows are served}
+    ReplicationEvent:
+      type: object
+      properties:
+        seq: {type: integer, format: int64}
+        type: {type: string, enum: [artifact.put, artifact.delete, artifact.update, repository.update, repository.delete]}
+        path: {type: string}
+        digest: {type: string}
+        size: {type: integer, format: int64}
+        at: {type: string, format: date-time}
+    ReplicationFeedPage:
+      allOf:
+        - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+        - type: object
+          properties:
+            repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
+            after: {type: integer, format: int64}
+            next: {type: integer, format: int64, description: "The cursor to ask for next: the last row looked at, or the head when none are left"}
+            more: {type: boolean}
+            events: {type: array, items: {$ref: "#/components/schemas/ReplicationEvent"}}
+    ReplicationRecord:
+      type: object
+      properties:
+        path: {type: string}
+        digest: {type: string}
+        size: {type: integer, format: int64}
+        contentType: {type: string}
+        metadata: {type: object}
+        purl: {type: string}
+        licenses: {type: array, items: {type: string}}
+        publishedAt: {type: string, format: date-time}
+        uploadedBy: {type: string}
+        legalHold: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        properties: {type: object, additionalProperties: {type: string}}
+    ReplicationSnapshotPage:
+      allOf:
+        - {$ref: "#/components/schemas/ReplicationFeedHeader"}
+        - type: object
+          properties:
+            repository: {$ref: "#/components/schemas/ReplicationRepositoryRef"}
+            after: {type: string}
+            next: {type: string, description: The path to ask for next}
+            more: {type: boolean}
+            records: {type: array, items: {$ref: "#/components/schemas/ReplicationRecord"}}
+    ReplicationFeedStats:
+      type: object
+      properties:
+        feedId: {type: string, format: uuid}
+        epoch: {type: integer, format: int64}
+        head: {type: integer, format: int64}
+        retained: {type: integer, format: int64, description: Rows kept}
+        unsequenced: {type: integer, format: int64, description: Rows waiting for the sequencer}
+        oldest: {type: string, format: date-time}
+        oldestUnsequenced: {type: string, format: date-time}
+        retention: {type: string, example: 168h0m0s, description: replication.feedRetention}
+    ReplicationPeer:
+      type: object
+      properties:
+        name: {type: string}
+        description: {type: string}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        lastContactAt: {type: string, format: date-time}
+        repositories: {type: array, items: {type: string}, description: Repositories with replication enabled that grant the peer}
+        cursors:
+          type: array
+          items:
+            type: object
+            properties:
+              repository: {type: string}
+              ackedSeq: {type: integer, format: int64, description: The cursor the peer last reported}
+              behind: {type: integer, format: int64, description: The repository's rows after it}
+              expiredSeq: {type: integer, format: int64, description: "Rows up to this seq were deleted by retention before the peer read them: a cursor below it resyncs"}
+              updatedAt: {type: string, format: date-time}
+    ReplicationKey:
+      type: object
+      properties:
+        id: {type: integer}
+        peer: {type: string}
+        name: {type: string}
+        hint: {type: string, description: First characters of the secret}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        lastUsedAt: {type: string, format: date-time}
+        lastUsedIp: {type: string}
     Quota:
       type: object
       description: >-
@@ -2083,6 +2458,15 @@ components:
               items: {$ref: "#/components/schemas/ExportTarget"}
               description: "Generic repositories only: copy every uploaded file to these Azure Blob containers or S3 buckets (docs/how-to/export-targets.md)."
             quota: {$ref: "#/components/schemas/Quota"}
+            replication:
+              type: object
+              description: "Publish the repository's changes to peer sites, this site being its home: the only site that accepts writes to it (docs/replication.md)."
+              properties:
+                enabled: {type: boolean, default: false, description: Write every change to the replication feed}
+                peers:
+                  type: array
+                  items: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
+                  description: "The peers (POST /api/v1/replication/peers) whose replication keys may read the repository"
         remote:
           type: object
           required: [url]

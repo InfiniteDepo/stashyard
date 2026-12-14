@@ -143,6 +143,9 @@ webhooks:                         # deliveries of repository events to webhooks 
   allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks global webhooks may reach
   repositoryAllowedNetworks: []   # STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: the same for repository webhooks
   allowInsecureHTTP: false        # STASHYARD_WEBHOOK_ALLOW_INSECURE_HTTP: allow http:// outside the allowed networks
+replication:                      # cross-site replication, home side (docs/replication.md)
+  feedRetention: 168h             # STASHYARD_REPLICATION_FEED_RETENTION: how long feed rows a peer has not read are kept
+                                  # (at least 1h); a peer further behind resyncs from a snapshot
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing

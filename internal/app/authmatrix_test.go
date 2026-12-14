@@ -35,6 +35,9 @@ const (
 	// scimOnly routes serve SCIM clients with a SCIM token only: every other credential, the administrator's
 	// included, is refused with 401 (the SCIM token's side is checked in TestSCIMAuthMatrix).
 	scimOnly = "scim"
+	// replicationOnly routes serve peer sites with a replication key only: every other credential, the
+	// administrator's included, is refused with 401 (the key's side is checked in TestReplicationAuthMatrix).
+	replicationOnly = "replication"
 )
 
 // matrixRoute is one row of the matrix: the access class of a route, and the request that exercises it.
@@ -225,6 +228,26 @@ var routeMatrix = map[string]matrixRoute{
 	"PATCH /scim/v2/Groups/{id}":         {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"displayName","value":"Matrix"}]}`},
 	"DELETE /scim/v2/Groups/{id}":        {class: scimOnly},
 	"/scim/":                             {class: scimOnly, path: "/scim/v2/Bulk"},
+
+	"GET /api/v1/replication/status":                    {class: adminOnly},
+	"GET /api/v1/replication/peers":                     {class: adminOnly},
+	"POST /api/v1/replication/peers":                    {class: adminOnly, body: `{"name":"matrix-peer"}`},
+	"GET /api/v1/replication/peers/{name}":              {class: adminOnly},
+	"DELETE /api/v1/replication/peers/{name}":           {class: adminOnly},
+	"GET /api/v1/replication/peers/{name}/keys":         {class: adminOnly},
+	"POST /api/v1/replication/peers/{name}/keys":        {class: adminOnly},
+	"DELETE /api/v1/replication/peers/{name}/keys/{id}": {class: adminOnly},
+
+	"GET /api/replication/v1/info":                         {class: replicationOnly},
+	"GET /api/replication/v1/repositories":                 {class: replicationOnly},
+	"GET /api/replication/v1/repositories/{name}":          {class: replicationOnly},
+	"GET /api/replication/v1/repositories/{name}/feed":     {class: replicationOnly},
+	"GET /api/replication/v1/repositories/{name}/snapshot": {class: replicationOnly},
+	"GET /api/replication/v1/repositories/{name}/record": {class: replicationOnly,
+		path: "/api/replication/v1/repositories/{name}/record?path=f.txt"},
+	"GET /api/replication/v1/repositories/{name}/blobs/{digest}": {class: replicationOnly,
+		path: "/api/replication/v1/repositories/{name}/blobs/{digest}"},
+	"/api/replication/": {class: replicationOnly, path: "/api/replication/v1/no-such-route"},
 
 	// The generic format registers its own routes (mounted under /generic).
 	"GET /{repo}/{path...}":    {class: repoRead, path: "/generic/priv/f.txt"},
@@ -507,7 +530,7 @@ func TestAuthMatrix(t *testing.T) {
 			refused(reader, 403)
 			check(deployer, path)
 			adminChecks = append(adminChecks, func() { check(adm, adminPath) })
-		case scimOnly:
+		case scimOnly, replicationOnly:
 			for _, r := range []role{anon, nobody, reader, deployer, adm} {
 				refused(r, 401)
 			}

@@ -52,6 +52,9 @@ var (
 	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
 	descWebhookQueue  = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
 	descWebhookLag    = desc("webhook_lag_seconds", "Age of the oldest webhook delivery that is pending (0 when none).")
+	descReplRetained  = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced; pending: waiting for the sequencer).", "state")
+	descReplOldest    = desc("replication_feed_oldest_seconds", "Age of the oldest row kept in the replication feed (0 when none): near replication.feedRetention, a peer is about to miss changes.")
+	descReplPending   = desc("replication_feed_unsequenced_seconds", "Age of the oldest replication feed row the sequencer has not numbered yet (0 when none).")
 	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
 )
 
@@ -66,6 +69,8 @@ type Collector struct {
 	oldest  *time.Time          // run_at of the oldest due queued job, if any
 	export  *time.Time          // created_at of the oldest pending export, if any
 	webhook *time.Time          // created_at of the oldest pending webhook delivery, if any
+	feed    *time.Time          // created_at of the oldest replication feed row, if any
+	pending *time.Time          // created_at of the oldest replication feed row without a seq, if any
 }
 
 // NewCollector returns a Collector reading pool.
@@ -77,7 +82,8 @@ func NewCollector(pool *pgxpool.Pool, log *slog.Logger) *Collector {
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
 		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
-		descRepoBytes, descRepoTrash, descQuotaBytes, descQuotaFiles, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descRefreshed} {
+		descRepoBytes, descRepoTrash, descQuotaBytes, descQuotaFiles, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descReplRetained, descReplOldest,
+		descReplPending, descRefreshed} {
 		ch <- d
 	}
 }
@@ -95,7 +101,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(descPoolCanceled, prometheus.CounterValue, float64(s.CanceledAcquireCount()))
 	ch <- prometheus.MustNewConstMetric(descPoolWait, prometheus.CounterValue, s.AcquireDuration().Seconds())
 	c.mu.Lock()
-	cluster, at, oldest, export, webhook := c.cluster, c.at, c.oldest, c.export, c.webhook
+	cluster, at, oldest, export, webhook, feed, pending := c.cluster, c.at, c.oldest, c.export, c.webhook, c.feed, c.pending
 	c.mu.Unlock()
 	if at.IsZero() {
 		return
@@ -118,6 +124,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		whLag = max(time.Since(*webhook).Seconds(), 0)
 	}
 	ch <- prometheus.MustNewConstMetric(descWebhookLag, prometheus.GaugeValue, whLag)
+	ch <- prometheus.MustNewConstMetric(descReplOldest, prometheus.GaugeValue, age0(feed))
+	ch <- prometheus.MustNewConstMetric(descReplPending, prometheus.GaugeValue, age0(pending))
 	ch <- prometheus.MustNewConstMetric(descRefreshed, prometheus.GaugeValue, float64(at.UnixNano())/1e9)
 }
 
@@ -162,6 +170,14 @@ func (c *Collector) Refresh(ctx context.Context) {
 		return
 	}
 	jobs = append(jobs, hooks...)
+	repl, feed, pending, err := c.replication(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read replication feed", "err", err)
+		}
+		return
+	}
+	jobs = append(jobs, repl...)
 	u, err := system.StorageUsage(ctx, c.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -192,7 +208,7 @@ func (c *Collector) Refresh(ctx context.Context) {
 		}
 	}
 	c.mu.Lock()
-	c.cluster, c.oldest, c.export, c.webhook, c.at = out, oldest, export, webhook, time.Now()
+	c.cluster, c.oldest, c.export, c.webhook, c.feed, c.pending, c.at = out, oldest, export, webhook, feed, pending, time.Now()
 	c.mu.Unlock()
 }
 
@@ -247,6 +263,30 @@ func (c *Collector) webhooks(ctx context.Context) ([]prometheus.Metric, *time.Ti
 		prometheus.MustNewConstMetric(descWebhookQueue, prometheus.GaugeValue, float64(pending), "pending"),
 		prometheus.MustNewConstMetric(descWebhookQueue, prometheus.GaugeValue, float64(failed), "failed"),
 	}, oldest, nil
+}
+
+func (c *Collector) replication(ctx context.Context) ([]prometheus.Metric, *time.Time, *time.Time, error) {
+	var (
+		sequenced, pending int64
+		oldest, unseq      *time.Time
+	)
+	if err := c.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE seq IS NOT NULL), count(*) FILTER (WHERE seq IS NULL),
+		min(created_at), min(created_at) FILTER (WHERE seq IS NULL) FROM replication_feed`).
+		Scan(&sequenced, &pending, &oldest, &unseq); err != nil {
+		return nil, nil, nil, err
+	}
+	return []prometheus.Metric{
+		prometheus.MustNewConstMetric(descReplRetained, prometheus.GaugeValue, float64(sequenced), "sequenced"),
+		prometheus.MustNewConstMetric(descReplRetained, prometheus.GaugeValue, float64(pending), "pending"),
+	}, oldest, unseq, nil
+}
+
+// age0 is the age of t in seconds, 0 for none.
+func age0(t *time.Time) float64 {
+	if t == nil {
+		return 0
+	}
+	return max(time.Since(*t).Seconds(), 0)
 }
 
 // NewRegistry returns a registry with the process-wide metrics, the Go runtime and process metrics, and extra.

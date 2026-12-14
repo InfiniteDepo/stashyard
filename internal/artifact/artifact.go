@@ -99,6 +99,7 @@ type Store struct {
 	log       *slog.Logger
 	downloads *downloads // shared by the copies With makes
 	hook      Hook
+	updated   UpdateHook
 	// inTx is set by InTx: the caller commits, so it calls Committed itself. afterCommit holds what Committed runs
 	// then (soft-quota logs and warnings of the changes made).
 	inTx        bool
@@ -129,6 +130,21 @@ type Hook interface {
 
 // SetHook sets the hook that sees every change. Call it before serving.
 func (s *Store) SetHook(h Hook) { s.hook = h }
+
+// UpdateHook sees changes of an artifact that keep its content: its legal hold, properties, metadata or package
+// URL. It runs inside the transaction that commits the change; an error rolls the change back.
+type UpdateHook func(ctx context.Context, tx pgx.Tx, repoID int64, path string) error
+
+// SetUpdateHook sets the hook that sees every change of an artifact that keeps its content (the replication feed).
+// Call it before serving.
+func (s *Store) SetUpdateHook(h UpdateHook) { s.updated = h }
+
+func (s *Store) updatedInTx(ctx context.Context, tx pgx.Tx, repoID int64, path string) error {
+	if s.updated == nil {
+		return nil
+	}
+	return s.updated(ctx, tx, repoID, path)
+}
 
 // Hooks is a Hook that runs several hooks in order: in the transaction, the first error rolls the change back.
 type Hooks []Hook
@@ -546,9 +562,9 @@ func (s *Store) Delete(ctx context.Context, repoID int64, path string) error {
 // SetMetadata replaces the metadata of the artifact at path, if it still holds digest, without touching its
 // content or timestamps (age-based cleanup still sees the upload time). A held artifact is not changed.
 func (s *Store) SetMetadata(ctx context.Context, repoID int64, path, digest string, meta json.RawMessage) (*Artifact, error) {
-	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET metadata = $4
+	a, err := s.update(ctx, repoID, path, `UPDATE artifacts SET metadata = $4
 		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 AND NOT legal_hold RETURNING `+columns,
-		repoID, path, digest, meta))
+		repoID, path, digest, meta)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if cur, gerr := s.Get(ctx, repoID, path); gerr == nil && cur.Digest == digest {
 			return nil, fmt.Errorf("%w: %s", ErrHeld, path)
@@ -561,11 +577,28 @@ func (s *Store) SetMetadata(ctx context.Context, repoID int64, path, digest stri
 // SetPURL replaces the package URL of the artifact at path, if it still holds digest, without touching its
 // content or timestamps. The package URL is derived from the content, so a held artifact is changed too.
 func (s *Store) SetPURL(ctx context.Context, repoID int64, path, digest, purl string) (*Artifact, error) {
-	a, err := scan(s.q.QueryRow(ctx, `UPDATE artifacts SET purl = nullif($4, '')
-		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 RETURNING `+columns, repoID, path, digest, purl))
+	a, err := s.update(ctx, repoID, path, `UPDATE artifacts SET purl = nullif($4, '')
+		WHERE repository_id = $1 AND path = $2 AND blob_digest = $3 RETURNING `+columns, repoID, path, digest, purl)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
+	return a, err
+}
+
+// update runs an UPDATE of one artifact returning its columns, and tells the update hook in the same transaction.
+// Without an update hook it is the single statement.
+func (s *Store) update(ctx context.Context, repoID int64, path, q string, args ...any) (*Artifact, error) {
+	if s.updated == nil {
+		return scan(s.q.QueryRow(ctx, q, args...))
+	}
+	var a *Artifact
+	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
+		var err error
+		if a, err = scan(tx.QueryRow(ctx, q, args...)); err != nil {
+			return err
+		}
+		return s.updatedInTx(ctx, tx, repoID, path)
+	})
 	return a, err
 }
 
@@ -582,7 +615,10 @@ func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hol
 		var err error
 		a, err = scan(tx.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
 			RETURNING `+columns, repoID, path, hold))
-		return err
+		if err != nil {
+			return err
+		}
+		return s.updatedInTx(ctx, tx, repoID, path)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)

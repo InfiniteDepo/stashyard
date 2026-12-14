@@ -58,8 +58,10 @@ type Config struct {
 	Exports Exports `yaml:"exports"`
 	// Webhooks configures the workers that deliver webhooks (docs/how-to/webhooks.md).
 	Webhooks Webhooks `yaml:"webhooks"`
-	Remote   Remote   `yaml:"remote"`
-	Apply    Apply    `yaml:"apply"`
+	// Replication configures this site's replication feed for peer sites (docs/replication.md).
+	Replication Replication `yaml:"replication"`
+	Remote      Remote      `yaml:"remote"`
+	Apply       Apply       `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
@@ -390,6 +392,13 @@ type Webhooks struct {
 	AllowInsecureHTTP bool `yaml:"allowInsecureHTTP"`
 }
 
+// Replication configures the replication feed of the repositories this site is the home of.
+type Replication struct {
+	// FeedRetention is how long a feed row stays when a peer it names has not read it. A peer that falls further
+	// behind resyncs from a snapshot.
+	FeedRetention time.Duration `yaml:"feedRetention"`
+}
+
 // Networks parses AllowedNetworks.
 func (w Webhooks) Networks() ([]netip.Prefix, error) {
 	return parseNetworks("webhooks.allowedNetworks", w.AllowedNetworks)
@@ -463,6 +472,7 @@ func Default() Config {
 			Lease: time.Minute},
 		Webhooks: Webhooks{Workers: 2, MaxAttempts: 10, Backoff: 10 * time.Second, MaxBackoff: time.Hour,
 			Timeout: 10 * time.Second, Lease: time.Minute, Retention: 30 * 24 * time.Hour},
+		Replication: Replication{FeedRetention: 7 * 24 * time.Hour},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
 			MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
@@ -757,6 +767,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"WEBHOOK_TIMEOUT":            &cfg.Webhooks.Timeout,
 		"WEBHOOK_LEASE":              &cfg.Webhooks.Lease,
 		"WEBHOOK_RETENTION":          &cfg.Webhooks.Retention,
+		"REPLICATION_FEED_RETENTION": &cfg.Replication.FeedRetention,
 		"GC_GRACE":                   &cfg.GC.Grace,
 		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
 		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
@@ -894,6 +905,9 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("webhooks.workers must not be negative, webhooks.maxAttempts must be at least 1, "+
 			"webhooks.backoff positive and at most webhooks.maxBackoff, webhooks.timeout positive, webhooks.lease at "+
 			"least 1s and webhooks.retention at least 1h"))
+	}
+	if c.Replication.FeedRetention < time.Hour {
+		errs = append(errs, errors.New("replication.feedRetention must be at least 1h"))
 	}
 	if _, err := c.Webhooks.Networks(); err != nil {
 		errs = append(errs, err)

@@ -198,6 +198,26 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 
 `stashyard_webhook_deliveries_total` counts attempts on the node that made them, like `stashyard_exports_total`.
 
+### Replication
+
+The home side of cross-site replication ([Replication (preview)](replication.md)): the feed peer sites read, and
+the requests they make.
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_replication_requests_total` | counter | `peer` (empty when the key was refused), `endpoint` (`info`, `repositories`, `repository`, `feed`, `snapshot`, `record`, `blob`, `other`), `code` |
+| `stashyard_replication_sent_bytes_total` | counter | blob bytes sent to peer sites |
+| `stashyard_replication_sequenced_total` | counter | feed rows the sequencer numbered on this node (only the node that runs it counts) |
+| `stashyard_replication_feed_pruned_total` | counter | `reason` (`read`: every peer had read them, `expired`: older than `replication.feedRetention`, so a peer that had not read them must resync) |
+| `stashyard_replication_feed_retained_rows` | gauge | `state` (`sequenced`, `pending`: waiting for the sequencer) |
+| `stashyard_replication_feed_oldest_seconds` | gauge | age of the oldest row kept (0 when none) |
+| `stashyard_replication_feed_unsequenced_seconds` | gauge | age of the oldest row the sequencer has not numbered yet (0 when none) |
+
+The gauges are read from the database like the queue gauges below. Alert on
+`increase(stashyard_replication_feed_pruned_total{reason="expired"}[1h]) > 0` (a peer missed changes and must
+resync), on `stashyard_replication_feed_oldest_seconds` nearing the retention, and on
+`stashyard_replication_feed_unsequenced_seconds` above a few minutes (no node runs the sequencer).
+
 ### Secrets
 
 | Metric | Type | Labels |
@@ -225,7 +245,7 @@ needs that key. Remove a previous key only while both read 0. Each node reads th
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
-The job queue, export and webhook queues, storage and repository gauges describe the whole cluster: every node reports the same values,
+The job queue, export and webhook queues, replication feed, storage and repository gauges describe the whole cluster: every node reports the same values,
 read from the database in the background about every 5 minutes (never during a scrape, since it scans the job
 tables and the blob table; the repository gauges come from counters kept with every change), and appear after a
 node's first read. Aggregate them with `max`, not `sum`.

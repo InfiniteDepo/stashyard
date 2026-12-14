@@ -143,6 +143,12 @@ Commands (through the REST API, as the signed-in user or -token):
   scim link-group <group> -provider <p> -display-name <SCIM displayName>   Let the provider's SCIM client manage
                                   the members of an existing group
   scim unlink-group <group>
+  replication status              The replication feed, and how far each peer site has read it (docs/replication.md)
+  replication peers | get-peer <name> | delete-peer <name>   Peer sites replicating repositories homed here
+  replication create-peer <name> [-description d]
+  replication keys <peer>         A peer's replication keys
+  replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
+  replication revoke-key <peer> <id>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
@@ -192,7 +198,7 @@ $ stashyard admin users list -h
   -all
     	cleanup trash restore: restore every entry
   -description string
-    	groups put: description
+    	groups put, replication create-peer: description
   -digest string
     	vuln exceptions create: artifact digest instead of a package
   -display-name string
@@ -204,7 +210,7 @@ $ stashyard admin users list -h
   -expires string
     	vuln exceptions create: lifetime, e.g. 30d (default "30d")
   -expires-in string
-    	tokens create: lifetime, e.g. 90d; default: the server's
+    	tokens create: lifetime, e.g. 90d; default: the server's; replication create-key: lifetime, default none
   -expiring-within string
     	tokens list: only keys expiring within this duration, e.g. 30d
   -external-names string
@@ -224,7 +230,7 @@ $ stashyard admin users list -h
   -members string
     	groups put: comma-separated usernames
   -name string
-    	tokens create: what uses the key, e.g. ci-builds; scim create-token: the token's name
+    	tokens create: what uses the key, e.g. ci-builds; scim create-token, replication create-key: the token's or key's name
   -never-expires
     	tokens create: a key that does not expire, if the policy allows it
   -owner string

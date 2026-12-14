@@ -43,6 +43,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/release"
 	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/replication"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/rewrap"
 	"github.com/infinitedepo/stashyard/internal/scim"
@@ -84,7 +85,9 @@ type App struct {
 	Exports *export.Service
 	// Webhooks delivers repository events to webhooks.
 	Webhooks *webhook.Service
-	Server   *server.Server
+	// Replication writes, sequences and serves the replication feed of the repositories this site is the home of.
+	Replication *replication.Service
+	Server      *server.Server
 	// Mail sends API key expiry reminders; nil without smtp.host.
 	Mail *mail.Sender
 	// directory is the LDAP directory; nil without auth.ldap.url.
@@ -186,9 +189,17 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		AllowedNetworks: nets, RepositoryAllowedNetworks: repoNets, AllowInsecureHTTP: cfg.Webhooks.AllowInsecureHTTP,
 		Logger: log,
 	})
-	// Every artifact change queues its exports and its webhook deliveries in the transaction that commits it.
-	changeHooks := artifact.Hooks{a.Exports, a.Webhooks}
+	a.Audit = audit.New(pool, log)
+	a.Replication = replication.New(pool, a.Repos, a.Artifacts, a.Blobs, replication.Options{
+		Retention: cfg.Replication.FeedRetention, Audit: a.Audit, Logger: log,
+		ClientIP: func(r *http.Request) string { return a.Auth.ClientIP(r) },
+	})
+	// Every artifact change queues its exports and its webhook deliveries, and goes to the replication feed, in the
+	// transaction that commits it; so do the other changes replication carries.
+	changeHooks := artifact.Hooks{a.Exports, a.Webhooks, a.Replication}
 	a.Artifacts.SetHook(changeHooks)
+	a.Artifacts.SetUpdateHook(a.Replication.ArtifactUpdated)
+	a.Repos.OnChange(a.Replication.RepositoryChanged)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout,
 		RateLimitWait: cfg.Remote.RateLimitWait, Logger: log, Trace: cfg.Tracing,
@@ -197,10 +208,20 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Queue.Register(api.GCJobKind, a.runGC)
 	a.IAM = iam.NewStore(pool, a.Bus)
 	a.IAM.OnUserDisabled(a.Webhooks.UserDisabledTx)
-	a.Audit = audit.New(pool, log)
 	a.IAM.OnAudit(func(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error {
 		return a.Audit.RecordTx(ctx, tx, audit.Entry{Actor: "system", Action: action, Target: target, Success: true,
 			Details: details})
+	})
+	a.Queue.Register(replication.PruneJobKind, func(ctx context.Context, _ jobs.Job) error {
+		res, err := a.Replication.Prune(ctx)
+		if res.Read+res.Expired > 0 {
+			log.Info("pruned the replication feed", "read", res.Read, "expired", res.Expired)
+		}
+		if res.Expired > 0 {
+			log.Warn("replication feed rows expired before every peer read them; those peers resync",
+				"rows", res.Expired, "retention", a.Replication.Retention().String())
+		}
+		return err
 	})
 	a.Queue.Register(pruneJobKind, func(ctx context.Context, _ jobs.Job) error {
 		n, err := jobs.Prune(ctx, pool, 7*24*time.Hour)
@@ -424,7 +445,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Webhooks: a.Webhooks, Releases: releases, Builds: builds.NewStore(pool, a.Artifacts), Tokens: a.Settings.TokenPolicy,
+		Webhooks: a.Webhooks, Replication: a.Replication, Releases: releases, Builds: builds.NewStore(pool, a.Artifacts), Tokens: a.Settings.TokenPolicy,
 		Settings: a.Settings, Kick: a.Queue.Kick,
 		NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {
@@ -441,6 +462,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	scim.New(scim.Options{Store: a.IAM, Providers: sign, Tokens: scimTokens, PublicURL: cfg.Server.PublicURL,
 		Audit: a.Audit, ClientIP: a.Auth.ClientIP, Logger: log}).Register(a.Server.Mux())
+	a.Replication.Register(a.Server.Mux())
 	portal.Register(a.Server.Mux())
 	format.Mount(a.Server.Mux(), &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
@@ -470,6 +492,9 @@ const pruneJobKind = "jobs.prune"
 
 // usageFoldInterval is how often each node tries to fold repository usage deltas (internal/usage).
 const usageFoldInterval = 10 * time.Second
+
+// replicationPruneInterval is how often replication feed retention runs.
+const replicationPruneInterval = 5 * time.Minute
 
 // vulnEventRetention is how long blocked and reported download events are kept.
 const vulnEventRetention = 90 * 24 * time.Hour
@@ -593,6 +618,10 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 	}
 	wg.Go(func() { system.Heartbeat(bgCtx, a.Pool, a.Config.Node.ID, a.Log) })
 	wg.Go(func() { usage.Run(bgCtx, a.Pool, usageFoldInterval, a.Log) })
+	wg.Go(func() { a.Replication.RunSequencer(bgCtx) })
+	wg.Go(func() {
+		a.Queue.Schedule(bgCtx, "replication-prune", replicationPruneInterval, replication.PruneJobKind, struct{}{})
+	})
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
 	if a.directory != nil {

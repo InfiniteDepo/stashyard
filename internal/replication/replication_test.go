@@ -1,0 +1,928 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package replication
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/quota"
+	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/secret"
+	"github.com/infinitedepo/stashyard/internal/storage/fs"
+)
+
+type env struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	repos *repo.Store
+	blobs *blob.Store
+	arts  *artifact.Store
+	svc   *Service
+	srv   *httptest.Server
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	pool := dbtest.New(t)
+	box, err := secret.NewBox(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv, err := fs.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, pool: pool, repos: repo.NewStore(pool, box, nil, func(string) bool { return true }),
+		blobs: blob.NewStore(pool, drv)}
+	e.arts = artifact.NewStore(pool, e.blobs, slog.New(slog.DiscardHandler))
+	e.svc = New(pool, e.repos, e.arts, e.blobs, Options{Poll: 5 * time.Millisecond, LeaderRetry: 20 * time.Millisecond,
+		Retention: time.Hour})
+	e.arts.SetHook(e.svc)
+	e.arts.SetUpdateHook(e.svc.ArtifactUpdated)
+	e.repos.OnChange(e.svc.RepositoryChanged)
+	mux := http.NewServeMux()
+	e.svc.Register(mux)
+	e.srv = httptest.NewServer(mux)
+	t.Cleanup(e.srv.Close)
+	return e
+}
+
+var ctx = context.Background()
+
+// repo creates a generic local repository, with replication enabled for peers if enabled.
+func (e *env) repo(name string, enabled bool, peers ...string) *repo.Repository {
+	e.t.Helper()
+	r, err := e.repos.Create(ctx, &repo.Repository{Name: name, Format: "generic", Kind: repo.Local,
+		Local: &repo.LocalConfig{AllowOverwrite: true, Replication: &repo.Replication{Enabled: enabled, Peers: peers}}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return r
+}
+
+func (e *env) upload(content string) *blob.Upload {
+	e.t.Helper()
+	u, err := e.blobs.Ingest(ctx, strings.NewReader(content), blob.Expect{Size: -1})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
+func (e *env) put(r *repo.Repository, path, content string) *artifact.Artifact {
+	e.t.Helper()
+	a, err := e.arts.Put(ctx, r.ID, path, e.upload(content), artifact.PutOptions{Overwrite: true})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return a
+}
+
+// key creates the peer if needed and returns a new key of it.
+func (e *env) key(peer string) string {
+	e.t.Helper()
+	if _, err := e.svc.CreatePeer(ctx, PeerInput{Name: peer}, "test"); err != nil && !errors.Is(err, ErrExists) {
+		e.t.Fatal(err)
+	}
+	secret, _, err := e.svc.CreateKey(ctx, peer, KeyInput{}, "test")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return secret
+}
+
+type row struct {
+	ID         int64
+	Seq        *int64
+	Type       string
+	Path       string
+	Repository string
+	Peers      []string
+}
+
+func (e *env) rows() []row {
+	e.t.Helper()
+	rs, err := e.pool.Query(ctx, "SELECT id, seq, type, path, repository, peers FROM replication_feed ORDER BY id")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rs, pgx.RowToStructByPos[row])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+func (e *env) sequence() int {
+	e.t.Helper()
+	n, err := e.svc.Sequence(ctx, e.pool)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// get calls the replication API with a key ("" for none) and decodes the answer into v, returning the status.
+func (e *env) get(key, path string, v any) int {
+	e.t.Helper()
+	return e.call(key, path, nil, v)
+}
+
+func (e *env) call(key, path string, hdr map[string]string, v any) int {
+	e.t.Helper()
+	req, err := http.NewRequest(http.MethodGet, e.srv.URL+path, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	for k, val := range hdr {
+		req.Header.Set(k, val)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	if v != nil {
+		if bp, ok := v.(*[]byte); ok {
+			*bp = b
+		} else if err := json.Unmarshal(b, v); err != nil {
+			e.t.Fatalf("GET %s: %d %q: %v", path, res.StatusCode, b, err)
+		}
+	}
+	return res.StatusCode
+}
+
+func types(rs []row) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.Type + " " + r.Repository + "/" + r.Path
+	}
+	return out
+}
+
+// Feed rows are written only for local repositories with replication enabled, with the peers they grant.
+func TestFeedOnlyForReplicatedRepositories(t *testing.T) {
+	e := newEnv(t)
+	on := e.repo("on", true, "dr-west", "dr-east")
+	off := e.repo("off", false, "dr-west")
+	plain, err := e.repos.Create(ctx, &repo.Repository{Name: "plain", Format: "generic", Kind: repo.Local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(on, "a/1.txt", "one")
+	e.put(off, "a/1.txt", "one")
+	e.put(plain, "a/1.txt", "one")
+	rs := e.rows()
+	if got, want := types(rs), []string{"repository.update on/", "artifact.put on/a/1.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("feed = %v, want %v", got, want)
+	}
+	if !slices.Equal(rs[1].Peers, []string{"dr-west", "dr-east"}) || rs[1].Seq != nil {
+		t.Errorf("row = %+v, want the granted peers and no seq yet", rs[1])
+	}
+	// Enabling replication later starts the feed with the definition.
+	off.Local.Replication.Enabled = true
+	if _, err := e.repos.Update(ctx, "off", off); err != nil {
+		t.Fatal(err)
+	}
+	e.put(off, "a/2.txt", "two")
+	if got := types(e.rows()[2:]); !slices.Equal(got, []string{"repository.update off/", "artifact.put off/a/2.txt"}) {
+		t.Errorf("after enabling = %v", got)
+	}
+}
+
+// A feed row is part of the transaction that commits the change: a change rolled back leaves no row.
+func TestFeedRowCommitsWithTheChange(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	before := len(e.rows())
+
+	// Rolled back by the caller.
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := e.arts.InTx(tx)
+	if _, err := in.Put(ctx, r.ID, "rolled-back.txt", e.upload("x"), artifact.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var inside int
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM replication_feed WHERE path = 'rolled-back.txt'").Scan(&inside); err != nil || inside != 1 {
+		t.Fatalf("inside the transaction: %d rows, %v; want 1", inside, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Refused by a hard quota, after the row was written in the transaction.
+	r.Local.Quota = &quota.Limits{HardArtifacts: 1}
+	if _, err := e.repos.Update(ctx, "libs", r); err != nil {
+		t.Fatal(err)
+	}
+	e.put(r, "first.txt", "1")
+	if _, err := e.arts.Put(ctx, r.ID, "second.txt", e.upload("2"), artifact.PutOptions{}); !errors.Is(err, quota.ErrExceeded) {
+		t.Fatalf("second upload: %v, want the hard quota refusal", err)
+	}
+	// A delete of a held artifact is refused, and a hold rolled back with its transaction writes nothing.
+	if _, err := e.arts.SetLegalHold(ctx, r.ID, "first.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.arts.Delete(ctx, r.ID, "first.txt"); !errors.Is(err, artifact.ErrHeld) {
+		t.Fatalf("delete of a held artifact: %v", err)
+	}
+	got := types(e.rows()[before:])
+	want := []string{"repository.update libs/", "artifact.put libs/first.txt", "artifact.update libs/first.txt"}
+	if !slices.Equal(got, want) {
+		t.Errorf("feed = %v, want %v", got, want)
+	}
+}
+
+// Changes the artifact hook does not see are written too: holds, properties, metadata, the definition and the
+// repository's deletion.
+func TestFeedUpdatesAndRepositoryEvents(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	a := e.put(r, "f.txt", "content")
+	if _, err := e.arts.SetLegalHold(ctx, r.ID, "f.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.arts.SetLegalHold(ctx, r.ID, "f.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.arts.SetProperties(ctx, r.ID, "f.txt", map[string]string{"build": "42"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.arts.SetProperties(ctx, r.ID, "f.txt", map[string]string{"build": "42"}); err != nil {
+		t.Fatal(err) // unchanged: no row
+	}
+	if _, err := e.arts.SetMetadata(ctx, r.ID, "f.txt", a.Digest, json.RawMessage(`{"k":"v"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.arts.SetPURL(ctx, r.ID, "f.txt", a.Digest, "pkg:generic/f@1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.arts.Delete(ctx, r.ID, "f.txt"); err != nil {
+		t.Fatal(err)
+	}
+	r.Description = "changed"
+	if _, err := e.repos.Update(ctx, "libs", r); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repos.Delete(ctx, "libs"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"repository.update libs/", "artifact.put libs/f.txt", "artifact.update libs/f.txt",
+		"artifact.update libs/f.txt", "artifact.update libs/f.txt", "artifact.update libs/f.txt",
+		"artifact.update libs/f.txt", "artifact.delete libs/f.txt", "repository.update libs/", "repository.delete libs/"}
+	if got := types(e.rows()); !slices.Equal(got, want) {
+		t.Errorf("feed = %v\nwant %v", got, want)
+	}
+}
+
+type page = FeedPage
+
+// readAll pages a repository's feed from after to the end, returning the events and the last cursor.
+func (e *env) readAll(key, name string, after int64, query string) ([]Event, int64) {
+	e.t.Helper()
+	var out []Event
+	for {
+		var raw []byte
+		if code := e.get(key, fmt.Sprintf("/api/replication/v1/repositories/%s/feed?after=%d%s", name, after, query), &raw); code != 200 {
+			e.t.Fatalf("feed after %d: %d %s", after, code, raw)
+		}
+		var p page
+		if err := json.Unmarshal(raw, &p); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, p.Events...)
+		after = p.Next
+		if !p.More {
+			return out, after
+		}
+	}
+}
+
+// The gap case: a transaction that inserted its row first but commits after a later row was sequenced (and read)
+// gets the next seq, above what the reader has seen, so a reader paging by seq does not skip it. Paging by id would.
+func TestSequencerLateCommit(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	e.sequence()
+	_, cursor := e.readAll(key, "libs", 0, "")
+
+	late, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = late.Rollback(ctx) }()
+	lateStore := e.arts.InTx(late)
+	if _, err := lateStore.Put(ctx, r.ID, "late.txt", e.upload("late"), artifact.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e.put(r, "early.txt", "early") // inserted after late.txt's row, committed before it
+	if n := e.sequence(); n != 1 {
+		t.Fatalf("stamped %d rows, want 1 (late.txt is not committed)", n)
+	}
+	got, cursor := e.readAll(key, "libs", cursor, "")
+	if len(got) != 1 || got[0].Path != "early.txt" {
+		t.Fatalf("first read = %+v", got)
+	}
+	if err := late.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lateStore.Committed()
+	e.sequence()
+	got2, _ := e.readAll(key, "libs", cursor, "")
+	if len(got2) != 1 || got2[0].Path != "late.txt" || got2[0].Seq != got[0].Seq+1 {
+		t.Fatalf("after the late commit = %+v, want late.txt at seq %d", got2, got[0].Seq+1)
+	}
+	var lateID, earlyID int64
+	for _, rw := range e.rows() {
+		switch rw.Path {
+		case "late.txt":
+			lateID = rw.ID
+		case "early.txt":
+			earlyID = rw.ID
+		}
+	}
+	if lateID >= earlyID {
+		t.Fatalf("late.txt's row id %d is not below early.txt's %d: the test did not make the gap", lateID, earlyID)
+	}
+	e.checkGapFree()
+}
+
+// checkGapFree: every row has a seq, and the seqs are 1..n without gaps, matching the counter.
+func (e *env) checkGapFree() {
+	e.t.Helper()
+	var n, minSeq, maxSeq, nulls, last int64
+	if err := e.pool.QueryRow(ctx, `SELECT count(seq), coalesce(min(seq), 0), coalesce(max(seq), 0),
+		count(*) FILTER (WHERE seq IS NULL), (SELECT last_seq FROM replication_feed_state) FROM replication_feed`).
+		Scan(&n, &minSeq, &maxSeq, &nulls, &last); err != nil {
+		e.t.Fatal(err)
+	}
+	if nulls != 0 || minSeq != 1 || maxSeq != n || last != n {
+		e.t.Errorf("seqs: %d rows numbered %d..%d, %d unnumbered, counter %d; want 1..n without gaps", n, minSeq, maxSeq,
+			nulls, last)
+	}
+}
+
+// Under concurrent commits, some held open for a while, a reader following the feed by seq while the sequencer
+// runs sees every row exactly once, and each path's changes in the order they committed.
+func TestSequencerConcurrentCommits(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go e.svc.RunSequencer(runCtx)
+
+	const writers, versions = 6, 8
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	committed := map[string][]string{} // path -> digests in commit order
+	for w := range writers {
+		wg.Go(func() {
+			path := fmt.Sprintf("w%d/file.txt", w)
+			for v := range versions {
+				content := fmt.Sprintf("%d-%d", w, v)
+				u, err := e.blobs.Ingest(ctx, strings.NewReader(content), blob.Expect{Size: -1})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				// Every other change holds its transaction open for a while after writing its row, so rows of other
+				// writers inserted later commit first.
+				tx, err := e.pool.Begin(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				in := e.arts.InTx(tx)
+				a, err := in.Put(ctx, r.ID, path, u, artifact.PutOptions{Overwrite: true})
+				if err != nil {
+					t.Error(err)
+					_ = tx.Rollback(ctx)
+					return
+				}
+				if (w+v)%2 == 0 {
+					time.Sleep(time.Duration(5+w*3) * time.Millisecond)
+				}
+				mu.Lock() // commit and record under one lock: the record is the commit order
+				err = tx.Commit(ctx)
+				committed[path] = append(committed[path], a.Digest)
+				mu.Unlock()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				in.Committed()
+			}
+		})
+	}
+	// A reader follows the feed meanwhile.
+	var seen []Event
+	cursor := int64(0)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	for finished := false; !finished; {
+		select {
+		case <-done:
+			finished = true
+		case <-time.After(3 * time.Millisecond):
+		}
+		got, next := e.readAll(key, "libs", cursor, "")
+		seen, cursor = append(seen, got...), next
+	}
+	// Everything is committed: wait for the sequencer to stamp the rest, and read to the end.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var pending int
+		if err := e.pool.QueryRow(ctx, "SELECT count(*) FROM replication_feed WHERE seq IS NULL").Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d rows still without a seq", pending)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got, _ := e.readAll(key, "libs", cursor, "")
+	seen = append(seen, got...)
+	e.checkGapFree()
+
+	var puts []Event
+	for i, ev := range seen {
+		if i > 0 && ev.Seq != seen[i-1].Seq+1 {
+			t.Fatalf("the reader saw seq %d after %d", ev.Seq, seen[i-1].Seq)
+		}
+		if ev.Type == EventPut {
+			puts = append(puts, ev)
+		}
+	}
+	if len(puts) != writers*versions {
+		t.Fatalf("the reader saw %d uploads, want %d", len(puts), writers*versions)
+	}
+	order := map[string][]string{}
+	for _, ev := range puts {
+		order[ev.Path] = append(order[ev.Path], ev.Digest)
+	}
+	for path, want := range committed {
+		if !slices.Equal(order[path], want) {
+			t.Errorf("%s: feed order %v, commit order %v", path, order[path], want)
+		}
+	}
+}
+
+// Two nodes run the sequencer loop; one leads at a time, and the other takes over when it stops.
+func TestSequencerOneLeader(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	other := New(e.pool, e.repos, e.arts, e.blobs, Options{Poll: 5 * time.Millisecond, LeaderRetry: 20 * time.Millisecond})
+	ctxA, stopA := context.WithCancel(ctx)
+	ctxB, stopB := context.WithCancel(ctx)
+	defer stopA()
+	defer stopB()
+	doneA, doneB := make(chan struct{}), make(chan struct{})
+	go func() { e.svc.RunSequencer(ctxA); close(doneA) }()
+	go func() { other.RunSequencer(ctxB); close(doneB) }()
+
+	waitFor := func(what string, f func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !f() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	waitFor("a leader", func() bool { return e.svc.Leading() || other.Leading() })
+	for range 100 {
+		if e.svc.Leading() && other.Leading() {
+			t.Fatal("both nodes run the sequencer")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	leader, follower, stopLeader, leaderDone := e.svc, other, stopA, doneA
+	if other.Leading() {
+		leader, follower, stopLeader, leaderDone = other, e.svc, stopB, doneB
+	}
+	e.put(r, "one.txt", "1")
+	waitFor("the leader to stamp", func() bool { return e.rows()[1].Seq != nil })
+
+	stopLeader()
+	<-leaderDone
+	if leader.Leading() {
+		t.Fatal("a stopped node still leads")
+	}
+	waitFor("the other node to take over", follower.Leading)
+	e.put(r, "two.txt", "2")
+	waitFor("the new leader to stamp", func() bool { return e.rows()[2].Seq != nil })
+	e.checkGapFree()
+}
+
+// Feed pages: include and exclude filters, limits, next and more; repository events always pass the filters.
+func TestFeedFilteringAndPaging(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	other := e.repo("other", true, "dr")
+	key := e.key("dr")
+	for i := range 5 {
+		e.put(r, fmt.Sprintf("keep/%d.txt", i), fmt.Sprint(i))
+		e.put(r, fmt.Sprintf("skip/%d.txt", i), fmt.Sprint(i))
+		e.put(other, fmt.Sprintf("keep/%d.txt", i), fmt.Sprint(i))
+	}
+	e.sequence()
+
+	all, last := e.readAll(key, "libs", 0, "")
+	if len(all) != 11 || all[0].Type != EventRepositoryUpdate {
+		t.Fatalf("all events = %d, first %+v", len(all), all[0])
+	}
+	var head struct{ Head int64 }
+	e.get(key, "/api/replication/v1/info", &head)
+	if last != head.Head {
+		t.Errorf("the last cursor %d is not the head %d", last, head.Head)
+	}
+	filtered, last2 := e.readAll(key, "libs", 0, "&include=keep/**&exclude=keep/3.txt")
+	var paths []string
+	for _, ev := range filtered {
+		paths = append(paths, ev.Path)
+	}
+	if want := []string{"", "keep/0.txt", "keep/1.txt", "keep/2.txt", "keep/4.txt"}; !slices.Equal(paths, want) {
+		t.Errorf("filtered = %v, want %v", paths, want)
+	}
+	if last2 != last {
+		t.Errorf("filtered rows did not advance the cursor: %d, want %d", last2, last)
+	}
+
+	// Paging: limit 4 gives pages of up to 4 rows looked at, next at the last row of a page; the definition's
+	// event passes the path filters.
+	var p page
+	e.get(key, "/api/replication/v1/repositories/libs/feed?limit=4&include=skip/**", &p)
+	if !p.More || p.Next != all[3].Seq || len(p.Events) != 2 || p.Events[1].Path != "skip/0.txt" {
+		t.Errorf("first page = %+v", p)
+	}
+	if p.FeedID == "" || p.Protocol != Protocol || p.Epoch != 1 || p.Repository.UID == "" {
+		t.Errorf("page header = %+v %+v", p.FeedHeader, p.Repository)
+	}
+	paged, _ := e.readAll(key, "libs", 0, "&limit=3")
+	if len(paged) != len(all) {
+		t.Errorf("paging by 3 read %d events, want %d", len(paged), len(all))
+	}
+	for _, bad := range []string{"after=-1", "after=x", "limit=0", "include=a/**/b**"} {
+		if code := e.get(key, "/api/replication/v1/repositories/libs/feed?"+bad, nil); code != 400 {
+			t.Errorf("feed?%s = %d, want 400", bad, code)
+		}
+	}
+	if code := e.call(key, "/api/replication/v1/info", map[string]string{HeaderProtocol: "2"}, nil); code != 400 {
+		t.Errorf("protocol 2 = %d, want 400", code)
+	}
+}
+
+// A replication key reads only the repositories that grant its peer, and only the replication API takes it.
+// Other credentials are refused there, and so are revoked and expired keys.
+func TestKeyScope(t *testing.T) {
+	e := newEnv(t)
+	granted := e.repo("granted", true, "dr")
+	e.repo("other-peer", true, "elsewhere")
+	e.repo("disabled", false, "dr")
+	e.put(granted, "f.txt", "x")
+	key := e.key("dr")
+	e.sequence()
+
+	var list RepositoryList
+	if code := e.get(key, "/api/replication/v1/repositories", &list); code != 200 || len(list.Repositories) != 1 ||
+		list.Repositories[0].Name != "granted" {
+		t.Errorf("repositories = %d %+v", code, list)
+	}
+	for _, name := range []string{"granted", "other-peer", "disabled", "missing"} {
+		want := 404
+		if name == "granted" {
+			want = 200
+		}
+		for _, p := range []string{"", "/feed", "/snapshot", "/record?path=f.txt"} {
+			if code := e.get(key, "/api/replication/v1/repositories/"+name+p, nil); code != want {
+				t.Errorf("%s%s = %d, want %d", name, p, code, want)
+			}
+		}
+	}
+	a, err := e.arts.Get(ctx, granted.ID, "f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(key, "/api/replication/v1/repositories/other-peer/blobs/"+a.Digest, nil); code != 404 {
+		t.Errorf("a blob through another peer's repository = %d, want 404", code)
+	}
+
+	for name, cred := range map[string]string{
+		"none":        "",
+		"API key":     "sy_" + strings.Repeat("a", 43),
+		"SCIM token":  "syscim_" + strings.Repeat("a", 43),
+		"unknown key": "syr_" + strings.Repeat("a", 43),
+		"bare word":   "admin",
+	} {
+		var body ErrorBody
+		if code := e.get(cred, "/api/replication/v1/info", &body); code != 401 || body.FeedHeader != nil {
+			t.Errorf("%s: %d %+v, want 401 without the feed's header", name, code, body)
+		}
+		if code := e.get(cred, "/api/replication/v1/nothing-here", nil); code != 401 {
+			t.Errorf("%s on an unknown route: %d, want 401", name, code)
+		}
+	}
+	if code := e.get(key, "/api/replication/v1/nothing-here", nil); code != 404 {
+		t.Errorf("an unknown route with a key: %d, want 404", code)
+	}
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/replication/v1/info", nil)
+	req.SetBasicAuth("dr", key)
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the key as a basic auth password: %v %v, want 401", res, err)
+	} else {
+		_ = res.Body.Close()
+	}
+
+	// Revoked and expired keys stop at once.
+	keys, err := e.svc.Keys(ctx, "dr")
+	if err != nil || len(keys) != 1 {
+		t.Fatal(keys, err)
+	}
+	if _, err := e.svc.DeleteKey(ctx, "dr", keys[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(key, "/api/replication/v1/info", nil); code != 401 {
+		t.Errorf("revoked key: %d, want 401", code)
+	}
+	short := 50 * time.Millisecond
+	d := iam.Duration(short)
+	expiring, _, err := e.svc.CreateKey(ctx, "dr", KeyInput{Name: "short", ExpiresIn: &d}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(expiring, "/api/replication/v1/info", nil); code != 200 {
+		t.Errorf("fresh key: %d, want 200", code)
+	}
+	time.Sleep(2 * short)
+	if code := e.get(expiring, "/api/replication/v1/info", nil); code != 401 {
+		t.Errorf("expired key: %d, want 401", code)
+	}
+	// Removing the grant takes the repository away from the peer.
+	newKey := e.key("dr")
+	granted.Local.Replication.Peers = []string{"elsewhere"}
+	if _, err := e.repos.Update(ctx, "granted", granted); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(newKey, "/api/replication/v1/repositories/granted/feed", nil); code != 404 {
+		t.Errorf("feed after the grant was removed: %d, want 404", code)
+	}
+}
+
+// Records, snapshots and blobs: what a peer converges to.
+func TestRecordSnapshotAndBlob(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	content := strings.Repeat("0123456789", 100)
+	a := e.put(r, "b/big.bin", content)
+	e.put(r, "a/small.txt", "small")
+	e.put(r, "c/skip.txt", "skip")
+	if _, err := e.arts.SetProperties(ctx, r.ID, "b/big.bin", map[string]string{"build": "7"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.arts.SetLegalHold(ctx, r.ID, "b/big.bin", true); err != nil {
+		t.Fatal(err)
+	}
+	e.sequence()
+
+	var rec RecordDoc
+	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=b/big.bin", &rec); code != 200 {
+		t.Fatalf("record = %d", code)
+	}
+	if rec.Record.Digest != a.Digest || rec.Record.Size != int64(len(content)) || !rec.Record.LegalHold ||
+		rec.Record.Properties["build"] != "7" || rec.Head == 0 || rec.FeedID == "" {
+		t.Errorf("record = %+v %+v", rec.Record, rec.FeedHeader)
+	}
+	var missing ErrorBody
+	if code := e.get(key, "/api/replication/v1/repositories/libs/record?path=nope", &missing); code != 404 ||
+		missing.Code != CodeNotFound || missing.FeedHeader == nil || missing.FeedID == "" {
+		t.Errorf("missing record = %d %+v", code, missing)
+	}
+
+	var snap SnapshotPage
+	var paths []string
+	after := ""
+	head := int64(-1)
+	for {
+		snap = SnapshotPage{}
+		if code := e.get(key, "/api/replication/v1/repositories/libs/snapshot?limit=1&exclude=c/**&after="+after, &snap); code != 200 {
+			t.Fatalf("snapshot = %d", code)
+		}
+		if head < 0 {
+			head = snap.Head
+		}
+		for _, r := range snap.Records {
+			paths = append(paths, r.Path)
+		}
+		after = snap.Next
+		if !snap.More {
+			break
+		}
+	}
+	if !slices.Equal(paths, []string{"a/small.txt", "b/big.bin"}) || head == 0 {
+		t.Errorf("snapshot = %v, head %d", paths, head)
+	}
+
+	var body []byte
+	blobPath := "/api/replication/v1/repositories/libs/blobs/" + a.Digest
+	if code := e.get(key, blobPath, &body); code != 200 || string(body) != content {
+		t.Errorf("blob = %d, %d bytes", code, len(body))
+	}
+	if code := e.call(key, blobPath, map[string]string{"Range": "bytes=990-"}, &body); code != 206 || string(body) != content[990:] {
+		t.Errorf("blob range = %d %q", code, body)
+	}
+	if code := e.call(key, blobPath, map[string]string{"Range": "bytes=5000-"}, nil); code != 416 {
+		t.Errorf("blob range past the end = %d, want 416", code)
+	}
+	if code := e.get(key, "/api/replication/v1/repositories/libs/blobs/sha256:"+strings.Repeat("0", 64), nil); code != 404 {
+		t.Errorf("unknown blob = %d, want 404", code)
+	}
+}
+
+// A deleted repository's remaining rows, its delete among them, are served to the peers it granted, and only to
+// them; a new repository of the same name is another feed (another uid).
+func TestDeletedRepositoryFeed(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	stranger := e.key("stranger")
+	e.put(r, "f.txt", "x")
+	e.sequence()
+	var first page
+	e.get(key, "/api/replication/v1/repositories/libs/feed", &first)
+	oldUID := first.Repository.UID
+	if err := e.repos.Delete(ctx, "libs"); err != nil {
+		t.Fatal(err)
+	}
+	e.sequence()
+	var p page
+	if code := e.get(key, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", first.Next), &p); code != 200 ||
+		!p.Repository.Deleted || len(p.Events) != 1 || p.Events[0].Type != EventRepositoryDelete {
+		t.Fatalf("feed of the deleted repository = %d %+v", code, p)
+	}
+	if code := e.get(stranger, "/api/replication/v1/repositories/libs/feed", nil); code != 404 {
+		t.Errorf("another peer reads the deleted repository's feed: %d", code)
+	}
+	if code := e.get(key, "/api/replication/v1/repositories/libs/snapshot", nil); code != 404 {
+		t.Errorf("snapshot of the deleted repository = %d, want 404", code)
+	}
+	again := e.repo("libs", true, "dr")
+	e.put(again, "g.txt", "y")
+	e.sequence()
+	var fresh page
+	e.get(key, "/api/replication/v1/repositories/libs/feed", &fresh)
+	if fresh.Repository.UID == oldUID || fresh.Repository.Deleted {
+		t.Errorf("the new repository = %+v, want a new uid", fresh.Repository)
+	}
+	var old page
+	if code := e.get(key, "/api/replication/v1/repositories/libs/feed?uid="+oldUID+fmt.Sprintf("&after=%d", first.Next), &old); code != 200 ||
+		!old.Repository.Deleted || len(old.Events) != 1 {
+		t.Errorf("the old repository by uid = %d %+v", code, old)
+	}
+}
+
+// Retention deletes rows every peer has read, keeps the others until they are older than the retention, then
+// deletes them and makes the peers that missed them resync (410), never skipping silently.
+func TestRetention(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "fast", "slow")
+	solo := e.repo("solo", true) // no peers: nothing to wait for
+	fast, slow := e.key("fast"), e.key("slow")
+	for i := range 3 {
+		e.put(r, fmt.Sprintf("%d.txt", i), fmt.Sprint(i))
+	}
+	e.put(solo, "s.txt", "s")
+	e.sequence()
+
+	if _, err := e.svc.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := types(e.rows()); len(got) != 4 || !strings.HasPrefix(got[0], "repository.update libs") {
+		t.Fatalf("after pruning unread rows: %v (solo's rows go: no peer waits for them)", got)
+	}
+	// fast reads everything (its next request reports the cursor), slow only the first two rows.
+	_, end := e.readAll(fast, "libs", 0, "")
+	e.readAll(fast, "libs", end, "")
+	var p page
+	e.get(slow, "/api/replication/v1/repositories/libs/feed?limit=2", &p)
+	e.get(slow, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?limit=2&after=%d", p.Next), nil)
+	res, err := e.svc.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Read != 2 || res.Expired != 0 || len(e.rows()) != 2 {
+		t.Errorf("prune = %+v, %d rows left; want the 2 rows both peers read deleted", res, len(e.rows()))
+	}
+
+	// The rest grows old: retention deletes it, and slow's cursor has expired.
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_feed SET created_at = now() - interval '2 hours'"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = e.svc.Prune(ctx); err != nil || res.Expired != 2 {
+		t.Fatalf("prune = %+v %v, want 2 expired", res, err)
+	}
+	var gone ErrorBody
+	if code := e.get(slow, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", p.Next), &gone); code != 410 ||
+		gone.Code != CodeCursorExpired {
+		t.Errorf("slow's cursor = %d %+v, want 410 cursor_expired", code, gone)
+	}
+	// fast had read them: its cursor is fine.
+	if code := e.get(fast, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", end), nil); code != 200 {
+		t.Errorf("fast's cursor = %d, want 200", code)
+	}
+	// After a snapshot, slow follows from the head.
+	var snap SnapshotPage
+	e.get(slow, "/api/replication/v1/repositories/libs/snapshot", &snap)
+	if code := e.get(slow, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", snap.Head), nil); code != 200 {
+		t.Errorf("slow after a resync = %d, want 200", code)
+	}
+	// A cursor past the head, or going backwards, is refused.
+	var ahead ErrorBody
+	if code := e.get(fast, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", end+100), &ahead); code != 409 ||
+		ahead.Code != CodeCursorAhead {
+		t.Errorf("a cursor past the head = %d %+v, want 409 cursor_ahead", code, ahead)
+	}
+	if code := e.get(fast, "/api/replication/v1/repositories/libs/feed?after=1", nil); code != 410 {
+		t.Errorf("a cursor going backwards = %d, want 410", code)
+	}
+	st, err := e.svc.Stats(ctx)
+	if err != nil || st.Retained != 0 || st.Head != end || st.Retention != "1h0m0s" {
+		t.Errorf("stats = %+v %v", st, err)
+	}
+	// Peer status shows the cursors.
+	peer, err := e.svc.Peer(ctx, "slow")
+	if err != nil || len(peer.Cursors) != 1 || peer.Cursors[0].ExpiredSeq == 0 || !slices.Equal(peer.Repositories, []string{"libs"}) {
+		t.Errorf("peer = %+v %v", peer, err)
+	}
+}
+
+// Keys are stored hashed; peers and keys are managed and refused as documented.
+func TestPeersAndKeys(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.svc.CreatePeer(ctx, PeerInput{Name: "Bad Name"}, "test"); err == nil {
+		t.Error("a bad peer name was accepted")
+	}
+	if _, err := e.svc.CreatePeer(ctx, PeerInput{Name: "dr"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreatePeer(ctx, PeerInput{Name: "dr"}, "test"); !errors.Is(err, ErrExists) {
+		t.Errorf("duplicate peer: %v", err)
+	}
+	secret, k, err := e.svc.CreateKey(ctx, "dr", KeyInput{Name: "primary"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(secret, "syr_") || !strings.HasPrefix(k.Hint, "syr_") || k.Peer != "dr" {
+		t.Errorf("key = %q %+v", secret, k)
+	}
+	var stored int
+	if err := e.pool.QueryRow(ctx, "SELECT count(*) FROM replication_keys WHERE hint LIKE '%' || $1 || '%' OR encode(hash, 'escape') LIKE '%' || $1 || '%'",
+		secret[10:]).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the secret is stored: %d %v", stored, err)
+	}
+	if _, _, err := e.svc.CreateKey(ctx, "nobody", KeyInput{}, "test"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a key for a missing peer: %v", err)
+	}
+	if _, err := e.svc.DeleteKey(ctx, "other", k.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("revoking through another peer: %v", err)
+	}
+	if err := e.svc.DeletePeer(ctx, "dr"); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(secret, "/api/replication/v1/info", nil); code != 401 {
+		t.Errorf("a deleted peer's key: %d, want 401", code)
+	}
+}

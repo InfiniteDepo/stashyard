@@ -53,6 +53,7 @@ repositories:                            # same fields as the repositories API
       overwriteRules:                    # first match wins; allowOverwrite for the rest (docs/how-to/overwrite-rules.md)
         - {pattern: "nightly/**", allow: true}
       quota: {softBytes: 80000000000, hardBytes: 100000000000}   # storage quotas (docs/how-to/storage-quotas.md)
+      replication: {enabled: true, peers: [dr-west]}   # peer sites that may replicate it (docs/replication.md)
     vulnerabilities: {mode: block, severities: [critical, high]}   # overrides the global policy (docs/vulnerabilities.md)
     cleanup:                             # cleanup and retention (docs/cleanup.md)
       enabled: true
