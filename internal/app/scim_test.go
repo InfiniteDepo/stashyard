@@ -236,31 +236,29 @@ func TestSCIMDeprovisionAcrossNodes(t *testing.T) {
 	for _, nd := range nodes {
 		nd.app.Queue.Kick()
 	}
+	// Wait for the job's audit entry, which commits with the revocation: the job is done with the key then.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		var n int
-		if err := pool.QueryRow(ctx, "SELECT count(*) FROM tokens WHERE user_id = $1", id).Scan(&n); err != nil {
-			t.Fatal(err)
+		var audit struct {
+			Entries []struct{ Actor, Action, Target string }
 		}
-		if n == 0 {
+		mustDo(t, 200, "GET", a+"/api/v1/audit?action=token.revoke", "", admin).json(t, &audit)
+		if slices.ContainsFunc(audit.Entries, func(e struct{ Actor, Action, Target string }) bool {
+			return e.Actor == "system" && e.Target == "dana.scully+ops@example.com"
+		}) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the revoke job did not revoke the disabled key")
+			t.Fatalf("no audit entry for the revoked key: %+v", audit.Entries)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM tokens WHERE user_id = $1", id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("keys left after the revocation: %d %v", n, err)
+	}
 	setActive(t, a, secret, id, "True")
 	mustDo(t, 401, "GET", b+"/api/v1/auth/me", "", bearerOf(key))
-	var audit struct {
-		Entries []struct{ Actor, Action, Target string }
-	}
-	mustDo(t, 200, "GET", a+"/api/v1/audit?action=token.revoke", "", admin).json(t, &audit)
-	if !slices.ContainsFunc(audit.Entries, func(e struct{ Actor, Action, Target string }) bool {
-		return e.Actor == "system" && e.Target == "dana.scully+ops@example.com"
-	}) {
-		t.Errorf("no audit entry for the revoked key: %+v", audit.Entries)
-	}
 
 	// DELETE revokes everything; provisioning the user again does not bring their credentials back.
 	key2, session2 := credentials(t, nodes[1], id)
