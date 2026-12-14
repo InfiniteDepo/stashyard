@@ -156,10 +156,14 @@ type ReplicaStatus struct {
 	// HomeEpoch is the epoch of the home's repository last seen: a home below it is refused (it was superseded by a
 	// promotion). HomeFencedSeq is set while the home is fenced: the seq of its fence. Promotable says the replica
 	// has applied up to the fence, so it can be promoted without force.
-	HomeEpoch     int64     `json:"homeEpoch,omitempty"`
-	HomeFencedSeq *int64    `json:"homeFencedSeq,omitempty"`
-	Promotable    bool      `json:"promotable"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	HomeEpoch     int64  `json:"homeEpoch,omitempty"`
+	HomeFencedSeq *int64 `json:"homeFencedSeq,omitempty"`
+	Promotable    bool   `json:"promotable"`
+	// UnsettledPromotion is a promotion of the replica whose transaction failed in a way that leaves open whether it
+	// committed, after its home was told it is pending (tell.go): this site keeps checking until it knows, then
+	// cancels it at the home if it did not commit. The replica is not promoted again meanwhile.
+	UnsettledPromotion *UnsettledPromotion `json:"unsettledPromotion,omitempty"`
+	UpdatedAt          time.Time           `json:"updatedAt"`
 }
 
 // Divergence is a change of the home a replica did not apply, or a legal hold placed at the replica.
@@ -181,7 +185,7 @@ const replicaStatusColumns = `r.name, p.name, x.home_repository, coalesce(x.home
 	coalesce(x.backfill_after, ''), x.lag_events,
 	coalesce(extract(epoch FROM now() - x.oldest_unapplied_at), 0)::float8, x.last_contact_at, x.last_applied_at,
 	x.reconciled_at, coalesce(x.last_error, ''), coalesce(x.home_warning, ''), x.updated_at, r.id,
-	coalesce(x.home_epoch, 0), x.home_fenced_seq, ` + divergenceCounts + `
+	coalesce(x.home_epoch, 0), x.home_fenced_seq, r.replication_promoted->'unsettled', ` + divergenceCounts + `
 	FROM replication_replicas x JOIN repositories r ON r.id = x.repository_id
 	JOIN replication_peers p ON p.id = r.replication_home`
 
@@ -220,10 +224,11 @@ func (s *Service) replicaStatus(ctx context.Context, where, name string) ([]*Rep
 		if err := rows.Scan(&st.Repository, &st.Peer, &st.HomeRepository, &st.HomeUID, &st.State, &st.FeedID,
 			&st.Epoch, &st.Cursor, &st.Head, &st.BackfillHead, &st.BackfillAfter, &st.LagEvents, &st.LagSeconds,
 			&st.LastContactAt, &st.LastAppliedAt, &st.ReconciledAt, &st.LastError, &st.HomeWarning, &st.UpdatedAt,
-			&id, &st.HomeEpoch, &st.HomeFencedSeq, &st.OpenDivergence, &st.KeptPaths); err != nil {
+			&id, &st.HomeEpoch, &st.HomeFencedSeq, &st.UnsettledPromotion, &st.OpenDivergence, &st.KeptPaths); err != nil {
 			return nil, err
 		}
-		st.Promotable = st.State == StateLive && st.HomeFencedSeq != nil && st.Cursor >= *st.HomeFencedSeq
+		st.Promotable = st.State == StateLive && st.HomeFencedSeq != nil && st.Cursor >= *st.HomeFencedSeq &&
+			st.UnsettledPromotion == nil
 		if st.LagEvents == 0 {
 			st.LagSeconds = 0
 		}

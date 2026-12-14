@@ -2837,6 +2837,20 @@ components:
         homeEpoch: {type: integer, format: int64, description: "The epoch of the home's repository last seen; a home below it is refused"}
         homeFencedSeq: {type: integer, format: int64, description: "Set while the home is fenced: the seq of its fence"}
         promotable: {type: boolean, description: "The home is fenced and the replica has applied up to the fence: it can be promoted without force"}
+        unsettledPromotion:
+          type: object
+          description: "A promotion of the replica that failed after its home was told it is pending, in a way that leaves open whether it committed. This site keeps checking: if it committed, the repository is a home here; if not, it is cancelled at the home. The replica is not promoted again meanwhile"
+          properties:
+            tell:
+              type: object
+              properties:
+                peer: {type: string, description: The home}
+                repository: {type: string}
+                uid: {type: string}
+                epoch: {type: integer, format: int64, description: The epoch the promotion sets}
+            txid: {type: integer, format: int64, description: "The promotion's database transaction"}
+            since: {type: string, format: date-time}
+            error: {type: string, description: "Why the outcome is not known, as last checked"}
         updatedAt: {type: string, format: date-time}
     ReplicationHome:
       type: object

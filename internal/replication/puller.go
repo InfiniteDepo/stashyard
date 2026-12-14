@@ -78,6 +78,9 @@ type puller struct {
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
 	confirmAt map[int64]time.Time // when to retry confirming each promotion to its old home, by repository id
+	// settleTries counts the checks of each unsettled promotion of a replica (tell.go), by repository id; its next
+	// check is due at confirmAt.
+	settleTries map[int64]int
 	// unreachable holds, for the current round of pulls (PullOnce), the peers a pull found unreachable, by peer id:
 	// the round skips their other replicas, recording the same failure, rather than waiting out a timeout for each.
 	unreachable map[int64]error
@@ -117,7 +120,7 @@ func (p *puller) reset() {
 	p.clients, p.retries, p.retryNext = map[int64]*client{}, map[int64]*retryState{}, map[string]bool{}
 	p.gauges, p.contact, p.infoAt, p.selfName = map[int64]*gauge{}, map[string]time.Time{}, map[int64]time.Time{}, map[int64]string{}
 	p.oldNodes, p.reconcile, p.parkedAt = map[string]int{}, map[int64]*reconcileState{}, map[int64]time.Time{}
-	p.confirmAt = map[int64]time.Time{}
+	p.confirmAt, p.settleTries = map[int64]time.Time{}, map[int64]int{}
 }
 
 func (p *puller) retryNow(name string) {
@@ -174,6 +177,7 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 			return fmt.Errorf("the puller lock's connection: %w", err)
 		}
 		s.confirmPromotions(ctx)
+		s.settlePromotions(ctx)
 		busy, err := s.PullOnce(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("replication: list replicas", "err", err)

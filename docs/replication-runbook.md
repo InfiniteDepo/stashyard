@@ -239,6 +239,13 @@ A promotion tells the old home it is pending before it commits, and confirms it 
 promoting site cancels it at the old home and answers 409, saying so: the old home stays fenced, and you can promote
 again, or [unfence](#undo-a-fence) to abort the switchover.
 
+If the promotion's database transaction failed while its COMMIT was under way, whether it committed is not known at
+once: the 409 says so, and the promoting site never cancels such a promotion until it knows. Its `get-replica` shows
+it as `unsettledPromotion` (the epoch, and why the outcome is not known yet), and the replica cannot be promoted
+again meanwhile. The promoting site keeps checking the transaction's status: if it committed, the repository is a
+home there (`get-home`) and the old home is told; if it did not, the old home is told it is cancelled and
+`unsettledPromotion` goes. Do not cancel it at the old home while it shows.
+
 If the promoting site could not cancel it (the 409 says so), or was lost before it confirmed, the old home shows the
 promotion as `pending` (peer, epoch, since when) with a warning, and refuses to be unfenced. If the promotion did
 commit and only its confirmation is late, the new home shows it as unconfirmed (`tell` in `get-home`) and keeps

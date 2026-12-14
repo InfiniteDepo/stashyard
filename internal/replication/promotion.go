@@ -354,6 +354,9 @@ type promotion struct {
 	seen, epoch int64
 	// tell is the promotion as the old home was told it is pending (nil with force): it must set that epoch.
 	tell *PromotionTell
+	// txid is the id of the transaction that makes the promotion (pg_current_xact_id), once it got that far: if the
+	// promotion fails, its status says whether it committed (tell.go).
+	txid int64
 }
 
 type demotion struct {
@@ -380,6 +383,9 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 			"(stashyard admin replication promote %s)", httpx.ErrConflict, old.Name, old.Local.Replica.Peer, old.Name)
 	}
 	if err := allNodesFence(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `SELECT pg_current_xact_id()::text::bigint`).Scan(&p.txid); err != nil {
 		return err
 	}
 	// What the replica did not hold of its home: the old home, demoted, lists its artifacts there.
@@ -430,8 +436,13 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 		return fmt.Errorf("%w: the promotion would set epoch %d, not %d as its home was told: the replica has seen a "+
 			"higher epoch since; promote again", httpx.ErrConflict, p.epoch, p.tell.Epoch)
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id)
-	return err
+	if _, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id); err != nil {
+		return err
+	}
+	if s.promoting != nil {
+		return s.promoting(ctx, p.txid)
+	}
+	return nil
 }
 
 // demoted completes the demotion of a home to a replica in tx (replicaChanged has made it one): the writes in its feed
@@ -658,6 +669,17 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 	if row == nil {
 		return nil, fmt.Errorf("%w replica %s", ErrNotFound, name)
 	}
+	var unsettled *UnsettledPromotion
+	if err := s.pool.QueryRow(ctx, `SELECT replication_promoted->'unsettled' FROM repositories WHERE id = $1`,
+		row.repoID).Scan(&unsettled); err != nil {
+		return nil, err
+	}
+	if unsettled != nil {
+		return nil, fmt.Errorf("%w: an earlier promotion of %s at epoch %d failed, and whether it committed is not "+
+			"known yet (%s); this site keeps checking, and cancels it at the old home if it did not commit: wait "+
+			"until get-replica %s no longer shows it (unsettledPromotion)", httpx.ErrConflict, name,
+			unsettled.Tell.Epoch, unsettled.Error, name)
+	}
 	row.rp = rp
 	peers := in.Peers
 	if len(peers) == 0 {
@@ -693,7 +715,7 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 			return nil, err
 		}
 		// The old home was told the promotion is pending: unless it committed after all, it is cancelled there.
-		if err := s.abandonPromotion(ctx, row.repoID, name, p.tell, err); err != nil {
+		if err := s.abandonPromotion(ctx, row.repoID, name, p.tell, p.txid, err); err != nil {
 			return nil, err
 		}
 		p.epoch = p.tell.Epoch

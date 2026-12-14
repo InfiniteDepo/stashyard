@@ -148,6 +148,9 @@ type Service struct {
 
 	// stamped, in tests, runs in a stamping transaction after the rows are numbered and before the counter moves.
 	stamped func(ctx context.Context, tx pgx.Tx)
+	// promoting, in tests, runs in a promotion's transaction once the promotion is made, with the transaction's id:
+	// after the id's capture and before the COMMIT.
+	promoting func(ctx context.Context, txid int64) error
 }
 
 // New returns a Service.
