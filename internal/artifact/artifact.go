@@ -612,6 +612,14 @@ func (s *Store) update(ctx context.Context, repoID int64, path, q string, args .
 
 // SetLegalHold places or releases a legal hold on the artifact at path.
 func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
+	return s.setHold(ctx, repoID, path, func(tx pgx.Tx) (*Artifact, error) {
+		return scan(tx.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
+			RETURNING `+columns, repoID, path, hold))
+	})
+}
+
+// setHold runs update, which changes the hold on the artifact at path, with the repository share-locked.
+func (s *Store) setHold(ctx context.Context, repoID int64, path string, update func(pgx.Tx) (*Artifact, error)) (*Artifact, error) {
 	var a *Artifact
 	err := pgx.BeginFunc(ctx, s.q, func(tx pgx.Tx) error {
 		// Share-lock the repository row so a concurrent repository delete, which checks for holds under an
@@ -621,9 +629,7 @@ func (s *Store) SetLegalHold(ctx context.Context, repoID int64, path string, hol
 			return err
 		}
 		var err error
-		a, err = scan(tx.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3 WHERE repository_id = $1 AND path = $2
-			RETURNING `+columns, repoID, path, hold))
-		if err != nil {
+		if a, err = update(tx); err != nil {
 			return err
 		}
 		return s.updatedInTx(ctx, tx, repoID, path)

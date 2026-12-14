@@ -9,8 +9,8 @@
 -- are the replica's lag as of its last pull, for the status every node serves. reconciled_at is when the replica
 -- last compared itself with the home's snapshot.
 
--- The table is small and only the puller writes it; give up rather than queue behind a long transaction, and retry on
--- the next start.
+-- The replication tables are small and only the puller writes them, and adding a column with a constant default is
+-- instant; give up rather than queue behind a long transaction, and retry on the next start.
 SET LOCAL lock_timeout = '10s';
 
 ALTER TABLE replication_replicas
@@ -28,3 +28,9 @@ ALTER TABLE replication_peers ADD COLUMN sealed_next_link_key text;
 -- The certificate (PEM) a replica trusts for a peer's url instead of the system's roots: the home's own self-signed
 -- certificate, or the CA that issued it. Public data, not sealed.
 ALTER TABLE replication_peers ADD COLUMN ca_cert text;
+
+-- A legal hold placed at a replica itself, rather than copied from its home (legal_hold alone). The puller's apply
+-- checks it under the artifact's row lock, so a hold placed at the replica while a change of the home is being
+-- applied either refuses that change (parked as divergence) or is placed after it, never lost. The home's changes
+-- release only holds the home placed. A constant default needs no table rewrite.
+ALTER TABLE artifacts ADD COLUMN local_hold boolean NOT NULL DEFAULT false;

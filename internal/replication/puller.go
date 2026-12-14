@@ -834,7 +834,8 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	if err != nil {
 		return "", err
 	}
-	localHold, err := s.localHold(ctx, row.repoID, rec.Path)
+	// Checked again under the artifact's row lock by Apply, which a hold placed after this check refuses.
+	localHold, err := s.artifacts.LocalHold(ctx, row.repoID, rec.Path)
 	if err != nil {
 		return "", err
 	}
@@ -880,7 +881,7 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	case errors.Is(err, artifact.ErrInRelease):
 		return resultParked, s.park(ctx, row, rec.Path, DivergenceInRelease, ev, rec.Digest, localDigest)
 	case errors.Is(err, artifact.ErrHeld):
-		// A hold placed at the replica between the check and the change.
+		// A hold placed at the replica between the check and the change (ErrLocalHold).
 		return resultParked, s.park(ctx, row, rec.Path, DivergenceHeld, ev, rec.Digest, localDigest)
 	case err != nil:
 		return "", err
@@ -897,13 +898,6 @@ func (s *Service) applyDelete(ctx context.Context, row *replicaRow, path string,
 		}
 		metrics.ReplicationApplied.WithLabelValues(res).Inc()
 	}()
-	localHold, err := s.localHold(ctx, row.repoID, path)
-	if err != nil {
-		return "", err
-	}
-	if localHold {
-		return resultParked, s.park(ctx, row, path, DivergenceHeld, ev, "", "")
-	}
 	deleted, err := s.artifacts.ApplyDelete(ctx, row.repoID, path, s.opts.TrashRetention, "replication:"+row.peer.Name,
 		artifact.ApplyOptions{ReleaseHold: true})
 	switch {
@@ -960,15 +954,6 @@ func sameJSON(a, b json.RawMessage) bool {
 		return string(out)
 	}
 	return norm(a) == norm(b)
-}
-
-// localHold reports whether a legal hold placed at the replica holds the path.
-func (s *Service) localHold(ctx context.Context, repoID int64, path string) (bool, error) {
-	var held bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM replication_divergence
-		WHERE repository_id = $1 AND path = $2 AND reason = $3 AND resolved_at IS NULL)`,
-		repoID, path, DivergenceLocalHold).Scan(&held)
-	return held, err
 }
 
 // park records a change the replica did not apply as divergence, once per path, reason and home digest.

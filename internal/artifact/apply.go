@@ -29,10 +29,47 @@ type Replicated struct {
 
 // ApplyOptions configures Apply and ApplyDelete.
 type ApplyOptions struct {
-	// ReleaseHold lets a change replace or delete an artifact under a legal hold: the replica's hold is one the home
-	// placed, and the change is the home's. Without it a held artifact is not changed (ErrHeld): a hold placed at
-	// the replica itself wins.
+	// ReleaseHold lets a change replace or delete an artifact under a legal hold the home placed (copied to the
+	// replica with the artifact): the change is the home's. Without it a held artifact is not changed (ErrHeld). A
+	// hold placed at the replica itself (SetLocalHold) always wins: the change is refused with ErrLocalHold.
 	ReleaseHold bool
+}
+
+var (
+	// ErrLocalHold refuses a change of the home to an artifact under a legal hold placed at the replica itself.
+	ErrLocalHold = fmt.Errorf("%w placed at this site", ErrHeld)
+	// ErrHomeHold refuses releasing, at a replica, a legal hold its home placed: only the home can release it.
+	ErrHomeHold = fmt.Errorf("%w placed at the repository's home site, which alone can release it", ErrHeld)
+)
+
+// SetLocalHold places or releases a legal hold of a replica's own on the artifact at path (docs/replication.md). A
+// hold placed this way wins over the home's changes (see ApplyOptions); placing one where the home's hold already
+// holds the artifact makes it the replica's too. Only such a hold can be released here: releasing a hold the home
+// placed fails with ErrHomeHold. Releasing an artifact not held does nothing.
+func (s *Store) SetLocalHold(ctx context.Context, repoID int64, path string, hold bool) (*Artifact, error) {
+	return s.setHold(ctx, repoID, path, func(tx pgx.Tx) (*Artifact, error) {
+		var held, local bool
+		if err := tx.QueryRow(ctx, `SELECT legal_hold, local_hold FROM artifacts WHERE repository_id = $1 AND path = $2
+			FOR UPDATE`, repoID, path).Scan(&held, &local); err != nil {
+			return nil, err
+		}
+		if !hold && held && !local {
+			return nil, fmt.Errorf("%w: %s", ErrHomeHold, path)
+		}
+		return scan(tx.QueryRow(ctx, `UPDATE artifacts SET legal_hold = $3, local_hold = $3
+			WHERE repository_id = $1 AND path = $2 RETURNING `+columns, repoID, path, hold))
+	})
+}
+
+// LocalHold reports whether a legal hold placed at the replica itself holds the artifact at path.
+func (s *Store) LocalHold(ctx context.Context, repoID int64, path string) (bool, error) {
+	var local bool
+	err := s.q.QueryRow(ctx, "SELECT local_hold FROM artifacts WHERE repository_id = $1 AND path = $2",
+		repoID, path).Scan(&local)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return local, err
 }
 
 // Apply is the replication apply option: it makes the artifact at path what the home holds, digest with rec, as a
@@ -53,12 +90,17 @@ func (s *Store) Apply(ctx context.Context, repoID int64, path, digest string, u 
 	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
 		out, changed = nil, false
 		inner = s.InTx(tx)
-		var held bool
+		var held, local bool
 		var cur string
-		err := tx.QueryRow(ctx, `SELECT legal_hold, blob_digest FROM artifacts WHERE repository_id = $1 AND path = $2
-			FOR UPDATE`, repoID, path).Scan(&held, &cur)
+		// The row lock orders this with SetLocalHold: a hold placed at the replica either is seen here, or is placed
+		// after this change commits.
+		err := tx.QueryRow(ctx, `SELECT legal_hold, local_hold, blob_digest FROM artifacts
+			WHERE repository_id = $1 AND path = $2 FOR UPDATE`, repoID, path).Scan(&held, &local, &cur)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if local {
+			return fmt.Errorf("%w: %s", ErrLocalHold, path)
 		}
 		if held {
 			if !opts.ReleaseHold {
@@ -129,11 +171,11 @@ func (s *Store) ApplyDelete(ctx context.Context, repoID int64, path string, tras
 	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
 		deleted = false
 		var (
-			held bool
-			refs int
+			held, local bool
+			refs        int
 		)
-		err := tx.QueryRow(ctx, `SELECT legal_hold, release_refs FROM artifacts WHERE repository_id = $1 AND path = $2
-			FOR UPDATE`, repoID, path).Scan(&held, &refs)
+		err := tx.QueryRow(ctx, `SELECT legal_hold, local_hold, release_refs FROM artifacts
+			WHERE repository_id = $1 AND path = $2 FOR UPDATE`, repoID, path).Scan(&held, &local, &refs)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -141,6 +183,8 @@ func (s *Store) ApplyDelete(ctx context.Context, repoID int64, path string, tras
 			return err
 		}
 		switch {
+		case local:
+			return fmt.Errorf("%w: %s", ErrLocalHold, path)
 		case held && !opts.ReleaseHold:
 			return fmt.Errorf("%w: %s", ErrHeld, path)
 		case refs > 0:

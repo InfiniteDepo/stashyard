@@ -303,12 +303,13 @@ func (s *Service) Act(ctx context.Context, name, action, actor, ip string) (*Rep
 // SetLocalHold places or releases a legal hold on an artifact of a replica. A hold placed at a replica wins over its
 // home: it is recorded as divergence (local_hold), and the home's changes to the path are parked as divergence until
 // it is released. Releasing it compares the path with the home again at the next pull (local_hold_released), which
-// restores a hold the home holds too.
+// restores a hold the home holds too. A hold the home placed is the home's to release: releasing it here fails with
+// artifact.ErrHomeHold (409).
 func (s *Service) SetLocalHold(ctx context.Context, rp *repo.Repository, path string, hold bool, actor string) (*artifact.Artifact, error) {
 	var a *artifact.Artifact
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		if a, err = s.artifacts.InTx(tx).SetLegalHold(ctx, rp.ID, path, hold); err != nil {
+		if a, err = s.artifacts.InTx(tx).SetLocalHold(ctx, rp.ID, path, hold); err != nil {
 			return err
 		}
 		if hold {
