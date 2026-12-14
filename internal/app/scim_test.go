@@ -324,7 +324,9 @@ func TestSCIMDisabledStaysDisabledUnderConfigAsCode(t *testing.T) {
 		t.Fatal("configuration as code enabled a user SCIM disabled")
 	}
 	mustDo(t, 401, "GET", a+"/api/v1/auth/me", "", bearerOf(key))
-	var audit struct{ Entries []struct{ Action, Target string } }
+	var audit struct {
+		Entries []struct{ Action, Target string }
+	}
 	mustDo(t, 200, "GET", a+"/api/v1/audit?action=user.enable-refused", "", admin).json(t, &audit)
 	if len(audit.Entries) != 1 || audit.Entries[0].Target != "fox@example.com" {
 		t.Errorf("audit = %+v", audit.Entries)

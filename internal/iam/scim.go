@@ -104,6 +104,7 @@ func (s *Store) RotateSCIMToken(ctx context.Context, id int64, createdBy string)
 	return s.CreateSCIMToken(ctx, old.Provider, old.Name, createdBy)
 }
 
+//nolint:gosec // G101: column names, not credentials.
 const scimTokenColumns = "id, provider, name, hint, created_by, created_at, last_used_at"
 
 func scanSCIMToken(row pgx.Row) (*SCIMToken, error) {
@@ -932,6 +933,7 @@ func (s *Store) SCIMDeleteGroup(ctx context.Context, sc SCIMScope, id int64) (st
 	return name, deleted, err
 }
 
+//nolint:gosec // G101: a WHERE clause, not credentials.
 const scimGroupWhere = " WHERE g.scim_provider = $1 "
 
 // SCIMGetGroup returns a group linked to the provider by id, with the SCIM client's members if members is set.

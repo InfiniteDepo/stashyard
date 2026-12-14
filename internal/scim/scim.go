@@ -209,10 +209,10 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 	if !errors.As(err, &se) {
 		status := httpx.Status(err)
 		se = &iam.SCIMError{Status: status, Detail: httpx.Message(w, h.opts.Logger, status, err)}
-		switch {
-		case status == http.StatusConflict:
+		switch status {
+		case http.StatusConflict:
 			se.Type = "uniqueness"
-		case status == http.StatusBadRequest:
+		case http.StatusBadRequest:
 			se.Type = "invalidValue"
 		}
 	}
