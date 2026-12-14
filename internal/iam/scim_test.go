@@ -281,6 +281,32 @@ func TestAdminDisableWinsOverSCIM(t *testing.T) {
 	if err != nil || r3.User.SCIM.DisabledAt != nil {
 		t.Fatalf("a PATCH without active recorded a SCIM disable: %+v %v", r3.User.SCIM, err)
 	}
+	// The admin disabled first; then the provider sends active=false and active=true: still disabled.
+	for _, active := range []bool{false, true} {
+		r, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "lee@example.com", Active: ptr(active)})
+		if err != nil || !r.User.Disabled || r.Enabled || r.User.SCIM.DisabledAt != nil {
+			t.Fatalf("active=%v after an admin disable: %+v %+v %v", active, r, r.User.SCIM, err)
+		}
+	}
+	// Nor does a SCIM DELETE followed by a POST (a restore) enable them.
+	if _, err := s.SCIMDeleteUser(ctx, entra, res.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	r4, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "lee@example.com", Active: ptr(true)})
+	if err != nil || !r4.Restored || !r4.User.Disabled {
+		t.Fatalf("a restore enabled an admin-disabled user: %+v %v", r4, err)
+	}
+	// A user SCIM disabled, deleted and restored comes back enabled.
+	res5, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "kim@example.com"})
+	if _, err := s.SCIMReplaceUser(ctx, entra, res5.User.ID, iam.SCIMUser{UserName: "kim@example.com", Active: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SCIMDeleteUser(ctx, entra, res5.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "kim@example.com"}); err != nil || r.User.Disabled {
+		t.Fatalf("restore of a SCIM-disabled user: %+v %v", r, err)
+	}
 
 	res, _ = s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "max@example.com"})
 	secret, _, _ := s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "k"}, iam.TokenPolicy{MaxLifetime: time.Hour,

@@ -287,8 +287,9 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 			}
 			if res.Restored {
 				// The deletion revoked the user's keys and sessions; the account comes back without them.
-				if _, err := tx.Exec(ctx, `UPDATE users SET scim_deleted_at = NULL, scim_disabled_at = NULL, disabled = false
-					WHERE id = $1`, id); err != nil {
+				// SCIM enables only a disable it made: a user an admin disabled stays disabled.
+				if _, err := tx.Exec(ctx, `UPDATE users SET scim_deleted_at = NULL, scim_disabled_at = NULL,
+					disabled = CASE WHEN scim_disabled_at IS NOT NULL THEN false ELSE disabled END WHERE id = $1`, id); err != nil {
 					return err
 				}
 			}
@@ -334,16 +335,17 @@ func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active boo
 		return err
 	}
 	switch {
+	case !active && scimDisabled == nil && disabled:
+		// An admin disabled the user: that stays their decision, which SCIM's active=true must not undo, so SCIM
+		// does not take the disable over. The keys already stop with their disabled owner.
 	case !active && scimDisabled == nil:
 		if _, err := tx.Exec(ctx, "UPDATE users SET disabled = true, scim_disabled_at = now(), updated_at = now() WHERE id = $1", id); err != nil {
 			return err
 		}
-		if !disabled {
-			res.Disabled = true
-			if s.userDisabled != nil {
-				if err := s.userDisabled(ctx, tx, username); err != nil {
-					return err
-				}
+		res.Disabled = true
+		if s.userDisabled != nil {
+			if err := s.userDisabled(ctx, tx, username); err != nil {
+				return err
 			}
 		}
 		for _, q := range []string{"DELETE FROM sessions WHERE user_id = $1", "DELETE FROM idp_refresh_tokens WHERE user_id = $1"} {
