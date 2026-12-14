@@ -484,6 +484,51 @@ func htmlUnescape(s string) string {
 	return strings.NewReplacer("&#43;", "+", "&#61;", "=", "&amp;", "&", "&#34;", `"`, "&#39;", "'", "&lt;", "<", "&gt;", ">").Replace(s)
 }
 
+// TestSAMLBindsSCIMUserByExternalID: a user SCIM created with an externalId equal to the NameID is bound at their
+// first SAML sign-in, though their userName matches neither the NameID nor any attribute.
+func TestSAMLBindsSCIMUserByExternalID(t *testing.T) {
+	idp := newFakeIdP(t)
+	h := newHarness(t, http.DefaultClient, nil, func(string) []SAMLConfig {
+		return []SAMLConfig{{Name: "corp", IDPMetadataURL: idp.URL + "/metadata", UsernameAttribute: "uid"}}
+	})
+	idp.spMeta = func() (*saml.EntityDescriptor, error) {
+		res, err := http.Get(h.srv.URL + "/api/v1/auth/saml/corp/metadata")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = res.Body.Close() }()
+		var ed saml.EntityDescriptor
+		err = xml.NewDecoder(res.Body).Decode(&ed)
+		return &ed, err
+	}
+	ctx := context.Background()
+	prov, err := h.store.SCIMCreateUser(ctx, iam.SCIMScope{Provider: "corp", Source: "saml:corp"},
+		iam.SCIMUser{UserName: "frank.x@example.com", ExternalID: "FRANK-ID"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.session = &saml.Session{ID: "s1", NameID: "frank-id", UserName: "frank",
+		CreateTime: time.Now(), ExpireTime: time.Now().Add(time.Hour)}
+	res, err := h.client.Get(h.srv.URL + "/api/v1/auth/saml/corp/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	form := url.Values{}
+	for _, m := range formField.FindAllStringSubmatch(string(page), -1) {
+		form.Set(m[1], htmlUnescape(m[2]))
+	}
+	if res, err = h.client.PostForm(h.srv.URL+"/api/v1/auth/saml/corp/acs", form); err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	u, err := h.store.GetUserByID(ctx, prov.User.ID)
+	if res.StatusCode != http.StatusOK || err != nil || u.Subject != "frank-id" {
+		t.Errorf("sign-in: %d, provisioned user %+v %v", res.StatusCode, u, err)
+	}
+}
+
 func TestReplayCache(t *testing.T) {
 	c := replayCache{pool: dbtest.New(t)}
 	if err := c.Consume("a1", time.Now().Add(time.Minute)); err != nil {
