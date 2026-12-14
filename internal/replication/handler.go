@@ -168,6 +168,19 @@ type RepositoryDoc struct {
 	Format     string          `json:"format"`
 	Kind       string          `json:"kind"`
 	Definition json.RawMessage `json:"definition"`
+	// Promoted is set if this site's repository was a replica that was promoted to be the home: what it did not hold
+	// of its old home then.
+	Promoted *Promoted `json:"promoted,omitempty"`
+}
+
+// Promoted describes what a replica promoted to be its repository's home did not hold of the old home's: the paths
+// outside the include and exclude patterns it replicated with, and the paths whose changes it had parked (open
+// divergence). The old home, demoted, lists its own artifacts there as divergence rather than converging them.
+type Promoted struct {
+	Include []string  `json:"include,omitempty"`
+	Exclude []string  `json:"exclude,omitempty"`
+	Parked  []string  `json:"parked,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // Register adds the replication API routes to mux.
@@ -542,8 +555,14 @@ func (s *Service) repository(w http.ResponseWriter, r *http.Request, c *call) {
 		httpx.Error(w, s.log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, RepositoryDoc{FeedHeader: c.state.header(), Repository: g.RepositoryRef,
-		Format: rp.Format, Kind: string(rp.Kind), Definition: raw})
+	doc := RepositoryDoc{FeedHeader: c.state.header(), Repository: g.RepositoryRef, Format: rp.Format,
+		Kind: string(rp.Kind), Definition: raw}
+	if err := s.pool.QueryRow(r.Context(), `SELECT replication_promoted FROM repositories WHERE id = $1`, g.ID).
+		Scan(&doc.Promoted); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, s.log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, doc)
 }
 
 // filters reads the include and exclude path patterns of a request: a path is served if it matches an include

@@ -361,3 +361,50 @@ func TestReplicationEpochFence(t *testing.T) {
 		t.Errorf("home status warning = %q", hs.Warning)
 	}
 }
+
+// TestReplicationDemoteListsNeverHeld: a demoted home lists, beside its writes after what the new home acknowledged,
+// the artifacts the new home never held as it had them while it was a replica: paths outside the patterns it
+// replicated with, and paths whose changes it had parked (here behind a hold placed at the replica). None is
+// overwritten or deleted when the old home converges to its new home.
+func TestReplicationDemoteListsNeverHeld(t *testing.T) {
+	home, replica := replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"allowOverwrite":true,"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a1", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/held.txt", "h1", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/skip/s.txt", "s1", admin)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"files","format":"generic","kind":"local","local":{"replica":{"peer":"home","exclude":["skip/**"]}}}`)
+	waitBody(t, r+"/generic/files/held.txt", 200, "h1")
+	mustDo(t, 404, "GET", r+"/generic/files/skip/s.txt", "", admin)
+	mustDo(t, 200, "PUT", r+"/api/v1/repositories/files/legal-hold?path=held.txt", "", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/held.txt", "h2", admin)
+	waitReplica(t, r, "files", "the change behind the hold is parked", func(s replicaOpsStatus) bool { return s.OpenDivergence >= 2 })
+
+	// A planned switchover: nothing after the fence is missing, yet two paths never reached the new home as here.
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
+	waitReplica(t, r, "files", "promotable", func(s replicaOpsStatus) bool { return s.Promotable })
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/files/promote", "{}", admin)
+	mustDo(t, 201, "PUT", r+"/generic/files/a.txt", "a2", admin) // the new home's own write converges as usual
+	pairBack(t, h, r)
+	var demoted struct{ Unreplicated int64 }
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/demote", `{"peer":"dr"}`, admin).json(t, &demoted)
+	if demoted.Unreplicated != 2 {
+		t.Errorf("listed %d paths, want 2 (held.txt, skip/s.txt)", demoted.Unreplicated)
+	}
+	waitBody(t, h+"/generic/files/a.txt", 200, "a2")
+	waitReplica(t, h, "files", "live", func(s replicaOpsStatus) bool { return s.State == "live" })
+	// A change after the backfill arrives once the snapshot is applied, the listed paths included.
+	mustDo(t, 201, "PUT", r+"/generic/files/last.txt", "l1", admin)
+	waitBody(t, h+"/generic/files/last.txt", 200, "l1")
+	for path, body := range map[string]string{"held.txt": "h2", "skip/s.txt": "s1"} {
+		if res := mustDo(t, 200, "GET", h+"/generic/files/"+path, "", admin); string(res.body) != body {
+			t.Errorf("%s at the old home = %q, want its own %q", path, res.body, body)
+		}
+	}
+	for _, e := range divergence(t, h, "repository=files") {
+		if e.Reason != "unreplicated" || (e.Path != "held.txt" && e.Path != "skip/s.txt") {
+			t.Errorf("unexpected divergence %+v", e)
+		}
+	}
+}

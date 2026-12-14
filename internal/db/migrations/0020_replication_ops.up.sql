@@ -11,6 +11,10 @@
 -- above its own: another site was promoted for it. A fenced home with one is not unfenced (that would make two
 -- writable sites).
 --
+-- repositories.replication_promoted is set when a replica is promoted: the include and exclude patterns it replicated
+-- with, and the paths whose changes it had parked (divergence still open). The old home, when it is demoted, lists its
+-- artifacts at those paths, and outside those patterns, as divergence: the new home never had its versions of them.
+--
 -- resolution records how an administrator resolved a divergence entry: home (the home's version was taken), replica
 -- (the replica's version was kept: the path is not converged again while the home holds home_digest), or discarded.
 
@@ -18,7 +22,9 @@
 -- transaction, and retry on the next start.
 SET LOCAL lock_timeout = '10s';
 
-ALTER TABLE repositories ADD COLUMN replication_superseded_epoch bigint;
+ALTER TABLE repositories
+    ADD COLUMN replication_superseded_epoch bigint,
+    ADD COLUMN replication_promoted         jsonb;
 
 ALTER TABLE replication_replicas
     ADD COLUMN home_epoch      bigint,

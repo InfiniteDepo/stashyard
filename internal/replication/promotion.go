@@ -4,6 +4,7 @@ package replication
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -255,11 +256,25 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 	if err := allNodesFence(ctx, tx); err != nil {
 		return err
 	}
-	err := tx.QueryRow(ctx, `UPDATE repositories r SET replication_home = NULL, replication_fenced_at = NULL,
+	// What the replica did not hold of its home: the old home, demoted, lists its artifacts there.
+	rc := old.Local.Replica
+	promotedInfo := Promoted{Include: rc.Include, Exclude: rc.Exclude, Parked: []string{}}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT path FROM replication_divergence
+		WHERE repository_id = $1 AND resolved_at IS NULL ORDER BY path`, id)
+	if err != nil {
+		return err
+	}
+	if promotedInfo.Parked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `UPDATE repositories r SET replication_home = NULL, replication_fenced_at = NULL,
 			replication_superseded_epoch = NULL,
+			replication_promoted = jsonb_build_object('include', $3::jsonb, 'exclude', $4::jsonb, 'parked', $5::jsonb,
+				'at', now()),
 			replication_epoch = greatest(r.replication_epoch,
 				coalesce((SELECT x.home_epoch FROM replication_replicas x WHERE x.repository_id = r.id), 0), $2) + 1
-		WHERE r.id = $1 RETURNING r.replication_epoch`, id, p.seen).Scan(&p.epoch)
+		WHERE r.id = $1 RETURNING r.replication_epoch`, id, p.seen, jsonList(promotedInfo.Include),
+		jsonList(promotedInfo.Exclude), jsonList(promotedInfo.Parked)).Scan(&p.epoch)
 	if err != nil {
 		return err
 	}
@@ -318,7 +333,15 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 		}
 		d.listed = tag.RowsAffected()
 	}
-	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_superseded_epoch = NULL
+	if d.home != nil && d.home.Promoted != nil {
+		n, err := s.listNeverHeld(ctx, tx, id, d.home.Promoted, cur.Local.Replica)
+		if err != nil {
+			return err
+		}
+		d.listed += n
+	}
+	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_superseded_epoch = NULL,
+			replication_promoted = NULL
 		WHERE id = $1`, id); err != nil {
 		return err
 	}
@@ -335,6 +358,62 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM replication_peer_cursors WHERE repository_uid = $1::uuid`, uid)
 	return err
+}
+
+// listNeverHeld lists, at a home being demoted (repository id) in tx, its artifacts the new home never held as this
+// site had them, by what the new home reported of its promotion: paths outside the patterns it replicated with, and
+// paths whose changes it had parked. Each is listed as unreplicated divergence, unless listed already; paths the
+// replica this site becomes leaves out (rc's patterns) are left as they are anyway. It returns how many it listed.
+func (s *Service) listNeverHeld(ctx context.Context, tx pgx.Tx, id int64, p *Promoted, rc *repo.Replica) (int64, error) {
+	parked := map[string]bool{}
+	for _, path := range p.Parked {
+		parked[path] = true
+	}
+	type entry struct{ path, digest string }
+	var list []entry
+	// Without patterns, only the parked paths are looked at, not every artifact.
+	filtered := len(p.Include) > 0 || len(p.Exclude) > 0
+	if !filtered && len(p.Parked) == 0 {
+		return 0, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT a.path, a.blob_digest FROM artifacts a WHERE a.repository_id = $1
+		AND ($3 OR a.path = ANY($4))
+		AND NOT EXISTS (SELECT 1 FROM replication_divergence d WHERE d.repository_id = a.repository_id
+			AND d.path = a.path AND d.reason = $2 AND d.resolved_at IS NULL)
+		ORDER BY a.path`, id, DivergenceUnreplicated, filtered, p.Parked)
+	if err != nil {
+		return 0, err
+	}
+	var e entry
+	if _, err := pgx.ForEachRow(rows, []any{&e.path, &e.digest}, func() error {
+		if wanted(rc.Include, rc.Exclude, e.path) && (parked[e.path] || !wanted(p.Include, p.Exclude, e.path)) {
+			list = append(list, e)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for _, e := range list {
+		reason := "parked"
+		if !parked[e.path] {
+			reason = "filtered"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, local_digest, details)
+			VALUES ($1, $2, $3, $4, jsonb_build_object('neverHeld', $5::text, 'promotedAt', $6::timestamptz))`,
+			id, e.path, DivergenceUnreplicated, e.digest, reason, p.At); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(list)), nil
+}
+
+// jsonList encodes a list of strings as a JSON array, [] for none.
+func jsonList(l []string) string {
+	if l == nil {
+		l = []string{}
+	}
+	b, _ := json.Marshal(l)
+	return string(b)
 }
 
 // PromoteInput promotes a replica.
