@@ -253,19 +253,25 @@ func (s *Store) UpdateGroup(ctx context.Context, name string, g *Group) (*Group,
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// The members first, then the group, as a merge locks them (SCIMUpdateGroup). The group is locked FOR NO KEY
-		// UPDATE, which a merge's move of memberships into it (the foreign key's KEY SHARE) does not wait for, and
-		// its members are written before linkGroup may update its key columns.
+		// UPDATE, which a merge's move of memberships into it (the foreign key's KEY SHARE) does not wait for. With a
+		// SCIM link, which may update its key columns (linkGroup), it is locked FOR UPDATE here, before any
+		// membership is written: taken later, that lock would wait for a merge moving a membership into the group,
+		// while the merge's delete of the merged user waits for a membership this update removed (a deadlock).
 		members, err := lockMembers(ctx, tx, g.Members)
 		if err != nil {
 			return err
+		}
+		lock := "FOR NO KEY UPDATE"
+		if g.SCIM != nil {
+			lock = "FOR UPDATE"
 		}
 		var (
 			desc     string
 			created  bool
 			provider *string
 		)
-		err = tx.QueryRow(ctx, `SELECT id, description, scim_created, scim_provider FROM groups WHERE name = $1
-			FOR NO KEY UPDATE`, name).Scan(&g.ID, &desc, &created, &provider)
+		err = tx.QueryRow(ctx, `SELECT id, description, scim_created, scim_provider FROM groups WHERE name = $1 `+lock,
+			name).Scan(&g.ID, &desc, &created, &provider)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("group %w", ErrNotFound)
 		}
