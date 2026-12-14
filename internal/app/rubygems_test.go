@@ -226,9 +226,7 @@ func TestRubygemsRepository(t *testing.T) {
 		`"summary":"Problem in hello","database_specific":{"severity":"HIGH"},"affected":[{"package":`+
 		`{"ecosystem":"RubyGems","name":"hello"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1.0"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=RubyGems", string(feed), admin)
-	if r := do(t, "GET", b+"/rubygems/gems/gems/hello-1.0.0.gem", nil, nil); r.code != 403 || !strings.Contains(string(r.body), "CVE-2026-3333") {
-		t.Errorf("vulnerable gem = %d %s", r.code, r.body)
-	}
+	eventuallyBlocked(t, b+"/rubygems/gems/gems/hello-1.0.0.gem", "CVE-2026-3333")
 	mustDo(t, 200, "GET", b+"/rubygems/gems/gems/hello-1.1.0.gem", "", nil)
 
 	// Yank removes the version.

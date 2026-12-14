@@ -56,9 +56,10 @@ type clientFlags struct {
 }
 
 func addClientFlags(fs *flag.FlagSet) clientFlags {
+	// No backquotes in the usage: the flag package would print the quoted text as the flag's argument name.
 	return clientFlags{
-		url:   fs.String("url", "", "server URL (env: STASHYARD_URL; default: from `stashyard login`)"),
-		token: fs.String("token", "", "API key (env: STASHYARD_TOKEN; default: from `stashyard login`)"),
+		url:   fs.String("url", "", "server URL (env: STASHYARD_URL; default: saved by stashyard login)"),
+		token: fs.String("token", "", "API key (env: STASHYARD_TOKEN; default: saved by stashyard login)"),
 	}
 }
 

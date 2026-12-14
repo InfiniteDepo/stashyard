@@ -21,6 +21,7 @@ import (
 	"github.com/crewjam/saml/samlsp"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
@@ -151,7 +152,7 @@ func (s *SSO) samlMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := xml.MarshalIndent(sp.Metadata(), "", "  ")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, httpx.Message(w, p.s.opts.Logger, http.StatusInternalServerError, err), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/samlmetadata+xml")
@@ -211,7 +212,7 @@ func (p *samlProvider) acs(w http.ResponseWriter, r *http.Request) (iam.External
 		return id, "", err
 	}
 	if r.PostForm.Get("RelayState") != st.Nonce {
-		return id, "", errors.New("relay state mismatch")
+		return id, "", httpx.Public(errors.New("relay state mismatch"))
 	}
 	sp, err := p.provider(r.Context())
 	if err != nil {
@@ -226,7 +227,7 @@ func (p *samlProvider) acs(w http.ResponseWriter, r *http.Request) (iam.External
 		return id, "", err
 	}
 	if a.Subject == nil || a.Subject.NameID == nil || a.Subject.NameID.Value == "" {
-		return id, "", errors.New("the assertion has no NameID")
+		return id, "", httpx.Public(errors.New("the assertion has no NameID"))
 	}
 	attr := func(name string) []string {
 		var out []string

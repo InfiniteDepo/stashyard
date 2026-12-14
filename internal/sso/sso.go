@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
@@ -196,13 +197,13 @@ func (s *SSO) sign(v loginState) string {
 func (s *SSO) verify(raw string) (loginState, error) {
 	payload, sig, ok := strings.Cut(raw, ".")
 	if !ok {
-		return loginState{}, errors.New("malformed login state")
+		return loginState{}, httpx.Public(errors.New("malformed login state"))
 	}
 	m := hmac.New(sha256.New, s.opts.Key)
 	m.Write([]byte("sso-state\x00" + payload))
 	got, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil || !hmac.Equal(got, m.Sum(nil)) {
-		return loginState{}, errors.New("login state signature is invalid")
+		return loginState{}, httpx.Public(errors.New("login state signature is invalid"))
 	}
 	b, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
@@ -213,7 +214,7 @@ func (s *SSO) verify(raw string) (loginState, error) {
 		return loginState{}, err
 	}
 	if time.Now().Unix() > v.Expires {
-		return loginState{}, errors.New("the login took too long; try again")
+		return loginState{}, httpx.Public(errors.New("the login took too long; try again"))
 	}
 	return v, nil
 }
@@ -234,7 +235,7 @@ func (s *SSO) setState(w http.ResponseWriter, v loginState, crossSitePost bool) 
 func (s *SSO) takeState(w http.ResponseWriter, r *http.Request, provider string) (loginState, error) {
 	c, err := r.Cookie(stateCookie)
 	if err != nil {
-		return loginState{}, errors.New("login state cookie missing; start the login again from Stashyard")
+		return loginState{}, httpx.Public(errors.New("login state cookie missing; start the login again from Stashyard"))
 	}
 	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: "", Path: "/api/v1/auth/", MaxAge: -1, HttpOnly: true, Secure: s.secure()}) //nolint:gosec // G124: deletes the cookie.
 	v, err := s.verify(c.Value)
@@ -242,7 +243,7 @@ func (s *SSO) takeState(w http.ResponseWriter, r *http.Request, provider string)
 		return loginState{}, err
 	}
 	if v.Provider != provider {
-		return loginState{}, errors.New("login state belongs to another provider")
+		return loginState{}, httpx.Public(errors.New("login state belongs to another provider"))
 	}
 	return v, nil
 }
@@ -269,7 +270,7 @@ func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id i
 	after func(context.Context, *iam.User) error) {
 	u, err := s.opts.Store.UpsertExternalUser(r.Context(), id)
 	if err == nil && u.Disabled {
-		err = errors.New("account disabled")
+		err = httpx.Public(errors.New("account disabled"))
 	}
 	if err == nil && after != nil {
 		err = after(r.Context(), u)
@@ -286,14 +287,21 @@ func (s *SSO) finish(w http.ResponseWriter, r *http.Request, method string, id i
 }
 
 func (s *SSO) fail(w http.ResponseWriter, r *http.Request, method, user string, err error) {
-	s.opts.Logger.Warn("sso login failed", "method", method, "user", user, "err", err)
+	id := httpx.RequestID(w)
+	s.opts.Logger.Warn("sso login failed", "method", method, "user", user, "request_id", id, "err", err)
 	if user == "" {
 		user = "anonymous"
 	}
 	s.opts.Audit(r, user, "login", user, false, map[string]any{"method": method, "error": err.Error()})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "sign-in failed: " + err.Error()})
+	// Only a message written for the client is shown: the error may hold the identity provider's answers and
+	// addresses, or a database error, and the caller is not signed in.
+	msg := "sign-in failed (request ID " + id + ")"
+	if m, ok := httpx.PublicMessage(err); ok {
+		msg = "sign-in failed: " + m
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func randomString() string {

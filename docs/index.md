@@ -16,7 +16,7 @@ cleanup policies included. There is no paid tier.
 - **Connect your clients:** each format's page has the "set me up" snippets, from
   [Docker and OCI images](formats/docker.md) and [npm](formats/npm.md) to [Maven and Gradle](formats/maven.md),
   [PyPI](formats/pypi.md) and [generic files](formats/generic.md).
-- **Automate:** the [REST API](api.md) and the `stashyard` command line.
+- **Automate:** the [REST API](api.md) and the `stashyard` [command line](cli.md).
 
 ## What it does
 
@@ -28,5 +28,5 @@ cleanup policies included. There is no paid tier.
 - [Cleanup and retention](cleanup.md) with previews, trash, restore and legal holds.
 - [Metrics, tracing and health checks](observability.md).
 
-The scope and the reasons behind the design are in the [requirements](requirements.md) and the
-[architecture decision records](adr/README.md).
+How it is built is in [Architecture](architecture.md); the scope and the reasons behind the design are in the
+[requirements](requirements.md) and the [architecture decision records](adr/README.md).

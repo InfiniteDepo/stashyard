@@ -15,6 +15,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 )
@@ -170,10 +171,10 @@ func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.Ext
 	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		return id, "", "", fmt.Errorf("identity provider returned %s: %s", e, q.Get("error_description"))
+		return id, "", "", httpx.Publicf("identity provider returned %s: %s", e, q.Get("error_description"))
 	}
 	if q.Get("state") != st.State {
-		return id, "", "", errors.New("state mismatch")
+		return id, "", "", httpx.Public(errors.New("state mismatch"))
 	}
 	pr, err := p.discover(r.Context())
 	if err != nil {
@@ -186,14 +187,14 @@ func (p *oidcProvider) callback(w http.ResponseWriter, r *http.Request) (iam.Ext
 	}
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok {
-		return id, "", "", errors.New("the provider returned no id_token")
+		return id, "", "", httpx.Public(errors.New("the provider returned no id_token"))
 	}
 	idt, err := pr.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}).Verify(ctx, raw)
 	if err != nil {
 		return id, "", "", fmt.Errorf("verify id_token: %w", err)
 	}
 	if idt.Nonce != st.Nonce {
-		return id, "", "", errors.New("nonce mismatch")
+		return id, "", "", httpx.Public(errors.New("nonce mismatch"))
 	}
 	var claims map[string]any
 	if err := idt.Claims(&claims); err != nil {

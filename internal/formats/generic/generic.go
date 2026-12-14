@@ -157,8 +157,8 @@ func (h *handler) resolveRemote(ctx context.Context, rp *repo.Repository, path s
 	}
 	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts}
 	if sealed := cfg.SealedPassword(); sealed != "" {
-		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
-			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
+		if up.Password, err = h.svc.Repos.OpenPassword(sealed); err != nil {
+			return nil, fmt.Errorf("upstream password for %s: %w", rp.Name, err)
 		}
 	}
 	src := upstreamURL(cfg.URL, path)

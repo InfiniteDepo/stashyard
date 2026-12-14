@@ -178,9 +178,7 @@ func TestNugetRepository(t *testing.T) {
 		`"summary":"Problem in Mine.Lib","database_specific":{"severity":"HIGH"},"affected":[{"package":`+
 		`{"ecosystem":"NuGet","name":"Mine.Lib"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.0.1"}]}]}]}`)
 	mustDo(t, 200, "POST", a+"/api/v1/vulnerabilities/import?feed=NuGet", string(feed), admin)
-	if r := do(t, "GET", b+"/nuget/nugets/v3-flatcontainer/mine.lib/1.0.0/mine.lib.1.0.0.nupkg", nil, nil); r.code != 403 || !strings.Contains(string(r.body), "CVE-2026-5555") {
-		t.Errorf("vulnerable package = %d %s", r.code, r.body)
-	}
+	eventuallyBlocked(t, b+"/nuget/nugets/v3-flatcontainer/mine.lib/1.0.0/mine.lib.1.0.0.nupkg", "CVE-2026-5555")
 	mustDo(t, 200, "GET", b+"/nuget/nugets/v3-flatcontainer/mine.lib/1.0.0/mine.lib.nuspec", "", nil)
 
 	// Delete removes the version.
