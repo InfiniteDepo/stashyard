@@ -139,16 +139,20 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		apiError(&resp.Diagnostics, "Creating the user", err)
 		return
 	}
+	// The user exists from here on: in the state before anything else can fail, so a failure below leaves it
+	// tainted (replaced by the next apply) instead of unknown to Terraform, where every apply would fail with 409.
+	state := userFromAPI(out, &plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	// Disabled is not part of the create request.
-	if plan.Disabled.ValueBool() {
+	if plan.Disabled.ValueBool() && !resp.Diagnostics.HasError() {
 		if out, err = r.client.UpdateUser(ctx, plan.Username.ValueString(),
 			&apimodel.PatchApiV1UsersNameJSONBody{Disabled: ptrTo(true)}); err != nil {
 			apiError(&resp.Diagnostics, "Disabling the user", err)
 			return
 		}
+		state = userFromAPI(out, &plan)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	}
-	state := userFromAPI(out, &plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
