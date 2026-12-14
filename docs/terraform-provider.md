@@ -66,8 +66,9 @@ provider_installation {
 - An expired API key is replaced by the next apply, which also revokes it. To get a new secret before a key expires,
   change `rotate_when` on a schedule, for example from a `time_rotating` resource (hashicorp/time) with a rotation
   shorter than `expires_in`.
-- A vulnerability exception that has expired fails the plan until `expires_at` moves to the future (which replaces it
-  and deletes the expired one) or the resource is removed.
+- A vulnerability exception that has expired, or whose `expires_at` is set in the past, gets a warning and no change
+  until `expires_at` moves to the future (which replaces it and deletes the expired one) or the resource is removed.
+  A new exception with an `expires_at` in the past is refused.
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,
   are no change.
 - Requests answered with 429 are retried, honouring `Retry-After` (`max_retries`); 503 is retried for everything

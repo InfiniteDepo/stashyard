@@ -805,6 +805,56 @@ resource "stashyard_vulnerability_exception" "e" {
 	})
 }
 
+// An exception that expires stays in the state with a warning and an empty plan (an error would fail every plan of
+// the workspace); a future expires_at then replaces it.
+func TestAccVulnerabilityExceptionExpires(t *testing.T) {
+	repo := name("tf-exx")
+	soon := time.Now().Add(20 * time.Second).UTC().Truncate(time.Second)
+	later := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	cfg := func(expires string) string {
+		return fmt.Sprintf(`
+resource "stashyard_repository" "r" {
+  name   = %q
+  format = "npm"
+  type   = "local"
+}
+resource "stashyard_vulnerability_exception" "e" {
+  repository = stashyard_repository.r.name
+  package    = "pkg:npm/lodash"
+  advisories = ["CVE-2021-23337"]
+  reason     = "Not reachable from our code"
+  expires_at = %q
+}`, repo, expires)
+	}
+	var firstID string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{Config: cfg(soon.Format(time.RFC3339)), Check: func(s *terraform.State) error {
+				firstID = s.RootModule().Resources["stashyard_vulnerability_exception.e"].Primary.ID
+				return nil
+			}},
+			{
+				PreConfig: func() { time.Sleep(time.Until(soon.Add(2 * time.Second))) },
+				Config:    cfg(soon.Format(time.RFC3339)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_vulnerability_exception.e", plancheck.ResourceActionNoop),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_vulnerability_exception.e", "expired", "true"),
+					resource.TestCheckResourceAttrPtr("stashyard_vulnerability_exception.e", "id", &firstID),
+				),
+			},
+			{Config: cfg(later),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_vulnerability_exception.e", plancheck.ResourceActionReplace),
+				}},
+				Check: resource.TestCheckResourceAttr("stashyard_vulnerability_exception.e", "expired", "false")},
+		},
+	})
+}
+
 // The server normalises a package's name and trims the reason. The configured spelling is no change, after an
 // apply and after an import (a plannable import must plan nothing but the import).
 func TestAccVulnerabilityExceptionNormalised(t *testing.T) {

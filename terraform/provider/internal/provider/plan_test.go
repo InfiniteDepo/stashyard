@@ -62,7 +62,7 @@ func private(kv map[string]string) []byte {
 	return b
 }
 
-// plan plans config over state (both attribute maps; unset attributes are null) with the private state priv. It
+// plan plans config over state (both attribute maps; unset attributes are null; a nil state plans a create) with the private state priv. It
 // returns the response, failing the test on a protocol error.
 func (p *planner) plan(state, config map[string]tftypes.Value, priv []byte) *tfprotov6.PlanResourceChangeResponse {
 	p.t.Helper()
@@ -81,8 +81,16 @@ func (p *planner) plan(state, config map[string]tftypes.Value, priv []byte) *tfp
 		}
 		return &d
 	}
+	prior := dv(state)
+	if state == nil { // a create
+		d, err := tfprotov6.NewDynamicValue(p.typ, tftypes.NewValue(p.typ, nil))
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		prior = &d
+	}
 	resp, err := p.srv.PlanResourceChange(context.Background(), &tfprotov6.PlanResourceChangeRequest{
-		TypeName: p.typeName, PriorState: dv(state), ProposedNewState: dv(proposed), Config: dv(config), PriorPrivate: priv,
+		TypeName: p.typeName, PriorState: prior, ProposedNewState: dv(proposed), Config: dv(config), PriorPrivate: priv,
 	})
 	if err != nil {
 		p.t.Fatal(err)
