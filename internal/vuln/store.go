@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -37,11 +38,67 @@ type Advisory struct {
 	Affected  []Affected `json:"affected,omitempty"`
 	// Malicious is true for a known malicious package report (MAL-*), or an advisory that is an alias of one.
 	Malicious bool `json:"malicious,omitempty"`
+	// Source is the database the advisory was imported from: SourceOSV or SourceTrivy.
+	Source string `json:"source"`
+	// Attributions name the advisory's publishers, with links, as their terms ask (docs/vulnerabilities.md).
+	Attributions []Attribution `json:"attributions"`
+}
+
+// Advisory sources.
+const (
+	SourceOSV   = "osv"
+	SourceTrivy = "trivy"
+)
+
+// Attribution names where advisory data comes from, with a link.
+type Attribution struct {
+	// Source is the database Stashyard imported it from: SourceOSV or SourceTrivy.
+	Source string `json:"source"`
+	// Name is the data's publisher: "OSV", or the Trivy DB's data source, e.g. "Red Hat OVAL v2".
+	Name string `json:"name"`
+	// URL is the advisory at its publisher, or the publisher's data.
+	URL string `json:"url"`
+}
+
+// trivyIDPrefix namespaces the Trivy DB's advisories in vuln_advisories, whose ids OSV's share (CVE-*): the table
+// stays keyed by id alone, as nodes of earlier versions expect during a rolling upgrade, and the Trivy DB's record
+// of a CVE carries the CVE id as its alias, so those nodes merge it with OSV's into one finding.
+const trivyIDPrefix = "trivy:"
+
+// fromStored sets the source of an advisory read from vuln_advisories, and strips the Trivy DB's namespace from its
+// id.
+func (a *Advisory) fromStored() {
+	a.Source = SourceOSV
+	if id, ok := strings.CutPrefix(a.ID, trivyIDPrefix); ok {
+		a.Source, a.ID = SourceTrivy, id
+		a.Aliases = slices.DeleteFunc(a.Aliases, func(s string) bool { return s == id })
+	}
+}
+
+// osvAttribution links an OSV advisory to its page on osv.dev.
+func osvAttribution(id string) Attribution {
+	return Attribution{Source: SourceOSV, Name: "OSV", URL: "https://osv.dev/vulnerability/" + url.PathEscape(id)}
+}
+
+// attributions returns the attributions of an advisory with the given affected entries: OSV's page, or the Trivy
+// DB data sources the entries name.
+func (a *Advisory) attributions(affected []Affected) []Attribution {
+	if a.Source != SourceTrivy {
+		return []Attribution{osvAttribution(a.ID)}
+	}
+	out := []Attribution{}
+	for _, af := range affected {
+		if af.Attribution != nil && !slices.Contains(out, *af.Attribution) {
+			out = append(out, *af.Attribution)
+		}
+	}
+	return out
 }
 
 // Store reads and writes advisories.
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	trivy trivyConfig
 }
 
 // NewStore returns a Store.
@@ -60,6 +117,9 @@ type candidate struct {
 	aff Affected
 	// version, if set, is the version to match aff against instead of the package's: a source package's version.
 	version string
+	// arch is the package's architecture, if its package URL names one: entries for other architectures
+	// (Affected.Arches) are skipped.
+	arch string
 }
 
 // candidates returns every affected entry naming the package in its ecosystem (or a release of it).
@@ -80,6 +140,7 @@ func (s *Store) candidates(ctx context.Context, eco, name string) ([]candidate, 
 			&c.adv.Modified, &c.adv.Refs, &data); err != nil {
 			return nil, err
 		}
+		c.adv.fromStored()
 		c.adv.Score = float64(score)
 		if err := json.Unmarshal(data, &c.aff); err != nil {
 			return nil, err
@@ -89,12 +150,14 @@ func (s *Store) candidates(ctx context.Context, eco, name string) ([]candidate, 
 	return out, rows.Err()
 }
 
-// GetAdvisory returns one advisory by id or alias, with its affected packages.
+// GetAdvisory returns one advisory by id or alias, with its affected packages: the record named by id first, OSV's
+// before the Trivy DB's (source names which).
 func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 	var a Advisory
 	var score float32
 	err := s.pool.QueryRow(ctx, `SELECT id, aliases, summary, severity, score, published, modified, refs
-		FROM vuln_advisories WHERE id = $1 OR $1 = ANY(aliases) ORDER BY id = $1 DESC LIMIT 1`, id).
+		FROM vuln_advisories WHERE id = $1 OR $1 = ANY(aliases)
+		ORDER BY id = $1 DESC, id = 'trivy:' || $1 DESC, starts_with(id, 'trivy:') LIMIT 1`, id).
 		Scan(&a.ID, &a.Aliases, &a.Summary, &a.Severity, &score, &a.Published, &a.Modified, &a.Refs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: advisory %s", ErrNotFound, id)
@@ -105,6 +168,7 @@ func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 	a.Score = float64(score)
 	a.Malicious = isMaliciousID(a.ID) || slices.ContainsFunc(a.Aliases, isMaliciousID)
 	rows, err := s.pool.Query(ctx, "SELECT data FROM vuln_affected WHERE advisory_id = $1 ORDER BY ecosystem, name", a.ID)
+	a.fromStored()
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +185,7 @@ func (s *Store) GetAdvisory(ctx context.Context, id string) (*Advisory, error) {
 		}
 		a.Affected = append(a.Affected, af)
 	}
+	a.Attributions = a.attributions(a.Affected)
 	return &a, rows.Err()
 }
 
@@ -289,8 +354,8 @@ func (o *osvSource) rows(f *zip.File) ([][]any, error) {
 	if err := json.NewDecoder(io.LimitReader(rc, 64<<20)).Decode(&rec); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidFeed, f.Name, err)
 	}
-	if rec.ID == "" {
-		return nil, nil
+	if rec.ID == "" || strings.HasPrefix(rec.ID, trivyIDPrefix) {
+		return nil, nil // no id, or one in the Trivy DB's namespace
 	}
 	o.parsed++
 	if rec.Withdrawn != nil {

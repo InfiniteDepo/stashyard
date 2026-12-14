@@ -90,6 +90,8 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           args: check
+      - name: Release versions (vYYYY.M.N) are checked
+        run: scripts/release-version_test.sh
 
   test:
     name: Unit tests
@@ -510,6 +512,8 @@ jobs:
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
       - name: Scheduling defaults (soft anti-affinity, spread across nodes and zones) render, and values replace them
         run: scripts/check-helm-defaults.sh
+      - name: A release's chart (version and appVersion from the tag) pulls an image tag the release publishes
+        run: scripts/check-helm-release.sh
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
       - name: ct lint (Chart.yaml schema, YAML lint, helm lint with each ci/*-values.yaml)
         run: ct lint --config deploy/helm/ct.yaml

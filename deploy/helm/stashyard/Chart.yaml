@@ -3,6 +3,8 @@ apiVersion: v2
 name: stashyard
 description: Stashyard, a universal artifact repository (registries and caching proxies for many package formats)
 type: application
+# The release sets version and appVersion to its calendar version, YYYY.M.N (docs/releasing.md); the chart's default
+# image tag is appVersion.
 version: 0.1.0
 appVersion: "0.1.0"
 home: https://github.com/infinitedepo/stashyard

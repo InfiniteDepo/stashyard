@@ -336,7 +336,9 @@ func TestGateAndCleanupHooksAreExplicit(t *testing.T) {
 		names     vuln.AdvisoryNames
 	}{
 		"AlmaLinux": {"as is", vuln.ByNameAndSource}, "Rocky Linux": {"as is", vuln.ByNameAndSource},
-		"Red Hat": {"as is", vuln.ByNameAndSource}, "Debian": {"as is", vuln.BySource},
+		"Red Hat": {"as is", vuln.ByNameAndSource}, "Amazon Linux": {"as is", vuln.ByNameAndSource},
+		"SUSE Linux Enterprise": {"as is", vuln.ByNameAndSource}, "openSUSE Leap": {"as is", vuln.ByNameAndSource},
+		"Debian": {"as is", vuln.BySource},
 		"Ubuntu": {"as is", vuln.BySource}, "Alpine": {"as is", vuln.BySource},
 		"PyPI": {"PEP 503", vuln.ByName}, "NuGet": {"lower case", vuln.ByName}, "Packagist": {"lower case", vuln.ByName},
 		"ConanCenter": {"lower case", vuln.ByName}, "Go": {"lower case", vuln.ByName},
@@ -411,7 +413,7 @@ func TestRepositoryFeaturesAreExplicit(t *testing.T) {
 		"pypi": none, "rubygems": none, "swift": none, "terraform": none, "vagrant": none,
 		"apk":     {features: []repo.Feature{}, distros: []string{"alpine"}},
 		"apt":     {features: []repo.Feature{}, distros: []string{"debian", "ubuntu"}},
-		"rpm":     {features: []repo.Feature{}, distros: []string{"almalinux", "rocky"}},
+		"rpm":     {features: []repo.Feature{}, distros: []string{"almalinux", "amzn", "opensuse-leap", "rhel", "rocky", "sles"}},
 		"docker":  {features: []repo.Feature{repo.FeatureCloudAuth}},
 		"generic": {features: []repo.Feature{repo.FeatureExportTargets, repo.FeaturePromotion}},
 		"go":      {features: []repo.Feature{repo.FeatureSumdbKeys}},

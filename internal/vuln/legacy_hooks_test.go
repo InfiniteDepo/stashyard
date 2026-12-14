@@ -103,12 +103,20 @@ func TestNormalizeNameUnchanged(t *testing.T) {
 	}
 }
 
+// addedRPMEcosystems were registered after the move, on purpose (feat/trivy-db): the Trivy DB's, whose advisories
+// name binary packages as Red Hat's do. They follow Red Hat's rules.
+var addedRPMEcosystems = []string{"Amazon Linux", "SUSE Linux Enterprise", "openSUSE Leap"}
+
 func TestMatchNamesUnchanged(t *testing.T) {
 	for _, eco := range hookEcosystems() {
 		for _, name := range []string{"openssl", "libssl3", ""} {
 			for _, src := range []string{"", "openssl", "libssl3", "other"} {
 				p := Package{Ecosystem: eco, Name: name, Source: src}
-				if got, want := p.matchNames(), legacyMatchNames(p); !slices.Equal(got, want) {
+				legacy := p
+				if slices.Contains(addedRPMEcosystems, baseEcosystem(eco)) {
+					legacy.Ecosystem = "Red Hat"
+				}
+				if got, want := p.matchNames(), legacyMatchNames(legacy); !slices.Equal(got, want) {
 					t.Errorf("%+v: matchNames = %v, was %v", p, got, want)
 				}
 			}

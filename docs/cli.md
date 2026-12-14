@@ -147,6 +147,7 @@ Commands (through the REST API, as the signed-in user or -token):
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
   vuln import -feed <ecosystem> -f <all.zip>   Import an OSV export (air-gapped installs)
+  vuln import -feed Trivy -f <db.tar.gz>       Import the Trivy DB (air-gapped installs)
   vuln advisory <id>              An advisory by id or alias
   vuln package <purl>             Known vulnerabilities of a package version
   vuln check <repository> <path>  Evaluate a stored artifact against the repository's policy
@@ -209,11 +210,11 @@ $ stashyard admin users list -h
   -external-names string
     	groups put: comma-separated SSO group names or ids
   -f string
-    	permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip
+    	permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip, or the Trivy DB's db.tar.gz
   -failed
     	vuln report: only artifacts failing the policy
   -feed string
-    	vuln import: the ecosystem of the export, e.g. npm
+    	vuln import: the ecosystem of the export, e.g. npm, or Trivy for the Trivy DB
   -format string
     	audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx
   -ids string

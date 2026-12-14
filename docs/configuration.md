@@ -161,6 +161,19 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
                                   # file:///dir for air-gapped installs, or empty to only import through the API
     feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: every format's)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
+  trivyDB:                        # the Trivy DB as a second advisory source (docs/vulnerabilities.md#trivy-db)
+    enabled: false                # STASHYARD_TRIVY_DB_ENABLED: import it, checked at every OSV refresh (off: the
+                                  # next refresh removes its advisories)
+    repository: ghcr.io/aquasecurity/trivy-db:2   # STASHYARD_TRIVY_DB_REPOSITORY: its OCI artifact, or a mirror's
+                                  # ("" with no url: uploads only)
+    username: ""                  # STASHYARD_TRIVY_DB_USERNAME: for a mirror that needs credentials
+    password: ""                  # STASHYARD_TRIVY_DB_PASSWORD
+    plainHTTP: false              # STASHYARD_TRIVY_DB_PLAIN_HTTP: reach the mirror over http
+    url: ""                       # STASHYARD_TRIVY_DB_URL: file:///path to a db.tar.gz, a trivy.db with its
+                                  # metadata.json, or a directory holding both, instead of repository (air-gapped)
+    distributions: [redhat, amazon, sles, opensuse-leap]  # STASHYARD_TRIVY_DB_DISTRIBUTIONS (comma-separated;
+                                  # rocky and alma too)
+    tempDir: ""                   # STASHYARD_TRIVY_DB_TEMP_DIR: the download and extracted DB ($TMPDIR when empty)
   trivy:                          # container image scans (docs/vulnerabilities.md#container-images)
     path: ""                      # STASHYARD_TRIVY_PATH: the trivy executable; empty turns image scans off
                                   # (the container image sets /usr/local/bin/trivy)

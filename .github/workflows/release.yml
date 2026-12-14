@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Releases (requirements §13): on a tag v*, or when started by hand on main with a version and a commit on main (the
 # first job then creates and pushes the tag, since a tag pushed with the workflow's token does not start workflows),
-# GoReleaser builds the binaries (with the portal), archives with SBOMs, checksums.txt signed with cosign keyless, and
-# the multi-arch image on ghcr.io. A second job signs the image with cosign keyless and records SLSA build provenance
-# for the archives and the image (GitHub artifact attestations).
+# GoReleaser builds the binaries (with the portal), archives with SBOMs, the Helm chart, checksums.txt signed with
+# cosign keyless, and the multi-arch image on ghcr.io. Versions are calendar versions, vYYYY.M.N (docs/releasing.md),
+# checked by scripts/release-version.sh. A second job signs the image with cosign keyless and records SLSA build
+# provenance for the archives, the chart and the image (GitHub artifact attestations).
 # Every job gets only the permissions it needs; actions are pinned to commits.
 name: Release
 
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, as vX.Y.Z"
+        description: "Version to release: vYYYY.M.N, the year, the month and the month's release number from 0, no leading zeros (v2026.12.0, v2026.12.1, v2027.1.0)"
         required: true
         type: string
       commit:
@@ -48,7 +49,7 @@ jobs:
       - name: Check the version and commit, then tag
         id: tag
         run: |
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "version must be vX.Y.Z, got '$VERSION'" >&2; exit 1; }
+          scripts/release-version.sh "$VERSION" >/dev/null
           git fetch --tags --force
           if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "tag $VERSION already exists" >&2; exit 1; fi
           sha=$(git rev-parse --verify "${COMMIT:-origin/main}^{commit}") || { echo "unknown commit '$COMMIT'" >&2; exit 1; }
@@ -95,10 +96,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Image name (ghcr.io needs lower case) and release tag
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.19.0
+      - name: Image name (ghcr.io needs lower case) and release tag (a calendar version, also on a pushed tag)
         env:
           TAG: ${{ needs.tag.outputs.tag || github.ref_name }}
         run: |
+          scripts/release-version.sh "$TAG" >/dev/null
           echo "IMAGE_REPO=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
           echo "GORELEASER_CURRENT_TAG=${TAG}" >> "$GITHUB_ENV"

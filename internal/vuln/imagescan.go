@@ -69,6 +69,34 @@ var nonImageConfigTypes = []string{
 	"application/vnd.cncf.notary.signature",
 }
 
+// nonImage reports whether img is an OCI artifact rather than a runnable image: nothing to scan. Besides the config
+// types above, that is the Trivy DB as its older manifests have it (a Trivy config and nothing but DB layers; the
+// current ones have an empty config): a repository mirroring the DB must serve it whatever its gate says, or the
+// gate could block its own advisory source. The manifest's artifactType counts for nothing: a runnable image can
+// claim any.
+func (img *Image) nonImage() bool {
+	if slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+		return true
+	}
+	if img.ConfigMediaType != TrivyDBArtifactType {
+		return false
+	}
+	var m struct {
+		Layers []struct {
+			MediaType string `json:"mediaType"`
+		} `json:"layers"`
+	}
+	if json.Unmarshal(img.Manifest, &m) != nil || len(m.Layers) == 0 {
+		return false
+	}
+	for _, l := range m.Layers {
+		if l.MediaType != TrivyDBLayerType {
+			return false
+		}
+	}
+	return true
+}
+
 // IsScannedImage reports whether manifests of mediaType are content-scanned.
 func IsScannedImage(mediaType string) bool { return slices.Contains(imageMediaTypes, mediaType) }
 
@@ -185,7 +213,7 @@ func imageRun(scanner ImageScanner, load ImageLoader) scanRun {
 		if err != nil {
 			return "", scanOutcome{}, fmt.Errorf("load image: %w", err)
 		}
-		if slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+		if img.nonImage() {
 			return "none", scanOutcome{}, nil // an OCI artifact, not an image: nothing to scan
 		}
 		start := time.Now()
