@@ -418,24 +418,18 @@ func (a *api) fenceHome(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, h)
 }
 
-// UnfenceInput confirms unfencing a repository.
-type UnfenceInput struct {
-	// Force confirms that no replica was promoted in the repository's place.
-	Force bool `json:"force"`
-}
-
 func (a *api) unfenceHome(w http.ResponseWriter, r *http.Request) {
 	if !a.admin(w, r) {
 		return
 	}
-	var in UnfenceInput
+	var in replication.UnfenceInput
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
 			a.fail(w, err)
 			return
 		}
 	}
-	h, err := a.Replication.Unfence(r.Context(), r.PathValue("name"), in.Force, a.Auth.Actor(r), a.Auth.ClientIP(r))
+	h, err := a.Replication.Unfence(r.Context(), r.PathValue("name"), in, a.Auth.Actor(r), a.Auth.ClientIP(r))
 	if err != nil {
 		a.fail(w, err)
 		return

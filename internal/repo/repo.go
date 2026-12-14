@@ -173,7 +173,8 @@ type Replication struct {
 // PeerNameRE matches a replication peer's name.
 var PeerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-func (r *Replication) validate() error {
+// Validate checks the peer names.
+func (r *Replication) Validate() error {
 	seen := map[string]bool{}
 	for _, p := range r.Peers {
 		if !PeerNameRE.MatchString(p) {
@@ -473,7 +474,7 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 			return invalid("local.%s", err)
 		}
 		if r.Local.Replication != nil {
-			if err := r.Local.Replication.validate(); err != nil {
+			if err := r.Local.Replication.Validate(); err != nil {
 				return err
 			}
 		}

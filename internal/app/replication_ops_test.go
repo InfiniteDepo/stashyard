@@ -467,3 +467,172 @@ func TestReplicationResolveKeepsLocalHolds(t *testing.T) {
 		t.Errorf("the release is not audited: %+v", log)
 	}
 }
+
+// homeOpsStatus is the part of a home's status the tests read.
+type homeOpsStatus struct {
+	Epoch           int64
+	FencedAt        *string
+	SupersededEpoch *int64
+	Pending         *struct {
+		Peer  string
+		Epoch int64
+	}
+	Tell *struct {
+		Peer      string
+		Epoch     int64
+		Confirmed bool
+		Attempts  int
+		Error     string
+	}
+	Warning string
+}
+
+func homeStatus(t *testing.T, base, name string) homeOpsStatus {
+	t.Helper()
+	var h homeOpsStatus
+	mustDo(t, 200, "GET", base+"/api/v1/replication/homes/"+name, "", admin).json(t, &h)
+	return h
+}
+
+// switchoverSites makes a home (files, granting dr) and a replica of it (mirror), fences the home and waits until
+// the replica has applied up to the fence.
+func switchoverSites(t *testing.T) (home, replica *node) {
+	t.Helper()
+	home, replica = replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a1", admin)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"mirror","format":"generic","kind":"local","local":{"replica":{"peer":"home","repository":"files"}}}`)
+	waitBody(t, r+"/generic/mirror/a.txt", 200, "a1")
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
+	waitReplica(t, r, "mirror", "the replica applies up to the fence", func(s replicaOpsStatus) bool { return s.Promotable })
+	return home, replica
+}
+
+// TestReplicationPromotionFailsAfterTell: a promotion that fails after its old home was told it is pending answers
+// 409 saying so, and cancels it there: the old home can be unfenced again. A promotion whose confirmation does not
+// reach the old home is shown as unconfirmed, keeps the old home fenced (pending), and is confirmed by a retry.
+func TestReplicationPromotionFailsAfterTell(t *testing.T) {
+	home, replica := switchoverSites(t)
+	h, r := home.url, replica.url
+	ctx := context.Background()
+
+	// The promotion's transaction fails after the home was told.
+	if _, err := replica.app.Pool.Exec(ctx, `CREATE FUNCTION fail_promotion() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF OLD.replication_home IS NOT NULL AND NEW.replication_home IS NULL THEN
+				RAISE EXCEPTION 'injected failure';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_promotion BEFORE UPDATE ON repositories FOR EACH ROW EXECUTE FUNCTION fail_promotion()`); err != nil {
+		t.Fatal(err)
+	}
+	res := mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin)
+	if !strings.Contains(string(res.body), "told it is cancelled") {
+		t.Errorf("a promotion that failed after the tell: %s", res.body)
+	}
+	mustDo(t, 200, "GET", r+"/api/v1/replication/replicas/mirror", "", admin) // still a replica
+	if st := homeStatus(t, h, "files"); st.Pending != nil || st.SupersededEpoch != nil || st.FencedAt == nil {
+		t.Fatalf("the old home after a failed promotion = %+v", st)
+	}
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/b.txt", "b1", admin)
+	if _, err := replica.app.Pool.Exec(ctx, `DROP TRIGGER fail_promotion ON repositories`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fenced again; this time the old home cannot record the confirmation (its update fails).
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
+	waitReplica(t, r, "mirror", "the replica applies up to the new fence", func(s replicaOpsStatus) bool { return s.Promotable && s.HomeEpoch == 3 })
+	if _, err := home.app.Pool.Exec(ctx, `CREATE FUNCTION fail_confirm() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.replication_superseded_epoch IS DISTINCT FROM OLD.replication_superseded_epoch THEN
+				RAISE EXCEPTION 'injected failure';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_confirm BEFORE UPDATE ON repositories FOR EACH ROW EXECUTE FUNCTION fail_confirm()`); err != nil {
+		t.Fatal(err)
+	}
+	var promoted struct {
+		Epoch    int64
+		Warnings []string
+	}
+	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin).json(t, &promoted)
+	if promoted.Epoch != 4 || len(promoted.Warnings) != 1 || !strings.Contains(promoted.Warnings[0], "could not be told") {
+		t.Errorf("a promotion whose confirmation failed = %+v", promoted)
+	}
+	if st := homeStatus(t, r, "mirror"); st.Tell == nil || st.Tell.Confirmed || st.Tell.Attempts < 3 || st.Tell.Peer != "home" ||
+		!strings.Contains(st.Warning, "not confirmed") {
+		t.Errorf("the new home before the confirmation = %+v", st)
+	}
+	st := homeStatus(t, h, "files")
+	if st.Pending == nil || st.Pending.Epoch != 4 || st.Pending.Peer != "dr" || !strings.Contains(st.Warning, "cancelPending 4") {
+		t.Fatalf("the old home with the promotion pending = %+v", st)
+	}
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin); !strings.Contains(string(res.body), "cancelPending 4") {
+		t.Errorf("unfencing with a promotion pending: %s", res.body)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `DROP TRIGGER fail_confirm ON repositories`); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the promotion confirmed by a retry", func() (bool, string) {
+		st := homeStatus(t, h, "files")
+		return st.SupersededEpoch != nil && *st.SupersededEpoch == 4 && st.Pending == nil, fmt.Sprintf("%+v", st)
+	})
+	waitUntil(t, "the new home sees the confirmation", func() (bool, string) {
+		st := homeStatus(t, r, "mirror")
+		return st.Tell == nil, fmt.Sprintf("%+v", st)
+	})
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin); !strings.Contains(string(res.body), "two sites") {
+		t.Errorf("unfencing after the confirmation: %s", res.body)
+	}
+}
+
+// TestReplicationCancelPendingPromotion: a promotion a peer told the home of and never confirmed or cancelled (the
+// promoting site was lost) keeps the home fenced, until an administrator cancels it there by its epoch, once it is
+// old enough; that is audited. The peer's confirmation is refused afterwards.
+func TestReplicationCancelPendingPromotion(t *testing.T) {
+	home, _ := switchoverSites(t)
+	h := home.url
+	ctx := context.Background()
+	key := bearerOf(replicationKey(t, h, "dr")) // the promoting site's key; it is then lost
+	feed := h + "/api/replication/v1/repositories/files/feed?promotion="
+	if res := mustDo(t, 409, "GET", feed+"pending&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_pending") {
+		t.Fatalf("the tell: %s", res.body)
+	}
+	if st := homeStatus(t, h, "files"); st.Pending == nil || st.Pending.Epoch != 3 || st.SupersededEpoch != nil {
+		t.Fatalf("the home with a promotion pending = %+v", st)
+	}
+	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin)
+	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true,"cancelPending":2}`, admin)
+	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true,"cancelPending":3}`, admin); !strings.Contains(string(res.body), "may still be under way") {
+		t.Errorf("cancelling a fresh pending promotion: %s", res.body)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_pending_at = now() - interval '6 minutes'
+		WHERE name = 'files'`); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true,"cancelPending":2}`, admin)
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true,"cancelPending":3}`, admin)
+	var details string
+	if err := home.app.Pool.QueryRow(ctx, `SELECT details::text FROM audit_log WHERE action = 'replication.unfence'
+		ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"cancelledPromotion"`) {
+		t.Errorf("the unfence's audit entry = %s %v", details, err)
+	}
+	// The lost site comes back and confirms: refused, and nothing is recorded.
+	if res := mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_refused") {
+		t.Errorf("a confirmation after the cancel: %s", res.body)
+	}
+	if st := homeStatus(t, h, "files"); st.SupersededEpoch != nil || st.Pending != nil || st.FencedAt != nil {
+		t.Errorf("the home after a refused confirmation = %+v", st)
+	}
+	mustDo(t, 201, "PUT", h+"/generic/files/b.txt", "b1", admin)
+	// Not fenced: a promotion cannot be told to it.
+	if res := mustDo(t, 409, "GET", feed+"pending&epoch=4", "", key); !strings.Contains(string(res.body), "not fenced") {
+		t.Errorf("a tell to an unfenced home: %s", res.body)
+	}
+	mustDo(t, 400, "GET", feed+"later&epoch=4", "", key)
+}

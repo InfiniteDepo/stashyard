@@ -186,10 +186,15 @@ A fenced home refuses writes in the transaction that would commit them, so no wr
 a node that has not noticed it yet. Its definition cannot be changed, nor the repository deleted, until it is unfenced or
 demoted (409). A home of replicas is turned into a replica only by demoting it, never by updating its definition. A replica is promotable once it is live, has applied the feed up to the row the
 fence wrote, and the home has nothing after it; `promote` checks this with the home again before it promotes, and
-refuses with 409 otherwise. Before it commits, it tells the home the epoch it is about to take, which the home records
-(`supersededEpoch` in its status): from then on the home refuses to be unfenced, even with `-force`, so the two sites
-never both accept writes. If the home cannot be told, the promotion is refused; try again. Promotion turns the replica into the home of its repository: it accepts writes, writes
-the feed, and grants its old home (or the peers given with `-peers`) as a peer.
+refuses with 409 otherwise. It tells the home of the promotion in two phases. Before it commits, it tells the home
+the epoch it is about to take, which the home records as pending (`pending` in its status): the home is not unfenced
+while it is pending. Once the promotion has committed, it confirms it, and only then does the home record that it was
+superseded (`supersededEpoch`): from then on it refuses to be unfenced, even with `-force`, so the two sites never
+both accept writes. If the home cannot be told, the promotion is refused; try again. If the promotion fails after the
+home was told, it cancels the pending promotion there and answers 409 saying so; if the confirmation does not reach
+the home, the new home keeps retrying and shows it in its status (`tell`), and the old home stays fenced meanwhile.
+Promotion turns the replica into the home of its repository: it accepts writes, writes the feed, and grants its old
+home (or the peers given with `-peers`) as a peer.
 
 The old home then becomes a replica of the new one. Pair the sites the other way (at the new home, a replication key
 for the old home's peer; at the old home, the new home's URL and that key on its peer), then at the old home:
@@ -221,8 +226,11 @@ status (`supersededEpoch`, with a warning to demote). Replicas of third sites st
 seen it and would follow the old home's writes: point them at the new home first.
 
 A fenced home can be made writable again with `stashyard admin replication unfence <repository> -force`, for a fence
-made by mistake. It is refused once the home was told of a promotion, or any peer has presented a higher epoch for the
-repository: a replica was promoted in its place, and unfencing would make two writable sites.
+made by mistake. It is refused once a peer has confirmed a promotion, or presented a higher epoch for the repository: a
+replica was promoted in its place, and unfencing would make two writable sites. While a promotion is pending (told,
+neither confirmed nor cancelled: the promoting site was lost or cannot reach the home), it is refused unless
+`-cancel-pending <epoch>` names it, and only once it is 5 minutes old; check first that the peer did not promote
+([runbook](replication-runbook.md#a-promotion-left-pending)).
 
 ## Divergence
 

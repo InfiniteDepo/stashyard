@@ -63,7 +63,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
   replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
                                   of it at another site (docs/replication-runbook.md)
-  replication unfence <repository> -force   Make it writable again; only if no replica was promoted meanwhile
+  replication unfence <repository> -force [-cancel-pending epoch]   Make it writable again; only if no
+                                  replica was promoted meanwhile. -cancel-pending cancels a promotion a peer told
+                                  of and never confirmed, once it is old enough (docs/replication-runbook.md)
   replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
                                   -force, its home must be fenced and every change up to the fence applied here;
                                   -force is for a home site that is lost (its later writes become divergence)
@@ -204,6 +206,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		homeRepo      = fs.String("home-repository", "", "replication demote: the repository's name at the new home (default: the same)")
 		peerList      = fs.String("peers", "", "replication promote: comma-separated peer sites the promoted repository grants (default: its old home)")
 		divStatus     = fs.String("status", "", "replication divergence: open (default), resolved, kept or all")
+		cancelPending = fs.Int64("cancel-pending", 0, "replication unfence: cancel the pending promotion at this epoch (get-home shows it); only once the peer is known not to have promoted")
 		include       listFlag
 		exclude       listFlag
 	)
@@ -474,7 +477,11 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 				return errors.New("unfencing makes the repository writable here again: only if no replica was promoted " +
 					"in its place (else two sites accept writes); confirm with -force")
 			}
-			return show("POST", "/api/v1/replication/homes/"+name+"/unfence", map[string]any{"force": true})
+			in := map[string]any{"force": true}
+			if *cancelPending > 0 {
+				in["cancelPending"] = *cancelPending
+			}
+			return show("POST", "/api/v1/replication/homes/"+name+"/unfence", in)
 		}
 		return show("POST", "/api/v1/replication/homes/"+name+"/fence", nil)
 	case "replication promote":

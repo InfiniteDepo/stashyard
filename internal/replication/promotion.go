@@ -48,6 +48,11 @@ type HomeStatus struct {
 	// SupersededEpoch is a higher epoch a peer has presented for the repository: another site was promoted to be its
 	// home. It cannot be unfenced; demote it to a replica of the new home.
 	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
+	// Pending is a promotion a peer told this site it is about to commit, and has neither confirmed nor cancelled
+	// (tell.go): the repository is not unfenced while it is pending.
+	Pending *PendingPromotion `json:"pending,omitempty"`
+	// Tell is set at a site promoted to be the repository's home until its old home confirms the promotion.
+	Tell *PromotionTell `json:"tell,omitempty"`
 	// Warning says what to do next, if anything.
 	Warning string `json:"warning,omitempty"`
 }
@@ -55,20 +60,44 @@ type HomeStatus struct {
 const homeColumns = `r.name, r.config #>> '{local,replication,enabled}' = 'true',
 	ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.config #> '{local,replication,peers}') = 'array'
 		THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END)),
-	r.replication_epoch, r.replication_fenced_at, r.replication_superseded_epoch
+	r.replication_epoch, r.replication_fenced_at, r.replication_superseded_epoch,
+	r.replication_pending_epoch, coalesce(r.replication_pending_peer, ''), r.replication_pending_at,
+	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' THEN r.replication_promoted->'tell' END
 	FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
 	  AND (r.config #>> '{local,replication,enabled}' = 'true' OR r.replication_fenced_at IS NOT NULL
 	  	OR r.replication_epoch > 1)`
 
 func scanHome(row pgx.CollectableRow) (*HomeStatus, error) {
 	var h HomeStatus
-	var enabled *bool
-	err := row.Scan(&h.Repository, &enabled, &h.Peers, &h.Epoch, &h.FencedAt, &h.SupersededEpoch)
+	var (
+		enabled      *bool
+		pendingEpoch *int64
+		pendingPeer  string
+		pendingAt    *time.Time
+	)
+	err := row.Scan(&h.Repository, &enabled, &h.Peers, &h.Epoch, &h.FencedAt, &h.SupersededEpoch, &pendingEpoch,
+		&pendingPeer, &pendingAt, &h.Tell)
 	h.Enabled = enabled != nil && *enabled
+	if pendingEpoch != nil && pendingAt != nil {
+		h.Pending = &PendingPromotion{Peer: pendingPeer, Epoch: *pendingEpoch, Since: *pendingAt,
+			CancellableAt: pendingAt.Add(PendingPromotionTimeout)}
+	}
 	switch {
 	case h.SupersededEpoch != nil:
 		h.Warning = fmt.Sprintf("a peer has seen this repository at epoch %d: another site was promoted to be its "+
 			"home; demote this one to a replica of it", *h.SupersededEpoch)
+	case h.Pending != nil:
+		h.Warning = fmt.Sprintf("peer %s told this site at %s that it is promoting its replica at epoch %d, and has "+
+			"neither confirmed nor cancelled it: the repository stays fenced. If that site is lost and did not "+
+			"promote, cancel it here from %s on (unfence with cancelPending %d)", h.Pending.Peer,
+			h.Pending.Since.UTC().Format(time.RFC3339), h.Pending.Epoch,
+			h.Pending.CancellableAt.UTC().Format(time.RFC3339), h.Pending.Epoch)
+	case h.Tell != nil && h.Tell.Refused:
+		h.Warning = fmt.Sprintf("the old home, peer site %s, refused to confirm this promotion (%s): it may be "+
+			"writable; fence it there and demote it to a replica of this site", h.Tell.Peer, h.Tell.Error)
+	case h.Tell != nil:
+		h.Warning = fmt.Sprintf("the old home, peer site %s, has not confirmed this promotion yet (retried; last "+
+			"error: %s): it stays fenced meanwhile", h.Tell.Peer, h.Tell.Error)
 	case h.FencedAt != nil:
 		h.Warning = "fenced: read-only until a replica is promoted (then demote this one) or it is unfenced"
 	}
@@ -172,29 +201,44 @@ func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatu
 	return h, nil
 }
 
+// UnfenceInput confirms unfencing a repository.
+type UnfenceInput struct {
+	// Force confirms that no replica was promoted in the repository's place.
+	Force bool `json:"force"`
+	// CancelPending names the epoch of a pending promotion (HomeStatus.Pending) to cancel: the administrator has
+	// checked that the peer did not promote. Accepted once it is older than PendingPromotionTimeout.
+	CancelPending int64 `json:"cancelPending,omitempty"`
+}
+
 // Unfence makes a fenced repository writable again, to abort a planned switchover before any replica was promoted.
-// It needs force, and is refused once a peer has presented a higher epoch for the repository, as a promotion without
-// force does before it commits (another site was promoted, or is about to be): unfencing then would make two sites
-// writable. The raised epoch stays.
-func (s *Service) Unfence(ctx context.Context, name string, force bool, actor, ip string) (*HomeStatus, error) {
-	if !force {
+// It needs force. It is refused once a peer has confirmed its promotion (unfencing would make two sites writable),
+// and while a peer's promotion is pending, unless in.CancelPending names it and it is old enough (tell.go). The
+// raised epoch stays.
+func (s *Service) Unfence(ctx context.Context, name string, in UnfenceInput, actor, ip string) (*HomeStatus, error) {
+	if !in.Force {
 		return nil, invalid("unfencing makes the repository writable here again: do it only if no replica was " +
 			"promoted in its place (else two sites accept writes); confirm with force")
 	}
+	var cancelled *PendingPromotion
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		cancelled = nil
 		if err := allNodesFence(ctx, tx); err != nil {
 			return err
 		}
 		var (
-			id         int64
-			fenced     bool
-			epoch      int64
-			superseded *int64
+			id                  int64
+			fenced, early       bool
+			epoch               int64
+			superseded, pending *int64
+			pendingPeer         string
+			pendingAt           *time.Time
 		)
 		err := tx.QueryRow(ctx, `SELECT id, replication_fenced_at IS NOT NULL, replication_epoch,
-				replication_superseded_epoch
-			FROM repositories WHERE name = $1 AND replication_home IS NULL FOR UPDATE`, name).
-			Scan(&id, &fenced, &epoch, &superseded)
+				replication_superseded_epoch, replication_pending_epoch, coalesce(replication_pending_peer, ''),
+				replication_pending_at, coalesce(replication_pending_at > now() - make_interval(secs => $2), false)
+			FROM repositories WHERE name = $1 AND replication_home IS NULL FOR UPDATE`, name,
+			PendingPromotionTimeout.Seconds()).
+			Scan(&id, &fenced, &epoch, &superseded, &pending, &pendingPeer, &pendingAt, &early)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("%w repository %s (or it is a replica)", ErrNotFound, name)
@@ -206,8 +250,26 @@ func (s *Service) Unfence(ctx context.Context, name string, force bool, actor, i
 			return fmt.Errorf("%w: a peer has seen %s at epoch %d, above this site's %d: another site was promoted "+
 				"to be its home, and unfencing would make two sites writable; demote this one to a replica instead",
 				httpx.ErrConflict, name, *superseded, epoch)
+		case pending != nil && in.CancelPending != *pending:
+			return fmt.Errorf("%w: peer %s told this site at %s that it is promoting its replica of %s at epoch %d, "+
+				"and has neither confirmed nor cancelled it: unfencing could make two sites writable. Check at %s "+
+				"that its repository is still a replica (it did not promote); then cancel the promotion here with "+
+				"cancelPending %d (stashyard admin replication unfence %s -force -cancel-pending %d)",
+				httpx.ErrConflict, pendingPeer, pendingAt.UTC().Format(time.RFC3339), name, *pending, pendingPeer,
+				*pending, name, *pending)
+		case pending != nil && early:
+			return fmt.Errorf("%w: the promotion of peer %s at epoch %d was told to this site at %s, and may still be "+
+				"under way: it can be cancelled here from %s on", httpx.ErrConflict, pendingPeer, *pending,
+				pendingAt.UTC().Format(time.RFC3339), pendingAt.Add(PendingPromotionTimeout).UTC().Format(time.RFC3339))
+		case pending == nil && in.CancelPending != 0:
+			return fmt.Errorf("%w: no promotion is pending for %s", httpx.ErrConflict, name)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL WHERE id = $1`, id); err != nil {
+		if pending != nil {
+			cancelled = &PendingPromotion{Peer: pendingPeer, Epoch: *pending, Since: *pendingAt}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_pending_epoch = NULL,
+				replication_pending_peer = NULL, replication_pending_at = NULL
+			WHERE id = $1`, id); err != nil {
 			return err
 		}
 		if err := insert(ctx, tx, id, EventRepositoryUpdate, true); err != nil {
@@ -220,7 +282,15 @@ func (s *Service) Unfence(ctx context.Context, name string, force bool, actor, i
 	}
 	s.repos.Forget()
 	s.Kick()
-	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.unfence", Target: name, IP: ip, Success: true})
+	details := map[string]any{}
+	if cancelled != nil {
+		details["cancelledPromotion"] = map[string]any{"peer": cancelled.Peer, "epoch": cancelled.Epoch,
+			"since": cancelled.Since}
+		s.log.Warn("replication: a pending promotion cancelled by an administrator", "repository", name,
+			"peer", cancelled.Peer, "epoch", cancelled.Epoch, "by", actor)
+	}
+	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.unfence", Target: name, IP: ip, Success: true,
+		Details: details})
 	s.log.Warn("replication: repository unfenced; it accepts writes again", "repository", name, "by", actor)
 	return s.Home(ctx, name)
 }
@@ -232,6 +302,8 @@ type changeKey struct{}
 type promotion struct {
 	// seen is the home's epoch as the replica saw it live (0 if not asked); epoch is the epoch the promotion set.
 	seen, epoch int64
+	// tell is the promotion as the old home was told it is pending (nil with force): it must set that epoch.
+	tell *PromotionTell
 }
 
 type demotion struct {
@@ -267,16 +339,26 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 	if promotedInfo.Parked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return err
 	}
+	var tell any
+	if p.tell != nil {
+		b, _ := json.Marshal(p.tell)
+		tell = string(b)
+	}
 	err = tx.QueryRow(ctx, `UPDATE repositories r SET replication_home = NULL, replication_fenced_at = NULL,
-			replication_superseded_epoch = NULL,
+			replication_superseded_epoch = NULL, replication_pending_epoch = NULL, replication_pending_peer = NULL,
+			replication_pending_at = NULL,
 			replication_promoted = jsonb_build_object('include', $3::jsonb, 'exclude', $4::jsonb, 'parked', $5::jsonb,
-				'at', now()),
+				'at', now()) || CASE WHEN $6::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('tell', $6::jsonb) END,
 			replication_epoch = greatest(r.replication_epoch,
 				coalesce((SELECT x.home_epoch FROM replication_replicas x WHERE x.repository_id = r.id), 0), $2) + 1
 		WHERE r.id = $1 RETURNING r.replication_epoch`, id, p.seen, jsonList(promotedInfo.Include),
-		jsonList(promotedInfo.Exclude), jsonList(promotedInfo.Parked)).Scan(&p.epoch)
+		jsonList(promotedInfo.Exclude), jsonList(promotedInfo.Parked), tell).Scan(&p.epoch)
 	if err != nil {
 		return err
+	}
+	if p.tell != nil && p.epoch != p.tell.Epoch {
+		return fmt.Errorf("%w: the promotion would set epoch %d, not %d as its home was told: the replica has seen a "+
+			"higher epoch since; promote again", httpx.ErrConflict, p.epoch, p.tell.Epoch)
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM replication_replicas WHERE repository_id = $1`, id)
 	return err
@@ -341,6 +423,7 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 		d.listed += n
 	}
 	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_superseded_epoch = NULL,
+			replication_pending_epoch = NULL, replication_pending_peer = NULL, replication_pending_at = NULL,
 			replication_promoted = NULL
 		WHERE id = $1`, id); err != nil {
 		return err
@@ -491,11 +574,19 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 		return nil, fmt.Errorf("%w replica %s", ErrNotFound, name)
 	}
 	row.rp = rp
+	peers := in.Peers
+	if len(peers) == 0 {
+		peers = []string{row.peer.Name}
+	}
+	// Checked before the home is told: a promotion refused here leaves nothing pending there.
+	if err := (&repo.Replication{Enabled: true, Peers: peers}).Validate(); err != nil {
+		return nil, err
+	}
 	p := &promotion{}
 	res := &PromoteResult{Repository: name, OldHome: row.peer.Name, Cursor: row.cursor, Forced: in.Force,
 		Warnings: []string{}}
 	if !in.Force {
-		if p.seen, err = s.promoteAtHome(ctx, row); err != nil {
+		if p.seen, p.tell, err = s.promoteAtHome(ctx, row); err != nil {
 			return nil, err
 		}
 	} else {
@@ -510,16 +601,46 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 		}
 	}
 	next := rp.Clone()
-	peers := in.Peers
-	if len(peers) == 0 {
-		peers = []string{row.peer.Name}
-	}
 	next.Local.Replica = nil
 	next.Local.Replication = &repo.Replication{Enabled: true, Peers: peers}
 	if _, err := s.repos.UpdateFromHome(context.WithValue(ctx, changeKey{}, p), name, next); err != nil {
-		return nil, err
+		if p.tell == nil {
+			return nil, err
+		}
+		// The old home was told the promotion is pending: unless it committed after all, it is cancelled there.
+		if err := s.abandonPromotion(ctx, row.repoID, name, p.tell, err); err != nil {
+			return nil, err
+		}
+		p.epoch = p.tell.Epoch
+		s.repos.Forget()
 	}
 	res.Epoch = p.epoch
+	if p.tell != nil {
+		// Only the confirmation makes the old home record that it was superseded; until then it stays fenced.
+		for attempt := 1; ; attempt++ {
+			err := s.confirmTell(ctx, row.repoID, name, p.tell)
+			var refused *errTellRefused
+			if err == nil {
+				break
+			}
+			if errors.As(err, &refused) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("the old home, peer site %s, refused to confirm the "+
+					"promotion (%s): it may be writable; fence it there and demote it to a replica of this site",
+					row.peer.Name, refused.msg))
+				break
+			}
+			if attempt == 3 {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("the old home, peer site %s, could not be told the "+
+					"promotion committed (%v): it stays fenced, and this site keeps telling it (stashyard admin "+
+					"replication get-home %s)", row.peer.Name, err, name))
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			}
+		}
+	}
 	s.Kick()
 	s.KickPuller()
 	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.promote", Target: name, IP: ip, Success: true,
@@ -539,40 +660,39 @@ func (s *Service) Promote(ctx context.Context, name string, in PromoteInput, act
 }
 
 // promoteAtHome readies a promotion without force with the replica's home, and returns the epoch the home's
-// repository is at, below the one the promotion sets. The home must be fenced, with every change up to the fence
-// applied here (checkPromotable). Then the home is told the epoch the promotion will set, which it records as
-// superseding its own: from then on it refuses to be unfenced, so two sites can never both accept writes once the
-// promotion commits. Only then is the home checked again, as it may have been unfenced before it was told.
-func (s *Service) promoteAtHome(ctx context.Context, row *replicaRow) (int64, error) {
+// repository is at, and the promotion as the home was told it. The home must be fenced, with every change up to the
+// fence applied here (checkPromotable). Then the home is told the promotion is pending at the epoch it will set
+// (tell.go): from then on it is not unfenced until the promotion is confirmed or cancelled, so two sites can never
+// both accept writes once it commits. Only then is the home checked again, as it may have been unfenced before it
+// was told.
+func (s *Service) promoteAtHome(ctx context.Context, row *replicaRow) (int64, *PromotionTell, error) {
 	seen, err := s.checkPromotable(ctx, row)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var own int64
 	if err := s.pool.QueryRow(ctx, `SELECT replication_epoch FROM repositories WHERE id = $1`, row.repoID).
 		Scan(&own); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	epoch := max(own, row.homeEpoch, seen) + 1
-	c, err := s.clientFor(row)
-	if err != nil {
-		return 0, err
-	}
-	// The home answers a request at a higher epoch than its own with 409 epoch_superseded, having recorded it.
-	_, err = c.feed(ctx, row.homeRepo, feedArgs{uid: row.homeUID, feedID: row.feedID, after: row.cursor, epoch: epoch,
-		limit: 1})
-	var pe *PeerError
-	if !errors.As(err, &pe) || pe.Code != CodeEpochSuperseded {
-		if err == nil {
-			err = errors.New("it did not record the epoch")
-		}
-		return 0, fmt.Errorf("%w: its home, peer site %s, could not be told of the promotion (%v); try again, or "+
+	t := &PromotionTell{Peer: row.peer.Name, Repository: row.homeRepo, UID: row.homeUID,
+		Epoch: max(own, row.homeEpoch, seen) + 1}
+	if err := s.sendTell(ctx, t, tellPending); err != nil {
+		return 0, nil, fmt.Errorf("%w: its home, peer site %s, could not be told of the promotion (%v); try again, or "+
 			"promote with force if the home site is lost", errHomeCheck, row.peer.Name, err)
 	}
 	if _, err = s.checkPromotable(ctx, row); err != nil {
-		return 0, err
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), docTimeout)
+		defer cancel()
+		if cerr := s.sendTell(cctx, t, tellCancel); cerr != nil {
+			return 0, nil, fmt.Errorf("%w; the home was told the promotion is pending at epoch %d, and could not be "+
+				"told it is cancelled (%v): promote again, or cancel it there once %s have passed (stashyard admin "+
+				"replication unfence %s -force -cancel-pending %d)", err, t.Epoch, cerr, PendingPromotionTimeout,
+				row.homeRepo, t.Epoch)
+		}
+		return 0, nil, err
 	}
-	return epoch - 1, nil
+	return t.Epoch - 1, t, nil
 }
 
 // checkPromotable asks a replica's home whether the replica can be promoted without force: the home is fenced, and

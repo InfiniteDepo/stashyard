@@ -7,9 +7,14 @@
 -- the feed row the home wrote when it was fenced (NULL while it is not): a replica that has applied up to it holds
 -- everything the home will ever write, and can be promoted without losing a change.
 --
--- repositories.replication_superseded_epoch is the highest epoch a peer presented for a repository homed here that is
+-- repositories.replication_superseded_epoch is the epoch of a promotion a peer confirmed for a repository homed here,
 -- above its own: another site was promoted for it. A fenced home with one is not unfenced (that would make two
 -- writable sites).
+--
+-- repositories.replication_pending_epoch, _peer and _at are a promotion a peer told a fenced home it is about to
+-- commit (the first of two phases): it keeps the home from being unfenced until the peer confirms it (then
+-- replication_superseded_epoch is set) or cancels it, or an administrator cancels it at the home once it is old
+-- enough.
 --
 -- repositories.replication_promoted is set when a replica is promoted: the include and exclude patterns it replicated
 -- with, and the paths whose changes it had parked (divergence still open). The old home, when it is demoted, lists its
@@ -24,6 +29,9 @@ SET LOCAL lock_timeout = '10s';
 
 ALTER TABLE repositories
     ADD COLUMN replication_superseded_epoch bigint,
+    ADD COLUMN replication_pending_epoch    bigint,
+    ADD COLUMN replication_pending_peer     text,
+    ADD COLUMN replication_pending_at       timestamptz,
     ADD COLUMN replication_promoted         jsonb;
 
 ALTER TABLE replication_replicas

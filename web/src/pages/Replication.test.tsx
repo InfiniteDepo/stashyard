@@ -330,6 +330,35 @@ describe("ReplicationPanel", () => {
     ]);
   });
 
+  it("cancels a pending promotion by its epoch when unfencing, after confirmation", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const pending = {
+      ...homeStatus,
+      fencedAt: "2026-12-13T11:00:00Z",
+      epoch: 2,
+      pending: { peer: "hq", epoch: 3, since: "2026-12-13T11:01:00Z", cancellableAt: "2026-12-13T11:06:00Z" },
+    };
+    let homes: HomeStatus[] = [pending];
+    const calls = site((method, url) => {
+      if (method === "GET" && url === "/api/v1/replication/status")
+        return json({ protocol: 1, pulling: true, peers: [peer, home], replicas: [], homes });
+      if (method === "POST" && url === "/api/v1/replication/homes/libs/unfence") {
+        homes = [homeStatus];
+        return json(homeStatus);
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<ReplicationPanel />);
+    expect(await screen.findByText("promotion pending (hq, epoch 3)")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Unfence libs" }));
+    await screen.findByRole("button", { name: "Fence libs" });
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/^Cancel the promotion peer hq told this site of \(epoch 3\)/);
+    expect(calls.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([
+      ["/api/v1/replication/homes/libs/unfence", { force: true, cancelPending: 3 }],
+    ]);
+  });
+
   it("filters divergence, inspects an entry and resolves it", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     let resolved = false;

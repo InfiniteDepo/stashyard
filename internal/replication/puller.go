@@ -75,6 +75,7 @@ type puller struct {
 	localAt   time.Time        // when localOld was counted
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
+	confirmAt map[int64]time.Time // when to retry confirming each promotion to its old home, by repository id
 }
 
 type retryState struct {
@@ -111,6 +112,7 @@ func (p *puller) reset() {
 	p.clients, p.retries, p.retryNext = map[int64]*client{}, map[int64]*retryState{}, map[string]bool{}
 	p.gauges, p.contact, p.infoAt, p.selfName = map[int64]*gauge{}, map[string]time.Time{}, map[int64]time.Time{}, map[int64]string{}
 	p.oldNodes, p.reconcile, p.parkedAt = map[string]int{}, map[int64]*reconcileState{}, map[int64]time.Time{}
+	p.confirmAt = map[int64]time.Time{}
 }
 
 func (p *puller) retryNow(name string) {
@@ -166,6 +168,7 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 			}
 			return fmt.Errorf("the puller lock's connection: %w", err)
 		}
+		s.confirmPromotions(ctx)
 		busy, err := s.PullOnce(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("replication: list replicas", "err", err)

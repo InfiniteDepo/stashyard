@@ -160,7 +160,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
   replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
                                   of it at another site (docs/replication-runbook.md)
-  replication unfence <repository> -force   Make it writable again; only if no replica was promoted meanwhile
+  replication unfence <repository> -force [-cancel-pending epoch]   Make it writable again; only if no
+                                  replica was promoted meanwhile. -cancel-pending cancels a promotion a peer told
+                                  of and never confirmed, once it is old enough (docs/replication-runbook.md)
   replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
                                   -force, its home must be fenced and every change up to the fence applied here;
                                   -force is for a home site that is lost (its later writes become divergence)
@@ -223,6 +225,8 @@ $ stashyard admin users list -h
     	cleanup trash restore: restore every entry
   -ca-cert-file string
     	replication create-peer, update-peer: PEM file with the certificate to trust for the peer's url instead of the system's roots: its self-signed certificate (with the url's host name as a subject alternative name) or its CA
+  -cancel-pending int
+    	replication unfence: cancel the pending promotion at this epoch (get-home shows it); only once the peer is known not to have promoted
   -cert-sha256 string
     	replication create-peer, update-peer: SHA-256 (hex) of the TLS certificate the peer's url must present
   -description string

@@ -104,6 +104,10 @@ from step 1 until step 4, typically a few minutes; reads go on at both sites.
     dr-west now accepts writes to `libs-release` and grants hq as a peer. Point clients and CI at dr-west, with
     their dr-west keys: keys are per site.
 
+    The promotion tells hq it is pending before it commits, and confirms it after: from then on hq cannot be
+    unfenced. If it answers 409 after telling hq, or warns that hq could not be told it committed, see
+    [a promotion left pending](#a-promotion-left-pending).
+
 4. At **hq**, once the sites are [paired the other way](#pair-two-sites), make the old home a replica of the new
    one:
 
@@ -206,9 +210,37 @@ A fence made by mistake, with no replica promoted, is undone at the home:
 stashyard admin replication unfence libs-release -force
 ```
 
-It is refused (409) once a replica's promotion told the home its new epoch, or any peer has presented a higher epoch
-for the repository: a replica was promoted (or was about to be) in
-its place, and unfencing would leave two writable sites. Demote it instead.
+It is refused (409) once a replica's promotion was confirmed to the home, or any peer has presented a higher epoch for
+the repository: a replica was promoted in its place, and unfencing would leave two writable sites. Demote it instead.
+While a promotion is pending, see the next section.
+
+## A promotion left pending
+
+A promotion tells the old home it is pending before it commits, and confirms it after. If it fails in between, the
+promoting site cancels it at the old home and answers 409, saying so: the old home stays fenced, and you can promote
+again, or [unfence](#undo-a-fence) to abort the switchover.
+
+If the promoting site could not cancel it (the 409 says so), or was lost before it confirmed, the old home shows the
+promotion as `pending` (peer, epoch, since when) with a warning, and refuses to be unfenced. If the promotion did
+commit and only its confirmation is late, the new home shows it as unconfirmed (`tell` in `get-home`) and keeps
+retrying: once it gets through, the old home records that it was superseded; demote it.
+
+To give up on a pending promotion:
+
+1. At the **promoting site**, check that the repository is still a replica (`stashyard admin replication
+   get-replica libs-release` answers; `get-home` does not). If that site is lost, make sure it did not promote and
+   will not come back as a home (keep it down, or demote it first when it is back).
+2. At the **old home**, once the promotion is 5 minutes old (`cancellableAt` in its status), cancel it by its epoch
+   and unfence:
+
+    ```sh
+    stashyard admin replication get-home libs-release           # pending: {peer, epoch, since, cancellableAt}
+    stashyard admin replication unfence libs-release -force -cancel-pending 4
+    ```
+
+    The cancellation is audited with the unfence (`replication.unfence`, `cancelledPromotion`). A confirmation the
+    promoting site sends later is refused; the promoting site then shows that its old home refused it, and warns that
+    the old home may be writable.
 
 ## Rotate keys
 

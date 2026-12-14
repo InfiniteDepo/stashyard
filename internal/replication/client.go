@@ -268,6 +268,8 @@ type feedArgs struct {
 	// epoch is the home's repository epoch the replica has seen: a home whose repository is at a lower one was
 	// superseded by a promotion, and answers 409 epoch_superseded.
 	epoch int64
+	// promotion, with epoch, tells the home of a promotion at that epoch instead (tell.go).
+	promotion string
 }
 
 func (c *client) feed(ctx context.Context, name string, a feedArgs) (*FeedPage, error) {
@@ -284,6 +286,9 @@ func (c *client) feed(ctx context.Context, name string, a feedArgs) (*FeedPage, 
 	}
 	if a.epoch > 0 {
 		q.Set("epoch", strconv.FormatInt(a.epoch, 10))
+	}
+	if a.promotion != "" {
+		q.Set("promotion", a.promotion)
 	}
 	var p FeedPage
 	return &p, c.get(ctx, repoPath(name)+"/feed", q, &p)

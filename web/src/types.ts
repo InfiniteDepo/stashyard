@@ -626,6 +626,17 @@ export interface HomeStatus {
   epoch: number;
   fencedAt?: string;
   supersededEpoch?: number;
+  /** A promotion a peer told this site it is about to commit, not confirmed or cancelled yet. */
+  pending?: { peer: string; epoch: number; since: string; cancellableAt: string };
+  /** At a site promoted to be the home: until its old home confirms the promotion. */
+  tell?: {
+    peer: string;
+    epoch: number;
+    confirmed: boolean;
+    refused?: boolean;
+    attempts?: number;
+    error?: string;
+  };
   warning?: string;
 }
 

@@ -135,8 +135,7 @@ there):
   (`replication_feed_state.epoch`, the `Stashyard-Replication-Epoch` header) is reserved: a site homes many
   repositories, and moving one home must not fence the others. A replica stores the highest epoch it has seen
   (`replication_replicas.home_epoch`) and refuses, as `diverged`, a home that presents a lower one; it sends the
-  epoch with its requests, and a home that holds the repository at a lower epoch answers `409 epoch_superseded`,
-  records the epoch (`replication_superseded_epoch`), audits it and shows a warning to demote.
+  epoch with its requests, and a home that holds the repository at a lower epoch answers `409 epoch_superseded`.
 - **The fence.** Fencing raises the epoch by one and stamps `replication_fenced_at`; the feed row written in the
   same transaction marks the fence's seq, which the home serves (`fencedSeq`). Writes are refused at the door (403)
   and, race-free, in the transaction that would commit them: the feed hook share-locks the repository row and
@@ -147,6 +146,15 @@ there):
   cursor, so a later demotion finds nothing unacknowledged. With force (the home is lost), nothing is checked and
   the result warns. Either way the epoch becomes one above every epoch seen (its own and the home's), the
   repository turns into a home that grants its old home as a peer, and the change is audited.
+- **Telling the old home, in two phases.** Without force, the promoting site tells the home, fenced, the epoch it is
+  about to take before it commits (`promotion=pending` on a feed request; the home records it as pending and is not
+  unfenced meanwhile), and confirms it once committed (`promotion=confirm`; only then does the home record
+  `replication_superseded_epoch`, which no unfence overrides). A promotion that fails after the first phase is
+  cancelled at the home (`promotion=cancel`) and answers 409. A confirmation that does not get through is retried by
+  the promoting site's puller, and shown in its status. A pending promotion never confirmed or cancelled (the
+  promoting site was lost) is cancelled by an administrator at the home, naming its epoch, once it is older than a
+  timeout (5 minutes): recording supersession at the first phase instead would leave the home fenced for good after
+  a promotion that failed. Each tell is audited at the home.
 - **Demotion and divergence.** The old home is fenced, then turned into a replica of the new home by
   `demote -peer`, which lists every feed row after the seq the new home's cursor acknowledged as `unreplicated`
   divergence (path and digest), in the same transaction, and drops the peers' cursors. The replica it becomes starts

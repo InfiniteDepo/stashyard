@@ -66,6 +66,14 @@ const (
 	// was promoted to be its home since, and this one was superseded. The peer stops (diverged) and never applies
 	// this site's changes; this site records the higher epoch, and cannot be unfenced.
 	CodeEpochSuperseded = "epoch_superseded"
+	// CodePromotionPending: the answer to a peer that tells a fenced home it is about to promote its replica
+	// (promotion=pending): the home recorded it, and is not unfenced until the peer confirms or cancels it.
+	CodePromotionPending = "promotion_pending"
+	// CodePromotionCancelled: the answer to promotion=cancel: no promotion of that peer at that epoch is pending.
+	CodePromotionCancelled = "promotion_cancelled"
+	// CodePromotionRefused: the home did not take the peer's tell (it is not fenced, or the promotion was
+	// cancelled at the home, or confirmed already); the message says why.
+	CodePromotionRefused = "promotion_refused"
 )
 
 // ErrorBody is the body of an error answer of the replication API.
@@ -362,16 +370,29 @@ func (s *Service) feedIDParam(w http.ResponseWriter, r *http.Request, c *call) b
 
 // epochParam checks the request's epoch, the repository epoch the peer has seen, against the repository's here. A
 // higher one means another site was promoted to be the repository's home since this one was: the peer must not apply
-// anything from here (409 epoch_superseded), and this site records the epoch, which keeps a fenced repository from
-// being unfenced and shows in its status. It reports whether to go on.
+// anything from here (409 epoch_superseded). With promotion (pending, confirm or cancel), the request is a peer's
+// tell about its promotion at that epoch (tell.go), which the home records. It reports whether to go on.
 func (s *Service) epochParam(w http.ResponseWriter, r *http.Request, c *call, g *grantedRepo) bool {
-	v := r.URL.Query().Get("epoch")
+	q := r.URL.Query()
+	v, op := q.Get("epoch"), q.Get("promotion")
+	if op != "" && op != tellPending && op != tellConfirm && op != tellCancel {
+		httpx.Error(w, s.log, invalid("promotion must be pending, confirm or cancel"))
+		return false
+	}
 	if v == "" {
+		if op != "" {
+			httpx.Error(w, s.log, invalid("promotion needs the epoch the promotion sets"))
+			return false
+		}
 		return true
 	}
 	epoch, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || epoch < 1 {
 		httpx.Error(w, s.log, invalid("epoch must be the repository epoch the peer has seen (a positive number)"))
+		return false
+	}
+	if op != "" {
+		s.receiveTell(w, r, c, g, op, epoch)
 		return false
 	}
 	if g.Deleted || epoch <= g.Epoch {
@@ -390,10 +411,15 @@ func (s *Service) epochParam(w http.ResponseWriter, r *http.Request, c *call, g 
 		s.audit(ctx, audit.Entry{Actor: "peer:" + c.key.Peer, Action: "replication.epoch.superseded", Target: g.Name,
 			IP: s.opts.ClientIP(r), Details: map[string]any{"epoch": g.Epoch, "peerEpoch": epoch}})
 	}
+	s.superseded(w, c, g, epoch)
+	return false
+}
+
+// superseded refuses a peer that has seen the repository at a higher epoch than this site's.
+func (s *Service) superseded(w http.ResponseWriter, c *call, g *grantedRepo, epoch int64) {
 	s.fail(w, c, http.StatusConflict, CodeEpochSuperseded, fmt.Sprintf(
 		"repository %s is at epoch %d here, but this peer has seen epoch %d: another site was promoted to be its "+
 			"home; this site's changes must not be applied", g.Name, g.Epoch, epoch))
-	return false
 }
 
 // Fingerprint identifies a feed event a peer applied, beside its seq: a hash of its path, and its digest. A feed

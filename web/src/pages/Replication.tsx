@@ -722,13 +722,19 @@ function Homes({ status, onChange }: { status: StatusState; onChange: () => void
     onChange();
   });
   const unfence = useAction(async (h: HomeStatus) => {
+    const p = h.pending;
     if (
       !confirmed(
-        `Unfence ${h.repository}? Only do this if no replica was promoted in its place: two homes taking writes diverge.`,
+        p
+          ? `Cancel the promotion peer ${p.peer} told this site of (epoch ${p.epoch}), and unfence ${h.repository}? Only do this once you have checked at ${p.peer} that its repository is still a replica: if it was promoted, two homes taking writes diverge.`
+          : `Unfence ${h.repository}? Only do this if no replica was promoted in its place: two homes taking writes diverge.`,
       )
     )
       return;
-    await api.post(apiPath`/replication/homes/${h.repository}/unfence`, { force: true });
+    await api.post(
+      apiPath`/replication/homes/${h.repository}/unfence`,
+      p ? { force: true, cancelPending: p.epoch } : { force: true },
+    );
     onChange();
   });
   const columns: Column<HomeStatus>[] = [
@@ -757,6 +763,10 @@ function Homes({ status, onChange }: { status: StatusState; onChange: () => void
       cell: (h) =>
         h.supersededEpoch !== undefined ? (
           <StatusDot tone="danger">superseded (epoch {h.supersededEpoch})</StatusDot>
+        ) : h.pending ? (
+          <StatusDot tone="danger">
+            promotion pending ({h.pending.peer}, epoch {h.pending.epoch})
+          </StatusDot>
         ) : h.fencedAt ? (
           <StatusDot tone="warning">fenced {relative(h.fencedAt)}</StatusDot>
         ) : (
