@@ -924,7 +924,7 @@ resource "stashyard_vulnerability_exception" "e" {
 						}
 					}
 					if _, err := admin.GetException(ctx, oldEx); !client.IsNotFound(err) {
-						return fmt.Errorf("the expired exception %d was not deleted: %v", oldEx, err)
+						return fmt.Errorf("the expired exception %d was not deleted: %w", oldEx, err)
 					}
 					return nil
 				}},
