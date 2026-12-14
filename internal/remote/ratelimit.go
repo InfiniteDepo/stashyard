@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/metrics"
@@ -110,7 +111,14 @@ type (
 // flightInfo marks the context of a cluster-wide flight (Once): a rate limit is not waited out inside the flight,
 // which holds a database connection and the flight's lock, but handed to Once as a provisional RateLimitError;
 // the rate-limit wait counts from start.
-type flightInfo struct{ start time.Time }
+type flightInfo struct {
+	start time.Time
+	// limited counts the flight's rate-limit answers, so its backoff keeps growing across flights.
+	limited atomic.Int32
+	// downloaded is set once the flight downloaded a file: a rate limit met after it (a checksum, say) is waited
+	// out in place, holding a rate-limit slot, rather than flying again and downloading the file again.
+	downloaded atomic.Bool
+}
 
 // Revalidating returns ctx marked, if stale is true, as refreshing something the caller has cached and serves when
 // the upstream fails: a rate limit then fails at once (no rate-limit wait), so the cached copy is served without
@@ -147,6 +155,9 @@ type hostGates struct {
 	mu     sync.Mutex
 	hosts  map[string]*hostGate
 	labels map[string]bool // host labels of the metric so far
+	// slots and slotsOf count the fetches waiting for a rate limit, in all and per gate (see takeSlotLocked).
+	slots   int
+	slotsOf map[string]int
 }
 
 type hostGate struct {
@@ -215,11 +226,15 @@ func gateKey(host string, up Upstream) string {
 // failures other than rate limits, and keeps retrying rate-limit answers until the remote's rate-limit wait is
 // used up. In a flight (see flightInfo) it does not wait for rate limits but returns provisional errors.
 type retrier struct {
-	f        *Fetcher
-	up       Upstream
-	host     string
-	key      string
-	flight   bool
+	f      *Fetcher
+	up     Upstream
+	host   string
+	key    string
+	flight bool
+	// fi is the flight's info, if any; inPlace waits a rate limit out within the flight (after a download).
+	fi       *flightInfo
+	inPlace  bool
+	slot     bool
 	deadline time.Time
 	// tries counts the tries so far that failures other than a rate limit may repeat.
 	tries   int
@@ -239,10 +254,11 @@ func (f *Fetcher) retrier(ctx context.Context, up Upstream, url string) *retrier
 	}
 	r := &retrier{f: f, up: up, host: host, key: gateKey(host, up), deadline: f.clock.Now().Add(budget), tries: 1}
 	if fi, ok := ctx.Value(flightKey{}).(*flightInfo); ok {
-		r.flight, r.deadline = true, fi.start.Add(budget)
+		r.fi, r.deadline, r.limited = fi, fi.start.Add(budget), int(fi.limited.Load())
+		r.flight, r.inPlace = !fi.downloaded.Load(), fi.downloaded.Load()
 	}
 	if ctx.Value(revalidateKey{}) != nil {
-		r.flight, r.deadline = false, f.clock.Now()
+		r.flight, r.inPlace, r.deadline = false, false, f.clock.Now()
 	}
 	return r
 }
@@ -257,6 +273,12 @@ func (r *retrier) provisional(wait time.Duration, err error) *RateLimitError {
 // the caller gives up.
 func (r *retrier) wait(ctx context.Context) error {
 	gs := &r.f.gates
+	defer func() {
+		if r.slot {
+			r.f.releaseSlot(r.key)
+			r.slot = false
+		}
+	}()
 	for {
 		gs.mu.Lock()
 		g := gs.hosts[r.key]
@@ -276,6 +298,14 @@ func (r *retrier) wait(ctx context.Context) error {
 			if r.flight {
 				gs.mu.Unlock()
 				return r.provisional(g.until.Sub(now), nil)
+			}
+			if r.inPlace && !r.slot {
+				// Waiting within a flight holds its connection: only in a rate-limit slot.
+				if !r.f.takeSlotLocked(r.key) {
+					gs.mu.Unlock()
+					return &RateLimitError{RetryAfter: g.until.Sub(now)}
+				}
+				r.slot = true
 			}
 			timeout = r.f.clock.After(g.until.Sub(now))
 		case !g.probing:
@@ -355,6 +385,9 @@ func (r *retrier) record(ctx context.Context, until time.Time) {
 func (r *retrier) again(ctx context.Context, err error, transient bool) (bool, error) {
 	if se, ok := rateLimited(err); ok {
 		r.limited++
+		if r.fi != nil {
+			r.fi.limited.Store(int32(min(r.limited, 1<<20))) //nolint:gosec // bounded
+		}
 		wait := min(se.retryAfter, maxHostBackoff)
 		if wait <= 0 {
 			wait = rateLimitWait(r.limited)
@@ -395,18 +428,23 @@ func (r *retrier) again(ctx context.Context, err error, transient bool) (bool, e
 }
 
 // waitOutside waits, for Once and outside the flight's lock, until the gate a provisional rate limit rl names lets
-// a request through: nil to fly again, or the final error (a *RateLimitError past the rate-limit wait, or when no
-// caller is left: gone is closed).
-func (f *Fetcher) waitOutside(ctx context.Context, rl *RateLimitError, gone <-chan struct{}) error {
+// a request through: nil to fly again, or the final error (a *RateLimitError past the rate-limit wait, when no
+// rate-limit slot is free, or when the flight of key has no caller left).
+func (f *Fetcher) waitOutside(ctx context.Context, rl *RateLimitError, key string) error {
 	final := func(wait time.Duration) error { return &RateLimitError{RetryAfter: max(wait, 0), err: rl.err} }
-	if n := f.waiting.Add(1); n > int64(f.opts.MaxRateLimited) {
-		f.waiting.Add(-1)
-		f.opts.Logger.Info("too many fetches waiting for upstream rate limits; failing the request", "waiting", n-1)
+	gs := &f.gates
+	gs.mu.Lock()
+	ok := f.takeSlotLocked(rl.key)
+	gs.mu.Unlock()
+	if !ok {
 		return final(rl.RetryAfter)
 	}
-	defer f.waiting.Add(-1)
-	gs := &f.gates
+	defer f.releaseSlot(rl.key)
 	for {
+		gone, none := f.noCallers(key)
+		if none {
+			return final(rl.RetryAfter)
+		}
 		gs.mu.Lock()
 		g := gs.hosts[rl.key]
 		now := f.clock.Now()
@@ -430,7 +468,9 @@ func (f *Fetcher) waitOutside(ctx context.Context, rl *RateLimitError, gone <-ch
 		gs.mu.Unlock()
 		select {
 		case <-gone:
-			return final(until.Sub(f.clock.Now()))
+			if _, none := f.noCallers(key); none {
+				return final(until.Sub(f.clock.Now()))
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-changed:
@@ -439,5 +479,32 @@ func (f *Fetcher) waitOutside(ctx context.Context, rl *RateLimitError, gone <-ch
 				return final(rateLimitBackoff)
 			}
 		}
+	}
+}
+
+// takeSlotLocked takes one of the MaxRateLimited slots of fetches waiting for a rate limit, for the gate key: no
+// gate may hold more than half of them, so one long rate limit leaves room for the others. Call with gates.mu held.
+func (f *Fetcher) takeSlotLocked(key string) bool {
+	gs := &f.gates
+	if gs.slots >= f.opts.MaxRateLimited || gs.slotsOf[key] >= max(1, f.opts.MaxRateLimited/2) {
+		f.opts.Logger.Info("too many fetches waiting for upstream rate limits; failing the request", "waiting", gs.slots,
+			"waiting_on_host", gs.slotsOf[key])
+		return false
+	}
+	if gs.slotsOf == nil {
+		gs.slotsOf = map[string]int{}
+	}
+	gs.slots++
+	gs.slotsOf[key]++
+	return true
+}
+
+func (f *Fetcher) releaseSlot(key string) {
+	gs := &f.gates
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.slots--
+	if gs.slotsOf[key]--; gs.slotsOf[key] == 0 {
+		delete(gs.slotsOf, key)
 	}
 }

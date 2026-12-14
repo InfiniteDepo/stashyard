@@ -322,9 +322,9 @@ func TestOnceSharesRateLimits(t *testing.T) {
 // TestOnceRateLimitHoldsNoConnection: flights rate limited by their upstream wait for it without holding a pool
 // connection (or the lock), so a node with more such fetches than connections still answers database queries;
 // past MaxRateLimited waiting flights, further ones fail at once; and once their callers are gone, the waiting
-// flights end.
+// flights end. One host's rate limit takes at most half the slots, leaving room for other hosts'.
 func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
-	pool, err := db.Open(context.Background(), db.Config{URL: dbtest.URL(t), MaxConns: 4})
+	pool, err := db.Open(context.Background(), db.Config{URL: dbtest.URL(t), MaxConns: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,9 @@ func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	f := remote.NewFetcher(pool, nil, remote.Options{}) // MaxRateLimited: half the 4 connections
+	other := httptest.NewServer(srv.Config.Handler) // another host
+	defer other.Close()
+	f := remote.NewFetcher(pool, nil, remote.Options{}) // MaxRateLimited: half the 8 connections, 2 per host
 	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
 
 	const n = 12
@@ -358,7 +360,7 @@ func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
 	if err := pool.QueryRow(qctx, "SELECT 1").Scan(&one); err != nil {
 		t.Errorf("a query while %d flights wait for a rate limit: %v (the pool is held by the waits)", n, err)
 	}
-	// Past the cap, flights fail at once with a rate limit.
+	// Past the host's share of the cap, flights fail at once with a rate limit.
 	for i := range n - 2 {
 		select {
 		case err := <-errs:
@@ -370,14 +372,31 @@ func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
 		}
 	}
 	if w := remote.Waiting(f); w != 2 {
-		t.Errorf("%d flights waiting, want 2 (the cap)", w)
+		t.Errorf("%d flights waiting, want 2 (the host's share)", w)
 	}
-	if hits.Load() != 1 {
-		t.Errorf("upstream asked %d times, want 1", hits.Load())
+	// Another host still gets a slot.
+	go func() {
+		p := other.URL + "/g"
+		errs <- f.Once(ctx, p, notDone, func(ctx context.Context, _ db.Conn) error {
+			_, _, err := f.Fetch(ctx, remote.Upstream{}, p, 1024)
+			return err
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case err := <-errs:
+		t.Errorf("a flight to another host: %v, want it waiting", err)
+	default:
+	}
+	if w := remote.Waiting(f); w != 3 {
+		t.Errorf("%d flights waiting, want 3", w)
+	}
+	if hits.Load() != 2 {
+		t.Errorf("upstreams asked %d times, want 2", hits.Load())
 	}
 
 	cancel()
-	for range 2 {
+	for range 3 {
 		select {
 		case err := <-errs:
 			if !errors.Is(err, context.Canceled) {
@@ -468,5 +487,111 @@ func TestRateLimitGates(t *testing.T) {
 	_, _, _ = f.Fetch(ctx, anon, "http://new.example.org/f", 1024)
 	if n := remote.Gates(f); n != 1 {
 		t.Errorf("%d gates after every backoff ended, want 1: the expired ones are pruned", n)
+	}
+}
+
+// TestOnceRateLimitBackoffGrows: a flight that flies again after each rate limit keeps its backoff growing, as one
+// fetch does, instead of starting over: the upstream is asked about as often as by a plain fetch.
+func TestOnceRateLimitBackoffGrows(t *testing.T) {
+	pool := dbtest.New(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests) // no Retry-After: the backoff decides
+	}))
+	defer srv.Close()
+	f := remote.NewFetcher(pool, nil, remote.Options{RateLimitWait: 8 * time.Second})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	err := f.Once(context.Background(), "k", notDone, func(ctx context.Context, _ db.Conn) error {
+		_, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+"/f", 1024)
+		return err
+	})
+	// Waits of 0.5-1s, 1-2s, 2-4s, 4-8s fit 8s at most 4 times (5 requests); without the growth, 0.5-1s each
+	// would be up to 16.
+	if !errors.Is(err, remote.ErrRateLimited) || hits.Load() > 5 {
+		t.Errorf("err = %v after %d requests, want a rate limit after at most 5", err, hits.Load())
+	}
+}
+
+// TestOnceRateLimitRejoin: a caller joining a flight whose earlier callers all left keeps the flight going through
+// a rate limit: it gets the file once the rate limit passes.
+func TestOnceRateLimitRejoin(t *testing.T) {
+	pool := dbtest.New(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			time.Sleep(300 * time.Millisecond) // the first caller leaves and the second joins meanwhile
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	f := remote.NewFetcher(pool, nil, remote.Options{})
+	var fetched atomic.Bool
+	done := func(context.Context, db.Conn) (bool, error) { return fetched.Load(), nil }
+	fetch := func(ctx context.Context, _ db.Conn) error {
+		_, _, err := f.Fetch(ctx, remote.Upstream{}, srv.URL+"/f", 1024)
+		if err == nil {
+			fetched.Store(true)
+		}
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { first <- f.Once(ctx, "k", done, fetch) }()
+	for hits.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled caller: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	if err := f.Once(context.Background(), "k", done, fetch); err != nil || !fetched.Load() {
+		t.Errorf("the caller that joined later: %v after %v, want the file once the rate limit passed", err, time.Since(start))
+	}
+	if hits.Load() != 2 {
+		t.Errorf("upstream asked %d times, want 2: the second caller shares the first flight", hits.Load())
+	}
+}
+
+// TestOnceRateLimitAfterDownload: a rate limit met after the flight downloaded its file (on the checksum, say) is
+// waited out in place, so the file is not downloaded again.
+func TestOnceRateLimitAfterDownload(t *testing.T) {
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	var jars, sums atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lib.bin":
+			jars.Add(1)
+			_, _ = w.Write([]byte("\x00\x01 library"))
+		case "/lib.bin.sha1":
+			if sums.Add(1) == 1 {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte("checksum"))
+		}
+	}))
+	defer srv.Close()
+	f := remote.NewFetcher(pool, blobs, remote.Options{})
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+	err := f.Once(context.Background(), "k", notDone, func(ctx context.Context, _ db.Conn) error {
+		u, _, err := f.Download(ctx, remote.Upstream{}, srv.URL+"/lib.bin", blob.Expect{Size: -1})
+		if err != nil {
+			return err
+		}
+		defer u.Discard(ctx)
+		_, _, err = f.Fetch(ctx, remote.Upstream{}, srv.URL+"/lib.bin.sha1", 1024)
+		return err
+	})
+	if err != nil || jars.Load() != 1 || sums.Load() != 2 {
+		t.Errorf("err = %v, file downloaded %d times, checksum %d; want success with 1 and 2", err, jars.Load(), sums.Load())
 	}
 }

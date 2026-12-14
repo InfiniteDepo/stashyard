@@ -21,4 +21,8 @@ func Gates(f *Fetcher) int {
 }
 
 // Waiting returns the number of flights waiting for a rate limit.
-func Waiting(f *Fetcher) int64 { return f.waiting.Load() }
+func Waiting(f *Fetcher) int64 {
+	f.gates.mu.Lock()
+	defer f.gates.mu.Unlock()
+	return int64(f.gates.slots)
+}

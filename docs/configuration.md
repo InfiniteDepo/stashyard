@@ -243,8 +243,10 @@ asks for (seconds or an HTTP date) or, without one, after an exponential backoff
 30s). The backoff is kept per upstream host (and, for a remote with credentials, per remote: an upstream may limit
 anonymous clients only) and shared by every request on the node: while a host backs off, new requests to it wait for
 the end of the backoff instead of asking it, then one goes first and the others follow once it gets through. A
-download waits without holding a database connection or its cluster-wide lock; at most half of
-`database.maxConns` downloads wait for rate limits at once, and further ones get the `503` described below at once.
+download waits without holding a database connection or its cluster-wide lock (except a rate limit met after its
+file came in, such as on a checksum file, which is waited out in place rather than downloading the file again); at
+most half of `database.maxConns` downloads wait for rate limits at once, and at most half of those for one host;
+further ones get the `503` described below at once.
 A caller that disconnects stops waiting at once, and so does the download once no caller is left. Cached metadata
 past its TTL (an npm packument, a Docker tag, an index) is not waited for: while the upstream rate limits, the
 cached copy is served at once.

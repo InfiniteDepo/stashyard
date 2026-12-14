@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -105,40 +104,69 @@ type Fetcher struct {
 	sf     singleflight.Group
 	gates  hostGates
 	clock  clock
-	// waiting counts flights waiting for a rate limit (see waitOutside).
-	waiting atomic.Int64
 	// callers counts, per Once key, the callers still waiting for the flight.
 	callersMu sync.Mutex
 	callers   map[string]*onceCallers
 }
 
-// onceCallers counts a flight's callers; gone is closed when the last one left.
+// onceCallers counts the callers of a key's flight. empty is closed while there are none (a caller joining later
+// replaces it); the entry lives while there are callers or a flight.
 type onceCallers struct {
-	n    int
-	gone chan struct{}
+	n      int
+	flying bool
+	empty  chan struct{}
 }
 
-func (f *Fetcher) join(key string) *onceCallers {
+func (f *Fetcher) join(key string) {
 	f.callersMu.Lock()
 	defer f.callersMu.Unlock()
 	c := f.callers[key]
 	if c == nil {
-		c = &onceCallers{gone: make(chan struct{})}
+		c = &onceCallers{empty: make(chan struct{})}
 		f.callers[key] = c
+	} else if c.n == 0 {
+		c.empty = make(chan struct{}) // a caller for a flight that was waiting for nobody
 	}
 	c.n++
-	return c
 }
 
-func (f *Fetcher) leave(key string, c *onceCallers) {
+func (f *Fetcher) leave(key string) {
 	f.callersMu.Lock()
 	defer f.callersMu.Unlock()
+	c := f.callers[key]
 	if c.n--; c.n == 0 {
-		close(c.gone)
-		if f.callers[key] == c {
+		close(c.empty)
+		if !c.flying {
 			delete(f.callers, key)
 		}
 	}
+}
+
+// flying marks key's flight as running or not.
+func (f *Fetcher) flying(key string, on bool) {
+	f.callersMu.Lock()
+	defer f.callersMu.Unlock()
+	c := f.callers[key]
+	if c == nil {
+		c = &onceCallers{empty: make(chan struct{})}
+		close(c.empty)
+		f.callers[key] = c
+	}
+	c.flying = on
+	if !on && c.n == 0 {
+		delete(f.callers, key)
+	}
+}
+
+// noCallers returns a channel closed when key's flight has no caller left, and whether that is already so.
+func (f *Fetcher) noCallers(key string) (<-chan struct{}, bool) {
+	f.callersMu.Lock()
+	defer f.callersMu.Unlock()
+	c := f.callers[key]
+	if c == nil {
+		return nil, true
+	}
+	return c.empty, c.n == 0
 }
 
 // NewFetcher returns a Fetcher.
@@ -221,11 +249,13 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // pool connection while holding this one can exhaust the pool and deadlock the node under concurrent cold fetches.
 func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context, db.Conn) (bool, error), fetch func(context.Context, db.Conn) error) error {
 	metrics.MarkUpstream(ctx)
-	callers := f.join(key)
-	defer f.leave(key, callers)
+	f.join(key)
+	defer f.leave(key)
 	leader := false
 	ch := f.sf.DoChan(key, func() (any, error) {
 		leader = true
+		f.flying(key, true)
+		defer f.flying(key, false)
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
 		sctx = context.WithValue(sctx, flightKey{}, &flightInfo{start: f.clock.Now()})
@@ -249,7 +279,7 @@ func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Contex
 				return nil, err
 			}
 			// Rate limited: wait without the lock and its connection, then fly again.
-			if err := f.waitOutside(sctx, rl, callers.gone); err != nil {
+			if err := f.waitOutside(sctx, rl, key); err != nil {
 				return nil, err
 			}
 		}
@@ -485,6 +515,9 @@ func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blo
 		u, err := f.blobs.Ingest(ctx, body, e)
 		body.close()
 		if err == nil {
+			if r.fi != nil {
+				r.fi.downloaded.Store(true)
+			}
 			return u, meta, nil
 		}
 		if errors.Is(err, blob.ErrDigestMismatch) || errors.Is(err, blob.ErrTooLarge) || ctx.Err() != nil {
