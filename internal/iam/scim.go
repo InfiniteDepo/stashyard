@@ -659,20 +659,38 @@ func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SC
 	return res, err
 }
 
-// RevokeDisabledTokens revokes the API keys that SCIM disabled with their owner more than after ago, and returns
-// them. A key disabled that long is not coming back: the identity provider has kept the user inactive.
+// RevokeDisabledTokens revokes the API keys that SCIM disabled with their owner more than after ago, while the owner
+// is still disabled by SCIM, and returns them. A key disabled that long is not coming back: the identity provider has
+// kept the user inactive. Each revocation is audited (OnAudit) in the transaction that deletes the key.
 func (s *Store) RevokeDisabledTokens(ctx context.Context, after time.Duration) ([]*Token, error) {
-	rows, err := s.pool.Query(ctx, `DELETE FROM tokens t USING users u WHERE u.id = t.user_id
-		AND t.disabled_at < now() - make_interval(secs => $1)
-		RETURNING t.id, u.username, t.name, t.hint, t.disabled_at`, after.Seconds())
+	var out []*Token
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM tokens t USING users u WHERE u.id = t.user_id
+			AND t.disabled_at < now() - make_interval(secs => $1) AND u.disabled AND u.scim_disabled_at IS NOT NULL
+			RETURNING t.id, u.username, t.name, t.hint, t.disabled_at`, after.Seconds())
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Token, error) {
+			var t Token
+			err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Hint, &t.DisabledAt)
+			return &t, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, t := range out {
+			if err := s.record(ctx, tx, "token.revoke", t.Owner, map[string]any{"token": t.ID, "name": t.Name,
+				"reason": "disabled by SCIM for " + after.String()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Token, error) {
-		var t Token
-		err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Hint, &t.DisabledAt)
-		return &t, err
-	})
+	return out, nil
 }
 
 // OrphanedOwnerGroups returns the names of the groups among ids that own service accounts and have no enabled

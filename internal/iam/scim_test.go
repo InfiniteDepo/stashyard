@@ -5,6 +5,7 @@ package iam_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -481,16 +482,62 @@ func TestRevokeDisabledTokens(t *testing.T) {
 	old, oldTok, _ := s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "old"}, pol, iam.OriginAPI)
 	_, _, _ = s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "new"}, pol, iam.OriginAPI)
 	local := mustUser(t, s, iam.NewUser{Username: "keep"})
-	keep, _, _ := s.CreateToken(ctx, local.ID, iam.NewToken{Name: "keep"}, pol, iam.OriginAPI)
+	keep, keepTok, _ := s.CreateToken(ctx, local.ID, iam.NewToken{Name: "keep"}, pol, iam.OriginAPI)
 	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "kim@example.com", Active: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = now() - interval '31 days' WHERE id = $1", oldTok.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Keys marked disabled whose owner is not disabled by SCIM (enabled, or disabled by an admin) are not SCIM's to
+	// revoke.
+	adminOff := mustUser(t, s, iam.NewUser{Username: "admin-off"})
+	_, offTok, _ := s.CreateToken(ctx, adminOff.ID, iam.NewToken{Name: "off"}, pol, iam.OriginAPI)
+	if _, err := s.UpdateUser(ctx, "admin-off", iam.UserPatch{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = now() - interval '31 days' WHERE id = ANY($1)",
+		[]int64{oldTok.ID, offTok.ID, keepTok.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var audits []string
+	s.OnAudit(func(_ context.Context, tx pgx.Tx, action, target string, details map[string]any) error {
+		var n int // the key is already gone in the transaction that audits it
+		if err := tx.QueryRow(context.Background(), "SELECT count(*) FROM tokens WHERE id = $1", details["token"]).Scan(&n); err != nil || n != 0 {
+			t.Errorf("audit before the DELETE: %d %v", n, err)
+		}
+		audits = append(audits, fmt.Sprintf("%s %s %v", action, target, details["token"]))
+		return nil
+	})
 	revoked, err := s.RevokeDisabledTokens(ctx, 30*24*time.Hour)
 	if err != nil || len(revoked) != 1 || revoked[0].ID != oldTok.ID || revoked[0].Owner != "kim@example.com" {
 		t.Fatalf("revoked %+v %v", revoked, err)
+	}
+	if want := fmt.Sprintf("token.revoke kim@example.com %d", oldTok.ID); !slices.Equal(audits, []string{want}) {
+		t.Errorf("audits = %v, want %s", audits, want)
+	}
+	var left int
+	if err := s.Pool().QueryRow(ctx, "SELECT count(*) FROM tokens WHERE id = ANY($1)", []int64{offTok.ID, keepTok.ID}).
+		Scan(&left); err != nil || left != 2 {
+		t.Errorf("keys of owners SCIM did not disable: %d left, %v", left, err)
+	}
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = NULL WHERE id = $1", keepTok.ID); err != nil {
+		t.Fatal(err)
+	}
+	// An audit that fails keeps the keys.
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = now() - interval '31 days' WHERE user_id = $1",
+		res.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.OnAudit(func(context.Context, pgx.Tx, string, string, map[string]any) error {
+		return errors.New("audit log down")
+	})
+	if revoked, err := s.RevokeDisabledTokens(ctx, 30*24*time.Hour); err == nil || len(revoked) != 0 {
+		t.Errorf("revoked without an audit entry: %+v %v", revoked, err)
+	}
+	s.OnAudit(nil)
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = now() WHERE user_id = $1", res.User.ID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "kim@example.com", Active: ptr(true)}); err != nil {
 		t.Fatal(err)

@@ -142,8 +142,9 @@ unassigned) disables the user at once, on every node:
 - their API keys are **disabled, not revoked**: they get `401` from the next request on.
 
 Providers send `active=false` for reversible cases too, so `active=true` enables the user and their keys again.
-Keys that stay disabled for `auth.scim.revokeDisabledAfter` (**30 days** by default) are revoked for good by an
-hourly job, run by one node of the cluster at a time; each revocation is audited as `token.revoke` by `system`.
+Keys that stay disabled for `auth.scim.revokeDisabledAfter` (**30 days** by default), while their owner is still
+disabled by SCIM, are revoked for good by an hourly job, run by one node of the cluster at a time; each revocation
+is audited as `token.revoke` by `system`, in the transaction that revokes it.
 
 **`DELETE`** soft-deletes the user: they are disabled, their API keys and sessions are revoked, and they leave
 every group SCIM manages. The account stays for the audit log and the names of what they uploaded, and SCIM no
