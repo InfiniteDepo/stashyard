@@ -2,8 +2,9 @@
 // SCIM provisioning against Keycloak's SAML identity provider (docs/how-to/scim.md): an admin creates a SCIM token
 // in the portal, a SCIM client (this test) provisions the realm's user scimuser with a differently cased userName,
 // and their SAML sign-in (matched by the username attribute, scimUserNameAttribute in test/e2e/stashyard.yaml) lands
-// on the account SCIM created rather than a new one. Deactivation through SCIM then
-// ends the session, and deletion leaves the account restorable for the next run against the same stack.
+// on the account SCIM created rather than a new one. Deactivation through SCIM then ends the session; one that
+// arrives while an admin has the user disabled is explained on the user page and applies when the admin enables
+// them; and deletion leaves the account restorable for the next run against the same stack.
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { api, expectAccessible, signIn } from "./helpers";
@@ -93,6 +94,31 @@ test("a user SCIM provisions signs in with SAML to the same account", async ({ p
   expect((await sso.request.get("/api/v1/auth/me")).status()).toBe(401);
   await context.close();
 
+  // SCIM's deactivation while an admin has the user disabled waits: the user page explains it, and the admin's
+  // enable applies it instead, with a warning.
+  const active = (value: string) =>
+    scimCall(request, secret, "PATCH", `/Users/${id}`, {
+      schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+      Operations: [{ op: "Replace", path: "active", value }],
+    });
+  expect((await active("True")).status()).toBe(200);
+  await api(request, "PATCH", `/api/v1/users/${user}`, { disabled: true });
+  expect((await active("False")).status()).toBe(200);
+  await page.goto(`/ui/users/${user}`);
+  await expect(page.getByText(/deactivated this user \(SCIM active=false\)/)).toBeVisible();
+  await expectAccessible(page);
+  await page.getByLabel(/^Disabled/).uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(/so they stay disabled, now by the identity provider/)).toBeVisible();
+  await expect(page.getByLabel(/^Disabled/)).toBeChecked();
+  const after = (await (await api(request, "GET", `/api/v1/users/${user}`)).json()) as {
+    disabled: boolean;
+    scim?: { disabledAt?: string; inactiveRequestedAt?: string };
+  };
+  expect(after.disabled).toBe(true);
+  expect(after.scim?.disabledAt).toBeTruthy();
+  expect(after.scim?.inactiveRequestedAt).toBeUndefined();
+
   // Clean up: SCIM deletes the user (kept, restorable by the next run), and the admin deletes the token in the
   // portal, after which it stops working.
   expect((await scimCall(request, secret, "DELETE", `/Users/${id}`)).status()).toBe(204);
@@ -102,7 +128,7 @@ test("a user SCIM provisions signs in with SAML to the same account", async ({ p
   const mine = tokens.tokens.filter((t) => secret.startsWith(t.hint.replace(/…$/, "")));
   expect(mine).toHaveLength(1);
   page.on("dialog", (d) => void d.accept());
-  await page.reload();
+  await page.goto("/ui/scim");
   const row = page.getByRole("row").filter({ hasText: mine[0]?.hint ?? "" });
   await row.getByRole("button", { name: "Delete e2e" }).click();
   await expect.poll(async () => (await scimCall(request, secret, "GET", "/Users")).status()).toBe(401);

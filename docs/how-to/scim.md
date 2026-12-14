@@ -193,8 +193,13 @@ Who decides wins in this order:
 - **An admin** can disable a user, and SCIM's `active=true` does not enable them again. An admin who enables a user
   SCIM disabled enables their disabled keys too. If SCIM sent `active=false` (or `DELETE`) while an admin had the
   user disabled, an admin who enables them later gets SCIM's disable instead: the user stays disabled, now by
-  SCIM, with their keys, until SCIM sends `active=true`. That is audited as `scim.user.inactive-applied`, and the
-  user's `scim.inactiveRequestedAt` shows the pending request in the API.
+  SCIM, with their keys, until SCIM sends `active=true` or an admin enables them a second time. The response of
+  that enable says so in `warnings`, the portal shows it, and it is audited as `scim.user.inactive-applied`. The
+  user's `scim.inactiveRequestedAt` shows the pending request in the API, and the portal's user page explains it.
+  The only enabled admin's enable always stands (the bootstrap token's, in a recovery, say), with a warning,
+  audited as `scim.user.inactive-overridden`.
+- Disabling, demoting or deleting an admin through the users API or configuration as code takes the same lock as
+  SCIM's `active=false` and `DELETE`, so one of each at once cannot leave no enabled admin.
 - **Configuration as code** never enables a user SCIM disabled: it keeps them disabled, returns a warning in the
   apply result and audits `user.enable-refused`. Otherwise every `apply.file` at startup would undo the provider's
   decision.

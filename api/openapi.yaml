@@ -608,7 +608,22 @@ paths:
                 admin: {type: boolean}
                 disabled: {type: boolean}
       responses:
-        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "200":
+          description: >-
+            Updated. An enable of a user the identity provider deactivated (SCIM active=false) while an admin had them
+            disabled applies that deactivation instead: the user stays disabled, now by SCIM, and `warnings` says so.
+            Enabling them again overrides it. The last enabled admin's enable always stands, with a warning.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/User"
+                  - type: object
+                    properties:
+                      warnings:
+                        type: array
+                        items: {type: string}
+                        description: What the admin should know about the result; absent when there is nothing
         "400": {description: "Invalid, or would remove the last enabled admin", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
     delete:
       summary: Delete a user and their keys (admin); refused for the last enabled admin
@@ -2680,7 +2695,7 @@ components:
             externalId: {type: string}
             disabledAt: {type: string, format: date-time, description: "When SCIM set active=false; configuration as code does not enable the user again"}
             deletedAt: {type: string, format: date-time, description: "When SCIM deleted the user: keys and sessions were revoked and the account kept, disabled"}
-            inactiveRequestedAt: {type: string, format: date-time, description: "When SCIM set active=false while an admin had the user disabled; enabling the user applies SCIM's disable instead (audited as scim.user.inactive-applied), until SCIM sets active=true"}
+            inactiveRequestedAt: {type: string, format: date-time, description: "When SCIM set active=false while an admin had the user disabled. Enabling the user applies SCIM's disable instead (audited as scim.user.inactive-applied, with a warning in the response), until SCIM sets active=true or an admin enables them again; the last enabled admin's enable stands (scim.user.inactive-overridden)"}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     SCIMToken:

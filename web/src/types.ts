@@ -186,6 +186,21 @@ export interface User {
   groups: string[];
   lastLoginAt?: string;
   createdAt: string;
+  /** Set when an identity provider's SCIM client manages the user. */
+  scim?: UserSCIM;
+}
+
+/** How SCIM manages a user (UserSCIM in api/openapi.yaml). */
+export interface UserSCIM {
+  provider: string;
+  userName: string;
+  externalId?: string;
+  /** When SCIM set active=false. */
+  disabledAt?: string;
+  /** When SCIM deleted the user. */
+  deletedAt?: string;
+  /** When SCIM set active=false while an admin had the user disabled: enabling them applies it instead. */
+  inactiveRequestedAt?: string;
 }
 
 export interface Me extends User {

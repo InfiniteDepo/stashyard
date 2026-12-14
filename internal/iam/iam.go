@@ -111,7 +111,8 @@ type UserSCIM struct {
 	// DeletedAt is when SCIM deleted the user: their keys and sessions were revoked and the account kept, disabled.
 	DeletedAt *time.Time `json:"deletedAt,omitempty"`
 	// InactiveRequestedAt is when SCIM set active=false on the user while an admin had them disabled: an admin who
-	// enables them gets them disabled by SCIM instead, until SCIM sets active=true.
+	// enables them gets them disabled by SCIM instead (with a warning), until SCIM sets active=true or an admin
+	// enables them again. The last enabled admin's enable stands.
 	InactiveRequestedAt *time.Time `json:"inactiveRequestedAt,omitempty"`
 }
 

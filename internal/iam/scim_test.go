@@ -759,6 +759,58 @@ func TestSCIMFindsKeyOnlyUsers(t *testing.T) {
 	}
 }
 
+// TestEnableWithSCIMDeactivationPending: an admin's enable of a user SCIM deactivated while the admin had them
+// disabled applies SCIM's disable, with a warning, unless the user is the only enabled admin: then the enable
+// stands, with a warning, as SCIM's own disable of them would be refused.
+func TestEnableWithSCIMDeactivationPending(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	var ids []int64
+	for _, n := range []string{"adm1@example.com", "adm2@example.com"} {
+		res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpdateUser(ctx, n, iam.UserPatch{Admin: ptr(true)}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.User.ID)
+	}
+	pending := func(name string, id int64) {
+		t.Helper()
+		if _, err := s.UpdateUser(ctx, name, iam.UserPatch{Disabled: ptr(true)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SCIMReplaceUser(ctx, entra, id, iam.SCIMUser{UserName: name, Active: ptr(false)}); err != nil {
+			t.Fatal(err)
+		}
+		if u := mustGetUser(t, s, name); u.SCIM.InactiveRequestedAt == nil {
+			t.Fatalf("%s: no pending deactivation", name)
+		}
+	}
+	// adm2 is enabled: adm1's enable applies SCIM's disable.
+	pending("adm1@example.com", ids[0])
+	u, warnings, err := s.UpdateUserWithWarnings(ctx, "adm1@example.com", iam.UserPatch{Disabled: ptr(false)})
+	if err != nil || !u.Disabled || u.SCIM.DisabledAt == nil || len(warnings) != 1 || !strings.Contains(warnings[0], "stay disabled") {
+		t.Fatalf("enable with another admin: %+v %v %v", u, warnings, err)
+	}
+	if _, err := s.UpdateUser(ctx, "adm1@example.com", iam.UserPatch{Disabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	// No enabled admin (the state the bootstrap token recovers from; the guard refuses every change that leads
+	// there, so the database stands in): adm2 is disabled with SCIM's deactivation pending, and adm1 is no longer an
+	// admin.
+	pending("adm2@example.com", ids[1])
+	if _, err := s.Pool().Exec(ctx, "UPDATE users SET admin = false WHERE id = $1", ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	u, warnings, err = s.UpdateUserWithWarnings(ctx, "adm2@example.com", iam.UserPatch{Disabled: ptr(false)})
+	if err != nil || u.Disabled || u.SCIM.DisabledAt != nil || u.SCIM.InactiveRequestedAt != nil || len(warnings) != 1 ||
+		!strings.Contains(warnings[0], "only enabled admin") {
+		t.Fatalf("enable of the only admin: %+v %v %v", u, warnings, err)
+	}
+}
+
 // TestSCIMRequestsRacingAMerge: a group add naming a provisioned user, and a PATCH of that user, racing the merge
 // of that user into an existing account both succeed and reach the account: the group add locks its members and
 // resolves them again after a merge (no foreign key violation, no lost membership, no deadlock), and the PATCH

@@ -406,3 +406,57 @@ func TestSCIMKeepsTheLastAdmin(t *testing.T) {
 	setActive(t, a, secret, id, "False")
 	mustDo(t, 204, "DELETE", user, "", scimHdr(secret))
 }
+
+// TestSCIMDeactivationWhileAdminDisabled: SCIM's active=false for a user an admin has disabled waits; the admin's
+// enable then applies it instead, and the response says so (warnings); a second enable overrides it. The only
+// enabled admin's enable, by the bootstrap token in a recovery, always stands.
+func TestSCIMDeactivationWhileAdminDisabled(t *testing.T) {
+	nd := clusterWith(t, 1, withSCIMProvider(nil))[0]
+	a := nd.url
+	secret := scimToken(t, a)
+	type result struct {
+		Disabled bool
+		SCIM     *struct{ DisabledAt, InactiveRequestedAt *time.Time }
+		Warnings []string
+	}
+	bob := scimUser(t, a, secret, "bob@example.com")
+	mustDo(t, 200, "PATCH", a+"/api/v1/users/bob@example.com", `{"disabled":true}`, admin)
+	setActive(t, a, secret, bob, "False")
+	var r result
+	if mustDo(t, 200, "GET", a+"/api/v1/users/bob@example.com", "", admin).json(t, &r); r.SCIM == nil ||
+		r.SCIM.InactiveRequestedAt == nil || r.SCIM.DisabledAt != nil {
+		t.Fatalf("after SCIM's active=false: %+v", r.SCIM)
+	}
+	r = result{}
+	if mustDo(t, 200, "PATCH", a+"/api/v1/users/bob@example.com", `{"disabled":false}`, admin).json(t, &r); !r.Disabled ||
+		r.SCIM == nil || r.SCIM.DisabledAt == nil || r.SCIM.InactiveRequestedAt != nil || len(r.Warnings) != 1 ||
+		!strings.Contains(r.Warnings[0], "stay disabled") {
+		t.Fatalf("enable with SCIM's deactivation pending: %+v %+v", r, r.SCIM)
+	}
+	r = result{}
+	if mustDo(t, 200, "PATCH", a+"/api/v1/users/bob@example.com", `{"disabled":false}`, admin).json(t, &r); r.Disabled ||
+		len(r.Warnings) != 0 {
+		t.Fatalf("second enable: %+v", r)
+	}
+
+	// The only admin, disabled by an admin who has since gone, with SCIM's deactivation pending: the bootstrap
+	// token's enable (the recovery) stands.
+	root := scimUser(t, a, secret, "root@example.com")
+	mustDo(t, 200, "PATCH", a+"/api/v1/users/root@example.com", `{"admin":true}`, admin)
+	if _, err := nd.app.Pool.Exec(context.Background(), `UPDATE users SET disabled = true, scim_inactive_requested_at = now()
+		WHERE username = 'root@example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	r = result{}
+	if mustDo(t, 200, "PATCH", a+"/api/v1/users/root@example.com", `{"disabled":false}`, admin).json(t, &r); r.Disabled ||
+		r.SCIM == nil || r.SCIM.InactiveRequestedAt != nil || r.SCIM.DisabledAt != nil || len(r.Warnings) != 1 ||
+		!strings.Contains(r.Warnings[0], "only enabled admin") {
+		t.Fatalf("the bootstrap token enabling the only admin: %+v %+v", r, r.SCIM)
+	}
+	mustDo(t, 400, "PATCH", fmt.Sprintf("%s/scim/v2/Users/%d", a, root), `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+		"Operations":[{"op":"Replace","path":"active","value":false}]}`, scimHdr(secret))
+	r = result{}
+	if mustDo(t, 200, "GET", a+"/api/v1/users/root@example.com", "", admin).json(t, &r); r.Disabled {
+		t.Fatal("the only admin was disabled")
+	}
+}
