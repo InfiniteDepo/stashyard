@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -58,9 +59,10 @@ func (r *ciTrustResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"repositories": schema.SetAttribute{MarkdownDescription: "Limit the key to these repositories or patterns.",
 				Optional: true, ElementType: types.StringType},
 			"read_only": optBoolAttr("Issue read-only keys."),
-			"token_lifetime": schema.StringAttribute{MarkdownDescription: "Lifetime of the issued keys, at most 12h. Default `1h` " +
-				"(the server's). A Go duration; an equivalent value written differently is no change.",
-				Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"token_lifetime": schema.StringAttribute{MarkdownDescription: "Lifetime of the issued keys, at most 12h. Default `1h`, " +
+				"also when it is removed. A Go duration; an equivalent value written differently is no change.",
+				Optional: true, Computed: true, Default: stringdefault.StaticString("1h"),
+				PlanModifiers: []planmodifier.String{keepEquivalent{eq: sameDuration, what: "the same duration"}}},
 		},
 	}
 }
@@ -102,8 +104,9 @@ func ciTrustFromAPI(t *apimodel.TrustRule, name string, prior *ciTrustModel) ciT
 		ReadOnly:       optBool(prior.ReadOnly, t.ReadOnly),
 		TokenLifetime:  optString(prior.TokenLifetime, t.TokenLifetime, sameDuration),
 	}
-	if m.TokenLifetime.IsNull() {
-		m.TokenLifetime = types.StringValue(deref(t.TokenLifetime))
+	if prior.TokenLifetime.IsNull() || prior.TokenLifetime.IsUnknown() || m.TokenLifetime.IsNull() {
+		// Nothing configured to keep (an import): the server's value as a configuration would write it.
+		m.TokenLifetime = types.StringValue(shortDuration(deref(t.TokenLifetime)))
 	}
 	return m
 }

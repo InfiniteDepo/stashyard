@@ -112,6 +112,15 @@ func TestClientOptions(t *testing.T) {
 	}
 }
 
+func TestShortDuration(t *testing.T) {
+	for in, want := range map[string]string{"1h0m0s": "1h", "30m0s": "30m", "1h30m0s": "1h30m", "12h0m5s": "12h0m5s",
+		"45s": "45s", "0s": "0s", "": "", "30d": "30d"} {
+		if got := shortDuration(in); got != want {
+			t.Errorf("shortDuration(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSemanticEquality(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string

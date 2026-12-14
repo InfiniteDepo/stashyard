@@ -641,15 +641,30 @@ resource "stashyard_ci_trust" "t" {
 		}),
 		Steps: []resource.TestStep{
 			{Config: cfg(`{ repository = "example-org/*" }`, ""),
-				Check: resource.TestCheckResourceAttr("stashyard_ci_trust.t", "token_lifetime", "1h0m0s")},
+				Check: resource.TestCheckResourceAttr("stashyard_ci_trust.t", "token_lifetime", "1h")},
 			{Config: cfg(`{ repository = "example-org/example-repo", ref = "refs/heads/main" }`, `read_only = true
   repositories = ["*"]
   token_lifetime = "30m"`), Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr("stashyard_ci_trust.t", "claims.ref", "refs/heads/main"),
 				resource.TestCheckResourceAttr("stashyard_ci_trust.t", "token_lifetime", "30m"),
 			)},
-			{ResourceName: "stashyard_ci_trust.t", ImportState: true, ImportStateId: rule, ImportStateVerify: true,
-				ImportStateVerifyIgnore: []string{"token_lifetime"}},
+			{ResourceName: "stashyard_ci_trust.t", ImportState: true, ImportStateId: rule, ImportStateVerify: true},
+			// Removing token_lifetime goes back to the default.
+			{Config: cfg(`{ repository = "example-org/example-repo", ref = "refs/heads/main" }`, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_ci_trust.t", plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_ci_trust.t", "token_lifetime", "1h"),
+					func(*terraform.State) error {
+						r, err := testClient(t).GetTrustRule(context.Background(), rule)
+						if err == nil && !sameDuration(deref(r.TokenLifetime), "1h") {
+							err = fmt.Errorf("token lifetime %q on the server", deref(r.TokenLifetime))
+						}
+						return err
+					},
+				)},
+			{ResourceName: "stashyard_ci_trust.t", ImportState: true, ImportStateId: rule, ImportStateVerify: true},
 		},
 	})
 }

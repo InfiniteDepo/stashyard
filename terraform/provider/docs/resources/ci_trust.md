@@ -45,7 +45,7 @@ resource "stashyard_ci_trust" "github" {
 
 - `read_only` (Boolean) Issue read-only keys.
 - `repositories` (Set of String) Limit the key to these repositories or patterns.
-- `token_lifetime` (String) Lifetime of the issued keys, at most 12h. Default `1h` (the server's). A Go duration; an equivalent value written differently is no change.
+- `token_lifetime` (String) Lifetime of the issued keys, at most 12h. Default `1h`, also when it is removed. A Go duration; an equivalent value written differently is no change.
 
 ### Read-Only
 

@@ -193,6 +193,23 @@ func parseDuration(s string) (time.Duration, error) {
 }
 
 // sameDuration reports whether a and b are the same duration ("30d" and "720h0m0s").
+// shortDuration writes a Go duration without zero minutes and seconds, as configurations do: "1h0m0s" is "1h".
+// Anything else is returned as it is.
+func shortDuration(s string) string {
+	d, err := time.ParseDuration(s)
+	if err != nil || d == 0 {
+		return s
+	}
+	out := d.String()
+	if t, ok := strings.CutSuffix(out, "m0s"); ok {
+		out = t + "m"
+	}
+	if t, ok := strings.CutSuffix(out, "h0m"); ok {
+		out = t + "h"
+	}
+	return out
+}
+
 func sameDuration(a, b string) bool {
 	da, err1 := parseDuration(a)
 	db, err2 := parseDuration(b)
