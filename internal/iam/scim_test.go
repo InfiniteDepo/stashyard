@@ -300,6 +300,28 @@ func TestSCIMMergesIntoExistingUser(t *testing.T) {
 	}
 }
 
+// TestSCIMDuplicateMembers: a member listed twice in a POST, PUT or PATCH, or both added and in the new list, is
+// one member, not an error.
+func TestSCIMDuplicateMembers(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	a, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "a@example.com"})
+	b, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "b@example.com"})
+	g, err := s.SCIMCreateGroup(ctx, entra, "Twice", "", []int64{a.User.ID, a.User.ID})
+	if err != nil || len(g.Members) != 1 {
+		t.Fatalf("POST with a member twice: %+v %v", g, err)
+	}
+	ids := []int64{b.User.ID, a.User.ID, b.User.ID}
+	if g, err = s.SCIMUpdateGroup(ctx, entra, g.Group.ID, iam.SCIMGroupChange{Replace: &ids,
+		Add: []int64{a.User.ID, a.User.ID}}); err != nil || len(g.Members) != 2 {
+		t.Fatalf("PUT with members twice: %+v %v", g, err)
+	}
+	if g, err = s.SCIMUpdateGroup(ctx, entra, g.Group.ID, iam.SCIMGroupChange{Remove: []int64{b.User.ID, b.User.ID}}); err != nil ||
+		len(g.Members) != 1 {
+		t.Fatalf("PATCH remove twice: %+v %v", g, err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {

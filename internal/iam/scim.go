@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -390,7 +391,8 @@ func enableSCIMDisabled(ctx context.Context, tx pgx.Tx, id int64) error {
 const scimUserWhere = " WHERE u.scim_provider = $1 AND u.scim_deleted_at IS NULL "
 
 // scimUserIDs maps SCIM user ids to user ids: the SCIM id of a user SCIM created that was merged into an existing
-// account at sign-in (mergeProvisioned) names that account. The order is kept.
+// account at sign-in (mergeProvisioned) names that account. The order is kept, and duplicates are dropped: a
+// member listed twice (or under an old and a new id) would make the INSERT ... ON CONFLICT DO UPDATE fail.
 func scimUserIDs(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, ids []int64) ([]int64, error) {
@@ -402,7 +404,18 @@ func scimUserIDs(ctx context.Context, q interface {
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	return uniqueIDs(out), err
+}
+
+// uniqueIDs drops repeated ids, keeping the first of each.
+func uniqueIDs(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	return slices.DeleteFunc(ids, func(id int64) bool {
+		dup := seen[id]
+		seen[id] = true
+		return dup
+	})
 }
 
 func scimUserID(ctx context.Context, q interface {
@@ -885,7 +898,7 @@ func setSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, id int64, ch S
 		if err := removeSource(ctx, tx, "group_id", id, src, "AND NOT (user_id = ANY($3))", keep); err != nil {
 			return err
 		}
-		add = append(add, *ch.Replace...)
+		add = uniqueIDs(append(slices.Clip(add), *ch.Replace...))
 	}
 	if len(ch.Remove) > 0 {
 		if err := removeSource(ctx, tx, "group_id", id, src, "AND user_id = ANY($3)", ch.Remove); err != nil {
