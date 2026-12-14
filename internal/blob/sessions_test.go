@@ -111,6 +111,8 @@ func TestUploadSessions(t *testing.T) {
 	}
 	if u, err := s.FinishSession(ctx, one, blob.Expect{Digest: digest([]byte("single")), Size: -1}); err != nil || u.Digest != digest([]byte("single")) || u.Size != 6 {
 		t.Errorf("single part = %+v %v", u, err)
+	} else if want := sums([]byte("single")); u.SHA1 != want.SHA1 || u.MD5 != want.MD5 {
+		t.Errorf("single part checksums = %s %s, want %+v", u.SHA1, u.MD5, want)
 	}
 
 	// Idle sessions expire, and starting a session removes them.

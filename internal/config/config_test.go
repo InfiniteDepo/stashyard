@@ -152,6 +152,11 @@ func TestLoadErrors(t *testing.T) {
 		{name: "zero archive files", env: map[string]string{"STASHYARD_TRIVY_PATH": "/usr/local/bin/trivy", "STASHYARD_TRIVY_SCAN_ARCHIVES": "1", "STASHYARD_TRIVY_ARCHIVE_MAX_FILES": "0"}, wantErr: "archives: maxSize, maxExtractedSize and maxFiles"},
 		{name: "blob cache without size", env: map[string]string{"STASHYARD_BLOB_CACHE_PATH": "/var/cache/stashyard"}, wantErr: "storage.cache.maxSize"},
 		{name: "bad blob cache size", env: map[string]string{"STASHYARD_BLOB_CACHE_MAX_SIZE": "lots"}, wantErr: "BLOB_CACHE_MAX_SIZE"},
+		{name: "bad checksum rate", env: map[string]string{"STASHYARD_BLOB_CHECKSUMS_BYTES_PER_SECOND": "fast"}, wantErr: "BLOB_CHECKSUMS_BYTES_PER_SECOND"},
+		{name: "slow checksum rate", env: map[string]string{"STASHYARD_BLOB_CHECKSUMS_BYTES_PER_SECOND": "1KiB"}, wantErr: "blob.checksums.bytesPerSecond"},
+		{name: "short checksum interval", env: map[string]string{"STASHYARD_BLOB_CHECKSUMS_INTERVAL": "1s"}, wantErr: "blob.checksums.interval"},
+		{name: "no checksum budget", env: map[string]string{"STASHYARD_BLOB_CHECKSUMS_BUDGET": "0s"}, wantErr: "blob.checksums.budget"},
+		{name: "bad checksum switch", env: map[string]string{"STASHYARD_BLOB_CHECKSUMS_ENABLED": "maybe"}, wantErr: "BLOB_CHECKSUMS_ENABLED"},
 		{name: "bad blob cache size in file", file: "storage:\n  cache:\n    maxSize: lots\n", wantErr: "lots"},
 		{name: "blob cache inside storage", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
 		{name: "storage inside blob cache", env: map[string]string{"STASHYARD_STORAGE_PATH": "/data/objects", "STASHYARD_BLOB_CACHE_PATH": "/data", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB"}, wantErr: "outside storage.filesystem.path"},
@@ -367,6 +372,33 @@ func TestBlobCache(t *testing.T) {
 		"STASHYARD_STORAGE_PATH": "/data", "STASHYARD_BLOB_CACHE_PATH": "/data/cache", "STASHYARD_BLOB_CACHE_MAX_SIZE": "1GiB",
 	})); err != nil {
 		t.Errorf("s3 with a cache: %v", err)
+	}
+}
+
+func TestBlobChecksums(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour, Budget: 10 * time.Minute}); cfg.Blob.Checksums != want {
+		t.Errorf("defaults = %+v, want %+v", cfg.Blob.Checksums, want)
+	}
+	cfg, err = Load(writeFile(t, "blob:\n  checksums:\n    enabled: false\n    bytesPerSecond: 8MiB\n    interval: 1h\n    budget: 5m\n"), base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (BlobChecksums{BytesPerSecond: 8 << 20, Interval: time.Hour, Budget: 5 * time.Minute}); cfg.Blob.Checksums != want {
+		t.Errorf("from file = %+v, want %+v", cfg.Blob.Checksums, want)
+	}
+	cfg, err = Load("", base(map[string]string{
+		"STASHYARD_BLOB_CHECKSUMS_ENABLED": "false", "STASHYARD_BLOB_CHECKSUMS_BYTES_PER_SECOND": "100MB",
+		"STASHYARD_BLOB_CHECKSUMS_INTERVAL": "12h", "STASHYARD_BLOB_CHECKSUMS_BUDGET": "30m",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (BlobChecksums{BytesPerSecond: 100e6, Interval: 12 * time.Hour, Budget: 30 * time.Minute}); cfg.Blob.Checksums != want {
+		t.Errorf("from env = %+v, want %+v", cfg.Blob.Checksums, want)
 	}
 }
 

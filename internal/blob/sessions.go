@@ -138,8 +138,13 @@ func (s *Store) FinishSession(ctx context.Context, sess *Session, exp Expect) (*
 		exp.Size = sess.Size
 	}
 	if exp.Digest != "" && len(sess.Parts) == 1 && sess.Parts[0].Digest == exp.Digest {
-		// One chunk with the right digest: it already is the blob.
-		return &Upload{Digest: exp.Digest, Size: sess.Size, store: s}, nil
+		// One chunk with the right digest: it already is the blob, with the checksums its commit recorded (none if it
+		// was stored before migration 0021; the backfill fills those).
+		sums, err := s.Checksums(ctx, exp.Digest)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		return &Upload{Digest: exp.Digest, Size: sess.Size, SHA1: sums.SHA1, MD5: sums.MD5, store: s}, nil
 	}
 	pr, pw := io.Pipe()
 	go func() {

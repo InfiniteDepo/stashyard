@@ -238,6 +238,19 @@ stuck session) makes every start fail until it ends; find it in `pg_stat_activit
 quieter time. With a rolling upgrade, the nodes still on the previous release keep serving meanwhile. Migration 20
 (promotion) takes the same lock on `repositories` and on the small replication tables, with the same limit.
 
+### Upgrading to SHA-1 and MD5 checksums
+
+Migration 21 adds the `sha1` and `md5` columns to `blobs`, with checks that are not validated against existing rows
+(`NOT VALID`), so it does not scan the table: it is instant, but takes the same ACCESS EXCLUSIVE lock on `blobs`
+with the same 10-second `lock_timeout` as migrations 19 and 20, and is retried at the next start if it gives up.
+Nodes of the earlier release keep working with the new columns; their uploads are stored without SHA-1 and MD5,
+which the backfill gives them later.
+
+After the upgrade, the `blob.checksums` job reads every blob stored before it, once, from the object store, to
+compute its SHA-1 and MD5: in effect a read of the **whole store**, with the request and egress costs of S3 or
+Azure Blob storage, at 32 MiB/s by default (about 38 days per 100 TiB). See
+[Blob checksums](configuration.md#blob-checksums) to plan for it, change the rate, or turn it off.
+
 ## Metrics
 
 All on `/metrics` ([Observability](observability.md)):

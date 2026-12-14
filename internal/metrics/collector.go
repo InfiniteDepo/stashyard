@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -32,30 +33,31 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
-	descInfo          = desc("build_info", "Always 1; the labels carry the version and commit of this node.", "version", "commit")
-	descPoolConns     = desc("db_pool_connections", "Database pool connections by state.", "state")
-	descPoolMax       = desc("db_pool_max_connections", "Database pool size limit.")
-	descPoolAcquires  = desc("db_pool_acquires_total", "Connections acquired from the database pool.")
-	descPoolEmpty     = desc("db_pool_empty_acquires_total", "Acquires that had to wait for a connection because none was idle.")
-	descPoolCanceled  = desc("db_pool_canceled_acquires_total", "Acquires canceled while waiting for a connection.")
-	descPoolWait      = desc("db_pool_acquire_seconds_total", "Total time spent acquiring database connections.")
-	descJobs          = desc("jobs", "Jobs in the cluster-wide queue by kind and state (queued, running, failed).", "kind", "state")
-	descJobsOldest    = desc("jobs_oldest_queued_seconds", "Age of the oldest job that is due and waiting for a worker (0 when none).")
-	descStoredBytes   = desc("storage_stored_bytes", "Bytes in the object store, counting each distinct blob once.")
-	descBlobs         = desc("storage_blobs", "Distinct blobs in the object store.")
-	descRepoArtifacts = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
-	descRepoBytes     = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
-	descRepoTrash     = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
-	descQuotaBytes    = desc("repository_quota_bytes", "Storage quota of each repository that has one, in logical bytes, by limit (soft, hard).", "repository", "limit")
-	descQuotaFiles    = desc("repository_quota_artifacts", "Artifact-count quota of each repository that has one, by limit (soft, hard).", "repository", "limit")
-	descExportQueue   = desc("export_queue_depth", "Exports in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts).", "state")
-	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
-	descWebhookQueue  = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
-	descWebhookLag    = desc("webhook_lag_seconds", "Age of the oldest webhook delivery that is pending (0 when none).")
-	descReplRetained  = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced: estimated from the table statistics; pending: waiting for the sequencer, counted).", "state")
-	descReplOldest    = desc("replication_feed_oldest_seconds", "Age of the oldest row kept in the replication feed (0 when none): near replication.feedRetention, a peer is about to miss changes.")
-	descReplPending   = desc("replication_feed_unsequenced_seconds", "Age of the oldest replication feed row the sequencer has not numbered yet (0 when none).")
-	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
+	descInfo             = desc("build_info", "Always 1; the labels carry the version and commit of this node.", "version", "commit")
+	descPoolConns        = desc("db_pool_connections", "Database pool connections by state.", "state")
+	descPoolMax          = desc("db_pool_max_connections", "Database pool size limit.")
+	descPoolAcquires     = desc("db_pool_acquires_total", "Connections acquired from the database pool.")
+	descPoolEmpty        = desc("db_pool_empty_acquires_total", "Acquires that had to wait for a connection because none was idle.")
+	descPoolCanceled     = desc("db_pool_canceled_acquires_total", "Acquires canceled while waiting for a connection.")
+	descPoolWait         = desc("db_pool_acquire_seconds_total", "Total time spent acquiring database connections.")
+	descJobs             = desc("jobs", "Jobs in the cluster-wide queue by kind and state (queued, running, failed).", "kind", "state")
+	descJobsOldest       = desc("jobs_oldest_queued_seconds", "Age of the oldest job that is due and waiting for a worker (0 when none).")
+	descStoredBytes      = desc("storage_stored_bytes", "Bytes in the object store, counting each distinct blob once.")
+	descBlobs            = desc("storage_blobs", "Distinct blobs in the object store.")
+	descRepoArtifacts    = desc("repository_artifacts", "Artifacts per repository.", "repository", "format", "kind")
+	descRepoBytes        = desc("repository_bytes", "Logical bytes per repository (shared content counted in each).", "repository", "format", "kind")
+	descRepoTrash        = desc("repository_trash_bytes", "Bytes in each repository's trash.", "repository", "format", "kind")
+	descQuotaBytes       = desc("repository_quota_bytes", "Storage quota of each repository that has one, in logical bytes, by limit (soft, hard).", "repository", "limit")
+	descQuotaFiles       = desc("repository_quota_artifacts", "Artifact-count quota of each repository that has one, by limit (soft, hard).", "repository", "limit")
+	descExportQueue      = desc("export_queue_depth", "Exports in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts).", "state")
+	descExportLag        = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
+	descWebhookQueue     = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
+	descWebhookLag       = desc("webhook_lag_seconds", "Age of the oldest webhook delivery that is pending (0 when none).")
+	descReplRetained     = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced: estimated from the table statistics; pending: waiting for the sequencer, counted).", "state")
+	descReplOldest       = desc("replication_feed_oldest_seconds", "Age of the oldest row kept in the replication feed (0 when none): near replication.feedRetention, a peer is about to miss changes.")
+	descReplPending      = desc("replication_feed_unsequenced_seconds", "Age of the oldest replication feed row the sequencer has not numbered yet (0 when none).")
+	descChecksumsPending = desc("blob_checksums_pending", "Estimated blobs still without a SHA-1 and MD5, as of the last blob.checksums run (the blobs after its cursor, from the table statistics, and those that failed).")
+	descRefreshed        = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
 )
 
 // Collector reports a node's database pool and the cluster's job queue and storage usage.
@@ -83,7 +85,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descInfo, descPoolConns, descPoolMax, descPoolAcquires, descPoolEmpty,
 		descPoolCanceled, descPoolWait, descJobs, descJobsOldest, descStoredBytes, descBlobs, descRepoArtifacts,
 		descRepoBytes, descRepoTrash, descQuotaBytes, descQuotaFiles, descExportQueue, descExportLag, descWebhookQueue, descWebhookLag, descReplRetained, descReplOldest,
-		descReplPending, descRefreshed} {
+		descReplPending, descChecksumsPending, descRefreshed} {
 		ch <- d
 	}
 }
@@ -178,6 +180,14 @@ func (c *Collector) Refresh(ctx context.Context) {
 		return
 	}
 	jobs = append(jobs, repl...)
+	sums, err := c.checksums(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("metrics: read blob checksum backfill state", "err", err)
+		}
+		return
+	}
+	jobs = append(jobs, sums...)
 	u, err := system.StorageUsage(ctx, c.pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -210,6 +220,21 @@ func (c *Collector) Refresh(ctx context.Context) {
 	c.mu.Lock()
 	c.cluster, c.oldest, c.export, c.webhook, c.feed, c.pending, c.at = out, oldest, export, webhook, feed, pending, time.Now()
 	c.mu.Unlock()
+}
+
+// checksums reports the pending estimate the last blob.checksums run saved; nothing before the first run.
+func (c *Collector) checksums(ctx context.Context) ([]prometheus.Metric, error) {
+	var pending *int64
+	if err := c.pool.QueryRow(ctx, "SELECT pending_estimate FROM blob_checksum_state").Scan(&pending); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if pending == nil {
+		return nil, nil
+	}
+	return []prometheus.Metric{prometheus.MustNewConstMetric(descChecksumsPending, prometheus.GaugeValue, float64(*pending))}, nil
 }
 
 func (c *Collector) jobs(ctx context.Context) ([]prometheus.Metric, *time.Time, error) {

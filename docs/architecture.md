@@ -75,6 +75,11 @@ download gets `403` with the reason; if the check cannot be made, the gate fails
 - **Content-addressed blobs** are stored once however many repositories and paths refer to them. Blob garbage
   collection deletes a blob only after nothing has referenced it for a grace period, so uploads in flight and
   multi-step pushes are never collected ([ADR 0005](adr/0005-content-addressed-blob-storage.md)).
+- **SHA-1 and MD5** of each blob are computed with its sha256 and recorded for clients that verify with them, such as
+  the JFrog CLI ([ADR 0020](adr/0020-artifactory-api.md)); the artifact details report them as `sha1` and `md5`.
+  Content is still identified by sha256 only. Blobs stored before these were recorded get them from the
+  `blob.checksums` job, which reads each such blob once (verifying its sha256), on one node at a time, at a capped
+  rate, until none is left.
 - **Object stores**: Azure Blob, any S3-compatible store, or a filesystem every node mounts
   ([Configuration](configuration.md)). The S3 driver is tested against Garage
   ([ADR 0009](adr/0009-s3-tests-against-garage.md)).

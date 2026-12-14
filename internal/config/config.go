@@ -51,6 +51,8 @@ type Config struct {
 	// SMTP sends email: API key expiry reminders. Without a host, reminders are only shown in the portal.
 	SMTP mail.Config `yaml:"smtp"`
 	GC   GC          `yaml:"gc"`
+	// Blob configures background work on stored blobs.
+	Blob Blob `yaml:"blob"`
 	// Cleanup configures scheduled cleanup and retention runs (docs/cleanup.md).
 	Cleanup Cleanup `yaml:"cleanup"`
 	Jobs    Jobs    `yaml:"jobs"`
@@ -342,6 +344,23 @@ type GC struct {
 	UploadGrace time.Duration `yaml:"uploadGrace"`
 }
 
+// Blob configures background work on stored blobs.
+type Blob struct {
+	Checksums BlobChecksums `yaml:"checksums"`
+}
+
+// BlobChecksums configures the job that computes the SHA-1 and MD5 of blobs stored before they were recorded at
+// ingest (ADR 0020). It reads every such blob from the store once, at most BytesPerSecond, in runs of at most
+// Budget, one run every Interval and sooner while blobs are left (docs/configuration.md).
+type BlobChecksums struct {
+	// Enabled schedules the job. Off, blobs stored before the upgrade have no SHA-1 or MD5 until uploaded again.
+	Enabled bool `yaml:"enabled"`
+	// BytesPerSecond caps the read rate from the store across the cluster (one run at a time).
+	BytesPerSecond repo.ByteSize `yaml:"bytesPerSecond"`
+	Interval       time.Duration `yaml:"interval"`
+	Budget         time.Duration `yaml:"budget"`
+}
+
 // Cleanup configures repository cleanup. Policies themselves are part of each repository.
 type Cleanup struct {
 	// Enabled runs policies on their schedules. Turning it off pauses every scheduled run (manual runs, previews
@@ -486,6 +505,8 @@ func Default() Config {
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:  Cleanup{Enabled: true},
+		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
+			Budget: 10 * time.Minute}},
 		Auth: Auth{
 			InitialAdmin: InitialAdmin{Username: "admin"},
 			SessionTTL:   12 * time.Hour,
@@ -699,6 +720,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"LDAP_START_TLS":                  &cfg.Auth.LDAP.StartTLS,
 		"LDAP_ALLOW_INSECURE":             &cfg.Auth.LDAP.AllowInsecure,
 		"DATABASE_ENTRA_AUTH":             &cfg.Database.EntraAuth,
+		"BLOB_CHECKSUMS_ENABLED":          &cfg.Blob.Checksums.Enabled,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -782,6 +804,13 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 		cfg.Storage.Cache.MaxSize = n
 	}
+	if v, ok := lookup(EnvPrefix + "BLOB_CHECKSUMS_BYTES_PER_SECOND"); ok {
+		n, err := repo.ParseByteSize(v)
+		if err != nil {
+			return fmt.Errorf("%sBLOB_CHECKSUMS_BYTES_PER_SECOND: %w", EnvPrefix, err)
+		}
+		cfg.Blob.Checksums.BytesPerSecond = n
+	}
 	if v, ok := lookup(EnvPrefix + "VULN_EXCEPTION_MAX_LIFETIME"); ok {
 		d, err := iam.ParseDuration(v)
 		if err != nil {
@@ -795,6 +824,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"DATABASE_TCP_USER_TIMEOUT":      &cfg.Database.TCPUserTimeout,
 		"READ_HEADER_TIMEOUT":            &cfg.Server.ReadHeaderTimeout,
 		"GC_INTERVAL":                    &cfg.GC.Interval,
+		"BLOB_CHECKSUMS_INTERVAL":        &cfg.Blob.Checksums.Interval,
+		"BLOB_CHECKSUMS_BUDGET":          &cfg.Blob.Checksums.Budget,
 		"EXPORT_BACKOFF":                 &cfg.Exports.Backoff,
 		"EXPORT_MAX_BACKOFF":             &cfg.Exports.MaxBackoff,
 		"EXPORT_LEASE":                   &cfg.Exports.Lease,
@@ -933,6 +964,9 @@ func (c Config) Validate() error {
 	}
 	if c.GC.Interval <= 0 || c.GC.Grace < time.Hour || c.GC.UploadGrace < time.Hour {
 		errs = append(errs, errors.New("gc.interval must be positive, and gc.grace and gc.uploadGrace at least 1h"))
+	}
+	if bc := c.Blob.Checksums; bc.BytesPerSecond < 1<<20 || bc.Interval < time.Minute || bc.Budget < time.Second {
+		errs = append(errs, errors.New("blob.checksums.bytesPerSecond must be at least 1MiB, blob.checksums.interval at least 1m and blob.checksums.budget at least 1s"))
 	}
 	if c.Jobs.Workers < 1 {
 		errs = append(errs, errors.New("jobs.workers must be at least 1"))

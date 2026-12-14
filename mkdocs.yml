@@ -150,4 +150,5 @@ nav:
           - adr/0017-build-info-and-promotion.md
           - adr/0018-cross-site-replication.md
           - adr/0019-scim-provisioning.md
+          - adr/0020-artifactory-api.md
           - adr/0000-template.md

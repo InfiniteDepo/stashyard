@@ -153,6 +153,9 @@ downloads.
 | `stashyard_blob_cache_evictions_total` | counter | blobs evicted to stay under `storage.cache.maxSize` |
 | `stashyard_blob_cache_bytes` | gauge | bytes in the node's disk cache, including space reserved by fills in progress |
 | `stashyard_blob_cache_entries` | gauge | blobs in the node's disk cache |
+| `stashyard_blob_checksums_filled_total` | counter | blobs stored before SHA-1 and MD5 were recorded at ingest that the `blob.checksums` job gave them |
+| `stashyard_blob_checksums_failed_total` | counter | `reason` (`missing`: no object; `unreadable`: a read error or content not matching its digest): blobs the job skips until its retry (7 days) |
+| `stashyard_blob_checksums_pending` | gauge | estimated blobs still without SHA-1 and MD5, as of the job's last run (from the table statistics; absent before the first run) |
 | `stashyard_repository_artifacts` | gauge | `repository`, `format`, `kind` |
 | `stashyard_repository_bytes` | gauge | `repository`, `format`, `kind` (logical: shared content counts in each repository) |
 | `stashyard_repository_trash_bytes` | gauge | `repository`, `format`, `kind` |
@@ -162,6 +165,11 @@ downloads.
 | `stashyard_quota_warnings_total` | counter | `repository`: uploads that left the repository over a soft quota |
 
 See [Storage quotas](how-to/storage-quotas.md) for what the repository gauges count and alert examples.
+
+After an upgrade to a release with migration 21, `stashyard_blob_checksums_pending` falls to zero as the
+`blob.checksums` job reads the store (see `blob.checksums` in [Configuration](configuration.md)). A value that stays
+above zero once it has levelled off counts blobs that failed: `stashyard_blob_checksums_failed_total` says why, and
+`missing` objects deserve the same attention as a failed GC or a lost restore.
 
 ### Jobs
 

@@ -2733,14 +2733,24 @@ type Artifact struct {
 	// LegalHold Protected from deletion, overwrite and cleanup
 	LegalHold *bool     `json:"legalHold,omitempty"`
 	Licenses  *[]string `json:"licenses,omitempty"`
-	Path      *string   `json:"path,omitempty"`
+
+	// Md5 MD5 of the content, in hex (single-artifact reads only), absent until recorded, like sha1.
+	//
+	// Example: 098f6bcd4621d373cade4e832627b4f6
+	Md5  *string `json:"md5,omitempty"`
+	Path *string `json:"path,omitempty"`
 
 	// Properties Key/value labels (single-artifact reads only); new content drops them
 	Properties  *map[string]string `json:"properties,omitempty"`
 	PublishedAt *time.Time         `json:"publishedAt,omitempty"`
 
 	// Purl Example: pkg:npm/lodash@4.17.20
-	Purl      *string    `json:"purl,omitempty"`
+	Purl *string `json:"purl,omitempty"`
+
+	// Sha1 SHA-1 of the content, in hex (single-artifact reads only). Absent until recorded: content stored before migration 0021 gets it from a background job. Reported for clients that verify with it; content is identified by digest only.
+	//
+	// Example: a94a8fe5ccb19ba61c4c0873d391e987982fbbd3
+	Sha1      *string    `json:"sha1,omitempty"`
 	Size      *int64     `json:"size,omitempty"`
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 

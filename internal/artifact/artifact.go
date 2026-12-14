@@ -63,6 +63,11 @@ type Artifact struct {
 	UploadedBy string `json:"uploadedBy,omitempty"`
 	// Properties are the artifact's key/value labels. Only single-artifact reads fill them in.
 	Properties map[string]string `json:"properties,omitempty"`
+	// SHA1 and MD5 are the content's other digests, in hex, for clients that verify with them (ADR 0020). Only
+	// single-artifact reads fill them in, and only once known: content stored before they were recorded gets them
+	// from a background job.
+	SHA1 string `json:"sha1,omitempty"`
+	MD5  string `json:"md5,omitempty"`
 }
 
 // Package describes the package version an artifact holds.

@@ -220,6 +220,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)
+	a.Queue.Register(checksumsJobKind, a.runChecksums)
 	a.IAM = iam.NewStore(pool, a.Bus)
 	a.IAM.OnUserDisabled(a.Webhooks.UserDisabledTx)
 	a.IAM.OnAudit(func(ctx context.Context, tx pgx.Tx, action, target string, details map[string]any) error {
@@ -670,6 +671,11 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 		a.Queue.Schedule(bgCtx, "replication-prune", replicationPruneInterval, replication.PruneJobKind, struct{}{})
 	})
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "blob-gc", a.Config.GC.Interval, api.GCJobKind, struct{}{}) })
+	if a.Config.Blob.Checksums.Enabled {
+		wg.Go(func() {
+			a.Queue.Schedule(bgCtx, "blob-checksums", a.Config.Blob.Checksums.Interval, checksumsJobKind, struct{}{})
+		})
+	}
 	wg.Go(func() { a.Queue.Schedule(bgCtx, "jobs-prune", 24*time.Hour, pruneJobKind, struct{}{}) })
 	if a.directory != nil {
 		wg.Go(func() { a.Queue.Schedule(bgCtx, "ldap-sync", time.Hour, ldapSyncJobKind, struct{}{}) })
