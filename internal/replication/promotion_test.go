@@ -133,3 +133,34 @@ func TestConvergeCheckAfterPromotion(t *testing.T) {
 		t.Errorf("the new home's write: %v", err)
 	}
 }
+
+// TestConcurrentResolutions: resolutions of two entries of one path, each of which updates the other's row, are
+// ordered by the path's lock: one wins and the other finds its entry resolved (409), and neither deadlocks.
+func TestConcurrentResolutions(t *testing.T) {
+	e := newEnv(t)
+	r := e.replicaRepo("mirror")
+	for i := range 20 {
+		path := "p" + strings.Repeat("x", i) + ".txt"
+		var a, b int64
+		if err := e.pool.QueryRow(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, home_digest)
+			VALUES ($1, $2, 'held', 'sha256:aa') RETURNING id`, r.ID, path).Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.pool.QueryRow(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, home_digest)
+			VALUES ($1, $2, 'in_release', 'sha256:bb') RETURNING id`, r.ID, path).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		errs := make(chan error, 2)
+		for _, id := range []int64{a, b} {
+			go func() {
+				_, err := e.svc.ResolveDivergence(ctx, id, ResolveReplica, "admin", "192.0.2.1")
+				errs <- err
+			}()
+		}
+		for range 2 {
+			if err := <-errs; err != nil && !errors.Is(err, httpx.ErrConflict) {
+				t.Fatalf("concurrent resolutions of %s: %v", path, err)
+			}
+		}
+	}
+}
