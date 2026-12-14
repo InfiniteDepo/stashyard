@@ -383,7 +383,7 @@ func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, err)
 		return
 	}
-	h.updateUser(w, r, c, id, in)
+	h.updateUser(w, r, c, id, func(*iam.User) (iam.SCIMUser, error) { return in, nil })
 }
 
 func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, c *call) {
@@ -402,26 +402,20 @@ func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, err)
 		return
 	}
-	u, err := h.opts.Store.SCIMGetUser(r.Context(), c.scope, id)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	in := userOf(u)
-	if err := patchUser(&in, ops); err != nil {
-		h.fail(w, err)
-		return
-	}
-	h.updateUser(w, r, c, id, in)
+	// The PATCH applies to the user as they are in the transaction that saves it: concurrent PATCHes do not undo
+	// each other.
+	h.updateUser(w, r, c, id, func(u *iam.User) (iam.SCIMUser, error) {
+		in := userOf(u)
+		err := patchUser(&in, ops)
+		return in, err
+	})
 }
 
-func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, c *call, id int64, in iam.SCIMUser) {
+func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, c *call, id int64,
+	patch func(*iam.User) (iam.SCIMUser, error)) {
 	ctx := r.Context()
-	var groups []int64
-	if in.Active != nil && !*in.Active {
-		groups, _ = h.opts.Store.GroupIDs(ctx, id)
-	}
-	res, err := h.opts.Store.SCIMReplaceUser(ctx, c.scope, id, in)
+	groups, _ := h.opts.Store.GroupIDs(ctx, id) // for the orphan check if this disables the user
+	res, err := h.opts.Store.SCIMPatchUser(ctx, c.scope, id, patch)
 	if err != nil {
 		h.fail(w, err)
 		return

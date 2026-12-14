@@ -512,31 +512,39 @@ func (s *Store) SCIMListUsers(ctx context.Context, sc SCIMScope, conds []SCIMCon
 	return out, total, rows.Err()
 }
 
-// SCIMReplaceUser serves a SCIM PUT (and PATCH, applied to the current attributes) of a user the provider
-// manages. A new userName must not match another user of the provider; a user whose username is their userName is
-// renamed with it.
+// SCIMReplaceUser serves a SCIM PUT of a user the provider manages. A new userName must not match another user of
+// the provider; a user whose username is their userName is renamed with it.
 func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in SCIMUser) (*SCIMResult, error) {
-	key, err := in.validate()
-	if err != nil {
-		return nil, err
-	}
+	return s.SCIMPatchUser(ctx, sc, id, func(*User) (SCIMUser, error) { return in, nil })
+}
+
+// SCIMPatchUser serves a SCIM PATCH of a user the provider manages, as SCIMReplaceUser does with the attributes
+// patch returns. patch gets the user as they are, read and locked in the transaction that applies its result, so
+// concurrent PATCHes of one user apply one after the other and none undoes another.
+func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch func(cur *User) (SCIMUser, error)) (*SCIMResult, error) {
 	res := &SCIMResult{}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
 		if id, err = scimUserID(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := lockSCIMMatch(ctx, tx, sc.Source, key, in.ExternalID); err != nil {
-			return err
-		}
-		var username, oldKey string
-		err := tx.QueryRow(ctx, `SELECT username, coalesce(idp_user_name, '') FROM users
-			WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL FOR UPDATE`, id, sc.Provider).Scan(&username, &oldKey)
-		if errors.Is(err, pgx.ErrNoRows) {
+		cur, err := scanUser(tx.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2 FOR UPDATE OF u",
+			sc.Provider, id))
+		if errors.Is(err, ErrNotFound) {
 			return errSCIMNotFound
 		}
 		if err != nil {
 			return err
 		}
+		in, err := patch(cur)
+		if err != nil {
+			return err
+		}
+		key, err := in.validate()
+		if err != nil {
+			return err
+		}
+		username, oldKey := cur.Username, cur.idpUserName
 		if key != oldKey {
 			var other string
 			err := tx.QueryRow(ctx, `SELECT username FROM users WHERE kind = 'user' AND source = $1 AND id <> $2
@@ -557,9 +565,13 @@ func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in 
 				}
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE users SET scim_user_name = $2, scim_external_id = nullif($3, ''), idp_user_name = $4,
+		_, err = tx.Exec(ctx, `UPDATE users SET scim_user_name = $2, scim_external_id = nullif($3, ''), idp_user_name = $4,
 			display_name = $5, email = $6, updated_at = now() WHERE id = $1`,
-			id, in.UserName, in.ExternalID, key, in.DisplayName, in.Email); err != nil {
+			id, in.UserName, in.ExternalID, key, in.DisplayName, in.Email)
+		if isUniqueViolation(err) {
+			return scimConflict("userName %q matches another user of this provider", in.UserName)
+		}
+		if err != nil {
 			return err
 		}
 		if in.Active != nil {

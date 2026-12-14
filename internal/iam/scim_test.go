@@ -322,6 +322,44 @@ func TestSCIMDuplicateMembers(t *testing.T) {
 	}
 }
 
+// TestSCIMConcurrentPatches: PATCHes of different attributes of one user, at the same time, both apply: each
+// patches the user as the other left them.
+func TestSCIMConcurrentPatches(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "pia@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(f func(*iam.SCIMUser)) func(*iam.User) (iam.SCIMUser, error) {
+		return func(u *iam.User) (iam.SCIMUser, error) {
+			in := iam.SCIMUser{UserName: u.SCIM.UserName, ExternalID: u.SCIM.ExternalID, DisplayName: u.DisplayName,
+				Email: u.Email}
+			time.Sleep(100 * time.Millisecond) // both have read the user, if reads are not serialized
+			f(&in)
+			return in, nil
+		}
+	}
+	errs := make(chan error, 2)
+	go func() {
+		_, err := s.SCIMPatchUser(ctx, entra, res.User.ID, set(func(in *iam.SCIMUser) { in.DisplayName = "Pia" }))
+		errs <- err
+	}()
+	go func() {
+		_, err := s.SCIMPatchUser(ctx, entra, res.User.ID, set(func(in *iam.SCIMUser) { in.Email = "pia@example.org" }))
+		errs <- err
+	}()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := s.GetUserByID(ctx, res.User.ID)
+	if err != nil || u.DisplayName != "Pia" || u.Email != "pia@example.org" {
+		t.Errorf("after two concurrent PATCHes: %q %q %v", u.DisplayName, u.Email, err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {
