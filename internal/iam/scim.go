@@ -341,10 +341,7 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 		return nil, err
 	}
 	// A merge may have taken the user since: return the account they are now.
-	if id, err = scimUserID(ctx, s.pool, id); err != nil {
-		return nil, err
-	}
-	res.User, err = s.GetUserByID(ctx, id)
+	res.User, err = s.scimUserNow(ctx, id, "")
 	return res, err
 }
 
@@ -561,13 +558,24 @@ func (s *Store) ResolveSCIMUserID(ctx context.Context, id int64) (int64, error) 
 	return scimUserID(ctx, s.pool, id)
 }
 
+// scimUserRead is a test hook: it runs before scimUserNow reads a user, where a merge that commits meanwhile is seen.
+var scimUserRead func()
+
+// scimUserNow reads the user a SCIM id names now: itself, or the user it was merged into (mergeSCIMUser), with the
+// conditions of where (on u; the SCIM id is $1, its other arguments follow). The id is resolved in the statement
+// that reads the user, so both see one snapshot: resolved by a statement of its own, a merge committing between the
+// two would leave the read with the id of the user it deleted, and a live user would be "not found".
+func (s *Store) scimUserNow(ctx context.Context, scimID int64, where string, args ...any) (*User, error) {
+	if scimUserRead != nil {
+		scimUserRead()
+	}
+	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+`WHERE u.id = coalesce(
+		(SELECT a.user_id FROM scim_user_aliases a WHERE a.old_id = $1), $1)`+where, append([]any{scimID}, args...)...))
+}
+
 // SCIMGetUser returns a user the provider manages by id (the SCIM id).
 func (s *Store) SCIMGetUser(ctx context.Context, sc SCIMScope, id int64) (*User, error) {
-	id, err := scimUserID(ctx, s.pool, id)
-	if err != nil {
-		return nil, err
-	}
-	u, err := scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2", sc.Provider, id))
+	u, err := s.scimUserNow(ctx, id, " AND u.scim_provider = $2 AND u.scim_deleted_at IS NULL", sc.Provider)
 	if errors.Is(err, ErrNotFound) {
 		return nil, errSCIMNotFound
 	}
@@ -760,10 +768,7 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, p
 		return nil, err
 	}
 	// A merge may have taken the user since: return the account they are now.
-	if id, err = scimUserID(ctx, s.pool, id); err != nil {
-		return nil, err
-	}
-	res.User, err = s.GetUserByID(ctx, id)
+	res.User, err = s.scimUserNow(ctx, id, "")
 	return res, err
 }
 
@@ -809,10 +814,7 @@ func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, scimID int64) 
 		return nil, err
 	}
 	// A merge may have taken the user since: return the account they are now.
-	if id, err = scimUserID(ctx, s.pool, id); err != nil {
-		return nil, err
-	}
-	res.User, err = s.GetUserByID(ctx, id)
+	res.User, err = s.scimUserNow(ctx, id, "")
 	return res, err
 }
 

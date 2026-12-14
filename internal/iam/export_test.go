@@ -7,3 +7,6 @@ func (s *Store) ClearPolicy() { s.clearPolicy() }
 
 // SetPolicyHook runs fn after the policy snapshot is loaded and before it is cached.
 func SetPolicyHook(fn func()) { policyLoaded = fn }
+
+// SetSCIMUserReadHook runs fn before a SCIM user is read by their SCIM id, outside a transaction.
+func SetSCIMUserReadHook(fn func()) { scimUserRead = fn }
