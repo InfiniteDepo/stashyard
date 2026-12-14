@@ -878,6 +878,76 @@ func TestSCIMRequestsRacingAMerge(t *testing.T) {
 	}
 }
 
+// TestAdminGroupUpdateRacingAMerge: an admin's update of a group that names a provisioned user as a manual member,
+// racing the merge of that user into an existing account, either names a user that no longer exists (a 400: the
+// merge committed before the update looked it up) or reaches the account; it never fails on the memberships'
+// foreign key or deadlocks, as it locks its members before the group, as the SCIM path does. In every other round the
+// provisioned user is already a member, so the merge moves that membership into the group during the update.
+func TestAdminGroupUpdateRacingAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "admin-racers"}); err != nil {
+		t.Fatal(err)
+	}
+	var reached, gone int
+	for round := range 100 {
+		oid := fmt.Sprintf("obj-a%d", round)
+		acct, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-a" + strconv.Itoa(round),
+			Username: fmt.Sprintf("admracer%d", round), SubjectIDs: []string{"pairwise-a" + strconv.Itoa(round), oid}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		userName := fmt.Sprintf("admracer%d@example.com", round)
+		ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: userName})
+		if err != nil || !ghost.Created {
+			t.Fatalf("round %d: %+v %v", round, ghost, err)
+		}
+		if round%2 == 0 {
+			// Already a member: the merge then moves the membership into the group while the update runs.
+			if _, err := s.UpdateGroup(ctx, "admin-racers", &iam.Group{Members: []string{ghost.User.Username}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var (
+			mergeErr, updErr error
+			wg               sync.WaitGroup
+		)
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, mergeErr = s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: userName, ExternalID: oid})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, updErr = s.UpdateGroup(ctx, "admin-racers", &iam.Group{Description: fmt.Sprintf("round %d", round),
+				Members: []string{ghost.User.Username}})
+		}()
+		close(start)
+		wg.Wait()
+		if mergeErr != nil {
+			t.Fatalf("round %d: merge: %v", round, mergeErr)
+		}
+		if updErr != nil {
+			if !errors.Is(updErr, iam.ErrInvalid) || !strings.Contains(updErr.Error(), "does not exist") {
+				t.Fatalf("round %d: group update: %v", round, updErr)
+			}
+			gone++
+			continue
+		}
+		var member bool
+		if err := s.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM group_members m JOIN groups g ON g.id = m.group_id
+			WHERE g.name = 'admin-racers' AND m.user_id = $1 AND 'local' = ANY(m.sources))`, acct.ID).Scan(&member); err != nil || !member {
+			t.Fatalf("round %d: the account is not a manual member of the group (%v)", round, err)
+		}
+		reached++
+	}
+	t.Logf("%d updates reached the account, %d found the provisioned user gone", reached, gone)
+}
+
 // TestSCIMGroupUpdateDuringAMerge: a SCIM group change does not wait for a merge in flight that is moving
 // memberships into the group (which holds the group FOR KEY SHARE, through the foreign key): it locks the group FOR
 // NO KEY UPDATE. FOR UPDATE would wait, and could deadlock with that merge.

@@ -101,7 +101,11 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (*Group, error) {
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `INSERT INTO groups (name, description, external_names, token_max_lifetime, token_default_lifetime)
+		members, err := lockMembers(ctx, tx, g.Members)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO groups (name, description, external_names, token_max_lifetime, token_default_lifetime)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id`, g.Name, g.Description, g.ExternalNames, interval(g.TokenMaxLifetime),
 			interval(g.TokenDefaultLifetime)).Scan(&g.ID)
 		if isUniqueViolation(err) {
@@ -110,7 +114,7 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (*Group, error) {
 		if err != nil {
 			return err
 		}
-		if err := setMembers(ctx, tx, g.ID, g.Members); err != nil {
+		if err := setMembers(ctx, tx, g.ID, members); err != nil {
 			return err
 		}
 		if g.SCIM != nil {
@@ -126,25 +130,45 @@ func (s *Store) CreateGroup(ctx context.Context, g *Group) (*Group, error) {
 	return s.GetGroup(ctx, g.Name)
 }
 
-func setMembers(ctx context.Context, tx pgx.Tx, groupID int64, members []string) error {
+// lockMembers resolves the usernames of a group's manual members to user ids and locks those users FOR KEY SHARE
+// until the end of tx (lockSCIMMembers), so none of them is merged away (deleted) before their memberships are
+// written: a user merged away while this waited resolves to the user they were merged into. The caller takes this
+// before it locks the group, as a merge holds the user it deletes, then the group (its memberships move).
+func lockMembers(ctx context.Context, tx pgx.Tx, members []string) ([]int64, error) {
 	ids := make([]int64, 0, len(members))
 	for _, m := range members {
 		var uid int64
 		err := tx.QueryRow(ctx, "SELECT id FROM users WHERE username = $1", strings.ToLower(m)).Scan(&uid)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return invalid("user %q does not exist", m)
+			return nil, invalid("user %q does not exist", m)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ids = append(ids, uid)
 	}
+	ch := SCIMGroupChange{Add: ids}
+	if err := lockSCIMMembers(ctx, tx, &ch); err != nil {
+		return nil, err
+	}
+	return ch.Add, nil
+}
+
+// errMemberChanged is the error of a membership write that names a user deleted since lockMembers resolved them.
+var errMemberChanged = fmt.Errorf("a member changed while the group was saved; reload and retry: %w", ErrInUse)
+
+// setMembers makes ids the group's manual members. The caller holds lockMembers.
+func setMembers(ctx context.Context, tx pgx.Tx, groupID int64, ids []int64) error {
 	if err := removeSource(ctx, tx, "group_id", groupID, SourceLocal, "AND NOT (user_id = ANY($3))", ids); err != nil {
 		return err
 	}
 	for _, uid := range ids {
-		if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local}')
-			ON CONFLICT (group_id, user_id) DO UPDATE SET sources = `+addSource("$3"), groupID, uid, SourceLocal); err != nil {
+		_, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{local}')
+			ON CONFLICT (group_id, user_id) DO UPDATE SET sources = `+addSource("$3"), groupID, uid, SourceLocal)
+		if isForeignKeyViolation(err) {
+			return errMemberChanged
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -228,13 +252,20 @@ func (s *Store) UpdateGroup(ctx context.Context, name string, g *Group) (*Group,
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The members first, then the group, as a merge locks them (SCIMUpdateGroup). The group is locked FOR NO KEY
+		// UPDATE, which a merge's move of memberships into it (the foreign key's KEY SHARE) does not wait for, and
+		// its members are written before linkGroup may update its key columns.
+		members, err := lockMembers(ctx, tx, g.Members)
+		if err != nil {
+			return err
+		}
 		var (
 			desc     string
 			created  bool
 			provider *string
 		)
-		err := tx.QueryRow(ctx, "SELECT id, description, scim_created, scim_provider FROM groups WHERE name = $1 FOR UPDATE",
-			name).Scan(&g.ID, &desc, &created, &provider)
+		err = tx.QueryRow(ctx, `SELECT id, description, scim_created, scim_provider FROM groups WHERE name = $1
+			FOR NO KEY UPDATE`, name).Scan(&g.ID, &desc, &created, &provider)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("group %w", ErrNotFound)
 		}
@@ -249,7 +280,7 @@ func (s *Store) UpdateGroup(ctx context.Context, name string, g *Group) (*Group,
 			g.ExternalNames, interval(g.TokenMaxLifetime), interval(g.TokenDefaultLifetime)); err != nil {
 			return err
 		}
-		if err := setMembers(ctx, tx, g.ID, g.Members); err != nil {
+		if err := setMembers(ctx, tx, g.ID, members); err != nil {
 			return err
 		}
 		if g.SCIM != nil {
