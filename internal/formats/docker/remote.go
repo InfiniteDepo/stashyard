@@ -48,8 +48,8 @@ func (h *handler) upstreamFor(ctx context.Context, rp *repo.Repository, image st
 	u.Host, upImage = registryImage(u.Host, image)
 	password := ""
 	if sealed := cfg.SealedPassword(); sealed != "" {
-		if password, err = h.svc.Repos.Box().Open(sealed); err != nil {
-			return nil, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
+		if password, err = h.svc.Repos.OpenPassword(sealed); err != nil {
+			return nil, fmt.Errorf("upstream password for %s: %w", rp.Name, err)
 		}
 	}
 	username := cfg.Username

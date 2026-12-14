@@ -55,6 +55,31 @@ func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown 
 // Box returns the secret box used for upstream credentials.
 func (s *Store) Box() *secret.Box { return s.box }
 
+// Errors opening a remote's stored password. They are fixed text: neither the stored value nor the error opening it
+// (which may quote part of the value) is ever wrapped, so nothing derived from a password reaches a log or a client.
+var (
+	ErrPasswordNoKey = errors.New("the remote's password cannot be decrypted: no master key is configured " +
+		"(secrets.key, STASHYARD_SECRETS_KEY)")
+	ErrPasswordUnknownKey = errors.New("the remote's password was sealed with a master key that is not configured; " +
+		"add that key to secrets.previousKeys (STASHYARD_SECRETS_PREVIOUS_KEYS)")
+	ErrPasswordUndecryptable = errors.New("the remote's password does not decrypt with the configured master keys")
+)
+
+// OpenPassword returns the plain text of a remote's sealed password (RemoteConfig.SealedPassword). Its errors are
+// ErrPasswordNoKey, ErrPasswordUnknownKey and ErrPasswordUndecryptable, never the underlying error.
+func (s *Store) OpenPassword(sealed string) (string, error) {
+	password, err := s.box.Open(sealed)
+	switch {
+	case err == nil:
+		return password, nil
+	case errors.Is(err, secret.ErrNoKey):
+		return "", ErrPasswordNoKey
+	case errors.Is(err, secret.ErrUnknownKey):
+		return "", ErrPasswordUnknownKey
+	}
+	return "", ErrPasswordUndecryptable
+}
+
 // Get returns a repository by name.
 // The first repository a request gets is the one it addresses, for the request metrics.
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {

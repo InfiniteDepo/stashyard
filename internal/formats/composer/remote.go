@@ -45,8 +45,8 @@ func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
-		if up.Password, err = h.svc.Repos.Box().Open(sealed); err != nil {
-			return up, fmt.Errorf("decrypt upstream password for %s: %w", rp.Name, err)
+		if up.Password, err = h.svc.Repos.OpenPassword(sealed); err != nil {
+			return up, fmt.Errorf("upstream password for %s: %w", rp.Name, err)
 		}
 	}
 	return up, nil
@@ -363,7 +363,7 @@ func (h *handler) token(ctx context.Context, rp *repo.Repository) (string, error
 	if err != nil {
 		return "", err
 	}
-	return h.svc.Repos.Box().Open(string(b))
+	return h.svc.Repos.OpenPassword(string(b))
 }
 
 // githubToken stores (PUT, the token as the body) or removes (DELETE) a remote's GitHub token, which raises
