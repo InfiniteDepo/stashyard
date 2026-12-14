@@ -49,6 +49,7 @@ func TestReadableSteps(t *testing.T) {
 		"secret":              "no-such-repo", // by name
 		"Secret-Local":        "Gone-Local",   // by alias (one naming a repository since deleted)
 		"hidden-mirror-cache": "ghost-cache",  // by a remote's cache name
+		"hidden-mirror":       "UPPER",        // a key that is no valid name
 	} {
 		if hs, ms := trace(hidden), trace(missing); hs != ms || !slices.Contains(strings.Split(hs, ","), "allowed") {
 			t.Errorf("%s takes %q, %s takes %q: want the same steps, a permission check included", hidden, hs, missing, ms)

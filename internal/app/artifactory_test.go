@@ -301,7 +301,8 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 	}
 	// Each hidden key, and keys that name nothing (a missing name, alias and cache, an invalid name).
 	hidden := []string{"secret", "Secret-Local", "hidden-mirror", "hidden-mirror-cache"}
-	missing := []string{"no-such-repo", "No-Such-Local", "ghost-cache", "secret-cache", "UPPER"}
+	missing := []string{"no-such-repo", "No-Such-Local", "ghost-cache", "secret-cache", "UPPER", strings.Repeat("x", 4000),
+		strings.Repeat("y", 4000) + "-cache"}
 	for name, hdr := range callers {
 		ref := do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, hdr)
 		want := http.StatusNotFound
@@ -354,6 +355,15 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 	}
 	if n := repos.Loads() - before; n != 0 {
 		t.Errorf("looking up names seen before read the database %d times, want none", n)
+	}
+	// Probing names keeps nothing: the store holds the names of the repositories, and no more.
+	nameLoads := repos.NameLoads()
+	for i := range 200 {
+		do(t, "GET", w.url+"/artifactory/api/repositories/"+fmt.Sprintf("probe-%d-%s", i, strings.Repeat("z", 50)), nil, bearerOf(w.dana))
+		do(t, "GET", w.url+"/api/v1/repositories/"+fmt.Sprintf("probe-%d", i), nil, bearerOf(w.dana))
+	}
+	if n, nl := repos.Loads()-before, repos.NameLoads()-nameLoads; n != 0 || nl != 0 {
+		t.Errorf("probing 400 missing names read %d definitions and %d name sets, want none", n, nl)
 	}
 
 	// Names of hidden repositories do not show through the ones the caller may read: a virtual's members and

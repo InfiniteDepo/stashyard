@@ -110,6 +110,12 @@ paths blindly.
 | `GET`/`HEAD /artifactory/api/repositories[?type=&packageType=&limit=&offset=]` | The repositories the caller can read: `key`, `type` (`LOCAL`, `REMOTE`, `VIRTUAL`), `description`, `url` (the repository's address under `/artifactory/`) and `packageType`. |
 | `GET`/`HEAD /artifactory/api/repositories/<key>` | `key`, `rclass`, `packageType`, `description`, the upstream `url` of a remote (without credentials or query), and a virtual's `repositories` and `defaultDeploymentRepo` (only those the caller can read). Never credentials or other secrets. |
 
+A remote's upstream is recognised as a repository of this server only when its host is the host of
+`server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
+IP address) shows its upstream `url` to anyone who can read the remote, including the name of the repository it
+points at, even one the caller cannot read. Point such remotes at the public URL, or give their readers access to
+the repository behind them.
+
 Package types follow the JFrog CLI's names: `apt` is `debian`, `apk` is `alpine` and `rubygems` is `gems`; Maven
 repositories also match `packageType=gradle`. `ansible`, `huggingface` and `pub` report
 their own names.
