@@ -64,35 +64,45 @@ func (s *Services) RefuseUnchecked(rp *repo.Repository) bool {
 // Recordable reports whether what a download derives from a stored artifact (a package URL, checksums) may be
 // recorded with it. A replica's artifacts are written by replication alone, as copies of its home's (ADR 0018): what
 // the home derives reaches the replica with the artifact, and a write here would differ from the home and be undone
-// by the next pull. When the repository holding the artifact cannot be read, nothing is recorded.
+// by the next pull. Neither are a fenced home's (being moved to another site): it accepts no change. When the
+// repository holding the artifact cannot be read, nothing is recorded.
 func (s *Services) Recordable(ctx context.Context, a *artifact.Artifact) bool {
-	lookup := s.isReplica
+	lookup := s.repository
 	if lookup == nil {
 		if s.Repos == nil {
 			return true
 		}
-		lookup = func(ctx context.Context, id int64) (bool, error) {
-			rp, err := s.Repos.GetByID(ctx, id)
-			return err == nil && rp.IsReplica(), err
-		}
+		lookup = s.Repos.GetByID
 	}
 	m := s.memoize()
 	key := strconv.FormatInt(a.RepositoryID, 10)
-	if replica, ok := m.replica.Get(key); ok {
-		return !replica
+	if not, ok := m.unrecordable.Get(key); ok {
+		return !not
 	}
-	replica, err := lookup(ctx, a.RepositoryID)
+	rp, err := lookup(ctx, a.RepositoryID)
 	if err != nil {
 		return false
 	}
-	m.replica.Set(key, replica)
-	return !replica
+	not := rp.IsReplica() || rp.Fenced()
+	m.unrecordable.Set(key, not)
+	return !not
 }
 
-// KnownPURL returns a with the package URL derived for it before (SetPURL), if it is a replica's artifact whose
-// package URL was not recorded, and the one derived then still fits distro (PURLStale): a download then neither
-// reads the package again nor looks its repository up.
-func (s *Services) KnownPURL(a *artifact.Artifact, distro string) (*artifact.Artifact, bool) {
+// ForgetRepositories drops what Recordable and KnownPURL remember: a repository changed (promoted, demoted, fenced or
+// unfenced) on some node. The application calls it on every repository change notification.
+func (s *Services) ForgetRepositories() {
+	m := s.memoize()
+	m.unrecordable.Clear()
+	m.purls.Clear()
+}
+
+// KnownPURL returns a with the package URL derived for it before (SetPURL), if its package URL is not recorded (a
+// replica's artifact, or a fenced home's) and the one derived then still fits distro (PURLStale): a download then
+// does not read the package again.
+func (s *Services) KnownPURL(ctx context.Context, a *artifact.Artifact, distro string) (*artifact.Artifact, bool) {
+	if s.Recordable(ctx, a) {
+		return nil, false
+	}
 	purl, ok := s.memoize().purls.Get(purlKey(a))
 	if !ok || PURLStale(purl, distro) {
 		return nil, false
@@ -102,23 +112,23 @@ func (s *Services) KnownPURL(a *artifact.Artifact, distro string) (*artifact.Art
 	return &c, true
 }
 
-// memoTTL bounds how long Recordable trusts what it found, like the repository cache: a replica promoted meanwhile
-// records again after it. memoMax bounds the package URLs remembered.
+// memoTTL bounds how long Recordable trusts what it found, if a change notification is missed. memoMax bounds the
+// package URLs remembered.
 const (
 	memoTTL = 30 * time.Second
 	memoMax = 10000
 )
 
 type recordMemo struct {
-	replica *cache.Cache[bool]   // by repository id
-	purls   *cache.Cache[string] // by repository id, path and digest
+	unrecordable *cache.Cache[bool]   // by repository id
+	purls        *cache.Cache[string] // by repository id, path and digest
 }
 
 func (s *Services) memoize() *recordMemo {
 	s.memoMu.Lock()
 	defer s.memoMu.Unlock()
 	if s.memo == nil {
-		s.memo = &recordMemo{replica: cache.New[bool](memoTTL), purls: cache.New[string](5 * time.Minute)}
+		s.memo = &recordMemo{unrecordable: cache.New[bool](memoTTL), purls: cache.New[string](5 * time.Minute)}
 	}
 	return s.memo
 }

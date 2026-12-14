@@ -479,11 +479,13 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Audit: a.Audit, ClientIP: a.Auth.ClientIP, Logger: log}).Register(a.Server.Mux())
 	a.Replication.Register(a.Server.Mux())
 	portal.Register(a.Server.Mux())
-	format.Mount(a.Server.Mux(), &format.Services{
+	services := &format.Services{
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
 		Gate: a.Vuln, Log: log, PublicURL: cfg.Server.PublicURL, TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
 		Pool: a.Pool, MaxLFSObjectSize: cfg.Remote.MaxLFSObjectSize,
-	})
+	}
+	a.Bus.Subscribe(repo.Topic, func(string) { services.ForgetRepositories() })
+	format.Mount(a.Server.Mux(), services)
 	if cfg.Apply.File != "" {
 		if err := a.applyFile(ctx, applier, cfg.Apply.File); err != nil {
 			return nil, err

@@ -52,8 +52,8 @@ type Services struct {
 	// repository up and read the package again.
 	memoMu sync.Mutex
 	memo   *recordMemo
-	// isReplica, if set (tests), replaces the repository lookup of Recordable.
-	isReplica func(ctx context.Context, repoID int64) (bool, error)
+	// repository, if set (tests), replaces the repository lookup of Recordable.
+	repository func(ctx context.Context, repoID int64) (*repo.Repository, error)
 }
 
 // Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm
