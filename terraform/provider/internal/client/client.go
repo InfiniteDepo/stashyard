@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package client is the provider's Stashyard API client. The request and response models in stashyard.gen.go are
+// Package client is the provider's Stashyard API client. The request and response models in internal/apimodel are
 // generated from api/openapi.yaml (scripts/generate.sh); this file is the transport: authentication, retries on
-// 429 and 503, and errors that carry the server's request ID.
+// 429 (and 503 for requests that are safe to repeat), and errors that carry the server's request ID.
 package client
 
 import (
@@ -38,7 +38,7 @@ type Options struct {
 	InsecureSkipVerify bool
 	// Timeout bounds each HTTP request (each attempt).
 	Timeout time.Duration
-	// MaxRetries is how many times a request answered with 429 or 503, or failed to connect, is retried.
+	// MaxRetries is how many times a request is retried: see Do for which answers are.
 	MaxRetries int
 	// UserAgent is sent with every request.
 	UserAgent string
@@ -149,7 +149,11 @@ func IsNotFound(err error) bool {
 }
 
 // Do sends a request with in as its JSON body (unless nil) and decodes the JSON answer into out (unless nil).
-// Answers 429 and 503, and requests that could not connect, are retried with a backoff that honours Retry-After.
+// Answers 429 are retried for every method, with a backoff that honours Retry-After: the server
+// refused the request before doing anything. Answers 503, and requests that could not connect,
+// are retried only for methods that are safe to repeat: during a database failover the server
+// can answer 503 after a create has committed, and repeating a POST would create a second token
+// or fail with a conflict.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, in, out any) error {
 	var body []byte
 	if in != nil {
@@ -180,13 +184,13 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		var wait time.Duration
 		retry := false
 		if err != nil {
-			// Connection errors are retried only for requests that are safe to repeat.
-			retry = method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete
+			retry = idempotent(method)
 			if !retry || attempt >= c.maxRetries || ctx.Err() != nil {
 				return fmt.Errorf("%s %s: %w", method, path, err)
 			}
 		} else {
-			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			if resp.StatusCode == http.StatusTooManyRequests ||
+				resp.StatusCode == http.StatusServiceUnavailable && idempotent(method) {
 				retry = attempt < c.maxRetries
 				wait = retryAfter(resp.Header.Get("Retry-After"))
 			}
@@ -206,6 +210,16 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			return err
 		}
 	}
+}
+
+// idempotent reports whether a request with method can be repeated without changing the result.
+// PATCH qualifies here: every PATCH in the API sets fields to the given values.
+func idempotent(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
 }
 
 // backoff is the wait before retry attempt+1 without a Retry-After: 1s, 2s, 4s... with jitter.

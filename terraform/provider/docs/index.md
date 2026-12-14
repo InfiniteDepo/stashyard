@@ -59,8 +59,10 @@ OpenTofu reads the same block; use `registry.opentofu.org/infinitedepo/stashyard
 
 ## Retries and errors
 
-Requests answered with `429` or `503` (a rate limit, or a database failover) are retried with a backoff that honours
-`Retry-After`, up to `max_retries` times. Server errors carry no internal details: their message includes the
+Requests answered with `429` (a rate limit) are retried with a backoff that honours `Retry-After`, up to
+`max_retries` times. Answers `503` (a database failover) are retried for reads, updates and deletes but not for
+creates: the server can answer `503` after the object was saved, so a create that fails this way may have
+happened. Run `terraform apply` again; if it reports that the object exists, import it. Server errors carry no internal details: their message includes the
 request ID (also in the `X-Request-Id` header) to look up in the server log.
 
 ## Not covered yet
@@ -75,7 +77,7 @@ request ID (also in the `X-Request-Id` header) to look up in the server log.
 
 - `ca_cert_file` (String) A PEM file of CA certificates to trust besides the system's, for a server with a private CA.
 - `insecure_skip_verify` (Boolean) Skip TLS certificate verification. Off by default; for testing only.
-- `max_retries` (Number) How many times a request answered with 429 or 503 (honouring `Retry-After`), or one that could not connect, is retried. Default 5.
+- `max_retries` (Number) How many times a request answered with 429, or with 503 or no connection when it is not a create, is retried (honouring `Retry-After`). Default 5.
 - `password` (String, Sensitive) The password of `username`. Defaults to the `STASHYARD_PASSWORD` environment variable.
 - `timeout` (String) Timeout of each HTTP request, a Go duration such as `30s`. Default `60s`.
 - `token` (String, Sensitive) An API key (`sy_...`), sent as a bearer token. Defaults to the `STASHYARD_TOKEN` environment variable. Set `token`, or `username` and `password`.

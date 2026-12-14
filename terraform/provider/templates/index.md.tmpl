@@ -37,8 +37,10 @@ OpenTofu reads the same block; use `registry.opentofu.org/infinitedepo/stashyard
 
 ## Retries and errors
 
-Requests answered with `429` or `503` (a rate limit, or a database failover) are retried with a backoff that honours
-`Retry-After`, up to `max_retries` times. Server errors carry no internal details: their message includes the
+Requests answered with `429` (a rate limit) are retried with a backoff that honours `Retry-After`, up to
+`max_retries` times. Answers `503` (a database failover) are retried for reads, updates and deletes but not for
+creates: the server can answer `503` after the object was saved, so a create that fails this way may have
+happened. Run `terraform apply` again; if it reports that the object exists, import it. Server errors carry no internal details: their message includes the
 request ID (also in the `X-Request-Id` header) to look up in the server log.
 
 ## Not covered yet

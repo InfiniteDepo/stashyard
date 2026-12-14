@@ -11,7 +11,7 @@ tfplugindocs; the site's overview is [docs/terraform-provider.md](../../docs/ter
 | --- | --- |
 | `main.go` | The plugin binary. |
 | `internal/provider` | Provider, resources, data sources, and the mapping between their schemas and the API models. |
-| `internal/client` | The HTTP transport: authentication, retries on 429 and 503 (honouring `Retry-After`), errors with the request ID. |
+| `internal/client` | The HTTP transport: authentication, retries on 429, and on 503 for everything but creates (honouring `Retry-After`), errors with the request ID. |
 | `internal/apimodel` | API models generated from `api/openapi.yaml` by oapi-codegen (pinned in `scripts/generate.sh`). |
 | `examples/`, `templates/` | Examples and the index page template that tfplugindocs puts in `docs/`. |
 | `test/docker-compose.yml` | The stack the acceptance tests run against. |

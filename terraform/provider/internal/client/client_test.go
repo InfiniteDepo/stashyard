@@ -69,7 +69,7 @@ func TestRetriesResendTheBody(t *testing.T) {
 			t.Errorf("attempt %d: body %+v, %v", n.Load()+1, in, err)
 		}
 		if n.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
@@ -77,6 +77,38 @@ func TestRetriesResendTheBody(t *testing.T) {
 	}, Options{MaxRetries: 2})
 	if _, err := c.CreateGroup(context.Background(), &apimodel.Group{Name: "g1"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A 503 can come after a create has committed (database failover), so a POST is not repeated;
+// PUT, PATCH and DELETE are.
+func TestServiceUnavailableRetriesOnlyIdempotentRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(*Client) error
+		want int32
+	}{
+		{"POST", func(c *Client) error {
+			_, err := c.CreateGroup(context.Background(), &apimodel.Group{Name: "g1"})
+			return err
+		}, 1},
+		{"PUT", func(c *Client) error {
+			_, err := c.UpdateGroup(context.Background(), "g1", &apimodel.Group{Name: "g1"})
+			return err
+		}, 3},
+		{"DELETE", func(c *Client) error { return c.DeleteGroup(context.Background(), "g1") }, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n atomic.Int32
+			c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+				n.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}, Options{MaxRetries: 2})
+			var e *Error
+			if err := tc.call(c); !errors.As(err, &e) || e.Status != 503 || n.Load() != tc.want {
+				t.Fatalf("err %v after %d requests, want 503 after %d", err, n.Load(), tc.want)
+			}
+		})
 	}
 }
 

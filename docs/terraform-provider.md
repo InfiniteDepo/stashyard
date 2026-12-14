@@ -62,7 +62,8 @@ provider_installation {
   secret is in the state, marked sensitive.
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,
   are no change.
-- Requests answered with 429 or 503 are retried, honouring `Retry-After` (`max_retries`). Errors carry the server's
+- Requests answered with 429 are retried, honouring `Retry-After` (`max_retries`); 503 is retried for everything
+  but creates, which may have been saved before the answer. Errors carry the server's
   request ID, which finds the details in the server log.
 
 ## Not covered yet

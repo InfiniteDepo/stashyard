@@ -28,7 +28,7 @@ const (
 	EnvPassword = "STASHYARD_PASSWORD" //nolint:gosec // G101: the name of the variable, not a credential
 )
 
-// DefaultMaxRetries is how many times a request answered with 429 or 503 is retried by default.
+// DefaultMaxRetries is how many times a request answered with 429 (or 503, except creates) is retried by default.
 const DefaultMaxRetries = 5
 
 var _ provider.Provider = (*stashyardProvider)(nil)
@@ -96,7 +96,7 @@ func (p *stashyardProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 				Optional:            true,
 			},
 			"max_retries": schema.Int64Attribute{
-				MarkdownDescription: "How many times a request answered with 429 or 503 (honouring `Retry-After`), or one that could not connect, is retried. Default " + strconv.Itoa(DefaultMaxRetries) + ".",
+				MarkdownDescription: "How many times a request answered with 429, or with 503 or no connection when it is not a create, is retried (honouring `Retry-After`). Default " + strconv.Itoa(DefaultMaxRetries) + ".",
 				Optional:            true,
 			},
 		},
