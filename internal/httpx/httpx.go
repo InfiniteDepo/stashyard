@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -59,11 +60,16 @@ const Unavailable = "service temporarily unavailable; retry shortly"
 // RetryAfter is the Retry-After of a 503, in seconds: a failover takes seconds.
 const RetryAfter = "2"
 
+// RateLimited is the message of a 503 answered because the upstream of a remote repository rate limits Stashyard
+// for longer than the remote waits; Retry-After says when to come back.
+const RateLimited = "the upstream is rate limiting requests; retry later"
+
 // Message returns what a client is told about err, answered with status. Every error writer, including the formats'
 // own, must take its message from here, so that no error leaks internal details: database errors, file paths,
 // storage or upstream addresses and URLs, or Go types.
 //
-//   - A server error (500, 503) gets a fixed message, with err logged; a 503 also gets Retry-After.
+//   - A server error (500, 503) gets a fixed message, with err logged; a 503 also gets Retry-After (for an upstream
+//     rate limit, the time the upstream still asks for).
 //   - A message marked with Public is sent as is.
 //   - An upstream failure (remote.ErrUpstream, remote.ErrAuth) gets a fixed message: the chain holds upstream URLs,
 //     addresses, response details and credential errors. A file missing upstream is just "not found".
@@ -77,6 +83,13 @@ func Message(w http.ResponseWriter, log *slog.Logger, status int, err error) str
 		log.Error("request failed", "request_id", RequestID(w), "err", err)
 		return "internal error"
 	case http.StatusServiceUnavailable:
+		var rl *remote.RateLimitError
+		if errors.As(err, &rl) {
+			id := RequestID(w)
+			log.Warn("request failed: upstream rate limit", "request_id", id, "err", err)
+			w.Header().Set("Retry-After", strconv.Itoa(rl.RetryAfterSeconds()))
+			return RateLimited + " (request ID " + id + ")"
+		}
 		if db.Misconfigured(err) {
 			log.Error("request failed: cannot connect to the database (check its address, credentials and certificates)",
 				"request_id", RequestID(w), "err", err)
@@ -189,6 +202,8 @@ func Status(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, ErrMethod):
 		return http.StatusMethodNotAllowed
+	case errors.As(err, new(*remote.RateLimitError)): // clients back off on a 503 with Retry-After
+		return http.StatusServiceUnavailable
 	case errors.Is(err, remote.ErrUpstream), errors.Is(err, remote.ErrAuth):
 		return http.StatusBadGateway
 	case db.Unavailable(err): // a failover: clients and proxies retry a 503

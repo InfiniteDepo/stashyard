@@ -1841,7 +1841,7 @@ paths:
                   vulnerabilities: {$ref: "#/components/schemas/VulnDecision"}
         "404": {$ref: "#/components/responses/Error"}
         "502": {description: Upstream unavailable (remote repositories)}
-        "503": {description: The vulnerability gate could not decide; the download is refused}
+        "503": {description: "The vulnerability gate could not decide, so the download is refused; or the upstream of a remote repository rate limits it for longer than the remote's rateLimitWait. Retry-After says when to come back."}
     put:
       summary: Upload a file
       parameters:
@@ -1989,6 +1989,7 @@ components:
             offline: {type: boolean}
             metadataTTL: {type: string, example: 10m}
             timeout: {type: string, example: 30s}
+            rateLimitWait: {type: string, example: 2m, description: "How long a download keeps retrying an upstream that rate limits it (429 or 503, honouring Retry-After) before the client gets a 503 with Retry-After. Empty: the server's remote.rateLimitWait (2m by default)."}
             include: {type: array, items: {type: string}}
             exclude: {type: array, items: {type: string}}
             distribution: {type: string, example: "debian:12", description: "apt, apk and rpm only: the distribution release the repository's packages are for (debian:<release> such as 12 or bookworm, ubuntu:22.04, alpine:v3.18, rocky:9, almalinux:9, rhel:9, amzn:2023, sles:15.6, opensuse-leap:15.6). The vulnerability gate needs it to check them; apk packages under a release branch (v3.18/) are checked without it."}

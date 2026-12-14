@@ -38,7 +38,7 @@ type upstreamDoc struct {
 
 func (h *handler) upstream(rp *repo.Repository) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: cfg.FileHosts,
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RateLimitWait: cfg.RateLimitWait.Std(), RedirectHosts: cfg.FileHosts,
 		Header: http.Header{"Accept": {"application/json"}}}
 	if sealed := cfg.SealedPassword(); sealed != "" {
 		var err error
@@ -123,7 +123,7 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, name strin
 		}
 		return err
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, cached != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if cached != nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached packument", "repo", rp.Name, "package", name, "err", err)
 			return cached, nil

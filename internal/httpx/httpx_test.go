@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -54,6 +56,30 @@ func TestDatabaseUnavailable(t *testing.T) {
 		}
 		if want == http.StatusInternalServerError && strings.Contains(w.Body.String(), "192.0.2.10") {
 			t.Errorf("%v: the response names the database: %s", err, w.Body)
+		}
+	}
+}
+
+// TestUpstreamRateLimit: a fetch given up on an upstream's rate limit is a 503 with the Retry-After the upstream
+// still asks for (whole seconds, rounded up), so that clients back off too, and a fixed message: no upstream detail.
+func TestUpstreamRateLimit(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&remote.RateLimitError{RetryAfter: 90 * time.Second}, "90"},
+		{fmt.Errorf("https://registry.example.org/lib.jar?sig=s3cret: %w", &remote.RateLimitError{RetryAfter: 1500 * time.Millisecond}), "2"},
+		{&remote.RateLimitError{}, "1"},
+	} {
+		w := httptest.NewRecorder()
+		httpx.Error(w, slog.New(slog.DiscardHandler), c.err)
+		var body httpx.ErrorBody
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != c.want || !strings.HasPrefix(body.Error, httpx.RateLimited) {
+			t.Errorf("%v: %d, Retry-After %q, %q; want 503, %s and the fixed message", c.err, w.Code, w.Header().Get("Retry-After"), w.Body, c.want)
+		}
+		if strings.Contains(w.Body.String(), "example.org") || strings.Contains(w.Body.String(), "s3cret") {
+			t.Errorf("%v: the response leaks the upstream: %s", c.err, w.Body)
 		}
 	}
 }

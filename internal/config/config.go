@@ -405,6 +405,9 @@ type Remote struct {
 	Timeout      time.Duration `yaml:"timeout"`
 	StallTimeout time.Duration `yaml:"stallTimeout"`
 	Attempts     int           `yaml:"attempts"`
+	// RateLimitWait is how long a fetch keeps retrying an upstream that rate limits it (429 or 503) before the
+	// client gets a 503 with Retry-After; a remote's rateLimitWait overrides it.
+	RateLimitWait time.Duration `yaml:"rateLimitWait"`
 	// MaxLFSObjectSize caps one Git LFS object fetched from an upstream, in bytes (the batch API's sizes come from
 	// the upstream, so they are not trusted as a bound).
 	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
@@ -439,7 +442,8 @@ func Default() Config {
 			Lease: time.Minute},
 		Webhooks: Webhooks{Workers: 2, MaxAttempts: 10, Backoff: 10 * time.Second, MaxBackoff: time.Hour,
 			Timeout: 10 * time.Second, Lease: time.Minute, Retention: 30 * 24 * time.Hour},
-		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, MaxLFSObjectSize: 100 << 30},
+		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
+			MaxLFSObjectSize: 100 << 30},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
@@ -723,6 +727,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"GC_UPLOAD_GRACE":            &cfg.GC.UploadGrace,
 		"REMOTE_TIMEOUT":             &cfg.Remote.Timeout,
 		"REMOTE_STALL_TIMEOUT":       &cfg.Remote.StallTimeout,
+		"REMOTE_RATE_LIMIT_WAIT":     &cfg.Remote.RateLimitWait,
 		"SESSION_TTL":                &cfg.Auth.SessionTTL,
 		"OSV_REFRESH_INTERVAL":       &cfg.Vulnerabilities.OSV.RefreshInterval,
 		"TRIVY_TIMEOUT":              &cfg.Vulnerabilities.Trivy.Timeout,
@@ -861,8 +866,8 @@ func (c Config) Validate() error {
 	if _, err := c.Webhooks.RepositoryNetworks(); err != nil {
 		errs = append(errs, err)
 	}
-	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.Attempts < 1 {
-		errs = append(errs, errors.New("remote.timeout and remote.stallTimeout must be positive and remote.attempts at least 1"))
+	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.RateLimitWait <= 0 || c.Remote.Attempts < 1 {
+		errs = append(errs, errors.New("remote.timeout, remote.stallTimeout and remote.rateLimitWait must be positive and remote.attempts at least 1"))
 	}
 	if c.Remote.MaxLFSObjectSize <= 0 {
 		errs = append(errs, errors.New("remote.maxLFSObjectSize must be positive"))

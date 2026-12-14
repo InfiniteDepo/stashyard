@@ -189,8 +189,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	changeHooks := artifact.Hooks{a.Exports, a.Webhooks}
 	a.Artifacts.SetHook(changeHooks)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
-		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout, Logger: log,
-		Trace: cfg.Tracing,
+		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout,
+		RateLimitWait: cfg.Remote.RateLimitWait, Logger: log, Trace: cfg.Tracing,
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
 	a.Queue.Register(api.GCJobKind, a.runGC)

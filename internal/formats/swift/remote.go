@@ -59,7 +59,7 @@ func fileHosts(rp *repo.Repository) []string {
 
 func (h *handler) upstream(rp *repo.Repository, accept string) (remote.Upstream, error) {
 	cfg := rp.Remote
-	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RedirectHosts: fileHosts(rp)}
+	up := remote.Upstream{Label: rp.Name, Username: cfg.Username, Timeout: cfg.Timeout.Std(), RateLimitWait: cfg.RateLimitWait.Std(), RedirectHosts: fileHosts(rp)}
 	if accept != "" {
 		up.Header = http.Header{"Accept": {accept}}
 	}
@@ -170,7 +170,7 @@ func (h *handler) cachedDoc(ctx context.Context, rp *repo.Repository, p, link, a
 		_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/octet-stream", Overwrite: true})
 		return err
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, a != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if a == nil || errors.Is(err, remote.ErrNotFound) {
 			return nil, err
 		}
@@ -434,7 +434,7 @@ func (h *handler) remoteArchive(ctx context.Context, rp *repo.Repository, p pkg,
 		if !slices.Contains(fileHosts(rp), "codeload.github.com") {
 			return nil, fmt.Errorf("%w: archives on codeload.github.com are not fetched (remote.fileHosts)", remote.ErrUpstream)
 		}
-		up = remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RedirectHosts: fileHosts(rp)} // no credentials
+		up = remote.Upstream{Label: rp.Name, Timeout: rp.Remote.Timeout.Std(), RateLimitWait: rp.Remote.RateLimitWait.Std(), RedirectHosts: fileHosts(rp)} // no credentials
 		metadata, _ = json.Marshal(map[string]any{"repositoryURLs": []string{"https://github.com/" + p.path() + ".git"}})
 		pinned, err := h.svc.Artifacts.Get(ctx, rp.ID, pinPath(p, version))
 		switch {

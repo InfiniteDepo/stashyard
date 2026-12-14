@@ -70,6 +70,7 @@ export interface Repository {
     offline: boolean;
     metadataTTL?: string;
     timeout?: string;
+    rateLimitWait?: string;
     include?: string[];
     exclude?: string[];
     distribution?: string;

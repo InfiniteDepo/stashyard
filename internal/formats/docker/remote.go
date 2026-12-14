@@ -59,7 +59,7 @@ func (h *handler) upstreamFor(ctx context.Context, rp *repo.Repository, image st
 		username: username, password: password, plainHTTP: u.Scheme == "http", timeout: cfg.Timeout.Std(),
 		host: u.Host, fileHosts: cfg.FileHosts}
 	return &upstream{base: u.String(), image: upImage, conn: remote.Upstream{Label: rp.Name,
-		Timeout: cfg.Timeout.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}}, RedirectHosts: cfg.FileHosts,
+		Timeout: cfg.Timeout.Std(), RateLimitWait: cfg.RateLimitWait.Std(), Auth: auth, Header: http.Header{"Accept": {manifestAccept}}, RedirectHosts: cfg.FileHosts,
 	}}, nil
 }
 
@@ -119,9 +119,13 @@ func (h *handler) remoteManifest(ctx context.Context, rp *repo.Repository, image
 	fetch := func(ctx context.Context, conn db.Conn) error {
 		store := h.svc.Artifacts.With(conn)
 		if cached != nil && !isDigest {
-			if head, err := h.svc.Fetcher.Head(ctx, up.conn, up.url("manifests", ref)); err == nil && head.Digest == cached.Digest {
+			head, err := h.svc.Fetcher.Head(ctx, up.conn, up.url("manifests", ref))
+			if err == nil && head.Digest == cached.Digest {
 				// Unchanged upstream: refresh the tag's time so it is not checked again until the TTL passes.
 				return h.relink(ctx, store, rp.ID, cached)
+			}
+			if errors.Is(err, remote.ErrRateLimited) {
+				return err // the cached tag is served (no rate-limit wait for it)
 			}
 		}
 		body, resp, err := h.svc.Fetcher.Fetch(ctx, up.conn, up.url("manifests", ref), maxManifestSize)
@@ -163,7 +167,7 @@ func (h *handler) remoteManifest(ctx context.Context, rp *repo.Repository, image
 		h.svc.Log.Info("cached manifest from upstream", "repo", rp.Name, "image", image, "ref", ref, "digest", digest)
 		return nil
 	}
-	err = h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+path, done, fetch)
+	err = h.svc.Fetcher.Once(remote.Revalidating(ctx, cached != nil), rp.Name+"\x00"+path, done, fetch)
 	if err != nil {
 		if cached != nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached tag", "repo", rp.Name, "path", path, "err", err)

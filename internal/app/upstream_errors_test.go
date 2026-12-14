@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,16 +96,18 @@ func assertNotCached(t *testing.T, n *node, rp, path, page string) {
 }
 
 // TestMavenRemoteRateLimitPage: Maven Central rate-limits by answering 200 with a text page, for the jar and its
-// checksum files alike. Nothing is cached, the client gets a retryable 502, and once the upstream recovers the real
-// jar is served.
+// checksum files alike. Nothing is cached; a page the heuristic knows is retried like a 429 for the remote's
+// rate-limit wait and then answered 503 with Retry-After, one only the checksum check catches is a retryable 502;
+// once the upstream recovers the real jar is served.
 func TestMavenRemoteRateLimitPage(t *testing.T) {
 	for _, c := range []struct {
 		name, page, ct string
+		want           int
 	}{
 		// Caught by the fetcher's rate-limit heuristic (and by the checksum check behind it).
-		{"sonatype", sonatypeRateLimit, "text/plain"},
+		{"sonatype", sonatypeRateLimit, "text/plain", http.StatusServiceUnavailable},
 		// A plain-text page no heuristic knows, sent as a binary: only the checksum check catches it.
-		{"unknown page", "Service temporarily unavailable, try again later", "application/octet-stream"},
+		{"unknown page", "Service temporarily unavailable, try again later", "application/octet-stream", http.StatusBadGateway},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := cluster(t, 1)[0]
@@ -113,16 +116,28 @@ func TestMavenRemoteRateLimitPage(t *testing.T) {
 			base := "/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.jar"
 			up.set(base, jar)
 			up.set(base+".sha1", []byte(sha1Hex(jar)))
-			createRepo(t, n.url, `{"name":"central","format":"maven","kind":"remote","anonymousRead":true,"remote":{"url":"`+up.URL+`"}}`)
+			createRepo(t, n.url, `{"name":"central","format":"maven","kind":"remote","anonymousRead":true,"remote":{"url":"`+up.URL+`","rateLimitWait":"2s"}}`)
 
 			up.failing.Store(true)
-			if r := do(t, "GET", n.url+"/maven/central"+base, nil, nil); r.code != http.StatusBadGateway {
-				t.Errorf("rate-limited GET = %d %q, want 502", r.code, r.body)
+			r := do(t, "GET", n.url+"/maven/central"+base, nil, nil)
+			if r.code != c.want {
+				t.Errorf("rate-limited GET = %d %q, want %d", r.code, r.body, c.want)
+			}
+			if c.want == http.StatusServiceUnavailable && r.hdr.Get("Retry-After") == "" {
+				t.Errorf("rate-limited GET: no Retry-After")
 			}
 			assertNotCached(t, n, "central", strings.TrimPrefix(base, "/"), c.page)
 
 			up.failing.Store(false)
-			r := do(t, "GET", n.url+"/maven/central"+base, nil, nil)
+			// The host may still be backing off from the last rate limit: come back as the 503 says.
+			for deadline := time.Now().Add(15 * time.Second); ; {
+				r = do(t, "GET", n.url+"/maven/central"+base, nil, nil)
+				if r.code != http.StatusServiceUnavailable || time.Now().After(deadline) {
+					break
+				}
+				secs, _ := strconv.Atoi(r.hdr.Get("Retry-After"))
+				time.Sleep(time.Duration(secs) * time.Second)
+			}
 			if r.code != 200 || string(r.body) != string(jar) {
 				t.Fatalf("after recovery = %d %q", r.code, r.body)
 			}
