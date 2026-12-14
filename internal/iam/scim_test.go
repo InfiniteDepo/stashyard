@@ -878,6 +878,120 @@ func TestSCIMRequestsRacingAMerge(t *testing.T) {
 	}
 }
 
+// TestSCIMReadsAfterAMerge: a SCIM request that names a provisioned user returns the account the user was merged
+// into, never "not found", when the merge commits just before it reads the user. The hook runs the merge there, where
+// a racing one commits: after the transaction of a POST or a PATCH (which then returns the account the user is now),
+// or as a GET starts. The SCIM id and the user are read in one statement: a merge committing between a lookup of the
+// id and the read of the user it names would leave the read with a deleted user.
+func TestSCIMReadsAfterAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	t.Cleanup(func() { iam.SetSCIMUserReadHook(nil) })
+	mergeNext := func(merge func() error) {
+		iam.SetSCIMUserReadHook(func() {
+			iam.SetSCIMUserReadHook(nil)
+			if err := merge(); err != nil {
+				t.Errorf("merge: %v", err)
+			}
+		})
+	}
+	for i, req := range []string{"POST", "PATCH", "PUT", "GET"} {
+		t.Run(req, func(t *testing.T) {
+			oid, pairwise := fmt.Sprintf("obj-m%d", i), fmt.Sprintf("pairwise-m%d", i)
+			signIn := func(subjects ...string) (*iam.User, error) {
+				return s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: pairwise,
+					Username: fmt.Sprintf("merged%d", i), SubjectIDs: subjects})
+			}
+			userName := fmt.Sprintf("merged%d@example.com", i)
+			var (
+				acct *iam.User
+				got  *iam.User
+				err  error
+			)
+			if req == "POST" {
+				// The POST does not match the account (its externalId is no subject of the account's yet); a sign-in
+				// that brings it merges the user the POST created.
+				if acct, err = signIn(pairwise); err != nil {
+					t.Fatal(err)
+				}
+				mergeNext(func() error { _, err := signIn(pairwise, oid); return err })
+				var res *iam.SCIMResult
+				if res, err = s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: userName, ExternalID: oid}); err == nil {
+					got = res.User
+				}
+			} else {
+				if acct, err = signIn(pairwise, oid); err != nil {
+					t.Fatal(err)
+				}
+				var ghost *iam.SCIMResult
+				if ghost, err = s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: userName}); err != nil || !ghost.Created {
+					t.Fatalf("%+v %v", ghost, err)
+				}
+				// SCIM's PUT of the externalId merges the user into the account.
+				mergeNext(func() error {
+					_, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: userName, ExternalID: oid})
+					return err
+				})
+				var res *iam.SCIMResult
+				switch req {
+				case "PATCH":
+					res, err = s.SCIMPatchUser(ctx, corp, ghost.User.ID, func(cur *iam.User) (iam.SCIMUser, error) {
+						return iam.SCIMUser{UserName: cur.SCIM.UserName, ExternalID: cur.SCIM.ExternalID, DisplayName: "Merged"}, nil
+					})
+				case "PUT":
+					res, err = s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: userName, DisplayName: "Merged"})
+				case "GET":
+					got, err = s.SCIMGetUser(ctx, corp, ghost.User.ID)
+				}
+				if res != nil {
+					got = res.User
+				}
+			}
+			if err != nil || got == nil || got.ID != acct.ID {
+				t.Fatalf("got %+v %v, want the account (user %d)", got, err, acct.ID)
+			}
+		})
+	}
+}
+
+// TestSCIMGroupsReadAfterAMerge: the groups of a provisioned user, read by SCIM id (for the orphan check of a SCIM
+// DELETE or a PATCH active=false) as a merge commits, are the account's: the memberships the merge moved there. The
+// hook runs the merge just before the read; the id and the memberships are read in one statement.
+func TestSCIMGroupsReadAfterAMerge(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	acct, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-g",
+		Username: "grouped", SubjectIDs: []string{"pairwise-g", "obj-g"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "grouped@example.com"})
+	if err != nil || !ghost.Created {
+		t.Fatalf("%+v %v", ghost, err)
+	}
+	g, err := s.SCIMCreateGroup(ctx, corp, "Grouped", "", []int64{ghost.User.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { iam.SetSCIMUserReadHook(nil) })
+	iam.SetSCIMUserReadHook(func() {
+		iam.SetSCIMUserReadHook(nil)
+		if _, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: "grouped@example.com",
+			ExternalID: "obj-g"}); err != nil {
+			t.Errorf("merge: %v", err)
+		}
+	})
+	ids, err := s.SCIMUserGroupIDs(ctx, ghost.User.ID)
+	if err != nil || !slices.Equal(ids, []int64{g.Group.ID}) {
+		t.Fatalf("groups %v %v, want [%d]", ids, err, g.Group.ID)
+	}
+	if u := mustGetUser(t, s, acct.Username); !slices.Contains(u.Groups, g.Group.Name) {
+		t.Fatalf("the merge did not run: the account's groups are %v", u.Groups)
+	}
+}
+
 // TestAdminGroupUpdateRacingAMerge: an admin's update of a group that names a provisioned user as a manual member,
 // racing the merge of that user into an existing account, either names a user that no longer exists (a 400: the
 // merge committed before the update looked it up) or reaches the account; it never fails on the memberships'
