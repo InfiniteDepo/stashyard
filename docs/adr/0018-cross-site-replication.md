@@ -128,17 +128,45 @@ there):
   same service account declared at each site and a CI key per site; key replication is a later design (it needs
   keys that are hashed, so a replica cannot re-derive them, to be replicated as hashes with their scopes, and
   revocations to reach every site before a key could be used there).
-- **No automated failover.** Promotion is manual: the home is fenced (its epoch rises and it turns read-only), then
-  a replica is promoted. A replica rejects events from a lower epoch. A returning old home becomes a replica, and
-  its writes after the last seq its peers read are listed as divergence for an administrator to reconcile.
+- **No automated failover.** Promotion is manual, by an administrator, audited, through the API, the CLI or the
+  portal; a runbook (`docs/replication-runbook.md`) gives the procedures.
+- **Epochs are per repository.** `repositories.replication_epoch` at the home is sent with every answer about the
+  repository (`RepositoryRef.epoch`, on snapshot pages and feed pages). The feed's own epoch
+  (`replication_feed_state.epoch`, the `Stashyard-Replication-Epoch` header) is reserved: a site homes many
+  repositories, and moving one home must not fence the others. A replica stores the highest epoch it has seen
+  (`replication_replicas.home_epoch`) and refuses, as `diverged`, a home that presents a lower one; it sends the
+  epoch with its requests, and a home that holds the repository at a lower epoch answers `409 epoch_superseded`,
+  records the epoch (`replication_superseded_epoch`), audits it and shows a warning to demote.
+- **The fence.** Fencing raises the epoch by one and stamps `replication_fenced_at`; the feed row written in the
+  same transaction marks the fence's seq, which the home serves (`fencedSeq`). Writes are refused at the door (403)
+  and, race-free, in the transaction that would commit them: the feed hook share-locks the repository row and
+  refuses a fenced one, so a write that read a stale repository cache cannot commit after the fence. A fence is
+  undone only with an explicit force, and never once a peer presented a higher epoch (two writable sites).
+- **Promotion.** Without force, the replica asks the home's feed from its cursor: the home must be fenced, the
+  replica live with its cursor at or past the fence's seq, and no event left; that request also acknowledges the
+  cursor, so a later demotion finds nothing unacknowledged. With force (the home is lost), nothing is checked and
+  the result warns. Either way the epoch becomes one above every epoch seen (its own and the home's), the
+  repository turns into a home that grants its old home as a peer, and the change is audited.
+- **Demotion and divergence.** The old home is fenced, then turned into a replica of the new home by
+  `demote -peer`, which lists every feed row after the seq the new home's cursor acknowledged as `unreplicated`
+  divergence (path and digest), in the same transaction, and drops the peers' cursors. Nothing is applied
+  automatically: a listed path is parked, keeping the old home's version, until an administrator resolves the entry
+  with `home` (converge to the new home), `replica` (keep this version while the home's stays what it was; counted
+  as kept, with a gauge) or `discard`. Without a cursor of the new home to compare with, demotion is refused unless
+  forced. Divergence is listed, inspected and resolved through the API, the CLI and the portal, audited. An update
+  that turns a home of replicas into a replica, or a replica into a home, other than through these operations, is
+  refused.
+- **A feature gate.** Fencing, promotion and demotion need every live node to report the `replication-fence`
+  feature, like turning replication on needs `replication`.
 - **Rolling upgrades.** A node of an earlier release writes artifacts without the feed hook, and rewrites a
   repository's definition without `local.replication`, which it does not know, turning replication off. Nodes
   record what their build supports with their heartbeat, and replication cannot be turned on for a repository while
   a live node lacks it. Once on, every node writes the feed; the replica's periodic reconcile (step b) compares
   the replica with the home's snapshot and repairs what a missed row would leave behind.
 - **In steps.** (a) the home side: the feed, sequencer, retention, protocol and keys, with every table the later
-  steps need in migration 0018; (b) the replica side: peers, the puller, applying, reconciling and status; (c)
-  promotion, divergence, the portal page, a two-site test stack and the runbook.
+  steps need in migration 0018; (b) the replica side: peers, the puller, applying, reconciling and status (migration
+  0019); (c) promotion, divergence, the portal page, a two-site test stack and the runbook (migration 0020, which
+  adds the epochs a replica and a home record, and resolutions).
 
 Alternatives rejected:
 
@@ -151,7 +179,9 @@ Alternatives rejected:
 ## Consequences
 
 - Sites can be added without touching the home's write path: one feed row per change per replicated repository.
-- A repository is writable at one site only; moving its home is a promotion.
+- A repository is writable at one site only; moving its home is a promotion. A planned switchover loses no change
+  and refuses writes for its duration; a forced one loses, at the new home, what the replica had not applied, which
+  the old home keeps and lists when it returns.
 - Sites must keep their identity, permissions and policies alike through config-as-code; CI needs a key per site.
 - A replica far behind (beyond retention) resyncs from a snapshot, which costs a full listing but never loses a
   change.
@@ -160,5 +190,6 @@ Alternatives rejected:
   the replication key's scope in the authorization matrix. Step (b) adds two sites with their own databases and
   secrets keys: backfill, live changes, deletes to the trash, refused writes, holds parked as divergence, the
   fingerprint check and automatic resync, refused corrupt content, byte-identical signed apk, apt and rpm indexes,
-  and link key rotation and loss. Later steps add a two-site stack in test/ha with node
-  kills, partitions, retention overrun, promotion and a mixed-version upgrade.
+  and link key rotation and loss. Step (c) adds a planned switchover, a forced promotion with the old home's writes
+  listed and resolved, a home superseded by a higher epoch, and a
+  two-site stack in test/ha with node kills, partitions, retention overrun, promotion and a mixed-version upgrade.

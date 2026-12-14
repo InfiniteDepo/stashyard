@@ -1,12 +1,11 @@
-# Replication (preview)
+# Replication
 
 Cross-site replication copies local repositories from their *home* site to read-only replicas at other Stashyard
-sites, each with its own database and storage. The design is in
-[ADR 0018](adr/0018-cross-site-replication.md).
-
-!!! warning "Preview"
-    Homes and replicas work, but promoting a replica to be the home is not available yet: if a home site is lost,
-    its replicas stay read-only copies. There is no portal page yet; use the CLI or the API.
+sites, each with its own database and storage. A replica can be promoted to be the home, in a planned switchover or
+after its home site is lost, and the old home then follows the new one. The design is in
+[ADR 0018](adr/0018-cross-site-replication.md); the step-by-step procedures are in the
+[runbook](replication-runbook.md). Administrators manage it in the portal under **System → Replication**, with the
+CLI (`stashyard admin replication`) or the API (`/api/v1/replication`).
 
 ## Enable replication on a repository
 
@@ -118,8 +117,9 @@ whatever it sets, so a declared replica needs none of them and never undoes the 
 A replica is read-only. Uploads, overwrites, deletions and property changes are refused with `403`, naming
 the home site and repository to write to instead; restoring from its trash is refused too. Cleanup policies do not
 run on a replica: the home's cleanup deletes there too. Hard quotas are not enforced on a replica (it must hold
-what its home holds), but its usage is tracked and soft-quota warnings still apply. A replica stays one: turning it
-into an ordinary repository needs promotion, which a later release adds.
+what its home holds), but its usage is tracked and soft-quota warnings still apply. A replica stays one: an update
+that removes `local.replica` is refused with 409; turning it into the home of its repository is a
+[promotion](#promotion).
 
 ### Holds at a replica
 
@@ -146,8 +146,9 @@ stashyard admin replication pause libs-release    # and resume
 A replica's state is `backfill`, `live`, `stalled` (pulls keep failing; they are retried with backoff up to
 `replication.maxBackoff`, and the state shows after `replication.stallAfter` failures in a row), `diverged` (it
 cannot follow without a resync) or `paused`. The status shows its cursor, the home's head, its lag (changes not
-applied yet, and the age of the oldest), the last error, open divergence, and warnings about the home, such as nodes
-there whose build does not write the feed. Each action is audited. Alert on the
+applied yet, and the age of the oldest), the last error, open divergence, the paths whose replica version is
+[kept](#divergence), the home's epoch and fence, whether it can be promoted, and warnings about the home, such as
+nodes there whose build does not write the feed. Each action is audited. Alert on the
 [replica metrics](observability.md#replication): lag, the stalled and diverged states, the time since the home last
 answered, the home's nodes without the feed, digest mismatches, resyncs and link key failures.
 
@@ -159,6 +160,95 @@ expired (the replica fell behind `replication.feedRetention`), the home's feed r
 repository was deleted and created again. The replica then starts again from a snapshot by itself, with an audit
 entry (`replication.resync`) and `stashyard_replication_resyncs_total`. With `replication.autoResync: false` it stops
 as `diverged` instead, until an administrator resyncs it. Other errors are retried with backoff.
+
+## Promotion
+
+Each replicated repository has an **epoch**, a number kept with the repository at its home and sent with every
+answer of the replication API. Fencing the home raises it by one, promoting a replica raises it above every epoch
+seen, and a replica refuses a home whose epoch is lower than one it has seen: a site that was replaced as the home
+can never feed changes to a replica again, even if it comes back writable. Every epoch is per repository; the epoch
+in every answer's header (`Stashyard-Replication-Epoch`, the feed's) is reserved and plays no part in fencing.
+
+Promotion needs every node of both sites to run a release that supports it (the `replication-fence` feature): a
+fence or promotion is refused with 409, naming the nodes still on an earlier release, until they are upgraded.
+
+### Planned switchover
+
+```sh
+# at the home: stop writes; the epoch goes up and the repository turns read-only (uploads get 403)
+stashyard admin replication fence libs-release
+# at the replica: wait until it is promotable (it applied every change up to the fence), then promote it
+stashyard admin replication get-replica libs-release
+stashyard admin replication promote libs-release
+```
+
+A fenced home refuses writes in the transaction that would commit them, so no write lands after the fence, even on
+a node that has not noticed it yet. A replica is promotable once it is live, has applied the feed up to the row the
+fence wrote, and the home has nothing after it; `promote` checks this with the home again before it promotes, and
+refuses with 409 otherwise. Promotion turns the replica into the home of its repository: it accepts writes, writes
+the feed, and grants its old home (or the peers given with `-peers`) as a peer.
+
+The old home then becomes a replica of the new one. Pair the sites the other way (at the new home, a replication key
+for the old home's peer; at the old home, the new home's URL and that key on its peer), then at the old home:
+
+```sh
+stashyard admin replication demote libs-release -peer dr-west
+```
+
+Demotion lists every write of the old home that the new home never acknowledged as divergence (`unreplicated`); after a
+planned switchover there is none. The old home's own replicas at other sites must then be pointed at the new home
+(update their `local.replica.peer`), as the old one no longer writes the feed for them.
+
+### Forced promotion
+
+When the home site is lost, promote with `-force`. The replica becomes the home with what it has applied; its status
+before showed how far behind it was (lag, events and age). Changes the old home made after that are not lost at the
+old home, but they are not at the new home either.
+
+When the old home comes back, it is still a writable home of the repository at its own, now lower, epoch. Keep its
+clients away (DNS, load balancer) and fence it at once, then demote it as above. Demotion lists every write it made
+after the last change the new home acknowledged, the writes it made after the promotion included, as `unreplicated`
+divergence, path and digest. None of them is applied or overwritten automatically: each path keeps the old home's
+version until an administrator resolves it. A replica that has seen the repository at the new epoch refuses the old
+home and stops as `diverged`, and the old home records that a peer presented a higher epoch and shows it in its
+status (`supersededEpoch`, with a warning to demote). Replicas of third sites still pointed at the old home have not
+seen it and would follow the old home's writes: point them at the new home first.
+
+A fenced home can be made writable again with `stashyard admin replication unfence <repository> -force`, for a fence
+made by mistake. It is refused while any peer has presented a higher epoch for the repository: a replica was promoted
+in its place, and unfencing would make two writable sites.
+
+## Divergence
+
+Divergence lists what a replica did not apply from its home, and why:
+
+| Reason | Meaning |
+| --- | --- |
+| `held` | A change of the home not applied because of a legal hold placed at the replica |
+| `local_hold` | The hold itself, placed at the replica |
+| `local_hold_released` | The hold was released; the path is compared with the home again |
+| `in_release` | A change not applied because a release or build at the replica pins the artifact |
+| `digest_mismatch` | Content from the home that did not match its digest or size; never stored |
+| `unreplicated` | A write of an old home that the new home never had, listed when it was demoted |
+| `recheck` | The home's version was taken for a path; the replica converges it |
+
+```sh
+stashyard admin replication divergence -repository libs-release            # open entries
+stashyard admin replication get-divergence 42                              # with the replica's current digest
+stashyard admin replication resolve 42 home|replica|discard
+```
+
+- **home** takes the home's version: the replica converges the path at once, releasing a hold placed at the
+  replica on it. A hold placed at the replica (`local_hold`) is resolved only this way.
+- **replica** keeps the replica's version: the path is left as it is while the home holds what it held when the
+  entry was resolved, and counted as *kept* (`-status kept`, the status's `keptPaths`,
+  `stashyard_replication_kept_paths`). The next change of the path at the home converges it as usual. To make the
+  replica's version the home's for good, download it at the replica and upload it at the home.
+- **discard** closes the entry and changes nothing now: the path follows its home from the next change there, or
+  the next reconcile.
+
+Every resolution is audited (`replication.divergence.resolve`) and an entry is resolved once. Alert on
+`stashyard_replication_divergence_open`.
 
 ## Signing keys
 

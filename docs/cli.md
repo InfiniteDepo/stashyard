@@ -157,6 +157,19 @@ Commands (through the REST API, as the signed-in user or -token):
   replication replicas | get-replica <repository>   Repositories replicated here from their home sites
   replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
                                   replica now; stop or start pulling
+  replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
+  replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
+                                  of it at another site (docs/replication-runbook.md)
+  replication unfence <repository> -force   Make it writable again; only if no replica was promoted meanwhile
+  replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
+                                  -force, its home must be fenced and every change up to the fence applied here;
+                                  -force is for a home site that is lost (its later writes become divergence)
+  replication demote <repository> -peer <new home> [-home-repository r] [-force]   Make a repository homed here a
+                                  replica of the site promoted in its place; its writes that site never had are
+                                  listed as divergence
+  replication divergence [-repository r] [-status open|resolved|kept|all] [-reason r] [-limit n]
+  replication get-divergence <id>
+  replication resolve <id> home|replica|discard   Take the home's version, keep the replica's, or close the entry
   replication keys <peer>         A peer's replication keys
   replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
   replication revoke-key <peer> <id>
@@ -236,14 +249,18 @@ $ stashyard admin users list -h
     	vuln report: only artifacts failing the policy
   -feed string
     	vuln import: the ecosystem of the export, e.g. npm, or Trivy for the Trivy DB
+  -force
+    	replication promote: without checking the home (it is lost); unfence: confirm; demote: even if the writes the new home lacks cannot all be listed
   -format string
     	audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx
+  -home-repository string
+    	replication demote: the repository's name at the new home (default: the same)
   -ids string
     	cleanup trash: comma-separated trash entry ids
   -key-file string
     	replication create-peer, update-peer: file with the replication key (syr_...) the peer made for this site
   -limit int
-    	cleanup preview: list at most this many artifacts
+    	cleanup preview: list at most this many artifacts; replication divergence: at most this many entries
   -link-key-file string
     	replication create-peer, update-peer, link-key: file with the link key the peer showed
   -members string
@@ -262,8 +279,12 @@ $ stashyard admin users list -h
     	users create: read the password from stdin
   -path string
     	vuln sbom: only this artifact
+  -peer string
+    	replication demote: the peer site promoted in this site's place
   -peer-url string
     	replication create-peer, update-peer: the base URL of a peer this site replicates from
+  -peers string
+    	replication promote: comma-separated peer sites the promoted repository grants (default: its old home)
   -prefix string
     	cleanup trash: only paths under this prefix
   -provider string
@@ -273,11 +294,11 @@ $ stashyard admin users list -h
   -read-only
     	tokens create: the key can only read
   -reason string
-    	vuln exceptions create: why the risk is accepted
+    	vuln exceptions create: why the risk is accepted; replication divergence: only this reason
   -repositories string
     	tokens create: comma-separated repositories the key is limited to
   -repository string
-    	vuln exceptions create: the repository, or * for all (admin)
+    	vuln exceptions create: the repository, or * for all (admin); replication divergence: only this repository
   -rules string
     	vuln exceptions create: comma-separated policy rules to waive (license, min-age, content-scan, or malicious: admins only)
   -service
@@ -286,6 +307,8 @@ $ stashyard admin users list -h
     	tokens list, tokens create: the service account whose keys to list or create
   -since string
     	audit: entries at or after this RFC 3339 time
+  -status string
+    	replication divergence: open (default), resolved, kept or all
   -token string
     	API key (env: STASHYARD_TOKEN; default: saved by stashyard login)
   -token-default-lifetime string

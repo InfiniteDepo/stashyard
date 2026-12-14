@@ -199,7 +199,7 @@ replaces the nodes of a two-node stack from the latest release to the new versio
 fails on any failed request.
 
 A feature that every node must support waits for the upgrade to finish: replication
-([Replication (preview)](replication.md)) cannot be turned on for a repository while a node of an earlier release
+([Replication](replication.md)) cannot be turned on for a repository while a node of an earlier release
 still sends heartbeats, since that node would leave its uploads out of the feed and drop the setting when it updates
 the repository. The refusal (409) names the nodes; turn replication on once they are upgraded. The check runs only
 when replication is turned on: a node of an earlier release started afterwards is not stopped. Finish upgrading
@@ -209,7 +209,22 @@ included).
 Replicas follow the same rule: a repository cannot be made a replica (`local.replica`) while a node of an earlier
 release serves, as that node would accept writes to it (which the replica's reconcile would later move to its
 trash) and drop the setting when it updates the repository. A node of an earlier release started afterwards shows
-in each replica's status (`siteWarning`) and in `stashyard_replication_nodes_without_replica`; alert on it.
+in each replica's status (`siteWarning`) and in `stashyard_replication_nodes_without_replica`; alert on it. It is
+not refused or stopped: those two signals are the only sign of it.
+
+Fencing a home and promoting a replica ([Promotion](replication.md#promotion)) are refused the same way, naming the
+nodes, until every node supports them (the `replication-fence` feature).
+
+### Upgrading to replication
+
+The release that adds the replica side runs database migration 19, which adds a column to `artifacts`. Adding the
+column is instant, but it takes PostgreSQL's ACCESS EXCLUSIVE lock on the table, so it waits for every transaction
+that uses `artifacts` to finish, and meanwhile queues the uploads, downloads and deletes behind it. The migration
+gives up after 10 seconds (`lock_timeout`): the node logs the error and does not start, nothing is changed, and the
+next start retries. A long-running transaction (a report, a backup with `pg_dump` holding a transaction open, a
+stuck session) makes every start fail until it ends; find it in `pg_stat_activity` and end it, or upgrade at a
+quieter time. With a rolling upgrade, the nodes still on the previous release keep serving meanwhile. Migration 20
+(promotion) takes the same lock on `repositories` and on the small replication tables, with the same limit.
 
 ## Metrics
 

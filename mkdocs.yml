@@ -92,7 +92,8 @@ nav:
       - Rotate the master key: how-to/rotate-master-key.md
       - Observability: observability.md
       - High availability: ha.md
-      - Replication (preview): replication.md
+      - Replication: replication.md
+      - Replication runbook: replication-runbook.md
       - Performance: performance.md
   - Formats:
       - Generic files: formats/generic.md
