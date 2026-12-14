@@ -52,7 +52,7 @@ var (
 	descExportLag     = desc("export_lag_seconds", "Age of the oldest export that is pending (0 when none).")
 	descWebhookQueue  = desc("webhook_queue_depth", "Webhook deliveries in the cluster-wide outbox by state (pending: waiting, running or to be retried; failed: out of attempts, until pruned).", "state")
 	descWebhookLag    = desc("webhook_lag_seconds", "Age of the oldest webhook delivery that is pending (0 when none).")
-	descReplRetained  = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced; pending: waiting for the sequencer).", "state")
+	descReplRetained  = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced: estimated from the table statistics; pending: waiting for the sequencer, counted).", "state")
 	descReplOldest    = desc("replication_feed_oldest_seconds", "Age of the oldest row kept in the replication feed (0 when none): near replication.feedRetention, a peer is about to miss changes.")
 	descReplPending   = desc("replication_feed_unsequenced_seconds", "Age of the oldest replication feed row the sequencer has not numbered yet (0 when none).")
 	descRefreshed     = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
@@ -270,10 +270,20 @@ func (c *Collector) replication(ctx context.Context) ([]prometheus.Metric, *time
 		sequenced, pending int64
 		oldest, unseq      *time.Time
 	)
-	if err := c.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE seq IS NOT NULL), count(*) FILTER (WHERE seq IS NULL),
-		min(created_at), min(created_at) FILTER (WHERE seq IS NULL) FROM replication_feed`).
-		Scan(&sequenced, &pending, &oldest, &unseq); err != nil {
+	// Counting the feed would read all of it on every node at every refresh: the total is the planner's estimate,
+	// the rest is read through indexes (the pending rows are few, behind a partial index).
+	var total int64
+	if err := c.pool.QueryRow(ctx, `SELECT
+			greatest((SELECT reltuples FROM pg_class WHERE oid = 'replication_feed'::regclass), 0)::bigint,
+			(SELECT count(*) FROM replication_feed WHERE seq IS NULL),
+			(SELECT min(created_at) FROM replication_feed WHERE seq IS NOT NULL),
+			(SELECT created_at FROM replication_feed WHERE seq IS NULL ORDER BY id LIMIT 1)`).
+		Scan(&total, &pending, &oldest, &unseq); err != nil {
 		return nil, nil, nil, err
+	}
+	sequenced = max(total-pending, 0)
+	if oldest == nil || unseq != nil && unseq.Before(*oldest) {
+		oldest = unseq
 	}
 	return []prometheus.Metric{
 		prometheus.MustNewConstMetric(descReplRetained, prometheus.GaugeValue, float64(sequenced), "sequenced"),

@@ -211,7 +211,7 @@ the requests they make.
 | `stashyard_replication_feed_pruned_total` | counter | `reason` (`read`: every peer following the repository had read them, `expired`: older than `replication.feedRetention`, so a peer that had not read them must resync) |
 | `stashyard_replication_feed_restarts_total` | counter | times the sequencer on this node started a new feed because the database server changed (a restore or a failover); every peer resyncs |
 | `stashyard_replication_feed_identity_unverified` | gauge | 1 while the sequencer on this node cannot read the server's system identifier or WAL timeline ([Restores and failovers](replication.md#restores-and-failovers)) |
-| `stashyard_replication_feed_retained_rows` | gauge | `state` (`sequenced`, `pending`: waiting for the sequencer) |
+| `stashyard_replication_feed_retained_rows` | gauge | `state` (`sequenced`: estimated from PostgreSQL's table statistics, so it lags until autovacuum or ANALYZE runs; `pending`: waiting for the sequencer, counted) |
 | `stashyard_replication_feed_oldest_seconds` | gauge | age of the oldest row kept (0 when none) |
 | `stashyard_replication_feed_unsequenced_seconds` | gauge | age of the oldest row the sequencer has not numbered yet (0 when none) |
 

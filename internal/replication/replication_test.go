@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -904,6 +905,103 @@ func TestDeletedRepositoryFeed(t *testing.T) {
 // Retention deletes rows every cursor of their repository has read, and rows of repositories nobody follows; it
 // keeps the others until they are older than the retention, then deletes them and makes the peers that missed them
 // resync (410), never skipping silently. A peer that re-sends a lower cursor is served while the rows are there.
+// TestFeedGauges: the metrics collector reads the feed's size through indexes and the table statistics.
+func TestFeedGauges(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true)
+	gauges := func() map[string]float64 {
+		c := metrics.NewCollector(e.pool, slog.New(slog.DiscardHandler))
+		c.Refresh(ctx)
+		reg := prometheus.NewRegistry()
+		reg.MustRegister(c)
+		fams, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, f := range fams {
+			for _, m := range f.GetMetric() {
+				name := f.GetName()
+				for _, l := range m.GetLabel() {
+					name += "/" + l.GetValue()
+				}
+				out[name] = m.GetGauge().GetValue()
+			}
+		}
+		return out
+	}
+	e.put(r, "a.txt", "a")
+	e.put(r, "b.txt", "b")
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_feed SET created_at = now() - interval '1 hour'"); err != nil {
+		t.Fatal(err)
+	}
+	g := gauges()
+	pending := float64(len(e.rows()))
+	if g["stashyard_replication_feed_retained_rows/pending"] != pending || g["stashyard_replication_feed_unsequenced_seconds"] < 3000 ||
+		g["stashyard_replication_feed_oldest_seconds"] < 3000 {
+		t.Errorf("before sequencing: %v, want %v pending an hour old", g, pending)
+	}
+	// Before the table statistics see them, the pending rows still count.
+	if st, err := e.svc.Stats(ctx); err != nil || st.Retained < int64(pending) || st.Unsequenced != int64(pending) {
+		t.Errorf("stats before sequencing = %+v %v", st, err)
+	}
+	e.sequence()
+	if _, err := e.pool.Exec(ctx, "ANALYZE replication_feed"); err != nil {
+		t.Fatal(err)
+	}
+	g = gauges()
+	if g["stashyard_replication_feed_retained_rows/pending"] != 0 || g["stashyard_replication_feed_unsequenced_seconds"] != 0 ||
+		g["stashyard_replication_feed_retained_rows/sequenced"] != pending || g["stashyard_replication_feed_oldest_seconds"] < 3000 {
+		t.Errorf("after sequencing: %v, want %v sequenced", g, pending)
+	}
+	st, err := e.svc.Stats(ctx)
+	if err != nil || st.Retained != int64(pending) || st.Unsequenced != 0 || st.Oldest == nil || st.OldestUnsequenced != nil {
+		t.Errorf("stats = %+v %v", st, err)
+	}
+}
+
+// TestExpiredFloors: rows of several repositories expire in one batch, and each repository's cursors get the floor
+// of their own repository's rows, not another's.
+func TestExpiredFloors(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.repo("alpha", true, "site"), e.repo("beta", true, "site")
+	key := e.key("site")
+	e.follow(key, "alpha", "beta")
+	e.put(a, "a.txt", "a")
+	e.put(b, "b.txt", "b")
+	e.put(a, "a2.txt", "a2")
+	e.sequence()
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_feed SET created_at = now() - interval '2 hours'"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{}
+	for _, r := range e.rows() {
+		if r.Seq != nil {
+			want[r.Repository] = max(want[r.Repository], *r.Seq)
+		}
+	}
+	if res, err := e.svc.Prune(ctx); err != nil || res.Expired == 0 || len(e.rows()) != 0 {
+		t.Fatalf("prune = %+v %v, %d rows left; want every row expired", res, err, len(e.rows()))
+	}
+	rs, err := e.pool.Query(ctx, `SELECT r.name, c.floor_seq FROM replication_peer_cursors c
+		JOIN repositories r ON r.uid = c.repository_uid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int64{}
+	for rs.Next() {
+		var name string
+		var floor int64
+		if err := rs.Scan(&name, &floor); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = floor
+	}
+	if rs.Err() != nil || got["alpha"] != want["alpha"] || got["beta"] != want["beta"] || want["alpha"] == want["beta"] {
+		t.Errorf("floors = %v, want %v", got, want)
+	}
+}
+
 func TestRetention(t *testing.T) {
 	e := newEnv(t)
 	r := e.repo("libs", true, "fast", "slow", "idle")
@@ -980,7 +1078,7 @@ func TestRetention(t *testing.T) {
 		t.Errorf("a cursor past the head = %d %+v, want 409 cursor_ahead", code, ahead)
 	}
 	st, err := e.svc.Stats(ctx)
-	if err != nil || st.Retained != 0 || st.Head != end || st.Retention != "1h0m0s" {
+	if err != nil || st.Oldest != nil || st.Unsequenced != 0 || st.Head != end || st.Retention != "1h0m0s" {
 		t.Errorf("stats = %+v %v", st, err)
 	}
 	// Peer status shows the cursors.

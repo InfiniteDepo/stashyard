@@ -116,6 +116,8 @@ CREATE TABLE replication_feed (
 CREATE INDEX replication_feed_unsequenced ON replication_feed (id) WHERE seq IS NULL;
 CREATE INDEX replication_feed_repository_seq ON replication_feed (repository_uid, seq) WHERE seq IS NOT NULL;
 CREATE INDEX replication_feed_created ON replication_feed (created_at) WHERE seq IS NOT NULL;
+-- A deleted repository is found by name through its last rows.
+CREATE INDEX replication_feed_repository ON replication_feed (repository, id);
 
 -- A peer's cursor in a repository's feed: how far it has read (acked_seq, reported on each pull, never lowered) and
 -- the lowest cursor it may still send (floor_seq). A peer gets a cursor only by starting a snapshot of the

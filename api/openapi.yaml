@@ -2381,7 +2381,7 @@ components:
         feedId: {type: string, format: uuid}
         epoch: {type: integer, format: int64}
         head: {type: integer, format: int64}
-        retained: {type: integer, format: int64, description: Rows kept}
+        retained: {type: integer, format: int64, description: "Rows kept, estimated from PostgreSQL's table statistics"}
         unsequenced: {type: integer, format: int64, description: Rows waiting for the sequencer}
         oldest: {type: string, format: date-time}
         oldestUnsequenced: {type: string, format: date-time}

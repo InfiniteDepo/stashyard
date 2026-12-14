@@ -43,23 +43,23 @@ func (s *Service) Prune(ctx context.Context) (PruneResult, error) {
 	for _, uid := range uids {
 		// The lowest cursor of the repository, or the head if it has none. A cursor created after this read starts
 		// at the head of its time, and cursors only move up, so the bound stays safe while the rows are deleted.
+		// The rows go in seq order through the index on (repository_uid, seq), each batch from the lowest kept.
 		var bound int64
 		if err := s.pool.QueryRow(ctx, `SELECT coalesce(
 				(SELECT min(c.acked_seq) FROM replication_peer_cursors c WHERE c.repository_uid = $1),
 				(SELECT last_seq FROM replication_feed_state))`, uid).Scan(&bound); err != nil {
 			return res, err
 		}
-		n, err := s.pruneRepository(ctx, uid, `f.seq <= $3::bigint`, bound)
+		n, err := s.pruneRepository(ctx, uid, bound)
 		res.Read += n
 		if err != nil {
 			return res, err
 		}
-		n, err = s.pruneRepository(ctx, uid, `f.created_at < now() - make_interval(secs => $3::float8)`,
-			s.opts.Retention.Seconds())
-		res.Expired += n
-		if err != nil {
-			return res, err
-		}
+	}
+	n, err := s.pruneExpired(ctx)
+	res.Expired += n
+	if err != nil {
+		return res, err
 	}
 	metrics.ReplicationPruned.WithLabelValues("read").Add(float64(res.Read))
 	metrics.ReplicationPruned.WithLabelValues("expired").Add(float64(res.Expired))
@@ -89,23 +89,48 @@ func (s *Service) feedRepositories(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// pruneRepository deletes the sequenced rows of one repository that match cond ($1 is the repository's uid, $3 is
-// arg), in batches, raising its cursors' floor_seq to the highest seq deleted in each batch's
-// transaction. It returns how many rows it deleted.
-func (s *Service) pruneRepository(ctx context.Context, uid, cond string, arg any) (int64, error) {
+// pruneRepository deletes the sequenced rows of one repository up to seq bound, in batches, raising its cursors'
+// floor_seq to the highest seq deleted in each batch's transaction. It returns how many rows it deleted.
+func (s *Service) pruneRepository(ctx context.Context, uid string, bound int64) (int64, error) {
 	var total int64
 	for {
 		var n int64
 		err := s.pool.QueryRow(ctx, `WITH d AS (
 				DELETE FROM replication_feed WHERE id IN (
-					SELECT f.id FROM replication_feed f WHERE f.repository_uid = $1 AND f.seq IS NOT NULL AND `+cond+`
+					SELECT f.id FROM replication_feed f WHERE f.repository_uid = $1 AND f.seq IS NOT NULL AND f.seq <= $3
 					ORDER BY f.seq LIMIT $2)
 				RETURNING seq
 			), raise AS (
 				UPDATE replication_peer_cursors SET floor_seq = (SELECT max(seq) FROM d), updated_at = now()
 				WHERE repository_uid = $1 AND floor_seq < (SELECT max(seq) FROM d)
 			)
-			SELECT count(*) FROM d`, uid, pruneBatch, arg).Scan(&n)
+			SELECT count(*) FROM d`, uid, pruneBatch, bound).Scan(&n)
+		total += n
+		if err != nil || n < pruneBatch {
+			return total, err
+		}
+	}
+}
+
+// pruneExpired deletes the sequenced rows older than the retention, oldest first through the index on created_at,
+// in batches, raising the floor_seq of each repository's cursors to the highest seq deleted from it in each batch's
+// transaction. It returns how many rows it deleted.
+func (s *Service) pruneExpired(ctx context.Context) (int64, error) {
+	var total int64
+	for {
+		var n int64
+		err := s.pool.QueryRow(ctx, `WITH d AS (
+				DELETE FROM replication_feed WHERE id IN (
+					SELECT f.id FROM replication_feed f
+					WHERE f.seq IS NOT NULL AND f.created_at < now() - make_interval(secs => $2::float8)
+					ORDER BY f.created_at LIMIT $1)
+				RETURNING repository_uid, seq
+			), raise AS (
+				UPDATE replication_peer_cursors c SET floor_seq = m.top, updated_at = now()
+				FROM (SELECT repository_uid, max(seq) AS top FROM d GROUP BY repository_uid) m
+				WHERE c.repository_uid = m.repository_uid AND c.floor_seq < m.top
+			)
+			SELECT count(*) FROM d`, pruneBatch, s.opts.Retention.Seconds()).Scan(&n)
 		total += n
 		if err != nil || n < pruneBatch {
 			return total, err
@@ -119,7 +144,7 @@ type FeedStats struct {
 	Epoch  int64  `json:"epoch"`
 	// Head is the last seq handed out.
 	Head int64 `json:"head"`
-	// Retained counts the rows kept: sequenced, and waiting for the sequencer (Unsequenced).
+	// Retained estimates the rows kept, sequenced and waiting for the sequencer (Unsequenced, counted exactly).
 	Retained    int64 `json:"retained"`
 	Unsequenced int64 `json:"unsequenced"`
 	// Oldest is when the oldest row kept was written.
@@ -130,14 +155,23 @@ type FeedStats struct {
 	Retention string `json:"retention"`
 }
 
-// Stats reads the feed's state and size.
+// Stats reads the feed's state and size. Counting the rows would read the whole feed, so Retained is the
+// planner's estimate (from the table statistics VACUUM and ANALYZE keep); the rest is read through indexes.
 func (s *Service) Stats(ctx context.Context) (FeedStats, error) {
 	var st FeedStats
-	err := s.pool.QueryRow(ctx, `SELECT st.feed_id::text, st.epoch, st.last_seq, count(f.id), count(f.id) FILTER (WHERE f.seq IS NULL),
-			min(f.created_at), min(f.created_at) FILTER (WHERE f.seq IS NULL)
-		FROM replication_feed_state st LEFT JOIN replication_feed f ON true
-		GROUP BY st.feed_id, st.epoch, st.last_seq`).
+	err := s.pool.QueryRow(ctx, `SELECT st.feed_id::text, st.epoch, st.last_seq, `+feedSizeColumns+`
+		FROM replication_feed_state st`).
 		Scan(&st.FeedID, &st.Epoch, &st.Head, &st.Retained, &st.Unsequenced, &st.Oldest, &st.OldestUnsequenced)
+	st.Retained = max(st.Retained, st.Unsequenced)
 	st.Retention = s.opts.Retention.String()
 	return st, err
 }
+
+// feedSizeColumns read the feed's size without reading the feed: the estimated row count, the rows waiting for the
+// sequencer (few, through their partial index), when the oldest row was written and when the oldest unsequenced
+// one was. The metrics collector reads the same.
+const feedSizeColumns = `greatest((SELECT reltuples FROM pg_class WHERE oid = 'replication_feed'::regclass), 0)::bigint,
+	(SELECT count(*) FROM replication_feed WHERE seq IS NULL),
+	least((SELECT min(created_at) FROM replication_feed WHERE seq IS NOT NULL),
+		(SELECT created_at FROM replication_feed WHERE seq IS NULL ORDER BY id LIMIT 1)),
+	(SELECT created_at FROM replication_feed WHERE seq IS NULL ORDER BY id LIMIT 1)`

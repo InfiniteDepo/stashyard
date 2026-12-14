@@ -107,7 +107,7 @@ func (s *Service) Peer(ctx context.Context, name string) (*Peer, error) {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT coalesce(r.name, (SELECT f.repository FROM replication_feed f
-			WHERE f.repository_uid = c.repository_uid ORDER BY f.id DESC LIMIT 1), c.repository_uid::text),
+			WHERE f.repository_uid = c.repository_uid AND f.seq IS NOT NULL ORDER BY f.seq DESC LIMIT 1), c.repository_uid::text),
 			c.acked_seq, (SELECT count(*) FROM replication_feed f WHERE f.repository_uid = c.repository_uid
 				AND f.seq > c.acked_seq), c.floor_seq, c.updated_at
 		FROM replication_peer_cursors c LEFT JOIN repositories r ON r.uid = c.repository_uid
