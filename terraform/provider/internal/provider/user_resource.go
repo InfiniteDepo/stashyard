@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -74,8 +73,9 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Optional: true, PlanModifiers: replace},
 			"source": schema.StringAttribute{MarkdownDescription: "`local`, or the SSO provider the user signs in with.", Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"groups": schema.SetAttribute{MarkdownDescription: "Groups the user is a member of.", Computed: true, ElementType: types.StringType,
-				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()}},
+			// Not kept from the state on update: stashyard_group resources in the same apply may change it.
+			"groups": schema.SetAttribute{MarkdownDescription: "Groups the user is a member of (managed on `stashyard_group`).",
+				Computed: true, ElementType: types.StringType},
 			"password_set": schema.BoolAttribute{MarkdownDescription: "Whether the user has a local password.", Computed: true},
 		},
 	}

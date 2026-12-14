@@ -54,7 +54,7 @@ variable "alice_password" {
 
 ### Read-Only
 
-- `groups` (Set of String) Groups the user is a member of.
+- `groups` (Set of String) Groups the user is a member of (managed on `stashyard_group`).
 - `id` (String) The username.
 - `password_set` (Boolean) Whether the user has a local password.
 - `source` (String) `local`, or the SSO provider the user signs in with.
