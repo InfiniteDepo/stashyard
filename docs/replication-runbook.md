@@ -57,9 +57,10 @@ key stays the one hq made: both sites already hold it.
 
 Alert on the [replication metrics](observability.md#replication). The ones that need a person:
 
-A cut link shows within 3 x `replication.peerTimeout` + `replication.pullInterval` (1m32s by default) as each
+A cut link shows within 4 x `replication.peerTimeout` + `replication.pullInterval` (2m2s by default) as each
 replica's last error (`get-replica`), and as `stalled` after `replication.stallAfter` failures in a row: set alert
-windows longer than that, and lower `peerTimeout` if the link answers fast and you need to know sooner.
+windows longer than that, and lower `peerTimeout` if the link answers fast and you need to know sooner. The bound is
+per home site: with several homes cut off at once, their timeouts add up, as the puller pulls one replica at a time.
 
 | Alert | What to do |
 | --- | --- |

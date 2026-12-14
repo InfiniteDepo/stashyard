@@ -406,7 +406,7 @@ type Replication struct {
 	StallAfter int           `yaml:"stallAfter"`
 	// PeerTimeout bounds connecting to a peer site, waiting for its answer's headers, and a blob transfer that
 	// delivers no bytes; a document request as a whole gets twice as long. A cut link shows on the replicas of the
-	// peer within 3 x peerTimeout + pullInterval (docs/replication.md).
+	// peer within 4 x peerTimeout + pullInterval (docs/replication.md).
 	PeerTimeout time.Duration `yaml:"peerTimeout"`
 	// ReconcileInterval is how often each replica compares itself with its home's snapshot and repairs what differs;
 	// 0 turns the reconcile off.

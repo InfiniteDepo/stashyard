@@ -124,12 +124,13 @@ const (
 )
 
 // PartitionDetectionBound is the longest a replica takes to show a failed pull (lastError) after the link to its home
-// site is cut, dropping packets: a request in flight fails within a document's timeout (twice peerTimeout); the round
-// of pulls then ends at once for the other replicas of that peer (the puller skips a peer found unreachable in the
-// round, recording the failure); and in the next round, after pullInterval, the first request to the peer fails
-// within peerTimeout (connecting, or waiting for the answer's headers), and the rest of that peer's replicas with it.
+// site is cut, dropping packets. It holds per peer: replicas of other peers that are slow to answer delay the round,
+// as they always do. A request in flight fails within a document's timeout (twice peerTimeout); a probe of the
+// peer's info, within peerTimeout, confirms that the peer is down (rather than one repository slow), and the round
+// then records the failure for the peer's other replicas at once; in the next round, after pullInterval, the first
+// request to the peer fails to connect within peerTimeout, and the rest of that peer's replicas with it.
 func PartitionDetectionBound(peerTimeout, pullInterval time.Duration) time.Duration {
-	return 3*peerTimeout + pullInterval
+	return 4*peerTimeout + pullInterval
 }
 
 // Service writes the replication feed, sequences and prunes it, stores peers and their keys, and serves the

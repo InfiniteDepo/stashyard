@@ -350,7 +350,7 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	if errors.Is(err, errStale) || ctx.Err() != nil {
 		return true
 	}
-	if unreachable(err) {
+	if s.peerDown(ctx, row, err) {
 		p.mu.Lock()
 		if p.unreachable == nil {
 			p.unreachable = map[int64]error{}
@@ -362,17 +362,38 @@ func (s *Service) step(ctx context.Context, row *replicaRow) bool {
 	return false
 }
 
-// unreachable reports whether err is a request to a peer that failed for want of an answer: it timed out, or the
-// connection could not be made or broke. Every other replica of that peer would fail the same way.
-func unreachable(err error) bool {
+// peerDown reports whether a failed pull of a replica (err) shows that its peer cannot be reached at all, so that
+// the peer's other replicas would fail the same way. A connection that could not be made is enough. A request that
+// timed out or whose connection broke is confirmed with a probe of the peer's info, within peerTimeout: one
+// repository's page may just be slow to come, and then the peer's other replicas are pulled as usual. A peer found
+// down has its idle connections closed, so that the next request connects afresh (and fails to, while the link is
+// cut) rather than waiting on a dead connection.
+func (s *Service) peerDown(ctx context.Context, row *replicaRow, err error) bool {
 	var (
 		ue *url.Error
 		oe *net.OpError
+		pe *PeerError
 	)
 	if !errors.As(err, &ue) {
 		return false
 	}
-	return ue.Timeout() || errors.As(ue.Err, &oe)
+	c, cerr := s.clientFor(row)
+	if cerr != nil {
+		return false
+	}
+	if !errors.As(ue.Err, &oe) || oe.Op != "dial" {
+		if !ue.Timeout() && oe == nil {
+			return false
+		}
+		pctx, cancel := context.WithTimeout(ctx, s.opts.PeerTimeout)
+		_, perr := c.info(pctx)
+		cancel()
+		if perr == nil || errors.As(perr, &pe) || ctx.Err() != nil {
+			return false // the peer answers
+		}
+	}
+	c.close()
+	return true
 }
 
 // save updates a replica's row with set (its arguments from $3), if nobody changed it since the puller read it.
