@@ -269,7 +269,7 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 		res = &SCIMResult{}
 		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
 			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2
-				OR ($3 <> '' AND lower(external_id) = lower($3)))
+				OR ($3 <> '' AND external_id = $3))
 			ORDER BY id FOR UPDATE`, sc.Source, key, in.ExternalID)
 		if err != nil {
 			return err

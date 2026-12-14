@@ -31,7 +31,7 @@ CREATE INDEX users_idp_user_name ON users (source, idp_user_name) WHERE idp_user
 -- At most one live SCIM user of a provider per name, so a sign-in never has two to choose between.
 CREATE UNIQUE INDEX users_scim_idp_user_name ON users (source, lower(idp_user_name))
     WHERE scim_provider IS NOT NULL AND scim_deleted_at IS NULL;
-CREATE INDEX users_unbound_scim_external_id ON users (source, lower(scim_external_id))
+CREATE INDEX users_unbound_scim_external_id ON users (source, scim_external_id)
     WHERE scim_provider IS NOT NULL AND external_id IS NULL;
 -- A user SCIM created for someone who already had an account (whose name at sign-in SCIM's matching did not know)
 -- is merged into that account at their next sign-in, and removed. The identity provider keeps the SCIM id it was

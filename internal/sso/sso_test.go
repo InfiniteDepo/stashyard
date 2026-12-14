@@ -263,7 +263,7 @@ func TestOIDCBindsSCIMUsers(t *testing.T) {
 	}, nil)
 	ctx := context.Background()
 	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
-	byOID, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "ada@example.com", ExternalID: "OBJ-7"})
+	byOID, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "ada@example.com", ExternalID: "obj-7"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,7 @@ func TestSAMLBindsSCIMUserByExternalID(t *testing.T) {
 	}
 	ctx := context.Background()
 	prov, err := h.store.SCIMCreateUser(ctx, iam.SCIMScope{Provider: "corp", Source: "saml:corp"},
-		iam.SCIMUser{UserName: "frank.x@example.com", ExternalID: "FRANK-ID"})
+		iam.SCIMUser{UserName: "frank.x@example.com", ExternalID: "frank-id"})
 	if err != nil {
 		t.Fatal(err)
 	}

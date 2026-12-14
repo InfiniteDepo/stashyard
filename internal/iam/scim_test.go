@@ -222,7 +222,7 @@ func TestSCIMMergesIntoExistingUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "john.doe@example.com", ExternalID: "OBJ-1"})
+	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "john.doe@example.com", ExternalID: "obj-1"})
 	if err != nil || !ghost.Created {
 		t.Fatalf("create: %+v %v", ghost, err)
 	}
@@ -268,13 +268,50 @@ func TestSCIMMergesIntoExistingUser(t *testing.T) {
 	}
 	// SCIM changes made through the old id reach the merged account; a later sign-in merges nothing more.
 	if r, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: "john.doe@example.com",
-		ExternalID: "OBJ-1", Active: ptr(false)}); err != nil || r.User.ID != real.ID || !r.User.Disabled {
+		ExternalID: "obj-1", Active: ptr(false)}); err != nil || r.User.ID != real.ID || !r.User.Disabled {
 		t.Fatalf("deactivate by the old id: %+v %v", r, err)
 	}
 	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-1",
 		Username: "jdoe", SubjectIDs: []string{"pairwise-1", "obj-1"}}); err != nil || len(audits) != 1 {
 		t.Errorf("second sign-in: %v, audits %v", err, audits)
 	}
+
+	// Subject ids are compared exactly: an OIDC sub is case-sensitive.
+	ann, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "Pairwise-2", Username: "ann"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	annGhost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "ann.x@example.com", ExternalID: "pairwise-2"})
+	if err != nil || !annGhost.Created {
+		t.Fatalf("create: %+v %v", annGhost, err)
+	}
+	if u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "Pairwise-2", Username: "ann",
+		SubjectIDs: []string{"Pairwise-2"}}); err != nil || u.ID != ann.ID || u.SCIM != nil {
+		t.Errorf("merged by a sub of another case: %+v %v", u, err)
+	}
+	// An admin is never merged into: the provisioned user stays, and the refusal is audited.
+	boss, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-3", Username: "boss"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateUser(ctx, "boss", iam.UserPatch{Admin: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	bossGhost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "boss.x@example.com", ExternalID: "obj-3"})
+	if err != nil || !bossGhost.Created {
+		t.Fatalf("create: %+v %v", bossGhost, err)
+	}
+	if u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: "pairwise-3", Username: "boss",
+		SubjectIDs: []string{"pairwise-3", "obj-3"}}); err != nil || u.ID != boss.ID || u.SCIM != nil {
+		t.Errorf("merge into an admin: %+v %v", u, err)
+	}
+	if _, err := s.GetUserByID(ctx, bossGhost.User.ID); err != nil {
+		t.Errorf("the provisioned user merged into an admin is gone: %v", err)
+	}
+	if audits[len(audits)-1] != "scim.user.merge-refused boss boss.x@example.com" {
+		t.Errorf("audits = %v", audits)
+	}
+	audits = audits[:1]
 
 	// Found by name (the SAML NameID), a SCIM-disabled account carries its disable over.
 	kay, err := s.CreateExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "opaque-9", Username: "kay"})

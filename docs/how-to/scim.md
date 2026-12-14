@@ -104,7 +104,7 @@ A user SCIM creates has no external id until their first sign-in. At that sign-i
 binds the sign-in's subject to it; from then on the subject identifies the user, as for any SSO user. The account is
 found, in this order:
 
-1. by SCIM's **`externalId`**, compared case-insensitively with the sign-in's immutable ids: for **OIDC**, the `sub`
+1. by SCIM's **`externalId`**, compared exactly (case-sensitively) with the sign-in's immutable ids: for **OIDC**, the `sub`
    claim and the `oid` claim (Entra ID's object id); for **SAML**, the NameID. Map `externalId` to that id in the
    provider's provisioning settings: in **Entra ID**, `externalId` = `objectId` (the default mapping); in **Okta**,
    `externalId` = the Okta user id (the `sub` of Okta's OIDC tokens).

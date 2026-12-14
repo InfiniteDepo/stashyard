@@ -436,7 +436,7 @@ type ExternalIdentity struct {
 	// found by name.
 	UserNameKey string
 	// SubjectIDs are the identity's immutable ids that SCIM's externalId may hold: the OIDC sub and oid (Entra's
-	// object id) claims, the SAML NameID. Compared lowercased.
+	// object id) claims, the SAML NameID. Compared exactly.
 	SubjectIDs []string
 }
 
@@ -546,8 +546,8 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 func bindProvisioned(ctx context.Context, tx pgx.Tx, id ExternalIdentity) (int64, error) {
 	const unbound = `SELECT id FROM users WHERE source = $1 AND external_id IS NULL AND scim_provider IS NOT NULL
 		AND scim_deleted_at IS NULL AND `
-	ids, err := firstIDs(ctx, tx, unbound+"lower(scim_external_id) = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
-		id.Source, lowerNonEmpty(id.SubjectIDs))
+	ids, err := firstIDs(ctx, tx, unbound+"scim_external_id = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
+		id.Source, nonEmpty(id.SubjectIDs))
 	if err == nil && len(ids) == 0 && id.UserNameKey != "" {
 		ids, err = firstIDs(ctx, tx, unbound+"idp_user_name = $2 ORDER BY id LIMIT 2 FOR UPDATE", id.Source, id.UserNameKey)
 	}
@@ -590,31 +590,48 @@ func lockSCIMMatch(ctx context.Context, tx pgx.Tx, source string, keys ...string
 // mergeProvisioned runs at the sign-in of an existing user (userID) whom SCIM does not manage. If SCIM created,
 // for the same person, a second account that has not signed in (SCIM's userName did not match the existing user's
 // name, which the provider had not told Stashyard before), that account is found as bindProvisioned would bind
-// it and merged into the existing user, which then is the one SCIM manages: its group memberships, permission
-// grants and API keys move over, its SCIM id becomes an alias of the user's, its disabled state carries over, and
-// it is deleted. The merge is audited.
+// it and merged into the existing user (mergeSCIMUser).
 func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, id ExternalIdentity) error {
 	const unbound = `SELECT id FROM users WHERE source = $1 AND kind = 'user' AND external_id IS NULL
 		AND scim_provider IS NOT NULL AND scim_deleted_at IS NULL AND `
-	ids, err := firstIDs(ctx, tx, unbound+"lower(scim_external_id) = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
-		id.Source, lowerNonEmpty(id.SubjectIDs))
+	ids, err := firstIDs(ctx, tx, unbound+"scim_external_id = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
+		id.Source, nonEmpty(id.SubjectIDs))
 	if err == nil && len(ids) == 0 && id.UserNameKey != "" {
 		ids, err = firstIDs(ctx, tx, unbound+"idp_user_name = $2 ORDER BY id LIMIT 2 FOR UPDATE", id.Source, id.UserNameKey)
 	}
 	if err != nil || len(ids) != 1 {
 		return err // none, or two to choose between: leave them to an admin
 	}
-	ghost := ids[0]
+	return s.mergeSCIMUser(ctx, tx, ids[0], userID)
+}
+
+// mergeSCIMUser merges ghost, a user SCIM created who never signed in, into userID, an existing user of the same
+// provider whom SCIM does not manage, which then is the one SCIM manages: the ghost's group memberships,
+// permission grants and API keys move over, its SCIM id becomes an alias of the user's, its disabled state carries
+// over, and it is deleted. Both rows must be locked. The merge is audited. An admin is never merged into, as the
+// ghost's SCIM state would then decide over an admin account: that is refused, audited, and the ghost left alone.
+func (s *Store) mergeSCIMUser(ctx context.Context, tx pgx.Tx, ghost, userID int64) error {
 	var (
 		name, provider, userName string
 		externalID, idpUserName  *string
 		disabled                 bool
 		scimDisabled             *time.Time
+		into                     string
+		admin                    bool
 	)
 	if err := tx.QueryRow(ctx, `SELECT username, scim_provider, coalesce(scim_user_name, ''), scim_external_id,
 		idp_user_name, disabled, scim_disabled_at FROM users WHERE id = $1`, ghost).
 		Scan(&name, &provider, &userName, &externalID, &idpUserName, &disabled, &scimDisabled); err != nil {
 		return err
+	}
+	if err := tx.QueryRow(ctx, "SELECT username, admin FROM users WHERE id = $1", userID).Scan(&into, &admin); err != nil {
+		return err
+	}
+	details := map[string]any{"provider": provider, "merged": name, "scimId": strconv.FormatInt(ghost, 10),
+		"userName": userName}
+	if admin {
+		details["reason"] = "the account is an admin; an admin must merge or delete the provisioned user"
+		return s.record(ctx, tx, "scim.user.merge-refused", into, details)
 	}
 	for _, q := range []string{
 		`INSERT INTO group_members (group_id, user_id, sources) SELECT group_id, $2, sources FROM group_members
@@ -637,37 +654,25 @@ func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, i
 		return err
 	}
 	res := &SCIMResult{}
-	var lastAdmin *LastAdminError
 	if disabled {
-		// A sign-in holds the account's row before it could take the last-admin lock, so it never waits for it: an
-		// admin's disable (errRelock) is left to SCIM's next change, like that of the last enabled admin.
-		var relock *errRelock
-		switch err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
-			return s.applyActive(ctx, tx, userID, false, res, scimLocks{})
-		}); {
-		case errors.As(err, &lastAdmin), errors.As(err, &relock):
-			// The account stays enabled, and the audit entry says so.
-			if lastAdmin == nil {
-				lastAdmin = &LastAdminError{Username: name}
-			}
-		case err != nil:
+		// Not an admin, so the disable needs no last-admin lock.
+		if err := s.applyActive(ctx, tx, userID, false, res, scimLocks{}); err != nil {
 			return err
-		case scimDisabled == nil: // an admin's disable stays an admin's
+		}
+		if scimDisabled == nil { // an admin's disable stays an admin's
 			if _, err := tx.Exec(ctx, "UPDATE users SET scim_disabled_at = NULL WHERE id = $1", userID); err != nil {
 				return err
 			}
 		}
 	}
-	var into string
-	if err := tx.QueryRow(ctx, "SELECT username FROM users WHERE id = $1", userID).Scan(&into); err != nil {
-		return err
-	}
-	details := map[string]any{"provider": provider, "merged": name, "scimId": strconv.FormatInt(ghost, 10),
-		"userName": userName, "disabled": res.Disabled}
-	if lastAdmin != nil {
-		details["disableRefused"] = lastAdmin.Error()
-	}
+	details["disabled"] = res.Disabled
 	return s.record(ctx, tx, "scim.user.merge", into, details)
+}
+
+// nonEmpty returns the non-empty values of ids. Subject ids (OIDC sub and oid, SAML NameID) are compared exactly:
+// an OIDC sub is case-sensitive.
+func nonEmpty(ids []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(v string) bool { return v == "" })
 }
 
 // lowerNonEmpty returns the non-empty values of ids, lowercased.
