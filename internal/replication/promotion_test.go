@@ -114,3 +114,22 @@ func TestConvergeCheck(t *testing.T) {
 		t.Errorf("resolve after the lock: %v", err)
 	}
 }
+
+// TestConvergeCheckAfterPromotion: a change the puller read from the old home is not applied once the replica was
+// promoted to be the home: the promotion updates the repository's row, which the check share-locks and reads.
+func TestConvergeCheckAfterPromotion(t *testing.T) {
+	e := newEnv(t)
+	r := e.replicaRepo("mirror")
+	e.put(r, "a.txt", "written at the new home")
+	if _, err := e.pool.Exec(ctx, `UPDATE repositories SET replication_home = NULL WHERE id = $1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.arts.ApplyDelete(ctx, r.ID, "a.txt", 0, "test",
+		artifact.ApplyOptions{ReleaseHold: true, Check: e.svc.convergeCheck(r.ID, "a.txt", "")})
+	if !errors.Is(err, errNotReplica) {
+		t.Fatalf("applying the old home's change after the promotion: %v", err)
+	}
+	if _, err := e.arts.Get(ctx, r.ID, "a.txt"); err != nil {
+		t.Errorf("the new home's write: %v", err)
+	}
+}

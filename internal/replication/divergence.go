@@ -60,23 +60,37 @@ var (
 	errPathKept = errors.New("the replica's version of the path is kept")
 	// errPathParked: an unreplicated write of the old home parks the path until it is resolved.
 	errPathParked = errors.New("the path is parked as divergence")
+	// errNotReplica: the repository was promoted to be the home since the puller read the home's record.
+	errNotReplica = errors.New("the repository is no longer a replica: it was promoted")
 )
 
-// lockPath takes, until tx ends, the lock that orders converging a replica's path with resolving its divergence.
-func lockPath(ctx context.Context, tx pgx.Tx, repoID int64, path string) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(
+// lockPath takes, until tx ends, the locks that order converging a replica's path with resolving its divergence, and
+// with promoting the replica: the repository's row, shared (a promotion updates it), then the path's own lock. It
+// reports whether the repository is still a replica.
+func lockPath(ctx context.Context, tx pgx.Tx, repoID int64, path string) (bool, error) {
+	var replica bool
+	err := tx.QueryRow(ctx, `SELECT replication_home IS NOT NULL FROM repositories WHERE id = $1 FOR SHARE`, repoID).
+		Scan(&replica)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(
 		hashtextextended('replication-path:' || $1::bigint::text || ':' || $2::text, 0))`, repoID, path)
-	return err
+	return replica, err
 }
 
 // convergeCheck is the check Apply and ApplyDelete run first in the transaction that converges path to what the
 // home holds (homeDigest, "" for none). Under the path's lock, which ResolveDivergence takes too, it refuses a path
 // whose replica version an administrator kept (errPathKept) or that an unreplicated write parks (errPathParked):
-// checked before the transaction only, a resolution committed in between would be lost.
+// checked before the transaction only, a resolution committed in between would be lost. It refuses a repository
+// promoted to be the home meanwhile (errNotReplica): the home's change must not land after the promotion, over a
+// write made at the new home or a hold placed there.
 func (s *Service) convergeCheck(repoID int64, path, homeDigest string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockPath(ctx, tx, repoID, path); err != nil {
+		if replica, err := lockPath(ctx, tx, repoID, path); err != nil {
 			return err
+		} else if !replica {
+			return errNotReplica
 		}
 		var local string
 		err := tx.QueryRow(ctx, `SELECT blob_digest FROM artifacts WHERE repository_id = $1 AND path = $2`,
@@ -296,7 +310,7 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 		} else if err != nil {
 			return err
 		}
-		if err := lockPath(ctx, tx, lockRepo, lockPathName); err != nil {
+		if _, err := lockPath(ctx, tx, lockRepo, lockPathName); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, "SELECT "+divergenceColumns+" WHERE d.id = $1 FOR UPDATE OF d", id)
