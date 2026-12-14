@@ -507,6 +507,11 @@ func scimUserID(ctx context.Context, q interface {
 	return ids[0], nil
 }
 
+// ResolveSCIMUserID returns the user id a SCIM user id names: itself, or the user it was merged into.
+func (s *Store) ResolveSCIMUserID(ctx context.Context, id int64) (int64, error) {
+	return scimUserID(ctx, s.pool, id)
+}
+
 // SCIMGetUser returns a user the provider manages by id (the SCIM id).
 func (s *Store) SCIMGetUser(ctx context.Context, sc SCIMScope, id int64) (*User, error) {
 	id, err := scimUserID(ctx, s.pool, id)
@@ -562,6 +567,16 @@ var scimUserAttrs = map[string]string{"username": "u.idp_user_name!", "externali
 // SCIMListUsers returns the provider's users matching conds, by id, from the 1-based start, at most count, and how
 // many match in all.
 func (s *Store) SCIMListUsers(ctx context.Context, sc SCIMScope, conds []SCIMCond, start, count int) ([]*User, int, error) {
+	conds = slices.Clone(conds)
+	for i, c := range conds { // an id may be one of a merged user (mergeSCIMUser)
+		if n, err := strconv.ParseInt(c.Value, 10, 64); c.Attr == "id" && err == nil {
+			id, err := scimUserID(ctx, s.pool, n)
+			if err != nil {
+				return nil, 0, err
+			}
+			conds[i].Value = strconv.FormatInt(id, 10)
+		}
+	}
 	where, args, err := scimFilterSQL(conds, scimUserAttrs, 2)
 	if err != nil {
 		return nil, 0, err

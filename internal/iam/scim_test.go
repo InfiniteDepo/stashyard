@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,13 @@ func TestSCIMMergesIntoExistingUser(t *testing.T) {
 	}
 	if got, err := s.SCIMGetUser(ctx, corp, ghost.User.ID); err != nil || got.ID != real.ID {
 		t.Errorf("the old SCIM id: %+v %v", got, err)
+	}
+	if got, total, err := s.SCIMListUsers(ctx, corp, []iam.SCIMCond{{Attr: "id", Value: strconv.FormatInt(ghost.User.ID, 10)}},
+		1, 10); err != nil || total != 1 || got[0].ID != real.ID {
+		t.Errorf("filter by the old SCIM id: %v %d %v", got, total, err)
+	}
+	if id, err := s.ResolveSCIMUserID(ctx, ghost.User.ID); err != nil || id != real.ID {
+		t.Errorf("resolve the old SCIM id: %d %v", id, err)
 	}
 	if members, err := s.SCIMGetGroup(ctx, corp, g.Group.ID, true); err != nil || len(members.Members) != 1 ||
 		members.Members[0].ID != real.ID {

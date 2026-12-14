@@ -427,7 +427,7 @@ func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, c *call, id int64,
 	patch func(*iam.User) (iam.SCIMUser, error)) {
 	ctx := r.Context()
-	groups, _ := h.opts.Store.GroupIDs(ctx, id) // for the orphan check if this disables the user
+	groups := h.groupIDs(ctx, id) // for the orphan check if this disables the user
 	res, err := h.opts.Store.SCIMPatchUser(ctx, c.scope, id, patch)
 	if err != nil {
 		h.refused(r, c, err)
@@ -448,7 +448,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	ctx := r.Context()
-	groups, _ := h.opts.Store.GroupIDs(ctx, id)
+	groups := h.groupIDs(ctx, id)
 	res, err := h.opts.Store.SCIMDeleteUser(ctx, c.scope, id)
 	if err != nil {
 		h.refused(r, c, err)
@@ -461,6 +461,17 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, c *call) {
 	h.audit(ctx, r, c, "scim.user.delete", res.User.Username, map[string]any{"keysRevoked": res.KeysRevoked})
 	h.orphans(r, c, groups)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// groupIDs returns the groups of the user a SCIM id names (an id of a merged user names the account it was merged
+// into), for the orphan check; none if they cannot be read, which only skips the check.
+func (h *Handler) groupIDs(ctx context.Context, scimID int64) []int64 {
+	id, err := h.opts.Store.ResolveSCIMUserID(ctx, scimID)
+	if err != nil {
+		return nil
+	}
+	groups, _ := h.opts.Store.GroupIDs(ctx, id)
+	return groups
 }
 
 // refused audits a change refused because it would disable or delete the last enabled admin: the identity
