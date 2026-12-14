@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -428,6 +429,12 @@ resource "stashyard_service_account_token" "ci" {
 			}},
 			// Another change replaces the key.
 			{Config: cfg("2", true), Check: resource.TestCheckResourceAttr("stashyard_service_account_token.ci", "read_only", "true")},
+			// So does removing a restriction, which the key would otherwise keep (read_only is Optional and Computed).
+			{Config: strings.Replace(cfg("2", true), "  read_only       = true\n", "", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_service_account_token.ci", plancheck.ResourceActionReplace),
+				}},
+				Check: resource.TestCheckResourceAttr("stashyard_service_account_token.ci", "read_only", "false")},
 			{ResourceName: "stashyard_api_token.k", ImportState: true, ImportStateVerify: true,
 				// The server keeps neither the secret, nor rotate_when and expires_in, which are only inputs.
 				ImportStateVerifyIgnore: []string{"secret", "rotate_when", "expires_in"}},

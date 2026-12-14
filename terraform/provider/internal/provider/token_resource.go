@@ -4,11 +4,14 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -16,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
@@ -87,7 +91,10 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"secret. The secret is known only when the key is created or rotated and is kept in the state (sensitive). " +
 			"An expired key is replaced by the next apply (and revoked); to have a new secret before the key expires, " +
 			"change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose " +
-			"rotation is shorter than `expires_in`. " +
+			"rotation is shorter than `expires_in`. Removing `repositories`, `read_only = true` or `never_expires = true` " +
+			"from the configuration replaces the key, which would otherwise keep the restriction (or the missing expiry): " +
+			"the new key gets what the server decides (not before the first apply after an import, which records what the " +
+			"configuration sets). " +
 			importNote + " An imported key's `secret` stays empty. If the provider signs in with a limited key (some " +
 			"repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: " +
 			"manage keys with a username and password, or an unlimited key.",
@@ -98,10 +105,12 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"repositories": schema.SetAttribute{MarkdownDescription: "Limit the key to these repositories or patterns. If unset, the " +
 				"server decides: every repository the owner can reach, or those of the provider's own key when it is limited.",
 				Optional: true, Computed: true, ElementType: types.StringType,
-				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), setplanmodifier.RequiresReplace()}},
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), replaceWhenRemoved{attr: "repositories"},
+					setplanmodifier.RequiresReplace()}},
 			"read_only": schema.BoolAttribute{MarkdownDescription: "Allow only reads. If unset, the server decides: false, or true " +
 				"when the provider's own key is read-only.", Optional: true, Computed: true,
-				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), boolplanmodifier.RequiresReplace()}},
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), replaceWhenRemoved{attr: "read_only"},
+					boolplanmodifier.RequiresReplace()}},
 			"expires_in": schema.StringAttribute{MarkdownDescription: "Lifetime, such as `90d` or `720h`; the owner's default lifetime if unset. " +
 				"Capped by the key policy. The server does not keep it, so setting it on an imported key changes nothing.",
 				Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(replaceUnlessImported,
@@ -109,7 +118,8 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"Changing it replaces the key, except when it is set for the first time after an import.")}},
 			"never_expires": schema.BoolAttribute{MarkdownDescription: "A key that does not expire, if the server allows them. If unset, " +
 				"whether the key has no expiry.", Optional: true, Computed: true,
-				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), boolplanmodifier.RequiresReplace()}},
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), replaceWhenRemoved{attr: "never_expires"},
+					boolplanmodifier.RequiresReplace()}},
 			"rotate_when": schema.MapAttribute{MarkdownDescription: "Arbitrary values; a change rotates the key (a new secret), such as `{ quarter = \"2026-Q3\" }` or a `time_rotating` id.",
 				Optional: true, ElementType: types.StringType},
 			"expires_at": schema.StringAttribute{MarkdownDescription: "When the key expires (RFC 3339), empty if never.", Computed: true, PlanModifiers: keep},
@@ -124,6 +134,101 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 // privateImported marks a key imported and not applied since: the server does not keep expires_in, so an imported
 // key's state has none, and the first expires_in configured for it is no reason to replace it.
 const privateImported = "imported"
+
+// privateConfigured lists the restrictions (restrictionAttrs) the configuration set when the key was last created
+// or updated, as a JSON array of attribute names. Unset, they are computed: the server's values stay in the state,
+// and a removal from the configuration would plan no change. replaceWhenRemoved tells the two apart with it.
+const privateConfigured = "configured"
+
+// restrictionAttrs are the Optional and Computed attributes that restrict a key, or lift a restriction.
+var restrictionAttrs = []string{"repositories", "read_only", "never_expires"}
+
+// privateGetter reads private state: the framework's ProviderData in a plan modifier, ModifyPlan and Read.
+type privateGetter interface {
+	GetKey(ctx context.Context, key string) ([]byte, diag.Diagnostics)
+}
+
+// privateSetter writes private state.
+type privateSetter interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+// recordConfigured stores which restrictions config sets (privateConfigured).
+func recordConfigured(ctx context.Context, config tfsdk.Config, private privateSetter) diag.Diagnostics {
+	var m tokenModel
+	diags := config.Get(ctx, &m)
+	if diags.HasError() {
+		return diags
+	}
+	names := []string{}
+	for i, v := range []interface{ IsNull() bool }{m.Repositories, m.ReadOnly, m.NeverExpires} {
+		if !v.IsNull() {
+			names = append(names, restrictionAttrs[i])
+		}
+	}
+	b, _ := json.Marshal(names)
+	return append(diags, private.SetKey(ctx, privateConfigured, b)...)
+}
+
+// wasConfigured reports whether attr was set in the configuration the key was last applied with. A key imported
+// and not applied since has no record: what its configuration was is unknown.
+func wasConfigured(ctx context.Context, private privateGetter, attr string, diags *diag.Diagnostics) bool {
+	if private == nil {
+		return false
+	}
+	imported, d := private.GetKey(ctx, privateImported)
+	diags.Append(d...)
+	rec, d := private.GetKey(ctx, privateConfigured)
+	diags.Append(d...)
+	var names []string
+	if len(imported) > 0 || len(rec) == 0 || json.Unmarshal(rec, &names) != nil {
+		return false
+	}
+	return slices.Contains(names, attr)
+}
+
+// replaceWhenRemoved replaces the key when a restriction is removed from the configuration: Optional and Computed,
+// the attribute would plan the state's value (UseStateForUnknown), and the key would keep the restriction. Only a
+// value that restricts (a repository list, read_only) or lifts the expiry (never_expires) is replaced: a removed
+// false or empty list is what the server decides anyway, unless the provider's own key is limited, and then the
+// new key would be limited too. It comes after UseStateForUnknown.
+type replaceWhenRemoved struct{ attr string }
+
+func (m replaceWhenRemoved) Description(context.Context) string {
+	return "Removing a restriction from the configuration replaces the key."
+}
+
+func (m replaceWhenRemoved) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+// removed reports whether a restriction the state holds was configured and no longer is. Not when the key is
+// created or destroyed.
+func (m replaceWhenRemoved) removed(ctx context.Context, state tfsdk.State, plan tfsdk.Plan, config interface{ IsNull() bool },
+	restricts bool, private privateGetter, diags *diag.Diagnostics) bool {
+	return !state.Raw.IsNull() && !plan.Raw.IsNull() && config.IsNull() && restricts && wasConfigured(ctx, private, m.attr, diags)
+}
+
+func (m replaceWhenRemoved) PlanModifySet(ctx context.Context, req planmodifier.SetRequest, resp *planmodifier.SetResponse) {
+	if req.Private == nil {
+		return
+	}
+	restricts := !req.StateValue.IsNull() && !req.StateValue.IsUnknown() && len(req.StateValue.Elements()) > 0
+	if m.removed(ctx, req.State, req.Plan, req.ConfigValue, restricts, req.Private, &resp.Diagnostics) {
+		resp.PlanValue = types.SetUnknown(types.StringType)
+		resp.RequiresReplace = true
+	}
+}
+
+func (m replaceWhenRemoved) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.Private == nil {
+		return
+	}
+	if m.removed(ctx, req.State, req.Plan, req.ConfigValue, req.StateValue.ValueBool(), req.Private, &resp.Diagnostics) {
+		resp.PlanValue = types.BoolUnknown()
+		resp.RequiresReplace = true
+	}
+}
 
 func replaceUnlessImported(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 	resp.RequiresReplace = true
@@ -230,6 +335,7 @@ func (r *tokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 	state := tokenFromAPI(&out.Token, out.Secret, &plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(recordConfigured(ctx, req.Config, resp.Private)...)
 }
 
 // find returns the key with id, or nil if it is gone (revoked, or deleted with its owner).
@@ -296,6 +402,7 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImported, nil)...)
+	resp.Diagnostics.Append(recordConfigured(ctx, req.Config, resp.Private)...)
 }
 
 func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

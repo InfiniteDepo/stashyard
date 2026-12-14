@@ -60,7 +60,9 @@ provider_installation {
   state; protect the state accordingly. The server never returns them: a change made outside Terraform is not
   detected, a secret cleared outside Terraform is set again by the next apply, and an import leaves them empty.
 - API keys cannot be changed: a change replaces the key; a change to `rotate_when` rotates it (a new secret). The
-  secret is in the state, marked sensitive.
+  secret is in the state, marked sensitive. Removing `repositories`, `read_only = true` or `never_expires = true`
+  from a key's configuration also replaces it, with a key the server limits as it decides (an imported key, only
+  after its first apply).
 - An expired API key is replaced by the next apply, which also revokes it. To get a new secret before a key expires,
   change `rotate_when` on a schedule, for example from a `time_rotating` resource (hashicorp/time) with a rotation
   shorter than `expires_in`.
