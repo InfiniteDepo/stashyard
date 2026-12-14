@@ -174,6 +174,11 @@ it:
     refused, as it cannot tell which writes dr-west lacks; `-force` demotes anyway and lists nothing, so compare the
     two sites by hand first.
 
+    If dr-west cannot be reached from hq at all, `-force` demotes without asking it, but then needs dr-west's epoch
+    for the repository, which the replica refuses it below: give it with `-home-epoch` (dr-west's `get-home` shows
+    it). Without it, the epoch dr-west confirmed to hq of its promotion is taken; if it never did, the demotion is
+    refused.
+
 4. [Resolve the divergence](#resolve-divergence) at hq, then update config-as-code as in the switchover.
 
 A replica that saw the new epoch and is still pointed at hq stops as `diverged`, with an error naming the epochs, and

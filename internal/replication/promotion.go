@@ -361,6 +361,8 @@ type demotion struct {
 	force bool
 	// home is the new home's answer for the repository, or nil if it could not be asked (with force).
 	home *RepositoryDoc
+	// homeEpoch is the new home's epoch for the repository: as it reported it, else as given or confirmed here.
+	homeEpoch int64
 	// listed counts the writes listed as divergence; noCursor says the new home had no cursor here.
 	listed   int64
 	noCursor bool
@@ -477,15 +479,10 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 		WHERE id = $1`, id); err != nil {
 		return err
 	}
-	// The replica follows its new home from the epoch the new home holds the repository at. This site's own epoch
-	// may be higher (fenced and unfenced while it was cut off), and is no measure of the new home's.
-	homeEpoch := int64(0)
-	if d.home != nil {
-		homeEpoch = d.home.Repository.Epoch
-	}
-	if _, err := tx.Exec(ctx, `UPDATE replication_replicas x
-		SET home_epoch = CASE WHEN $2 > 0 THEN $2 ELSE r.replication_epoch END
-		FROM repositories r WHERE r.id = x.repository_id AND x.repository_id = $1`, id, homeEpoch); err != nil {
+	// The replica follows its new home from the epoch the new home holds the repository at (Demote found it). This
+	// site's own epoch may be higher (fenced and unfenced while it was cut off), and is no measure of the new home's.
+	if _, err := tx.Exec(ctx, `UPDATE replication_replicas SET home_epoch = $2 WHERE repository_id = $1`, id,
+		d.homeEpoch); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM replication_peer_cursors WHERE repository_uid = $1::uuid`, uid)
@@ -834,8 +831,13 @@ type DemoteInput struct {
 	Exclude    []string `json:"exclude,omitempty"`
 	// Force demotes even if the new home's cursor here cannot tell which writes it lacks (it never followed the
 	// repository from this site, or retention deleted rows it had not read): then nothing, or not everything, is
-	// listed.
+	// listed. It also demotes without asking the new home, if it cannot be reached.
 	Force bool `json:"force"`
+	// HomeEpoch is the new home's epoch for the repository, for a forced demotion that cannot ask the new home:
+	// the replica refuses the new home below it. Without it, the epoch the new home confirmed to this site of its
+	// promotion (supersededEpoch) is taken; if there is none, the demotion is refused. Ignored when the new home
+	// answers.
+	HomeEpoch int64 `json:"homeEpoch,omitempty"`
 }
 
 // DemoteResult is a demoted repository.
@@ -864,6 +866,9 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	if err := rc.Validate(); err != nil {
 		return nil, err
 	}
+	if in.HomeEpoch < 0 {
+		return nil, invalid("homeEpoch must be the new home's epoch for the repository (a positive number)")
+	}
 	rp, err := s.repos.Get(ctx, name)
 	if err != nil {
 		return nil, err
@@ -887,8 +892,25 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 				"this site is demoted without asking it", httpx.ErrConflict, in.Peer, rc.HomeRepository(name), err)
 		}
 		d.home = nil
+		var superseded *int64
+		if err := s.pool.QueryRow(ctx, `SELECT replication_superseded_epoch FROM repositories WHERE name = $1`, name).
+			Scan(&superseded); err != nil {
+			return nil, err
+		}
+		switch {
+		case in.HomeEpoch > 0:
+			d.homeEpoch = in.HomeEpoch
+		case superseded != nil:
+			d.homeEpoch = *superseded
+		default:
+			return nil, fmt.Errorf("%w: the new home, peer site %s, cannot be asked for its epoch of %s (%v), and it "+
+				"never confirmed a promotion here: name its epoch with homeEpoch (-home-epoch; get-home there shows "+
+				"it), which the replica refuses it below", httpx.ErrConflict, in.Peer, rc.HomeRepository(name), err)
+		}
 		warnings = append(warnings, fmt.Sprintf("the new home could not be asked (%v): the replica follows it once "+
-			"it answers", err))
+			"it answers, at epoch %d or above", err, d.homeEpoch))
+	} else {
+		d.homeEpoch = d.home.Repository.Epoch
 	}
 	// The new home's cursor here, checked again in the demotion's transaction.
 	if _, _, err := newHomeCursor(ctx, s.pool, name, in.Peer, in.Force); err != nil {

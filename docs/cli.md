@@ -167,7 +167,8 @@ Commands (through the REST API, as the signed-in user or -token):
   replication promote <repository> [-force] [-peers p1,p2]   Make a replica the home of its repository. Without
                                   -force, its home must be fenced and every change up to the fence applied here;
                                   -force is for a home site that is lost (its later writes become divergence)
-  replication demote <repository> -peer <new home> [-home-repository r] [-include p]... [-exclude p]... [-force]
+  replication demote <repository> -peer <new home> [-home-repository r] [-include p]... [-exclude p]... [-force
+                                  [-home-epoch n]]
                                   Make a repository homed here a replica of the site promoted in its place; its
                                   writes that site never had are listed as divergence
   replication divergence [-repository r] [-status open|resolved|kept|all] [-reason r] [-limit n]
@@ -260,6 +261,8 @@ $ stashyard admin users list -h
     	replication promote: without checking the home (it is lost); unfence: confirm; demote: even if the writes the new home lacks cannot all be listed
   -format string
     	audit: json, csv or jsonl; vuln report: json or csv; vuln sbom: cyclonedx or spdx
+  -home-epoch int
+    	replication demote -force: the new home's epoch for the repository (its get-home shows it), if it cannot be asked
   -home-repository string
     	replication demote: the repository's name at the new home (default: the same)
   -ids string

@@ -161,7 +161,8 @@ there):
   `demote -peer`, which lists every feed row after the seq the new home's cursor acknowledged as `unreplicated`
   divergence (path and digest), in the same transaction, and drops the peers' cursors. The replica it becomes starts
   from the epoch the new home reports: epochs are counted per site, and the old home's own (raised by fences while it
-  was cut off) says nothing of the new home's. Nothing is applied
+  was cut off) says nothing of the new home's. A forced demotion that cannot ask the new home takes the epoch the
+  administrator gives, else the one the new home confirmed of its promotion, else is refused: no epoch is guessed. Nothing is applied
   automatically: a listed path is parked, keeping the old home's version, until an administrator resolves the entry
   with `home` (converge to the new home), `replica` (keep this version while the home's stays what it was; counted
   as kept, with a gauge) or `discard`. Without a cursor of the new home to compare with, demotion is refused unless

@@ -4684,8 +4684,13 @@ type PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution string
 // PostApiV1ReplicationHomesNameDemoteJSONBody defines body for PostApiV1ReplicationHomesNameDemote for application/json ContentType.
 type PostApiV1ReplicationHomesNameDemoteJSONBody struct {
 	Exclude *[]string `json:"exclude,omitempty"`
-	Force   *bool     `json:"force,omitempty"`
-	Include *[]string `json:"include,omitempty"`
+
+	// Force Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked
+	Force *bool `json:"force,omitempty"`
+
+	// HomeEpoch With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)
+	HomeEpoch *int64    `json:"homeEpoch,omitempty"`
+	Include   *[]string `json:"include,omitempty"`
 
 	// Peer The peer site promoted in this site's place
 	Peer string `json:"peer"`

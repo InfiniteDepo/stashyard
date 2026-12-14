@@ -1116,7 +1116,8 @@ paths:
                 repository: {type: string, description: "The repository's name there; default: the same"}
                 include: {type: array, items: {type: string}}
                 exclude: {type: array, items: {type: string}}
-                force: {type: boolean, default: false}
+                force: {type: boolean, default: false, description: "Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked"}
+                homeEpoch: {type: integer, format: int64, description: "With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)"}
       responses:
         "200":
           description: Demoted

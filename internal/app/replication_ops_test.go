@@ -715,3 +715,39 @@ func TestReplicationDemoteChecksCursorFirst(t *testing.T) {
 	}
 	mustDo(t, 201, "PUT", a.url+"/generic/files/x.txt", "x", admin)
 }
+
+// TestReplicationForcedDemoteEpoch: a forced demotion that cannot ask the new home for its epoch takes the epoch
+// given (homeEpoch), else the one the new home confirmed here, and is refused (before fencing) with neither: the
+// demoted home's own epoch says nothing of the new home's.
+func TestReplicationForcedDemoteEpoch(t *testing.T) {
+	h, other := replicaSite(t), replicaSite(t)
+	ctx := context.Background()
+	for _, name := range []string{"files", "told"} {
+		createRepo(t, h.url, `{"name":"`+name+`","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr"]}}}`)
+	}
+	replicationKey(t, h.url, "dr")
+	in, _ := json.Marshal(map[string]string{"url": "http://127.0.0.1:1", "key": replicationKey(t, other.url, "home")})
+	mustDo(t, 200, "PUT", h.url+"/api/v1/replication/peers/dr", string(in), admin) // the new home, unreachable
+
+	if res := mustDo(t, 409, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true}`, admin); !strings.Contains(string(res.body), "homeEpoch") {
+		t.Errorf("a forced demotion without the new home's epoch: %s", res.body)
+	}
+	if st := homeStatus(t, h.url, "files"); st.FencedAt != nil {
+		t.Errorf("a refused demotion fenced the home: %+v", st)
+	}
+	mustDo(t, 400, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":-1}`, admin)
+	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/files/demote", `{"peer":"dr","force":true,"homeEpoch":7}`, admin)
+	var st replicaOpsStatus
+	if mustDo(t, 200, "GET", h.url+"/api/v1/replication/replicas/files", "", admin).json(t, &st); st.HomeEpoch != 7 {
+		t.Errorf("the replica's view of the new home's epoch = %d, want 7 (as given)", st.HomeEpoch)
+	}
+
+	// The new home confirmed its promotion at epoch 5 before it became unreachable.
+	if _, err := h.app.Pool.Exec(ctx, `UPDATE repositories SET replication_superseded_epoch = 5 WHERE name = 'told'`); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 200, "POST", h.url+"/api/v1/replication/homes/told/demote", `{"peer":"dr","force":true}`, admin)
+	if mustDo(t, 200, "GET", h.url+"/api/v1/replication/replicas/told", "", admin).json(t, &st); st.HomeEpoch != 5 {
+		t.Errorf("the replica's view of the new home's epoch = %d, want 5 (as confirmed)", st.HomeEpoch)
+	}
+}
