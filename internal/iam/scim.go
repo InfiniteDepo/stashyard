@@ -371,7 +371,7 @@ func (s *Store) scimTx(ctx context.Context, source string, locks scimLocks, f fu
 				return err
 			}
 			if locks.admin {
-				if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('scim-last-admin', 0))"); err != nil {
+				if err := lockLastAdmin(ctx, tx); err != nil {
 					return err
 				}
 			}

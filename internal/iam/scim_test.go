@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -635,6 +636,80 @@ func TestSCIMConcurrentAdminDisables(t *testing.T) {
 		}
 		if failed != 1 {
 			t.Fatalf("round %d, two admins: %d refused, want 1 (%v)", round, failed, errs)
+		}
+	}
+}
+
+// TestAdminChangesAndSCIMKeepAnAdmin: an admin's disable, demotion or deletion (the users API, configuration as
+// code) racing SCIM's disable of the other admin leaves one of them enabled: both count the admins under the same
+// lock, so exactly one is refused.
+func TestAdminChangesAndSCIMKeepAnAdmin(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "a1@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scimAdmin := res.User.ID
+	if _, err := s.UpdateUser(ctx, "a1@example.com", iam.UserPatch{Admin: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	changes := map[string]func() error{
+		"disable": func() error {
+			_, err := s.UpdateUser(ctx, "a2", iam.UserPatch{Disabled: ptr(true)})
+			return err
+		},
+		"demote": func() error {
+			_, err := s.UpdateUser(ctx, "a2", iam.UserPatch{Admin: ptr(false)})
+			return err
+		},
+		"delete": func() error { return s.DeleteUser(ctx, "a2") },
+	}
+	for name, change := range changes {
+		for round := range 20 {
+			if _, err := s.Pool().Exec(ctx, `UPDATE users SET disabled = false, scim_disabled_at = NULL WHERE id = $1`,
+				scimAdmin); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.GetUser(ctx, "a2"); errors.Is(err, iam.ErrNotFound) {
+				if _, err := s.CreateUser(ctx, iam.NewUser{Username: "a2"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.UpdateUser(ctx, "a2", iam.UserPatch{Admin: ptr(true), Disabled: ptr(false)}); err != nil {
+				t.Fatal(err)
+			}
+			errs := make([]error, 2)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, errs[0] = s.SCIMReplaceUser(ctx, entra, scimAdmin, iam.SCIMUser{UserName: "a1@example.com", Active: ptr(false)})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[1] = change()
+			}()
+			close(start)
+			wg.Wait()
+			var la *iam.LastAdminError
+			switch {
+			case errs[0] == nil && errs[1] == nil:
+				t.Fatalf("%s, round %d: both passed, leaving no enabled admin", name, round)
+			case errs[0] != nil && !errors.As(errs[0], &la):
+				t.Fatalf("%s, round %d: SCIM: %v", name, round, errs[0])
+			case errs[1] != nil && (!errors.Is(errs[1], iam.ErrInvalid) || !strings.Contains(errs[1].Error(), "last enabled admin")):
+				t.Fatalf("%s, round %d: %v", name, round, errs[1])
+			case errs[0] != nil && errs[1] != nil:
+				t.Fatalf("%s, round %d: both refused: %v", name, round, errs)
+			}
+			var n int
+			if err := s.Pool().QueryRow(ctx, "SELECT count(*) FROM users WHERE admin AND NOT disabled").Scan(&n); err != nil || n != 1 {
+				t.Fatalf("%s, round %d: %d enabled admins (%v), want 1", name, round, n, err)
+			}
 		}
 	}
 }

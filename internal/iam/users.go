@@ -280,8 +280,26 @@ type UserPatch struct {
 // every request checks the owner. Enabling a user SCIM disabled or deleted also enables the keys SCIM disabled with
 // them (those not revoked yet) and clears the SCIM marks; configuration as code checks those marks first and never
 // does this (declarative.Applier).
+//
+// A change that would leave no enabled admin (disabling or demoting the last one) is refused: only the bootstrap token
+// could repair that. Such changes run under the last-admin lock, as SCIM's disables do, so two of them at once (from
+// here or SCIM) cannot both pass.
 func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*User, error) {
+	u, _, err := s.UpdateUserWithWarnings(ctx, username, p)
+	return u, err
+}
+
+// UpdateUserWithWarnings is UpdateUser, also returning what the caller should be told about the result: an enable
+// that SCIM's pending inactive request turned into SCIM's disable, say.
+func (s *Store) UpdateUserWithWarnings(ctx context.Context, username string, p UserPatch) (*User, []string, error) {
+	var warnings []string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		warnings = nil
+		if p.Disabled != nil || (p.Admin != nil && !*p.Admin) {
+			if err := lockLastAdmin(ctx, tx); err != nil {
+				return err
+			}
+		}
 		// The patch applies to the row as it is under its lock, so a change made meanwhile (a SCIM disable, say) is
 		// not written back over; and only a change from enabled to disabled is announced.
 		var (
@@ -298,6 +316,7 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 			return err
 		}
 		u.Disabled = wasDisabled
+		wasAdmin := u.Admin
 		if p.DisplayName != nil {
 			u.DisplayName = *p.DisplayName
 		}
@@ -316,6 +335,13 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 		if err := validateProfile(u.Username, u.DisplayName, u.Email); err != nil {
 			return err
 		}
+		if wasAdmin && !wasDisabled && (!u.Admin || u.Disabled) {
+			if others, err := otherEnabledAdmins(ctx, tx, u.ID); err != nil {
+				return err
+			} else if others == 0 {
+				return fmt.Errorf("%w: %s is the last enabled admin", ErrInvalid, u.Username)
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET display_name = $2, email = $3, admin = $4, disabled = $5,
 			updated_at = now() WHERE id = $1`, u.ID, u.DisplayName, u.Email, u.Admin, u.Disabled); err != nil {
 			return err
@@ -331,19 +357,46 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 				Scan(&requested); err != nil {
 				return err
 			}
-			if requested {
+			others := 1
+			if requested && u.Admin {
+				var err error
+				if others, err = otherEnabledAdmins(ctx, tx, u.ID); err != nil {
+					return err
+				}
+			}
+			switch {
+			case requested && others == 0:
+				// The only enabled admin (the bootstrap token enabling them to recover, say): the enable stands, as
+				// SCIM's own disable of them would be refused.
+				if _, err := tx.Exec(ctx, "UPDATE users SET scim_inactive_requested_at = NULL WHERE id = $1", u.ID); err != nil {
+					return err
+				}
+				if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
+					return err
+				}
+				warnings = append(warnings, fmt.Sprintf("the identity provider has deactivated %s, but they are the only "+
+					"enabled admin, so they are enabled", u.Username))
+				if err := s.record(ctx, tx, "scim.user.inactive-overridden", u.Username, map[string]any{
+					"reason": "SCIM set active=false while an admin had the user disabled; they are the last enabled admin"}); err != nil {
+					return err
+				}
+			case requested:
 				// SCIM asked for the user to be inactive while the admin had them disabled: that applies now. The user
-				// stays disabled, as by SCIM, until SCIM sets active=true.
+				// stays disabled, as by SCIM, until SCIM sets active=true, or an admin enables them again.
 				u.Disabled = true
 				if err := applySCIMInactive(ctx, tx, u.ID); err != nil {
 					return err
 				}
+				warnings = append(warnings, fmt.Sprintf("the identity provider has deactivated %s (SCIM active=false), "+
+					"so they stay disabled, now by the identity provider; enable them again to override it", u.Username))
 				if err := s.record(ctx, tx, "scim.user.inactive-applied", u.Username, map[string]any{
 					"reason": "SCIM set active=false while an admin had the user disabled; enabling them applied it"}); err != nil {
 					return err
 				}
-			} else if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
-				return err
+			default:
+				if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if u.Disabled {
@@ -354,9 +407,10 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 		return s.changed(ctx, tx)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.GetUser(ctx, username)
+	u, err := s.GetUser(ctx, username)
+	return u, warnings, err
 }
 
 // SetPassword sets a local user's password and ends their other sessions.
@@ -385,12 +439,30 @@ func (s *Store) SetPassword(ctx context.Context, username, pw string) error {
 // DeleteUser removes a user with their tokens, sessions, memberships and grants.
 func (s *Store) DeleteUser(ctx context.Context, username string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "DELETE FROM users WHERE username = $1", strings.ToLower(username))
+		if err := lockLastAdmin(ctx, tx); err != nil {
+			return err
+		}
+		var (
+			id              int64
+			admin, disabled bool
+		)
+		err := tx.QueryRow(ctx, "SELECT id, admin, disabled FROM users WHERE username = $1 FOR UPDATE", strings.ToLower(username)).
+			Scan(&id, &admin, &disabled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("user %w", ErrNotFound)
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("user %w", ErrNotFound)
+		if admin && !disabled {
+			if others, err := otherEnabledAdmins(ctx, tx, id); err != nil {
+				return err
+			} else if others == 0 {
+				return fmt.Errorf("%w: %s is the last enabled admin", ErrInvalid, strings.ToLower(username))
+			}
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM users WHERE id = $1", id); err != nil {
+			return err
 		}
 		return s.changed(ctx, tx)
 	})
@@ -607,6 +679,20 @@ func firstIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]int6
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// lockLastAdmin takes, until the end of tx, the lock every change that can disable, demote or delete an enabled admin
+// holds while it counts the others (UpdateUser, DeleteUser, SCIM's disables): taken before any row lock.
+func lockLastAdmin(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('scim-last-admin', 0))")
+	return err
+}
+
+// otherEnabledAdmins counts the enabled admins other than id. The caller holds lockLastAdmin.
+func otherEnabledAdmins(ctx context.Context, tx pgx.Tx, id int64) (int, error) {
+	var n int
+	err := tx.QueryRow(ctx, "SELECT count(*) FROM users WHERE admin AND NOT disabled AND id <> $1", id).Scan(&n)
+	return n, err
 }
 
 // lockSCIMMatch takes, until the end of tx, a lock on each of the names and ids (lowercased) under which SCIM and

@@ -357,13 +357,8 @@ func (a *Applier) applyUser(ctx context.Context, u User, actor string, res *Resu
 		err = fmt.Errorf("%w: %s exists and is a service account; declare it under serviceAccounts", iam.ErrInvalid, u.Username)
 	case cur.Source != u.Source || cur.Subject != u.ExternalID:
 		err = fmt.Errorf("%w: %s exists with another source or externalId, which cannot change", iam.ErrInvalid, u.Username)
-	case cur.Admin && !cur.Disabled && (!u.Admin || u.Disabled):
-		// As in the users API: leave an enabled admin, which otherwise only the bootstrap token could repair.
-		var n int
-		if n, err = a.IAM.CountAdmins(ctx); err == nil && n <= 1 {
-			err = fmt.Errorf("%w: %s is the last enabled admin", iam.ErrInvalid, u.Username)
-		}
 	}
+	// UpdateUser refuses to leave no enabled admin, under the lock the users API and SCIM take too.
 	if err != nil {
 		return false, err
 	}
@@ -377,8 +372,11 @@ func (a *Applier) applyUser(ctx context.Context, u User, actor string, res *Resu
 				"reason": "disabled by SCIM", "provider": cur.SCIM.Provider})
 		}
 	}
-	_, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{DisplayName: &u.DisplayName, Email: &u.Email,
-		Admin: &u.Admin, Disabled: &u.Disabled})
+	_, warnings, err := a.IAM.UpdateUserWithWarnings(ctx, u.Username, iam.UserPatch{DisplayName: &u.DisplayName,
+		Email: &u.Email, Admin: &u.Admin, Disabled: &u.Disabled})
+	for _, w := range warnings {
+		res.Warnings = append(res.Warnings, "user "+u.Username+": "+w)
+	}
 	return created, err
 }
 
