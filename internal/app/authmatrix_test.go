@@ -219,10 +219,10 @@ var routeMatrix = map[string]matrixRoute{
 	"PATCH /scim/v2/Users/{id}":          {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"active","value":false}]}`},
 	"DELETE /scim/v2/Users/{id}":         {class: scimOnly},
 	"GET /scim/v2/Groups":                {class: scimOnly},
-	"POST /scim/v2/Groups":               {class: scimOnly, body: `{"displayName":"Matrix"}`},
+	"POST /scim/v2/Groups":               {class: scimOnly, body: `{"displayName":"Matrix New"}`},
 	"GET /scim/v2/Groups/{id}":           {class: scimOnly},
 	"PUT /scim/v2/Groups/{id}":           {class: scimOnly, body: `{"displayName":"Matrix"}`},
-	"PATCH /scim/v2/Groups/{id}":         {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"displayName","value":"M"}]}`},
+	"PATCH /scim/v2/Groups/{id}":         {class: scimOnly, body: `{"Operations":[{"op":"replace","path":"displayName","value":"Matrix"}]}`},
 	"DELETE /scim/v2/Groups/{id}":        {class: scimOnly},
 	"/scim/":                             {class: scimOnly, path: "/scim/v2/Bulk"},
 
