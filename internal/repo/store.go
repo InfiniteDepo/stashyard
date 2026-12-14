@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,11 +30,26 @@ const vulnTopic = "vuln"
 // cacheTTL bounds how stale a node's view of a repository can be if a notification is missed.
 const cacheTTL = 30 * time.Second
 
+// maxMisses bounds the names remembered as missing, so probing random names cannot grow a node's memory without
+// limit: past it, the remembered misses are forgotten.
+const maxMisses = 10_000
+
 // Store reads and writes repository definitions, caching them per node.
 type Store struct {
-	pool        *pgxpool.Pool
-	box         *secret.Box
-	cache       *cache.Cache[*Repository]
+	pool  *pgxpool.Pool
+	box   *secret.Box
+	cache *cache.Cache[*Repository]
+	// misses remembers names that named no repository, for as long as cache would remember a repository: a missing
+	// name then costs what an existing one does (no database round trip), so how fast an answer comes reveals
+	// nothing (ADR 0020, "hidden repositories answer like missing ones"). Invalidated with cache.
+	misses *cache.Cache[struct{}]
+	// gen counts invalidations. A Get stores what it read only if no invalidation happened since it started
+	// reading, so a definition (or a miss) read just before a change was announced is never cached after it.
+	gen atomic.Uint64
+	// loads counts the definitions Get read from the database.
+	loads atomic.Int64
+	// loaded, if set (by tests), runs after Get read from the database and before it caches what it read.
+	loaded      func()
 	formatKnown func(string) bool
 	changed     ChangeHook
 	nameCheck   NameCheck
@@ -65,17 +81,25 @@ func (s *Store) hook(ctx context.Context, tx pgx.Tx, id int64, old, cur *Reposit
 // NewStore returns a Store. formatKnown reports whether a format is registered. If bus is non-nil, the store's
 // cache is invalidated by changes made on any node.
 func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown func(string) bool) *Store {
-	s := &Store{pool: pool, box: box, cache: cache.New[*Repository](cacheTTL), formatKnown: formatKnown}
+	s := &Store{pool: pool, box: box, cache: cache.New[*Repository](cacheTTL), misses: cache.New[struct{}](cacheTTL),
+		formatKnown: formatKnown}
 	if bus != nil {
-		bus.Subscribe(Topic, func(name string) {
-			s.cache.Delete(name)
-			// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
-			s.cache.Clear()
-		})
-		bus.OnReset(s.cache.Clear)
+		// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
+		bus.Subscribe(Topic, func(string) { s.invalidate() })
+		bus.OnReset(s.invalidate)
 	}
 	return s
 }
+
+// invalidate drops this node's cached definitions and misses.
+func (s *Store) invalidate() {
+	s.gen.Add(1)
+	s.cache.Clear()
+	s.misses.Clear()
+}
+
+// Loads returns how many definitions Get has read from the database (its cache misses), for tests and diagnostics.
+func (s *Store) Loads() int64 { return s.loads.Load() }
 
 // Changed announces, in tx, that the row of the repository name changed outside Create, Update and Delete (a fence
 // for a promotion): every node drops its cached definitions once tx commits. Call Forget on this node then.
@@ -84,7 +108,7 @@ func (s *Store) Changed(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // Forget drops this node's cached definitions.
-func (s *Store) Forget() { s.cache.Clear() }
+func (s *Store) Forget() { s.invalidate() }
 
 // Box returns the secret box used for upstream credentials.
 func (s *Store) Box() *secret.Box { return s.box }
@@ -117,16 +141,32 @@ func (s *Store) OpenPassword(sealed string) (string, error) {
 // Get returns a repository by name.
 // The first repository a request gets is the one it addresses, for the request metrics.
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
+	if _, missing := s.misses.Get(name); missing {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
 	r, ok := s.cache.Get(name)
 	if !ok {
+		gen := s.gen.Load()
+		s.loads.Add(1)
 		err := db.Retry(ctx, s.pool, func() (err error) {
 			r, err = s.load(ctx, s.pool, name)
 			return err
 		})
+		if s.loaded != nil {
+			s.loaded()
+		}
+		if errors.Is(err, ErrNotFound) && s.gen.Load() == gen {
+			if s.misses.Len() >= maxMisses {
+				s.misses.Clear()
+			}
+			s.misses.Set(name, struct{}{})
+		}
 		if err != nil {
 			return nil, err
 		}
-		s.cache.Set(name, r)
+		if s.gen.Load() == gen {
+			s.cache.Set(name, r)
+		}
 	}
 	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil
@@ -248,7 +288,7 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 	if err != nil {
 		return nil, err
 	}
-	s.cache.Clear()
+	s.invalidate()
 	return s.Get(ctx, r.Name)
 }
 
@@ -325,7 +365,7 @@ func (s *Store) update(ctx context.Context, name string, r *Repository, fromHome
 	if err != nil {
 		return nil, err
 	}
-	s.cache.Clear()
+	s.invalidate()
 	return s.Get(ctx, name)
 }
 
@@ -387,7 +427,7 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		return notify.Publish(ctx, tx, Topic, name)
 	})
 	if err == nil {
-		s.cache.Clear()
+		s.invalidate()
 	}
 	return err
 }

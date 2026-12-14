@@ -203,6 +203,84 @@ func TestCacheInvalidationAcrossNodes(t *testing.T) {
 	}
 }
 
+// A name that names no repository is remembered as missing, as a repository is remembered: asking again costs no
+// database round trip (so a missing name answers as fast as an existing one), until a repository of that name is
+// created on this node or any other.
+func TestMissesCached(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := dbtest.New(t)
+	log := slog.New(slog.DiscardHandler)
+	busA, busB := notify.NewBus(pool, log), notify.NewBus(pool, log)
+	a := repo.NewStore(pool, box(t), busA, known)
+	b := repo.NewStore(pool, box(t), busB, known)
+	go busA.Run(ctx)
+	go busB.Run(ctx)
+	<-busA.Ready()
+	<-busB.Ready()
+
+	for _, s := range []*repo.Store{a, b} {
+		for range 3 {
+			if _, err := s.Get(ctx, "later"); !errors.Is(err, repo.ErrNotFound) {
+				t.Fatalf("Get of a missing repository: %v", err)
+			}
+		}
+		if n := s.Loads(); n != 1 {
+			t.Fatalf("three Gets of a missing name read the database %d times, want once", n)
+		}
+	}
+	// Created on node A: node A sees it at once, node B once the change is announced (never after the cache's
+	// lifetime: the miss is dropped like a cached definition).
+	if _, err := a.Create(ctx, &repo.Repository{Name: "later", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Get(ctx, "later"); err != nil {
+		t.Fatalf("node A, right after creating it: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := b.Get(ctx, "later")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, repo.ErrNotFound) || time.Now().After(deadline) {
+			t.Fatalf("node B still answers %v for a repository created on node A", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A miss read just before a change was announced is not remembered after it: the repository may have been created
+// since the read.
+func TestMissReadBeforeChangeNotCached(t *testing.T) {
+	ctx := context.Background()
+	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
+	s.SetLoaded(s.Forget) // as if a change were announced while each read was under way
+	for range 2 {
+		if _, err := s.Get(ctx, "racing"); !errors.Is(err, repo.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	if n := s.Loads(); n != 2 {
+		t.Fatalf("reads = %d, want 2: a miss read across a change must not be cached", n)
+	}
+	s.SetLoaded(nil)
+	if _, err := s.Create(ctx, &repo.Repository{Name: "cached", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Loads()
+	s.SetLoaded(s.Forget)
+	s.Forget()
+	for range 2 {
+		if _, err := s.Get(ctx, "cached"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := s.Loads() - before; n != 2 {
+		t.Fatalf("reads = %d, want 2: a definition read across a change must not be cached", n)
+	}
+}
+
 func TestDurationJSON(t *testing.T) {
 	var d repo.Duration
 	if err := json.Unmarshal([]byte(`"90s"`), &d); err != nil || d.Std() != 90*time.Second {
