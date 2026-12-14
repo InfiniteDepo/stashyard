@@ -7,7 +7,7 @@
 #     SoftwareApplication on the home page, a BreadcrumbList on every page, a FAQPage of 15 to 25 questions on the
 #     FAQ;
 #   - every page has a description, a canonical link and og:url under the site URL, Open Graph and Twitter card
-#     tags, and an absolute og:image;
+#     tags, and an absolute og:image that exists in the built site;
 #   - no page and no robots.txt asks search engines not to index it;
 #   - the sitemap lists every page under the site URL.
 #
@@ -141,8 +141,11 @@ def main():
                 problems.append(f"{where}: want one non-empty <meta> {key}, found {len(values)}")
         if head.meta.get("twitter:card", [""])[0] != "summary_large_image":
             problems.append(f"{where}: twitter:card is not summary_large_image")
-        if not head.meta.get("og:image", [""])[0].startswith(site_url):
+        image = head.meta.get("og:image", [""])[0]
+        if not image.startswith(site_url):
             problems.append(f"{where}: og:image is not an absolute URL under {site_url}")
+        elif not (site / image[len(site_url):]).is_file():
+            problems.append(f"{where}: og:image {image} is not a file in {site}")
         if any("noindex" in v.lower() for k in ("robots", "googlebot") for v in head.meta.get(k, [])):
             problems.append(f"{where}: a robots meta tag says noindex")
         canonical = [href for rel, href in head.links if rel == "canonical"]

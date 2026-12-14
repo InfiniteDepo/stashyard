@@ -190,6 +190,7 @@ e2e-down: ## Stop the browser-test stack and delete its volumes
 
 docs: ## Build the docs site into site/ with mkdocs --strict and check it as CI does (pip install --require-hashes -r requirements-docs.lock)
 	scripts/check-docs-descriptions.py
+	scripts/check-docs-repo-links.py
 	scripts/gen-llms-full.py --check
 	mkdocs build --strict
 	scripts/check-docs-seo.py site
