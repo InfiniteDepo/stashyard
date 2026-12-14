@@ -31,7 +31,7 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 	if !repo.ValidName(name) {
 		return nil, nil
 	}
-	rp, err := h.opts.Repos.Get(ctx, name)
+	rp, err := h.get(ctx, name)
 	if err == nil {
 		return rp, nil
 	}
@@ -39,7 +39,7 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 		return nil, err
 	}
 	if base, ok := strings.CutSuffix(name, cacheSuffix); ok && !aliased && base != "" {
-		rp, err := h.opts.Repos.Get(ctx, base)
+		rp, err := h.get(ctx, base)
 		if err == nil && rp.Kind == repo.Remote {
 			return rp, nil
 		}
@@ -51,8 +51,10 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 }
 
 // readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
-// may not read both give nil: the caller then answers notFound, the same for both. Both take the same steps, a
-// lookup then a permission check (against a stand-in for a missing repository), so neither answers faster.
+// may not read both give nil: the caller then answers notFound, the same for both. Both take the same steps, the
+// same lookups (served from the repository store's cache, which remembers missing names as well as existing ones,
+// so neither costs a database round trip once seen) then a permission check (against a stand-in for a missing
+// repository), so their answers take about as long.
 func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
 	rp, err := h.resolve(r.Context(), key)
 	if err != nil {
@@ -62,7 +64,7 @@ func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*rep
 	if target == nil {
 		target = &repo.Repository{Name: key}
 	}
-	ok, err := h.opts.Auth.Allowed(r.Context(), p, target, "", auth.Read)
+	ok, err := h.allowed(r.Context(), p, target, "", auth.Read)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +162,7 @@ func (h *Handler) listRepositories(w http.ResponseWriter, r *http.Request, _ str
 		if kind != "" && kind != rclass(rp.Kind) || pkg != "" && !matchesPackageType(rp.Format, pkg) {
 			continue
 		}
-		ok, err := h.opts.Auth.Allowed(r.Context(), p, rp, "", auth.Read)
+		ok, err := h.allowed(r.Context(), p, rp, "", auth.Read)
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -245,12 +247,88 @@ func (h *Handler) getRepository(w http.ResponseWriter, r *http.Request, rest str
 		Description: rp.Description}
 	switch {
 	case rp.Remote != nil:
-		c.URL = upstreamURL(rp.Remote.URL)
+		if c.URL, err = h.upstream(r, p, rp.Remote.URL); err != nil {
+			h.fail(w, err)
+			return
+		}
 	case rp.Virtual != nil:
-		c.Repositories = slices.Clone(rp.Virtual.Members)
-		c.DefaultDeploymentRepo = rp.Virtual.DefaultDeploy
+		// Only the members the caller may read: the others are hidden, so must not be named here either.
+		for _, m := range rp.Virtual.Members {
+			ok, err := h.readableName(r, p, m)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			if ok {
+				c.Repositories = append(c.Repositories, m)
+			}
+		}
+		if d := rp.Virtual.DefaultDeploy; d != "" && slices.Contains(c.Repositories, d) {
+			c.DefaultDeploymentRepo = d
+		} else if d != "" {
+			ok, err := h.readableName(r, p, d)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			if ok {
+				c.DefaultDeploymentRepo = d
+			}
+		}
 	}
 	w.Header().Set("Content-Type", mediaTypes[rp.Kind])
 	w.WriteHeader(http.StatusOK)
 	_ = jsonEncode(w, c)
+}
+
+// readableName reports whether name is a repository (by its own name, not an alias) the caller may read.
+func (h *Handler) readableName(r *http.Request, p *auth.Principal, name string) (bool, error) {
+	rp, err := h.get(r.Context(), name)
+	if errors.Is(err, repo.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return h.allowed(r.Context(), p, rp, "", auth.Read)
+}
+
+// upstream is a remote's upstream URL as the caller may see it: without credentials or a query, and, when it points
+// at this server (a remote proxying another repository here), only if the caller may read the repository it names;
+// otherwise empty, so a hidden repository's name never shows through it.
+func (h *Handler) upstream(r *http.Request, p *auth.Principal, raw string) (string, error) {
+	u := upstreamURL(raw)
+	if u == "" || h.opts.PublicURL == "" {
+		return u, nil
+	}
+	pu, err1 := url.Parse(h.opts.PublicURL)
+	uu, err2 := url.Parse(u)
+	if err1 != nil || err2 != nil {
+		return "", nil
+	}
+	if !strings.EqualFold(uu.Host, pu.Host) {
+		return u, nil
+	}
+	rest, ok := strings.CutPrefix(uu.Path, strings.TrimSuffix(pu.Path, "/")+"/")
+	if !ok {
+		return "", nil
+	}
+	seg := strings.Split(rest, "/")
+	if len(seg) < 2 || seg[1] == "" {
+		return "", nil
+	}
+	// /artifactory/<key>/... names a repository by key (an alias, a name or <remote>-cache); /<format>/<repo>/...
+	// by name.
+	if seg[0] == strings.TrimPrefix(Prefix, "/") {
+		rp, err := h.readable(r, p, seg[1])
+		if err != nil || rp == nil {
+			return "", err
+		}
+		return u, nil
+	}
+	ok, err := h.readableName(r, p, seg[1])
+	if err != nil || !ok {
+		return "", err
+	}
+	return u, nil
 }

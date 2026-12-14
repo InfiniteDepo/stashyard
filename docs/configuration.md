@@ -1026,10 +1026,12 @@ STASHYARD_ARTIFACTORY_ALIASES=libs-release-local=maven-releases,npm-remote=npmjs
 
 Keys match exactly (case included) and may be up to 64 letters, digits, `.`, `_` and `-`, so keys with capitals that
 are not valid Stashyard names can still be mapped; `api` is reserved. A node refuses to start, naming each conflict,
-when an alias's target does not exist, when an alias is also the name of a repository or the `<remote>-cache` name
-of a remote, or when a repository `<x>-cache` exists next to a remote `<x>` (Artifactory addresses a remote's cache
-as `<remote>-cache`). While the gate is on, creating a repository that would cause such a conflict is refused. The
-startup check runs once: a target deleted later makes its alias answer as a missing repository.
+when an alias is also the name of a repository or the `<remote>-cache` name of a remote, or when a repository
+`<x>-cache` exists next to a remote `<x>` (Artifactory addresses a remote's cache as `<remote>-cache`). While the
+gate is on, creating a repository that would cause such a conflict is refused: a repository named like an alias, a
+`<remote>-cache` repository, or a remote whose `<remote>-cache` name is a repository or an alias. An alias whose
+target does not exist (deleted since, for example) is not a conflict: a node logs a warning for it at startup and
+starts, and the alias answers like a missing repository until the target is created again or the alias removed.
 
 ## Settings changed at run time
 

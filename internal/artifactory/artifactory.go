@@ -13,6 +13,7 @@
 package artifactory
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -41,6 +42,9 @@ type Options struct {
 // Handler serves the API.
 type Handler struct {
 	opts Options
+	// get and allowed are opts.Repos.Get and opts.Auth.Allowed; tests replace them to see the steps a lookup takes.
+	get     func(ctx context.Context, name string) (*repo.Repository, error)
+	allowed func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
 }
 
 // New returns a Handler.
@@ -49,7 +53,14 @@ func New(opts Options) *Handler {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
-	return &Handler{opts: opts}
+	h := &Handler{opts: opts}
+	if opts.Repos != nil {
+		h.get = opts.Repos.Get
+	}
+	if opts.Auth != nil {
+		h.allowed = opts.Auth.Allowed
+	}
+	return h
 }
 
 // Register routes the prefix to the API. Call it only when the API is enabled: without it, every path under the

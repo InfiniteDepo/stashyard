@@ -502,7 +502,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	}
 	if cfg.Artifactory.Enabled {
 		// After the config-as-code file, which may create the repositories the aliases name.
-		if err := artifactory.CheckRepositories(ctx, a.Repos, cfg.Artifactory.Aliases); err != nil {
+		if err := artifactory.CheckRepositories(ctx, a.Repos, cfg.Artifactory.Aliases, log); err != nil {
 			return nil, fmt.Errorf("artifactory.enabled: %w", err)
 		}
 	}

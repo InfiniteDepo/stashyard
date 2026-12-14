@@ -82,6 +82,8 @@ func handlerOf(path string) string {
 		return "health"
 	case path == "/metrics":
 		return "metrics"
+	case path == "/artifactory" || strings.HasPrefix(path, "/artifactory/"):
+		return "artifactory"
 	}
 	return "other"
 }

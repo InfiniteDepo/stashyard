@@ -76,7 +76,8 @@ The [Helm chart](install/kubernetes-aks.md) serves metrics on a `metrics` contai
 | `stashyard_http_requests_in_flight` | gauge | |
 
 `handler` is `format` for package format endpoints (with `format` set to the format's name, such as `npm` or
-`docker`), `api`, `portal`, `health`, `metrics` or `other`. `repository` and `kind` (`local`, `remote`,
+`docker`), `api`, `portal`, `health`, `metrics`, `artifactory` (the
+[Artifactory-compatible API](artifactory.md) under `/artifactory/`) or `other`. `repository` and `kind` (`local`, `remote`,
 `virtual`) are those of the repository the request addresses (for a virtual repository, the virtual one, not the
 member that held the file); they are empty when the request addresses no existing repository, so unknown names
 cannot create series. Methods outside the usual set are counted as `OTHER`. Latency is measured from the request

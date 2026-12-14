@@ -6,20 +6,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 // CheckRepositories checks, at startup, that the repositories and artifactory.aliases agree with the names the API
-// takes (ADR 0020, "Repository name mapping"): every alias names an existing repository, no alias is also a
-// repository's name or a remote's <remote>-cache name, and no repository is called <remote>-cache for a remote
-// <remote>. Each conflict is named.
-func CheckRepositories(ctx context.Context, repos *repo.Store, aliases map[string]string) error {
+// takes (ADR 0020, "Repository name mapping"): no alias is also a repository's name or a remote's <remote>-cache
+// name, and no repository is called <remote>-cache for a remote <remote>. Each conflict is named. An alias whose
+// target does not exist (deleted since, say) is only logged: it answers like a missing repository, and refusing to
+// start for it would stop every node after one delete.
+func CheckRepositories(ctx context.Context, repos *repo.Store, aliases map[string]string, log *slog.Logger) error {
 	all, err := repos.List(ctx)
 	if err != nil {
 		return err
@@ -32,7 +35,8 @@ func CheckRepositories(ctx context.Context, repos *repo.Store, aliases map[strin
 	for _, key := range slices.Sorted(maps.Keys(aliases)) {
 		target := aliases[key]
 		if _, ok := byName[target]; !ok {
-			errs = append(errs, fmt.Errorf("artifactory.aliases: %s maps to repository %s, which does not exist", key, target))
+			log.Warn("artifactory.aliases: an alias names a repository that does not exist; it answers like a "+
+				"missing repository", "alias", key, "repository", target)
 		}
 		if _, ok := byName[key]; ok {
 			errs = append(errs, fmt.Errorf("artifactory.aliases: %s is also the name of a repository; remove the alias or rename the repository", key))
@@ -56,10 +60,18 @@ func CheckRepositories(ctx context.Context, repos *repo.Store, aliases map[strin
 	return errors.Join(errs...)
 }
 
+// namesLock serialises the creating transactions while the API is enabled, so that two that would conflict (a
+// remote x and a repository x-cache) cannot both pass CheckName before either commits.
+var namesLock = db.LockKey("repository-names")
+
 // CheckName refuses, while the API is enabled, a new repository whose name the API would read otherwise: an alias's
-// key, <remote>-cache for an existing remote, or a remote <name> while a repository <name>-cache exists. It is the
-// repository store's NameCheck, run in the creating transaction.
+// key, <remote>-cache for an existing remote, or a remote <name> while a repository or an alias <name>-cache
+// exists. It is the repository store's NameCheck, run in the creating transaction, which it holds a lock for until
+// it ends.
 func (h *Handler) CheckName(ctx context.Context, tx pgx.Tx, r *repo.Repository) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", namesLock); err != nil {
+		return err
+	}
 	if _, ok := h.opts.Aliases[r.Name]; ok {
 		return fmt.Errorf("%w: %s is an alias in artifactory.aliases; choose another name", repo.ErrInvalid, r.Name)
 	}
@@ -85,6 +97,10 @@ func (h *Handler) CheckName(ctx context.Context, tx pgx.Tx, r *repo.Repository) 
 		}
 	}
 	if r.Kind == repo.Remote {
+		if _, ok := h.opts.Aliases[r.Name+cacheSuffix]; ok {
+			return fmt.Errorf("%w: the Artifactory-compatible API names this remote's cache %s%s, which is an alias "+
+				"in artifactory.aliases; choose another name", repo.ErrInvalid, r.Name, cacheSuffix)
+		}
 		found, err := exists(r.Name+cacheSuffix, "")
 		if err != nil {
 			return err

@@ -159,7 +159,7 @@ search combines several keys.
 | `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is `artifactory.version`, default `7.90.0` (Decisions 1). |
 | `GET /artifactory/api/v1/uploads/config` | `{"supported": false}`, so multipart upload is never attempted. |
 | `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (the repository's own address under the prefix, as JFrog documents it; a remote's upstream is in the single-repository answer) and `packageType`. Supports `limit` and `offset`. |
-| `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote), `repositories` and `defaultDeploymentRepo` (virtual). Never includes credentials or secrets. |
+| `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote; omitted when it points at a repository of this server the caller cannot read), `repositories` and `defaultDeploymentRepo` (virtual; only the members the caller can read). Never includes credentials or secrets. |
 
 **Later, in the order of the PR list below, once v1 has shipped:**
 
@@ -245,8 +245,10 @@ handlers called through delegation get it through the response writer. `/api/v1`
   a missing repository, unless `artifactory.aliases` maps them.
 - `artifactory.aliases` maps an Artifactory key to a Stashyard repository name (exact match, both ways). An alias
   goes through the same hidden-equals-missing rule as the name it maps to, and results name the key the client used
-  in its request where one was given. Startup validation fails if a target does not exist, or if an alias equals a
-  real repository name or a `<remote>-cache` form, naming the conflict. Aliases arrive in rollout PR 2.
+  in its request where one was given. Startup validation fails if an alias equals a real repository name or a
+  `<remote>-cache` form, naming the conflict. A target that does not exist is logged as a warning, not refused (a
+  deleted target would otherwise stop every node at its next start), and the alias answers like a missing
+  repository. Aliases arrive in rollout PR 2.
 - `local`, `remote` and `virtual` map one to one (rclass and `type`). A remote's cached content is addressed as
   `<remote>-cache`: in storage URLs, in AQL and search results, and in `repos=`. `<name>-cache` resolves to the remote
   `<name>` only if no repository is really called `<name>-cache`. Creating a repository `<x>-cache` while a remote

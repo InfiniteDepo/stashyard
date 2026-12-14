@@ -560,9 +560,12 @@ An answer names the key the client used. The rules aliases must follow, and the 
 [configuration](https://infinitedepo.github.io/stashyard/configuration/#artifactory-compatible-api).
 
 A repository the caller may not read answers exactly like one that does not exist, whatever key or alias is used:
-`404` with the same body to a signed-in caller, and `401` asking for credentials to an anonymous one. `403` appears
-only when the caller can read the repository but lacks the action. This differs from `/api/v1` on purpose:
-Artifactory clients probe paths blindly.
+`404` with the same body to a signed-in caller, and `401` asking for credentials to an anonymous one. Its name does
+not show through the repositories the caller can read either: a virtual repository lists only the members the
+caller can read, and a remote whose upstream is a repository of this server shows no `url` unless the caller can
+read that repository. Once uploads and deletes ship, `403` will appear only when the caller can read the repository
+but lacks the action (deploy, delete or annotate). This differs from `/api/v1` on purpose: Artifactory clients probe
+paths blindly.
 
 ## Endpoints
 
@@ -573,8 +576,8 @@ Artifactory clients probe paths blindly.
 | `GET`/`HEAD /artifactory/api/system/ping` | `OK`, as `text/plain`. Anonymous allowed. |
 | `GET`/`HEAD /artifactory/api/system/version` | `{"version":"7.90.0","revision":"stashyard-<version>","addons":[],"license":""}`. The version is `artifactory.version`. |
 | `GET`/`HEAD /artifactory/api/v1/uploads/config` | `{"supported":false}`, so `jf` never tries multipart uploads. |
-| `GET /artifactory/api/repositories[?type=&packageType=&limit=&offset=]` | The repositories the caller can read: `key`, `type` (`LOCAL`, `REMOTE`, `VIRTUAL`), `description`, `url` (the repository's address under `/artifactory/`) and `packageType`. |
-| `GET /artifactory/api/repositories/<key>` | `key`, `rclass`, `packageType`, `description`, the upstream `url` of a remote (without credentials or query), and a virtual's `repositories` and `defaultDeploymentRepo`. Never credentials or other secrets. |
+| `GET`/`HEAD /artifactory/api/repositories[?type=&packageType=&limit=&offset=]` | The repositories the caller can read: `key`, `type` (`LOCAL`, `REMOTE`, `VIRTUAL`), `description`, `url` (the repository's address under `/artifactory/`) and `packageType`. |
+| `GET`/`HEAD /artifactory/api/repositories/<key>` | `key`, `rclass`, `packageType`, `description`, the upstream `url` of a remote (without credentials or query), and a virtual's `repositories` and `defaultDeploymentRepo` (only those the caller can read). Never credentials or other secrets. |
 
 Package types follow the JFrog CLI's names: `apt` is `debian`, `apk` is `alpine` and `rubygems` is `gems`; Maven
 repositories also match `packageType=gradle`. `ansible`, `huggingface` and `pub` report
