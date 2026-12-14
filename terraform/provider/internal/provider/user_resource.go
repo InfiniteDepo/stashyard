@@ -58,8 +58,8 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"username": schema.StringAttribute{MarkdownDescription: "Username, in lower case. Changing it replaces the user.", Required: true, PlanModifiers: replace,
 				Validators: usernameValidators()},
-			"display_name": optStr("Display name."),
-			"email":        optStr("Email address."),
+			"display_name": profileAttr("Display name."),
+			"email":        profileAttr("Email address."),
 			"password": schema.StringAttribute{MarkdownDescription: "Password of a local user, at least 12 characters. " +
 				"Write-only: a change made elsewhere is not detected. Changing it sets the new password and unlocks the account; " +
 				"removing it leaves the current one.", Optional: true, Sensitive: true},
@@ -82,6 +82,14 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 	}
 }
 
+// profileAttr is a profile field that SSO and LDAP sign-ins also set: when the configuration leaves it out, the
+// provider neither changes nor reports it, so an imported SSO user keeps what their sign-in writes.
+func profileAttr(desc string) schema.StringAttribute {
+	return schema.StringAttribute{MarkdownDescription: desc + " If unset, what the server has, unchanged (SSO and LDAP " +
+		"sign-ins set it); `\"\"` clears it.", Optional: true, Computed: true,
+		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}}
+}
+
 func userFromAPI(u *apimodel.User, prior *userModel) userModel {
 	if prior == nil {
 		prior = &userModel{}
@@ -89,8 +97,8 @@ func userFromAPI(u *apimodel.User, prior *userModel) userModel {
 	m := userModel{
 		ID:          types.StringValue(deref(u.Username)),
 		Username:    types.StringValue(deref(u.Username)),
-		DisplayName: optString(prior.DisplayName, u.DisplayName, nil),
-		Email:       optString(prior.Email, u.Email, nil),
+		DisplayName: types.StringValue(deref(u.DisplayName)),
+		Email:       types.StringValue(deref(u.Email)),
 		Password:    prior.Password,
 		Admin:       types.BoolValue(deref(u.Admin)),
 		Disabled:    types.BoolValue(deref(u.Disabled)),
@@ -169,6 +177,13 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// Only what the configuration sets: the state's display name and email may be from an SSO sign-in.
+	var displayName, email types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("display_name"), &displayName)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("email"), &email)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	name := plan.Username.ValueString()
 	if !plan.Password.IsNull() && !plan.Password.Equal(prior.Password) {
 		if err := r.client.SetPassword(ctx, name, plan.Password.ValueString()); err != nil {
@@ -177,8 +192,8 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		}
 	}
 	out, err := r.client.UpdateUser(ctx, name, &apimodel.PatchApiV1UsersNameJSONBody{
-		DisplayName: ptrTo(plan.DisplayName.ValueString()),
-		Email:       ptrTo(plan.Email.ValueString()),
+		DisplayName: strPtr(displayName),
+		Email:       strPtr(email),
 		Admin:       boolPtr(plan.Admin),
 		Disabled:    boolPtr(plan.Disabled),
 	})

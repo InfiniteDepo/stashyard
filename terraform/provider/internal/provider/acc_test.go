@@ -300,12 +300,36 @@ data "stashyard_permission" "p" {
   admin = true`, "[]", `[{ group = stashyard_group.g.name, actions = ["read", "deploy"] }, { user = stashyard_user.u.username, actions = ["manage"] }]`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("stashyard_user.u", "admin", "true"),
-					resource.TestCheckNoResourceAttr("stashyard_user.u", "email"),
+					// Left out of the configuration: unchanged.
+					resource.TestCheckResourceAttr("stashyard_user.u", "email", "owner@example.com"),
 					resource.TestCheckResourceAttr("stashyard_group.g", "members.#", "0"),
 					resource.TestCheckResourceAttr("stashyard_permission.p", "grants.#", "2"),
 				)},
+			{Config: cfg(`disabled = true
+  email = ""`, "[]", `[{ user = stashyard_user.u.username, actions = ["read"] }]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_user.u", "disabled", "true"),
+					resource.TestCheckResourceAttr("stashyard_user.u", "email", ""),
+					resource.TestCheckResourceAttr("stashyard_user.u", "display_name", "Renamed User"),
+				)},
+			// A profile written elsewhere (as an SSO sign-in does) is no change while the configuration leaves it out.
+			{PreConfig: func() {
+				if _, err := testClient(t).UpdateUser(context.Background(), user,
+					&apimodel.PatchApiV1UsersNameJSONBody{DisplayName: ptrTo("From SSO"), Email: ptrTo("owner@example.com")}); err != nil {
+					t.Fatal(err)
+				}
+			},
+				Config: cfg(`disabled = true
+  email = ""`, "[]", `[{ user = stashyard_user.u.username, actions = ["read"] }]`),
+				ExpectNonEmptyPlan: true, PlanOnly: true},
 			{Config: cfg(`disabled = true`, "[]", `[{ user = stashyard_user.u.username, actions = ["read"] }]`),
-				Check: resource.TestCheckResourceAttr("stashyard_user.u", "disabled", "true")},
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_user.u", plancheck.ResourceActionNoop),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("stashyard_user.u", "display_name", "From SSO"),
+					resource.TestCheckResourceAttr("stashyard_user.u", "email", "owner@example.com"),
+				)},
 			{ResourceName: "stashyard_user.u", ImportState: true, ImportStateId: user, ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{"password"}},
 			{ResourceName: "stashyard_user.sa", ImportState: true, ImportStateId: sa, ImportStateVerify: true},

@@ -46,8 +46,8 @@ variable "alice_password" {
 
 - `admin` (Boolean) Administrator. Default `false`.
 - `disabled` (Boolean) Disabled: cannot sign in, and their keys stop working. Default `false`.
-- `display_name` (String) Display name.
-- `email` (String) Email address.
+- `display_name` (String) Display name. If unset, what the server has, unchanged (SSO and LDAP sign-ins set it); `""` clears it.
+- `email` (String) Email address. If unset, what the server has, unchanged (SSO and LDAP sign-ins set it); `""` clears it.
 - `kind` (String) `user` (default) or `service` (a service account, which needs `owner_group`). Changing it replaces the user.
 - `owner_group` (String) The group that owns a service account. Changing it replaces the user.
 - `password` (String, Sensitive) Password of a local user, at least 12 characters. Write-only: a change made elsewhere is not detected. Changing it sets the new password and unlocks the account; removing it leaves the current one.
