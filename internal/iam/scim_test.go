@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package iam_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/infinitedepo/stashyard/internal/iam"
+)
+
+var entra = iam.SCIMScope{Provider: "entra", Source: "saml:entra"}
+
+func ptr[T any](v T) *T { return &v }
+
+func scimStatus(err error) (int, string) {
+	var se *iam.SCIMError
+	if errors.As(err, &se) {
+		return se.Status, se.Type
+	}
+	return 0, ""
+}
+
+// keyWorks reports whether an API key secret still authenticates (ResolveToken; the owner's disabled flag is
+// checked by package auth).
+func keyWorks(t *testing.T, s *iam.Store, secret string) bool {
+	t.Helper()
+	_, _, err := s.ResolveToken(context.Background(), secret)
+	if err != nil && !errors.Is(err, iam.ErrNotFound) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// TestUsernameRule: usernames may be email addresses with '+', up to 256 characters, for every kind of user.
+func TestUsernameRule(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	long := strings.Repeat("a", 240) + "@example.com" // 252
+	for _, name := range []string{"Alex+Builds@Example.com", long, "o'neil", strings.Repeat("b", 257), "+lead"} {
+		_, err := s.CreateUser(ctx, iam.NewUser{Username: name})
+		valid := name == "Alex+Builds@Example.com" || name == long
+		if (err == nil) != valid {
+			t.Errorf("create %q: %v, valid %v", name, err, valid)
+		}
+	}
+	if u, err := s.GetUser(ctx, "alex+builds@example.com"); err != nil || u.Username != "alex+builds@example.com" {
+		t.Errorf("lowercased email username: %v %v", u, err)
+	}
+}
+
+// TestSCIMUserLifecycle: create, find by filter, deactivate (user and keys disabled at once, reversibly),
+// reactivate, delete (keys revoked, row kept, hidden from SCIM) and restore by a later POST.
+func TestSCIMUserLifecycle(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "Ada.Lovelace+ops@Example.com", ExternalID: "e-1",
+		DisplayName: "Ada", Email: "ada@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := res.User
+	if !res.Created || u.Username != "ada.lovelace+ops@example.com" || u.Source != "saml:entra" || u.Subject != "" ||
+		u.Disabled || u.SCIM == nil || u.SCIM.UserName != "Ada.Lovelace+ops@Example.com" || u.SCIM.ExternalID != "e-1" {
+		t.Fatalf("created %+v %+v", res, u.SCIM)
+	}
+	if _, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "ADA.LOVELACE+OPS@example.com"}); err == nil {
+		t.Error("a second POST of the same userName (other case) succeeded")
+	} else if st, typ := scimStatus(err); st != http.StatusConflict || typ != "uniqueness" {
+		t.Errorf("second POST: %d %s %v", st, typ, err)
+	}
+	for _, c := range []iam.SCIMCond{{Attr: "username", Value: "ADA.lovelace+OPS@example.com"}, {Attr: "externalid", Value: "e-1"}} {
+		got, total, err := s.SCIMListUsers(ctx, entra, []iam.SCIMCond{c}, 1, 10)
+		if err != nil || total != 1 || len(got) != 1 || got[0].ID != u.ID {
+			t.Errorf("filter %v: %d %v %v", c, total, got, err)
+		}
+	}
+	// Another provider sees nothing of entra's users.
+	okta := iam.SCIMScope{Provider: "okta", Source: "oidc:okta"}
+	if _, err := s.SCIMGetUser(ctx, okta, u.ID); err == nil {
+		t.Error("another provider's token reads the user")
+	}
+	if got, total, _ := s.SCIMListUsers(ctx, okta, nil, 1, 10); total != 0 || len(got) != 0 {
+		t.Errorf("another provider lists %d users", total)
+	}
+
+	secret, _, err := s.CreateToken(ctx, u.ID, iam.NewToken{Name: "ci"}, iam.TokenPolicy{MaxLifetime: time.Hour,
+		DefaultLifetime: time.Hour}, iam.OriginAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _, err := s.CreateSession(ctx, u.ID, time.Hour, "192.0.2.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := iam.SCIMUser{UserName: u.SCIM.UserName, ExternalID: "e-1", DisplayName: "Ada", Active: ptr(false)}
+	res, err = s.SCIMReplaceUser(ctx, entra, u.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Disabled || res.KeysDisabled != 1 || !res.User.Disabled || res.User.SCIM.DisabledAt == nil {
+		t.Fatalf("deactivate: %+v", res)
+	}
+	if keyWorks(t, s, secret) {
+		t.Error("the key works after active=false")
+	}
+	if _, err := s.ResolveSession(ctx, session); err == nil {
+		t.Error("the session survived active=false")
+	}
+	// An admin listing still shows the key, disabled.
+	toks, _ := s.ListTokens(ctx, iam.TokenFilter{UserID: u.ID})
+	if len(toks) != 1 || toks[0].DisabledAt == nil {
+		t.Errorf("disabled key listed as %+v", toks)
+	}
+	in.Active = ptr(true)
+	if res, err = s.SCIMReplaceUser(ctx, entra, u.ID, in); err != nil || !res.Enabled || res.KeysEnabled != 1 {
+		t.Fatalf("reactivate: %+v %v", res, err)
+	}
+	if !keyWorks(t, s, secret) {
+		t.Error("the key does not work again after active=true")
+	}
+
+	if res, err = s.SCIMDeleteUser(ctx, entra, u.ID); err != nil || res.KeysRevoked != 1 || !res.Disabled {
+		t.Fatalf("delete: %+v %v", res, err)
+	}
+	if keyWorks(t, s, secret) {
+		t.Error("the key works after DELETE")
+	}
+	kept, err := s.GetUser(ctx, u.Username)
+	if err != nil || !kept.Disabled || kept.SCIM.DeletedAt == nil {
+		t.Fatalf("after delete the row is %+v %v", kept, err)
+	}
+	if _, err := s.SCIMGetUser(ctx, entra, u.ID); err == nil {
+		t.Error("SCIM still sees the deleted user")
+	}
+	res, err = s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "ada.lovelace+ops@example.com"})
+	if err != nil || !res.Restored || res.User.ID != u.ID || res.User.Disabled {
+		t.Fatalf("restore: %+v %v", res, err)
+	}
+	if keyWorks(t, s, secret) {
+		t.Error("restoring brought a revoked key back")
+	}
+}
+
+// TestSCIMAdoptsAndBinds: a SCIM POST adopts the provider's user who signed in before (matched case-insensitively
+// by name id), and a user SCIM created is bound at their first sign-in by the SCIM userName key, not duplicated.
+func TestSCIMAdoptsAndBinds(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	signed, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "Grace@Example.com",
+		Username: "grace@example.com", UserNameKey: "Grace@Example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "grace@EXAMPLE.com"})
+	if err != nil || !res.Adopted || res.User.ID != signed.ID {
+		t.Fatalf("adopt: %+v %v", res, err)
+	}
+
+	created, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "Linus@Example.com", DisplayName: "Linus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "linus@example.com",
+		Username: "linus@example.com", UserNameKey: "LINUS@example.com"})
+	if err != nil || u.ID != created.User.ID || u.Subject != "linus@example.com" {
+		t.Fatalf("first sign-in: %+v %v, want user %d", u, err, created.User.ID)
+	}
+	again, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "linus@example.com",
+		Username: "linus@example.com", UserNameKey: "linus@example.com"})
+	if err != nil || again.ID != u.ID {
+		t.Fatalf("second sign-in: %+v %v", again, err)
+	}
+	// Another provider's sign-in with the same name is someone else, and cannot take the name.
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:okta", ExternalID: "sub-9",
+		Username: "linus@example.com", UserNameKey: "linus@example.com"}); err == nil {
+		t.Error("another provider's user took the username")
+	}
+	// A user disabled by SCIM before their first sign-in is bound but stays disabled.
+	off, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "off@example.com", Active: ptr(false)})
+	if err != nil || !off.User.Disabled {
+		t.Fatalf("create inactive: %+v %v", off, err)
+	}
+	if u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "off@example.com",
+		Username: "off@example.com", UserNameKey: "off@example.com"}); err != nil || u.ID != off.User.ID || !u.Disabled {
+		t.Errorf("sign-in of an inactive user: %+v %v", u, err)
+	}
+}
+
+// TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
+// name a 409 that says so; neither is adopted.
+func TestSCIMCaseDuplicates(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	for i, id := range []string{"Sam@Example.com", "sam@example.com"} {
+		if _, err := s.CreateExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: id,
+			Username: []string{"sam1", "sam2"}[i]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "SAM@example.com"})
+	st, typ := scimStatus(err)
+	if st != http.StatusConflict || typ != "uniqueness" || !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("POST with case duplicates: %d %s %v", st, typ, err)
+	}
+	users, _ := s.ListUsers(ctx)
+	for _, u := range users {
+		if u.SCIM != nil {
+			t.Errorf("%s was adopted", u.Username)
+		}
+	}
+	// A username taken by a local user is a conflict too, not an adoption.
+	mustUser(t, s, iam.NewUser{Username: "local@example.com"})
+	if _, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "local@example.com"}); err == nil {
+		t.Error("SCIM took over a local user's username")
+	} else if st, _ := scimStatus(err); st != http.StatusConflict {
+		t.Errorf("local username: %v", err)
+	}
+}
+
+// TestRevokeDisabledTokens: keys SCIM disabled are revoked once disabled long enough; others are left alone.
+func TestRevokeDisabledTokens(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "kim@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := iam.TokenPolicy{MaxLifetime: time.Hour, DefaultLifetime: time.Hour}
+	old, oldTok, _ := s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "old"}, pol, iam.OriginAPI)
+	_, _, _ = s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "new"}, pol, iam.OriginAPI)
+	local := mustUser(t, s, iam.NewUser{Username: "keep"})
+	keep, _, _ := s.CreateToken(ctx, local.ID, iam.NewToken{Name: "keep"}, pol, iam.OriginAPI)
+	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "kim@example.com", Active: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool().Exec(ctx, "UPDATE tokens SET disabled_at = now() - interval '31 days' WHERE id = $1", oldTok.ID); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := s.RevokeDisabledTokens(ctx, 30*24*time.Hour)
+	if err != nil || len(revoked) != 1 || revoked[0].ID != oldTok.ID || revoked[0].Owner != "kim@example.com" {
+		t.Fatalf("revoked %+v %v", revoked, err)
+	}
+	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "kim@example.com", Active: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if keyWorks(t, s, old) {
+		t.Error("a revoked key came back with its owner")
+	}
+	toks, _ := s.ListTokens(ctx, iam.TokenFilter{UserID: res.User.ID})
+	if len(toks) != 1 || toks[0].Name != "new" || toks[0].DisabledAt != nil {
+		t.Errorf("kim's keys after reactivation: %+v", toks)
+	}
+	if !keyWorks(t, s, keep) {
+		t.Error("an unrelated key was revoked")
+	}
+}
+
+// TestAdminDisableWinsOverSCIM: SCIM active=true does not enable a user an admin disabled; an admin enabling a
+// user SCIM disabled enables their keys too.
+func TestAdminDisableWinsOverSCIM(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "lee@example.com"})
+	if _, err := s.UpdateUser(ctx, "lee@example.com", iam.UserPatch{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "lee@example.com", Active: ptr(true)})
+	if err != nil || !r2.User.Disabled || r2.Enabled {
+		t.Fatalf("SCIM enabled an admin-disabled user: %+v %v", r2, err)
+	}
+	// A PATCH of another attribute leaves the state alone.
+	r3, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "lee@example.com", DisplayName: "Lee"})
+	if err != nil || r3.User.SCIM.DisabledAt != nil {
+		t.Fatalf("a PATCH without active recorded a SCIM disable: %+v %v", r3.User.SCIM, err)
+	}
+
+	res, _ = s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "max@example.com"})
+	secret, _, _ := s.CreateToken(ctx, res.User.ID, iam.NewToken{Name: "k"}, iam.TokenPolicy{MaxLifetime: time.Hour,
+		DefaultLifetime: time.Hour}, iam.OriginAPI)
+	if _, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "max@example.com", Active: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.UpdateUser(ctx, "max@example.com", iam.UserPatch{Disabled: ptr(false)})
+	if err != nil || u.Disabled || u.SCIM.DisabledAt != nil || !keyWorks(t, s, secret) {
+		t.Errorf("admin enable: %+v %v, key works %v", u, err, keyWorks(t, s, secret))
+	}
+}
+
+// TestMembershipSources: a member added by hand, by SSO claims and by SCIM stays while any of them has them in the
+// group, and each removes only its own.
+func TestMembershipSources(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.CreateGroup(ctx, &iam.Group{Name: "devs", ExternalNames: []string{"idp-devs"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkGroupSCIM(ctx, "devs", iam.GroupSCIM{Provider: "entra", DisplayName: "Developers"}); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "ann@example.com"})
+	ann := res.User
+	g, _ := s.GetGroup(ctx, "devs")
+	sg, err := s.SCIMUpdateGroup(ctx, entra, g.ID, iam.SCIMGroupChange{Add: []int64{ann.ID}})
+	if err != nil || len(sg.Members) != 1 {
+		t.Fatalf("SCIM add: %+v %v", sg, err)
+	}
+	// By hand too, then the SCIM client removes her: she stays, as a manual member.
+	if _, err := s.UpdateGroup(ctx, "devs", &iam.Group{ExternalNames: []string{"idp-devs"}, Members: []string{"ann@example.com"},
+		SCIM: &iam.GroupSCIM{Provider: "entra", DisplayName: "developers"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SCIMUpdateGroup(ctx, entra, g.ID, iam.SCIMGroupChange{Remove: []int64{ann.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.GroupIDs(ctx, ann.ID); !slices.Equal(ids, []int64{g.ID}) {
+		t.Errorf("after the SCIM removal ann's groups are %v", ids)
+	}
+	g, _ = s.GetGroup(ctx, "devs")
+	if !slices.Equal(g.Members, []string{"ann@example.com"}) || len(g.SCIMMembers) != 0 {
+		t.Errorf("group %+v", g)
+	}
+	// SCIM adds her again and the admin removes her by hand: she stays, as a SCIM member.
+	if _, err := s.SCIMUpdateGroup(ctx, entra, g.ID, iam.SCIMGroupChange{Replace: &[]int64{ann.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateGroup(ctx, "devs", &iam.Group{ExternalNames: []string{"idp-devs"}}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = s.GetGroup(ctx, "devs")
+	if len(g.Members) != 0 || !slices.Equal(g.SCIMMembers, []string{"ann@example.com"}) {
+		t.Errorf("after the manual removal: members %v, SCIM members %v", g.Members, g.SCIMMembers)
+	}
+	// An SSO sign-in without the group's claim drops only the SSO source; SCIM's stays.
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "ann@example.com",
+		Username: "ann@example.com", UserNameKey: "ann@example.com", Groups: []string{"idp-devs"}}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = s.GetGroup(ctx, "devs")
+	if !slices.Equal(g.SSOMembers, []string{"ann@example.com"}) || !slices.Equal(g.SCIMMembers, []string{"ann@example.com"}) {
+		t.Errorf("after an SSO sign-in: %+v", g)
+	}
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "ann@example.com",
+		Username: "ann@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.GroupIDs(ctx, ann.ID); len(ids) != 1 {
+		t.Errorf("after an SSO sign-in without the claim, ann's groups are %v", ids)
+	}
+	// SCIM's replace with nobody removes her for good.
+	if _, err := s.SCIMUpdateGroup(ctx, entra, g.ID, iam.SCIMGroupChange{Replace: &[]int64{}}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.GroupIDs(ctx, ann.ID); len(ids) != 0 {
+		t.Errorf("after every source removed her, ann's groups are %v", ids)
+	}
+}
+
+// TestMembershipOlderNodes: during a rolling upgrade, nodes of the previous release write group_members with origin
+// only, ON CONFLICT (group_id, user_id). The trigger gives their rows the matching source, so an SSO membership
+// written by an older node is not mistaken for a manual one, and a SCIM-only row keeps working with them.
+func TestMembershipOlderNodes(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	g, _ := s.CreateGroup(ctx, &iam.Group{Name: "ops"})
+	a := mustUser(t, s, iam.NewUser{Username: "a"})
+	b := mustUser(t, s, iam.NewUser{Username: "b"})
+	pool := s.Pool()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The previous release's SSO login: INSERT ... origin 'sso' ON CONFLICT DO NOTHING.
+	exec(`INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'sso') ON CONFLICT DO NOTHING`, g.ID, a.ID)
+	// Its setMembers: INSERT ... 'manual' ON CONFLICT (group_id, user_id) DO UPDATE SET origin = 'manual'.
+	exec(`INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'manual')
+		ON CONFLICT (group_id, user_id) DO UPDATE SET origin = 'manual'`, g.ID, b.ID)
+	sources := func(uid int64) ([]string, string) {
+		var src []string
+		var origin string
+		if err := pool.QueryRow(ctx, "SELECT sources, origin FROM group_members WHERE group_id = $1 AND user_id = $2",
+			g.ID, uid).Scan(&src, &origin); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return src, origin
+	}
+	if src, origin := sources(a.ID); !slices.Equal(src, []string{"sso"}) || origin != "sso" {
+		t.Errorf("an older node's SSO row: %v %s", src, origin)
+	}
+	if src, origin := sources(b.ID); !slices.Equal(src, []string{"local"}) || origin != "manual" {
+		t.Errorf("an older node's manual row: %v %s", src, origin)
+	}
+	// The older node makes a's SSO row manual too: both sources.
+	exec(`INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'manual')
+		ON CONFLICT (group_id, user_id) DO UPDATE SET origin = 'manual'`, g.ID, a.ID)
+	if src, origin := sources(a.ID); !slices.Equal(src, []string{"sso", "local"}) || origin != "manual" {
+		t.Errorf("an older node's manual update of an SSO row: %v %s", src, origin)
+	}
+	// A SCIM-only row has origin 'scim', which the older node's deletes (origin 'manual' or 'sso') leave alone.
+	exec(`INSERT INTO group_members (group_id, user_id, sources) VALUES ($1, $2, '{scim:entra}')
+		ON CONFLICT (group_id, user_id) DO UPDATE SET sources = '{scim:entra}'`, g.ID, b.ID)
+	if src, origin := sources(b.ID); !slices.Equal(src, []string{"scim:entra"}) || origin != "scim" {
+		t.Errorf("a SCIM row: %v %s", src, origin)
+	}
+	exec(`DELETE FROM group_members WHERE group_id = $1 AND origin = 'manual'`, g.ID)
+	if ids, _ := s.GroupIDs(ctx, b.ID); len(ids) != 1 {
+		t.Errorf("an older node's manual delete removed a SCIM membership")
+	}
+	// The new release reads the older node's SSO row as SSO: a sign-in without the claim drops it.
+	exec(`INSERT INTO group_members (group_id, user_id, origin) VALUES ($1, $2, 'sso')`, g.ID, a.ID)
+	if _, err := pool.Exec(ctx, "UPDATE users SET source = 'saml:entra', external_id = 'a' WHERE id = $1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "a", Username: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.GroupIDs(ctx, a.ID); len(ids) != 0 {
+		t.Errorf("an older node's SSO row was kept as if manual: %v", ids)
+	}
+}
+
+// TestSCIMGroupLinking: SCIM finds only groups linked to its own provider. A POST of a displayName whose group name
+// is taken by an unlinked group (local, or another provider's) is a conflict, never a takeover; an admin's link
+// lets the SCIM client manage the group's SCIM members; a SCIM DELETE of a linked group unlinks it.
+func TestSCIMGroupLinking(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	local, _ := s.CreateGroup(ctx, &iam.Group{Name: "platform", Members: []string{}})
+	if _, err := s.SCIMCreateGroup(ctx, entra, "Platform", "", nil); err == nil {
+		t.Fatal("SCIM took over the local group platform by name")
+	} else if st, _ := scimStatus(err); st != http.StatusConflict || !strings.Contains(err.Error(), "link-group") {
+		t.Errorf("POST over a local group: %v", err)
+	}
+	if got, total, _ := s.SCIMListGroups(ctx, entra, []iam.SCIMCond{{Attr: "displayname", Value: "platform"}}, 1, 10, true); total != 0 {
+		t.Errorf("SCIM finds an unlinked group: %v", got)
+	}
+	okta := iam.SCIMScope{Provider: "okta", Source: "oidc:okta"}
+	og, err := s.SCIMCreateGroup(ctx, okta, "Data Science", "okta-1", nil)
+	if err != nil || og.Group.Name != "data-science" || !og.Group.SCIM.Created {
+		t.Fatalf("okta's group: %+v %v", og, err)
+	}
+	if _, err := s.SCIMCreateGroup(ctx, entra, "Data Science", "", nil); err == nil {
+		t.Error("entra took over okta's group")
+	}
+	if _, err := s.SCIMGetGroup(ctx, entra, og.Group.ID, true); err == nil {
+		t.Error("entra reads okta's group")
+	}
+	if _, err := s.LinkGroupSCIM(ctx, "data-science", iam.GroupSCIM{Provider: "entra", DisplayName: "Data Science"}); err == nil {
+		t.Error("an admin linked a group okta created to entra without unlinking it")
+	}
+	if err := s.DeleteGroup(ctx, "data-science"); !errors.Is(err, iam.ErrInUse) {
+		t.Errorf("deleting a SCIM-created group: %v", err)
+	}
+	if _, err := s.UpdateGroup(ctx, "data-science", &iam.Group{Description: "mine"}); err == nil {
+		t.Error("changed the description of a SCIM-created group")
+	}
+
+	// The admin links platform: SCIM finds it by displayName, case-insensitively, and manages SCIM members only.
+	if _, err := s.LinkGroupSCIM(ctx, "platform", iam.GroupSCIM{Provider: "entra", DisplayName: "Platform Team"}); err != nil {
+		t.Fatal(err)
+	}
+	got, total, err := s.SCIMListGroups(ctx, entra, []iam.SCIMCond{{Attr: "displayname", Value: "platform team"}}, 1, 10, true)
+	if err != nil || total != 1 || got[0].Group.ID != local.ID {
+		t.Fatalf("linked group: %v %d %v", got, total, err)
+	}
+	res, _ := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "pat@example.com"})
+	other, _ := s.SCIMCreateUser(ctx, okta, iam.SCIMUser{UserName: "quinn@example.com"})
+	if _, err := s.SCIMUpdateGroup(ctx, entra, local.ID, iam.SCIMGroupChange{Add: []int64{other.User.ID}}); err == nil {
+		t.Error("entra added okta's user to a group")
+	}
+	if _, err := s.SCIMUpdateGroup(ctx, entra, local.ID, iam.SCIMGroupChange{Add: []int64{res.User.ID},
+		DisplayName: ptr("Platform Engineering")}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := s.GetGroup(ctx, "platform")
+	if g.Name != "platform" || g.SCIM.DisplayName != "Platform Engineering" || !slices.Equal(g.SCIMMembers, []string{"pat@example.com"}) {
+		t.Errorf("after a SCIM rename of a linked group: %+v %+v", g, g.SCIM)
+	}
+	name, deleted, err := s.SCIMDeleteGroup(ctx, entra, local.ID)
+	if err != nil || deleted || name != "platform" {
+		t.Fatalf("SCIM DELETE of a linked group: %s %v %v", name, deleted, err)
+	}
+	g, err = s.GetGroup(ctx, "platform")
+	if err != nil || g.SCIM != nil || len(g.SCIMMembers) != 0 {
+		t.Errorf("after the SCIM DELETE, platform is %+v %v", g, err)
+	}
+	// A group SCIM created is deleted by its DELETE.
+	if _, deleted, err := s.SCIMDeleteGroup(ctx, okta, og.Group.ID); err != nil || !deleted {
+		t.Errorf("SCIM DELETE of its own group: %v %v", deleted, err)
+	}
+}

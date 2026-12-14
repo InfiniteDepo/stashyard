@@ -1,0 +1,1012 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// SCIM provisioning (requirements §7.2, ADR 0019): an identity provider's SCIM client creates, changes, disables
+// and deletes users and groups through package scim, with a token bound to one provider. Everything here is scoped
+// to that provider: a SCIM client never sees or changes another provider's users or groups, local users, or
+// groups not linked to its provider.
+
+// SCIMTokenPrefix starts every SCIM token secret. It differs from TokenPrefix, so neither kind of credential is
+// mistaken for the other.
+const SCIMTokenPrefix = "syscim_"
+
+// SCIMToken is a SCIM bearer token, without its secret.
+type SCIMToken struct {
+	ID int64 `json:"id"`
+	// Provider names the OIDC or SAML provider whose users and groups the token manages.
+	Provider   string     `json:"provider"`
+	Name       string     `json:"name"`
+	Hint       string     `json:"hint"`
+	CreatedBy  string     `json:"createdBy"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+// SCIMError is a refusal a SCIM client is told about with an HTTP status and a scimType (RFC 7644 §3.12). It wraps
+// the matching iam error (ErrExists, ErrInvalid, ErrNotFound).
+type SCIMError struct {
+	Status int
+	Type   string
+	Detail string
+}
+
+func (e *SCIMError) Error() string { return e.Detail }
+
+// Unwrap returns the iam error of the same meaning.
+func (e *SCIMError) Unwrap() error {
+	switch e.Status {
+	case http.StatusConflict:
+		return ErrExists
+	case http.StatusNotFound:
+		return ErrNotFound
+	}
+	return ErrInvalid
+}
+
+func scimConflict(format string, args ...any) error {
+	return &SCIMError{Status: http.StatusConflict, Type: "uniqueness", Detail: fmt.Sprintf(format, args...)}
+}
+
+func scimInvalid(format string, args ...any) error {
+	return &SCIMError{Status: http.StatusBadRequest, Type: "invalidValue", Detail: fmt.Sprintf(format, args...)}
+}
+
+var errSCIMNotFound = &SCIMError{Status: http.StatusNotFound, Detail: "resource not found"}
+
+func scimHint(secret string) string { return secret[:len(SCIMTokenPrefix)+6] + "…" }
+
+func validSCIMTokenInput(provider, name string) error {
+	if !ProviderNameRE.MatchString(provider) {
+		return invalid("provider must name an OIDC or SAML provider (1-32 characters of a-z, 0-9 and '-')")
+	}
+	if strings.TrimSpace(name) == "" || len(name) > 128 || strings.ContainsAny(name, "\r\n\x00") {
+		return invalid("a SCIM token needs a name of 1-128 bytes on one line")
+	}
+	return nil
+}
+
+// CreateSCIMToken creates a SCIM token for provider and returns its secret, which is not stored and cannot be shown
+// again.
+func (s *Store) CreateSCIMToken(ctx context.Context, provider, name, createdBy string) (string, *SCIMToken, error) {
+	if err := validSCIMTokenInput(provider, name); err != nil {
+		return "", nil, err
+	}
+	secret, hash := newSecret(SCIMTokenPrefix)
+	var id int64
+	if err := s.pool.QueryRow(ctx, `INSERT INTO scim_tokens (provider, name, hash, hint, created_by)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`, provider, name, hash, scimHint(secret), createdBy).Scan(&id); err != nil {
+		return "", nil, err
+	}
+	t, err := s.GetSCIMToken(ctx, id)
+	return secret, t, err
+}
+
+// RotateSCIMToken creates a new token for the provider of token id, with the same name. The old token keeps
+// working until it is deleted, so the identity provider can be switched to the new one without a gap.
+func (s *Store) RotateSCIMToken(ctx context.Context, id int64, createdBy string) (string, *SCIMToken, error) {
+	old, err := s.GetSCIMToken(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.CreateSCIMToken(ctx, old.Provider, old.Name, createdBy)
+}
+
+const scimTokenColumns = "id, provider, name, hint, created_by, created_at, last_used_at"
+
+func scanSCIMToken(row pgx.Row) (*SCIMToken, error) {
+	var t SCIMToken
+	err := row.Scan(&t.ID, &t.Provider, &t.Name, &t.Hint, &t.CreatedBy, &t.CreatedAt, &t.LastUsedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("SCIM token %w", ErrNotFound)
+	}
+	return &t, err
+}
+
+// GetSCIMToken returns a SCIM token by id.
+func (s *Store) GetSCIMToken(ctx context.Context, id int64) (*SCIMToken, error) {
+	return scanSCIMToken(s.pool.QueryRow(ctx, "SELECT "+scimTokenColumns+" FROM scim_tokens WHERE id = $1", id))
+}
+
+// ListSCIMTokens returns every SCIM token, by provider, newest first.
+func (s *Store) ListSCIMTokens(ctx context.Context) ([]*SCIMToken, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+scimTokenColumns+" FROM scim_tokens ORDER BY provider, created_at DESC, id DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*SCIMToken{}
+	for rows.Next() {
+		t, err := scanSCIMToken(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSCIMToken revokes a SCIM token; it stops working on every node at once.
+func (s *Store) DeleteSCIMToken(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, "DELETE FROM scim_tokens WHERE id = $1", id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("SCIM token %w", ErrNotFound)
+	}
+	return nil
+}
+
+// ResolveSCIMToken returns the SCIM token with this secret, recording its use at most once a minute.
+func (s *Store) ResolveSCIMToken(ctx context.Context, secret string) (*SCIMToken, error) {
+	t, err := scanSCIMToken(s.pool.QueryRow(ctx, "SELECT "+scimTokenColumns+" FROM scim_tokens WHERE hash = $1", Hash(secret)))
+	if err != nil {
+		return nil, err
+	}
+	if t.LastUsedAt == nil || time.Since(*t.LastUsedAt) > time.Minute {
+		if _, err := s.pool.Exec(ctx, `UPDATE scim_tokens SET last_used_at = now() WHERE id = $1
+			AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+// SCIMScope is the provider a SCIM request acts for, and the source of its users ("saml:<provider>" or
+// "oidc:<provider>").
+type SCIMScope struct {
+	Provider string
+	Source   string
+}
+
+func (sc SCIMScope) membership() string { return SCIMSource(sc.Provider) }
+
+// SCIMUser is a SCIM User resource's attributes as Stashyard keeps them.
+type SCIMUser struct {
+	// UserName is matched case-insensitively and, lowercased, becomes the username of a user SCIM creates.
+	UserName    string
+	ExternalID  string
+	DisplayName string
+	Email       string
+	// Active is SCIM's active attribute; nil keeps the user's state (a POST creates them active).
+	Active *bool
+}
+
+// SCIMResult reports what a SCIM change did, for the audit log.
+type SCIMResult struct {
+	User *User
+	// Created: a new user. Adopted: an existing user of the provider (one who signed in before) is now managed by
+	// SCIM. Restored: a user SCIM deleted was created again.
+	Created, Adopted, Restored bool
+	// Disabled and Enabled report a change of the user's state; KeysDisabled, KeysEnabled and KeysRevoked count the
+	// API keys it affected.
+	Disabled, Enabled                      bool
+	KeysDisabled, KeysEnabled, KeysRevoked int64
+}
+
+// scimKey is the lowercased userName that matches users, or an error if it cannot be a username.
+func scimKey(userName string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(userName))
+	if !usernameRE.MatchString(key) {
+		return "", scimInvalid("userName %q must be 1-256 characters of a-z, 0-9, '.', '_', '@', '+' and '-' "+
+			"(compared case-insensitively), starting with a letter or digit", userName)
+	}
+	return key, nil
+}
+
+func (in *SCIMUser) validate() (string, error) {
+	key, err := scimKey(in.UserName)
+	if err != nil {
+		return "", err
+	}
+	if err := validateProfile(key, in.DisplayName, in.Email); err != nil {
+		return "", scimInvalid("%s", strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+	}
+	if len(in.ExternalID) > 1024 || strings.ContainsAny(in.ExternalID, "\r\n\x00") {
+		return "", scimInvalid("externalId must be a single line of at most 1024 bytes")
+	}
+	return key, nil
+}
+
+type matchedUser struct {
+	id         int64
+	username   string
+	externalID string
+	provider   *string
+	deletedAt  *time.Time
+}
+
+// SCIMCreateUser serves a SCIM POST /Users. The userName is matched, case-insensitively, against the provider's
+// existing users: their SAML name id or OIDC scimUserNameClaim at their last sign-in, their external id, or their
+// username. A user who signed in before is adopted; a user SCIM deleted is restored (enabled, without the keys
+// that were revoked); a user SCIM already manages is a conflict, and so is a userName that matches two users (two
+// accounts whose names differ only by case, say): neither is guessed between. Otherwise a user is created, without
+// an external id until their first sign-in binds them (UpsertExternalUser).
+func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (*SCIMResult, error) {
+	key, err := in.validate()
+	if err != nil {
+		return nil, err
+	}
+	res := &SCIMResult{}
+	var id int64
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
+			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2)
+			ORDER BY id FOR UPDATE`, sc.Source, key)
+		if err != nil {
+			return err
+		}
+		matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedUser, error) {
+			var m matchedUser
+			err := row.Scan(&m.id, &m.username, &m.externalID, &m.provider, &m.deletedAt)
+			return m, err
+		})
+		if err != nil {
+			return err
+		}
+		switch {
+		case len(matches) > 1:
+			names := make([]string, len(matches))
+			sameCase := true
+			for i, m := range matches {
+				names[i] = m.username
+				sameCase = sameCase && strings.ToLower(m.externalID) == key
+			}
+			if sameCase {
+				return scimConflict("userName %q matches %d existing users of provider %s whose ids differ only by case "+
+					"(%s); an admin must merge or delete the extra accounts before SCIM can manage this user", in.UserName,
+					len(matches), sc.Provider, strings.Join(names, ", "))
+			}
+			return scimConflict("userName %q matches more than one existing user of provider %s (%s); an admin must "+
+				"resolve this before SCIM can manage the user", in.UserName, sc.Provider, strings.Join(names, ", "))
+		case len(matches) == 1:
+			m := matches[0]
+			if m.provider != nil && *m.provider == sc.Provider && m.deletedAt == nil {
+				return scimConflict("user %q already exists (id %d)", in.UserName, m.id)
+			}
+			id = m.id
+			res.Adopted, res.Restored = m.deletedAt == nil, m.deletedAt != nil
+			if _, err := tx.Exec(ctx, `UPDATE users SET scim_provider = $2, scim_user_name = $3, scim_external_id = nullif($4, ''),
+				idp_user_name = $5, display_name = $6, email = $7, updated_at = now() WHERE id = $1`,
+				id, sc.Provider, in.UserName, in.ExternalID, key, in.DisplayName, in.Email); err != nil {
+				return err
+			}
+			if res.Restored {
+				// The deletion revoked the user's keys and sessions; the account comes back without them.
+				if _, err := tx.Exec(ctx, `UPDATE users SET scim_deleted_at = NULL, scim_disabled_at = NULL, disabled = false
+					WHERE id = $1`, id); err != nil {
+					return err
+				}
+			}
+		default:
+			err := tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, scim_provider, scim_user_name,
+				scim_external_id, idp_user_name) VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), $1) RETURNING id`,
+				key, in.DisplayName, in.Email, sc.Source, sc.Provider, in.UserName, in.ExternalID).Scan(&id)
+			if isUniqueViolation(err) {
+				var src string
+				_ = tx.QueryRow(ctx, "SELECT source FROM users WHERE username = $1", key).Scan(&src)
+				return scimConflict("the username %q is taken by another account (source %s), which SCIM provider %s "+
+					"cannot manage", key, src, sc.Provider)
+			}
+			if err != nil {
+				return err
+			}
+			res.Created = true
+		}
+		if err := s.applyActive(ctx, tx, id, in.Active == nil || *in.Active, res); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.User, err = s.GetUserByID(ctx, id)
+	return res, err
+}
+
+// applyActive gives the user the state SCIM's active attribute asks for. active=false disables the user: their
+// sessions end, their stored refresh token is dropped, the user.disabled webhook fires, and their API keys are
+// disabled (not revoked: identity providers send active=false for reversible cases too). active=true enables a user
+// SCIM disabled, with their keys. A user an admin disabled stays disabled: SCIM does not override that.
+func (s *Store) applyActive(ctx context.Context, tx pgx.Tx, id int64, active bool, res *SCIMResult) error {
+	var (
+		username     string
+		disabled     bool
+		scimDisabled *time.Time
+	)
+	if err := tx.QueryRow(ctx, "SELECT username, disabled, scim_disabled_at FROM users WHERE id = $1 FOR UPDATE", id).
+		Scan(&username, &disabled, &scimDisabled); err != nil {
+		return err
+	}
+	switch {
+	case !active && scimDisabled == nil:
+		if _, err := tx.Exec(ctx, "UPDATE users SET disabled = true, scim_disabled_at = now(), updated_at = now() WHERE id = $1", id); err != nil {
+			return err
+		}
+		if !disabled {
+			res.Disabled = true
+			if s.userDisabled != nil {
+				if err := s.userDisabled(ctx, tx, username); err != nil {
+					return err
+				}
+			}
+		}
+		for _, q := range []string{"DELETE FROM sessions WHERE user_id = $1", "DELETE FROM idp_refresh_tokens WHERE user_id = $1"} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, "UPDATE tokens SET disabled_at = now() WHERE user_id = $1 AND disabled_at IS NULL", id)
+		if err != nil {
+			return err
+		}
+		res.KeysDisabled = tag.RowsAffected()
+	case active && scimDisabled != nil:
+		if _, err := tx.Exec(ctx, "UPDATE users SET disabled = false, scim_disabled_at = NULL, updated_at = now() WHERE id = $1", id); err != nil {
+			return err
+		}
+		res.Enabled = disabled
+		tag, err := tx.Exec(ctx, "UPDATE tokens SET disabled_at = NULL WHERE user_id = $1 AND disabled_at IS NOT NULL", id)
+		if err != nil {
+			return err
+		}
+		res.KeysEnabled = tag.RowsAffected()
+	}
+	return nil
+}
+
+// enableSCIMDisabled runs when an admin enables a user: the keys SCIM disabled with them work again, and the SCIM
+// marks are cleared.
+func enableSCIMDisabled(ctx context.Context, tx pgx.Tx, id int64) error {
+	if _, err := tx.Exec(ctx, "UPDATE users SET scim_disabled_at = NULL, scim_deleted_at = NULL WHERE id = $1", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "UPDATE tokens SET disabled_at = NULL WHERE user_id = $1 AND disabled_at IS NOT NULL", id)
+	return err
+}
+
+// scimUserWhere selects the users a SCIM client sees: the ones its provider manages, except those it deleted.
+const scimUserWhere = " WHERE u.scim_provider = $1 AND u.scim_deleted_at IS NULL "
+
+// SCIMGetUser returns a user the provider manages by id (the SCIM id).
+func (s *Store) SCIMGetUser(ctx context.Context, sc SCIMScope, id int64) (*User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2", sc.Provider, id))
+	if errors.Is(err, ErrNotFound) {
+		return nil, errSCIMNotFound
+	}
+	return u, err
+}
+
+// SCIMCond is one "attribute eq value" condition of a SCIM filter; conditions are joined with "and".
+type SCIMCond struct {
+	Attr  string
+	Value string
+}
+
+// scimFilterSQL turns conditions on attrs (SCIM attribute name to SQL expression; a name ending in "!" compares
+// lowercased) into SQL appended to a WHERE clause, with arguments numbered from next.
+func scimFilterSQL(conds []SCIMCond, attrs map[string]string, next int) (string, []any, error) {
+	var (
+		b    strings.Builder
+		args []any
+	)
+	for _, c := range conds {
+		expr, ok := attrs[c.Attr]
+		if !ok {
+			return "", nil, &SCIMError{Status: http.StatusBadRequest, Type: "invalidFilter",
+				Detail: fmt.Sprintf("filtering on %q is not supported", c.Attr)}
+		}
+		v := any(c.Value)
+		switch {
+		case strings.HasSuffix(expr, "!"):
+			expr, v = strings.TrimSuffix(expr, "!"), strings.ToLower(c.Value)
+		case strings.HasSuffix(expr, "#"):
+			n, err := strconv.ParseInt(c.Value, 10, 64)
+			if err != nil {
+				n = -1 // matches nothing
+			}
+			expr, v = strings.TrimSuffix(expr, "#"), n
+		}
+		fmt.Fprintf(&b, " AND %s = $%d", expr, next)
+		args = append(args, v)
+		next++
+	}
+	return b.String(), args, nil
+}
+
+var scimUserAttrs = map[string]string{"username": "u.idp_user_name!", "externalid": "u.scim_external_id", "id": "u.id#"}
+
+// SCIMListUsers returns the provider's users matching conds, by id, from the 1-based start, at most count, and how
+// many match in all.
+func (s *Store) SCIMListUsers(ctx context.Context, sc SCIMScope, conds []SCIMCond, start, count int) ([]*User, int, error) {
+	where, args, err := scimFilterSQL(conds, scimUserAttrs, 2)
+	if err != nil {
+		return nil, 0, err
+	}
+	args = append([]any{sc.Provider}, args...)
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM users u"+scimUserWhere+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out := []*User{}
+	if count == 0 {
+		return out, total, nil
+	}
+	rows, err := s.pool.Query(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+where+
+		fmt.Sprintf(" ORDER BY u.id OFFSET %d LIMIT %d", start-1, count), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, total, rows.Err()
+}
+
+// SCIMReplaceUser serves a SCIM PUT (and PATCH, applied to the current attributes) of a user the provider
+// manages. A new userName must not match another user of the provider; a user whose username is their userName is
+// renamed with it.
+func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in SCIMUser) (*SCIMResult, error) {
+	key, err := in.validate()
+	if err != nil {
+		return nil, err
+	}
+	res := &SCIMResult{}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var username, oldKey string
+		err := tx.QueryRow(ctx, `SELECT username, coalesce(idp_user_name, '') FROM users
+			WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL FOR UPDATE`, id, sc.Provider).Scan(&username, &oldKey)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSCIMNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if key != oldKey {
+			var other string
+			err := tx.QueryRow(ctx, `SELECT username FROM users WHERE kind = 'user' AND source = $1 AND id <> $2
+				AND (idp_user_name = $3 OR lower(external_id) = $3 OR username = $3) LIMIT 1`, sc.Source, id, key).Scan(&other)
+			if err == nil {
+				return scimConflict("userName %q matches another user (%s)", in.UserName, other)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if username == oldKey {
+				_, err := tx.Exec(ctx, "UPDATE users SET username = $2 WHERE id = $1", id, key)
+				if isUniqueViolation(err) {
+					return scimConflict("the username %q is taken by another account", key)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET scim_user_name = $2, scim_external_id = nullif($3, ''), idp_user_name = $4,
+			display_name = $5, email = $6, updated_at = now() WHERE id = $1`,
+			id, in.UserName, in.ExternalID, key, in.DisplayName, in.Email); err != nil {
+			return err
+		}
+		if in.Active != nil {
+			if err := s.applyActive(ctx, tx, id, *in.Active, res); err != nil {
+				return err
+			}
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.User, err = s.GetUserByID(ctx, id)
+	return res, err
+}
+
+// SCIMDeleteUser serves a SCIM DELETE: a soft delete. The user is disabled (as by active=false), their API keys
+// and sessions are revoked, and SCIM's group memberships dropped; the account stays, for the audit log and the
+// names of what they uploaded, and SCIM no longer sees it. A later POST of the same userName restores it.
+func (s *Store) SCIMDeleteUser(ctx context.Context, sc SCIMScope, id int64) (*SCIMResult, error) {
+	res := &SCIMResult{}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1 AND scim_provider = $2 AND scim_deleted_at IS NULL
+			FOR UPDATE`, id, sc.Provider).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSCIMNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.applyActive(ctx, tx, id, false, res); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE users SET scim_deleted_at = now(), updated_at = now() WHERE id = $1", id); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, "DELETE FROM tokens WHERE user_id = $1", id)
+		if err != nil {
+			return err
+		}
+		res.KeysRevoked = tag.RowsAffected()
+		if err := removeSource(ctx, tx, "user_id", id, sc.membership()); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.User, err = s.GetUserByID(ctx, id)
+	return res, err
+}
+
+// RevokeDisabledTokens revokes the API keys that SCIM disabled with their owner more than after ago, and returns
+// them. A key disabled that long is not coming back: the identity provider has kept the user inactive.
+func (s *Store) RevokeDisabledTokens(ctx context.Context, after time.Duration) ([]*Token, error) {
+	rows, err := s.pool.Query(ctx, `DELETE FROM tokens t USING users u WHERE u.id = t.user_id
+		AND t.disabled_at < now() - make_interval(secs => $1)
+		RETURNING t.id, u.username, t.name, t.hint, t.disabled_at`, after.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Token, error) {
+		var t Token
+		err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Hint, &t.DisabledAt)
+		return &t, err
+	})
+}
+
+// OrphanedOwnerGroups returns the names of the groups among ids that own service accounts and have no enabled
+// member left: no one can manage those accounts' keys any more (the keys themselves keep working).
+func (s *Store) OrphanedOwnerGroups(ctx context.Context, ids []int64) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT g.name FROM groups g WHERE g.id = ANY($1)
+		AND EXISTS (SELECT 1 FROM users sa WHERE sa.owner_group_id = g.id)
+		AND NOT EXISTS (SELECT 1 FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id AND NOT u.disabled)
+		ORDER BY g.name`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// Groups.
+
+// GroupSCIM links a group to an identity provider's SCIM group.
+type GroupSCIM struct {
+	// Provider names the OIDC or SAML provider.
+	Provider string `json:"provider"`
+	// DisplayName is the SCIM group's displayName, compared case-insensitively.
+	DisplayName string `json:"displayName"`
+	// ExternalID is the externalId the SCIM client gave the group; output only.
+	ExternalID string `json:"externalId,omitempty"`
+	// Created is set when the SCIM client created the group (rather than an admin mapping an existing one to it); it
+	// then owns the group's name and description. Output only.
+	Created bool `json:"created,omitempty"`
+}
+
+// linkGroup maps group id to provider l.Provider's SCIM group l.DisplayName. A group already linked to another
+// provider must be unlinked first; one SCIM created keeps its link.
+func linkGroup(ctx context.Context, tx pgx.Tx, id int64, l GroupSCIM) error {
+	var (
+		provider, display *string
+		created           bool
+	)
+	if err := tx.QueryRow(ctx, "SELECT scim_provider, scim_display_name, scim_created FROM groups WHERE id = $1 FOR UPDATE",
+		id).Scan(&provider, &display, &created); err != nil {
+		return err
+	}
+	if provider != nil && *provider == l.Provider && strings.EqualFold(*display, l.DisplayName) {
+		return nil
+	}
+	if provider != nil && *provider != l.Provider {
+		return invalid("the group is linked to the SCIM group %q of provider %s; unlink it first", *display, *provider)
+	}
+	if created {
+		return invalid("the group was created by the SCIM client of provider %s, which manages its displayName", *provider)
+	}
+	if provider != nil {
+		// Another SCIM group of the same provider: the old one's members leave with it.
+		if err := removeSource(ctx, tx, "group_id", id, SCIMSource(*provider)); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE groups SET scim_provider = $2, scim_display_name = $3, scim_external_id = NULL,
+		updated_at = now() WHERE id = $1`, id, l.Provider, l.DisplayName)
+	if isUniqueViolation(err) {
+		return fmt.Errorf("another group is linked to the SCIM group %q of provider %s: %w", l.DisplayName, l.Provider, ErrExists)
+	}
+	return err
+}
+
+// LinkGroupSCIM maps an existing group to a provider's SCIM group by displayName: the SCIM client then finds the
+// group and manages the memberships it adds (never the members added by hand or by SSO claims). It is the only way
+// a SCIM client gets a group it did not create: groups are never matched by name.
+func (s *Store) LinkGroupSCIM(ctx context.Context, name string, l GroupSCIM) (*Group, error) {
+	if !ProviderNameRE.MatchString(l.Provider) {
+		return nil, invalid("provider must name an OIDC or SAML provider (1-32 characters of a-z, 0-9 and '-')")
+	}
+	if err := validSCIMDisplayName(l.DisplayName); err != nil {
+		return nil, err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var id int64
+		err := tx.QueryRow(ctx, "SELECT id FROM groups WHERE name = $1", name).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("group %w", ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if err := linkGroup(ctx, tx, id, l); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetGroup(ctx, name)
+}
+
+// UnlinkGroupSCIM ends a group's link to a SCIM group: the memberships the SCIM client added end, and a group it
+// created becomes an ordinary group. A group that is not linked is left as it is.
+func (s *Store) UnlinkGroupSCIM(ctx context.Context, name string) (*Group, error) {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			id       int64
+			provider *string
+		)
+		err := tx.QueryRow(ctx, "SELECT id, scim_provider FROM groups WHERE name = $1 FOR UPDATE", name).Scan(&id, &provider)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("group %w", ErrNotFound)
+		}
+		if err != nil || provider == nil {
+			return err
+		}
+		if err := unlinkGroup(ctx, tx, id, *provider); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetGroup(ctx, name)
+}
+
+func unlinkGroup(ctx context.Context, tx pgx.Tx, id int64, provider string) error {
+	if _, err := tx.Exec(ctx, `UPDATE groups SET scim_provider = NULL, scim_display_name = NULL, scim_external_id = NULL,
+		scim_created = false, updated_at = now() WHERE id = $1`, id); err != nil {
+		return err
+	}
+	return removeSource(ctx, tx, "group_id", id, SCIMSource(provider))
+}
+
+// SCIMMember is a member of a SCIM group: a user the provider manages.
+type SCIMMember struct {
+	ID       int64
+	UserName string
+}
+
+// SCIMGroup is a SCIM Group resource: the group and the members the SCIM client added.
+type SCIMGroup struct {
+	Group   *Group
+	Members []SCIMMember
+}
+
+// SCIMGroupChange is a SCIM change of a group: nil fields are kept. Replace, if set, is the complete member list;
+// Add and Remove change it. Members are SCIM user ids.
+type SCIMGroupChange struct {
+	DisplayName *string
+	ExternalID  *string
+	Replace     *[]int64
+	Add         []int64
+	Remove      []int64
+}
+
+// groupNameFor turns a SCIM displayName into a group name: lowercased, with every run of other characters than
+// a-z, 0-9, '.', '_' and '-' turned into '-'.
+func groupNameFor(display string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(display) {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			if !dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			dash = true
+			continue
+		}
+		b.WriteRune(r)
+		dash = false
+	}
+	n := strings.Trim(b.String(), "-._")
+	if len(n) > 128 {
+		n = strings.Trim(n[:128], "-._")
+	}
+	if n == "" {
+		n = "scim-group"
+	}
+	return n
+}
+
+// checkSCIMMembers refuses member ids that are not users the provider manages.
+func checkSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT x FROM unnest($1::bigint[]) x WHERE NOT EXISTS (SELECT 1 FROM users u
+		WHERE u.id = x AND u.scim_provider = $2 AND u.scim_deleted_at IS NULL)`, ids, sc.Provider)
+	if err != nil {
+		return err
+	}
+	bad, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	if len(bad) > 0 {
+		return scimInvalid("member %d is not a user this provider provisioned", bad[0])
+	}
+	return nil
+}
+
+// SCIMCreateGroup serves a SCIM POST /Groups: it creates a group, named after the displayName, that the provider's
+// SCIM client manages. A group of that name that is not linked to the provider is never taken over: that needs an
+// admin's explicit link (LinkGroupSCIM), and the POST is a conflict that says so.
+func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, externalID string, members []int64) (*SCIMGroup, error) {
+	if err := validSCIMDisplayName(display); err != nil {
+		return nil, scimInvalid("%s", strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+	}
+	var id int64
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var name string
+		err := tx.QueryRow(ctx, `SELECT name FROM groups WHERE scim_provider = $1
+			AND (lower(scim_display_name) = lower($2) OR ($3 <> '' AND scim_external_id = $3)) LIMIT 1`,
+			sc.Provider, display, externalID).Scan(&name)
+		if err == nil {
+			return scimConflict("group %q already exists for this provider (as %s)", display, name)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		name = groupNameFor(display)
+		err = tx.QueryRow(ctx, `INSERT INTO groups (name, description, scim_provider, scim_display_name, scim_external_id,
+			scim_created) VALUES ($1, $2, $3, $2, nullif($4, ''), true) RETURNING id`, name, display, sc.Provider, externalID).Scan(&id)
+		if isUniqueViolation(err) {
+			return scimConflict("a group named %s exists and is not linked to this provider's SCIM group %q; an admin "+
+				"can link it (stashyard admin scim link-group %s -provider %s -display-name %q)", name, display, name,
+				sc.Provider, display)
+		}
+		if err != nil {
+			return err
+		}
+		if err := setSCIMMembers(ctx, tx, sc, id, SCIMGroupChange{Replace: &members}); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.SCIMGetGroup(ctx, sc, id, true)
+}
+
+func setSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, id int64, ch SCIMGroupChange) error {
+	src := sc.membership()
+	add := ch.Add
+	if ch.Replace != nil {
+		keep := *ch.Replace
+		if keep == nil {
+			keep = []int64{} // not NULL, which would keep everyone
+		}
+		if err := removeSource(ctx, tx, "group_id", id, src, "AND NOT (user_id = ANY($3))", keep); err != nil {
+			return err
+		}
+		add = append(add, *ch.Replace...)
+	}
+	if len(ch.Remove) > 0 {
+		if err := removeSource(ctx, tx, "group_id", id, src, "AND user_id = ANY($3)", ch.Remove); err != nil {
+			return err
+		}
+	}
+	if err := checkSCIMMembers(ctx, tx, sc, add); err != nil {
+		return err
+	}
+	if len(add) > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, sources)
+			SELECT $1, x, ARRAY[$3::text] FROM unnest($2::bigint[]) x
+			ON CONFLICT (group_id, user_id) DO UPDATE SET sources = `+addSource("$3"), id, add, src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SCIMUpdateGroup serves a SCIM PUT or PATCH of a group linked to the provider. A new displayName renames a group
+// the SCIM client created (its name and description follow it); a group an admin linked keeps its name.
+func (s *Store) SCIMUpdateGroup(ctx context.Context, sc SCIMScope, id int64, ch SCIMGroupChange) (*SCIMGroup, error) {
+	if ch.DisplayName != nil {
+		if err := validSCIMDisplayName(*ch.DisplayName); err != nil {
+			return nil, scimInvalid("%s", strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+		}
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			created bool
+			display string
+		)
+		err := tx.QueryRow(ctx, "SELECT scim_created, scim_display_name FROM groups WHERE id = $1 AND scim_provider = $2 FOR UPDATE",
+			id, sc.Provider).Scan(&created, &display)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSCIMNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if d := ch.DisplayName; d != nil && *d != display {
+			_, err := tx.Exec(ctx, "UPDATE groups SET scim_display_name = $2, updated_at = now() WHERE id = $1", id, *d)
+			if isUniqueViolation(err) {
+				return scimConflict("another group of this provider is named %q", *d)
+			}
+			if err != nil {
+				return err
+			}
+			if created {
+				name := groupNameFor(*d)
+				_, err := tx.Exec(ctx, "UPDATE groups SET name = $2, description = $3 WHERE id = $1", id, name, *d)
+				if isUniqueViolation(err) {
+					return scimConflict("a group named %s already exists", name)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if ch.ExternalID != nil {
+			if _, err := tx.Exec(ctx, "UPDATE groups SET scim_external_id = nullif($2, '') WHERE id = $1", id, *ch.ExternalID); err != nil {
+				return err
+			}
+		}
+		if err := setSCIMMembers(ctx, tx, sc, id, ch); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.SCIMGetGroup(ctx, sc, id, true)
+}
+
+// SCIMDeleteGroup serves a SCIM DELETE of a group linked to the provider. A group the SCIM client created is
+// deleted, with its permission grants. A group an admin linked, or one that owns service accounts (whose keys
+// would otherwise lose their managers), is unlinked instead: the SCIM client's members leave it and the group
+// stays. It reports the group's name and whether it was deleted.
+func (s *Store) SCIMDeleteGroup(ctx context.Context, sc SCIMScope, id int64) (string, bool, error) {
+	var (
+		name    string
+		deleted bool
+	)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var created, owns bool
+		err := tx.QueryRow(ctx, `SELECT name, scim_created, EXISTS (SELECT 1 FROM users WHERE owner_group_id = g.id)
+			FROM groups g WHERE id = $1 AND scim_provider = $2 FOR UPDATE`, id, sc.Provider).Scan(&name, &created, &owns)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSCIMNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if created && !owns {
+			if _, err := tx.Exec(ctx, "DELETE FROM groups WHERE id = $1", id); err != nil {
+				return err
+			}
+			deleted = true
+		} else if err := unlinkGroup(ctx, tx, id, sc.Provider); err != nil {
+			return err
+		}
+		return s.changed(ctx, tx)
+	})
+	return name, deleted, err
+}
+
+const scimGroupWhere = " WHERE g.scim_provider = $1 "
+
+// SCIMGetGroup returns a group linked to the provider by id, with the SCIM client's members if members is set.
+func (s *Store) SCIMGetGroup(ctx context.Context, sc SCIMScope, id int64, members bool) (*SCIMGroup, error) {
+	g, err := scanGroup(s.pool.QueryRow(ctx, "SELECT "+groupColumns+" FROM groups g"+scimGroupWhere+"AND g.id = $2", sc.Provider, id))
+	if errors.Is(err, ErrNotFound) {
+		return nil, errSCIMNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &SCIMGroup{Group: g}
+	if members {
+		if out.Members, err = s.scimMembers(ctx, sc, id); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) scimMembers(ctx context.Context, sc SCIMScope, id int64) ([]SCIMMember, error) {
+	rows, err := s.pool.Query(ctx, `SELECT u.id, coalesce(u.scim_user_name, u.username) FROM group_members m
+		JOIN users u ON u.id = m.user_id WHERE m.group_id = $1 AND $2 = ANY(m.sources) ORDER BY u.id`, id, sc.membership())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SCIMMember, error) {
+		var m SCIMMember
+		err := row.Scan(&m.ID, &m.UserName)
+		return m, err
+	})
+}
+
+var scimGroupAttrs = map[string]string{"displayname": "lower(g.scim_display_name)!", "externalid": "g.scim_external_id",
+	"id": "g.id#"}
+
+// SCIMListGroups returns the groups linked to the provider matching conds, by id, from the 1-based start, at most
+// count, and how many match in all; with members, each with the SCIM client's members.
+func (s *Store) SCIMListGroups(ctx context.Context, sc SCIMScope, conds []SCIMCond, start, count int, members bool) ([]*SCIMGroup, int, error) {
+	where, args, err := scimFilterSQL(conds, scimGroupAttrs, 2)
+	if err != nil {
+		return nil, 0, err
+	}
+	args = append([]any{sc.Provider}, args...)
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM groups g"+scimGroupWhere+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out := []*SCIMGroup{}
+	if count == 0 {
+		return out, total, nil
+	}
+	rows, err := s.pool.Query(ctx, "SELECT "+groupColumns+" FROM groups g"+scimGroupWhere+where+
+		fmt.Sprintf(" ORDER BY g.id OFFSET %d LIMIT %d", start-1, count), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	for rows.Next() {
+		g, err := scanGroup(rows)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		out = append(out, &SCIMGroup{Group: g})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if members {
+		for _, g := range out {
+			if g.Members, err = s.scimMembers(ctx, sc, g.Group.ID); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+	return out, total, nil
+}

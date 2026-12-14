@@ -195,6 +195,11 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if s.opts.BootstrapToken != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(s.opts.BootstrapToken)) == 1 {
 		return &Principal{Method: MethodBootstrap}, nil
 	}
+	if strings.HasPrefix(secret, iam.SCIMTokenPrefix) {
+		// SCIM tokens provision users through /scim/v2 (package scim), which checks them itself; they are no
+		// credential anywhere else.
+		return nil, unauthenticated("SCIM tokens are accepted only by /scim/v2")
+	}
 	if strings.HasPrefix(secret, iam.TokenPrefix) {
 		t, u, err := s.store.ResolveToken(ctx, secret)
 		if errors.Is(err, iam.ErrNotFound) {

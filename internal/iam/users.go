@@ -106,7 +106,7 @@ var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("stashyard-dummy-password"
 
 func validateProfile(username, display, email string) error {
 	if !usernameRE.MatchString(username) {
-		return invalid("username %q must be 1-128 characters of a-z, 0-9, '.', '_', '@' and '-'", username)
+		return invalid("username %q must be 1-256 characters of a-z, 0-9, '.', '_', '@', '+' and '-', starting with a letter or digit", username)
 	}
 	if len(display) > 256 || len(email) > 256 || strings.ContainsAny(display+email, "\r\n\x00") {
 		return invalid("displayName and email must be single lines of at most 256 bytes")
@@ -170,16 +170,23 @@ const userColumns = `u.id, u.username, u.display_name, u.email, u.kind, u.source
 	coalesce(u.password_hash, ''), u.admin, u.disabled, u.owner_group_id, coalesce(og.name, ''), u.last_login_at,
 	u.idp_confirmed_at, u.idp_rejected_at, u.created_at, u.updated_at,
 	coalesce((SELECT array_agg(g.name ORDER BY g.name) FROM group_members m JOIN groups g ON g.id = m.group_id
-		WHERE m.user_id = u.id), '{}')`
+		WHERE m.user_id = u.id), '{}'),
+	u.scim_provider, coalesce(u.scim_user_name, ''), coalesce(u.scim_external_id, ''), u.scim_disabled_at,
+	u.scim_deleted_at, coalesce(u.idp_user_name, '')`
 
 const userFrom = ` FROM users u LEFT JOIN groups og ON og.id = u.owner_group_id `
 
 func scanUser(row pgx.Row) (*User, error) {
-	var u User
+	var (
+		u            User
+		scimProvider *string
+		sc           UserSCIM
+	)
 	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.Kind, &u.Source, &u.Subject,
 		&u.passwordHash, &u.Admin, &u.Disabled, &u.ownerGroupID, &u.OwnerGroup, &u.LastLoginAt, &u.IdPConfirmedAt,
 		&u.IdPRejectedAt, &u.CreatedAt,
-		&u.UpdatedAt, &u.Groups)
+		&u.UpdatedAt, &u.Groups, &scimProvider, &sc.UserName, &sc.ExternalID, &sc.DisabledAt, &sc.DeletedAt,
+		&u.idpUserName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("user %w", ErrNotFound)
 	}
@@ -187,6 +194,10 @@ func scanUser(row pgx.Row) (*User, error) {
 		return nil, err
 	}
 	u.PasswordSet = u.passwordHash != ""
+	if scimProvider != nil {
+		sc.Provider = *scimProvider
+		u.SCIM = &sc
+	}
 	return &u, nil
 }
 
@@ -249,7 +260,9 @@ type UserPatch struct {
 }
 
 // UpdateUser applies p. Disabling a user also ends their sessions; their API keys stop working at once because
-// every request checks the owner.
+// every request checks the owner. Enabling a user SCIM disabled or deleted also enables the keys SCIM disabled with
+// them (those not revoked yet) and clears the SCIM marks; configuration as code checks those marks first and never
+// does this (declarative.Applier).
 func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*User, error) {
 	u, err := s.GetUser(ctx, username)
 	if err != nil {
@@ -289,6 +302,11 @@ func (s *Store) UpdateUser(ctx context.Context, username string, p UserPatch) (*
 		}
 		if u.Disabled && !wasDisabled && s.userDisabled != nil {
 			if err := s.userDisabled(ctx, tx, u.Username); err != nil {
+				return err
+			}
+		}
+		if !u.Disabled && wasDisabled {
+			if err := enableSCIMDisabled(ctx, tx, u.ID); err != nil {
 				return err
 			}
 		}
@@ -393,6 +411,9 @@ type ExternalIdentity struct {
 	Email       string
 	// Groups are the group names or ids from the provider's claims.
 	Groups []string
+	// UserNameKey is the name SCIM provisioning knows the user by: the SAML name id (or scimUserNameAttribute), or
+	// the OIDC provider's scimUserNameClaim. Compared lowercased.
+	UserNameKey string
 }
 
 // ValidSource reports whether s names where users come from: local, ldap, oidc:<provider>, saml:<provider> or
@@ -431,12 +452,15 @@ func (s *Store) CreateExternalUser(ctx context.Context, id ExternalIdentity) (*U
 }
 
 // UpsertExternalUser finds or creates the user for an SSO identity, refreshes their profile, and replaces their
-// SSO group memberships with the groups whose external names match the identity's groups.
+// SSO group memberships with the groups whose external names match the identity's groups. A user is found by source
+// and external id; failing that, a user SCIM created for this provider, who has no external id until this first
+// sign-in, is found by id.UserNameKey and bound to the external id.
 func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
 	if id.Source == "" || id.Source == SourceLocal || id.ExternalID == "" {
 		return nil, invalid("external identities need a source and an id")
 	}
 	id.Username = strings.ToLower(id.Username)
+	id.UserNameKey = strings.ToLower(id.UserNameKey)
 	if err := validateProfile(id.Username, id.DisplayName, id.Email); err != nil {
 		return nil, err
 	}
@@ -445,6 +469,9 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now(),
 			idp_confirmed_at = now(), idp_rejected_at = NULL
 			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) && id.UserNameKey != "" {
+			userID, err = bindProvisioned(ctx, tx, id)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = tx.QueryRow(ctx, `INSERT INTO users (username, display_name, email, source, external_id, idp_confirmed_at)
 				VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`, id.Username, id.DisplayName, id.Email, id.Source, id.ExternalID).Scan(&userID)
@@ -455,13 +482,20 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM group_members WHERE user_id = $1 AND origin = 'sso'", userID); err != nil {
+		if id.UserNameKey != "" {
+			// SCIM later finds the user by this name. A user SCIM manages keeps the name SCIM gave.
+			if _, err := tx.Exec(ctx, `UPDATE users SET idp_user_name = $2 WHERE id = $1 AND scim_provider IS NULL
+				AND idp_user_name IS DISTINCT FROM $2`, userID, id.UserNameKey); err != nil {
+				return err
+			}
+		}
+		if err := removeSource(ctx, tx, "user_id", userID, SourceSSO); err != nil {
 			return err
 		}
 		if groups := id.Groups; len(groups) > 0 {
-			if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, origin)
-				SELECT id, $1, 'sso' FROM groups WHERE external_names && $2
-				ON CONFLICT DO NOTHING`, userID, groups); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO group_members (group_id, user_id, sources)
+				SELECT id, $1, '{sso}' FROM groups WHERE external_names && $2
+				ON CONFLICT (group_id, user_id) DO UPDATE SET sources = `+addSource("$3"), userID, groups, SourceSSO); err != nil {
 				return err
 			}
 		}
@@ -471,6 +505,30 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 		return nil, err
 	}
 	return s.GetUserByID(ctx, userID)
+}
+
+// bindProvisioned finds the user SCIM created for the identity's provider under id.UserNameKey, who has not
+// signed in yet, gives them the identity's external id and refreshes their profile. It returns pgx.ErrNoRows if
+// there is none. Two such users (which SCIM's own matching prevents) are refused rather than guessed between.
+func bindProvisioned(ctx context.Context, tx pgx.Tx, id ExternalIdentity) (int64, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM users WHERE source = $1 AND external_id IS NULL AND idp_user_name = $2
+		AND scim_deleted_at IS NULL ORDER BY id LIMIT 2 FOR UPDATE`, id.Source, id.UserNameKey)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	switch {
+	case err != nil:
+		return 0, err
+	case len(ids) == 0:
+		return 0, pgx.ErrNoRows
+	case len(ids) > 1:
+		return 0, invalid("more than one provisioned user is named %q", id.UserNameKey)
+	}
+	_, err = tx.Exec(ctx, `UPDATE users SET external_id = $2, updated_at = now(), idp_confirmed_at = now(),
+		idp_rejected_at = NULL, display_name = CASE WHEN $3 = '' THEN display_name ELSE $3 END,
+		email = CASE WHEN $4 = '' THEN email ELSE $4 END WHERE id = $1`, ids[0], id.ExternalID, id.DisplayName, id.Email)
+	return ids[0], err
 }
 
 func isUniqueViolation(err error) bool {

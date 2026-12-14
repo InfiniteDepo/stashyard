@@ -215,12 +215,12 @@ func (s *Store) CreateCIToken(ctx context.Context, userID int64, name string, re
 
 //nolint:gosec // G101: column names, not credentials.
 const tokenColumns = `t.id, u.username, t.name, t.hint, t.repositories, t.read_only, t.origin, t.expires_at,
-	t.created_at, t.last_used_at, coalesce(t.last_used_ip, ''), t.known_networks, t.user_id`
+	t.created_at, t.last_used_at, coalesce(t.last_used_ip, ''), t.known_networks, t.user_id, t.disabled_at`
 
 func scanToken(row pgx.Row) (*Token, error) {
 	var t Token
 	err := row.Scan(&t.ID, &t.Owner, &t.Name, &t.Hint, &t.Repositories, &t.ReadOnly, &t.Origin, &t.ExpiresAt,
-		&t.CreatedAt, &t.LastUsedAt, &t.LastUsedIP, &t.KnownNetworks, &t.userID)
+		&t.CreatedAt, &t.LastUsedAt, &t.LastUsedIP, &t.KnownNetworks, &t.userID, &t.DisabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("token %w", ErrNotFound)
 	}
@@ -324,10 +324,10 @@ func (s *Store) RotateToken(ctx context.Context, id int64, pol TokenPolicy) (str
 	return secret, t, err
 }
 
-// ResolveToken returns the unexpired key with this secret and its owner.
+// ResolveToken returns the unexpired, enabled key with this secret and its owner.
 func (s *Store) ResolveToken(ctx context.Context, secret string) (*Token, *User, error) {
 	t, err := scanToken(s.pool.QueryRow(ctx, "SELECT "+tokenColumns+` FROM tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())`, Hash(secret)))
+		WHERE t.hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND t.disabled_at IS NULL`, Hash(secret)))
 	if err != nil {
 		return nil, nil, err
 	}
