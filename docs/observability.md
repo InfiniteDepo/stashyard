@@ -102,8 +102,8 @@ sum(rate(stashyard_cache_requests_total{result="hit"}[5m])) / sum(rate(stashyard
 | `stashyard_upstream_fetches_total` | counter | `upstream`, `result` (`ok`, `not_found`, `auth`, `rate_limited`, `canceled`, `error`) |
 | `stashyard_upstream_received_bytes_total` | counter | `upstream` |
 | `stashyard_upstream_singleflight_shared_total` | counter | `scope` (`node`, `cluster`) |
-| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and handled like a 429; see [configuration](configuration.md)) |
-| `stashyard_upstream_rate_limited_total` | counter | `host` (upstream answers that rate limit Stashyard: `429`, `503`, or an error page handled as a `429`; see [configuration](configuration.md#upstream-rate-limits)) |
+| `stashyard_upstream_error_pages_total` | counter | `upstream` (HTTP 200 answers recognised as an error page, such as a rate-limit page, and never cached; see [configuration](configuration.md#upstream-rate-limits)) |
+| `stashyard_upstream_rate_limited_total` | counter | `host` (upstream answers that rate limit Stashyard: `429`, `503`, or a known rate-limit page; see [configuration](configuration.md#upstream-rate-limits)) |
 | `stashyard_upstream_unverified_total` | counter | `format`, `upstream` (files cached from an upstream that publishes no checksum for them) |
 
 A fetch is one download or document with all its retries; `error` there means the upstream failed after every

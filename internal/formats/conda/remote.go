@@ -195,7 +195,7 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p string, ttl
 	if want != nil {
 		key += "\x00" + want.String()
 	}
-	if err := h.svc.Fetcher.Once(ctx, key, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, cachedA != nil && want == nil), key, done, fetch); err != nil {
 		if cachedA != nil && want == nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached copy", "repo", rp.Name, "path", p, "err", err)
 			return cachedA, nil

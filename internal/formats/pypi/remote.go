@@ -137,7 +137,7 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, project st
 		}
 		return err
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, cached != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if cached != nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached project page", "repo", rp.Name, "project", project, "err", err)
 			return cached, nil

@@ -318,3 +318,155 @@ func TestOnceSharesRateLimits(t *testing.T) {
 		t.Errorf("upstream asked %d times, want 1", hits.Load())
 	}
 }
+
+// TestOnceRateLimitHoldsNoConnection: flights rate limited by their upstream wait for it without holding a pool
+// connection (or the lock), so a node with more such fetches than connections still answers database queries;
+// past MaxRateLimited waiting flights, further ones fail at once; and once their callers are gone, the waiting
+// flights end.
+func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
+	pool, err := db.Open(context.Background(), db.Config{URL: dbtest.URL(t), MaxConns: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	f := remote.NewFetcher(pool, nil, remote.Options{}) // MaxRateLimited: half the 4 connections
+	notDone := func(context.Context, db.Conn) (bool, error) { return false, nil }
+
+	const n = 12
+	ctx, cancel := context.WithCancel(context.Background())
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			p := srv.URL + "/f" + strconv.Itoa(i)
+			errs <- f.Once(ctx, p, notDone, func(ctx context.Context, _ db.Conn) error {
+				_, _, err := f.Fetch(ctx, remote.Upstream{}, p, 1024)
+				return err
+			})
+		}()
+	}
+	time.Sleep(500 * time.Millisecond) // every flight met the rate limit
+	qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer qcancel()
+	var one int
+	if err := pool.QueryRow(qctx, "SELECT 1").Scan(&one); err != nil {
+		t.Errorf("a query while %d flights wait for a rate limit: %v (the pool is held by the waits)", n, err)
+	}
+	// Past the cap, flights fail at once with a rate limit.
+	for i := range n - 2 {
+		select {
+		case err := <-errs:
+			if !errors.Is(err, remote.ErrRateLimited) {
+				t.Errorf("a flight past the cap: %v, want a rate limit", err)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%d flights past the cap did not fail at once", n-2-i)
+		}
+	}
+	if w := remote.Waiting(f); w != 2 {
+		t.Errorf("%d flights waiting, want 2 (the cap)", w)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("upstream asked %d times, want 1", hits.Load())
+	}
+
+	cancel()
+	for range 2 {
+		select {
+		case err := <-errs:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a cancelled caller: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("a cancelled caller is still waiting")
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for remote.Waiting(f) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w := remote.Waiting(f); w != 0 {
+		t.Errorf("%d flights still waiting after every caller left", w)
+	}
+}
+
+// TestErrorPageIsNoRateLimit: an HTML or text page served for a binary (a soft 404, a login page) is a failed
+// attempt, retried up to the attempts, and does not hold the host back; only a known rate-limit text is a rate
+// limit.
+func TestErrorPageIsNoRateLimit(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/missing-1.0.jar" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	clk := newFakeClock()
+	f := fetcher(remote.Options{Attempts: 2}, clk)
+	_, _, err := f.Fetch(context.Background(), remote.Upstream{}, srv.URL+"/missing-1.0.jar", 1024)
+	if !errors.Is(err, remote.ErrUpstream) || errors.Is(err, remote.ErrRateLimited) || hits.Load() != 2 {
+		t.Errorf("err = %v after %d requests, want an upstream error (not a rate limit) after the 2 attempts", err, hits.Load())
+	}
+	if total, _ := clk.slept(); total > 5*time.Second {
+		t.Errorf("waited %v, want only the attempts' backoff", total)
+	}
+	if body, _, err := f.Fetch(context.Background(), remote.Upstream{}, srv.URL+"/other", 1024); err != nil || string(body) != "ok" || hits.Load() != 3 {
+		t.Errorf("a healthy fetch on the host: %q, %v", body, err)
+	}
+	if remote.Gates(f) != 0 {
+		t.Errorf("%d gates, want none: the page is no rate limit", remote.Gates(f))
+	}
+}
+
+// roundTripFunc is an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+// TestRateLimitGates: gates are kept per host and credentials (an anonymous remote's rate limit does not hold
+// back one with credentials), expired ones are pruned, and there are never more than 1000.
+func TestRateLimitGates(t *testing.T) {
+	var mu sync.Mutex
+	asked := map[string]int{}
+	clk := newFakeClock()
+	f := fetcher(remote.Options{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		asked[r.URL.Host+" "+r.Header.Get("Authorization")]++
+		mu.Unlock()
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"600"}},
+			Body: http.NoBody, Request: r}, nil
+	})}, clk)
+	ctx := context.Background()
+	anon, authed := remote.Upstream{Label: "anon"}, remote.Upstream{Label: "authed", Username: "reader", Password: "pw"}
+	for range 2 {
+		_, _, _ = f.Fetch(ctx, anon, "http://registry.example.org/a", 1024)
+		_, _, _ = f.Fetch(ctx, authed, "http://registry.example.org/b", 1024)
+	}
+	mu.Lock()
+	if len(asked) != 2 || asked["registry.example.org "] != 1 {
+		t.Errorf("requests %v, want one anonymous and one authenticated: each backs off on its own", asked)
+	}
+	mu.Unlock()
+
+	for i := range 1100 {
+		_, _, _ = f.Fetch(ctx, anon, "http://h"+strconv.Itoa(i)+".example.org/f", 1024)
+	}
+	if n := remote.Gates(f); n > 1000 {
+		t.Errorf("%d gates, want at most 1000", n)
+	}
+	clk.After(time.Hour) // every backoff is over
+	_, _, _ = f.Fetch(ctx, anon, "http://new.example.org/f", 1024)
+	if n := remote.Gates(f); n != 1 {
+		t.Errorf("%d gates after every backoff ended, want 1: the expired ones are pruned", n)
+	}
+}

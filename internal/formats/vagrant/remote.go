@@ -125,7 +125,7 @@ func (h *handler) remoteMetadata(ctx context.Context, rp *repo.Repository, b box
 			_, err = h.svc.Artifacts.With(conn).Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: "application/json", Overwrite: true})
 			return err
 		}
-		if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+		if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, a != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 			if a == nil || errors.Is(err, remote.ErrNotFound) {
 				return nil, err
 			}

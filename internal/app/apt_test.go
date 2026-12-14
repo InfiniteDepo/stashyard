@@ -153,9 +153,7 @@ func TestAptRepository(t *testing.T) {
 		case "/debian/pool/main/x/extra/extra_1.0_amd64.deb":
 			_, _ = w.Write(upDeb)
 		case "/debian/pool/main/b/bad/bad_1.0_amd64.deb":
-			// Binary bytes (not taken for a rate-limit page) that are not the file the Packages file lists.
-			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write([]byte("\x00\x01 not what the Packages file lists"))
+			_, _ = w.Write([]byte("not what the Packages file lists"))
 		default:
 			http.NotFound(w, r)
 		}

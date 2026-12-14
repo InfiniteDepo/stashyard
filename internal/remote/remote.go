@@ -16,6 +16,8 @@ import (
 	neturl "net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -85,6 +87,10 @@ type Options struct {
 	MaxDownload time.Duration
 	// Transport overrides the HTTP transport (tests). The default honours HTTP(S)_PROXY.
 	Transport http.RoundTripper
+	// MaxRateLimited bounds the cluster-wide flights (see Once) waiting for an upstream rate limit at once; past it
+	// a rate-limited fetch fails at once with a RateLimitError. Default half the pool's connections (16 without a
+	// pool).
+	MaxRateLimited int
 	// Trace adds an OpenTelemetry client span to every upstream request.
 	Trace  bool
 	Logger *slog.Logger
@@ -99,6 +105,40 @@ type Fetcher struct {
 	sf     singleflight.Group
 	gates  hostGates
 	clock  clock
+	// waiting counts flights waiting for a rate limit (see waitOutside).
+	waiting atomic.Int64
+	// callers counts, per Once key, the callers still waiting for the flight.
+	callersMu sync.Mutex
+	callers   map[string]*onceCallers
+}
+
+// onceCallers counts a flight's callers; gone is closed when the last one left.
+type onceCallers struct {
+	n    int
+	gone chan struct{}
+}
+
+func (f *Fetcher) join(key string) *onceCallers {
+	f.callersMu.Lock()
+	defer f.callersMu.Unlock()
+	c := f.callers[key]
+	if c == nil {
+		c = &onceCallers{gone: make(chan struct{})}
+		f.callers[key] = c
+	}
+	c.n++
+	return c
+}
+
+func (f *Fetcher) leave(key string, c *onceCallers) {
+	f.callersMu.Lock()
+	defer f.callersMu.Unlock()
+	if c.n--; c.n == 0 {
+		close(c.gone)
+		if f.callers[key] == c {
+			delete(f.callers, key)
+		}
+	}
 }
 
 // NewFetcher returns a Fetcher.
@@ -108,6 +148,12 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 	}
 	if opts.RateLimitWait <= 0 {
 		opts.RateLimitWait = 2 * time.Minute
+	}
+	if opts.MaxRateLimited <= 0 {
+		opts.MaxRateLimited = 16
+		if pool != nil {
+			opts.MaxRateLimited = max(1, int(pool.Config().MaxConns)/2)
+		}
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
@@ -140,7 +186,7 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 		rt = tracing.Transport(rt)
 	}
 	return &Fetcher{pool: pool, blobs: blobs, client: &http.Client{Transport: rt, CheckRedirect: checkRedirect},
-		opts: opts, clock: realClock{}}
+		opts: opts, clock: realClock{}, callers: map[string]*onceCallers{}}
 }
 
 // checkRedirect refuses redirects from https to plain http and, to another host, to addresses that are not public
@@ -167,30 +213,46 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // next caller tries again. The shared execution is detached from the callers'
 // contexts (bounded by MaxDownload), so one impatient client cannot abort a download others are waiting for.
 //
+// An upstream rate limit is not waited out inside the flight, which holds a pool connection and the lock: the
+// flight ends, waits for the host's backoff with neither, and flies again (finding the work done if another node
+// did it meanwhile). That wait ends as soon as no caller is left.
+//
 // done and fetch receive the connection holding the lock and must do their database work on it: taking a second
 // pool connection while holding this one can exhaust the pool and deadlock the node under concurrent cold fetches.
 func (f *Fetcher) Once(ctx context.Context, key string, done func(context.Context, db.Conn) (bool, error), fetch func(context.Context, db.Conn) error) error {
 	metrics.MarkUpstream(ctx)
+	callers := f.join(key)
+	defer f.leave(key, callers)
 	leader := false
 	ch := f.sf.DoChan(key, func() (any, error) {
 		leader = true
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.opts.MaxDownload)
 		defer cancel()
+		sctx = context.WithValue(sctx, flightKey{}, &flightInfo{start: f.clock.Now()})
 		lock := db.LockKey("remote-fetch", key)
 		flight := func() error { return f.flight(sctx, lock, done, fetch) }
-		err := flight()
-		// A database failover ended the flight (its lock's session, or the connection its result was to be stored
-		// on): fly again on the new primary, where the file may already be stored by another node.
-		for wait, until := time.Second, time.Now().Add(failoverRetry); db.Unavailable(err) && time.Now().Before(until); wait = min(2*wait, 4*time.Second) {
-			select {
-			case <-sctx.Done():
-				return nil, err
-			case <-time.After(wait):
+		for {
+			err := flight()
+			// A database failover ended the flight (its lock's session, or the connection its result was to be
+			// stored on): fly again on the new primary, where the file may already be stored by another node.
+			for wait, until := time.Second, time.Now().Add(failoverRetry); db.Unavailable(err) && time.Now().Before(until); wait = min(2*wait, 4*time.Second) {
+				select {
+				case <-sctx.Done():
+					return nil, err
+				case <-time.After(wait):
+				}
+				db.Retries.WithLabelValues("remote-fetch").Inc()
+				err = flight()
 			}
-			db.Retries.WithLabelValues("remote-fetch").Inc()
-			err = flight()
+			var rl *RateLimitError
+			if !errors.As(err, &rl) || !rl.provisional {
+				return nil, err
+			}
+			// Rate limited: wait without the lock and its connection, then fly again.
+			if err := f.waitOutside(sctx, rl, callers.gone); err != nil {
+				return nil, err
+			}
 		}
-		return nil, err
 	})
 	select {
 	case <-ctx.Done():
@@ -253,6 +315,8 @@ func publishFailure(ctx context.Context, conn db.Conn, lock int64, err error) {
 	)
 	msg := err.Error()
 	switch {
+	case errors.As(err, &rl) && rl.provisional:
+		return // the flight waits and flies again: waiters try for themselves
 	case errors.As(err, &rl):
 		kind = failRateLimited
 		msg = strconv.Itoa(rl.RetryAfterSeconds()) + " " + msg
@@ -339,7 +403,7 @@ func (f *Fetcher) HTTPClient() *http.Client { return f.client }
 // failures. Bodies over maxSize fail with blob.ErrTooLarge.
 func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize int64) (body []byte, meta Response, err error) {
 	defer countFetch(up.Label, &err)
-	r := f.retrier(up, url)
+	r := f.retrier(ctx, up, url)
 	for {
 		if err := r.wait(ctx); err != nil {
 			return nil, Response{}, err
@@ -371,8 +435,8 @@ func (f *Fetcher) Fetch(ctx context.Context, up Upstream, url string, maxSize in
 // It is not retried, and fails at once while the upstream's host is backing off from a rate limit: callers fall
 // back on what they have cached.
 func (f *Fetcher) Head(ctx context.Context, up Upstream, url string) (Response, error) {
-	r := f.retrier(up, url)
-	r.deadline = f.clock.Now()
+	r := f.retrier(ctx, up, url)
+	r.flight, r.deadline = false, f.clock.Now()
 	if err := r.wait(ctx); err != nil {
 		return Response{}, err
 	}
@@ -397,7 +461,7 @@ func (f *Fetcher) Head(ctx context.Context, up Upstream, url string) (Response, 
 // with Range requests. The caller commits or discards the upload.
 func (f *Fetcher) Download(ctx context.Context, up Upstream, url string, exp blob.Expect) (upload *blob.Upload, meta Response, err error) {
 	defer countFetch(up.Label, &err)
-	r := f.retrier(up, url)
+	r := f.retrier(ctx, up, url)
 	for {
 		if err := r.wait(ctx); err != nil {
 			return nil, Response{}, err
@@ -581,10 +645,16 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 	if method == http.MethodGet && resp.StatusCode == http.StatusOK {
 		if why := errorPage(url, resp); why != "" {
 			_ = resp.Body.Close()
-			f.opts.Logger.Warn("upstream answered with an error page instead of the file; treating it as a 429",
-				"upstream", up.Label, "url", redact(url), "page", why)
+			// Only a known rate-limit text is a rate limit. Any other page (a soft 404, a login or captcha page)
+			// is a failed attempt like a 502: it must not hold the host back for the rate-limit wait.
+			code := http.StatusBadGateway
+			if why == pageRateLimit {
+				code = http.StatusTooManyRequests
+			}
+			f.opts.Logger.Warn("upstream answered with an error page instead of the file", "upstream", up.Label,
+				"url", redact(url), "page", why, "handled_as", code)
 			metrics.UpstreamErrorPages.WithLabelValues(up.Label).Inc()
-			se := &statusError{code: http.StatusTooManyRequests, page: why}
+			se := &statusError{code: code, page: why}
 			se.retryAfter, _ = parseRetryAfter(resp.Header.Get("Retry-After"), f.clock.Now())
 			return nil, se
 		}

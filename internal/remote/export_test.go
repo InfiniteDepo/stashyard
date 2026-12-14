@@ -12,3 +12,13 @@ type Clock interface {
 
 // SetClock replaces f's clock (before f is used).
 func SetClock(f *Fetcher, c Clock) { f.clock = c }
+
+// Gates returns the number of rate-limit gates f keeps.
+func Gates(f *Fetcher) int {
+	f.gates.mu.Lock()
+	defer f.gates.mu.Unlock()
+	return len(f.gates.hosts)
+}
+
+// Waiting returns the number of flights waiting for a rate limit.
+func Waiting(f *Fetcher) int64 { return f.waiting.Load() }

@@ -104,9 +104,6 @@ func TestCranRepository(t *testing.T) {
 		switch r.URL.Path {
 		case "/src/contrib/PACKAGES.gz":
 			if broken.Load() {
-				// Back off for a second (the page is retried like a 429), so the host is not still backing off
-				// past the next request's rate-limit wait.
-				w.Header().Set("Retry-After", "1")
 				_, _ = w.Write([]byte("<html>maintenance</html>"))
 				return
 			}
@@ -118,8 +115,7 @@ func TestCranRepository(t *testing.T) {
 			archiveHits.Add(1)
 			_, _ = w.Write(oldPkg)
 		case "/src/contrib/badsum_1.0.tar.gz", "/src/contrib/hello_9.0.tar.gz":
-			// Another archive (gzip magic, so not taken for a rate-limit page): its checksum differs.
-			_, _ = w.Write([]byte("\x1f\x8b\x08\x00 other bytes"))
+			_, _ = w.Write([]byte("other bytes"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -129,8 +125,7 @@ func TestCranRepository(t *testing.T) {
 	nodes := cluster(t, 2)
 	a, b := nodes[0].url, nodes[1].url
 	createRepo(t, a, `{"name":"cran-local","format":"cran","kind":"local"}`)
-	// A short rate-limit wait: the broken index below is an HTML page, retried like a 429 until the wait is over.
-	createRepo(t, a, `{"name":"cran-remote","format":"cran","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s","rateLimitWait":"2s"}}`)
+	createRepo(t, a, `{"name":"cran-remote","format":"cran","kind":"remote","remote":{"url":"`+up.URL+`","metadataTTL":"1s"}}`)
 	createRepo(t, a, `{"name":"crans","format":"cran","kind":"virtual","virtual":{"members":["cran-local","cran-remote"],"defaultDeploy":"cran-local"}}`)
 
 	// Uploads through the virtual repository.

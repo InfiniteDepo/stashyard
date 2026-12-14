@@ -240,9 +240,14 @@ backoff. A `429 Too Many Requests` or `503 Service Unavailable` is a rate limit 
 the rate-limit wait allows: the repository's own `remote.rateLimitWait` (API, portal or config as code), or else
 this file's `remote.rateLimitWait` (2 minutes by default). Each retry comes after the wait its `Retry-After`
 asks for (seconds or an HTTP date) or, without one, after an exponential backoff with jitter (1s, 2s, 4s ... up to
-30s). The backoff is kept per upstream host and shared by every request on the node: while a host backs off, new
-requests to it wait for the end of the backoff instead of asking it, then one goes first and the others follow once
-it gets through. A caller that disconnects stops waiting at once.
+30s). The backoff is kept per upstream host (and, for a remote with credentials, per remote: an upstream may limit
+anonymous clients only) and shared by every request on the node: while a host backs off, new requests to it wait for
+the end of the backoff instead of asking it, then one goes first and the others follow once it gets through. A
+download waits without holding a database connection or its cluster-wide lock; at most half of
+`database.maxConns` downloads wait for rate limits at once, and further ones get the `503` described below at once.
+A caller that disconnects stops waiting at once, and so does the download once no caller is left. Cached metadata
+past its TTL (an npm packument, a Docker tag, an index) is not waited for: while the upstream rate limits, the
+cached copy is served at once.
 
 When the upstream asks for longer than the time left (a `Retry-After` past it, or a backoff that would end after
 it), the request fails at once with `503 Service Unavailable` and a `Retry-After` of the time the upstream still
@@ -254,9 +259,10 @@ own timeouts should allow for the wait: Gradle's and pip's defaults (30s and 15s
 npm's and most others' are longer.
 
 Some upstreams answer a rate-limited client with `200` and an error page instead of the file: Maven Central sends
-`Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic treats these answers like a
-`429` (retried as above, never cached, a `503` with `Retry-After` if the rate limit outlasts the wait) and counts
-them in `stashyard_upstream_error_pages_total`:
+`Your ip has exceeded rate limits` as the body of an existing jar. A small heuristic recognises such answers, never
+caches them, and counts them in `stashyard_upstream_error_pages_total`. A known rate-limit text is handled like a
+`429` (waited out as above, a `503` with `Retry-After` if the rate limit outlasts the wait); any other page (a soft
+`404`, a login or captcha page) is a failed attempt like a `502`, retried up to `remote.attempts`:
 
 - a body that starts with a known rate-limit text (today Maven Central's), or, for a binary archive or a checksum
   file, holds one in its first 4 KiB (a `.pom` or other document that merely mentions the text is left alone);

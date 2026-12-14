@@ -98,7 +98,7 @@ func (h *handler) cached(ctx context.Context, rp *repo.Repository, p, src string
 		h.svc.Log.Info("cached index document from upstream", "repo", rp.Name, "path", p, "size", u.Size)
 		return nil
 	}
-	if err := h.svc.Fetcher.Once(ctx, rp.Name+"\x00"+p, done, fetch); err != nil {
+	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, cachedA != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
 		if cachedA != nil && !errors.Is(err, remote.ErrNotFound) {
 			h.svc.Log.Warn("upstream unavailable; serving the cached copy", "repo", rp.Name, "path", p, "err", err)
 			return cachedA, nil

@@ -28,6 +28,11 @@ var ErrRateLimited = errors.New("upstream rate limit")
 type RateLimitError struct {
 	RetryAfter time.Duration
 	err        error
+	// provisional marks a rate limit met inside a cluster-wide flight (see Once) that may still be waited out: Once
+	// waits for the gate (key) outside the flight's lock, until deadline, and flies again. It never reaches callers.
+	provisional bool
+	key         string
+	deadline    time.Time
 }
 
 func (e *RateLimitError) Error() string {
@@ -90,7 +95,32 @@ const (
 	// maxRateLimitHosts bounds the host label of stashyard_upstream_rate_limited_total. Requests go to the hosts of
 	// the remotes' URLs and fileHosts, which are few; a host past this many is counted as "other".
 	maxRateLimitHosts = 100
+	// pruneGates is the number of gates past which expired ones are dropped when a new one is added, and maxGates
+	// the most kept: past it the gate that ends first is dropped (hosts upstream data names, such as download
+	// links, would otherwise each leave one for good).
+	pruneGates = 256
+	maxGates   = 1000
 )
+
+type (
+	flightKey     struct{}
+	revalidateKey struct{}
+)
+
+// flightInfo marks the context of a cluster-wide flight (Once): a rate limit is not waited out inside the flight,
+// which holds a database connection and the flight's lock, but handed to Once as a provisional RateLimitError;
+// the rate-limit wait counts from start.
+type flightInfo struct{ start time.Time }
+
+// Revalidating returns ctx marked, if stale is true, as refreshing something the caller has cached and serves when
+// the upstream fails: a rate limit then fails at once (no rate-limit wait), so the cached copy is served without
+// delay.
+func Revalidating(ctx context.Context, stale bool) context.Context {
+	if !stale {
+		return ctx
+	}
+	return context.WithValue(ctx, revalidateKey{}, true)
+}
 
 // rateLimitWait is the wait after the n-th (from 1) rate-limit answer without a usable Retry-After: exponential,
 // with jitter so that clients limited together do not come back together.
@@ -110,7 +140,7 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// hostGates holds, per upstream host, the backoff the host asked for: while a host is backing off, the node's
+// hostGates holds, per upstream host (and credentials: see gateKey), the backoff the host asked for: while a host is backing off, the node's
 // requests to it wait for the end of the backoff instead of sending their own, and then one request (the probe)
 // goes first; the others follow once it was answered with something other than a rate limit.
 type hostGates struct {
@@ -146,13 +176,50 @@ func (gs *hostGates) label(host string) string {
 	return host
 }
 
+// prune drops expired gates nobody tests, and past maxGates the one that ends first. Call with mu held.
+func (gs *hostGates) prune(now time.Time) {
+	if len(gs.hosts) < pruneGates {
+		return
+	}
+	for k, g := range gs.hosts {
+		if !g.probing && !now.Before(g.until) {
+			delete(gs.hosts, k)
+			g.broadcast()
+		}
+	}
+	for len(gs.hosts) >= maxGates {
+		var first string
+		for k, g := range gs.hosts {
+			if !g.probing && (first == "" || g.until.Before(gs.hosts[first].until)) {
+				first = k
+			}
+		}
+		if first == "" {
+			return
+		}
+		gs.hosts[first].broadcast()
+		delete(gs.hosts, first)
+	}
+}
+
+// gateKey is the key of the gate of requests to host with up's credentials: an upstream may rate limit anonymous
+// clients and not authenticated ones, so a remote with credentials has its own gate (by name: never by secret).
+func gateKey(host string, up Upstream) string {
+	if up.Username == "" && up.Password == "" && up.Auth == nil {
+		return host
+	}
+	return host + "\x00" + up.Label
+}
+
 // retrier paces one fetch's requests: it waits out its host's backoff, sends at most opts.Attempts tries for
 // failures other than rate limits, and keeps retrying rate-limit answers until the remote's rate-limit wait is
-// used up.
+// used up. In a flight (see flightInfo) it does not wait for rate limits but returns provisional errors.
 type retrier struct {
 	f        *Fetcher
 	up       Upstream
 	host     string
+	key      string
+	flight   bool
 	deadline time.Time
 	// tries counts the tries so far that failures other than a rate limit may repeat.
 	tries   int
@@ -161,7 +228,7 @@ type retrier struct {
 	probe bool
 }
 
-func (f *Fetcher) retrier(up Upstream, url string) *retrier {
+func (f *Fetcher) retrier(ctx context.Context, up Upstream, url string) *retrier {
 	host := ""
 	if u, err := neturl.Parse(url); err == nil {
 		host = u.Host
@@ -170,7 +237,19 @@ func (f *Fetcher) retrier(up Upstream, url string) *retrier {
 	if budget <= 0 {
 		budget = f.opts.RateLimitWait
 	}
-	return &retrier{f: f, up: up, host: host, deadline: f.clock.Now().Add(budget), tries: 1}
+	r := &retrier{f: f, up: up, host: host, key: gateKey(host, up), deadline: f.clock.Now().Add(budget), tries: 1}
+	if fi, ok := ctx.Value(flightKey{}).(*flightInfo); ok {
+		r.flight, r.deadline = true, fi.start.Add(budget)
+	}
+	if ctx.Value(revalidateKey{}) != nil {
+		r.flight, r.deadline = false, f.clock.Now()
+	}
+	return r
+}
+
+// provisional is the error that hands a rate limit that may still be waited out to Once.
+func (r *retrier) provisional(wait time.Duration, err error) *RateLimitError {
+	return &RateLimitError{RetryAfter: wait, err: err, provisional: true, key: r.key, deadline: r.deadline}
 }
 
 // wait returns when a request may be sent to the host: at once unless the host is backing off. It fails with a
@@ -180,7 +259,7 @@ func (r *retrier) wait(ctx context.Context) error {
 	gs := &r.f.gates
 	for {
 		gs.mu.Lock()
-		g := gs.hosts[r.host]
+		g := gs.hosts[r.key]
 		if g == nil {
 			gs.mu.Unlock()
 			return nil
@@ -194,6 +273,10 @@ func (r *retrier) wait(ctx context.Context) error {
 				gs.mu.Unlock()
 				return &RateLimitError{RetryAfter: g.until.Sub(now)}
 			}
+			if r.flight {
+				gs.mu.Unlock()
+				return r.provisional(g.until.Sub(now), nil)
+			}
 			timeout = r.f.clock.After(g.until.Sub(now))
 		case !g.probing:
 			g.probing, r.probe = true, true
@@ -201,6 +284,10 @@ func (r *retrier) wait(ctx context.Context) error {
 			return nil
 		default:
 			// Another request is testing the host: wait for its answer, within the fetch's rate-limit wait.
+			if r.flight {
+				gs.mu.Unlock()
+				return r.provisional(0, nil)
+			}
 			behindProbe = true
 			timeout = r.f.clock.After(r.deadline.Sub(now))
 		}
@@ -224,7 +311,7 @@ func (r *retrier) record(ctx context.Context, until time.Time) {
 	gs := &r.f.gates
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	g := gs.hosts[r.host]
+	g := gs.hosts[r.key]
 	probe := r.probe
 	r.probe = false
 	switch {
@@ -234,8 +321,9 @@ func (r *retrier) record(ctx context.Context, until time.Time) {
 			if gs.hosts == nil {
 				gs.hosts = map[string]*hostGate{}
 			}
+			gs.prune(r.f.clock.Now())
 			g = &hostGate{changed: make(chan struct{})}
-			gs.hosts[r.host] = g
+			gs.hosts[r.key] = g
 		}
 		if until.After(g.until) {
 			g.until = until
@@ -253,7 +341,7 @@ func (r *retrier) record(ctx context.Context, until time.Time) {
 		}
 	case !r.f.clock.Now().Before(g.until):
 		// The host answers again: its backoff is over.
-		delete(gs.hosts, r.host)
+		delete(gs.hosts, r.key)
 		g.broadcast()
 	case probe:
 		g.probing = false
@@ -278,6 +366,9 @@ func (r *retrier) again(ctx context.Context, err error, transient bool) (bool, e
 				"host", r.host, "retry_after", wait.String(), "answers", r.limited)
 			return false, &RateLimitError{RetryAfter: wait, err: err}
 		}
+		if r.flight {
+			return false, r.provisional(wait, err)
+		}
 		r.f.opts.Logger.Info("upstream rate limit; waiting", "upstream", r.up.Label, "host", r.host, "wait", wait.String(),
 			"answers", r.limited)
 		metrics.UpstreamRetries.WithLabelValues(r.up.Label).Inc()
@@ -301,4 +392,52 @@ func (r *retrier) again(ctx context.Context, err error, transient bool) (bool, e
 	}
 	metrics.UpstreamRetries.WithLabelValues(r.up.Label).Inc()
 	return true, nil
+}
+
+// waitOutside waits, for Once and outside the flight's lock, until the gate a provisional rate limit rl names lets
+// a request through: nil to fly again, or the final error (a *RateLimitError past the rate-limit wait, or when no
+// caller is left: gone is closed).
+func (f *Fetcher) waitOutside(ctx context.Context, rl *RateLimitError, gone <-chan struct{}) error {
+	final := func(wait time.Duration) error { return &RateLimitError{RetryAfter: max(wait, 0), err: rl.err} }
+	if n := f.waiting.Add(1); n > int64(f.opts.MaxRateLimited) {
+		f.waiting.Add(-1)
+		f.opts.Logger.Info("too many fetches waiting for upstream rate limits; failing the request", "waiting", n-1)
+		return final(rl.RetryAfter)
+	}
+	defer f.waiting.Add(-1)
+	gs := &f.gates
+	for {
+		gs.mu.Lock()
+		g := gs.hosts[rl.key]
+		now := f.clock.Now()
+		if g == nil || (!now.Before(g.until) && !g.probing) {
+			gs.mu.Unlock()
+			return nil
+		}
+		var timeout <-chan time.Time
+		behindProbe := false
+		if now.Before(g.until) {
+			if g.until.After(rl.deadline) {
+				gs.mu.Unlock()
+				return final(g.until.Sub(now))
+			}
+			timeout = f.clock.After(g.until.Sub(now))
+		} else {
+			behindProbe = true
+			timeout = f.clock.After(rl.deadline.Sub(now))
+		}
+		until, changed := g.until, g.changed
+		gs.mu.Unlock()
+		select {
+		case <-gone:
+			return final(until.Sub(f.clock.Now()))
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		case <-timeout:
+			if behindProbe && !f.clock.Now().Before(rl.deadline) {
+				return final(rateLimitBackoff)
+			}
+		}
+	}
 }
