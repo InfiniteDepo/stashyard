@@ -24,8 +24,8 @@ resource "stashyard_repository" "npm_local" {
 }
 ```
 
-Resources: `stashyard_repository` (local, remote and virtual, with overwrite rules, quotas, export targets, cleanup
-and a vulnerability policy), `stashyard_user`, `stashyard_group`, `stashyard_permission`, `stashyard_api_token`,
+Resources: `stashyard_repository` (local, remote and virtual, with overwrite rules, quotas, export targets, cleanup,
+a vulnerability policy and [cross-site replication](replication.md)), `stashyard_user`, `stashyard_group`, `stashyard_permission`, `stashyard_api_token`,
 `stashyard_service_account_token`, `stashyard_webhook`, `stashyard_ci_trust`, `stashyard_vulnerability_exception`
 and `stashyard_setting`. Data sources: `stashyard_repository`, `stashyard_repositories`, `stashyard_user`,
 `stashyard_group`, `stashyard_permission`, `stashyard_formats` and `stashyard_system_info`. Every resource can be
@@ -71,6 +71,18 @@ provider_installation {
 - A vulnerability exception that has expired, or whose `expires_at` is set in the past, gets a warning and no change
   until `expires_at` moves to the future (which replaces it and deletes the expired one) or the resource is removed.
   A new exception with an `expires_at` in the past is refused.
+- A repository update replaces the server's definition, but keeps the fields the provider does not manage (fields
+  of a newer server, say): the provider reads the definition first and sends them back unchanged. Every field the
+  provider manages is set as the configuration says, and cleared when the configuration leaves it out.
+- [Replication](replication.md): `local.replication` makes a repository the home of replication, granted to peer
+  sites; `local.replica` makes it a read-only replica of a repository at a peer site. The peers themselves and
+  their keys are made with the CLI or the API. A replica's description, `allow_overwrite`, `overwrite_rules`,
+  `max_upload_size`, `version_policy` and `distribution` are copied from its home and kept by the server on every
+  update: leave them out of the configuration (setting one is refused), and the state shows the home's values
+  without planning a change. Changing a replica's `peer`, `repository`, `include` or `exclude` is made in place
+  and starts the replica again from a snapshot of its home. A replica stays one: removing `local.replica` replaces
+  the repository with an ordinary one, deleting the replica's artifacts (`lifecycle { prevent_destroy = true }`
+  guards against it).
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,
   are no change.
 - Requests answered with 429 are retried, honouring `Retry-After` (`max_retries`); 503 is retried for everything

@@ -92,24 +92,34 @@ func (r *repositoryResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"type": schema.StringAttribute{MarkdownDescription: "`local`, `remote` or `virtual`. Changing it replaces the repository.",
 				Required: true, PlanModifiers: replace,
 				Validators: []validator.String{stringvalidator.OneOf("local", "remote", "virtual")}},
-			"description":    optStr("Description."),
+			"description": schema.StringAttribute{MarkdownDescription: "Description." + homeCopiedNote,
+				Optional: true, Computed: true, PlanModifiers: []planmodifier.String{homeCopied{}}},
 			"anonymous_read": optBoolAttr("Allow reads without credentials. Default `false`."),
 			"local": schema.SingleNestedAttribute{
 				MarkdownDescription: "Settings of a local repository.",
 				Optional:            true,
+				PlanModifiers:       []planmodifier.Object{replicaStaysOne()},
 				Attributes: map[string]schema.Attribute{
-					"allow_overwrite": optBoolAttr("Let an upload replace an existing artifact at the same path, where no overwrite rule decides. Default `false`."),
+					"allow_overwrite": schema.BoolAttribute{MarkdownDescription: "Let an upload replace an existing artifact at the same path, where no overwrite rule decides. Default `false`." + homeCopiedNote,
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{homeCopied{}}},
 					"overwrite_rules": schema.ListNestedAttribute{
-						MarkdownDescription: "Ordered rules deciding whether an upload may replace an existing artifact: the first whose pattern matches decides.",
+						MarkdownDescription: "Ordered rules deciding whether an upload may replace an existing artifact: the first whose pattern matches decides." + homeCopiedNote,
 						Optional:            true,
+						Computed:            true,
+						PlanModifiers:       []planmodifier.List{homeCopied{}},
 						NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 							"pattern": schema.StringAttribute{MarkdownDescription: "Path pattern: `*` within a segment, `**` any number of segments, `?` one character.", Required: true},
 							"allow":   schema.BoolAttribute{MarkdownDescription: "`true` lets uploads replace matching paths; `false` makes them immutable.", Required: true},
 						}},
 					},
-					"max_upload_size": optInt("Largest upload in bytes; 0 or unset for the server's limit."),
-					"version_policy":  optStr("Maven only: `releases` or `snapshots`; unset accepts both."),
-					"distribution":    optStr("apt, apk and rpm only: the distribution release, such as `debian:12` or `alpine:v3.18`."),
+					"max_upload_size": schema.Int64Attribute{MarkdownDescription: "Largest upload in bytes; 0 or unset for the server's limit." + homeCopiedNote,
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{homeCopied{}}},
+					"version_policy": schema.StringAttribute{MarkdownDescription: "Maven only: `releases` or `snapshots`; unset accepts both." + homeCopiedNote,
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.String{homeCopied{}}},
+					"distribution": schema.StringAttribute{MarkdownDescription: "apt, apk and rpm only: the distribution release, such as `debian:12` or `alpine:v3.18`." + homeCopiedNote,
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.String{homeCopied{}}},
+					"replication": replicationAttribute(),
+					"replica":     replicaAttribute(),
 					"quota": schema.SingleNestedAttribute{
 						MarkdownDescription: "Storage limits; 0 or unset means no limit. An upload over a hard limit is refused.",
 						Optional:            true,
@@ -246,6 +256,7 @@ func (r *repositoryResource) ValidateConfig(ctx context.Context, req resource.Va
 		resp.Diagnostics.AddAttributeError(path.Root("cleanup"), "Cleanup on a virtual repository",
 			"Virtual repositories store nothing to clean up; set cleanup on their members.")
 	}
+	validateReplica(&m, &resp.Diagnostics)
 }
 
 func (r *repositoryResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -301,7 +312,18 @@ func (r *repositoryResource) Update(ctx context.Context, req resource.UpdateRequ
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	out, err := r.client.UpdateRepository(ctx, plan.Name.ValueString(), in)
+	// Keep what the provider does not manage (repository_preserve.go).
+	cur, err := r.client.GetRepositoryDocument(ctx, plan.Name.ValueString())
+	if err != nil {
+		apiError(&resp.Diagnostics, "Reading the repository", err)
+		return
+	}
+	body, err := preserveUnmanaged(in, cur)
+	if err != nil {
+		resp.Diagnostics.AddError("Updating the repository", err.Error())
+		return
+	}
+	out, err := r.client.UpdateRepository(ctx, plan.Name.ValueString(), body)
 	if err != nil {
 		apiError(&resp.Diagnostics, "Updating the repository", err)
 		return

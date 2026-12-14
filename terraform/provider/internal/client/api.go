@@ -55,8 +55,15 @@ func (c *Client) CreateRepository(ctx context.Context, in *apimodel.Repository) 
 	return &out, c.Do(ctx, http.MethodPost, pathRepositories, nil, in, &out)
 }
 
-// UpdateRepository replaces a repository's settings.
-func (c *Client) UpdateRepository(ctx context.Context, name string, in *apimodel.Repository) (*apimodel.Repository, error) {
+// GetRepositoryDocument returns a repository as the server writes it, with fields the API models do not know.
+func (c *Client) GetRepositoryDocument(ctx context.Context, name string) (map[string]any, error) {
+	var out map[string]any
+	return out, c.Do(ctx, http.MethodGet, pathRepositories+"/"+Seg(name), nil, nil, &out)
+}
+
+// UpdateRepository replaces a repository's settings. in is an apimodel.Repository, or a document of one (see
+// GetRepositoryDocument).
+func (c *Client) UpdateRepository(ctx context.Context, name string, in any) (*apimodel.Repository, error) {
 	var out apimodel.Repository
 	return &out, c.Do(ctx, http.MethodPut, pathRepositories+"/"+Seg(name), nil, in, &out)
 }
