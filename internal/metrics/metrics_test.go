@@ -47,7 +47,8 @@ func TestMiddlewareLabels(t *testing.T) {
 func TestHandlerOf(t *testing.T) {
 	for path, want := range map[string]string{
 		"/api/v1/repositories": "api", "/ui/": "portal", "/": "portal", "/healthz": "health", "/readyz": "health",
-		"/metrics": "metrics", "/v2/": "other",
+		"/metrics": "metrics", "/v2/": "other", "/artifactory": "artifactory",
+		"/artifactory/api/system/ping": "artifactory", "/artifactoryx": "other",
 	} {
 		if got := handlerOf(path); got != want {
 			t.Errorf("handlerOf(%q) = %q, want %q", path, got, want)

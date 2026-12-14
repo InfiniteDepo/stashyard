@@ -219,6 +219,10 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
       maxExtractedSize: 2147483648   # STASHYARD_TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE: bytes (2 GiB) of extracted files
       maxFiles: 100000            # STASHYARD_TRIVY_ARCHIVE_MAX_FILES: entries in one archive
       tempDir: ""                 # STASHYARD_TRIVY_ARCHIVE_TEMP_DIR: where archives are extracted ($TMPDIR when empty)
+artifactory:                      # the Artifactory-compatible API under /artifactory/ (docs/artifactory.md)
+  enabled: false                  # STASHYARD_ARTIFACTORY_ENABLED: serve it; needs server.publicURL
+  version: "7.90.0"               # STASHYARD_ARTIFACTORY_VERSION: the version api/system/version reports
+  aliases: {}                     # STASHYARD_ARTIFACTORY_ALIASES (key=name,key2=name2): Artifactory key -> repository
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -751,7 +755,7 @@ Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_
 ## Blob checksums
 
 Stashyard records the SHA-1 and MD5 of every blob as it is uploaded, next to its sha256, and shows them in the
-artifact details (`sha1`, `md5`); clients of the [Artifactory-compatible API](adr/0020-artifactory-api.md) compare
+artifact details (`sha1`, `md5`); clients of the [Artifactory-compatible API](artifactory.md) will compare
 them. Blobs stored by a release before migration 21 have none. The `blob.checksums` job gives them theirs, by
 reading each such blob once, in full, from the object store:
 
@@ -995,6 +999,39 @@ lifts that rule (not the address rules).
 
 All webhook changes and redeliveries are in the audit log (`webhook.create`, `webhook.update`, `webhook.delete`,
 `webhook.redeliver`), with the URL's scheme and host only.
+
+## Artifactory-compatible API
+
+`artifactory.enabled` turns on the [Artifactory-compatible API](artifactory.md) under `/artifactory/`, for the JFrog
+CLI and scripts written for Artifactory. It is off by default; while it is off, every path under `/artifactory/`
+answers the plain `404` that any unknown path does. It is node configuration, not a run-time setting, because it
+changes routing: set it the same on every node and restart them one at a time. It needs `server.publicURL`, because
+answers carry absolute URLs; a node with the gate on and no public URL refuses to start.
+
+`artifactory.aliases` maps Artifactory repository keys to Stashyard repository names, so pipelines keep their keys
+(`libs-release-local`, say) while the repository is called something else here:
+
+```yaml
+artifactory:
+  enabled: true
+  aliases:
+    libs-release-local: maven-releases
+    npm-remote: npmjs
+```
+
+```sh
+STASHYARD_ARTIFACTORY_ENABLED=true
+STASHYARD_ARTIFACTORY_ALIASES=libs-release-local=maven-releases,npm-remote=npmjs
+```
+
+Keys match exactly (case included) and may be up to 64 letters, digits, `.`, `_` and `-`, so keys with capitals that
+are not valid Stashyard names can still be mapped; `api` is reserved. A node refuses to start, naming each conflict,
+when an alias is also the name of a repository or the `<remote>-cache` name of a remote, or when a repository
+`<x>-cache` exists next to a remote `<x>` (Artifactory addresses a remote's cache as `<remote>-cache`). While the
+gate is on, creating a repository that would cause such a conflict is refused: a repository named like an alias, a
+`<remote>-cache` repository, or a remote whose `<remote>-cache` name is a repository or an alias. An alias whose
+target does not exist (deleted since, for example) is not a conflict: a node logs a warning for it at startup and
+starts, and the alias answers like a missing repository until the target is created again or the alias removed.
 
 ## Settings changed at run time
 

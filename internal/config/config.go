@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -66,6 +68,8 @@ type Config struct {
 	Apply       Apply       `yaml:"apply"`
 	// Vulnerabilities configures the vulnerability gate (docs/vulnerabilities.md).
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
+	// Artifactory configures the Artifactory-compatible API under /artifactory (docs/artifactory.md, ADR 0020).
+	Artifactory Artifactory `yaml:"artifactory"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
 	// sets it when the standard OTEL_* variables configure an OTLP endpoint (docs/observability.md).
 	Tracing bool `yaml:"-"`
@@ -344,6 +348,47 @@ type GC struct {
 	UploadGrace time.Duration `yaml:"uploadGrace"`
 }
 
+// Artifactory configures the Artifactory-compatible API under /artifactory (ADR 0020). It is node configuration,
+// not a run-time setting, because it changes routing: off, nothing under the prefix is routed.
+type Artifactory struct {
+	// Enabled routes /artifactory. It needs server.publicURL, which the API's absolute URLs are made from.
+	Enabled bool `yaml:"enabled"`
+	// Version is the Artifactory version api/system/version reports, which clients check features against.
+	Version string `yaml:"version"`
+	// Aliases maps an Artifactory repository key (matched exactly) to a Stashyard repository name, for keys that
+	// are not valid Stashyard names or that a migration renamed. Checked at startup when Enabled.
+	Aliases map[string]string `yaml:"aliases"`
+}
+
+// artifactoryKeyRE matches an Artifactory repository key usable as an alias.
+var artifactoryKeyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// artifactoryVersionRE matches a version such as 7.90.0.
+var artifactoryVersionRE = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
+
+func (a Artifactory) validate(publicURL string) []error {
+	var errs []error
+	if a.Enabled && publicURL == "" {
+		errs = append(errs, errors.New("artifactory.enabled needs server.publicURL (STASHYARD_PUBLIC_URL): the API's URLs are absolute"))
+	}
+	if !artifactoryVersionRE.MatchString(a.Version) {
+		errs = append(errs, fmt.Errorf("artifactory.version %q must be a version such as 7.90.0", a.Version))
+	}
+	for _, k := range slices.Sorted(maps.Keys(a.Aliases)) {
+		switch target := a.Aliases[k]; {
+		case !artifactoryKeyRE.MatchString(k):
+			errs = append(errs, fmt.Errorf("artifactory.aliases: key %q must be 1-64 characters of letters, digits, '.', '_' and '-', starting with a letter or digit", k))
+		case strings.EqualFold(k, "api"):
+			errs = append(errs, fmt.Errorf("artifactory.aliases: key %q is reserved for the API", k))
+		case !repo.ValidName(target):
+			errs = append(errs, fmt.Errorf("artifactory.aliases: %s maps to %q, which is not a valid repository name", k, target))
+		case k == target:
+			errs = append(errs, fmt.Errorf("artifactory.aliases: %s maps to itself", k))
+		}
+	}
+	return errs
+}
+
 // Blob configures background work on stored blobs.
 type Blob struct {
 	Checksums BlobChecksums `yaml:"checksums"`
@@ -499,12 +544,13 @@ func Default() Config {
 			ShutdownTimeout:   30 * time.Second,
 			ReadHeaderTimeout: 10 * time.Second,
 		},
-		Log:      Log{Level: "info", Format: "json"},
-		Metrics:  Metrics{Enabled: true},
-		Database: db.Config{AutoMigrate: true, MaxConns: 32, TCPUserTimeout: db.DefaultTCPUserTimeout},
-		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
-		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
-		Cleanup:  Cleanup{Enabled: true},
+		Log:         Log{Level: "info", Format: "json"},
+		Metrics:     Metrics{Enabled: true},
+		Database:    db.Config{AutoMigrate: true, MaxConns: 32, TCPUserTimeout: db.DefaultTCPUserTimeout},
+		Storage:     Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
+		GC:          GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
+		Cleanup:     Cleanup{Enabled: true},
+		Artifactory: Artifactory{Version: "7.90.0"},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -658,6 +704,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ADMIN_PASSWORD":                  &cfg.Auth.InitialAdmin.Password,
 		"PUBLIC_URL":                      &cfg.Server.PublicURL,
 		"APPLY_FILE":                      &cfg.Apply.File,
+		"ARTIFACTORY_VERSION":             &cfg.Artifactory.Version,
 		"OSV_URL":                         &cfg.Vulnerabilities.OSV.URL,
 		"TRIVY_PATH":                      &cfg.Vulnerabilities.Trivy.Path,
 		"TRIVY_SERVER":                    &cfg.Vulnerabilities.Trivy.Server,
@@ -721,6 +768,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"LDAP_ALLOW_INSECURE":             &cfg.Auth.LDAP.AllowInsecure,
 		"DATABASE_ENTRA_AUTH":             &cfg.Database.EntraAuth,
 		"BLOB_CHECKSUMS_ENABLED":          &cfg.Blob.Checksums.Enabled,
+		"ARTIFACTORY_ENABLED":             &cfg.Artifactory.Enabled,
 	}
 	for key, dst := range bools {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -803,6 +851,20 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 			return fmt.Errorf("%sBLOB_CACHE_MAX_SIZE: %w", EnvPrefix, err)
 		}
 		cfg.Storage.Cache.MaxSize = n
+	}
+	// Aliases as key=name pairs separated by commas: "libs-release=maven-releases,Generic-Local=files".
+	if v, ok := lookup(EnvPrefix + "ARTIFACTORY_ALIASES"); ok {
+		cfg.Artifactory.Aliases = map[string]string{}
+		for pair := range strings.SplitSeq(v, ",") {
+			if pair = strings.TrimSpace(pair); pair == "" {
+				continue
+			}
+			k, name, ok := strings.Cut(pair, "=")
+			if !ok {
+				return fmt.Errorf("%sARTIFACTORY_ALIASES: %q is not key=name", EnvPrefix, pair)
+			}
+			cfg.Artifactory.Aliases[strings.TrimSpace(k)] = strings.TrimSpace(name)
+		}
 	}
 	if v, ok := lookup(EnvPrefix + "BLOB_CHECKSUMS_BYTES_PER_SECOND"); ok {
 		n, err := repo.ParseByteSize(v)
@@ -1092,6 +1154,7 @@ func (c Config) Validate() error {
 	if err := c.SMTP.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	errs = append(errs, c.Artifactory.validate(c.Server.PublicURL)...)
 	if c.Server.PublicURL != "" {
 		if u, err := url.Parse(c.Server.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			errs = append(errs, fmt.Errorf("server.publicURL %q must be an absolute http or https URL", c.Server.PublicURL))

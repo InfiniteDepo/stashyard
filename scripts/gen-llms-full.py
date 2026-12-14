@@ -25,6 +25,7 @@ PAGES = [
     "compare/artifactory.md",
     "compare/nexus.md",
     "compare/harbor-gitea-github-packages.md",
+    "artifactory.md",
     "use-cases/docker-hub-cache.md",
     "use-cases/air-gapped-mirror.md",
     "use-cases/ci-cache.md",

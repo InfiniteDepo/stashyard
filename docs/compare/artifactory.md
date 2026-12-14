@@ -28,7 +28,7 @@ the two honestly, with sources, and describes a migration path.
 | SCIM | Yes, SCIM 2.0 ([SCIM](../how-to/scim.md)) | Enterprise X and above; not in Pro X [^pricing] |
 | Multi-site replication | Yes, pull-based, with promotion ([replication](../replication.md)) | Multisite replication and repository federation in Enterprise X; not in Pro X [^pricing] |
 | Vulnerability blocking | OSV advisories for every format with an OSV ecosystem, Trivy image scans, block or report-only policies, malicious package blocking ([vulnerability gate](../vulnerabilities.md)) | Container scanning, code and binary SCA and malicious package detection included in self-managed Pro X and Enterprise X; Curation is an add-on [^pricing] |
-| Artifactory REST API and JFrog CLI | **Planned**, not available yet: an Artifactory-compatible API subset is being rolled out in steps ([ADR 0020](../adr/0020-artifactory-api.md)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
+| Artifactory REST API and JFrog CLI | **Partial, being rolled out**: an opt-in subset under `/artifactory/` lets `jf c add` and `jf rt ping` connect and lists repositories; uploads, downloads and searches are planned ([Artifactory API](../artifactory.md)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
 | Hosted SaaS | No; self-hosted only | Yes [^pricing] |
 
 ## Where Artifactory is stronger
@@ -37,7 +37,8 @@ the two honestly, with sources, and describes a migration path.
   one Stashyard lacks (Chef, Puppet, Bazel modules, Hex, Nix and others on JFrog's list), Stashyard does not
   replace it today.
 - **The JFrog API and CLI.** Pipelines built on the JFrog CLI or Artifactory's REST API work with Artifactory as is.
-  Stashyard's compatible subset is planned, not released ([ADR 0020](../adr/0020-artifactory-api.md)).
+  Stashyard's compatible subset so far only connects the CLI and lists repositories; the rest is planned
+  ([Artifactory API](../artifactory.md)).
 - **A hosted service and a vendor.** JFrog sells SaaS plans and commercial support [^pricing]. Stashyard is
   self-hosted only, with community support on GitHub.
 - **Federation and security add-ons.** Federated repositories, Platform Federation, Advanced Security and Curation
@@ -73,7 +74,8 @@ There is no one-step importer yet. A side-by-side move works with what exists to
 6. **Retire Artifactory** once Stashyard's metrics show no more traffic to the Artifactory remotes.
 
 Scripts that call Artifactory's REST API need rewriting against [Stashyard's API](../api.md) until the compatible
-subset ships.
+subset covers their calls: [Artifactory API](../artifactory.md) lists what answers today and what is planned, and
+how to keep Artifactory repository keys with aliases.
 
 ## Trademarks
 

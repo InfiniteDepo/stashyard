@@ -58,12 +58,16 @@ type matrixRoute struct {
 // routeMatrix lists every route registered outside the format handlers (formats are checked per format below).
 // TestAuthMatrix fails when a route is added without a row here.
 var routeMatrix = map[string]matrixRoute{
-	"GET /healthz":                            {class: public},
-	"GET /readyz":                             {class: public},
-	"GET /{$}":                                {class: public, path: "/"},
-	"GET /ui":                                 {class: public},
-	"GET /ui/{path...}":                       {class: public, path: "/ui/"},
-	"/api/":                                   {class: public, path: "/api/v1/no-such-route"},
+	"GET /healthz":      {class: public},
+	"GET /readyz":       {class: public},
+	"GET /{$}":          {class: public, path: "/"},
+	"GET /ui":           {class: public},
+	"GET /ui/{path...}": {class: public, path: "/ui/"},
+	"/api/":             {class: public, path: "/api/v1/no-such-route"},
+	// The Artifactory-compatible API: off in this cluster, so the generic 404; with it on, its own authentication
+	// and leak tests (artifactory_test.go) cover it.
+	"/artifactory/":                           {class: public, path: "/artifactory/api/system/ping"},
+	"/artifactory":                            {class: public},
 	"GET /api/v1/auth/providers":              {class: public},
 	"GET /api/v1/auth/oidc/{name}/login":      {class: public, path: "/api/v1/auth/oidc/ghost/login"},
 	"GET /api/v1/auth/oidc/{name}/callback":   {class: public, path: "/api/v1/auth/oidc/ghost/callback"},

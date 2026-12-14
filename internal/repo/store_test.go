@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -200,6 +201,186 @@ func TestCacheInvalidationAcrossNodes(t *testing.T) {
 			t.Fatal("node B still serves the stale repository config")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Get answers a name outside the node's set of repository names without a database read and keeps nothing for it,
+// so probing names costs no memory; a repository created on any node is found once its creation is announced.
+func TestNameSet(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := dbtest.New(t)
+	log := slog.New(slog.DiscardHandler)
+	busA, busB := notify.NewBus(pool, log), notify.NewBus(pool, log)
+	a := repo.NewStore(pool, box(t), busA, known)
+	b := repo.NewStore(pool, box(t), busB, known)
+	// Created before the buses listen, so no announcement arrives later to drop the sets read below.
+	if _, err := a.Create(ctx, &repo.Repository{Name: "first", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	go busA.Run(ctx)
+	go busB.Run(ctx)
+	<-busA.Ready()
+	<-busB.Ready()
+
+	probe := []string{"later", "later", "later", strings.Repeat("a", 64), strings.Repeat("x", 1<<20), "UPPER", "a/b", "", "..",
+		strings.Repeat("y", 900<<10) + "-cache"}
+	for _, s := range []*repo.Store{a, b} {
+		if _, err := s.Get(ctx, "first"); err != nil {
+			t.Fatal(err)
+		}
+		loads, nameLoads := s.Loads(), s.NameLoads()
+		for _, name := range probe {
+			if _, err := s.Get(ctx, name); !errors.Is(err, repo.ErrNotFound) {
+				t.Fatalf("Get(%.20q): %v, want ErrNotFound", name, err)
+			}
+		}
+		if s.Loads() != loads || s.NameLoads() != nameLoads || s.NameCount() != 1 {
+			t.Fatalf("probing read %d definitions and %d name sets, and %d names are held; want none, none, 1",
+				s.Loads()-loads, s.NameLoads()-nameLoads, s.NameCount())
+		}
+	}
+	// A name that is not a valid one is not quoted back.
+	if _, err := a.Get(ctx, strings.Repeat("x", 1<<20)); err == nil || len(err.Error()) > 100 {
+		t.Errorf("error for a long name is %d bytes", len(err.Error()))
+	}
+	// Created on node A: node A sees it at once, node B once the creation is announced.
+	if _, err := a.Create(ctx, &repo.Repository{Name: "later", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Get(ctx, "later"); err != nil {
+		t.Fatalf("node A, right after creating it: %v", err)
+	}
+	waitFound(t, b, "later")
+}
+
+// waitFound waits until s finds the repository name.
+func waitFound(t *testing.T, s *repo.Store, name string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err := s.Get(context.Background(), name)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, repo.ErrNotFound) || time.Now().After(deadline) {
+			t.Fatalf("%s still answers %v", name, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A node whose notification connection dropped (and so may have missed changes) reads its names again.
+func TestNameSetReadAgainOnReset(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := dbtest.New(t)
+	bus := notify.NewBus(pool, slog.New(slog.DiscardHandler))
+	s := repo.NewStore(pool, box(t), bus, known)
+	go bus.Run(ctx)
+	<-bus.Ready()
+	if _, err := s.Get(ctx, "missed"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatal(err)
+	}
+	// Created without a notification, as if this node had missed it.
+	if _, err := pool.Exec(ctx, `INSERT INTO repositories (name, format, kind, description, config)
+		VALUES ('missed', 'generic', 'local', '', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, "missed"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("before the reset: %v, want the set read before the insert", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE query LIKE 'LISTEN%' AND pid <> pg_backend_pid() AND datname = current_database()`); err != nil {
+		t.Fatal(err)
+	}
+	waitFound(t, s, "missed")
+}
+
+// A set of names is read again after a while, as a cached definition is: a change whose announcement was missed
+// shows after that at the latest.
+func TestNameSetExpires(t *testing.T) {
+	defer repo.SetNamesTTL(200 * time.Millisecond)()
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	s := repo.NewStore(pool, box(t), nil, known)
+	if _, err := s.Get(ctx, "unannounced"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO repositories (name, format, kind, description, config)
+		VALUES ('unannounced', 'generic', 'local', '', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	waitFound(t, s, "unannounced")
+}
+
+// A set of names read just before a creation was announced is not kept: it may lack the new repository.
+func TestNameSetReadAcrossChange(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	a := repo.NewStore(pool, box(t), nil, known)
+	other := repo.NewStore(pool, box(t), nil, known)
+	var once sync.Once
+	a.SetNamesLoaded(func() {
+		once.Do(func() {
+			// Another node creates "raced" after this one read its names; the announcement reaches this node
+			// before the set is kept.
+			if _, err := other.Create(ctx, &repo.Repository{Name: "raced", Format: "generic", Kind: repo.Local}); err != nil {
+				t.Error(err)
+			}
+			a.Forget()
+		})
+	})
+	if _, err := a.Get(ctx, "raced"); err != nil {
+		t.Fatalf("a repository created while the names were read: %v", err)
+	}
+	if _, err := a.Get(ctx, "raced"); err != nil {
+		t.Fatalf("and again: %v", err)
+	}
+}
+
+// Without a set of names (reading it failed), Get reads the database: it never answers "not found" for a
+// repository that exists.
+func TestNameSetReadFails(t *testing.T) {
+	ctx := context.Background()
+	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
+	if _, err := s.Create(ctx, &repo.Repository{Name: "exists", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetNamesErr(func() error { return errors.New("connection refused") })
+	s.Forget()
+	if _, err := s.Get(ctx, "exists"); err != nil {
+		t.Fatalf("Get without a set of names: %v", err)
+	}
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("Get of a missing repository without a set of names: %v", err)
+	}
+	if s.NameCount() != -1 {
+		t.Fatalf("a set of %d names is held, want none", s.NameCount())
+	}
+	s.SetNamesErr(nil)
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, repo.ErrNotFound) || s.NameCount() != 1 {
+		t.Fatalf("once the names can be read: %v, %d names", err, s.NameCount())
+	}
+}
+
+// A definition read just before a change was announced is not cached after it.
+func TestDefinitionReadAcrossChangeNotCached(t *testing.T) {
+	ctx := context.Background()
+	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
+	if _, err := s.Create(ctx, &repo.Repository{Name: "cached", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	s.Forget()
+	before := s.Loads()
+	s.SetLoaded(s.Forget)
+	for range 2 {
+		if _, err := s.Get(ctx, "cached"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := s.Loads() - before; n != 2 {
+		t.Fatalf("reads = %d, want 2: a definition read across a change must not be cached", n)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,12 +33,39 @@ const cacheTTL = 30 * time.Second
 
 // Store reads and writes repository definitions, caching them per node.
 type Store struct {
-	pool        *pgxpool.Pool
-	box         *secret.Box
-	cache       *cache.Cache[*Repository]
-	formatKnown func(string) bool
-	changed     ChangeHook
+	pool  *pgxpool.Pool
+	box   *secret.Box
+	cache *cache.Cache[*Repository]
+	// names is the set of every repository's name, read in one query (the table is small) on first use and again
+	// after every change: Get answers a name outside it with ErrNotFound without a database round trip, and keeps
+	// nothing for it, so neither probing names nor how long an answer takes costs memory or reveals anything (ADR
+	// 0020, "hidden repositories answer like missing ones"). nil until loaded, after a change, and when loading
+	// failed: Get then reads the database for the name, so a load that fails never hides a repository.
+	// Like a cached definition, a set is read again after cacheTTL, in case a notification was missed.
+	names atomic.Pointer[nameSet]
+	// namesMu serialises loading names and installing them against invalidations.
+	namesMu sync.Mutex
+	// gen counts invalidations. Get caches a definition, and a load installs a name set, only if no invalidation
+	// happened since it started reading, so what was read just before a change was announced is never kept after it.
+	gen atomic.Uint64
+	// loads counts the definitions Get read from the database; nameLoads the name sets read.
+	loads, nameLoads atomic.Int64
+	// loaded and namesLoaded, if set (by tests), run after Get read a definition, and after a name set was read,
+	// before either is kept; namesErr, if set, fails the reading of name sets.
+	loaded, namesLoaded func()
+	namesErr            func() error
+	formatKnown         func(string) bool
+	changed             ChangeHook
+	nameCheck           NameCheck
 }
+
+// NameCheck sees every repository about to be created, in the transaction that creates it, and refuses a name that
+// would clash with another way of naming repositories (the Artifactory-compatible API's aliases and <remote>-cache
+// names) with an error wrapping ErrInvalid.
+type NameCheck func(ctx context.Context, tx pgx.Tx, r *Repository) error
+
+// SetNameCheck sets the check of new repositories' names. Call it before serving.
+func (s *Store) SetNameCheck(c NameCheck) { s.nameCheck = c }
 
 // ChangeHook sees every created, updated and deleted repository in the transaction that changes it (before the row
 // is deleted, for a delete), so what it writes commits or rolls back with the change. An error rolls the change back.
@@ -58,15 +87,103 @@ func (s *Store) hook(ctx context.Context, tx pgx.Tx, id int64, old, cur *Reposit
 func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown func(string) bool) *Store {
 	s := &Store{pool: pool, box: box, cache: cache.New[*Repository](cacheTTL), formatKnown: formatKnown}
 	if bus != nil {
-		bus.Subscribe(Topic, func(name string) {
-			s.cache.Delete(name)
-			// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
-			s.cache.Clear()
-		})
-		bus.OnReset(s.cache.Clear)
+		// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
+		bus.Subscribe(Topic, func(string) { s.invalidate() })
+		bus.OnReset(s.invalidate)
 	}
 	return s
 }
+
+// invalidate drops this node's cached definitions and name set; the next Get reads the names again. Create, Update
+// and Delete call it as soon as they commit, so the node that made a change sees it at once; the others call it on
+// the change's notification (or when the notification connection was lost and some may have been missed).
+func (s *Store) invalidate() {
+	s.namesMu.Lock()
+	defer s.namesMu.Unlock()
+	s.gen.Add(1)
+	s.names.Store(nil)
+	s.cache.Clear()
+}
+
+// namesTTL is how long a set of names is used before it is read again, like a cached definition (a variable for
+// tests).
+var namesTTL = cacheTTL
+
+// nameSet is a set of repository names and when it was read.
+type nameSet struct {
+	names map[string]struct{}
+	read  time.Time
+}
+
+// current returns the set's names if it is set and not older than namesTTL.
+func (n *nameSet) current() (map[string]struct{}, bool) {
+	if n == nil || time.Since(n.read) > namesTTL {
+		return nil, false
+	}
+	return n.names, true
+}
+
+// nameSet returns the set of repository names, reading it if needed; nil if it could not be read, or if a change
+// was announced while it was read (the set read may be missing a repository created since).
+func (s *Store) nameSet(ctx context.Context) map[string]struct{} {
+	if set, ok := s.names.Load().current(); ok {
+		return set
+	}
+	s.namesMu.Lock()
+	if set, ok := s.names.Load().current(); ok { // another Get read it meanwhile
+		s.namesMu.Unlock()
+		return set
+	}
+	gen := s.gen.Load()
+	s.namesMu.Unlock()
+	s.nameLoads.Add(1)
+	read := time.Now()
+	set, err := s.readNames(ctx)
+	if s.namesLoaded != nil {
+		s.namesLoaded()
+	}
+	if err != nil {
+		return nil
+	}
+	s.namesMu.Lock()
+	defer s.namesMu.Unlock()
+	if s.gen.Load() != gen {
+		return nil
+	}
+	s.names.Store(&nameSet{names: set, read: read})
+	return set
+}
+
+func (s *Store) readNames(ctx context.Context) (map[string]struct{}, error) {
+	if s.namesErr != nil {
+		if err := s.namesErr(); err != nil {
+			return nil, err
+		}
+	}
+	var names []string
+	err := db.Retry(ctx, s.pool, func() error {
+		rows, err := s.pool.Query(ctx, "SELECT name FROM repositories")
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		set[n] = struct{}{}
+	}
+	return set, nil
+}
+
+// Loads returns how many definitions Get has read from the database (its cache misses), for tests and diagnostics.
+func (s *Store) Loads() int64 { return s.loads.Load() }
+
+// NameLoads returns how many times the set of repository names was read from the database.
+func (s *Store) NameLoads() int64 { return s.nameLoads.Load() }
 
 // Changed announces, in tx, that the row of the repository name changed outside Create, Update and Delete (a fence
 // for a promotion): every node drops its cached definitions once tx commits. Call Forget on this node then.
@@ -75,7 +192,7 @@ func (s *Store) Changed(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // Forget drops this node's cached definitions.
-func (s *Store) Forget() { s.cache.Clear() }
+func (s *Store) Forget() { s.invalidate() }
 
 // Box returns the secret box used for upstream credentials.
 func (s *Store) Box() *secret.Box { return s.box }
@@ -107,17 +224,36 @@ func (s *Store) OpenPassword(sealed string) (string, error) {
 
 // Get returns a repository by name.
 // The first repository a request gets is the one it addresses, for the request metrics.
+//
+// A name that is not a valid repository name, or that is not in the node's set of names, is ErrNotFound at once:
+// no database round trip, and nothing kept, whatever the name (ErrNotFound does not quote a name that is not valid,
+// which may be long).
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
+	if !ValidName(name) {
+		return nil, ErrNotFound
+	}
+	if set := s.nameSet(ctx); set != nil {
+		if _, ok := set[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+		}
+	}
 	r, ok := s.cache.Get(name)
 	if !ok {
+		gen := s.gen.Load()
+		s.loads.Add(1)
 		err := db.Retry(ctx, s.pool, func() (err error) {
 			r, err = s.load(ctx, s.pool, name)
 			return err
 		})
+		if s.loaded != nil {
+			s.loaded()
+		}
 		if err != nil {
 			return nil, err
 		}
-		s.cache.Set(name, r)
+		if s.gen.Load() == gen {
+			s.cache.Set(name, r)
+		}
 	}
 	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil
@@ -214,6 +350,11 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if s.nameCheck != nil {
+			if err := s.nameCheck(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		cfg, _ := json.Marshal(r.toStored())
 		err := tx.QueryRow(ctx, `INSERT INTO repositories (name, format, kind, description, config)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id`, r.Name, r.Format, r.Kind, r.Description, cfg).Scan(&r.ID)
@@ -234,7 +375,7 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 	if err != nil {
 		return nil, err
 	}
-	s.cache.Clear()
+	s.invalidate()
 	return s.Get(ctx, r.Name)
 }
 
@@ -311,7 +452,7 @@ func (s *Store) update(ctx context.Context, name string, r *Repository, fromHome
 	if err != nil {
 		return nil, err
 	}
-	s.cache.Clear()
+	s.invalidate()
 	return s.Get(ctx, name)
 }
 
@@ -373,7 +514,7 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		return notify.Publish(ctx, tx, Topic, name)
 	})
 	if err == nil {
-		s.cache.Clear()
+		s.invalidate()
 	}
 	return err
 }

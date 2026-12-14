@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package artifactory serves a subset of JFrog Artifactory's REST API under /artifactory, so the JFrog CLI and
+// scripts written for Artifactory work against Stashyard (ADR 0020, docs/artifactory.md). It is off unless
+// artifactory.enabled is set: then nothing under the prefix is routed.
+//
+// Under the prefix, and only there:
+//
+//   - errors are Artifactory's {"errors":[{"status":N,"message":"..."}]}, with the messages of httpx.Message;
+//   - credentials are adapted (adapt): X-JFrog-Art-Api carries a Stashyard API key, JFrog keys and tokens are
+//     refused with a hint, and the portal's session cookie is ignored;
+//   - a repository the caller may not read answers exactly like one that does not exist (notFound).
+package artifactory
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// Prefix is where the API is served.
+const Prefix = "/artifactory"
+
+// Options configures a Handler.
+type Options struct {
+	Repos *repo.Store
+	Auth  *auth.Service
+	// PublicURL is server.publicURL, which the repositories' URLs are made from.
+	PublicURL string
+	// Version is the Artifactory version reported (artifactory.version).
+	Version string
+	// Aliases maps Artifactory keys to Stashyard repository names (artifactory.aliases).
+	Aliases map[string]string
+	Log     *slog.Logger
+}
+
+// Handler serves the API.
+type Handler struct {
+	opts Options
+	// get and allowed are opts.Repos.Get and opts.Auth.Allowed; tests replace them to see the steps a lookup takes.
+	get     func(ctx context.Context, name string) (*repo.Repository, error)
+	allowed func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
+}
+
+// New returns a Handler.
+func New(opts Options) *Handler {
+	if opts.Log == nil {
+		opts.Log = slog.New(slog.DiscardHandler)
+	}
+	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
+	h := &Handler{opts: opts}
+	if opts.Repos != nil {
+		h.get = opts.Repos.Get
+	}
+	if opts.Auth != nil {
+		h.allowed = opts.Auth.Allowed
+	}
+	return h
+}
+
+// Register routes the prefix to the API. Call it only when the API is enabled: without it, every path under the
+// prefix answers the router's generic 404, and no code of this package runs.
+func (h *Handler) Register(mux *http.ServeMux) {
+	// Literal patterns (the value of Prefix), so the authorization matrix test sees them.
+	mux.Handle("/artifactory/", h)
+	mux.Handle("/artifactory", h)
+}
+
+// endpoint is one route of the API: the methods it answers and its handler.
+type endpoint struct {
+	methods []string
+	serve   func(h *Handler, w http.ResponseWriter, r *http.Request, rest string)
+}
+
+// routes maps a path under the prefix to its endpoint. A path ending in "/" takes the rest of the path, which the
+// handler gets as rest.
+var routes = map[string]endpoint{
+	"/api/system/ping":       {[]string{http.MethodGet, http.MethodHead}, (*Handler).ping},
+	"/api/system/version":    {[]string{http.MethodGet, http.MethodHead}, (*Handler).version},
+	"/api/v1/uploads/config": {[]string{http.MethodGet, http.MethodHead}, (*Handler).uploadsConfig},
+	"/api/repositories":      {[]string{http.MethodGet, http.MethodHead}, (*Handler).listRepositories},
+	"/api/repositories/":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).getRepository},
+}
+
+// ServeHTTP implements http.Handler.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r, err := adapt(r)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	// The adapted credentials are resolved afresh: the request's principal is memoised per request.
+	h.opts.Auth.Middleware(http.HandlerFunc(h.route)).ServeHTTP(w, r)
+}
+
+func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
+	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
+	ep, rest, ok := lookup(p)
+	if !ok {
+		// Everything not served yet (deploy, download, storage, search) and everything never served: the same
+		// answer whatever the path names, so it tells nothing about repositories.
+		h.fail(w, errNotFound)
+		return
+	}
+	allowed := false
+	for _, m := range ep.methods {
+		allowed = allowed || r.Method == m
+	}
+	if !allowed {
+		w.Header().Set("Allow", strings.Join(ep.methods, ", "))
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	ep.serve(h, w, r, rest)
+}
+
+// lookup finds the endpoint of p, an escaped path under the prefix.
+func lookup(p string) (endpoint, string, bool) {
+	if ep, ok := routes[p]; ok && !strings.HasSuffix(p, "/") {
+		return ep, "", true
+	}
+	for pattern, ep := range routes {
+		if rest, ok := strings.CutPrefix(p, pattern); ok && strings.HasSuffix(pattern, "/") && rest != "" {
+			return ep, rest, true
+		}
+	}
+	return endpoint{}, "", false
+}
+
+// pathSegment decodes one escaped path segment: a single segment, decoded once, with no encoded slash.
+func pathSegment(escaped string) (string, bool) {
+	if escaped == "" || strings.Contains(escaped, "/") || strings.Contains(strings.ToLower(escaped), "%2f") {
+		return "", false
+	}
+	s, err := url.PathUnescape(escaped)
+	return s, err == nil && s != ""
+}

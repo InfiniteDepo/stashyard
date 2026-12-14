@@ -158,8 +158,8 @@ search combines several keys.
 | `GET /artifactory/api/system/ping` | `200 OK`, `text/plain`. Anonymous is allowed (it reveals nothing). |
 | `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is `artifactory.version`, default `7.90.0` (Decisions 1). |
 | `GET /artifactory/api/v1/uploads/config` | `{"supported": false}`, so multipart upload is never attempted. |
-| `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (remotes only) and `packageType`. |
-| `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote), `repositories` and `defaultDeploymentRepo` (virtual). Never includes credentials or secrets. |
+| `GET /artifactory/api/repositories[?type=&packageType=]` | Readable repositories as `key`, `type` (`LOCAL`, `REMOTE` or `VIRTUAL`), `description`, `url` (the repository's own address under the prefix, as JFrog documents it; a remote's upstream is in the single-repository answer) and `packageType`. Supports `limit` and `offset`. |
+| `GET /artifactory/api/repositories/<key>` | Needs read. A minimal configuration: `key`, `rclass`, `packageType`, `description`, `url` (remote; omitted when it points at a repository of this server the caller cannot read), `repositories` and `defaultDeploymentRepo` (virtual; only the members the caller can read). Never includes credentials or secrets. |
 
 **Later, in the order of the PR list below, once v1 has shipped:**
 
@@ -167,7 +167,8 @@ search combines several keys.
   upload responses. Until then the `setup-jfrog-cli` docs say to set `disable-auto-build-publish: true`. This comes
   first: it is the most common call after upload, and the model already exists.
 - `POST /api/security/token`, minting a short-lived `sy_` key, scoped like the caller asks and never wider than its
-  owner, for `jf c add` with a password. Until then the docs show `--access-token` and `--basic-auth-only`.
+  owner, for `jf c add` with a password. Until then the docs show `--access-token`, and `--basic-auth-only` with `--enc-password=false` (there is no
+  `api/security/encryptedPassword`).
 - Multi-valued properties, with their own design note on the `/api/v1` shape and a migration of
   `artifact_properties`: `build.name`/`build.number`-style properties and AQL `@prop` matching rely on them, so they
   come before copy and move.
@@ -244,8 +245,10 @@ handlers called through delegation get it through the response writer. `/api/v1`
   a missing repository, unless `artifactory.aliases` maps them.
 - `artifactory.aliases` maps an Artifactory key to a Stashyard repository name (exact match, both ways). An alias
   goes through the same hidden-equals-missing rule as the name it maps to, and results name the key the client used
-  in its request where one was given. Startup validation fails if a target does not exist, or if an alias equals a
-  real repository name or a `<remote>-cache` form, naming the conflict. Aliases arrive in rollout PR 2.
+  in its request where one was given. Startup validation fails if an alias equals a real repository name or a
+  `<remote>-cache` form, naming the conflict. A target that does not exist is logged as a warning, not refused (a
+  deleted target would otherwise stop every node at its next start), and the alias answers like a missing
+  repository. Aliases arrive in rollout PR 2.
 - `local`, `remote` and `virtual` map one to one (rclass and `type`). A remote's cached content is addressed as
   `<remote>-cache`: in storage URLs, in AQL and search results, and in `repos=`. `<name>-cache` resolves to the remote
   `<name>` only if no repository is really called `<name>-cache`. Creating a repository `<x>-cache` while a remote
@@ -271,6 +274,12 @@ handlers called through delegation get it through the response writer. `/api/v1`
   the default. `offset + limit` is at most 100,000. A trimmed result gets Artifactory's `notification`. Every AQL and
   search query runs in a read-only transaction with `SET LOCAL statement_timeout` (`aql.timeout`, 10 s); a timeout
   answers `400` ("query too expensive").
+- **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in
+  one query and read again after every change (the repository notification, a reconnect, or 30 s). A name outside
+  it, or one that is not a valid name, is missing at once, with no database read and nothing kept, so probing names
+  neither costs memory nor shows in timing. Reading the set again after a change, the node keeps it only if no
+  further change was announced meanwhile; if the set cannot be read, lookups go to the database. The first lookup
+  of an existing repository after a change (or after its cached definition's 30 s) still reads its definition.
 - **No leak through results, counts or errors.** The readable repository set (key scope, grants and anonymous read)
   is resolved first, and SQL only ever sees `repository_id = ANY($readable)`. A repository the caller cannot read is
   never read, timed or counted. Path-limited grants and `format.Hidden` folders are filtered inside the store loop,
@@ -307,7 +316,7 @@ release.
 ```yaml
 artifactory:
   enabled: false          # STASHYARD_ARTIFACTORY_ENABLED
-  prefix: /artifactory    # must not collide with a format name, /api, /ui, /v2, /scim or /metrics
+  prefix: /artifactory    # not configurable in rollout PR 2: the prefix is fixed at /artifactory
   version: "7.90.0"       # reported by api/system/version; the CI job pins the CLI against it
   aliases: {}             # Artifactory key -> Stashyard repository name
   aql: {maxQueryLength: 6000, maxResults: 10000, timeout: 10s}

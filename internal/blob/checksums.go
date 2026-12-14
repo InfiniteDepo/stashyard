@@ -17,6 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/infinitedepo/stashyard/internal/db"
 )
 
 // Checksums are the SHA-1 and MD5 of a blob, in hex. They are empty until known: blobs stored before migration 0021
@@ -47,7 +50,8 @@ const probeCost = 64 << 10
 
 // BackfillOptions bounds one BackfillChecksums run.
 type BackfillOptions struct {
-	// Budget is how long the run may read; it stops after the blob it is reading when the budget is spent.
+	// Budget is how long the run may read; it stops after the blob it is reading when the budget is spent, but
+	// never before it has read one blob, so every run makes progress however short the budget.
 	Budget time.Duration
 	// BytesPerSecond caps the read rate, so a backfill does not compete with clients for the object store. Zero
 	// means no cap.
@@ -67,6 +71,8 @@ type BackfillOptions struct {
 
 // BackfillStats reports a BackfillChecksums run.
 type BackfillStats struct {
+	// Busy is set when another run held the lock: this one did nothing.
+	Busy   bool
 	Filled int
 	// Missing counts blobs whose object was gone (collected since they were selected, or lost).
 	Missing int
@@ -86,7 +92,29 @@ type BackfillStats struct {
 // the previous run left (blob_checksum_state), wrapping around at the end, so every run makes progress however
 // many blobs fail. A blob that cannot be read is recorded in blob_checksum_failures and skipped until opts.Retry has
 // passed. Once a pass finds nothing left, runs do nothing until opts.Rescan has passed. Only this job and Commit write the columns, and both only fill a NULL, with the same values.
-func (s *Store) BackfillChecksums(ctx context.Context, opts BackfillOptions, log *slog.Logger) (st BackfillStats, _ error) {
+//
+// One run at a time in the cluster: a run holds an advisory lock (another run returns at once with Busy set), and
+// saves its cursor on the lock's connection, so a run that lost the lock (its connection dropped) can never move the
+// cursor back over what a later run did.
+func (s *Store) BackfillChecksums(ctx context.Context, opts BackfillOptions, log *slog.Logger) (BackfillStats, error) {
+	var st BackfillStats
+	acquired, err := db.TryLock(ctx, s.pool, ChecksumsLockKey, func(ctx context.Context, conn *pgxpool.Conn) error {
+		var err error
+		st, err = s.backfill(ctx, conn, opts, log)
+		return err
+	})
+	st.Busy = !acquired && err == nil
+	return st, err
+}
+
+// ChecksumsLockKey is the advisory lock a BackfillChecksums run holds.
+var ChecksumsLockKey = db.LockKey("blob-checksums")
+
+// pendingWindow is how many blobs after the cursor the pending estimate reads, so that it stays cheap on a large
+// store.
+var pendingWindow int64 = 10_000
+
+func (s *Store) backfill(ctx context.Context, conn *pgxpool.Conn, opts BackfillOptions, log *slog.Logger) (st BackfillStats, _ error) {
 	if opts.BatchSize <= 0 {
 		opts.BatchSize = 100
 	}
@@ -102,7 +130,7 @@ func (s *Store) BackfillChecksums(ctx context.Context, opts BackfillOptions, log
 	var cursor string
 	var resting bool
 	var pending *int64
-	if err := s.pool.QueryRow(ctx, `SELECT cursor, coalesce(done_at > now() - make_interval(secs => $1), false),
+	if err := conn.QueryRow(ctx, `SELECT cursor, coalesce(done_at > now() - make_interval(secs => $1), false),
 		pending_estimate FROM blob_checksum_state`, opts.Rescan.Seconds()).Scan(&cursor, &resting, &pending); err != nil {
 		return st, fmt.Errorf("read the checksum backfill cursor: %w", err)
 	}
@@ -120,7 +148,15 @@ func (s *Store) BackfillChecksums(ctx context.Context, opts BackfillOptions, log
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		st.Pending = s.estimatePending(sctx, cursor, st.Done)
-		if _, err := s.pool.Exec(sctx, `UPDATE blob_checksum_state SET cursor = $1, pending_estimate = $2,
+		if st.Done {
+			// Failures whose blob got its checksums since (the content uploaded again) are no longer pending.
+			if _, err := conn.Exec(sctx, `DELETE FROM blob_checksum_failures f USING blobs b
+				WHERE f.digest = b.digest AND b.sha1 IS NOT NULL AND b.md5 IS NOT NULL`); err != nil {
+				log.Warn("blob checksums: prune failures", "err", err)
+			}
+		}
+		// On the lock's connection: if the lock was lost with it, this fails rather than overwrite a later run's.
+		if _, err := conn.Exec(sctx, `UPDATE blob_checksum_state SET cursor = $1, pending_estimate = nullif($2, -1),
 			estimated_at = now(), done_at = CASE WHEN $3 THEN now() END`, cursor, st.Pending, st.Done); err != nil {
 			log.Warn("blob checksums: save the cursor", "err", err)
 		}
@@ -159,7 +195,7 @@ func (s *Store) BackfillChecksums(ctx context.Context, opts BackfillOptions, log
 			if err := ctx.Err(); err != nil {
 				return st, err
 			}
-			if opts.Budget > 0 && time.Since(start) >= opts.Budget || opts.MaxBlobs > 0 && visited >= opts.MaxBlobs {
+			if opts.Budget > 0 && visited > 0 && time.Since(start) >= opts.Budget || opts.MaxBlobs > 0 && visited >= opts.MaxBlobs {
 				return st, nil
 			}
 			visited++
@@ -212,23 +248,40 @@ func (s *Store) recordChecksumFailure(ctx context.Context, digest, reason string
 	return err
 }
 
-// estimatePending estimates the blobs still without checksums: once a run went round them all, those that failed;
-// otherwise also the blobs after the cursor, from the table's row estimate and how much of the digest space (sha256,
-// so uniform) lies after the cursor. Zero when it cannot tell.
+// FailedPendingQuery counts the blobs the backfill could not read that still have no checksums (one uploaded again
+// since has them).
+const FailedPendingQuery = `SELECT count(*) FROM blob_checksum_failures f JOIN blobs b ON b.digest = f.digest
+	WHERE b.sha1 IS NULL OR b.md5 IS NULL`
+
+// estimatePending estimates the blobs still without checksums: those that failed and still have none, and, unless
+// the pass is done, those after the cursor that have none and have not failed. Those are counted exactly in the
+// next pendingWindow blobs after the cursor (a bounded walk of the primary key); past the window, the count is
+// extrapolated to the rest of the digest space from the table's row estimate (sha256 digests are uniform), or left
+// as the window's count, a lower bound, while the table has no statistics (reltuples -1, never analysed). Blobs
+// before the cursor written meanwhile by nodes of an earlier release are left out. -1 when it cannot tell.
 func (s *Store) estimatePending(ctx context.Context, cursor string, done bool) int64 {
 	var failed int64
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM blob_checksum_failures").Scan(&failed); err != nil {
-		return 0
+	if err := s.pool.QueryRow(ctx, FailedPendingQuery).Scan(&failed); err != nil {
+		return -1
 	}
 	if done {
 		return failed
 	}
+	var pending, scanned int64
 	var rows float64
-	if err := s.pool.QueryRow(ctx, "SELECT greatest(reltuples, 0) FROM pg_class WHERE oid = 'blobs'::regclass").
-		Scan(&rows); err != nil {
-		return failed
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE (w.sha1 IS NULL OR w.md5 IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM blob_checksum_failures f WHERE f.digest = w.digest)), count(*),
+			(SELECT reltuples FROM pg_class WHERE oid = 'blobs'::regclass)
+		FROM (SELECT digest, sha1, md5 FROM blobs WHERE digest > $1 ORDER BY digest LIMIT $2) w`,
+		cursor, pendingWindow).Scan(&pending, &scanned, &rows); err != nil {
+		return -1
 	}
-	return failed + int64(rows*remainingFraction(cursor))
+	if scanned == pendingWindow && rows >= 0 {
+		// The window did not reach the end: scale its share of blobs without checksums to all after the cursor.
+		after := rows * remainingFraction(cursor)
+		pending = max(pending, int64(float64(pending)/float64(scanned)*after))
+	}
+	return failed + pending
 }
 
 // remainingFraction is the share of the sha256 digest space after cursor ("sha256:<hex>"; empty for the start).

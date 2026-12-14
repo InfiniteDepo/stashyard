@@ -76,7 +76,8 @@ The [Helm chart](install/kubernetes-aks.md) serves metrics on a `metrics` contai
 | `stashyard_http_requests_in_flight` | gauge | |
 
 `handler` is `format` for package format endpoints (with `format` set to the format's name, such as `npm` or
-`docker`), `api`, `portal`, `health`, `metrics` or `other`. `repository` and `kind` (`local`, `remote`,
+`docker`), `api`, `portal`, `health`, `metrics`, `artifactory` (the
+[Artifactory-compatible API](artifactory.md) under `/artifactory/`) or `other`. `repository` and `kind` (`local`, `remote`,
 `virtual`) are those of the repository the request addresses (for a virtual repository, the virtual one, not the
 member that held the file); they are empty when the request addresses no existing repository, so unknown names
 cannot create series. Methods outside the usual set are counted as `OTHER`. Latency is measured from the request
@@ -159,7 +160,7 @@ downloads.
 | `stashyard_blob_cache_entries` | gauge | blobs in the node's disk cache |
 | `stashyard_blob_checksums_filled_total` | counter | blobs stored before SHA-1 and MD5 were recorded at ingest that the `blob.checksums` job gave them |
 | `stashyard_blob_checksums_failed_total` | counter | `reason` (`missing`: no object; `unreadable`: a read error or content not matching its digest): blobs the job skips until its retry (7 days) |
-| `stashyard_blob_checksums_pending` | gauge | estimated blobs still without SHA-1 and MD5, as of the job's last run (from the table statistics; absent before the first run) |
+| `stashyard_blob_checksums_pending` | gauge | approximate blobs still without SHA-1 and MD5: those the job could not read and that still have none (counted at each refresh once a pass has finished), plus, during a pass, those after its cursor as of its last run (counted in the next 10,000 blobs, extrapolated past them from the table statistics, or only that count, a lower bound, before the table was first analysed); absent before the first run or when the count failed |
 | `stashyard_repository_artifacts` | gauge | `repository`, `format`, `kind` |
 | `stashyard_repository_bytes` | gauge | `repository`, `format`, `kind` (logical: shared content counts in each repository) |
 | `stashyard_repository_trash_bytes` | gauge | `repository`, `format`, `kind` |
@@ -173,7 +174,8 @@ See [Storage quotas](how-to/storage-quotas.md) for what the repository gauges co
 After an upgrade to a release with migration 21, `stashyard_blob_checksums_pending` falls to zero as the
 `blob.checksums` job reads the store (see `blob.checksums` in [Configuration](configuration.md)). A value that stays
 above zero once it has levelled off counts blobs that failed: `stashyard_blob_checksums_failed_total` says why, and
-`missing` objects deserve the same attention as a failed GC or a lost restore.
+`missing` objects deserve the same attention as a failed GC or a lost restore. Uploading the same content again
+gives such a blob its checksums, and the gauge drops at its next refresh.
 
 ### Jobs
 

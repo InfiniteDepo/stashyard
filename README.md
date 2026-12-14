@@ -50,8 +50,8 @@ tier: high availability, SSO, SCIM, replication and vulnerability blocking are a
 - **Supply-chain security built in.** OSV and Trivy checks on every download, malware blocking, licence and
   minimum-age rules, exceptions and SBOMs.
 - **Honest about the gaps.** Artifactory supports many more formats, and Nexus has a few Stashyard lacks (p2,
-  Bower); both offer SaaS and commercial support, and the Artifactory-compatible API is planned, not released yet:
-  see "Where they are stronger" on each comparison page.
+  Bower); both offer SaaS and commercial support, and the Artifactory-compatible API so far only connects the JFrog
+  CLI and lists repositories: see "Where they are stronger" on each comparison page.
 
 _JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is
 a trademark of The Linux Foundation; Gitea and GitHub are trademarks of their respective owners. They are used here
@@ -148,9 +148,10 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
   ([SECURITY.md](SECURITY.md) shows how to verify them). Install from the binaries, the image or the chart:
   `go install` does not work with these tags ([releases and versions](docs/releasing.md))
 
-Also available: a [Terraform and OpenTofu provider](docs/terraform-provider.md). Planned: an Artifactory-compatible
-API subset, so the JFrog CLI and existing scripts work against Stashyard
-([ADR 0020](docs/adr/0020-artifactory-api.md)); it is not available yet.
+Also available: a [Terraform and OpenTofu provider](docs/terraform-provider.md). Being rolled out: an
+Artifactory-compatible API subset, so the JFrog CLI and existing scripts work against Stashyard
+([Artifactory API](docs/artifactory.md)). Today, off by default, it connects the CLI (`jf c add`, `jf rt ping`) and
+lists repositories; uploads, downloads and searches are planned.
 
 ## Feature matrix
 

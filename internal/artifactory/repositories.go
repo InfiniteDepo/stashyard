@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package artifactory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
+)
+
+// cacheSuffix names a remote repository's cached content, as Artifactory does: <remote>-cache.
+const cacheSuffix = "-cache"
+
+// resolve finds the repository an Artifactory key names: an alias (exact match), else a repository of that name,
+// else, for <name>-cache, the remote repository <name> (only if no repository is really called <name>-cache). A key
+// that is no valid repository name and no alias names nothing. It returns nil for a key that names nothing.
+func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, error) {
+	name, aliased := h.opts.Aliases[key]
+	if !aliased {
+		name = key
+	}
+	// The store answers a name that is not a valid one as missing at once, as it does a name no repository has; the
+	// lookup is made anyway, so every key takes the same steps.
+	rp, err := h.get(ctx, name)
+	if err == nil {
+		return rp, nil
+	}
+	if !errors.Is(err, repo.ErrNotFound) {
+		return nil, err
+	}
+	if base, ok := strings.CutSuffix(name, cacheSuffix); ok && !aliased && base != "" {
+		rp, err := h.get(ctx, base)
+		if err == nil && rp.Kind == repo.Remote {
+			return rp, nil
+		}
+		if err != nil && !errors.Is(err, repo.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
+// may not read both give nil: the caller then answers notFound, the same for both, byte for byte. Both take the same
+// steps: the same lookups, then a permission check (against a stand-in for a missing repository). A lookup of a
+// missing name never reads the database: the store answers it from its in-memory set of repository names. A lookup
+// of an existing repository is served from the store's cache, except the first after a change or after the cache's
+// 30-second lifetime, which reads its definition; so answers about hidden and missing repositories take the same
+// time while the cache is warm, and a hidden one can take one database round trip longer when it is not.
+func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
+	rp, err := h.resolve(r.Context(), key)
+	if err != nil {
+		return nil, err
+	}
+	target := rp
+	if target == nil {
+		target = &repo.Repository{Name: key}
+	}
+	ok, err := h.allowed(r.Context(), p, target, "", auth.Read)
+	if err != nil {
+		return nil, err
+	}
+	if rp == nil || !ok {
+		return nil, nil
+	}
+	return rp, nil
+}
+
+// notFound is the answer for a repository that does not exist and for one the caller may not read: 401 with
+// WWW-Authenticate to an anonymous caller, so clients send credentials, and 404 to others. It depends only on the
+// caller: not even the key is echoed, so the bodies are byte for byte the same.
+func (h *Handler) notFound(w http.ResponseWriter, p *auth.Principal) {
+	if p.Anonymous() {
+		h.fail(w, auth.ErrUnauthenticated)
+		return
+	}
+	h.fail(w, repo.ErrNotFound)
+}
+
+// packageType is the Artifactory package type of a format (jfrog-client-go's list, ADR 0020); formats Artifactory
+// has no type for report their own names.
+func packageType(format string) string {
+	switch format {
+	case "apt":
+		return "debian"
+	case "apk":
+		return "alpine"
+	case "rubygems":
+		return "gems"
+	}
+	return format
+}
+
+// listPackageType is a package type as the repository list spells it, capitalised ("Maven", "Generic").
+func listPackageType(format string) string {
+	t := packageType(format)
+	if t == "gitlfs" {
+		return "GitLfs"
+	}
+	return strings.ToUpper(t[:1]) + t[1:]
+}
+
+// matchesPackageType reports whether a format matches a packageType filter: its own type, case-insensitively, and
+// gradle for Maven repositories.
+func matchesPackageType(format, want string) bool {
+	want = strings.ToLower(want)
+	return want == packageType(format) || (format == "maven" && want == "gradle")
+}
+
+// rclass is a kind as Artifactory names it: local, remote or virtual.
+func rclass(k repo.Kind) string { return string(k) }
+
+// upstreamURL is a remote's upstream URL without credentials or a query (which may hold a token).
+func upstreamURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+	return u.String()
+}
+
+// repositoryItem is an entry of GET api/repositories.
+type repositoryItem struct {
+	Key         string `json:"key"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	URL         string `json:"url"`
+	PackageType string `json:"packageType"`
+}
+
+// listRepositories is GET api/repositories[?type=&packageType=&limit=&offset=]: the repositories the caller may
+// read, by name. A remote's cache is addressed as <remote>-cache where a key is taken, and listed as the remote.
+func (h *Handler) listRepositories(w http.ResponseWriter, r *http.Request, _ string) {
+	p, err := h.opts.Auth.Principal(r)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	q := r.URL.Query()
+	limit, offset, paged, err := page(q)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	all, err := h.opts.Repos.List(r.Context())
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	kind, pkg := strings.ToLower(q.Get("type")), q.Get("packageType")
+	out := []repositoryItem{}
+	for _, rp := range all {
+		if kind != "" && kind != rclass(rp.Kind) || pkg != "" && !matchesPackageType(rp.Format, pkg) {
+			continue
+		}
+		ok, err := h.allowed(r.Context(), p, rp, "", auth.Read)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, repositoryItem{Key: rp.Name, Type: strings.ToUpper(rclass(rp.Kind)),
+			Description: rp.Description, URL: h.opts.PublicURL + Prefix + "/" + rp.Name,
+			PackageType: listPackageType(rp.Format)})
+	}
+	if paged {
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(out)))
+		w.Header().Set("X-Result-Offset", strconv.Itoa(offset))
+		w.Header().Set("X-Result-Limit", strconv.Itoa(limit))
+		out = out[min(offset, len(out)):min(offset+limit, len(out))]
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// page reads limit and offset as Artifactory does: limit 1-1000, and offset only with a limit.
+func page(q url.Values) (limit, offset int, paged bool, err error) {
+	if !q.Has("limit") {
+		if q.Has("offset") {
+			return 0, 0, false, fmt.Errorf("%w: offset requires limit", httpx.ErrBadRequest)
+		}
+		return 0, 0, false, nil
+	}
+	limit, err = strconv.Atoi(q.Get("limit"))
+	if err != nil || limit < 1 || limit > 1000 {
+		return 0, 0, false, fmt.Errorf("%w: limit must be between 1 and 1000", httpx.ErrBadRequest)
+	}
+	if q.Has("offset") {
+		offset, err = strconv.Atoi(q.Get("offset"))
+		if err != nil || offset < 0 {
+			return 0, 0, false, fmt.Errorf("%w: offset must be 0 or more", httpx.ErrBadRequest)
+		}
+	}
+	return limit, offset, true, nil
+}
+
+// repositoryConfig is GET api/repositories/<key>: a minimal configuration, never credentials.
+type repositoryConfig struct {
+	Key                   string   `json:"key"`
+	RClass                string   `json:"rclass"`
+	PackageType           string   `json:"packageType"`
+	Description           string   `json:"description"`
+	URL                   string   `json:"url,omitempty"`
+	Repositories          []string `json:"repositories,omitempty"`
+	DefaultDeploymentRepo string   `json:"defaultDeploymentRepo,omitempty"`
+}
+
+// mediaTypes are Artifactory's content types of a repository configuration, by kind.
+var mediaTypes = map[repo.Kind]string{
+	repo.Local:   "application/vnd.org.jfrog.artifactory.repositories.LocalRepositoryConfiguration+json",
+	repo.Remote:  "application/vnd.org.jfrog.artifactory.repositories.RemoteRepositoryConfiguration+json",
+	repo.Virtual: "application/vnd.org.jfrog.artifactory.repositories.VirtualRepositoryConfiguration+json",
+}
+
+// getRepository answers GET api/repositories/<key>, under the key the client used.
+func (h *Handler) getRepository(w http.ResponseWriter, r *http.Request, rest string) {
+	p, err := h.opts.Auth.Principal(r)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	key, ok := pathSegment(rest)
+	if !ok {
+		h.fail(w, errNotFound)
+		return
+	}
+	rp, err := h.readable(r, p, key)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if rp == nil {
+		h.notFound(w, p)
+		return
+	}
+	c := repositoryConfig{Key: key, RClass: rclass(rp.Kind), PackageType: packageType(rp.Format),
+		Description: rp.Description}
+	switch {
+	case rp.Remote != nil:
+		if c.URL, err = h.upstream(r, p, rp.Remote.URL); err != nil {
+			h.fail(w, err)
+			return
+		}
+	case rp.Virtual != nil:
+		// Only the members the caller may read: the others are hidden, so must not be named here either.
+		for _, m := range rp.Virtual.Members {
+			ok, err := h.readableName(r, p, m)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			if ok {
+				c.Repositories = append(c.Repositories, m)
+			}
+		}
+		if d := rp.Virtual.DefaultDeploy; d != "" && slices.Contains(c.Repositories, d) {
+			c.DefaultDeploymentRepo = d
+		} else if d != "" {
+			ok, err := h.readableName(r, p, d)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			if ok {
+				c.DefaultDeploymentRepo = d
+			}
+		}
+	}
+	w.Header().Set("Content-Type", mediaTypes[rp.Kind])
+	w.WriteHeader(http.StatusOK)
+	_ = jsonEncode(w, c)
+}
+
+// readableName reports whether name is a repository (by its own name, not an alias) the caller may read.
+func (h *Handler) readableName(r *http.Request, p *auth.Principal, name string) (bool, error) {
+	rp, err := h.get(r.Context(), name)
+	if errors.Is(err, repo.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return h.allowed(r.Context(), p, rp, "", auth.Read)
+}
+
+// upstream is a remote's upstream URL as the caller may see it: without credentials or a query, and, when it points
+// at this server (a remote proxying another repository here), only if the caller may read the repository it names;
+// otherwise empty, so a hidden repository's name never shows through it.
+func (h *Handler) upstream(r *http.Request, p *auth.Principal, raw string) (string, error) {
+	u := upstreamURL(raw)
+	if u == "" || h.opts.PublicURL == "" {
+		return u, nil
+	}
+	pu, err1 := url.Parse(h.opts.PublicURL)
+	uu, err2 := url.Parse(u)
+	if err1 != nil || err2 != nil {
+		return "", nil
+	}
+	if !strings.EqualFold(uu.Host, pu.Host) {
+		return u, nil
+	}
+	rest, ok := strings.CutPrefix(uu.Path, strings.TrimSuffix(pu.Path, "/")+"/")
+	if !ok {
+		return "", nil
+	}
+	seg := strings.Split(rest, "/")
+	if len(seg) < 2 || seg[1] == "" {
+		return "", nil
+	}
+	// /artifactory/<key>/... names a repository by key (an alias, a name or <remote>-cache); /<format>/<repo>/...
+	// by name.
+	if seg[0] == strings.TrimPrefix(Prefix, "/") {
+		rp, err := h.readable(r, p, seg[1])
+		if err != nil || rp == nil {
+			return "", err
+		}
+		return u, nil
+	}
+	ok, err := h.readableName(r, p, seg[1])
+	if err != nil || !ok {
+		return "", err
+	}
+	return u, nil
+}

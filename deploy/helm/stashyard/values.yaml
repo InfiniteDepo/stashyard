@@ -21,6 +21,10 @@ logLevel: info
 
 # Extra environment variables, as a map (STASHYARD_OSV_FEEDS: npm,PyPI) ...
 env: {}
+# For example, the Artifactory-compatible API for the JFrog CLI (docs/artifactory.md; needs publicURL):
+# env:
+#   STASHYARD_ARTIFACTORY_ENABLED: "true"
+#   STASHYARD_ARTIFACTORY_ALIASES: libs-release-local=maven-releases
 # ... or as a list of EnvVar objects (for valueFrom).
 extraEnv: []
 # Environment variables from existing ConfigMaps or Secrets (envFrom).

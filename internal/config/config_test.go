@@ -455,3 +455,78 @@ func TestReplicationPuller(t *testing.T) {
 		}
 	}
 }
+
+func TestArtifactory(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Artifactory.Enabled || cfg.Artifactory.Version != "7.90.0" || len(cfg.Artifactory.Aliases) != 0 {
+		t.Errorf("defaults = %+v, want off, 7.90.0, no aliases", cfg.Artifactory)
+	}
+	cfg, err = Load(writeFile(t, "server:\n  publicURL: https://registry.example.org\nartifactory:\n  enabled: true\n"+
+		"  version: 7.100.1\n  aliases:\n    Libs-Release-Local: maven-releases\n    npm.remote_1: npmjs\n"), base(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"Libs-Release-Local": "maven-releases", "npm.remote_1": "npmjs"}; !cfg.Artifactory.Enabled ||
+		cfg.Artifactory.Version != "7.100.1" || !reflect.DeepEqual(cfg.Artifactory.Aliases, want) {
+		t.Errorf("from file = %+v", cfg.Artifactory)
+	}
+	cfg, err = Load("", base(map[string]string{
+		"STASHYARD_PUBLIC_URL": "https://registry.example.org", "STASHYARD_ARTIFACTORY_ENABLED": "true",
+		"STASHYARD_ARTIFACTORY_VERSION": "7.84.3",
+		"STASHYARD_ARTIFACTORY_ALIASES": " libs-release = maven-releases ,, Generic-Local=files,",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"libs-release": "maven-releases", "Generic-Local": "files"}; !cfg.Artifactory.Enabled ||
+		cfg.Artifactory.Version != "7.84.3" || !reflect.DeepEqual(cfg.Artifactory.Aliases, want) {
+		t.Errorf("from env = %+v", cfg.Artifactory)
+	}
+	// An empty variable clears the file's aliases.
+	cfg, err = Load(writeFile(t, "artifactory:\n  aliases:\n    a: b\n"), base(map[string]string{"STASHYARD_ARTIFACTORY_ALIASES": ""}))
+	if err != nil || len(cfg.Artifactory.Aliases) != 0 {
+		t.Errorf("empty env = %+v, %v; want no aliases", cfg.Artifactory.Aliases, err)
+	}
+	// A missing alias target is not a configuration error: only the repositories, at startup, can tell, and then it
+	// is a warning (internal/artifactory.CheckRepositories).
+	if _, err := Load(writeFile(t, "artifactory:\n  aliases:\n    Old-Local: deleted-since\n"), base(nil)); err != nil {
+		t.Errorf("an alias to a repository that may not exist: %v", err)
+	}
+}
+
+func TestArtifactoryErrors(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		env        map[string]string
+		want       string
+	}{
+		{"enabled without publicURL", "artifactory:\n  enabled: true\n", nil, "artifactory.enabled needs server.publicURL"},
+		{"enabled by env without publicURL", "", map[string]string{"STASHYARD_ARTIFACTORY_ENABLED": "true"}, "server.publicURL"},
+		{"invalid version", "artifactory:\n  version: latest\n", nil, `artifactory.version "latest"`},
+		{"version with a suffix", "", map[string]string{"STASHYARD_ARTIFACTORY_VERSION": "7.90.0-rc1"}, "artifactory.version"},
+		{"key with a slash", "artifactory:\n  aliases:\n    a/b: libs\n", nil, `key "a/b" must be 1-64 characters`},
+		{"key starting with a dot", "artifactory:\n  aliases:\n    .hidden: libs\n", nil, `key ".hidden"`},
+		{"key too long", "artifactory:\n  aliases:\n    " + strings.Repeat("k", 65) + ": libs\n", nil, "must be 1-64 characters"},
+		{"reserved key", "artifactory:\n  aliases:\n    api: libs\n", nil, `key "api" is reserved`},
+		{"reserved key, any case", "artifactory:\n  aliases:\n    API: libs\n", nil, `key "API" is reserved`},
+		{"target not a name", "artifactory:\n  aliases:\n    Libs: Libs-Local\n", nil, `Libs maps to "Libs-Local", which is not a valid repository name`},
+		{"empty target", "", map[string]string{"STASHYARD_ARTIFACTORY_ALIASES": "libs="}, "not a valid repository name"},
+		{"alias to itself", "artifactory:\n  aliases:\n    libs: libs\n", nil, "libs maps to itself"},
+		{"malformed env pair", "", map[string]string{"STASHYARD_ARTIFACTORY_ALIASES": "libs=files,broken"}, `ARTIFACTORY_ALIASES: "broken" is not key=name`},
+		{"bad env bool", "", map[string]string{"STASHYARD_ARTIFACTORY_ENABLED": "maybe"}, "ARTIFACTORY_ENABLED"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := ""
+			if c.file != "" {
+				path = writeFile(t, c.file)
+			}
+			_, err := Load(path, base(c.env))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
