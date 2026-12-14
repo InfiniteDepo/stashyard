@@ -166,7 +166,7 @@ tasks.register("fetch") { val cp = configurations.runtimeClasspath; doLast { cp.
 EOF
 	task=fetch
 fi
-# Read timeout past Stashyard's rate-limit wait (remote.rateLimitWait, 2m): Gradle's default is 30s.
+# Read timeout past the Stashyard rate-limit wait (remote.rateLimitWait, 2m); the Gradle default is 30s.
 gradle -q --no-daemon -Dorg.gradle.internal.http.socketTimeout=300000 "$task" >&2
 jar=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/files-2.1/"$CACHED"/*/"$JAR")
 sums "$jar"`)
@@ -411,7 +411,7 @@ replace-with = "live"
 EOF
 cd /tmp && cargo new -q app && cd app
 printf '%s = "=%s"\n' "$NAME" "$VER" >> Cargo.toml
-# Past Stashyard's rate-limit wait (2m): cargo's default is 30s.
+# Past the Stashyard rate-limit wait (2m); the cargo default is 30s.
 CARGO_HTTP_TIMEOUT=300 cargo fetch -q >&2
 sums "$CARGO_HOME"/registry/cache/*/"$NAME-$VER.crate"`)
 		return parseFiles(t, out)
@@ -678,7 +678,7 @@ func condaFormat() *format {
 	f.install = func(t *testing.T, repo string, p pkg) []file {
 		out := runClient(t, condaImage, []string{"CH=" + lb + "/conda/" + repo, "SPEC=" + p.Name + "==" + p.Version,
 			"PREFIX=" + p.Name + "-" + p.Version + "-"}, `
-# Read timeout past Stashyard's rate-limit wait (2m): conda's default is 60s.
+# Read timeout past the Stashyard rate-limit wait (2m); the conda default is 60s.
 printf "channels: []\nremote_read_timeout_secs: 300\n" > /root/.condarc
 conda create -q -y -n live --download-only --override-channels -c "$CH" "$SPEC" >&2
 sums $(ls /opt/conda/pkgs/"$PREFIX"*.conda /opt/conda/pkgs/"$PREFIX"*.tar.bz2 2>/dev/null)`)
