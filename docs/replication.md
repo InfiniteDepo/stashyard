@@ -43,12 +43,18 @@ refuses it, and the replication API refuses every other credential, administrato
 an address, and every refused key, are recorded in the audit log. `stashyard admin replication revoke-key` ends a
 key at once.
 
-## Feed retention
+## Cursors and feed retention
 
-A feed row is deleted once every peer the repository names has read past it, or after `replication.feedRetention`
-(7 days by default, [Configuration](configuration.md)). A peer that falls further behind is told its cursor expired
-and must resync from a snapshot: changes are never skipped silently. Watch
-`stashyard_replication_feed_pruned_total{reason="expired"}` and the other
+A peer follows each repository's feed from a cursor. It gets one by starting a snapshot of the repository, and
+follows the feed from the snapshot's head once it has every page. It loses the cursor when the repository stops
+granting it: replication turned off, the peer removed from `peers`, or the peer deleted. Changes made meanwhile are
+not in its feed, so if it gets the repository back, the feed answers `410 snapshot_required` and the peer starts
+again from a snapshot.
+
+A feed row is deleted once every peer following the repository has read past it, or after
+`replication.feedRetention` (7 days by default, [Configuration](configuration.md)). A peer that falls further
+behind is told its cursor expired (`410 cursor_expired`) and must resync from a snapshot: changes are never skipped
+silently. Watch `stashyard_replication_feed_pruned_total{reason="expired"}` and the other
 [replication metrics](observability.md#replication).
 
 ## What is not replicated

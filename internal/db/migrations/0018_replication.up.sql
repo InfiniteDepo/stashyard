@@ -91,8 +91,8 @@ CREATE TABLE replication_feed (
     path             text NOT NULL DEFAULT '',
     digest           text,
     size             bigint,
-    -- The peers the repository granted when the change was made: after the repository is deleted, only they may
-    -- read its remaining rows, and retention waits for them.
+    -- The peers the repository granted when the change was made: after the repository is deleted, a peer reads only
+    -- the remaining rows that name it.
     peers            text[] NOT NULL DEFAULT '{}',
     created_at       timestamptz NOT NULL DEFAULT now(),
     sequenced_at     timestamptz
@@ -101,17 +101,22 @@ CREATE INDEX replication_feed_unsequenced ON replication_feed (id) WHERE seq IS 
 CREATE INDEX replication_feed_repository_seq ON replication_feed (repository_uid, seq) WHERE seq IS NOT NULL;
 CREATE INDEX replication_feed_created ON replication_feed (created_at) WHERE seq IS NOT NULL;
 
--- How far each peer has read each repository's feed at this site (its cursor, reported on each pull), for retention:
--- a row every peer it names has read is deleted. expired_seq is the highest seq of the repository's rows retention
--- deleted by age before this peer read them: a peer whose cursor is below it has missed changes and must resync.
+-- A peer's cursor in a repository's feed: how far it has read (acked_seq, reported on each pull, never lowered) and
+-- the lowest cursor it may still send (floor_seq). A peer gets a cursor only by starting a snapshot of the
+-- repository, while the repository grants it, and loses it when the grant ends (replication turned off, the peer
+-- removed from local.replication.peers, the peer deleted): changes made meanwhile are not in its feed, so a peer
+-- without a cursor is sent to a snapshot and never takes up an old cursor across the gap. Retention deletes a row
+-- only once every cursor of its repository has read it, or by age; either raises floor_seq to the highest seq
+-- deleted, so a cursor below a deleted row resyncs instead of skipping it.
 CREATE TABLE replication_peer_cursors (
     peer_id        bigint NOT NULL REFERENCES replication_peers (id) ON DELETE CASCADE,
     repository_uid uuid NOT NULL,
     acked_seq      bigint NOT NULL DEFAULT 0,
-    expired_seq    bigint NOT NULL DEFAULT 0,
+    floor_seq      bigint NOT NULL DEFAULT 0,
     updated_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (peer_id, repository_uid)
 );
+CREATE INDEX replication_peer_cursors_repository ON replication_peer_cursors (repository_uid);
 
 -- The replica side: one row per repository this site replicates from its home (repositories.replication_home), with
 -- where the pull stands. Configuration lives in the repository's definition; this is state only.

@@ -37,9 +37,9 @@ type Cursor struct {
 	// AckedSeq is the cursor the peer last reported; Behind counts the repository's rows after it.
 	AckedSeq int64 `json:"ackedSeq"`
 	Behind   int64 `json:"behind"`
-	// ExpiredSeq is the highest seq retention deleted before the peer read it: a cursor below it must resync.
-	ExpiredSeq int64     `json:"expiredSeq,omitempty"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	// FloorSeq is the lowest cursor the peer may still send: rows up to it were deleted by retention.
+	FloorSeq  int64     `json:"floorSeq"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // PeerInput creates a peer.
@@ -109,7 +109,7 @@ func (s *Service) Peer(ctx context.Context, name string) (*Peer, error) {
 	rows, err := s.pool.Query(ctx, `SELECT coalesce(r.name, (SELECT f.repository FROM replication_feed f
 			WHERE f.repository_uid = c.repository_uid ORDER BY f.id DESC LIMIT 1), c.repository_uid::text),
 			c.acked_seq, (SELECT count(*) FROM replication_feed f WHERE f.repository_uid = c.repository_uid
-				AND f.seq > c.acked_seq), c.expired_seq, c.updated_at
+				AND f.seq > c.acked_seq), c.floor_seq, c.updated_at
 		FROM replication_peer_cursors c LEFT JOIN repositories r ON r.uid = c.repository_uid
 		WHERE c.peer_id = $1 ORDER BY 1`, p.ID)
 	if err != nil {

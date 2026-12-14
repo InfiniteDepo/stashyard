@@ -205,7 +205,7 @@ var (
 	// ReplicationPruned counts feed rows retention deleted, by reason.
 	ReplicationPruned = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "replication_feed_pruned_total",
-		Help: "Replication feed rows deleted by retention on this node, by reason (read: every peer had read them; " +
+		Help: "Replication feed rows deleted by retention on this node, by reason (read: every peer following the repository had read them; " +
 			"expired: older than replication.feedRetention, so a peer that had not read them must resync).",
 	}, []string{"reason"})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).

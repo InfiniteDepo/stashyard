@@ -16,9 +16,11 @@
 //
 // Peers authenticate with a replication key (syr_...), which serves only the replication API (/api/replication/v1)
 // and only the repositories that name its peer in local.replication.peers. They read the feed of a repository,
-// the current record of a path, a snapshot of every record (to start, and to resync), and blobs by digest. Each
-// feed request reports the peer's cursor; retention deletes a row once every peer it names has read it, or once it is
-// older than replication.feedRetention, and remembers, for a peer that had not read it, that its cursor has expired.
+// the current record of a path, a snapshot of every record (to start, and to resync), and blobs by digest. A peer
+// follows a repository's feed from a cursor it gets by starting a snapshot, and loses when the repository stops
+// granting it. Each feed request reports the cursor; retention deletes a row once every cursor of its repository
+// has read it, or once it is older than replication.feedRetention, and raises the cursors' floor, so a cursor below a
+// deleted row resyncs instead of skipping it.
 package replication
 
 import (

@@ -112,6 +112,21 @@ func (e *env) key(peer string) string {
 	return secret
 }
 
+// follow starts the peer's cursor in each repository with a first snapshot page, as a replica's backfill does,
+// and returns the snapshot's head. Rows sequenced before it stay out of the peer's reach.
+func (e *env) follow(key string, repos ...string) int64 {
+	e.t.Helper()
+	var head int64
+	for _, name := range repos {
+		var snap SnapshotPage
+		if code := e.get(key, "/api/replication/v1/repositories/"+name+"/snapshot?limit=1", &snap); code != 200 {
+			e.t.Fatalf("snapshot of %s: %d", name, code)
+		}
+		head = snap.Head
+	}
+	return head
+}
+
 type row struct {
 	ID         int64
 	Seq        *int64
@@ -348,6 +363,7 @@ func TestSequencerLateCommit(t *testing.T) {
 	e := newEnv(t)
 	r := e.repo("libs", true, "dr")
 	key := e.key("dr")
+	e.follow(key, "libs")
 	e.sequence()
 	_, cursor := e.readAll(key, "libs", 0, "")
 
@@ -413,6 +429,7 @@ func TestSequencerConcurrentCommits(t *testing.T) {
 	e := newEnv(t)
 	r := e.repo("libs", true, "dr")
 	key := e.key("dr")
+	e.follow(key, "libs")
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	go e.svc.RunSequencer(runCtx)
@@ -570,6 +587,7 @@ func TestFeedFilteringAndPaging(t *testing.T) {
 	r := e.repo("libs", true, "dr")
 	other := e.repo("other", true, "dr")
 	key := e.key("dr")
+	e.follow(key, "libs", "other")
 	for i := range 5 {
 		e.put(r, fmt.Sprintf("keep/%d.txt", i), fmt.Sprint(i))
 		e.put(r, fmt.Sprintf("skip/%d.txt", i), fmt.Sprint(i))
@@ -631,6 +649,7 @@ func TestKeyScope(t *testing.T) {
 	e.repo("disabled", false, "dr")
 	e.put(granted, "f.txt", "x")
 	key := e.key("dr")
+	e.follow(key, "granted")
 	e.sequence()
 
 	var list RepositoryList
@@ -709,6 +728,7 @@ func TestKeyScope(t *testing.T) {
 	}
 	// Removing the grant takes the repository away from the peer.
 	newKey := e.key("dr")
+	e.follow(newKey, "granted")
 	granted.Local.Replication.Peers = []string{"elsewhere"}
 	if _, err := e.repos.Update(ctx, "granted", granted); err != nil {
 		t.Fatal(err)
@@ -796,6 +816,7 @@ func TestDeletedRepositoryFeed(t *testing.T) {
 	r := e.repo("libs", true, "dr")
 	key := e.key("dr")
 	stranger := e.key("stranger")
+	e.follow(key, "libs")
 	e.put(r, "f.txt", "x")
 	e.sequence()
 	var first page
@@ -817,6 +838,7 @@ func TestDeletedRepositoryFeed(t *testing.T) {
 		t.Errorf("snapshot of the deleted repository = %d, want 404", code)
 	}
 	again := e.repo("libs", true, "dr")
+	e.follow(key, "libs")
 	e.put(again, "g.txt", "y")
 	e.sequence()
 	var fresh page
@@ -831,13 +853,17 @@ func TestDeletedRepositoryFeed(t *testing.T) {
 	}
 }
 
-// Retention deletes rows every peer has read, keeps the others until they are older than the retention, then
-// deletes them and makes the peers that missed them resync (410), never skipping silently.
+// Retention deletes rows every cursor of their repository has read, and rows of repositories nobody follows; it
+// keeps the others until they are older than the retention, then deletes them and makes the peers that missed them
+// resync (410), never skipping silently. A peer that re-sends a lower cursor is served while the rows are there.
 func TestRetention(t *testing.T) {
 	e := newEnv(t)
-	r := e.repo("libs", true, "fast", "slow")
+	r := e.repo("libs", true, "fast", "slow", "idle")
 	solo := e.repo("solo", true) // no peers: nothing to wait for
 	fast, slow := e.key("fast"), e.key("slow")
+	e.key("idle") // granted, but never started: it will start from a snapshot, and holds no rows
+	e.follow(fast, "libs")
+	e.follow(slow, "libs")
 	for i := range 3 {
 		e.put(r, fmt.Sprintf("%d.txt", i), fmt.Sprint(i))
 	}
@@ -848,7 +874,7 @@ func TestRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := types(e.rows()); len(got) != 4 || !strings.HasPrefix(got[0], "repository.update libs") {
-		t.Fatalf("after pruning unread rows: %v (solo's rows go: no peer waits for them)", got)
+		t.Fatalf("after pruning unread rows: %v (solo's rows go: nobody follows it)", got)
 	}
 	// fast reads everything (its next request reports the cursor), slow only the first two rows.
 	_, end := e.readAll(fast, "libs", 0, "")
@@ -861,7 +887,21 @@ func TestRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Read != 2 || res.Expired != 0 || len(e.rows()) != 2 {
-		t.Errorf("prune = %+v, %d rows left; want the 2 rows both peers read deleted", res, len(e.rows()))
+		t.Errorf("prune = %+v, %d rows left; want the 2 rows both cursors read deleted", res, len(e.rows()))
+	}
+	// fast re-sends a cursor below the rows deleted: they are gone, so it resyncs; one at the rows kept is served.
+	var gone ErrorBody
+	if code := e.get(fast, "/api/replication/v1/repositories/libs/feed?after=1", &gone); code != 410 || gone.Code != CodeCursorExpired {
+		t.Errorf("a cursor below deleted rows = %d %+v, want 410 cursor_expired", code, gone)
+	}
+	if code := e.get(fast, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", p.Next), nil); code != 200 {
+		t.Errorf("a lower cursor whose rows are kept = %d, want 200", code)
+	}
+	// ... and its cursor stays where it was: an ack never goes down, or retention would wait again for rows read.
+	var acked int64
+	if err := e.pool.QueryRow(ctx, `SELECT c.acked_seq FROM replication_peer_cursors c JOIN replication_peers p
+		ON p.id = c.peer_id WHERE p.name = 'fast'`).Scan(&acked); err != nil || acked != end {
+		t.Errorf("fast's acked cursor = %d %v, want %d", acked, err, end)
 	}
 
 	// The rest grows old: retention deletes it, and slow's cursor has expired.
@@ -871,7 +911,6 @@ func TestRetention(t *testing.T) {
 	if res, err = e.svc.Prune(ctx); err != nil || res.Expired != 2 {
 		t.Fatalf("prune = %+v %v, want 2 expired", res, err)
 	}
-	var gone ErrorBody
 	if code := e.get(slow, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", p.Next), &gone); code != 410 ||
 		gone.Code != CodeCursorExpired {
 		t.Errorf("slow's cursor = %d %+v, want 410 cursor_expired", code, gone)
@@ -886,14 +925,11 @@ func TestRetention(t *testing.T) {
 	if code := e.get(slow, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", snap.Head), nil); code != 200 {
 		t.Errorf("slow after a resync = %d, want 200", code)
 	}
-	// A cursor past the head, or going backwards, is refused.
+	// A cursor past the head is refused.
 	var ahead ErrorBody
 	if code := e.get(fast, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", end+100), &ahead); code != 409 ||
 		ahead.Code != CodeCursorAhead {
 		t.Errorf("a cursor past the head = %d %+v, want 409 cursor_ahead", code, ahead)
-	}
-	if code := e.get(fast, "/api/replication/v1/repositories/libs/feed?after=1", nil); code != 410 {
-		t.Errorf("a cursor going backwards = %d, want 410", code)
 	}
 	st, err := e.svc.Stats(ctx)
 	if err != nil || st.Retained != 0 || st.Head != end || st.Retention != "1h0m0s" {
@@ -901,8 +937,91 @@ func TestRetention(t *testing.T) {
 	}
 	// Peer status shows the cursors.
 	peer, err := e.svc.Peer(ctx, "slow")
-	if err != nil || len(peer.Cursors) != 1 || peer.Cursors[0].ExpiredSeq == 0 || !slices.Equal(peer.Repositories, []string{"libs"}) {
+	if err != nil || len(peer.Cursors) != 1 || peer.Cursors[0].FloorSeq == 0 || peer.Cursors[0].AckedSeq != snap.Head || !slices.Equal(peer.Repositories, []string{"libs"}) {
 		t.Errorf("peer = %+v %v", peer, err)
+	}
+}
+
+// A peer that loses a repository and gets it back never takes up its old cursor across the changes it could not
+// see: replication turned off and on again, the peer removed from the grants and added again, the peer deleted
+// and created again under the same name. Each time the old cursor gets 410 snapshot_required, and the snapshot
+// has what changed meanwhile. Retention keeps rows for the peers that follow the repository.
+func TestGrantChangesRequireResync(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr", "other")
+	key := e.key("dr")
+	e.follow(key, "libs")
+	n := 0
+	put := func() string {
+		n++
+		path := fmt.Sprintf("f%d.txt", n)
+		e.put(r, path, path)
+		return path
+	}
+	put()
+	e.sequence()
+	_, cursor := e.readAll(key, "libs", 0, "")
+
+	check := func(what string, key string, missed string) {
+		t.Helper()
+		e.sequence()
+		var body ErrorBody
+		if code := e.get(key, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", cursor), &body); code != 410 ||
+			body.Code != CodeSnapshotRequired {
+			t.Fatalf("%s: the old cursor %d = %d %+v, want 410 snapshot_required", what, cursor, code, body)
+		}
+		var snap SnapshotPage
+		e.get(key, "/api/replication/v1/repositories/libs/snapshot", &snap)
+		found := false
+		for _, rec := range snap.Records {
+			found = found || rec.Path == missed
+		}
+		if !found {
+			t.Errorf("%s: the snapshot lacks %s, changed while the peer had no access", what, missed)
+		}
+		_, cursor = e.readAll(key, "libs", snap.Head, "")
+	}
+	update := func(f func(*repo.Replication)) {
+		t.Helper()
+		f(r.Local.Replication)
+		var err error
+		if r, err = e.repos.Update(ctx, "libs", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// (a) Replication turned off, a change, turned on again. Turning it off is in the feed too.
+	before := len(e.rows())
+	update(func(rp *repo.Replication) { rp.Enabled = false })
+	if got := types(e.rows()[before:]); !slices.Equal(got, []string{"repository.update libs/"}) {
+		t.Errorf("turning replication off wrote %v, want a repository.update", got)
+	}
+	missed := put()
+	update(func(rp *repo.Replication) { rp.Enabled = true })
+	check("replication off and on", key, missed)
+
+	// (b) The peer removed from the grants, a change, added again.
+	update(func(rp *repo.Replication) { rp.Peers = []string{"other"} })
+	missed = put()
+	update(func(rp *repo.Replication) { rp.Peers = []string{"dr", "other"} })
+	check("peer removed and added", key, missed)
+
+	// (c) The peer deleted and created again under the same name, with a new key.
+	if err := e.svc.DeletePeer(ctx, "dr"); err != nil {
+		t.Fatal(err)
+	}
+	missed = put()
+	key = e.key("dr")
+	check("peer deleted and created", key, missed)
+
+	// A change that keeps the grant keeps the cursor.
+	update(func(rp *repo.Replication) { rp.Peers = []string{"dr", "other", "third"} })
+	e.sequence()
+	if _, err := e.svc.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.get(key, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", cursor), nil); code != 200 {
+		t.Errorf("after a change that keeps the grant: %d, want 200", code)
 	}
 }
 
@@ -950,6 +1069,7 @@ func TestResponseHeaders(t *testing.T) {
 	e := newEnv(t)
 	r := e.repo("libs", true, "dr")
 	key := e.key("dr")
+	e.follow(key, "libs")
 	page := "<html><script>alert(1)</script></html>"
 	a, err := e.arts.Put(ctx, r.ID, "page.html", e.upload(page), artifact.PutOptions{ContentType: "text/html"})
 	if err != nil {

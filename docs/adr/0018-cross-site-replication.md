@@ -49,10 +49,16 @@ there):
   fenced is detected, never skipped over. It serves the granted repositories, a repository's feed paged by seq
   and filtered by include and exclude globs, the current record of a path, a snapshot paged by path with the
   head it starts from, and blobs by digest with ranges.
-- **Cursors and retention.** A replica reports the cursor it has applied on each pull. A row is deleted once every
-  peer it grants has read it, or once it is older than `replication.feedRetention` (7 days by default). A peer
-  whose unread rows retention deleted gets `410 cursor_expired` and resyncs from a snapshot, with a metric and an
-  alert; changes are never skipped silently. A cursor that goes backwards is treated alike.
+- **Cursors and retention.** A peer follows a repository's feed from a cursor, which it gets by starting a snapshot
+  of the repository while the repository grants it, and loses in the same transaction as the grant: replication
+  turned off, the peer removed from `local.replication.peers`, or the peer deleted. Changes made while a peer has no
+  access are not in its feed, so a peer without a cursor is sent to a snapshot (`410 snapshot_required`) and never
+  takes up an old cursor across that gap. The change that turns replication off is in the feed too. A replica
+  reports the cursor it has applied on each pull; the cursor only moves up. A row is deleted once every cursor of
+  its repository has read it, or once it is older than `replication.feedRetention` (7 days by default); either
+  raises the floor of the repository's cursors to the highest seq deleted, and a cursor below the floor gets `410
+  cursor_expired` and resyncs from a snapshot, with a metric and an alert. A lower cursor whose rows are all still
+  kept is served. Changes are never skipped silently.
 - **Peer keys.** A peer site authenticates with a replication key (`syr_`), made by an administrator for a peer and
   stored as a hash. It reads only the replication API, and only the repositories whose `local.replication.peers`
   name its peer; it is no credential anywhere else, and the replication API takes no other credential. Its use and

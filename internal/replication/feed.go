@@ -16,6 +16,11 @@ import (
 // replication enabled whose home is this site; otherwise it writes nothing. The row records the repository's uid,
 // name and epoch, and the peers it grants now. Its seq is stamped later, by the sequencer.
 func write(ctx context.Context, tx pgx.Tx, repoID int64, typ, path, digest string, size *int64) error {
+	return insert(ctx, tx, repoID, typ, path, digest, size, false)
+}
+
+// insert is write; with always, the row is written even if replication is off now (the change that turned it off).
+func insert(ctx context.Context, tx pgx.Tx, repoID int64, typ, path, digest string, size *int64, always bool) error {
 	_, err := tx.Exec(ctx, `INSERT INTO replication_feed (repository_uid, repository, repository_epoch, type, path,
 			digest, size, peers)
 		SELECT r.uid, r.name, r.replication_epoch, $2, $3, nullif($4, ''), $5,
@@ -23,7 +28,7 @@ func write(ctx context.Context, tx pgx.Tx, repoID int64, typ, path, digest strin
 				THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END))
 		FROM repositories r
 		WHERE r.id = $1 AND r.kind = 'local' AND r.replication_home IS NULL
-		  AND r.config #>> '{local,replication,enabled}' = 'true'`, repoID, typ, path, digest, size)
+		  AND ($6 OR r.config #>> '{local,replication,enabled}' = 'true')`, repoID, typ, path, digest, size, always)
 	if err != nil {
 		return fmt.Errorf("write replication feed: %w", err)
 	}
@@ -54,12 +59,31 @@ var _ artifact.UpdateHook = (*Service)(nil).ArtifactUpdated
 
 // RepositoryChanged is the repository store's change hook (repo.ChangeHook): a repository was created or changed,
 // or is about to be deleted (the row still exists, so its uid and grants are recorded).
-func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, repoID int64, deleted bool) error {
-	typ := EventRepositoryUpdate
-	if deleted {
-		typ = EventRepositoryDelete
+//
+// A change to a repository that is replicated before or after it writes a repository.update row, the change that
+// turns replication off included. A peer that loses the repository (replication turned off, or the peer no longer
+// in local.replication.peers) loses its cursor in the same transaction: changes made while it has no access are not
+// in its feed, so if it gets the repository back it starts again from a snapshot (the feed refuses a peer without a
+// cursor), and never takes up an old cursor across the gap.
+func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, old, cur *repo.Repository) error {
+	if cur == nil {
+		return write(ctx, tx, id, EventRepositoryDelete, "", "", nil)
 	}
-	return write(ctx, tx, repoID, typ, "", "", nil)
+	if old == nil {
+		return write(ctx, tx, id, EventRepositoryUpdate, "", "", nil)
+	}
+	if !old.Replicated() && !cur.Replicated() {
+		return nil
+	}
+	if err := insert(ctx, tx, id, EventRepositoryUpdate, "", "", nil, true); err != nil {
+		return err
+	}
+	// The repository row is updated already: the cursors of peers it does not grant now go.
+	if _, err := tx.Exec(ctx, `DELETE FROM replication_peer_cursors c USING repositories r, replication_peers p
+		WHERE r.id = $1 AND c.repository_uid = r.uid AND p.id = c.peer_id AND NOT (`+grantsPeer+`)`, id); err != nil {
+		return fmt.Errorf("drop the cursors of peers that lost a repository: %w", err)
+	}
+	return nil
 }
 
 var _ repo.ChangeHook = (*Service)(nil).RepositoryChanged

@@ -6,6 +6,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/infinitedepo/stashyard/internal/metrics"
 )
 
@@ -14,83 +16,101 @@ const pruneBatch = 10000
 
 // PruneResult counts what Prune deleted.
 type PruneResult struct {
-	// Read are rows every peer they name had read.
+	// Read are rows every cursor of their repository had read (or of a repository no peer has a cursor in).
 	Read int64 `json:"read"`
-	// Expired are rows older than the retention, deleted although a peer had not read them; those peers' cursors
-	// have expired and they resync.
+	// Expired are rows older than the retention, deleted although a peer had not read them: that peer resyncs.
 	Expired int64 `json:"expired"`
 }
 
-// Prune applies feed retention: it deletes the sequenced rows that every peer they name (and that exists) has read,
-// and the sequenced rows older than the retention, whether read or not. For each peer that had not read a row
-// deleted by age, it records the row's seq as the peer's expired_seq for the repository: a feed request below it
-// is refused with cursor_expired, so the peer resyncs instead of skipping changes. Rows are never deleted before
-// they have a seq. It also forgets the cursors of repositories that are gone and have no rows left.
+// Prune applies feed retention, one repository at a time, in short transactions:
+//
+//   - Rows every cursor of their repository has read go. A peer reads a repository's feed only from a cursor,
+//     which it gets by starting a snapshot while the repository grants it and loses when the grant ends, so the
+//     cursors are exactly the peers that still need rows: a peer granted the repository without a cursor starts
+//     from a snapshot, and needs none of the rows before it. A repository nobody has a cursor in keeps no rows.
+//   - Rows older than the retention go, read or not.
+//
+// Either way, the cursors of the repository get floor_seq raised to the highest seq deleted, in the same
+// transaction: a feed request below it is refused with cursor_expired, so a peer resyncs instead of skipping
+// changes. Rows are never deleted before they have a seq. Cursors of repositories that are gone and have no rows
+// left are forgotten.
 func (s *Service) Prune(ctx context.Context) (PruneResult, error) {
 	var res PruneResult
+	uids, err := s.feedRepositories(ctx)
+	if err != nil {
+		return res, err
+	}
+	for _, uid := range uids {
+		// The lowest cursor of the repository, or the head if it has none. A cursor created after this read starts
+		// at the head of its time, and cursors only move up, so the bound stays safe while the rows are deleted.
+		var bound int64
+		if err := s.pool.QueryRow(ctx, `SELECT coalesce(
+				(SELECT min(c.acked_seq) FROM replication_peer_cursors c WHERE c.repository_uid = $1),
+				(SELECT last_seq FROM replication_feed_state))`, uid).Scan(&bound); err != nil {
+			return res, err
+		}
+		n, err := s.pruneRepository(ctx, uid, `f.seq <= $3::bigint`, bound)
+		res.Read += n
+		if err != nil {
+			return res, err
+		}
+		n, err = s.pruneRepository(ctx, uid, `f.created_at < now() - make_interval(secs => $3::float8)`,
+			s.opts.Retention.Seconds())
+		res.Expired += n
+		if err != nil {
+			return res, err
+		}
+	}
+	metrics.ReplicationPruned.WithLabelValues("read").Add(float64(res.Read))
+	metrics.ReplicationPruned.WithLabelValues("expired").Add(float64(res.Expired))
+	if res.Expired > 0 {
+		s.log.Warn("replication feed retention deleted rows a peer had not read; those peers resync from a snapshot",
+			"rows", res.Expired, "retention", s.opts.Retention)
+	}
+	_, err = s.pool.Exec(ctx, `DELETE FROM replication_peer_cursors c
+		WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.uid = c.repository_uid)
+		  AND NOT EXISTS (SELECT 1 FROM replication_feed f WHERE f.repository_uid = c.repository_uid AND f.seq IS NOT NULL)
+		  AND c.updated_at < now() - make_interval(secs => $1)`, s.opts.Retention.Seconds())
+	return res, err
+}
+
+// feedRepositories lists the repositories with sequenced rows in the feed, skipping through the index on
+// (repository_uid, seq) rather than reading the rows.
+func (s *Service) feedRepositories(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `WITH RECURSIVE u(uid) AS (
+			(SELECT repository_uid FROM replication_feed WHERE seq IS NOT NULL ORDER BY repository_uid LIMIT 1)
+			UNION ALL
+			SELECT (SELECT f.repository_uid FROM replication_feed f WHERE f.seq IS NOT NULL AND f.repository_uid > u.uid
+				ORDER BY f.repository_uid LIMIT 1) FROM u WHERE u.uid IS NOT NULL)
+		SELECT uid::text FROM u WHERE uid IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// pruneRepository deletes the sequenced rows of one repository that match cond ($1 is the repository's uid, $3 is
+// arg), in batches, raising its cursors' floor_seq to the highest seq deleted in each batch's
+// transaction. It returns how many rows it deleted.
+func (s *Service) pruneRepository(ctx context.Context, uid, cond string, arg any) (int64, error) {
+	var total int64
 	for {
 		var n int64
 		err := s.pool.QueryRow(ctx, `WITH d AS (
 				DELETE FROM replication_feed WHERE id IN (
-					SELECT id FROM replication_feed WHERE seq IS NOT NULL
-					  AND created_at < now() - make_interval(secs => $1) ORDER BY created_at LIMIT $2)
-				RETURNING seq, repository_uid, peers
-			), missed AS (
-				SELECT p.id AS peer_id, d.repository_uid, max(d.seq) AS seq
-				FROM d CROSS JOIN LATERAL unnest(d.peers) AS pn(name)
-				JOIN replication_peers p ON p.name = pn.name
-				LEFT JOIN replication_peer_cursors c ON c.peer_id = p.id AND c.repository_uid = d.repository_uid
-				WHERE coalesce(c.acked_seq, 0) < d.seq
-				GROUP BY p.id, d.repository_uid
-			), x AS (
-				INSERT INTO replication_peer_cursors (peer_id, repository_uid, expired_seq)
-				SELECT peer_id, repository_uid, seq FROM missed
-				ON CONFLICT (peer_id, repository_uid) DO UPDATE
-					SET expired_seq = greatest(replication_peer_cursors.expired_seq, excluded.expired_seq), updated_at = now()
+					SELECT f.id FROM replication_feed f WHERE f.repository_uid = $1 AND f.seq IS NOT NULL AND `+cond+`
+					ORDER BY f.seq LIMIT $2)
+				RETURNING seq
+			), raise AS (
+				UPDATE replication_peer_cursors SET floor_seq = (SELECT max(seq) FROM d), updated_at = now()
+				WHERE repository_uid = $1 AND floor_seq < (SELECT max(seq) FROM d)
 			)
-			SELECT count(*) FROM d`, s.opts.Retention.Seconds(), pruneBatch).Scan(&n)
-		if err != nil {
-			return res, err
-		}
-		res.Expired += n
-		if n < pruneBatch {
-			break
+			SELECT count(*) FROM d`, uid, pruneBatch, arg).Scan(&n)
+		total += n
+		if err != nil || n < pruneBatch {
+			return total, err
 		}
 	}
-	metrics.ReplicationPruned.WithLabelValues("expired").Add(float64(res.Expired))
-
-	// Rows every peer has read, by ranges of seq: rows a peer has not read yet stay, and are looked at again by the
-	// next run.
-	var top int64
-	if err := s.pool.QueryRow(ctx, "SELECT last_seq FROM replication_feed_state").Scan(&top); err != nil {
-		return res, err
-	}
-	var from int64
-	if err := s.pool.QueryRow(ctx, "SELECT coalesce(min(seq), 1) - 1 FROM replication_feed WHERE seq IS NOT NULL").
-		Scan(&from); err != nil {
-		return res, err
-	}
-	for from < top {
-		to := min(from+pruneBatch, top)
-		tag, err := s.pool.Exec(ctx, `DELETE FROM replication_feed f WHERE f.seq > $1 AND f.seq <= $2
-			AND NOT EXISTS (
-				SELECT 1 FROM unnest(f.peers) AS pn(name)
-				JOIN replication_peers p ON p.name = pn.name
-				LEFT JOIN replication_peer_cursors c ON c.peer_id = p.id AND c.repository_uid = f.repository_uid
-				WHERE coalesce(c.acked_seq, 0) < f.seq)`, from, to)
-		if err != nil {
-			return res, err
-		}
-		res.Read += tag.RowsAffected()
-		from = to
-	}
-	metrics.ReplicationPruned.WithLabelValues("read").Add(float64(res.Read))
-
-	_, err := s.pool.Exec(ctx, `DELETE FROM replication_peer_cursors c
-		WHERE NOT EXISTS (SELECT 1 FROM repositories r WHERE r.uid = c.repository_uid)
-		  AND NOT EXISTS (SELECT 1 FROM replication_feed f WHERE f.repository_uid = c.repository_uid)
-		  AND c.updated_at < now() - make_interval(secs => $1)`, s.opts.Retention.Seconds())
-	return res, err
 }
 
 // FeedStats describes the feed at this site.

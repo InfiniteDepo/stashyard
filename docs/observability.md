@@ -208,7 +208,7 @@ the requests they make.
 | `stashyard_replication_requests_total` | counter | `peer` (empty when the key was refused), `endpoint` (`info`, `repositories`, `repository`, `feed`, `snapshot`, `record`, `blob`, `other`), `code` |
 | `stashyard_replication_sent_bytes_total` | counter | blob bytes sent to peer sites |
 | `stashyard_replication_sequenced_total` | counter | feed rows the sequencer numbered on this node (only the node that runs it counts) |
-| `stashyard_replication_feed_pruned_total` | counter | `reason` (`read`: every peer had read them, `expired`: older than `replication.feedRetention`, so a peer that had not read them must resync) |
+| `stashyard_replication_feed_pruned_total` | counter | `reason` (`read`: every peer following the repository had read them, `expired`: older than `replication.feedRetention`, so a peer that had not read them must resync) |
 | `stashyard_replication_feed_retained_rows` | gauge | `state` (`sequenced`, `pending`: waiting for the sequencer) |
 | `stashyard_replication_feed_oldest_seconds` | gauge | age of the oldest row kept (0 when none) |
 | `stashyard_replication_feed_unsequenced_seconds` | gauge | age of the oldest row the sequencer has not numbered yet (0 when none) |

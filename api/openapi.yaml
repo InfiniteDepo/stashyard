@@ -2146,12 +2146,15 @@ paths:
       summary: A page of a granted repository's feed after a cursor, which is recorded as how far the peer has read (replication key)
       description: |
         Events are hints: for each, fetch the path's current record (`/record`) and converge to it. Page with `next`
-        until `more` is false; filtered-out rows advance `next` too. Asking with a cursor records it as applied, and
-        retention deletes rows every peer has read. A cursor below rows that retention deleted before the peer read
-        them is refused with 410 `cursor_expired` (resync from `/snapshot`); a cursor past the head with 409
-        `cursor_ahead` (another feed, or this one restored from a backup). After a repository is deleted, the peers
-        it granted can still read its remaining rows, the `repository.delete` event among them; pass `uid` to read
-        a deleted repository whose name has been reused.
+        until `more` is false; filtered-out rows advance `next` too. A peer follows a repository's feed from a cursor
+        it gets by starting a `/snapshot` (from the snapshot's head), and loses when the repository stops granting it
+        (replication turned off, the peer removed from its grants, or the peer deleted): without one, the feed answers
+        410 `snapshot_required`. Asking with a cursor records it as applied (never lower than before), and retention
+        deletes rows every cursor of the repository has read. A cursor below rows that were deleted is refused with
+        410 `cursor_expired` (resync from `/snapshot`); a lower cursor whose rows are still kept is served. A cursor
+        past the head gets 409 `cursor_ahead` (another feed, or this one restored from a backup). After a repository
+        is deleted, a peer that follows it can still read its remaining rows that name it, the `repository.delete`
+        event among them; pass `uid` to read a deleted repository whose name has been reused.
       security: [{replicationKey: []}]
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
@@ -2251,7 +2254,7 @@ components:
               - type: object
                 properties:
                   error: {type: string}
-                  code: {type: string, enum: [cursor_expired, cursor_ahead, not_found]}
+                  code: {type: string, enum: [snapshot_required, cursor_expired, cursor_ahead, not_found]}
     CreatedSCIMToken:
       description: The token, with its secret (shown only once)
       content:
@@ -2386,7 +2389,7 @@ components:
               repository: {type: string}
               ackedSeq: {type: integer, format: int64, description: The cursor the peer last reported}
               behind: {type: integer, format: int64, description: The repository's rows after it}
-              expiredSeq: {type: integer, format: int64, description: "Rows up to this seq were deleted by retention before the peer read them: a cursor below it resyncs"}
+              floorSeq: {type: integer, format: int64, description: "The lowest cursor the peer may still send: rows up to it were deleted by retention"}
               updatedAt: {type: string, format: date-time}
     ReplicationKey:
       type: object

@@ -28,6 +28,15 @@ func replicationKey(t *testing.T, base, peer string) string {
 	return k.Secret
 }
 
+// follow starts the peer's cursor in a repository's feed with a snapshot, and returns the snapshot's head: the
+// cursor to follow the feed from.
+func follow(t *testing.T, base, key, repo string) int64 {
+	t.Helper()
+	var snap struct{ Head int64 }
+	mustDo(t, 200, "GET", base+"/api/replication/v1/repositories/"+repo+"/snapshot", "", bearerOf(key)).json(t, &snap)
+	return snap.Head
+}
+
 // waitFeed follows a repository's feed from after until an event of the type at the path turns up, returning its
 // seq and the cursor to follow on from. A peer's cursor never goes backwards: the next call goes on from there.
 func waitFeed(t *testing.T, base, key, repo string, after int64, typ, path string) (int64, int64) {
@@ -73,6 +82,7 @@ func TestReplicationAuthMatrix(t *testing.T) {
 	var art struct{ Digest string }
 	mustDo(t, 200, "GET", a+"/api/v1/repositories/priv/artifact?path=f.txt", "", admin).json(t, &art)
 	key := replicationKey(t, a, "dr")
+	head := follow(t, a, key, "priv")
 	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"plain","password":"`+userPW+`","admin":true}`, admin)
 	adminKey := newKey(t, a, "plain")
 
@@ -103,7 +113,11 @@ func TestReplicationAuthMatrix(t *testing.T) {
 				t.Errorf("GET %s with %s: %d, want 401", path, name, r.code)
 			}
 		}
-		granted := do(t, "GET", a+strings.ReplaceAll(path, "{name}", "priv"), nil, bearerOf(key))
+		grantedPath := strings.ReplaceAll(path, "{name}", "priv")
+		if strings.HasSuffix(grantedPath, "/feed") {
+			grantedPath += fmt.Sprintf("?after=%d", head)
+		}
+		granted := do(t, "GET", a+grantedPath, nil, bearerOf(key))
 		switch {
 		case pattern == "/api/replication/":
 			if granted.code != 404 {
@@ -238,9 +252,10 @@ func TestReplicationSequencerLeader(t *testing.T) {
 	}
 
 	key := replicationKey(t, a, "dr")
+	start := follow(t, b, key, "libs")
 	mustDo(t, 201, "PUT", a+"/generic/libs/one.txt", "1", admin)
 	mustDo(t, 201, "PUT", b+"/generic/libs/two.txt", "2", admin)
-	s1, cursor := waitFeed(t, b, key, "libs", 0, "artifact.put", "one.txt")
+	s1, cursor := waitFeed(t, b, key, "libs", start, "artifact.put", "one.txt")
 	s2, cursor := waitFeed(t, a, key, "libs", cursor, "artifact.put", "two.txt")
 	if s2 <= s1 {
 		t.Errorf("two.txt at seq %d, one.txt at %d: want commit order", s2, s1)
@@ -254,6 +269,4 @@ func TestReplicationSequencerLeader(t *testing.T) {
 			t.Errorf("%s differs between nodes:\n%s\n%s", p, fa, fb)
 		}
 	}
-	// A cursor that goes backwards means the peer lost its state: it resyncs from a snapshot.
-	mustDo(t, 410, "GET", a+"/api/replication/v1/repositories/libs/feed?after=0", "", bearerOf(key))
 }

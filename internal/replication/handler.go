@@ -39,12 +39,15 @@ const (
 
 // Error codes of the replication API, in the code field of an error body.
 const (
-	// CodeCursorExpired: rows after the cursor were deleted by retention before the peer read them (or the cursor
-	// went backwards). The peer resyncs from a snapshot.
+	// CodeCursorExpired: rows after the cursor were deleted by retention before this cursor read them. The peer
+	// resyncs from a snapshot.
 	CodeCursorExpired = "cursor_expired"
 	// CodeCursorAhead: the cursor is past the feed's head: the peer's cursor is from another feed, or this feed
 	// was restored from an older backup. The peer marks the repository diverged.
 	CodeCursorAhead = "cursor_ahead"
+	// CodeSnapshotRequired: the peer has no cursor in the repository's feed: it never started one with a snapshot,
+	// or lost the repository since (its grant ended, or the peer was deleted). The peer starts with a snapshot.
+	CodeSnapshotRequired = "snapshot_required"
 	// CodeNotFound: no such repository granted to the peer, or no artifact at the path.
 	CodeNotFound = "not_found"
 )
@@ -296,10 +299,19 @@ type grantedRepo struct {
 	RepositoryRef
 }
 
-// grantedWhere selects the live repositories that grant the peer named $1.
-const grantedWhere = `r.kind = 'local' AND r.replication_home IS NULL
+// grants is true for a repository r that grants the peer named by the expression peer: a local repository at its
+// home with replication enabled and the peer in local.replication.peers.
+func grants(peer string) string {
+	return `r.kind = 'local' AND r.replication_home IS NULL
 	AND r.config #>> '{local,replication,enabled}' = 'true'
-	AND coalesce(r.config #> '{local,replication,peers}', '[]'::jsonb) ? $1`
+	AND coalesce(r.config #> '{local,replication,peers}', '[]'::jsonb) ? ` + peer
+}
+
+// grantedWhere selects the live repositories that grant the peer named $1; grantsPeer those that grant peer p.
+var (
+	grantedWhere = grants("$1")
+	grantsPeer   = grants("p.name")
+)
 
 // resolve finds the repository a request names, if the peer may read it: the live repository of that name that
 // grants the peer (and has the uid asked for, if one is), or else a deleted repository of that name whose remaining
@@ -461,7 +473,10 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	page := FeedPage{Repository: g.RepositoryRef, After: after, Events: []Event{}}
-	var acked, expired int64
+	var (
+		acked, floor int64
+		hasCursor    bool
+	)
 	err = s.readOnly(r.Context(), func(tx pgx.Tx) error {
 		var st feedState
 		if err := tx.QueryRow(r.Context(), "SELECT feed_id::text, epoch, last_seq FROM replication_feed_state").
@@ -470,12 +485,13 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		c.state = st
 		page.FeedHeader = st.header()
-		if err := tx.QueryRow(r.Context(), `SELECT acked_seq, expired_seq FROM replication_peer_cursors
-			WHERE peer_id = $1 AND repository_uid = $2`, c.key.peerID, g.UID).Scan(&acked, &expired); err != nil &&
-			!errors.Is(err, pgx.ErrNoRows) {
+		err := tx.QueryRow(r.Context(), `SELECT acked_seq, floor_seq FROM replication_peer_cursors
+			WHERE peer_id = $1 AND repository_uid = $2`, c.key.peerID, g.UID).Scan(&acked, &floor)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if after > st.Head || after < expired || after < acked {
+		hasCursor = err == nil
+		if after > st.Head || !hasCursor || after < floor {
 			return nil
 		}
 		rows, err := tx.Query(r.Context(), `SELECT seq, type, path, coalesce(digest, ''), size, created_at
@@ -512,31 +528,44 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		s.fail(w, c, http.StatusConflict, CodeCursorAhead, fmt.Sprintf(
 			"cursor %d is past this feed's head %d: it belongs to another feed, or this one was restored from a backup", after, h.Head))
 		return
-	case after < expired:
-		s.fail(w, c, http.StatusGone, CodeCursorExpired, fmt.Sprintf(
-			"changes after %d were deleted by retention before this peer read them (up to %d); resync from a snapshot", after, expired))
+	case !hasCursor:
+		s.fail(w, c, http.StatusGone, CodeSnapshotRequired, fmt.Sprintf(
+			"peer %s has no cursor in this repository's feed (it never started one, or lost the repository since): "+
+				"start with a snapshot", c.key.Peer))
 		return
-	case after < acked:
+	case after < floor:
 		s.fail(w, c, http.StatusGone, CodeCursorExpired, fmt.Sprintf(
-			"cursor %d is below the %d this peer reported before, and the changes between may be gone; resync from a snapshot", after, acked))
+			"changes after %d were deleted (up to %d) before this cursor read them; resync from a snapshot", after, floor))
 		return
 	}
-	if after != acked {
+	if after > acked {
 		s.ack(r.Context(), c.key.peerID, g.UID, after)
 	}
 	httpx.JSON(w, http.StatusOK, page)
 }
 
-// ack records how far a peer has read a repository's feed: every row up to after is applied there.
+// ack records how far a peer has read a repository's feed: every row up to after is applied there. It only moves a
+// cursor up, and never creates one: a cursor removed meanwhile (the grant ended) stays removed.
 func (s *Service) ack(ctx context.Context, peerID int64, uid string, after int64) {
 	ctx, cancel := bg(ctx)
 	defer cancel()
-	if _, err := s.pool.Exec(ctx, `INSERT INTO replication_peer_cursors (peer_id, repository_uid, acked_seq)
-		VALUES ($1, $2, $3) ON CONFLICT (peer_id, repository_uid) DO UPDATE
-		SET acked_seq = excluded.acked_seq, updated_at = now()
-		WHERE replication_peer_cursors.acked_seq <> excluded.acked_seq`, peerID, uid, after); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE replication_peer_cursors SET acked_seq = $3, updated_at = now()
+		WHERE peer_id = $1 AND repository_uid = $2 AND acked_seq < $3`, peerID, uid, after); err != nil {
 		s.log.Warn("replication: record a peer's cursor", "err", err)
 	}
+}
+
+// startCursor gives the peer a cursor in the repository's feed, at the head, if it has none: a snapshot starts
+// here, and the snapshot's head (read after this) is at or above it. It is created only while the repository grants
+// the peer: the repository row is share-locked, so a change that ends the grant either commits first (and no cursor
+// is made) or waits for this one (and removes it).
+func (s *Service) startCursor(ctx context.Context, c *call, g *grantedRepo) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO replication_peer_cursors (peer_id, repository_uid, acked_seq, floor_seq)
+		SELECT $2, r.uid, st.last_seq, st.last_seq FROM repositories r, replication_feed_state st
+		WHERE r.id = $3 AND `+grantedWhere+`
+		FOR SHARE OF r
+		ON CONFLICT (peer_id, repository_uid) DO NOTHING`, c.key.Peer, c.key.peerID, g.ID)
+	return err
 }
 
 // recordColumns select a Record from artifacts a, with its properties.
@@ -613,6 +642,12 @@ func (s *Service) snapshot(w http.ResponseWriter, r *http.Request, c *call) {
 	if after == "" {
 		s.audit(r.Context(), audit.Entry{Actor: "peer:" + c.key.Peer, Action: "replication.snapshot", Target: g.Name,
 			IP: s.opts.ClientIP(r), Success: true, Details: map[string]any{"key": c.key.ID}})
+	}
+	// The cursor first: it holds the feed's rows from here on for the peer, who follows the feed from this
+	// snapshot's head once it has every page.
+	if err := s.startCursor(r.Context(), c, g); err != nil {
+		httpx.Error(w, s.log, err)
+		return
 	}
 	page := SnapshotPage{Repository: g.RepositoryRef, After: after, Next: after, Records: []*Record{}}
 	err = s.readOnly(r.Context(), func(tx pgx.Tx) error {
