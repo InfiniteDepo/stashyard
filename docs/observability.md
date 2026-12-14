@@ -231,6 +231,7 @@ aggregate them with `max`.
 | `stashyard_replication_replica_state` | gauge | `peer`, `repository`, `state` (`backfill`, `live`, `stalled`, `diverged`, `paused`): 1 for the replica's state |
 | `stashyard_replication_peer_last_contact_seconds` | gauge | `peer`: seconds since the home last answered the puller |
 | `stashyard_replication_home_nodes_without_feed` | gauge | `peer`: nodes of the home whose build does not write the feed, as the home last reported; changes they commit never reach the replica |
+| `stashyard_replication_nodes_without_replica` | gauge | live nodes of this site whose build does not know replicas: they accept writes to replicas, which the reconcile later moves to the trash (reported while the site has replicas) |
 | `stashyard_replication_applied_total` | counter | `result` (`applied`, `deleted`, `unchanged`, `parked`: a hold or release at the replica kept the change as divergence, `failed`): changes the puller converged |
 | `stashyard_replication_bytes_total` | counter | blob bytes the puller downloaded from homes |
 | `stashyard_replication_digest_mismatch_total` | counter | blobs whose content did not match the digest and size the home named; never stored |
@@ -240,7 +241,8 @@ aggregate them with `max`.
 Alert on `max by (peer, repository) (stashyard_replication_lag_seconds) > 600`, on
 `max by (peer, repository) (stashyard_replication_replica_state{state=~"stalled|diverged"}) == 1`, on
 `max by (peer) (stashyard_replication_peer_last_contact_seconds) > 300`, on
-`max by (peer) (stashyard_replication_home_nodes_without_feed) > 0`, and on any increase of
+`max by (peer) (stashyard_replication_home_nodes_without_feed) > 0`, on
+`max(stashyard_replication_nodes_without_replica) > 0`, and on any increase of
 `stashyard_replication_digest_mismatch_total`, `stashyard_replication_resyncs_total` or
 `stashyard_replication_link_key_failures_total`.
 

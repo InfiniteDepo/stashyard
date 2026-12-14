@@ -25,6 +25,9 @@ var (
 	descHomeOldNodes = prometheus.NewDesc("stashyard_replication_home_nodes_without_feed",
 		"Nodes of a home site whose build does not write the replication feed, as the home last reported, by peer.",
 		[]string{"peer"}, nil)
+	descLocalOldNodes = prometheus.NewDesc("stashyard_replication_nodes_without_replica",
+		"Live nodes of this site whose build does not know replica repositories (they accept writes to replicas), "+
+			"counted by the node that runs the puller while this site has replicas.", nil, nil)
 )
 
 // setGauge records a replica's state and lag for the gauges.
@@ -41,7 +44,7 @@ func (s *Service) PullCollector() prometheus.Collector { return pullCollector{s}
 type pullCollector struct{ s *Service }
 
 func (c pullCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{descLagSeconds, descLagEvents, descReplicaState, descPeerContact, descHomeOldNodes} {
+	for _, d := range []*prometheus.Desc{descLagSeconds, descLagEvents, descReplicaState, descPeerContact, descHomeOldNodes, descLocalOldNodes} {
 		ch <- d
 	}
 }
@@ -68,5 +71,8 @@ func (c pullCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for peer, n := range p.oldNodes {
 		ch <- prometheus.MustNewConstMetric(descHomeOldNodes, prometheus.GaugeValue, float64(n), peer)
+	}
+	if len(p.gauges) > 0 {
+		ch <- prometheus.MustNewConstMetric(descLocalOldNodes, prometheus.GaugeValue, float64(p.localOld))
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/system"
 )
 
 // pullerLock is held by the node that runs the puller: one node pulls every replica of the site.
@@ -70,6 +71,8 @@ type puller struct {
 	infoAt    map[int64]time.Time
 	selfName  map[int64]string // the name each home knows this site by (Info.Peer), by peer id
 	oldNodes  map[string]int   // each home's nodes without the feed, by peer name
+	localOld  int              // this site's live nodes that do not know replicas
+	localAt   time.Time        // when localOld was counted
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
 }
@@ -241,7 +244,14 @@ func (s *Service) PullOnce(ctx context.Context) (busy bool, err error) {
 			delete(p.reconcile, id)
 		}
 	}
+	due := len(rows) > 0 && time.Since(p.localAt) >= infoInterval
+	if due {
+		p.localAt = time.Now()
+	}
 	p.mu.Unlock()
+	if due {
+		s.checkSite(ctx)
+	}
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return false, nil
@@ -250,6 +260,23 @@ func (s *Service) PullOnce(ctx context.Context) (busy bool, err error) {
 		busy = busy || more
 	}
 	return busy, nil
+}
+
+// checkSite counts this site's live nodes that do not know replicas, for the gauge, and logs them: they accept writes
+// to replicas (a rolling upgrade from an earlier release, or a node of one started afterwards).
+func (s *Service) checkSite(ctx context.Context) {
+	old, err := system.NodesWithout(ctx, s.pool, system.FeatureReplica)
+	if err != nil {
+		s.log.Warn("replication: could not list the nodes that do not know replicas", "err", err)
+		return
+	}
+	s.pull.mu.Lock()
+	s.pull.localOld = len(old)
+	s.pull.mu.Unlock()
+	if len(old) > 0 {
+		s.log.Error("replication: nodes of an earlier release serve, which do not know replicas and accept writes to "+
+			"them; finish the upgrade", "nodes", strings.Join(old, ", "))
+	}
 }
 
 // step pulls one replica once, if it is due, and records the outcome.

@@ -40,7 +40,8 @@ func exported(t *testing.T) map[string]bool {
 // packages' tests check against docs/observability.md (internal/rewrap: the secrets collector; internal/replication:
 // the puller's gauges). Importing those packages here would be an import cycle.
 var otherPackages = []string{"stashyard_secrets_", "stashyard_replication_lag_", "stashyard_replication_replica_state",
-	"stashyard_replication_peer_last_contact_seconds", "stashyard_replication_home_nodes_without_feed"}
+	"stashyard_replication_peer_last_contact_seconds", "stashyard_replication_home_nodes_without_feed",
+	"stashyard_replication_nodes_without_replica"}
 
 // TestObservabilityDocumentsEveryMetric: docs/observability.md lists every exported Stashyard metric, in a table
 // row of its own, and lists no metric that is not exported.

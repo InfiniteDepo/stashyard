@@ -2588,6 +2588,7 @@ components:
         reconciledAt: {type: string, format: date-time}
         lastError: {type: string}
         homeWarning: {type: string, description: "What the replica found wrong at its home, such as nodes that do not write the feed"}
+        siteWarning: {type: string, description: "What is wrong at this site, such as nodes of an earlier release that do not know replicas (they would accept writes to them)"}
         divergence:
           type: array
           items:

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/system"
 )
 
 // Replica states (replication_replicas.state).
@@ -56,6 +58,11 @@ func (s *Service) replicaChanged(ctx context.Context, tx pgx.Tx, id int64, old, 
 			"is not supported yet: delete and create the repository to make it a home", httpx.ErrConflict, cur.Name,
 			old.Local.Replica.Peer)
 	}
+	if old == nil || !old.IsReplica() {
+		if err := allNodesKnowReplicas(ctx, tx); err != nil {
+			return err
+		}
+	}
 	rc := cur.Local.Replica
 	tag, err := tx.Exec(ctx, `UPDATE repositories r SET replication_home = p.id FROM replication_peers p
 		WHERE r.id = $1 AND p.name = $2`, id, rc.Peer)
@@ -92,6 +99,21 @@ func (s *Service) replicaChanged(ctx context.Context, tx pgx.Tx, id int64, old, 
 	return err
 }
 
+// allNodesKnowReplicas refuses to make a repository a replica while a live node runs a build that does not know
+// replicas (a rolling upgrade from an earlier release): that node would accept writes to it, which the reconcile
+// would then move to the trash, and its updates of the repository would drop local.replica, making it writable.
+func allNodesKnowReplicas(ctx context.Context, tx pgx.Tx) error {
+	old, err := system.NodesWithout(ctx, tx, system.FeatureReplica)
+	if err != nil {
+		return err
+	}
+	if len(old) > 0 {
+		return fmt.Errorf("%w: a repository cannot become a replica while nodes of an earlier release serve: %s; "+
+			"finish the upgrade first", httpx.ErrConflict, strings.Join(old, ", "))
+	}
+	return nil
+}
+
 // ReplicaStatus is where a replica's pull stands.
 type ReplicaStatus struct {
 	Repository     string `json:"repository"`
@@ -118,6 +140,9 @@ type ReplicaStatus struct {
 	LastError     string     `json:"lastError,omitempty"`
 	// HomeWarning is what the replica found wrong at its home, such as nodes whose build does not write the feed.
 	HomeWarning string `json:"homeWarning,omitempty"`
+	// SiteWarning is what is wrong at this site, such as live nodes whose build does not know replicas (they would
+	// accept writes to the replica).
+	SiteWarning string `json:"siteWarning,omitempty"`
 	// Divergence lists the changes not applied because they conflict with the replica's own state (open ones).
 	Divergence []Divergence `json:"divergence"`
 	UpdatedAt  time.Time    `json:"updatedAt"`
@@ -192,6 +217,19 @@ func (s *Service) replicaStatus(ctx context.Context, where, name string) ([]*Rep
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(out) > 0 {
+		old, err := system.NodesWithout(ctx, s.pool, system.FeatureReplica)
+		if err != nil {
+			return nil, err
+		}
+		if len(old) > 0 {
+			w := "nodes of an earlier release serve, which do not know replicas and would accept writes to them: " +
+				strings.Join(old, ", ") + "; finish the upgrade"
+			for _, st := range out {
+				st.SiteWarning = w
+			}
+		}
 	}
 	for i, id := range ids {
 		drows, err := s.pool.Query(ctx, `SELECT id, path, reason, home_seq, coalesce(home_digest, ''),

@@ -36,7 +36,7 @@ func TestObservabilityDocumentsPullMetrics(t *testing.T) {
 			t.Errorf("%s is exported but has no row in docs/observability.md", m[1])
 		}
 	}
-	if n != 5 {
+	if n != 6 {
 		t.Errorf("the puller describes %d gauges; update otherPackages in internal/metrics/docs_test.go too", n)
 	}
 }
