@@ -52,6 +52,7 @@ go.work.sum
 
 # Vulnerability scan reports (make vulncheck, make pip-audit)
 /govulncheck.json
+/govulncheck-provider.json
 /pip-audit-*.json
 
 # Helm chart packaged by the release (.goreleaser.yaml)

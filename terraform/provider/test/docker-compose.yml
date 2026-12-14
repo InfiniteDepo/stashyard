@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The stack the provider's acceptance tests (TF_ACC=1) run against: PostgreSQL and one Stashyard node built from this
+# checkout, with filesystem storage in a tmpfs. scripts/acc.sh starts it under its own project name, on a host port
+# of its own (STASHYARD_TF_PORT, default 18480), and always removes it with its volumes. Local test values only: the
+# admin password, bootstrap token and secrets key below are not secrets.
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+    environment:
+      POSTGRES_USER: stashyard
+      POSTGRES_PASSWORD: stashyard
+      POSTGRES_DB: stashyard
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stashyard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  stashyard:
+    build:
+      context: ../../..
+    image: stashyard:tfacc
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/stashyard", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+    environment:
+      STASHYARD_LOG_FORMAT: json
+      STASHYARD_DATABASE_URL: postgres://stashyard:stashyard@postgres:5432/stashyard?sslmode=disable
+      STASHYARD_STORAGE_TYPE: filesystem
+      STASHYARD_STORAGE_PATH: /data
+      STASHYARD_PUBLIC_URL: http://localhost:${STASHYARD_TF_PORT:-18480}
+      STASHYARD_ADMIN_PASSWORD: local-dev-password
+      STASHYARD_BOOTSTRAP_TOKEN: local-dev-token
+      STASHYARD_SECRETS_KEY: bG9jYWwtb25seS1kZXYta2V5LWRvLW5vdC11c2UhISE=
+      # No advisory downloads or image scans: the tests stay off the network.
+      STASHYARD_OSV_URL: ""
+      STASHYARD_TRIVY_PATH: ""
+      STASHYARD_SHUTDOWN_TIMEOUT: 5s
+    tmpfs:
+      - /data:mode=1777
+    ports:
+      - "127.0.0.1:${STASHYARD_TF_PORT:-18480}:8080"

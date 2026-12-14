@@ -1,0 +1,51 @@
+---
+page_title: "Provider: Stashyard"
+description: |-
+  Manage a Stashyard artifact repository server: repositories, users, groups, permission targets, API keys, webhooks, keyless CI trust rules, vulnerability exceptions and run-time settings.
+---
+
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+# Stashyard Provider
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile "examples/provider/provider.tf" }}
+
+## Installation
+
+Until the provider is published to the Terraform and OpenTofu registries, each release (tag `provider/vX.Y.Z`)
+attaches the provider zips, `SHA256SUMS` and its GPG signature to the GitHub release. Install it from a mirror:
+put the zips in a directory laid out as `<dir>/registry.terraform.io/infinitedepo/stashyard/` (a filesystem
+mirror), or upload them to a Stashyard Terraform repository, which serves them as a network mirror, and point the
+CLI configuration at it:
+
+```hcl
+provider_installation {
+  network_mirror {
+    url     = "https://registry.example.org/terraform/tf/providers/"
+    include = ["registry.terraform.io/infinitedepo/stashyard"]
+  }
+  direct {
+    exclude = ["registry.terraform.io/infinitedepo/stashyard"]
+  }
+}
+```
+
+OpenTofu reads the same block; use `registry.opentofu.org/infinitedepo/stashyard` as the address there.
+
+## Retries and errors
+
+Requests answered with `429` (a rate limit) are retried with a backoff that honours `Retry-After`, up to
+`max_retries` times. Answers `503` (a database failover) are retried for reads, updates and deletes but not for
+creates: the server can answer `503` after the object was saved, so a create that fails this way may have
+happened. Run `terraform apply` again; if it reports that the object exists, import it. Server errors carry no internal details: their message includes the
+request ID (also in the `X-Request-Id` header) to look up in the server log.
+
+## Not covered yet
+
+- Sign-in providers (SAML, OIDC, LDAP, GitHub) are node configuration, with no admin API to manage them.
+- SCIM tokens and group links come with SCIM provisioning on the server.
+
+{{ .SchemaMarkdown | trimspace }}

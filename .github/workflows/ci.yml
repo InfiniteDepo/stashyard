@@ -111,6 +111,117 @@ jobs:
           name: coverage
           path: coverage.out
 
+  provider:
+    # The Terraform and OpenTofu provider, a Go module of its own (terraform/provider): tidy, vet, golangci-lint and
+    # unit tests, then the generated files (API models from api/openapi.yaml, docs from the schema and examples)
+    # regenerated and compared, so a change to the spec or a schema comes with them.
+    name: Terraform provider (lint, unit tests, generated files)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform/provider
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: terraform/provider/go.mod
+          cache-dependency-path: terraform/provider/go.sum
+      - name: go mod tidy
+        run: go mod tidy -diff
+      - name: go vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+          working-directory: terraform/provider
+          args: --config ../../.golangci.yml
+      - name: go test -race (unit tests; the acceptance tests need TF_ACC, see provider-acceptance)
+        run: go test -race -count=1 ./...
+      - name: Terraform CLI (pinned, checksum checked), for tfplugindocs and terraform fmt
+        run: |
+          scripts/install-cli.sh terraform "$RUNNER_TEMP/tf"
+          echo "$RUNNER_TEMP/tf" >> "$GITHUB_PATH"
+      - name: Examples are formatted (terraform fmt)
+        run: terraform fmt -check -recursive -diff examples
+      - name: Generated files are current (scripts/generate.sh, then git diff)
+        env:
+          CHECKPOINT_DISABLE: "1"
+        run: |
+          scripts/generate.sh
+          if [ -n "$(git status --porcelain -- .)" ]; then
+            git status --short -- .
+            git diff -- .
+            echo "::error::Run terraform/provider/scripts/generate.sh and commit the result."
+            exit 1
+          fi
+      - name: GoReleaser configuration (goreleaser check)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          workdir: terraform/provider
+          args: check
+
+  provider-acceptance:
+    # Every resource created, changed, imported and destroyed by a real CLI against the compose stack of
+    # terraform/provider/test, with an empty plan checked after each apply (TF_ACC=1). Terraform and OpenTofu, each
+    # pinned with its checksum (terraform/provider/scripts/install-cli.sh).
+    name: Terraform provider acceptance (${{ matrix.cli }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cli: terraform, host: registry.terraform.io }
+          - { cli: tofu, host: registry.opentofu.org }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request's merge commit and its first parent (the base), to list what the pull request changes.
+          fetch-depth: 2
+      # The job always runs, so a required check is reported either way; its steps run only when something the
+      # provider or the server's API depends on changed (or on main).
+      - name: Changes that affect the provider
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qE '^(terraform/|api/openapi\.yaml$|internal/|cmd/|go\.(mod|sum)$|Dockerfile$|\.github/workflows/ci\.yml$|scripts/ci-docker-mirror\.sh$)' <<<"$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No change to the provider, the API or the server: acceptance tests skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Pull Docker Hub images through a mirror
+        if: steps.changes.outputs.run == 'true'
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          go-version-file: terraform/provider/go.mod
+          cache-dependency-path: terraform/provider/go.sum
+      - name: Install ${{ matrix.cli }}
+        if: steps.changes.outputs.run == 'true'
+        run: terraform/provider/scripts/install-cli.sh "${{ matrix.cli }}" "$RUNNER_TEMP/cli"
+      - name: Acceptance tests (the stack is removed with its volumes afterwards)
+        if: steps.changes.outputs.run == 'true'
+        run: terraform/provider/scripts/acc.sh
+        env:
+          STASHYARD_TF_PROJECT: tfacc-${{ matrix.cli }}
+          TF_ACC_TERRAFORM_PATH: ${{ runner.temp }}/cli/${{ matrix.cli }}
+          TF_ACC_PROVIDER_HOST: ${{ matrix.host }}
+          CHECKPOINT_DISABLE: "1"
+
   integration:
     name: Integration tests
     runs-on: ubuntu-latest

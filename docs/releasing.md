@@ -20,6 +20,11 @@ the tag and when a tag is pushed.
 
 `stashyard version` prints the version with its `v`, for example `stashyard v2026.12.0 (commit ...)`.
 
+The Terraform and OpenTofu provider (`terraform/provider`) has its own semver tags, **`provider/vX.Y.Z`** such as
+`provider/v0.1.0`, and its own workflow (`.github/workflows/provider-release.yml`); see
+[Terraform and OpenTofu provider](terraform-provider.md). Server releases ignore those tags: the changelog skips them
+(`git.ignore_tags` in `.goreleaser.yaml`), and a provider release is never marked as the repository's latest release.
+
 ## What a release publishes
 
 Each release on GitHub Releases has:
