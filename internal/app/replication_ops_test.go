@@ -240,6 +240,13 @@ func TestReplicationForcedPromotion(t *testing.T) {
 	mustDo(t, 201, "PUT", h+"/generic/files/y.txt", "y1", admin)
 	mustDo(t, 201, "PUT", r+"/generic/files/z.txt", "z1", admin)
 
+	// Cut off, the old home was fenced and unfenced twice: its own epoch (3) went past the new home's (2), which
+	// says nothing of which is the home.
+	for range 2 {
+		mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", "", admin)
+		mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin)
+	}
+
 	// The old home returns and is demoted: its writes after what the new home acknowledged are listed, path and
 	// digest, and parked.
 	pairBack(t, h, r)
@@ -249,7 +256,13 @@ func TestReplicationForcedPromotion(t *testing.T) {
 		t.Errorf("listed %d unreplicated writes, want 4 (a.txt, x.txt, k.txt, y.txt)", demoted.Unreplicated)
 	}
 	waitBody(t, h+"/generic/files/z.txt", 200, "z1")
-	waitReplica(t, h, "files", "live", func(s replicaOpsStatus) bool { return s.State == "live" && s.OpenDivergence == 4 })
+	waitReplica(t, h, "files", "live", func(s replicaOpsStatus) bool {
+		return s.State == "live" && s.OpenDivergence == 4 && s.HomeEpoch == 2
+	})
+	var newHome struct{ SupersededEpoch *int64 }
+	if mustDo(t, 200, "GET", r+"/api/v1/replication/homes/files", "", admin).json(t, &newHome); newHome.SupersededEpoch != nil {
+		t.Errorf("the new home was told it is superseded, at epoch %d", *newHome.SupersededEpoch)
+	}
 	// Parked: not overwritten with the new home's version, not deleted for being absent there.
 	for path, body := range map[string]string{"a.txt": "a2", "x.txt": "x1", "k.txt": "k2", "y.txt": "y1"} {
 		if res := mustDo(t, 200, "GET", h+"/generic/files/"+path, "", admin); string(res.body) != body {

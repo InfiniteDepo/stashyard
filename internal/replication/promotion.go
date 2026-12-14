@@ -322,8 +322,15 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 		WHERE id = $1`, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE replication_replicas x SET home_epoch = r.replication_epoch
-		FROM repositories r WHERE r.id = x.repository_id AND x.repository_id = $1`, id); err != nil {
+	// The replica follows its new home from the epoch the new home holds the repository at. This site's own epoch
+	// may be higher (fenced and unfenced while it was cut off), and is no measure of the new home's.
+	homeEpoch := int64(0)
+	if d.home != nil {
+		homeEpoch = d.home.Repository.Epoch
+	}
+	if _, err := tx.Exec(ctx, `UPDATE replication_replicas x
+		SET home_epoch = CASE WHEN $2 > 0 THEN $2 ELSE r.replication_epoch END
+		FROM repositories r WHERE r.id = x.repository_id AND x.repository_id = $1`, id, homeEpoch); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM replication_peer_cursors WHERE repository_uid = $1::uuid`, uid)
