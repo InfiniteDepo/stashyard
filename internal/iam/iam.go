@@ -233,6 +233,13 @@ const (
 // TokenPrefix starts every API key secret, so a credential can be recognised as an API key.
 const TokenPrefix = "sy_"
 
+// ReplicationKeyPrefix starts every replication key secret (package replication): a peer site's credential for the
+// replication API, refused everywhere else. It differs from TokenPrefix and SCIMTokenPrefix.
+const ReplicationKeyPrefix = "syr_"
+
+// NewSecret returns a random secret with prefix and the SHA-256 hash that is stored instead of it.
+func NewSecret(prefix string) (secret string, hash []byte) { return newSecret(prefix) }
+
 // newSecret returns a random secret with prefix and the SHA-256 hash that is stored instead of it.
 func newSecret(prefix string) (secret string, hash []byte) {
 	b := make([]byte, 32)

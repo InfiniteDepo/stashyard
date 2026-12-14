@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/release"
+	"github.com/infinitedepo/stashyard/internal/replication"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
@@ -66,6 +67,8 @@ type Deps struct {
 	Exports *export.Service
 	// Webhooks stores webhooks and their delivery logs; nil leaves out their endpoints.
 	Webhooks *webhook.Service
+	// Replication stores replication peers and keys and reports the feed; nil leaves out its endpoints.
+	Replication *replication.Service
 	// Apply applies a declarative configuration document (config as code).
 	Apply func(ctx context.Context, doc []byte, actor string) (any, error)
 	// Tokens returns the current API key lifetime policy.
@@ -104,6 +107,7 @@ func Register(mux *http.ServeMux, d Deps) {
 	a.registerBuilds(mux)
 	a.registerExports(mux)
 	a.registerWebhooks(mux)
+	a.registerReplication(mux)
 	a.registerSystem(mux)
 	a.registerSettings(mux)
 	a.registerBrowse(mux)

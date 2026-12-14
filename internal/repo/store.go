@@ -35,6 +35,22 @@ type Store struct {
 	box         *secret.Box
 	cache       *cache.Cache[*Repository]
 	formatKnown func(string) bool
+	changed     ChangeHook
+}
+
+// ChangeHook sees every created, updated and deleted repository in the transaction that changes it (before the row
+// is deleted, for a delete), so what it writes commits or rolls back with the change. An error rolls the change back.
+// old is the definition before the change (nil for a create or a delete), cur the one after (nil for a delete).
+type ChangeHook func(ctx context.Context, tx pgx.Tx, id int64, old, cur *Repository) error
+
+// OnChange sets the hook that sees every repository change (the replication feed). Call it before serving.
+func (s *Store) OnChange(h ChangeHook) { s.changed = h }
+
+func (s *Store) hook(ctx context.Context, tx pgx.Tx, id int64, old, cur *Repository) error {
+	if s.changed == nil {
+		return nil
+	}
+	return s.changed(ctx, tx, id, old, cur)
 }
 
 // NewStore returns a Store. formatKnown reports whether a format is registered. If bus is non-nil, the store's
@@ -184,6 +200,9 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 		if err := s.writeMembers(ctx, tx, r); err != nil {
 			return err
 		}
+		if err := s.hook(ctx, tx, r.ID, nil, r); err != nil {
+			return err
+		}
 		return notify.Publish(ctx, tx, Topic, r.Name)
 	})
 	if err != nil {
@@ -197,11 +216,13 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Repository, error) {
 	r.Name = name
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		cur, err := s.load(ctx, tx, name)
-		if err != nil {
+		// Lock the row before reading it: the definition read is the one this update replaces (the change hook
+		// compares them).
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM repositories WHERE name = $1 FOR UPDATE", name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "SELECT 1 FROM repositories WHERE id = $1 FOR UPDATE", cur.ID); err != nil {
+		cur, err := s.load(ctx, tx, name)
+		if err != nil {
 			return err
 		}
 		if r.Format == "" {
@@ -241,6 +262,9 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 			return err
 		}
 		if err := s.writeMembers(ctx, tx, r); err != nil {
+			return err
+		}
+		if err := s.hook(ctx, tx, r.ID, cur, r); err != nil {
 			return err
 		}
 		return notify.Publish(ctx, tx, Topic, name)
@@ -283,6 +307,9 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		if inRelease {
 			return fmt.Errorf("%w: delete the releases of %s, and the releases and builds naming its artifacts, first",
 				ErrInRelease, name)
+		}
+		if err := s.hook(ctx, tx, id, nil, nil); err != nil {
+			return err
 		}
 		tag, err := tx.Exec(ctx, "DELETE FROM repositories WHERE id = $1", id)
 		if isForeignKeyViolation(err) {

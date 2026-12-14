@@ -96,8 +96,8 @@ func (e *env) repos(box *secret.Box) *repo.Store {
 }
 
 // newEnv stores secrets of every kind, sealed with box: remote passwords and export credentials in repository
-// definitions, webhook secrets, identity provider tokens, an apk signing key and a Composer GitHub token, and one
-// value in the format from before key IDs.
+// definitions, webhook secrets, identity provider tokens, replication peer keys, an apk signing key and a Composer
+// GitHub token, and one value in the format from before key IDs.
 func newEnv(t *testing.T, key string, remotes int) *env {
 	t.Helper()
 	box := newBox(t, secret.Keys{Current: key})
@@ -161,6 +161,22 @@ func newEnv(t *testing.T, key string, remotes int) *env {
 			t.Fatal(err)
 		}
 		e.plain[fmt.Sprintf("user user-%d: oidc:example token", i)] = fmt.Sprintf("refresh-%d", i)
+	}
+
+	for i, peer := range []string{"site-b", "site-c"} {
+		key, _ := box.Seal("replication-key-" + peer)
+		link, _ := box.Seal("link-key-" + peer)
+		if i == 1 {
+			link = "" // paired without a link key yet: nothing to rewrap there
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO replication_peers (name, sealed_key, sealed_link_key)
+			VALUES ($1, $2, nullif($3, ''))`, peer, key, link); err != nil {
+			t.Fatal(err)
+		}
+		e.plain["replication peer "+peer+": key"] = "replication-key-" + peer
+		if link != "" {
+			e.plain["replication peer "+peer+": link key"] = "link-key-" + peer
+		}
 	}
 
 	for _, f := range []struct {

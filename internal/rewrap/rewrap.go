@@ -3,7 +3,8 @@
 // Package rewrap finds every secret stored sealed with the secrets key (secret.Box) and moves those sealed with a
 // previous master key to the current one, for master key rotation (docs/how-to/rotate-master-key.md). The stored
 // secrets are upstream passwords and export target credentials in repository definitions, webhook secrets,
-// identity provider tokens, and files formats store sealed (format.Sealer), such as apk signing keys.
+// identity provider tokens, replication peer keys, and files formats store sealed (format.Sealer), such as apk
+// signing keys.
 //
 // Re-wrapping is idempotent and resumable: a value already on the current key is left alone, and each batch commits
 // on its own, so a run that stops can simply be started again. It is safe while nodes serve traffic: a value is

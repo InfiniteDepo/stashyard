@@ -92,6 +92,7 @@ nav:
       - Rotate the master key: how-to/rotate-master-key.md
       - Observability: observability.md
       - High availability: ha.md
+      - Replication (preview): replication.md
       - Performance: performance.md
   - Formats:
       - Generic files: formats/generic.md
@@ -146,5 +147,6 @@ nav:
           - adr/0015-container-registry.md
           - adr/0016-export-outbox.md
           - adr/0017-build-info-and-promotion.md
+          - adr/0018-cross-site-replication.md
           - adr/0019-scim-provisioning.md
           - adr/0000-template.md

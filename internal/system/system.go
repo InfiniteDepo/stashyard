@@ -25,6 +25,35 @@ const staleAfter = 3 * HeartbeatInterval
 // forgetAfter is when a down node's row is removed.
 const forgetAfter = 24 * time.Hour
 
+// Features are what this build supports that every node must support before it is used, recorded with each
+// heartbeat (nodes.features): FeatureReplication writes the replication feed (ADR 0018).
+var Features = []string{FeatureReplication}
+
+// FeatureReplication means the node writes every change of a replicated repository to the replication feed.
+const FeatureReplication = "replication"
+
+// build identifies this node's build in nodes.features_build: a node of another build that takes over the row
+// changes version or commit, and the features recorded no longer count.
+func build() string { return buildinfo.Version + " " + buildinfo.Commit }
+
+// Querier runs a query (a pool, a connection or a transaction).
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// NodesWithout lists the live nodes (a heartbeat within the last 30 seconds) whose build does not support feature,
+// as "id (version)": nodes of an earlier release during a rolling upgrade.
+func NodesWithout(ctx context.Context, q Querier, feature string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT id || ' (' || version || ')' FROM nodes
+		WHERE last_seen > now() - make_interval(secs => $1)
+		  AND NOT ($2 = ANY (features) AND features_build = version || ' ' || commit)
+		ORDER BY id`, staleAfter.Seconds(), feature)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // Heartbeat registers the node and refreshes its row until ctx ends, then removes the row so a clean shutdown does
 // not show the node as down.
 func Heartbeat(ctx context.Context, pool *pgxpool.Pool, nodeID string, log *slog.Logger) {
@@ -32,10 +61,12 @@ func Heartbeat(ctx context.Context, pool *pgxpool.Pool, nodeID string, log *slog
 	beat := func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, err := pool.Exec(c, `INSERT INTO nodes (id, version, commit, started_at) VALUES ($1, $2, $3, $4)
+		_, err := pool.Exec(c, `INSERT INTO nodes (id, version, commit, started_at, features, features_build)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (id) DO UPDATE SET version = excluded.version, commit = excluded.commit,
-				started_at = excluded.started_at, last_seen = now()`,
-			nodeID, buildinfo.Version, buildinfo.Commit, started)
+				started_at = excluded.started_at, last_seen = now(), features = excluded.features,
+				features_build = excluded.features_build`,
+			nodeID, buildinfo.Version, buildinfo.Commit, started, Features, build())
 		if err == nil {
 			_, err = pool.Exec(c, "DELETE FROM nodes WHERE last_seen < now() - make_interval(secs => $1)",
 				forgetAfter.Seconds())

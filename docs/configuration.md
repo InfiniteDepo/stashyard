@@ -143,6 +143,9 @@ webhooks:                         # deliveries of repository events to webhooks 
   allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks global webhooks may reach
   repositoryAllowedNetworks: []   # STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: the same for repository webhooks
   allowInsecureHTTP: false        # STASHYARD_WEBHOOK_ALLOW_INSECURE_HTTP: allow http:// outside the allowed networks
+replication:                      # cross-site replication, home side (docs/replication.md)
+  feedRetention: 168h             # STASHYARD_REPLICATION_FEED_RETENTION: how long feed rows a peer has not read are kept
+                                  # (at least 1h); a peer further behind resyncs from a snapshot
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
@@ -200,10 +203,10 @@ without it. Single sign-on also needs it (login state is signed with a key deriv
 pulls (registry tokens are sealed with it), and every node must use the same key.
 
 **Master key rotation.** Every stored secret (upstream passwords, export target credentials, webhook secrets,
-identity provider tokens, apk signing keys, Composer GitHub tokens) is encrypted with its own data key, and the data
-key is encrypted with `secrets.key`, the *current* master key; the stored value records the ID of the key that
-wrapped it. `secrets.previousKeys` lists earlier master keys: they only decrypt secrets sealed with them, and new
-secrets always use `secrets.key`. `stashyard admin rewrap` re-wraps every stored data key with the current key, and
+identity provider tokens, replication peer keys, apk signing keys, Composer GitHub tokens) is encrypted with its own
+data key, and the data key is encrypted with `secrets.key`, the *current* master key; the stored value records the
+ID of the key that wrapped it. `secrets.previousKeys` lists earlier master keys: they only decrypt secrets sealed with
+them, and new secrets always use `secrets.key`. `stashyard admin rewrap` re-wraps every stored data key with the current key, and
 `stashyard_secrets_on_old_keys` counts what still needs a previous key; see
 [Rotating the master key](how-to/rotate-master-key.md). A key's ID is 8 hex digits of an HMAC keyed with the key
 (`stashyard admin key-id` prints it); nodes log the IDs of their keys at startup. A node whose configuration lacks a

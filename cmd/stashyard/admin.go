@@ -46,6 +46,12 @@ Commands (through the REST API, as the signed-in user or -token):
   scim link-group <group> -provider <p> -display-name <SCIM displayName>   Let the provider's SCIM client manage
                                   the members of an existing group
   scim unlink-group <group>
+  replication status              The replication feed, and how far each peer site has read it (docs/replication.md)
+  replication peers | get-peer <name> | delete-peer <name>   Peer sites replicating repositories homed here
+  replication create-peer <name> [-description d]
+  replication keys <peer>         A peer's replication keys
+  replication create-key <peer> [-name n] [-expires-in 90d]   A key for the peer to pull with; prints the secret once
+  replication revoke-key <peer> <id>
   audit [-actor <a>] [-action <a>] [-since <RFC3339>] [-format json|csv|jsonl]
   vuln status                     Advisory feeds, database generation and the global policy
   vuln refresh                    Refresh the advisory feeds now
@@ -131,16 +137,16 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		email         = fs.String("email", "", "users create: email address")
 		members       = fs.String("members", "", "groups put: comma-separated usernames")
 		externalNames = fs.String("external-names", "", "groups put: comma-separated SSO group names or ids")
-		description   = fs.String("description", "", "groups put: description")
+		description   = fs.String("description", "", "groups put, replication create-peer: description")
 		maxLifetime   = fs.String("token-max-lifetime", "", "groups put: maximum API key lifetime for members, e.g. 730d")
 		defLifetime   = fs.String("token-default-lifetime", "", "groups put: default API key lifetime for members, e.g. 90d")
 		file          = fs.String("f", "", "permissions put: JSON or YAML file with the permission target; vuln import: the OSV export zip, or the Trivy DB's db.tar.gz")
 		owner         = fs.String("owner", "", "tokens list: only keys of this user")
 		saName        = fs.String("service-account", "", "tokens list, tokens create: the service account whose keys to list or create")
-		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds; scim create-token: the token's name")
+		tokenName     = fs.String("name", "", "tokens create: what uses the key, e.g. ci-builds; scim create-token, replication create-key: the token's or key's name")
 		repoList      = fs.String("repositories", "", "tokens create: comma-separated repositories the key is limited to")
 		readOnly      = fs.Bool("read-only", false, "tokens create: the key can only read")
-		expiresIn     = fs.String("expires-in", "", "tokens create: lifetime, e.g. 90d; default: the server's")
+		expiresIn     = fs.String("expires-in", "", "tokens create: lifetime, e.g. 90d; default: the server's; replication create-key: lifetime, default none")
 		neverExpires  = fs.Bool("never-expires", false, "tokens create: a key that does not expire, if the policy allows it")
 		expiring      = fs.String("expiring-within", "", "tokens list: only keys expiring within this duration, e.g. 30d")
 		query         = fs.String("q", "", "tokens list: name contains")
@@ -328,6 +334,45 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			return err
 		}
 		return show("DELETE", "/api/v1/groups/"+name+"/scim", nil)
+	case "replication status":
+		return show("GET", "/api/v1/replication/status", nil)
+	case "replication peers":
+		return show("GET", "/api/v1/replication/peers", nil)
+	case "replication get-peer", "replication delete-peer", "replication keys":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		switch verb {
+		case "get-peer":
+			return show("GET", "/api/v1/replication/peers/"+name, nil)
+		case "delete-peer":
+			return show("DELETE", "/api/v1/replication/peers/"+name, nil)
+		}
+		return show("GET", "/api/v1/replication/peers/"+name+"/keys", nil)
+	case "replication create-peer":
+		if fs.NArg() != 1 {
+			return errors.New("usage: stashyard admin replication create-peer <name> [-description d]")
+		}
+		return show("POST", "/api/v1/replication/peers", map[string]string{"name": fs.Arg(0), "description": *description})
+	case "replication create-key":
+		name, err := arg()
+		if err != nil {
+			return err
+		}
+		in := map[string]any{"name": *tokenName}
+		if *expiresIn != "" {
+			if _, err := iam.ParseDuration(*expiresIn); err != nil {
+				return fmt.Errorf("-expires-in: %w", err)
+			}
+			in["expiresIn"] = *expiresIn
+		}
+		return show("POST", "/api/v1/replication/peers/"+name+"/keys", in)
+	case "replication revoke-key":
+		if fs.NArg() != 2 {
+			return errors.New("usage: stashyard admin replication revoke-key <peer> <id>")
+		}
+		return show("DELETE", "/api/v1/replication/peers/"+url.PathEscape(fs.Arg(0))+"/keys/"+url.PathEscape(fs.Arg(1)), nil)
 	case "tokens list":
 		if *saName != "" {
 			if *owner != "" || *expiring != "" || *query != "" {

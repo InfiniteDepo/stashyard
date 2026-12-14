@@ -28,8 +28,8 @@ type value struct {
 	sealed string
 	err    error // the value could not be read (a sealed file whose blob is unreadable)
 
-	id     int64    // its row: repositories.id, webhooks.id or idp_refresh_tokens.user_id
-	path   []string // in repositories.config
+	id     int64    // its row: repositories.id, webhooks.id, idp_refresh_tokens.user_id or replication_peers.id
+	path   []string // in repositories.config; the column, for replication peers
 	repo   string   // the repository's name (repository credentials and sealed files)
 	repoID int64    // sealed files
 	file   format.SealedFile
@@ -59,6 +59,7 @@ func (s *Store) locations() []location {
 		{name: "webhook secrets", page: s.webhookPage, write: s.webhookWrite},
 		{name: "identity provider tokens", page: s.idpPage, write: s.idpWrite},
 		{name: "sealed repository files", page: s.filePage, write: s.fileWrite},
+		{name: "replication peer keys", page: s.peerPage, write: s.peerWrite},
 	}
 }
 
@@ -205,14 +206,69 @@ func (s *Store) idpWrite(ctx context.Context, changes []change) (int, error) {
 	return s.casWrite(ctx, changes, "UPDATE idp_refresh_tokens SET sealed = $3 WHERE user_id = $1 AND sealed = $2")
 }
 
+// peerColumns are the sealed columns of replication_peers: the key this site presents to the peer, and the link
+// key sealed values cross sites with.
+var peerColumns = map[string]string{"sealed_key": "key", "sealed_link_key": "link key"}
+
+// peerPage reads the sealed keys of replication peers, a value for each column that is set.
+func (s *Store) peerPage(ctx context.Context, after int64, limit int) ([]value, int64, bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, name, coalesce(sealed_key, ''), coalesce(sealed_link_key, '')
+		FROM replication_peers WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer rows.Close()
+	var (
+		out  []value
+		last int64
+		seen bool
+	)
+	for rows.Next() {
+		var (
+			id                 int64
+			name, key, linkKey string
+		)
+		if err := rows.Scan(&id, &name, &key, &linkKey); err != nil {
+			return nil, 0, false, err
+		}
+		last, seen = id, true
+		for _, v := range []struct{ col, sealed string }{{"sealed_key", key}, {"sealed_link_key", linkKey}} {
+			if v.sealed != "" {
+				out = append(out, value{ref: fmt.Sprintf("replication peer %s: %s", name, peerColumns[v.col]),
+					sealed: v.sealed, id: id, path: []string{v.col}})
+			}
+		}
+	}
+	return out, last, seen, rows.Err()
+}
+
+func (s *Store) peerWrite(ctx context.Context, changes []change) (int, error) {
+	return s.casWriteBy(ctx, changes, func(c change) (string, error) {
+		col := c.v.path[0]
+		if _, ok := peerColumns[col]; !ok {
+			return "", fmt.Errorf("%s: no sealed column %q", c.v.ref, col)
+		}
+		return "UPDATE replication_peers SET " + col + " = $3 WHERE id = $1 AND " + col + " = $2", nil
+	})
+}
+
 // casWrite runs update (with $1 the row, $2 the value read, $3 the new value) for each change, in one
 // transaction.
 func (s *Store) casWrite(ctx context.Context, changes []change, update string) (int, error) {
+	return s.casWriteBy(ctx, changes, func(change) (string, error) { return update, nil })
+}
+
+// casWriteBy is casWrite with the update chosen per change.
+func (s *Store) casWriteBy(ctx context.Context, changes []change, update func(change) (string, error)) (int, error) {
 	var n int
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
 		n = 0
 		for _, c := range changes {
-			tag, err := tx.Exec(ctx, update, c.v.id, c.v.sealed, c.next)
+			q, err := update(c)
+			if err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, q, c.v.id, c.v.sealed, c.next)
 			if err != nil {
 				return err
 			}

@@ -144,7 +144,10 @@ func (s *Store) changeProperties(ctx context.Context, repoID int64, path string,
 				return err
 			}
 		}
-		return nil
+		if change.Empty() {
+			return nil
+		}
+		return s.updatedInTx(ctx, tx, repoID, path)
 	})
 	return change, err
 }

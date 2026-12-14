@@ -198,6 +198,14 @@ upgrade each node behind the load balancer in turn ([VM upgrades](install/vm.md#
 replaces the nodes of a two-node stack from the latest release to the new version under steady reads and writes and
 fails on any failed request.
 
+A feature that every node must support waits for the upgrade to finish: replication
+([Replication (preview)](replication.md)) cannot be turned on for a repository while a node of an earlier release
+still sends heartbeats, since that node would leave its uploads out of the feed and drop the setting when it updates
+the repository. The refusal (409) names the nodes; turn replication on once they are upgraded. The check runs only
+when replication is turned on: a node of an earlier release started afterwards is not stopped. Finish upgrading
+every node before you turn replication on, and do not start nodes of an earlier build once it is on (a rollback
+included).
+
 ## Metrics
 
 All on `/metrics` ([Observability](observability.md)):
