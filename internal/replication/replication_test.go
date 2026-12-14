@@ -26,12 +26,14 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/storage/fs"
+	"github.com/infinitedepo/stashyard/internal/system"
 )
 
 type env struct {
@@ -1221,5 +1223,64 @@ func TestFeedIdentity(t *testing.T) {
 	if err := e.svc.CheckIdentity(ctx, e.pool); err != nil || feedID() == first ||
 		testutil.ToFloat64(metrics.ReplicationIdentityUnverified) != 0 {
 		t.Fatalf("full access again: %v, feed %s", err, feedID())
+	}
+}
+
+// Replication is turned on for a repository only once every live node writes the feed: during a rolling upgrade, a
+// node of the earlier release would leave its uploads out of the feed, and drop local.replication (which it does not
+// know) when it updates the repository.
+func TestReplicationNeedsEveryNode(t *testing.T) {
+	e := newEnv(t)
+	on := e.repo("on", true, "dr")
+	off := e.repo("off", false, "dr")
+	node := func(id, version string, features []string, build string, seen string) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, `INSERT INTO nodes (id, version, commit, started_at, last_seen, features, features_build)
+			VALUES ($1, $2, 'abc', now(), now() - $3::interval, $4, $5)
+			ON CONFLICT (id) DO UPDATE SET version = excluded.version, last_seen = excluded.last_seen,
+				features = excluded.features, features_build = excluded.features_build`,
+			id, version, seen, features, build); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enable := func() error {
+		off.Local.Replication.Enabled = true
+		_, err := e.repos.Update(ctx, "off", off)
+		off.Local.Replication.Enabled = false
+		return err
+	}
+	create := func() error {
+		_, err := e.repos.Create(ctx, &repo.Repository{Name: "fresh", Format: "generic", Kind: repo.Local,
+			Local: &repo.LocalConfig{Replication: &repo.Replication{Enabled: true}}})
+		if err == nil {
+			_ = e.repos.Delete(ctx, "fresh")
+		}
+		return err
+	}
+	node("new-node", "v2.0.0", []string{system.FeatureReplication}, "v2.0.0 abc", "0s")
+	node("old-node", "v1.9.0", []string{}, "", "0s")
+	for name, f := range map[string]func() error{"enable": enable, "create": create} {
+		if err := f(); !errors.Is(err, httpx.ErrConflict) || !strings.Contains(err.Error(), "old-node (v1.9.0)") {
+			t.Errorf("%s with a node of an earlier release: %v, want a conflict naming it", name, err)
+		}
+	}
+	// A repository already replicated can still be changed.
+	on.Description = "still replicated"
+	if _, err := e.repos.Update(ctx, "on", on); err != nil {
+		t.Errorf("updating a replicated repository: %v", err)
+	}
+	// An earlier release took over a row a newer build wrote: its features no longer count.
+	node("old-node", "v2.0.0", []string{system.FeatureReplication}, "v2.0.0 abc", "0s")
+	node("downgraded", "v1.9.0", []string{system.FeatureReplication}, "v2.0.0 abc", "0s")
+	if err := enable(); !errors.Is(err, httpx.ErrConflict) || !strings.Contains(err.Error(), "downgraded") {
+		t.Errorf("with a downgraded node: %v, want a conflict naming it", err)
+	}
+	// A node that stopped sending heartbeats does not count; with every live node on a build that replicates, it
+	// can be turned on.
+	node("downgraded", "v1.9.0", []string{}, "", "5 minutes")
+	for name, f := range map[string]func() error{"enable": enable, "create": create} {
+		if err := f(); err != nil {
+			t.Errorf("%s with every live node replicating: %v", name, err)
+		}
 	}
 }

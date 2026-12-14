@@ -23,6 +23,9 @@ repositories:
       replication: {enabled: true, peers: [dr-west]}
 ```
 
+Replication can be turned on only once every node runs a release that supports it: during a rolling upgrade from
+an earlier release, the request is refused with 409, naming the nodes still on it ([Rolling upgrades](ha.md#rolling-upgrades)).
+
 From then on every upload, overwrite, deletion, legal hold, property or metadata change, and change to the
 definition, writes a row to the replication feed in the same transaction. One node at a time, chosen by a database
 lock like the other cluster-wide work, numbers the rows in the order they commit.

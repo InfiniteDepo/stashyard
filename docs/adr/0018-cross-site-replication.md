@@ -88,6 +88,11 @@ there):
 - **No automated failover.** Promotion is manual: the home is fenced (its epoch rises and it turns read-only), then
   a replica is promoted. A replica rejects events from a lower epoch. A returning old home becomes a replica, and
   its writes after the last seq its peers read are listed as divergence for an administrator to reconcile.
+- **Rolling upgrades.** A node of an earlier release writes artifacts without the feed hook, and rewrites a
+  repository's definition without `local.replication`, which it does not know, turning replication off. Nodes
+  record what their build supports with their heartbeat, and replication cannot be turned on for a repository while
+  a live node lacks it. Once on, every node writes the feed; the replica's periodic reconcile (step b) compares
+  the replica with the home's snapshot and repairs what a missed row would leave behind.
 - **In steps.** (a) the home side: the feed, sequencer, retention, protocol and keys, with every table the later
   steps need in migration 0018; (b) the replica side: peers, the puller, applying, reconciling and status; (c)
   promotion, divergence, the portal page, a two-site test stack and the runbook.

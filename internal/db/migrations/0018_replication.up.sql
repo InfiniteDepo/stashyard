@@ -62,6 +62,14 @@ ALTER TABLE repositories
     -- When the home was fenced (made read-only) to promote a replica elsewhere.
     ADD COLUMN replication_fenced_at timestamptz;
 CREATE UNIQUE INDEX repositories_uid ON repositories (uid);
+
+-- What each node's build supports, written with its heartbeat: replication may be turned on for a repository only
+-- once every live node writes the feed. A node of an earlier release leaves features empty, and if it takes over a
+-- row a newer build wrote, it changes version or commit, so features_build no longer matches and its features do not
+-- count.
+ALTER TABLE nodes
+    ADD COLUMN features       text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN features_build text NOT NULL DEFAULT '';
 CREATE INDEX repositories_replication_home ON repositories (replication_home) WHERE replication_home IS NOT NULL;
 
 -- The feed's identity, epoch and the last seq the sequencer handed out. One row. epoch is raised by a fence. feed_id

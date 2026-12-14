@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -236,6 +237,26 @@ func TestReplicationSequencerLeader(t *testing.T) {
 	}
 	mustDo(t, 400, "POST", a+"/api/v1/repositories", `{"name":"bad","format":"generic","kind":"local",
 		"local":{"replication":{"enabled":true,"peers":["Not A Peer"]}}}`, admin)
+	// During a rolling upgrade, with a node of an earlier release still serving, replication cannot be turned on,
+	// through the API or config-as-code.
+	if _, err := nodes[0].app.Pool.Exec(context.Background(), `INSERT INTO nodes (id, version, commit, started_at)
+		VALUES ('old-release', 'v0.9.0', 'abc', now())`); err != nil {
+		t.Fatal(err)
+	}
+	r := mustDo(t, 409, "POST", a+"/api/v1/repositories", `{"name":"later","format":"generic","kind":"local",
+		"local":{"replication":{"enabled":true,"peers":["dr"]}}}`, admin)
+	if !strings.Contains(string(r.body), "old-release (v0.9.0)") {
+		t.Errorf("the refusal does not name the old node: %s", r.body)
+	}
+	if r := do(t, "POST", a+"/api/v1/system/apply", strings.NewReader(strings.ReplaceAll(apply, "name: libs", "name: later")),
+		admin); r.code < 400 || !strings.Contains(string(r.body), "old-release") {
+		t.Errorf("config-as-code turning replication on beside an old node: %d %s", r.code, r.body)
+	}
+	if _, err := nodes[0].app.Pool.Exec(context.Background(), "DELETE FROM nodes WHERE id = 'old-release'"); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 201, "POST", a+"/api/v1/repositories", `{"name":"later","format":"generic","kind":"local",
+		"local":{"replication":{"enabled":true,"peers":["dr"]}}}`, admin)
 
 	deadline := time.Now().Add(20 * time.Second)
 	for !nodes[0].app.Replication.Leading() && !nodes[1].app.Replication.Leading() {

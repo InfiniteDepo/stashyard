@@ -5,11 +5,14 @@ package replication
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/system"
 )
 
 // write inserts a feed row for a change of the repository repoID in tx, if the repository is a local one with
@@ -69,6 +72,11 @@ func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, ol
 	if cur == nil {
 		return write(ctx, tx, id, EventRepositoryDelete, "", "", nil)
 	}
+	if cur.Replicated() && (old == nil || !old.Replicated()) {
+		if err := allNodesReplicate(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if old == nil {
 		return write(ctx, tx, id, EventRepositoryUpdate, "", "", nil)
 	}
@@ -87,6 +95,21 @@ func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, ol
 }
 
 var _ repo.ChangeHook = (*Service)(nil).RepositoryChanged
+
+// allNodesReplicate refuses to turn replication on while a live node runs a build that does not write the feed (a
+// rolling upgrade from an earlier release): that node's uploads would not reach the feed, and its updates of the
+// repository would drop local.replication, which it does not know, turning replication off unannounced.
+func allNodesReplicate(ctx context.Context, tx pgx.Tx) error {
+	old, err := system.NodesWithout(ctx, tx, system.FeatureReplication)
+	if err != nil {
+		return err
+	}
+	if len(old) > 0 {
+		return fmt.Errorf("%w: replication cannot be turned on while nodes of an earlier release serve: %s; finish "+
+			"the upgrade first", httpx.ErrConflict, strings.Join(old, ", "))
+	}
+	return nil
+}
 
 // Kick wakes the sequencer if it runs on this node and is idle.
 func (s *Service) Kick() {
