@@ -46,6 +46,14 @@ type Services struct {
 	Pool *pgxpool.Pool
 	// MaxLFSObjectSize caps one Git LFS object fetched from an upstream; 0 means no cap (tests).
 	MaxLFSObjectSize int64
+
+	// memo remembers, for a while, which repositories are replicas and the package URLs derived for a replica's
+	// artifacts, which are not recorded (Recordable): without it, every download of such an artifact would look its
+	// repository up and read the package again.
+	memoMu sync.Mutex
+	memo   *recordMemo
+	// isReplica, if set (tests), replaces the repository lookup of Recordable.
+	isReplica func(ctx context.Context, repoID int64) (bool, error)
 }
 
 // Lock runs fn while holding a cluster-wide lock named by parts, for read-modify-write of format metadata (npm

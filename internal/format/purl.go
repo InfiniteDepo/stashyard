@@ -4,10 +4,13 @@ package format
 
 import (
 	"context"
+	"strconv"
+	"time"
 
 	"github.com/package-url/packageurl-go"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/cache"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -35,6 +38,7 @@ func (s *Services) SetPURL(ctx context.Context, a *artifact.Artifact, purl strin
 		return &c
 	}
 	if !s.Recordable(ctx, a) {
+		s.memoize().remember(a, purl)
 		return withPURL()
 	}
 	updated, err := s.Artifacts.SetPURL(ctx, a.RepositoryID, a.Path, a.Digest, purl)
@@ -62,9 +66,70 @@ func (s *Services) RefuseUnchecked(rp *repo.Repository) bool {
 // the home derives reaches the replica with the artifact, and a write here would differ from the home and be undone
 // by the next pull. When the repository holding the artifact cannot be read, nothing is recorded.
 func (s *Services) Recordable(ctx context.Context, a *artifact.Artifact) bool {
-	if s.Repos == nil {
-		return true
+	lookup := s.isReplica
+	if lookup == nil {
+		if s.Repos == nil {
+			return true
+		}
+		lookup = func(ctx context.Context, id int64) (bool, error) {
+			rp, err := s.Repos.GetByID(ctx, id)
+			return err == nil && rp.IsReplica(), err
+		}
 	}
-	rp, err := s.Repos.GetByID(ctx, a.RepositoryID)
-	return err == nil && !rp.IsReplica()
+	m := s.memoize()
+	key := strconv.FormatInt(a.RepositoryID, 10)
+	if replica, ok := m.replica.Get(key); ok {
+		return !replica
+	}
+	replica, err := lookup(ctx, a.RepositoryID)
+	if err != nil {
+		return false
+	}
+	m.replica.Set(key, replica)
+	return !replica
+}
+
+// KnownPURL returns a with the package URL derived for it before (SetPURL), if it is a replica's artifact whose
+// package URL was not recorded, and the one derived then still fits distro (PURLStale): a download then neither
+// reads the package again nor looks its repository up.
+func (s *Services) KnownPURL(a *artifact.Artifact, distro string) (*artifact.Artifact, bool) {
+	purl, ok := s.memoize().purls.Get(purlKey(a))
+	if !ok || PURLStale(purl, distro) {
+		return nil, false
+	}
+	c := *a
+	c.PURL = purl
+	return &c, true
+}
+
+// memoTTL bounds how long Recordable trusts what it found, like the repository cache: a replica promoted meanwhile
+// records again after it. memoMax bounds the package URLs remembered.
+const (
+	memoTTL = 30 * time.Second
+	memoMax = 10000
+)
+
+type recordMemo struct {
+	replica *cache.Cache[bool]   // by repository id
+	purls   *cache.Cache[string] // by repository id, path and digest
+}
+
+func (s *Services) memoize() *recordMemo {
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if s.memo == nil {
+		s.memo = &recordMemo{replica: cache.New[bool](memoTTL), purls: cache.New[string](5 * time.Minute)}
+	}
+	return s.memo
+}
+
+func purlKey(a *artifact.Artifact) string {
+	return strconv.FormatInt(a.RepositoryID, 10) + "\x00" + a.Path + "\x00" + a.Digest
+}
+
+func (m *recordMemo) remember(a *artifact.Artifact, purl string) {
+	if m.purls.Len() >= memoMax {
+		m.purls.Clear()
+	}
+	m.purls.Set(purlKey(a), purl)
 }

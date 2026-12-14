@@ -78,6 +78,9 @@ func (h *handler) place(ctx context.Context, rp *repo.Repository, a *artifact.Ar
 	if !strings.HasSuffix(a.Path, ".apk") || !format.PURLStale(a.PURL, d.Qualifier()) {
 		return a, nil
 	}
+	if known, ok := h.svc.KnownPURL(a, d.Qualifier()); ok {
+		return known, nil // a replica's artifact, whose package URL was derived before and is not recorded
+	}
 	rc, err := h.svc.Blobs.Open(ctx, a.Digest, a.Size, 0, a.Size)
 	if err == nil {
 		var info *pkgInfo
