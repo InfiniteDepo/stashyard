@@ -193,7 +193,8 @@ For each `unreplicated` path, decide which version wins:
 - **Neither matters**: `resolve 42 discard` closes the entry; the path follows dr-west from its next change there,
   or the next reconcile.
 
-Holds placed at the replica (`local_hold`) are resolved only by `home`, which releases the hold. Every resolution is
+Holds placed at the replica (`local_hold`) are resolved only by `home`, which releases the hold (audited as
+`artifact.release`); while such a hold is in place, `home` is refused for the path's other entries. Every resolution is
 audited (`replication.divergence.resolve`).
 
 ## Undo a fence

@@ -424,3 +424,46 @@ func TestReplicationDemoteListsNeverHeld(t *testing.T) {
 		}
 	}
 }
+
+// TestReplicationResolveKeepsLocalHolds: taking the home's version for a change a hold placed at the replica parked
+// does not release the hold behind the administrator's back; only resolving the hold's own entry does, and that is
+// audited as a release.
+func TestReplicationResolveKeepsLocalHolds(t *testing.T) {
+	home, replica := replicaSite(t), replicaSite(t)
+	h, r := home.url, replica.url
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"allowOverwrite":true,"replication":{"enabled":true,"peers":["dr"]}}}`)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a1", admin)
+	pairSites(t, h, r, "")
+	createRepo(t, r, `{"name":"files","format":"generic","kind":"local","local":{"replica":{"peer":"home"}}}`)
+	waitBody(t, r+"/generic/files/a.txt", 200, "a1")
+	mustDo(t, 200, "PUT", r+"/api/v1/repositories/files/legal-hold?path=a.txt", "", admin)
+	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "a2", admin)
+	var held, hold divergenceEntry
+	waitUntil(t, "the change behind the hold parked", func() (bool, string) {
+		for _, e := range divergence(t, r, "repository=files") {
+			switch e.Reason {
+			case "held":
+				held = e
+			case "local_hold":
+				hold = e
+			}
+		}
+		return held.ID != 0 && hold.ID != 0, fmt.Sprintf("%+v %+v", held, hold)
+	})
+	if res := mustDo(t, 409, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", r, held.ID),
+		`{"resolution":"home"}`, admin); !strings.Contains(string(res.body), "hold") {
+		t.Errorf("taking the home's version past a hold: %s", res.body)
+	}
+	if b := mustDo(t, 200, "GET", r+"/generic/files/a.txt", "", admin).body; string(b) != "a1" {
+		t.Errorf("the held artifact changed: %q", b)
+	}
+	mustDo(t, 200, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", r, hold.ID), `{"resolution":"home"}`, admin)
+	waitBody(t, r+"/generic/files/a.txt", 200, "a2")
+	var log struct {
+		Entries []struct{ Action, Target string }
+	}
+	mustDo(t, 200, "GET", r+"/api/v1/audit?action=artifact.release", "", admin).json(t, &log)
+	if len(log.Entries) != 1 || log.Entries[0].Target != "files/a.txt" {
+		t.Errorf("the release is not audited: %+v", log)
+	}
+}

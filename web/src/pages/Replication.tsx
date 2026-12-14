@@ -1050,8 +1050,12 @@ function DivergenceDetail({
 }) {
   const entry = useAsync(() => api.get<DivergenceEntry>(apiPath`/replication/divergence/${id}`), [id]);
   const resolve = useAction(async (resolution: "home" | "replica" | "discard") => {
+    const reason = entry.data?.reason;
     const what = {
-      home: "take the home's version (the replica converges the path to its home)",
+      home:
+        reason === "local_hold"
+          ? "release the legal hold placed at this site on the path (audited as a release), and take the home's version"
+          : "take the home's version (the replica converges the path to its home; refused while a legal hold placed at this site holds it)",
       replica: "keep this site's version (it stays until the path changes at the home)",
       discard: "close the entry without changing anything",
     }[resolution];

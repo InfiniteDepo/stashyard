@@ -292,11 +292,13 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 		return nil, invalid("resolution must be home (take the home's version), replica (keep the replica's) or discard")
 	}
 	var (
-		e       *DivergenceEntry
-		replica bool
-		repoID  int64
+		e        *DivergenceEntry
+		replica  bool
+		released bool
+		repoID   int64
 	)
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		released = false
 		// The path's lock first: it orders this with the puller converging the path, and with other resolutions of
 		// the path's entries.
 		var (
@@ -344,13 +346,18 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 				return fmt.Errorf("%w: repository %s is not a replica (it was promoted): there is no home version to "+
 					"take; keep the version here, or discard the entry", httpx.ErrConflict, e.Repository)
 			}
-			// A hold placed here keeps the home's version out: taking it releases the hold.
+			// A hold placed here keeps the home's version out. Only resolving the hold's own entry releases it (audited
+			// as a release); another entry of the path waits for the hold to go.
 			if held, err := s.artifacts.InTx(tx).LocalHold(ctx, repoID, e.Path); err != nil {
 				return err
+			} else if held && e.Reason != DivergenceLocalHold {
+				return fmt.Errorf("%w: a legal hold placed at this replica holds %s: release it first, or resolve its "+
+					"own entry (local_hold) with home, which releases it", httpx.ErrConflict, e.Path)
 			} else if held {
 				if _, err := s.artifacts.InTx(tx).SetLocalHold(ctx, repoID, e.Path, false); err != nil {
 					return err
 				}
+				released = true
 			}
 			// Every open entry of the path is resolved; the path is compared with the home at the next pull.
 			if _, err := tx.Exec(ctx, `UPDATE replication_divergence SET resolved_at = now(), resolved_by = $3,
@@ -390,6 +397,10 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 	})
 	if err != nil {
 		return nil, err
+	}
+	if released {
+		s.audit(ctx, audit.Entry{Actor: actor, Action: "artifact.release", Target: e.Repository + "/" + e.Path, IP: ip,
+			Success: true, Details: map[string]any{"divergence": id}})
 	}
 	s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.divergence.resolve", Target: e.Repository, IP: ip,
 		Success: true, Details: map[string]any{"id": id, "path": e.Path, "reason": e.Reason, "resolution": resolution,

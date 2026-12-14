@@ -361,11 +361,32 @@ describe("ReplicationPanel", () => {
     await user.click(await screen.findByRole("button", { name: "Inspect entry 7" }));
     expect(await screen.findByText("sha256:cc")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Take home's version" }));
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringMatching(/refused while a legal hold placed at this site/),
+    );
     await waitFor(() =>
       expect(calls.find((c) => c.url === "/api/v1/replication/divergence/7/resolve")?.body).toEqual({
         resolution: "home",
       }),
     );
     expect(await screen.findByText(/^resolved: home by admin/)).toBeTruthy();
+  });
+
+  it("says what a resolution does for the entry's reason", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    let reason = "unreplicated";
+    site((method, url) => {
+      if (method === "GET" && url === "/api/v1/replication/divergence/7") return json({ ...entry, reason });
+      return undefined;
+    });
+    const user = userEvent.setup();
+    reason = "local_hold";
+    render(<ReplicationPanel />);
+    await user.click(await screen.findByRole("button", { name: "Inspect entry 7" }));
+    await screen.findByText("Current digest here");
+    await user.click(screen.getByRole("button", { name: "Take home's version" }));
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringMatching(/release the legal hold placed at this site/),
+    );
   });
 });

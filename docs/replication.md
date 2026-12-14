@@ -244,8 +244,9 @@ stashyard admin replication get-divergence 42                              # wit
 stashyard admin replication resolve 42 home|replica|discard
 ```
 
-- **home** takes the home's version: the replica converges the path at once, releasing a hold placed at the
-  replica on it. A hold placed at the replica (`local_hold`) is resolved only this way.
+- **home** takes the home's version: the replica converges the path at once. While a legal hold placed at the
+  replica holds the path, it is refused for every entry but the hold's own (`local_hold`): resolving that one
+  releases the hold, audited as a release (`artifact.release`), and is the only way to resolve it.
 - **replica** keeps the replica's version: the path is left as it is while the home holds what it held when the
   entry was resolved, and counted as *kept* (`-status kept`, the status's `keptPaths`,
   `stashyard_replication_kept_paths`). The next change of the path at the home converges it as usual. To make the
