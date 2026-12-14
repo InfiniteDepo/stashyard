@@ -5,6 +5,7 @@ package rpm
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	rpmver "github.com/knqyf263/go-rpm-version"
@@ -92,5 +93,17 @@ func rpmEcosystem(ns, distro string) (string, error) {
 	if !eco.minor {
 		m = strings.Split(m, ".")[0]
 	}
+	if eco.name == "Amazon Linux" {
+		m = amazonRelease(m)
+	}
 	return eco.name + ":" + m, nil
+}
+
+// amazonRelease maps an Amazon Linux release to the Trivy DB's: Amazon Linux 1's releases are named by date
+// (2018.03, whose major part is 2018), Amazon Linux 2 is 2, and those since are named by year (2023).
+func amazonRelease(major string) string {
+	if y, err := strconv.Atoi(major); err == nil && y >= 2010 && y < 2022 {
+		return "1"
+	}
+	return major
 }

@@ -945,7 +945,7 @@ paths:
     post:
       summary: Import an OSV export zip, or the Trivy DB's db.tar.gz (admin; for air-gapped installs)
       parameters:
-        - {name: feed, in: query, required: true, description: "OSV ecosystem of the export, or Trivy for the Trivy DB (its distributions are vulnerabilities.trivyDB.distributions)", schema: {type: string, example: npm}}
+        - {name: feed, in: query, required: true, description: "OSV ecosystem of the export, or Trivy for the Trivy DB (refused unless vulnerabilities.trivyDB.enabled; its distributions are vulnerabilities.trivyDB.distributions)", schema: {type: string, example: npm}}
       requestBody:
         required: true
         content:
@@ -965,7 +965,7 @@ paths:
   /api/v1/vulnerabilities/advisories/{id}:
     get:
       summary: An advisory, by id or alias
-      description: When OSV and the Trivy DB both have a record by that id, OSV's is returned; `source` says which.
+      description: The record named by the id first, then one that has it as an alias; OSV's before the Trivy DB's. `source` says which.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, example: CVE-2021-23337}}
       responses:

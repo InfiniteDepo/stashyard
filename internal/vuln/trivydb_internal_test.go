@@ -4,7 +4,9 @@ package vuln
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -72,35 +74,49 @@ func TestMatchPrefersVendorSeverity(t *testing.T) {
 	}
 }
 
-type failingScanner struct{ t *testing.T }
-
-func (failingScanner) Name() string { return "test" }
-func (s failingScanner) Scan(context.Context, *Image) ([]Finding, error) {
-	s.t.Error("a Trivy DB artifact was scanned")
-	return []Finding{{ID: "CVE-2026-1", Severity: Critical}}, nil
-}
-
 // TestTrivyDBArtifactNotScanned: a repository mirroring the Trivy DB serves it whatever its policy, so the gate
-// never blocks the advisory source it needs. The DB's manifests name its artifact type, or (older ones) carry it as
-// the config's media type.
+// never blocks the advisory source it needs; but only the DB is exempt, never a runnable image, whatever its
+// manifest's artifactType says.
 func TestTrivyDBArtifactNotScanned(t *testing.T) {
-	for _, img := range []*Image{
-		{MediaType: imageMediaTypes[0], ConfigMediaType: TrivyDBArtifactType},
-		{MediaType: imageMediaTypes[0], ConfigMediaType: "application/vnd.oci.image.config.v1+json", ArtifactType: TrivyDBArtifactType},
-	} {
-		load := func(context.Context) (*Image, error) { return img, nil }
-		scanner, out, err := imageRun(failingScanner{t}, load)(context.Background())
-		if err != nil || scanner != "none" || len(out.Findings) != 0 {
-			t.Errorf("%+v: %s %+v %v", img, scanner, out, err)
+	manifest := func(artifactType string, layers ...string) []byte {
+		var ls []map[string]string
+		for _, l := range layers {
+			ls = append(ls, map[string]string{"mediaType": l, "digest": "sha256:" + strings.Repeat("0", 64)})
 		}
+		b, err := json.Marshal(map[string]any{"schemaVersion": 2, "artifactType": artifactType, "layers": ls})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	// A runnable image is still scanned.
-	scanned := false
-	img := &Image{MediaType: imageMediaTypes[0], ConfigMediaType: "application/vnd.oci.image.config.v1+json",
-		Open: func(context.Context, string) (io.ReadCloser, error) { return nil, io.EOF }}
-	_, _, _ = imageRun(scannerFunc(func() { scanned = true }), func(context.Context) (*Image, error) { return img, nil })(context.Background())
-	if !scanned {
-		t.Error("an image was not scanned")
+	const imageConfig = "application/vnd.oci.image.config.v1+json"
+	const tarLayer = "application/vnd.oci.image.layer.v1.tar+gzip"
+	for _, tc := range []struct {
+		name    string
+		img     *Image
+		scanned bool
+	}{
+		{"the Trivy DB (empty config)", &Image{ConfigMediaType: "application/vnd.oci.empty.v1+json",
+			Manifest: manifest(TrivyDBArtifactType, TrivyDBLayerType)}, false},
+		{"the Trivy DB (Trivy config)", &Image{ConfigMediaType: TrivyDBArtifactType,
+			Manifest: manifest("", TrivyDBLayerType)}, false},
+		{"an image claiming the Trivy DB's artifactType", &Image{ConfigMediaType: imageConfig,
+			Manifest: manifest(TrivyDBArtifactType, TrivyDBLayerType)}, true},
+		{"a Trivy config with an image layer", &Image{ConfigMediaType: TrivyDBArtifactType,
+			Manifest: manifest(TrivyDBArtifactType, TrivyDBLayerType, tarLayer)}, true},
+		{"a Trivy config without layers", &Image{ConfigMediaType: TrivyDBArtifactType, Manifest: manifest("")}, true},
+		{"a Trivy config with an unreadable manifest", &Image{ConfigMediaType: TrivyDBArtifactType,
+			Manifest: []byte("{")}, true},
+		{"an image", &Image{ConfigMediaType: imageConfig, Manifest: manifest("", tarLayer)}, true},
+	} {
+		img := tc.img
+		img.MediaType = imageMediaTypes[0]
+		img.Open = func(context.Context, string) (io.ReadCloser, error) { return nil, io.EOF }
+		scanned := false
+		scanner, _, _ := imageRun(scannerFunc(func() { scanned = true }), func(context.Context) (*Image, error) { return img, nil })(context.Background())
+		if scanned != tc.scanned || (scanner == "none") == tc.scanned {
+			t.Errorf("%s: scanned %v (scanner %q), want %v", tc.name, scanned, scanner, tc.scanned)
+		}
 	}
 }
 

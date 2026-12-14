@@ -916,8 +916,10 @@ func (c Config) Validate() error {
 			if u, err := url.Parse(t.URL); err != nil || u.Scheme != "file" || u.Path == "" {
 				errs = append(errs, fmt.Errorf("vulnerabilities.trivyDB.url %q must be a file:// URL", t.URL))
 			}
-		} else if _, _, _, err := vuln.ParseTrivyDBRepository(t.Repository); err != nil {
-			errs = append(errs, err)
+		} else if t.Repository != "" { // with neither, the DB comes only from uploads
+			if _, _, _, err := vuln.ParseTrivyDBRepository(t.Repository); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		for _, d := range t.Distributions {
 			if !slices.Contains(vuln.TrivyDistributions(), d) {

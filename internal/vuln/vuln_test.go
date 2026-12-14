@@ -37,6 +37,9 @@ func TestParsePURL(t *testing.T) {
 		// The Trivy DB's distributions: SUSE's keep the service pack.
 		"pkg:rpm/redhat/openssl@3.0.7-1.el9?distro=rhel-9.2":             {Ecosystem: "Red Hat:9", Name: "openssl", Version: "3.0.7-1.el9"},
 		"pkg:rpm/amzn/openssl@3.0.8-1.amzn2023?distro=amzn-2023":         {Ecosystem: "Amazon Linux:2023", Name: "openssl", Version: "3.0.8-1.amzn2023"},
+		"pkg:rpm/amzn/openssl@1.0.2k-1.amzn2?distro=amzn-2":              {Ecosystem: "Amazon Linux:2", Name: "openssl", Version: "1.0.2k-1.amzn2"},
+		"pkg:rpm/amzn/openssl@1.0.2k-16.159.amzn1?distro=amzn-2018.03":   {Ecosystem: "Amazon Linux:1", Name: "openssl", Version: "1.0.2k-16.159.amzn1"},
+		"pkg:rpm/amzn/openssl@1.0.2k-16.159.amzn1?distro=amzn-1":         {Ecosystem: "Amazon Linux:1", Name: "openssl", Version: "1.0.2k-16.159.amzn1"},
 		"pkg:rpm/suse/libopenssl3@3.1.4-150600.5.1?distro=sles-15.6":     {Ecosystem: "SUSE Linux Enterprise:15.6", Name: "libopenssl3", Version: "3.1.4-150600.5.1"},
 		"pkg:rpm/opensuse/libopenssl3@3.1.4-1?distro=opensuse-leap-15.6": {Ecosystem: "openSUSE Leap:15.6", Name: "libopenssl3", Version: "3.1.4-1"},
 		// The epoch qualifier becomes part of the version, as OSV writes RPM versions.

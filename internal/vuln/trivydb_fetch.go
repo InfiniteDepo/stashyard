@@ -41,7 +41,8 @@ type TrivyDBOptions struct {
 	// Enabled imports the Trivy DB at every advisory refresh.
 	Enabled bool
 	// Repository is the DB's OCI reference, <registry>/<repository>:<tag> or @sha256:<digest>: Aqua Security's
-	// (DefaultTrivyDBRepository) or a mirror, such as a Stashyard docker remote.
+	// (DefaultTrivyDBRepository) or a mirror, such as a Stashyard docker remote. Empty, with no URL, means the DB
+	// comes only from uploads (ImportUpload).
 	Repository string
 	// Username and Password authenticate to the registry, if it needs them.
 	Username, Password string
@@ -79,21 +80,23 @@ func (s *Store) trivyOptions() TrivyDBOptions {
 	if o.MaxSize <= 0 {
 		o.MaxSize = 8 << 30
 	}
-	if o.Repository == "" {
-		o.Repository = DefaultTrivyDBRepository
-	}
 	if o.HTTPClient == nil {
 		o.HTTPClient = &http.Client{Timeout: 30 * time.Minute}
 	}
 	return o
 }
 
-// RefreshTrivy imports the Trivy DB when it changed since the last import, if the feed is enabled. Errors are
-// recorded on the feed (and returned). changed reports whether advisories changed.
+// RefreshTrivy imports the Trivy DB when it changed since the last import, if the feed is enabled; if it is not,
+// it removes the advisories of an earlier import, and the feed. Errors are recorded on the feed (and returned).
+// changed reports whether advisories changed.
 func (s *Store) RefreshTrivy(ctx context.Context) (changed bool, err error) {
 	o := s.trivyOptions()
 	if !o.Enabled {
-		return false, nil
+		changed, err = s.dropTrivy(ctx)
+		if err != nil {
+			err = fmt.Errorf("feed %s: %w", TrivyFeed, err)
+		}
+		return changed, err
 	}
 	changed, err = s.refreshTrivy(ctx, o)
 	result := "unchanged"
@@ -112,6 +115,9 @@ func (s *Store) RefreshTrivy(ctx context.Context) (changed bool, err error) {
 }
 
 func (s *Store) refreshTrivy(ctx context.Context, o TrivyDBOptions) (bool, error) {
+	if o.URL == "" && o.Repository == "" {
+		return false, nil // uploads only
+	}
 	families, err := trivyFamiliesNamed(o.Distributions)
 	if err != nil {
 		return false, err
@@ -133,6 +139,7 @@ func (s *Store) refreshTrivy(ctx context.Context, o TrivyDBOptions) (bool, error
 	if err != nil {
 		return false, err
 	}
+	etag += trivyFamiliesKey(families)
 	if etag == prev {
 		return false, s.feedChecked(ctx, TrivyFeed, nil)
 	}
@@ -154,6 +161,9 @@ func (s *Store) refreshTrivy(ctx context.Context, o TrivyDBOptions) (bool, error
 // importTrivyUpload imports a Trivy DB archive (db.tar.gz) uploaded by an administrator.
 func (s *Store) importTrivyUpload(ctx context.Context, r io.Reader, maxSize int64) (int, error) {
 	o := s.trivyOptions()
+	if !o.Enabled {
+		return 0, invalid("the Trivy DB is not enabled (vulnerabilities.trivyDB.enabled)")
+	}
 	families, err := trivyFamiliesNamed(o.Distributions)
 	if err != nil {
 		return 0, err
@@ -175,7 +185,7 @@ func (s *Store) importTrivyUpload(ctx context.Context, r io.Reader, maxSize int6
 	if err != nil {
 		return 0, err
 	}
-	n, _, err := s.importTrivyFile(ctx, path, meta, families, "upload:"+sum)
+	n, _, err := s.importTrivyFile(ctx, path, meta, families, "upload:"+sum+trivyFamiliesKey(families))
 	return n, err
 }
 
@@ -356,7 +366,18 @@ func newTrivyRegistry(o TrivyDBOptions) (*trivyRegistry, error) {
 	if o.PlainHTTP {
 		scheme = "http"
 	}
-	return &trivyRegistry{o: o, base: scheme + "://" + host, host: host, repo: repo, ref: ref, client: o.HTTPClient}, nil
+	// Redirects (a registry's blobs on a CDN) are followed, but never from https to http.
+	client := *o.HTTPClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Scheme != "https" && via[0].URL.Scheme == "https" {
+			return fmt.Errorf("refused a redirect from https to %s", req.URL.Redacted())
+		}
+		return nil
+	}
+	return &trivyRegistry{o: o, base: scheme + "://" + host, host: host, repo: repo, ref: ref, client: &client}, nil
 }
 
 // get requests a registry path, answering a token challenge once.
@@ -400,6 +421,9 @@ func (t *trivyRegistry) authorize(ctx context.Context, challenge string) error {
 		}
 		return nil
 	}
+	if !remote.ValidTokenChallenge(params["realm"], params["service"], params["scope"]) {
+		return fmt.Errorf("registry %s: invalid token challenge", t.host)
+	}
 	realm, err := url.Parse(params["realm"])
 	if err != nil || (realm.Scheme != "https" && (realm.Scheme != "http" || !t.o.PlainHTTP)) || realm.Host == "" {
 		return fmt.Errorf("registry %s: invalid token realm %q", t.host, params["realm"])
@@ -427,7 +451,10 @@ func (t *trivyRegistry) authorize(ctx context.Context, challenge string) error {
 	if trusted && t.o.Username != "" {
 		req.SetBasicAuth(t.o.Username, t.o.Password)
 	}
-	res, err := t.client.Do(req) //nolint:gosec // G704: the registry's token service.
+	// The token service's answer counts, not where it redirects: the realm was checked, a redirect's target was not.
+	client := *t.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req) //nolint:gosec // G704: the registry's token service.
 	if err != nil {
 		return err
 	}
@@ -452,7 +479,7 @@ func (t *trivyRegistry) authorize(ctx context.Context, challenge string) error {
 	return nil
 }
 
-// etag reads the manifest and returns the digest of its DB layer.
+// etag reads the manifest and returns the digest of its DB layer. A manifest pinned by digest must have it.
 func (t *trivyRegistry) etag(ctx context.Context) (string, error) {
 	res, err := t.get(ctx, "/v2/"+t.repo+"/manifests/"+t.ref,
 		"application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
@@ -463,10 +490,22 @@ func (t *trivyRegistry) etag(ctx context.Context) (string, error) {
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("GET %s/%s:%s manifest: HTTP %d", t.host, t.repo, t.ref, res.StatusCode)
 	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 4<<20 {
+		return "", fmt.Errorf("%w: manifest larger than 4 MiB", ErrInvalidTrivyDB)
+	}
+	if strings.HasPrefix(t.ref, "sha256:") {
+		if sum := sha256.Sum256(raw); "sha256:"+hex.EncodeToString(sum[:]) != t.ref {
+			return "", fmt.Errorf("%w: manifest digest sha256:%x, want %s", ErrInvalidTrivyDB, sum, t.ref)
+		}
+	}
 	var m struct {
 		Layers []ociDescriptor `json:"layers"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return "", fmt.Errorf("%w: manifest: %w", ErrInvalidTrivyDB, err)
 	}
 	for _, l := range m.Layers {

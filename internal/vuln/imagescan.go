@@ -37,9 +37,7 @@ type Image struct {
 	// ConfigMediaType is the config's media type: only container images (not Helm charts or other OCI artifacts)
 	// are scanned.
 	ConfigMediaType string
-	// ArtifactType is the manifest's artifactType, if it has one.
-	ArtifactType string
-	Manifest     []byte
+	Manifest        []byte
 	// Blobs are the digests of the config and layers.
 	Blobs []string
 	// Open returns a blob of the image.
@@ -69,14 +67,34 @@ var nonImageConfigTypes = []string{
 	"application/vnd.unknown.config.v1+json",
 	"application/vnd.dev.cosign.artifact.sig.v1+json",
 	"application/vnd.cncf.notary.signature",
-	// The Trivy DB's older manifests: a repository mirroring the DB must serve it whatever its gate says, or the
-	// gate could block its own advisory source.
-	TrivyDBArtifactType,
 }
 
-// nonImage reports whether img is an OCI artifact rather than a runnable image: nothing to scan.
+// nonImage reports whether img is an OCI artifact rather than a runnable image: nothing to scan. Besides the config
+// types above, that is the Trivy DB as its older manifests have it (a Trivy config and nothing but DB layers; the
+// current ones have an empty config): a repository mirroring the DB must serve it whatever its gate says, or the
+// gate could block its own advisory source. The manifest's artifactType counts for nothing: a runnable image can
+// claim any.
 func (img *Image) nonImage() bool {
-	return slices.Contains(nonImageConfigTypes, img.ConfigMediaType) || img.ArtifactType == TrivyDBArtifactType
+	if slices.Contains(nonImageConfigTypes, img.ConfigMediaType) {
+		return true
+	}
+	if img.ConfigMediaType != TrivyDBArtifactType {
+		return false
+	}
+	var m struct {
+		Layers []struct {
+			MediaType string `json:"mediaType"`
+		} `json:"layers"`
+	}
+	if json.Unmarshal(img.Manifest, &m) != nil || len(m.Layers) == 0 {
+		return false
+	}
+	for _, l := range m.Layers {
+		if l.MediaType != TrivyDBLayerType {
+			return false
+		}
+	}
+	return true
 }
 
 // IsScannedImage reports whether manifests of mediaType are content-scanned.

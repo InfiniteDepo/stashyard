@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,14 +182,22 @@ type trivyMeta struct {
 }
 
 // trivyWalk reads the buckets of families from a Trivy DB file and emits an affected entry per package, release and
-// vulnerability. It returns the vulnerability details of every id it emitted.
-func trivyWalk(ctx context.Context, path string, families []trivyFamily, emit func(trivyRow) error) (map[string]*trivyVuln, error) {
+// vulnerability. It returns the vulnerability details of every id it emitted. bbolt trusts its file: a corrupt one
+// panics, or faults reading the memory map (a truncated file), so both become ErrInvalidTrivyDB here, on the
+// goroutine that reads it.
+func trivyWalk(ctx context.Context, path string, families []trivyFamily, emit func(trivyRow) error) (vulns map[string]*trivyVuln, err error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			vulns, err = nil, fmt.Errorf("%w: %v", ErrInvalidTrivyDB, r)
+		}
+	}()
 	bdb, err := bolt.Open(path, 0o400, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidTrivyDB, err)
 	}
 	defer func() { _ = bdb.Close() }()
-	vulns := map[string]*trivyVuln{}
+	vulns = map[string]*trivyVuln{}
 	err = bdb.View(func(tx *bolt.Tx) error {
 		vb := tx.Bucket([]byte("vulnerability"))
 		if vb == nil {
@@ -432,12 +441,13 @@ func (s *Store) importTrivyFile(ctx context.Context, path string, meta trivyMeta
 				return nil // imported by another node meanwhile
 			}
 			for _, q := range []string{
+				// Advisories are stored under the Trivy DB's namespace (trivyIDPrefix), with their own id as alias.
 				`DELETE FROM vuln_affected WHERE feed = $1`,
-				`DELETE FROM vuln_advisories WHERE source = 'trivy'`,
-				`INSERT INTO vuln_advisories (source, id, aliases, summary, severity, score, published, modified, refs)
-					SELECT 'trivy', id, aliases, summary, severity, score, published, modified, refs FROM trivy_adv`,
-				`INSERT INTO vuln_affected (feed, advisory_source, advisory_id, ecosystem, name, data)
-					SELECT $1, 'trivy', id, ecosystem, name, data FROM trivy_aff`,
+				`DELETE FROM vuln_advisories WHERE starts_with(id, 'trivy:')`,
+				`INSERT INTO vuln_advisories (id, aliases, summary, severity, score, published, modified, refs)
+					SELECT 'trivy:' || id, ARRAY[id], summary, severity, score, published, modified, refs FROM trivy_adv`,
+				`INSERT INTO vuln_affected (feed, advisory_id, ecosystem, name, data)
+					SELECT $1, 'trivy:' || id, ecosystem, name, data FROM trivy_aff`,
 			} {
 				var args []any
 				if strings.Contains(q, "$1") {
@@ -536,6 +546,48 @@ func (s *Store) stageTrivy(ctx context.Context, conn *pgxpool.Conn, path string,
 		return 0, err
 	}
 	return len(sorted), nil
+}
+
+// trivyFamiliesKey is the part of the feed's etag that names the imported families: the same DB imported for
+// other distributions is another import.
+func trivyFamiliesKey(families []trivyFamily) string {
+	names := make([]string, 0, len(families))
+	for _, f := range families {
+		names = append(names, f.Name)
+	}
+	slices.Sort(names)
+	return "|" + strings.Join(slices.Compact(names), ",")
+}
+
+// dropTrivy removes the Trivy DB's advisories and its feed once the feed is turned off: behind the feeds' lock, in
+// one transaction, and only when there is something to remove. It reports whether it removed any.
+func (s *Store) dropTrivy(ctx context.Context) (bool, error) {
+	var present bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vuln_feeds WHERE feed = $1)
+		OR EXISTS (SELECT 1 FROM vuln_affected WHERE feed = $1)`, TrivyFeed).Scan(&present); err != nil || !present {
+		return false, err
+	}
+	dropped := false
+	err := db.WithLock(ctx, s.pool, db.LockKey("vuln-feeds"), func(ctx context.Context, _ *pgxpool.Conn) error {
+		// Fenced by the lock, as the import's swap.
+		return db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+			dropped = false
+			for _, q := range []string{
+				`DELETE FROM vuln_affected WHERE feed = $1`,
+				`DELETE FROM vuln_feeds WHERE feed = $1`,
+			} {
+				if _, err := tx.Exec(ctx, q, TrivyFeed); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM vuln_advisories WHERE starts_with(id, 'trivy:')`); err != nil {
+				return err
+			}
+			dropped = true
+			return s.bump(ctx, tx)
+		})
+	})
+	return dropped, err
 }
 
 // trivyFamiliesNamed returns the families of the given names (vulnerabilities.trivyDB.distributions); empty means

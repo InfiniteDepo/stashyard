@@ -159,8 +159,10 @@ vulnerabilities:                  # the vulnerability gate (docs/vulnerabilities
     feeds: [npm, PyPI, Maven, ...] # STASHYARD_OSV_FEEDS (comma-separated OSV ecosystems; default: every format's)
     refreshInterval: 1h           # STASHYARD_OSV_REFRESH_INTERVAL (at least 5m)
   trivyDB:                        # the Trivy DB as a second advisory source (docs/vulnerabilities.md#trivy-db)
-    enabled: false                # STASHYARD_TRIVY_DB_ENABLED: import it, checked at every OSV refresh
+    enabled: false                # STASHYARD_TRIVY_DB_ENABLED: import it, checked at every OSV refresh (off: the
+                                  # next refresh removes its advisories)
     repository: ghcr.io/aquasecurity/trivy-db:2   # STASHYARD_TRIVY_DB_REPOSITORY: its OCI artifact, or a mirror's
+                                  # ("" with no url: uploads only)
     username: ""                  # STASHYARD_TRIVY_DB_USERNAME: for a mirror that needs credentials
     password: ""                  # STASHYARD_TRIVY_DB_PASSWORD
     plainHTTP: false              # STASHYARD_TRIVY_DB_PLAIN_HTTP: reach the mirror over http

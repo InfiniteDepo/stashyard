@@ -246,8 +246,8 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 			}
 			return h.svc.Blobs.Open(ctx, b.Digest, b.Size, 0, b.Size)
 		}
-		img := &vuln.Image{Digest: a.Digest, MediaType: a.ContentType, ConfigMediaType: cfgType,
-			ArtifactType: man.ArtifactType, Manifest: raw, Blobs: m.Blobs, Open: open}
+		img := &vuln.Image{Digest: a.Digest, MediaType: a.ContentType, ConfigMediaType: cfgType, Manifest: raw,
+			Blobs: m.Blobs, Open: open}
 		if man.Config != nil && hasForeignLayers(man) {
 			rc, err := open(ctx, man.Config.Digest)
 			if err != nil {

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -329,14 +328,6 @@ type tokenAuth struct {
 // tokenHosts are the token services of public registries, by registry host.
 var tokenHosts = map[string]string{"registry-1.docker.io": "auth.docker.io", "registry.gitlab.com": "gitlab.com"}
 
-var (
-	// realmRE, serviceRE and scopeRE accept a challenge's token realm, service and scope; anything else is refused
-	// before it reaches a request.
-	realmRE   = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$`)
-	serviceRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{0,253}$`)
-	scopeRE   = regexp.MustCompile(`^[A-Za-z0-9._:/,*@ -]*$`)
-)
-
 func (a *tokenAuth) Authorize(req *http.Request) {
 	if t := a.cache.get(a.key); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
@@ -351,7 +342,7 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	if !strings.EqualFold(scheme, "bearer") || raw == "" {
 		return false, nil // basic: the credentials were already sent
 	}
-	if !realmRE.MatchString(raw) || !serviceRE.MatchString(service) || !scopeRE.MatchString(scope) || len(raw)+len(scope) > 4096 {
+	if !remote.ValidTokenChallenge(raw, service, scope) {
 		return false, fmt.Errorf("%w: invalid token challenge", remote.ErrUpstream)
 	}
 	realm, err := url.Parse(raw)

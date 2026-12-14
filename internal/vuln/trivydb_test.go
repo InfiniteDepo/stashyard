@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -313,6 +315,103 @@ func TestTrivyDBRefused(t *testing.T) {
 	}
 }
 
+// TestTrivyDBSettings: other distributions import the same DB again; uploads only with no repository; and turning
+// the feed off removes what it imported.
+func TestTrivyDBSettings(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "db.tar.gz")
+	writeFile(t, archive, newTrivyFixture().archive(t))
+	rocky := "pkg:rpm/rocky-linux/openssl@3.0.7-20.el9?distro=rocky-linux-9&epoch=1"
+	rhel := "pkg:rpm/redhat/openssl@3.0.7-20.el9?distro=redhat-9&epoch=1"
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, URL: "file://" + archive})
+	if changed, err := st.RefreshTrivy(ctx); !changed || err != nil {
+		t.Fatalf("refresh = %v, %v", changed, err)
+	}
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, URL: "file://" + archive, Distributions: []string{"rocky", "redhat"}})
+	if changed, err := st.RefreshTrivy(ctx); !changed || err != nil {
+		t.Fatalf("refresh with rocky = %v, %v", changed, err)
+	}
+	if fs := findings(t, vuln.NewGate(st, nil, vuln.Options{}), rocky); len(fs) != 1 {
+		t.Errorf("rocky = %+v", fs)
+	}
+	// The same families in another order are the same import.
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, URL: "file://" + archive, Distributions: []string{"redhat", "rocky"}})
+	if changed, err := st.RefreshTrivy(ctx); changed || err != nil {
+		t.Errorf("unchanged refresh = %v, %v", changed, err)
+	}
+
+	// Uploads only: refreshes leave the upload alone.
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true})
+	if _, err := st.ImportUpload(ctx, vuln.TrivyFeed, bytes.NewReader(newTrivyFixture().archive(t)), 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := st.RefreshTrivy(ctx); changed || err != nil {
+		t.Errorf("uploads-only refresh = %v, %v", changed, err)
+	}
+	if fs := findings(t, vuln.NewGate(st, nil, vuln.Options{}), rhel); len(fs) != 2 {
+		t.Errorf("uploaded = %+v", fs)
+	}
+
+	// Off: uploads are refused, and the next refresh removes the feed's advisories, once.
+	st.SetTrivyDB(vuln.TrivyDBOptions{})
+	if _, err := st.ImportUpload(ctx, vuln.TrivyFeed, bytes.NewReader(newTrivyFixture().archive(t)), 1<<30); err == nil ||
+		!strings.Contains(err.Error(), "not enabled") {
+		t.Errorf("upload while off: %v", err)
+	}
+	gen, _ := st.Generation(ctx)
+	if changed, err := st.RefreshTrivy(ctx); !changed || err != nil {
+		t.Errorf("refresh while off = %v, %v", changed, err)
+	}
+	if g2, _ := st.Generation(ctx); g2 == gen {
+		t.Error("removing the advisories kept the generation")
+	}
+	if fs := findings(t, vuln.NewGate(st, nil, vuln.Options{}), rhel); len(fs) != 0 {
+		t.Errorf("after turning it off = %+v", fs)
+	}
+	if _, err := st.GetAdvisory(ctx, "CVE-2026-1001"); !errors.Is(err, vuln.ErrNotFound) {
+		t.Errorf("advisory after turning it off: %v", err)
+	}
+	feeds, err := st.Feeds(ctx)
+	if err != nil || slices.ContainsFunc(feeds, func(f vuln.Feed) bool { return f.Name == vuln.TrivyFeed }) {
+		t.Errorf("feeds = %+v, %v", feeds, err)
+	}
+	if changed, err := st.RefreshTrivy(ctx); changed || err != nil {
+		t.Errorf("second refresh while off = %v, %v", changed, err)
+	}
+}
+
+// TestTrivyDBCorrupt imports a DB file whose pages are corrupt, which bbolt answers with a panic: the import fails
+// and the feed says why, and the process lives on.
+func TestTrivyDBCorrupt(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	dir := t.TempDir()
+	path := newTrivyFixture().file(t, dir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each page starts with its id (8 bytes), then its flags (2); the page size is in the first meta page, after its
+	// header (16 bytes), magic and version. Pages 0 and 1 are the meta pages, which bbolt checksums.
+	pageSize := int(binary.LittleEndian.Uint32(data[24:]))
+	if pageSize < 1024 || len(data)%pageSize != 0 || len(data)/pageSize < 3 {
+		t.Fatalf("page size %d, file size %d", pageSize, len(data))
+	}
+	for p := 2 * pageSize; p < len(data); p += pageSize {
+		binary.LittleEndian.PutUint16(data[p+8:], 0xff00)
+	}
+	writeFile(t, path, data)
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, URL: "file://" + dir})
+	if _, err := st.RefreshTrivy(ctx); !errors.Is(err, vuln.ErrInvalidTrivyDB) {
+		t.Errorf("refresh = %v", err)
+	}
+	if f := trivyFeed(t, st); !strings.Contains(f.Error, "invalid Trivy DB") || f.Advisories != 0 {
+		t.Errorf("feed = %+v", f)
+	}
+}
+
 // TestTrivyDBFromCache reads the DB the way Trivy's own cache holds it: <cacheDir>/db/trivy.db and metadata.json.
 func TestTrivyDBFromCache(t *testing.T) {
 	ctx := context.Background()
@@ -407,6 +506,63 @@ func TestTrivyDBAndOSV(t *testing.T) {
 	}
 }
 
+// TestTrivyDBRollingUpgrade checks that nodes of the release before the Trivy DB keep working beside nodes that
+// import it: the schema is that release's, its OSV import (the same statements as today's) keeps the Trivy DB's
+// records, and its match finds each CVE once, the Trivy DB's record merged with OSV's.
+func TestTrivyDBRollingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	st := vuln.NewStore(pool)
+	rlsa := osv("RLSA-2026:0001", []string{"CVE-2026-1000"}, "Rocky Linux:9", "openssl", "LOW",
+		map[string]string{"introduced": "0"}, map[string]string{"fixed": "1:3.0.7-25.el9"})
+	rocky := zipOf(t, rlsa)
+	alpine := zipOf(t, osv("CVE-2026-1000", nil, "Alpine:v3.20", "openssl", "", map[string]string{"introduced": "0"},
+		map[string]string{"fixed": "3.3.2-r0"}))
+	for feed, z := range map[string][]byte{"Rocky Linux": rocky, "Alpine": alpine} {
+		if _, err := st.ImportZip(ctx, feed, bytes.NewReader(z), int64(len(z)), "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Distributions: []string{"rocky", "redhat"}})
+	if _, err := st.ImportUpload(ctx, vuln.TrivyFeed, bytes.NewReader(newTrivyFixture().archive(t)), 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	// The previous release's OSV import, after the Trivy DB's: both stay.
+	for feed, z := range map[string][]byte{"Rocky Linux": rocky, "Alpine": alpine} {
+		if _, err := st.ImportZip(ctx, feed, bytes.NewReader(z), int64(len(z)), "2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for purl, want := range map[string][]string{
+		"pkg:rpm/rocky-linux/openssl@3.0.7-20.el9?distro=rocky-linux-9&epoch=1": {"CVE-2026-1000"},
+		"pkg:rpm/redhat/openssl@3.0.7-20.el9?distro=redhat-9&epoch=1":           {"CVE-2026-1000", "CVE-2026-1001"},
+		"pkg:apk/alpine/openssl@3.3.1-r0?distro=alpine-3.20":                    {"CVE-2026-1000"},
+	} {
+		fs, err := vuln.PreviousReleaseFindings(ctx, pool, purl)
+		if err != nil {
+			t.Fatalf("%s: %v", purl, err)
+		}
+		var got []string
+		for _, f := range fs {
+			got = append(got, f.ID)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the previous release finds %q, want %q (%+v)", purl, got, want, fs)
+		}
+	}
+	// Today's nodes read the same rows without the namespace.
+	g := vuln.NewGate(st, nil, vuln.Options{})
+	if fs := findings(t, g, "pkg:rpm/rocky-linux/openssl@3.0.7-20.el9?distro=rocky-linux-9&epoch=1"); len(fs) != 1 ||
+		fs[0].ID != "CVE-2026-1000" || slices.ContainsFunc(fs[0].Aliases, func(a string) bool { return strings.HasPrefix(a, "trivy:") }) {
+		t.Errorf("findings = %+v", fs)
+	}
+	adv, err := st.GetAdvisory(ctx, "CVE-2026-1001")
+	if err != nil || adv.Source != vuln.SourceTrivy || adv.ID != "CVE-2026-1001" || len(adv.Aliases) != 0 || len(adv.Affected) == 0 {
+		t.Errorf("advisory = %+v, %v", adv, err)
+	}
+}
+
 // fakeRegistry serves a Trivy DB artifact the way ghcr.io does: anonymous pulls with a bearer token.
 type fakeRegistry struct {
 	layer     []byte
@@ -415,6 +571,19 @@ type fakeRegistry struct {
 	blobs     atomic.Int32
 	tokens    atomic.Int32
 	corrupt   atomic.Bool
+	// challenge, if set, replaces the token challenge's parameters.
+	challenge atomic.Pointer[string]
+}
+
+// manifest returns the DB's manifest, as the registry serves it.
+func (f *fakeRegistry) manifest() []byte {
+	b, _ := json.Marshal(map[string]any{"schemaVersion": 2,
+		"mediaType":    "application/vnd.oci.image.manifest.v1+json",
+		"artifactType": vuln.TrivyDBArtifactType,
+		"config":       map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2},
+		"layers": []any{map[string]any{"mediaType": vuln.TrivyDBLayerType, "digest": f.digest, "size": len(f.layer),
+			"annotations": map[string]string{"org.opencontainers.image.title": "db.tar.gz"}}}})
+	return b
 }
 
 func (f *fakeRegistry) setLayer(b []byte) {
@@ -424,6 +593,10 @@ func (f *fakeRegistry) setLayer(b []byte) {
 
 func (f *fakeRegistry) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token-elsewhere" {
+			http.Redirect(w, r, "/token?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
 		if r.URL.Path == "/token" {
 			f.tokens.Add(1)
 			if r.URL.Query().Get("scope") != "repository:aquasecurity/trivy-db:pull" {
@@ -434,21 +607,20 @@ func (f *fakeRegistry) handler(t *testing.T) http.Handler {
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer t0k3n" {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="http://`+r.Host+`/token",service="registry.example.org",scope="repository:aquasecurity/trivy-db:pull"`)
+			params := `realm="http://` + r.Host + `/token",service="registry.example.org",scope="repository:aquasecurity/trivy-db:pull"`
+			if c := f.challenge.Load(); c != nil {
+				params = strings.ReplaceAll(*c, "HOST", r.Host)
+			}
+			w.Header().Set("WWW-Authenticate", "Bearer "+params)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		switch r.URL.Path {
-		case "/v2/aquasecurity/trivy-db/manifests/2":
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v2/aquasecurity/trivy-db/manifests/"): // any tag or digest
 			f.manifests.Add(1)
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": 2,
-				"mediaType":    "application/vnd.oci.image.manifest.v1+json",
-				"artifactType": vuln.TrivyDBArtifactType,
-				"config":       map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2},
-				"layers": []any{map[string]any{"mediaType": vuln.TrivyDBLayerType, "digest": f.digest, "size": len(f.layer),
-					"annotations": map[string]string{"org.opencontainers.image.title": "db.tar.gz"}}}})
-		case "/v2/aquasecurity/trivy-db/blobs/" + f.digest:
+			_, _ = w.Write(f.manifest())
+		case r.URL.Path == "/v2/aquasecurity/trivy-db/blobs/"+f.digest:
 			f.blobs.Add(1)
 			b := f.layer
 			if f.corrupt.Load() {
@@ -508,11 +680,66 @@ func TestTrivyDBFromRegistry(t *testing.T) {
 		t.Errorf("curl = %+v", fs)
 	}
 
+	// A repository pinned by digest takes only the manifest with that digest.
+	host := strings.TrimPrefix(srv.URL, "http://")
+	sum := sha256.Sum256(reg.manifest())
+	pinned := host + "/aquasecurity/trivy-db@sha256:" + hex.EncodeToString(sum[:])
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Repository: pinned, PlainHTTP: true})
+	if _, err := st.RefreshTrivy(ctx); err != nil {
+		t.Errorf("pinned: %v", err)
+	}
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Repository: host + "/aquasecurity/trivy-db@sha256:" + strings.Repeat("ab", 32), PlainHTTP: true})
+	if _, err := st.RefreshTrivy(ctx); !errors.Is(err, vuln.ErrInvalidTrivyDB) || !strings.Contains(err.Error(), "manifest digest") {
+		t.Errorf("pinned to another manifest: %v", err)
+	}
+
 	for _, bad := range []string{"aquasecurity/trivy-db", "registry.example.org/Trivy-DB:2", "registry.example.org/a:b@c",
 		"registry.example.org/a@sha256:12"} {
 		st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Repository: bad})
 		if _, err := st.RefreshTrivy(ctx); err == nil || !strings.Contains(err.Error(), "repository") {
 			t.Errorf("%s: %v", bad, err)
 		}
+	}
+}
+
+// TestTrivyDBTokenChallenge refuses token challenges that would take the token request elsewhere: parameters that
+// are not a realm, service or scope, a token service that redirects, and a registry that redirects from https to
+// http.
+func TestTrivyDBTokenChallenge(t *testing.T) {
+	ctx := context.Background()
+	st := vuln.NewStore(dbtest.New(t))
+	reg := &fakeRegistry{}
+	reg.setLayer(newTrivyFixture().archive(t))
+	srv := httptest.NewServer(reg.handler(t))
+	defer srv.Close()
+	repo := strings.TrimPrefix(srv.URL, "http://") + "/aquasecurity/trivy-db:2"
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Repository: repo, PlainHTTP: true})
+	for challenge, want := range map[string]string{
+		`realm="http://HOST/token",scope="repository:aquasecurity/trivy-db:pull&x=y"`:       "invalid token challenge",
+		`realm="http://HOST/token",service="a b"`:                                           "invalid token challenge",
+		`realm="http://HOST/token?a=b"`:                                                     "invalid token challenge",
+		`realm="http://HOST/` + strings.Repeat("a", 4096) + `"`:                             "invalid token challenge",
+		`realm="http://HOST/token-elsewhere",scope="repository:aquasecurity/trivy-db:pull"`: "HTTP 302",
+	} {
+		reg.challenge.Store(&challenge)
+		if _, err := st.RefreshTrivy(ctx); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", challenge, err, want)
+		}
+	}
+	if reg.tokens.Load() != 0 {
+		t.Errorf("%d token requests", reg.tokens.Load())
+	}
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer tlsSrv.Close()
+	st.SetTrivyDB(vuln.TrivyDBOptions{Enabled: true, Repository: strings.TrimPrefix(tlsSrv.URL, "https://") + "/aquasecurity/trivy-db:2",
+		HTTPClient: tlsSrv.Client()})
+	if _, err := st.RefreshTrivy(ctx); err == nil || !strings.Contains(err.Error(), "refused a redirect from https") {
+		t.Errorf("https to http: %v", err)
+	}
+	if reg.manifests.Load() != 0 {
+		t.Errorf("%d manifest requests over http", reg.manifests.Load())
 	}
 }

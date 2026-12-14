@@ -327,6 +327,11 @@ func TestTrivyDB(t *testing.T) {
 			t.Errorf("%s: %v", env, err)
 		}
 	}
+	// Uploads only: no repository, no url.
+	cfg, err = Load(writeFile(t, "vulnerabilities:\n  trivyDB:\n    enabled: true\n    repository: \"\"\n"), base(nil))
+	if err != nil || cfg.Vulnerabilities.TrivyDB.Repository != "" {
+		t.Errorf("uploads only: %+v, %v", cfg.Vulnerabilities.TrivyDB, err)
+	}
 	if _, err := Load("", base(map[string]string{"STASHYARD_OSV_FEEDS": "npm,Trivy"})); err == nil {
 		t.Error("an OSV feed named Trivy was accepted")
 	}

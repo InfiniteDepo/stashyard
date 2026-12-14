@@ -200,7 +200,9 @@ vulnerabilities:
   Stashyard never ships or redistributes a copy. It is checked at every advisory refresh
   (`vulnerabilities.osv.refreshInterval`, hourly): the manifest is read each time, and the database (about 150 MB
   compressed, 1 GB extracted, in `vulnerabilities.trivyDB.tempDir`) downloaded only when it changed, so about four
-  times a day. Its layer digest is checked before it is used, and only schema version 2 is read.
+  times a day. Its layer digest is checked before it is used (and, for a repository pinned by digest,
+  `...@sha256:<digest>`, the manifest's), and only schema version 2 is read. Changing `distributions` imports the
+  database again at the next refresh.
 - **What is imported.** The packages of the configured distributions, as advisories of the ecosystems
   `Red Hat:<major>`, `Amazon Linux:<release>`, `SUSE Linux Enterprise:<release>`, `openSUSE Leap:<release>`,
   `Rocky Linux:<major>` and `AlmaLinux:<major>`, each with the fixed version (or none, for a vulnerability not
@@ -210,7 +212,9 @@ vulnerabilities:
   CVE, say, with `rocky` enabled) are one finding, with both [sources](#advisory-sources-and-their-terms) listed.
   A version counts as affected if either source says so; the fixed versions of both are listed. Records with the
   same id in both (OSV's Alpine advisories are named by CVE) are kept apart: `GET
-  /api/v1/vulnerabilities/advisories/{id}` returns OSV's, and its `source` says which.
+  /api/v1/vulnerabilities/advisories/{id}` returns OSV's, and its `source` says which. (In the database, the Trivy
+  DB's records are stored as `trivy:<id>`, with the id as an alias, so nodes of earlier versions keep working
+  during a rolling upgrade and merge them with OSV's the same way.)
 - **Red Hat.** Red Hat's data is per product stream (CPE). The gate checks a package against the main streams of
   its major release (`cpe:/o:redhat:enterprise_linux:9::baseos`, AppStream and the like); fixes published only for
   extended support streams (EUS, AUS, E4S) are not applied, and packages of module streams (`nodejs:18`) are not
@@ -224,15 +228,20 @@ vulnerabilities:
   swap commits.
 - **Status.** `stashyard admin vuln status` lists the feed `Trivy` with its advisory count, last import and last
   error; `stashyard admin vuln refresh` checks it now.
+- **Turning it off.** With `enabled: false`, the next advisory refresh (or `stashyard admin vuln refresh`)
+  removes the Trivy DB's advisories and the feed, in one transaction (turn it off on every node: a node that still
+  has it on imports it again).
 
 ### Mirroring the Trivy DB
 
 `vulnerabilities.trivyDB.repository` takes any OCI registry, with `username`, `password` and `plainHTTP` for a
 mirror inside the network. A Stashyard docker remote of `https://ghcr.io` works: set the repository to
 `registry.example.org/ghcr-remote/aquasecurity/trivy-db:2` (with the host and path your docker repositories are
-served under). The gate never blocks the database itself: its manifests are OCI artifacts (artifact type
-`application/vnd.aquasec.trivy.config.v1+json`), which are not content-scanned, so the mirror repository needs no
-policy of its own.
+served under). The gate never blocks the database itself: its manifests are OCI artifacts, with an empty config
+(or, in older ones, the config type `application/vnd.aquasec.trivy.config.v1+json`) and nothing but
+`application/vnd.aquasec.trivy.db.layer.v1.tar+gzip` layers, which are not content-scanned, so the mirror
+repository needs no policy of its own. A manifest's `artifactType` alone exempts nothing: an image that claims the
+Trivy DB's is scanned like any other.
 
 ### Air-gapped Trivy DB
 
@@ -246,7 +255,8 @@ upload it:
 stashyard admin vuln import -feed Trivy -f db.tar.gz
 ```
 
-An upload imports the configured distributions, like a refresh.
+An upload imports the configured distributions, like a refresh, and is refused while `enabled` is false. To take
+the database only from uploads, set `repository: ""` and no `url`: refreshes then leave it as uploaded.
 
 ## Advisory sources and their terms
 
