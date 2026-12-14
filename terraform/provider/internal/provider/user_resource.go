@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
+	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
+)
+
+var _ resource.ResourceWithImportState = (*userResource)(nil)
+
+type userResource struct{ base }
+
+// NewUserResource is the stashyard_user resource.
+func NewUserResource() resource.Resource { return &userResource{} }
+
+type userModel struct {
+	ID          types.String `tfsdk:"id"`
+	Username    types.String `tfsdk:"username"`
+	DisplayName types.String `tfsdk:"display_name"`
+	Email       types.String `tfsdk:"email"`
+	Password    types.String `tfsdk:"password"`
+	Admin       types.Bool   `tfsdk:"admin"`
+	Disabled    types.Bool   `tfsdk:"disabled"`
+	Kind        types.String `tfsdk:"kind"`
+	OwnerGroup  types.String `tfsdk:"owner_group"`
+	Source      types.String `tfsdk:"source"`
+	Groups      types.Set    `tfsdk:"groups"`
+	PasswordSet types.Bool   `tfsdk:"password_set"`
+}
+
+func (r *userResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_user"
+}
+
+func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "A local user, or a service account (`kind = \"service\"`) owned by a group. Users who sign in " +
+			"with SSO or LDAP are created by their first sign-in; import them to manage their admin or disabled flag. " +
+			"Group membership is managed on `stashyard_group`. Needs an admin.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{MarkdownDescription: "The username.", Computed: true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"username":     schema.StringAttribute{MarkdownDescription: "Username. Changing it replaces the user.", Required: true, PlanModifiers: replace},
+			"display_name": optStr("Display name."),
+			"email":        optStr("Email address."),
+			"password": schema.StringAttribute{MarkdownDescription: "Password of a local user, at least 12 characters. " +
+				"Write-only: a change made elsewhere is not detected. Changing it sets the new password and unlocks the account; " +
+				"removing it leaves the current one.", Optional: true, Sensitive: true},
+			"admin": schema.BoolAttribute{MarkdownDescription: "Administrator. Default `false`.", Optional: true, Computed: true,
+				Default: booldefault.StaticBool(false)},
+			"disabled": schema.BoolAttribute{MarkdownDescription: "Disabled: cannot sign in, and their keys stop working. Default `false`.",
+				Optional: true, Computed: true, Default: booldefault.StaticBool(false)},
+			"kind": schema.StringAttribute{MarkdownDescription: "`user` (default) or `service` (a service account, which needs `owner_group`). Changing it replaces the user.",
+				Optional: true, Computed: true, Default: stringdefault.StaticString("user"), PlanModifiers: replace,
+				Validators: []validator.String{stringvalidator.OneOf("user", "service")}},
+			"owner_group": schema.StringAttribute{MarkdownDescription: "The group that owns a service account. Changing it replaces the user.",
+				Optional: true, PlanModifiers: replace},
+			"source": schema.StringAttribute{MarkdownDescription: "`local`, or the SSO provider the user signs in with.", Computed: true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"groups": schema.SetAttribute{MarkdownDescription: "Groups the user is a member of.", Computed: true, ElementType: types.StringType,
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()}},
+			"password_set": schema.BoolAttribute{MarkdownDescription: "Whether the user has a local password.", Computed: true},
+		},
+	}
+}
+
+func userFromAPI(u *apimodel.User, prior *userModel) userModel {
+	if prior == nil {
+		prior = &userModel{}
+	}
+	m := userModel{
+		ID:          types.StringValue(deref(u.Username)),
+		Username:    types.StringValue(deref(u.Username)),
+		DisplayName: optString(prior.DisplayName, u.DisplayName, nil),
+		Email:       optString(prior.Email, u.Email, nil),
+		Password:    prior.Password,
+		Admin:       types.BoolValue(deref(u.Admin)),
+		Disabled:    types.BoolValue(deref(u.Disabled)),
+		Kind:        types.StringValue("user"),
+		OwnerGroup:  optString(prior.OwnerGroup, u.OwnerGroup, nil),
+		Source:      types.StringValue(deref(u.Source)),
+		Groups:      setOrEmpty(u.Groups),
+		PasswordSet: types.BoolValue(deref(u.PasswordSet)),
+	}
+	if u.Kind != nil {
+		m.Kind = types.StringValue(string(*u.Kind))
+	}
+	if m.Password.IsUnknown() {
+		m.Password = types.StringNull()
+	}
+	return m
+}
+
+func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan userModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	in := &apimodel.PostApiV1UsersJSONBody{
+		Username:    plan.Username.ValueString(),
+		DisplayName: strPtr(plan.DisplayName),
+		Password:    strPtr(plan.Password),
+		Admin:       boolPtr(plan.Admin),
+		Kind:        ptrTo(apimodel.PostApiV1UsersJSONBodyKind(plan.Kind.ValueString())),
+		OwnerGroup:  strPtr(plan.OwnerGroup),
+	}
+	if e := strPtr(plan.Email); e != nil {
+		in.Email = ptrTo(openapi_types.Email(*e))
+	}
+	out, err := r.client.CreateUser(ctx, in)
+	if err != nil {
+		apiError(&resp.Diagnostics, "Creating the user", err)
+		return
+	}
+	// Disabled is not part of the create request.
+	if plan.Disabled.ValueBool() {
+		if out, err = r.client.UpdateUser(ctx, plan.Username.ValueString(),
+			&apimodel.PatchApiV1UsersNameJSONBody{Disabled: ptrTo(true)}); err != nil {
+			apiError(&resp.Diagnostics, "Disabling the user", err)
+			return
+		}
+	}
+	state := userFromAPI(out, &plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var prior userModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	out, err := r.client.GetUser(ctx, prior.Username.ValueString())
+	if client.IsNotFound(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		apiError(&resp.Diagnostics, "Reading the user", err)
+		return
+	}
+	state := userFromAPI(out, &prior)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, prior userModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	name := plan.Username.ValueString()
+	if !plan.Password.IsNull() && !plan.Password.Equal(prior.Password) {
+		if err := r.client.SetPassword(ctx, name, plan.Password.ValueString()); err != nil {
+			apiError(&resp.Diagnostics, "Setting the password", err)
+			return
+		}
+	}
+	out, err := r.client.UpdateUser(ctx, name, &apimodel.PatchApiV1UsersNameJSONBody{
+		DisplayName: ptrTo(plan.DisplayName.ValueString()),
+		Email:       ptrTo(plan.Email.ValueString()),
+		Admin:       boolPtr(plan.Admin),
+		Disabled:    boolPtr(plan.Disabled),
+	})
+	if err != nil {
+		apiError(&resp.Diagnostics, "Updating the user", err)
+		return
+	}
+	state := userFromAPI(out, &plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state userModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := r.client.DeleteUser(ctx, state.Username.ValueString()); err != nil && !client.IsNotFound(err) {
+		apiError(&resp.Diagnostics, "Deleting the user", err)
+	}
+}
+
+func (r *userResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("username"), req.ID)...)
+}
