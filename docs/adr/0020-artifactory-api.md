@@ -149,7 +149,7 @@ search combines several keys.
 | `GET /artifactory/api/search/artifact?name=&repos=` | A name substring, or `*` and `?` wildcards, over local repositories and remote caches. |
 | `GET /artifactory/api/search/gavc?g=&a=&v=&c=&repos=` | Maven repositories, from the purl and the Maven layout. Needs at least one of `g`, `a`, `v` and `c`. `specific` answers `400` in v1. |
 | `GET /artifactory/api/search/prop?k=v1,v2&k2=&repos=` | A key with no value matches any value. Keys combine with AND; a comma list within one key is OR. Documented as not verified against a live Artifactory (Decisions 5). |
-| `GET /artifactory/api/search/checksum?sha256=\|sha1=\|md5=&repos=` | Exactly one checksum. sha1 and md5 use the 0021 indexes. |
+| `GET /artifactory/api/search/checksum?sha256=\|sha1=\|md5=&repos=` | Exactly one checksum. sha1 and md5 use the indexes PR 6 adds. |
 | `X-Result-Detail: info, properties` on the four searches | Adds the file info and the properties of each result. |
 | `GET /artifactory/api/system/ping` | `200 OK`, `text/plain`. Anonymous is allowed (it reveals nothing). |
 | `GET /artifactory/api/system/version` | `{"version": <compat version>, "revision": "stashyard-<version>", "addons": [], "license": ""}`. The compat version is `artifactory.version`, default `7.90.0` (Decisions 1). |
@@ -323,19 +323,35 @@ Blobs know only their sha256. The CLI checks downloads against `actual_sha1` and
 md5. So `0021_blob_checksums` adds:
 
 ```sql
-ALTER TABLE blobs ADD COLUMN sha1 text CHECK (sha1 ~ '^[0-9a-f]{40}$'),
-                  ADD COLUMN md5  text CHECK (md5  ~ '^[0-9a-f]{32}$');
-CREATE INDEX blobs_sha1 ON blobs (sha1) WHERE sha1 IS NOT NULL;
-CREATE INDEX blobs_md5  ON blobs (md5)  WHERE md5  IS NOT NULL;
+SET LOCAL lock_timeout = '10s';
+ALTER TABLE blobs ADD COLUMN sha1 text, ADD COLUMN md5 text;
+ALTER TABLE blobs ADD CONSTRAINT blobs_sha1_hex CHECK (sha1 ~ '^[0-9a-f]{40}$') NOT VALID,
+                  ADD CONSTRAINT blobs_md5_hex  CHECK (md5  ~ '^[0-9a-f]{32}$') NOT VALID;
+-- plus blob_checksum_state (the backfill's cursor and pending estimate, one row)
+-- and blob_checksum_failures (blobs the backfill could not read, ON DELETE CASCADE from blobs)
 ```
 
-- The columns are nullable with no default, so adding them changes only the catalog. The partial indexes start empty,
-  so the migration is fast on a large store.
+- The columns are nullable with no default, so adding them changes only the catalog. The checks are `NOT VALID`:
+  they hold for every row written from now on, and adding them does not scan the table (every existing row is
+  `NULL` anyway). The ACCESS EXCLUSIVE lock waits at most 10 seconds, like migrations 0015 to 0020.
+- 0021 adds **no index** on the new columns. The backfill walks the primary key in digest order, and the lookups by
+  sha1 and md5 (checksum search, PR 6) bring their own indexes in that PR's migration, so they are not maintained
+  before anything reads them.
 - `blob.Ingest` computes both hashes on every upload, whether the gate is on or off, so turning the gate on later
   needs no new backfill.
-- A `blob.checksums` job backfills older blobs. It runs on one node at a time (ADR 0006), in rate-limited batches,
-  and resumes where it stopped. Until a blob is filled, its `actual_sha1` and `actual_md5` are empty and the headers
-  are left out. The CLI then skips its check rather than failing.
+- A `blob.checksums` job backfills older blobs, configured under `blob.checksums` (`enabled`, `bytesPerSecond`,
+  `interval`, `budget`). It runs on one node at a time (an advisory lock, ADR 0006), reads each blob through the
+  verifying reader at a token-bucket rate (opening a blob, even a missing one, counts 64 KiB), and stops after its
+  budget. Its cursor is persisted in `blob_checksum_state`, so the next run continues after the last blob visited
+  and wraps around at the end of the digest space; a run that went round without finding a blob left marks the
+  backfill done (`done_at`), and runs then rest for 7 days before walking the primary key again (measured at
+  about 0.5 s per million blobs), which picks up blobs written by nodes of the earlier release and failures due
+  for a retry. A blob that is missing or unreadable (including content that fails its sha256) is recorded in
+  `blob_checksum_failures` and skipped for 7 days, then retried, so failing blobs never stall progress. Until a blob
+  is filled, its `actual_sha1` and `actual_md5` are empty and the headers are left out. The CLI then skips its
+  check rather than failing. `stashyard_blob_checksums_pending`, `_filled_total` and `_failed_total` report it.
+- The backfill reads the whole store once: with S3 or Azure, its request and egress costs, and about 38 days per
+  100 TiB at the default 32 MiB/s. The upgrade notes and the configuration reference say so.
 - Nodes still on the previous release during a rolling upgrade write `NULL`, which the job later fills.
 - Replicas compute the hashes when they ingest.
 
@@ -393,7 +409,8 @@ grows it.
 4. The storage API: info, `?list`, and properties `GET`, `PUT` and `DELETE`.
 5. AQL: the parser, compiler, limits, timeout, rate limiter and fuzz test. CLI `download`, `search`, `delete` and
    props.
-6. The quick searches (artifact, GAVC, prop and checksum) and `X-Result-Detail`.
+6. The quick searches (artifact, GAVC, prop and checksum, with a migration indexing sha1 and md5) and
+   `X-Result-Detail`.
 7. The `setup-jfrog-cli` workflow and the Gradle and Maven smoke tests. Then the later items, in the order listed
    under Endpoint tiers.
 
