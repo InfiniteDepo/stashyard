@@ -30,7 +30,7 @@ something also sends the header `X-Stashyard-Request: 1`, which a cross-site pag
 | SCIM | [SCIM provisioning](how-to/scim.md) tokens: list them with their last use, create one for an OIDC or SAML provider (its secret is shown once), rotate and delete them | admins |
 | Security | Blocked downloads per day over the last 7, 30 or 90 days (a chart, with the same numbers in a table; admins), advisory database status and refresh, the server-wide policy, exception requests (submit; approve or reject), exceptions | everyone signed in; deciding and granting need `scan-exception` |
 | Security → Blocked downloads | Every blocked or reported download, server-wide | admins (readers see their repository's on its Security tab) |
-| System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, API key policy, global webhooks, audit log | admins |
+| System | Nodes and heartbeats, storage use, background jobs, cleanup across repositories, API key policy, global webhooks, cross-site [replication](replication.md), audit log | admins |
 | Account | Your details and groups; change your password (local accounts) | everyone signed in |
 | API keys | Create, rotate and revoke your own keys, and the keys of the [service accounts](how-to/service-accounts.md) your groups own (`?serviceAccount=<name>`) | everyone signed in |
 

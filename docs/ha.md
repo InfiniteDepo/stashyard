@@ -196,7 +196,9 @@ the previous minor release ([ADR 0008](adr/0008-own-migration-runner.md)).
 `helm upgrade` replaces one pod at a time and never takes a ready replica away first (`maxUnavailable: 0`); on VMs,
 upgrade each node behind the load balancer in turn ([VM upgrades](install/vm.md#upgrades)). CI's `ha-upgrade` job
 replaces the nodes of a two-node stack from the latest release to the new version under steady reads and writes and
-fails on any failed request.
+fails on any failed request. CI's `ha-twosite` job (`scripts/ha-twosite.sh`) runs two sites
+with their own databases through replication's failure cases: a forced promotion and the old home's return, a
+partition, a retention overrun, and a rolling upgrade of the home from the previous release.
 
 A feature that every node must support waits for the upgrade to finish: replication
 ([Replication](replication.md)) cannot be turned on for a repository while a node of an earlier release
