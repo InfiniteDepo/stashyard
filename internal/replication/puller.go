@@ -75,6 +75,7 @@ type puller struct {
 	localAt   time.Time        // when localOld was counted
 	reconcile map[int64]*reconcileState
 	parkedAt  map[int64]time.Time
+	confirmAt map[int64]time.Time // when to retry confirming each promotion to its old home, by repository id
 }
 
 type retryState struct {
@@ -87,6 +88,7 @@ type gauge struct {
 	peer, repository, state string
 	lagEvents               int64
 	oldest                  *time.Time
+	divergence, kept        int64
 }
 
 type reconcileState struct {
@@ -110,6 +112,7 @@ func (p *puller) reset() {
 	p.clients, p.retries, p.retryNext = map[int64]*client{}, map[int64]*retryState{}, map[string]bool{}
 	p.gauges, p.contact, p.infoAt, p.selfName = map[int64]*gauge{}, map[string]time.Time{}, map[int64]time.Time{}, map[int64]string{}
 	p.oldNodes, p.reconcile, p.parkedAt = map[string]int{}, map[int64]*reconcileState{}, map[int64]time.Time{}
+	p.confirmAt = map[int64]time.Time{}
 }
 
 func (p *puller) retryNow(name string) {
@@ -165,6 +168,7 @@ func (s *Service) pullLoop(ctx context.Context, conn *pgxpool.Conn) error {
 			}
 			return fmt.Errorf("the puller lock's connection: %w", err)
 		}
+		s.confirmPromotions(ctx)
 		busy, err := s.PullOnce(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("replication: list replicas", "err", err)
@@ -202,6 +206,12 @@ type replicaRow struct {
 	oldest        *time.Time
 	reconciledAt  *time.Time
 	updatedAt     time.Time
+	// homeEpoch is the epoch of the home's repository last seen (0: none yet), homeFencedSeq the seq of the home's
+	// fence (nil while it is not fenced).
+	homeEpoch     int64
+	homeFencedSeq *int64
+	// divergence counts the open divergence, kept the paths whose replica version an admin kept.
+	divergence, kept int64
 }
 
 func (s *Service) replicaRows(ctx context.Context) ([]*replicaRow, error) {
@@ -209,7 +219,8 @@ func (s *Service) replicaRows(ctx context.Context) ([]*replicaRow, error) {
 			coalesce(p.cert_sha256, ''), coalesce(p.ca_cert, ''), coalesce(p.sealed_key, ''), x.home_repository, coalesce(x.home_uid::text, ''),
 			x.state, coalesce(x.feed_id::text, ''), coalesce(x.epoch, 0), x.cursor, x.backfill_head,
 			coalesce(x.backfill_after, ''), x.last_seq, coalesce(x.last_fingerprint, ''), x.lag_events,
-			x.oldest_unapplied_at, x.reconciled_at, x.updated_at
+			x.oldest_unapplied_at, x.reconciled_at, x.updated_at, coalesce(x.home_epoch, 0), x.home_fenced_seq,
+			`+divergenceCounts+`
 		FROM replication_replicas x JOIN repositories r ON r.id = x.repository_id
 		JOIN replication_peers p ON p.id = r.replication_home ORDER BY r.name`)
 	if err != nil {
@@ -219,7 +230,8 @@ func (s *Service) replicaRows(ctx context.Context) ([]*replicaRow, error) {
 		var x replicaRow
 		err := row.Scan(&x.repoID, &x.name, &x.peer.ID, &x.peer.Name, &x.peer.URL, &x.peer.Pin, &x.peer.CACert, &x.sealedKey,
 			&x.homeRepo, &x.homeUID, &x.state, &x.feedID, &x.epoch, &x.cursor, &x.backfillHead, &x.backfillAfter,
-			&x.lastSeq, &x.lastFP, &x.lagEvents, &x.oldest, &x.reconciledAt, &x.updatedAt)
+			&x.lastSeq, &x.lastFP, &x.lagEvents, &x.oldest, &x.reconciledAt, &x.updatedAt, &x.homeEpoch,
+			&x.homeFencedSeq, &x.divergence, &x.kept)
 		return &x, err
 	})
 }
@@ -353,7 +365,7 @@ func (s *Service) failed(ctx context.Context, row *replicaRow, rs *retryState, e
 	case errors.As(err, &pe) && pe.resync():
 		s.resync(ctx, row, pe.Code, err)
 		return
-	case errors.Is(err, errDiverged):
+	case errors.Is(err, errDiverged) || (errors.As(err, &pe) && pe.Code == CodeEpochSuperseded):
 		if serr := s.save(ctx, row, "state = 'diverged', last_error = $3", err.Error()); serr == nil {
 			row.state = StateDiverged
 		}
@@ -524,8 +536,11 @@ func (s *Service) checkHome(ctx context.Context, c *client, row *replicaRow) err
 func (s *Service) backfill(ctx context.Context, c *client, row *replicaRow) (bool, error) {
 	rc := row.rp.Local.Replica
 	if row.backfillHead == nil {
-		page, err := c.snapshot(ctx, row.homeRepo, "", "", "", rc.Include, rc.Exclude, 0)
+		page, err := c.snapshot(ctx, row.homeRepo, "", "", "", rc.Include, rc.Exclude, row.homeEpoch)
 		if err != nil {
+			return false, err
+		}
+		if err := s.checkEpoch(ctx, row, page.Repository); err != nil {
 			return false, err
 		}
 		row.epoch = page.Epoch // the signing material must come from the snapshot's epoch
@@ -544,8 +559,12 @@ func (s *Service) backfill(ctx context.Context, c *client, row *replicaRow) (boo
 			"peer", row.peer.Name, "head", head)
 		return s.backfillPage(ctx, c, row, page)
 	}
-	page, err := c.snapshot(ctx, row.homeRepo, row.homeUID, row.feedID, row.backfillAfter, rc.Include, rc.Exclude, 0)
+	page, err := c.snapshot(ctx, row.homeRepo, row.homeUID, row.feedID, row.backfillAfter, rc.Include, rc.Exclude,
+		row.homeEpoch)
 	if err != nil {
+		return false, err
+	}
+	if err := s.checkEpoch(ctx, row, page.Repository); err != nil {
 		return false, err
 	}
 	return s.backfillPage(ctx, c, row, page)
@@ -581,7 +600,8 @@ func (s *Service) backfillPage(ctx context.Context, c *client, row *replicaRow, 
 // are hints: each path's current record at the home is what the replica converges to.
 func (s *Service) follow(ctx context.Context, c *client, row *replicaRow) (bool, error) {
 	rc := row.rp.Local.Replica
-	args := feedArgs{uid: row.homeUID, feedID: row.feedID, after: row.cursor, include: rc.Include, exclude: rc.Exclude}
+	args := feedArgs{uid: row.homeUID, feedID: row.feedID, after: row.cursor, include: rc.Include, exclude: rc.Exclude,
+		epoch: row.homeEpoch}
 	if row.lastSeq != nil {
 		args.last, args.fingerprint = *row.lastSeq, row.lastFP
 	}
@@ -595,6 +615,9 @@ func (s *Service) follow(ctx context.Context, c *client, row *replicaRow) (bool,
 	}
 	if page.Epoch < row.epoch {
 		return false, fmt.Errorf("%w: the home's epoch went back from %d to %d", errDiverged, row.epoch, page.Epoch)
+	}
+	if err := s.checkEpoch(ctx, row, page.Repository); err != nil {
+		return false, err
 	}
 	for _, ev := range page.Events {
 		if !slices.Contains(Events, ev.Type) {
@@ -656,8 +679,11 @@ func (s *Service) reconcileStep(ctx context.Context, c *client, row *replicaRow)
 		rs = &reconcileState{}
 	}
 	rc := row.rp.Local.Replica
-	page, err := c.snapshot(ctx, row.homeRepo, row.homeUID, row.feedID, rs.after, rc.Include, rc.Exclude, 0)
+	page, err := c.snapshot(ctx, row.homeRepo, row.homeUID, row.feedID, rs.after, rc.Include, rc.Exclude, row.homeEpoch)
 	if err != nil {
+		return false, err
+	}
+	if err := s.checkEpoch(ctx, row, page.Repository); err != nil {
 		return false, err
 	}
 	if rs.after == "" {
@@ -785,6 +811,8 @@ const (
 	resultUnchanged = "unchanged"
 	resultParked    = "parked"
 	resultFailed    = "failed"
+	// resultKept: an admin kept the replica's version of the path, and the home still holds what it held then.
+	resultKept = "kept"
 )
 
 // convergePath makes the replica's path what the home holds now: the home's current record, or none.
@@ -847,6 +875,13 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	if local != nil {
 		localDigest = local.Digest
 	}
+	// Checked again in the transaction that applies the change (convergeCheck).
+	if kept, err := kept(ctx, s.pool, row.repoID, rec.Path, rec.Digest, localDigest); err != nil || kept {
+		return resultKept, err
+	}
+	if blocked, err := blocked(ctx, s.pool, row.repoID, rec.Path, rec.Digest); err != nil || blocked {
+		return resultParked, err
+	}
 	if localHold {
 		return resultParked, s.park(ctx, row, rec.Path, DivergenceHeld, ev, rec.Digest, localDigest)
 	}
@@ -871,8 +906,14 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	_, _, err = s.artifacts.Apply(ctx, row.repoID, rec.Path, rec.Digest, u, artifact.Replicated{
 		ContentType: rec.ContentType, Metadata: rec.Metadata, Package: pkg, UploadedBy: rec.UploadedBy,
 		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, LegalHold: rec.LegalHold, Properties: rec.Properties,
-	}, artifact.ApplyOptions{ReleaseHold: true})
+	}, artifact.ApplyOptions{ReleaseHold: true, Check: s.convergeCheck(row.repoID, rec.Path, rec.Digest)})
 	switch {
+	case errors.Is(err, errPathKept):
+		return resultKept, nil
+	case errors.Is(err, errPathParked):
+		// Parked since the look above: record what the home holds, which the refused transaction did not.
+		_, err = blocked(ctx, s.pool, row.repoID, rec.Path, rec.Digest)
+		return resultParked, err
 	case errors.Is(err, artifact.ErrInRelease):
 		return resultParked, s.park(ctx, row, rec.Path, DivergenceInRelease, ev, rec.Digest, localDigest)
 	case errors.Is(err, artifact.ErrHeld):
@@ -893,9 +934,28 @@ func (s *Service) applyDelete(ctx context.Context, row *replicaRow, path string,
 		}
 		metrics.ReplicationApplied.WithLabelValues(res).Inc()
 	}()
-	deleted, err := s.artifacts.ApplyDelete(ctx, row.repoID, path, s.opts.TrashRetention, "replication:"+row.peer.Name,
-		artifact.ApplyOptions{ReleaseHold: true})
+	local, err := s.artifacts.Get(ctx, row.repoID, path)
 	switch {
+	case errors.Is(err, artifact.ErrNotFound):
+		// Nothing here either: whatever was parked for the path agrees with the home now.
+		return resultUnchanged, s.resolveParked(ctx, row.repoID, path)
+	case err != nil:
+		return "", err
+	}
+	if kept, err := kept(ctx, s.pool, row.repoID, path, "", local.Digest); err != nil || kept {
+		return resultKept, err
+	}
+	if blocked, err := blocked(ctx, s.pool, row.repoID, path, ""); err != nil || blocked {
+		return resultParked, err
+	}
+	deleted, err := s.artifacts.ApplyDelete(ctx, row.repoID, path, s.opts.TrashRetention, "replication:"+row.peer.Name,
+		artifact.ApplyOptions{ReleaseHold: true, Check: s.convergeCheck(row.repoID, path, "")})
+	switch {
+	case errors.Is(err, errPathKept):
+		return resultKept, nil
+	case errors.Is(err, errPathParked):
+		_, err = blocked(ctx, s.pool, row.repoID, path, "")
+		return resultParked, err
 	case errors.Is(err, artifact.ErrInRelease):
 		return resultParked, s.park(ctx, row, path, DivergenceInRelease, ev, "", "")
 	case errors.Is(err, artifact.ErrHeld):
@@ -969,10 +1029,15 @@ func (s *Service) park(ctx context.Context, row *replicaRow, path, reason string
 	return err
 }
 
-// resolveParked closes what was parked for a path once the replica holds what its home holds.
+// resolveParked closes what was parked for a path once the replica holds what its home holds, and ends a kept
+// replica version of it: the path follows the home again.
 func (s *Service) resolveParked(ctx context.Context, repoID int64, path string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE replication_divergence SET resolved_at = now(), resolved_by = 'replication'
-		WHERE repository_id = $1 AND path = $2 AND reason <> $3 AND resolved_at IS NULL`, repoID, path, DivergenceLocalHold)
+	_, err := s.pool.Exec(ctx, `UPDATE replication_divergence SET resolved_at = coalesce(resolved_at, now()),
+			resolved_by = coalesce(resolved_by, 'replication'),
+			details = CASE WHEN resolution = 'replica' THEN details || '{"superseded": true}' ELSE details END
+		WHERE repository_id = $1 AND path = $2 AND reason <> $3
+		  AND (resolved_at IS NULL OR (resolution = 'replica' AND NOT details ? 'superseded'))`,
+		repoID, path, DivergenceLocalHold)
 	return err
 }
 

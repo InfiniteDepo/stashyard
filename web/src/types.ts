@@ -560,3 +560,119 @@ export interface WebhookDelivery {
   createdAt: string;
   updatedAt: string;
 }
+
+/** A peer site replication links (GET /replication/peers). */
+export interface ReplicationPeer {
+  name: string;
+  description: string;
+  createdBy: string;
+  createdAt: string;
+  lastContactAt?: string;
+  repositories: string[];
+  /** Set for a peer that is the home of repositories replicated here. */
+  url?: string;
+  caCert?: string;
+  certSha256?: string;
+  hasKey: boolean;
+  replicas: string[];
+  hasLinkKey: boolean;
+  linkKeyRotating: boolean;
+  /** The link key, returned once when this site made it. */
+  linkKey?: string;
+}
+
+/** A key a peer site uses to read this site's replication feed. */
+export interface ReplicationKey {
+  id: number;
+  peer: string;
+  name: string;
+  hint: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  lastUsedAt?: string;
+  lastUsedIp?: string;
+}
+
+/** A repository this site replicates from its home at a peer site. */
+export interface ReplicaStatus {
+  repository: string;
+  peer: string;
+  homeRepository: string;
+  state: "backfill" | "live" | "stalled" | "diverged" | "paused" | string;
+  epoch?: number;
+  cursor: number;
+  head?: number;
+  lagEvents: number;
+  lagSeconds: number;
+  lastContactAt?: string;
+  lastAppliedAt?: string;
+  lastError?: string;
+  homeWarning?: string;
+  siteWarning?: string;
+  openDivergence: number;
+  keptPaths: number;
+  homeEpoch?: number;
+  homeFencedSeq?: number;
+  promotable: boolean;
+  updatedAt: string;
+}
+
+/** A repository whose home is this site, as far as replication goes. */
+export interface HomeStatus {
+  repository: string;
+  enabled: boolean;
+  peers: string[];
+  epoch: number;
+  fencedAt?: string;
+  /** The peer whose replica is to be promoted: the only one whose tells the home takes. */
+  fencedFor?: string;
+  supersededEpoch?: number;
+  /** A promotion a peer told this site it is about to commit, not confirmed or cancelled yet. */
+  pending?: { peer: string; epoch: number; since: string; cancellableAt: string };
+  /** At a site promoted to be the home: until its old home confirms the promotion. */
+  tell?: {
+    peer: string;
+    epoch: number;
+    confirmed: boolean;
+    refused?: boolean;
+    attempts?: number;
+    error?: string;
+  };
+  warning?: string;
+}
+
+/** A path where a replica and its home differ. */
+export interface DivergenceEntry {
+  id: number;
+  repository: string;
+  path: string;
+  reason: string;
+  homeSeq?: number;
+  homeDigest?: string;
+  localDigest?: string;
+  details?: unknown;
+  detectedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolution?: string;
+  kept: boolean;
+  /** What the replica holds at the path now (GET of one entry only); null when it holds nothing. */
+  currentDigest?: string | null;
+}
+
+export interface PromoteResult {
+  repository: string;
+  oldHome: string;
+  cursor: number;
+  epoch: number;
+  forced: boolean;
+  warnings: string[];
+}
+
+export interface DemoteResult {
+  repository: string;
+  newHome: string;
+  unreplicated: number;
+  warnings: string[];
+}

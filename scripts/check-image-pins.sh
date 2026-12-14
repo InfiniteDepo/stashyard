@@ -5,7 +5,8 @@
 # reference there carries its digest, image:tag@sha256:<digest> (CONTRIBUTING.md says how to bump one). It looks at
 #
 #   - shell assignments of an image (NODE=node:22-bookworm-slim) and Go string constants named *Image;
-#   - FROM lines (Dockerfiles, and Dockerfiles built from Go strings);
+#   - FROM lines (Dockerfiles, and Dockerfiles built from Go and shell strings): FROM at the start of a line, or of a
+#     string ("FROM, `FROM, 'FROM) or a line within one (\nFROM), not inside a line, as in SQL (SELECT ... FROM t);
 #   - images named literally on a docker run, pull or create line;
 #   - image: and container: keys (compose files, GitHub services and job containers).
 #
@@ -22,7 +23,7 @@ END='([^@A-Za-z0-9._:/-]|$)'
 rules=(
 	-e "(^|[[:space:];])[A-Z][A-Z0-9_]*=${REF_TAG}${END}"
 	-e "[A-Za-z0-9_]*Image[[:space:]]*=[[:space:]]*\"${REF}\""
-	-e "FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?${REF}${END}"
+	-e "(^[[:space:]]*|[\"'\`]|\\\\n)FROM[[:space:]]+(--platform=[^[:space:]]+[[:space:]]+)?${REF}${END}"
 	-e "docker[ (\"t,]+(run|pull|create)[^A-Za-z].*[[:space:]\"]${REF_TAG}${END}"
 	-e "^[[:space:]-]*(image|container):[[:space:]]*[\"']?${REF}${END}"
 )

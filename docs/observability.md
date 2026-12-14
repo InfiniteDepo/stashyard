@@ -200,7 +200,7 @@ Deliveries of repository events to webhooks ([Send repository events to webhooks
 
 ### Replication
 
-Cross-site replication ([Replication (preview)](replication.md)). The home side: the feed peer sites read, and the
+Cross-site replication ([Replication](replication.md)). The home side: the feed peer sites read, and the
 requests they make.
 
 | Metric | Type | Labels |
@@ -232,6 +232,8 @@ aggregate them with `max`.
 | `stashyard_replication_peer_last_contact_seconds` | gauge | `peer`: seconds since the home last answered the puller |
 | `stashyard_replication_home_nodes_without_feed` | gauge | `peer`: nodes of the home whose build does not write the feed, as the home last reported; changes they commit never reach the replica |
 | `stashyard_replication_nodes_without_replica` | gauge | live nodes of this site whose build does not know replicas: they accept writes to replicas, which the reconcile later moves to the trash (reported while the site has replicas) |
+| `stashyard_replication_divergence_open` | gauge | `peer`, `repository`: open divergence entries of the replica, changes it did not apply and an administrator must resolve ([Divergence](replication.md#divergence)) |
+| `stashyard_replication_kept_paths` | gauge | `peer`, `repository`: paths whose replica version an administrator kept although the home's differs; the replica does not converge them until the home changes them again |
 | `stashyard_replication_applied_total` | counter | `result` (`applied`, `deleted`, `unchanged`, `parked`: a hold or release at the replica kept the change as divergence, `failed`): changes the puller converged |
 | `stashyard_replication_bytes_total` | counter | blob bytes the puller downloaded from homes |
 | `stashyard_replication_digest_mismatch_total` | counter | blobs whose content did not match the digest and size the home named; never stored |
@@ -242,7 +244,8 @@ Alert on `max by (peer, repository) (stashyard_replication_lag_seconds) > 600`, 
 `max by (peer, repository) (stashyard_replication_replica_state{state=~"stalled|diverged"}) == 1`, on
 `max by (peer) (stashyard_replication_peer_last_contact_seconds) > 300`, on
 `max by (peer) (stashyard_replication_home_nodes_without_feed) > 0`, on
-`max(stashyard_replication_nodes_without_replica) > 0`, and on any increase of
+`max(stashyard_replication_nodes_without_replica) > 0`, on
+`max by (peer, repository) (stashyard_replication_divergence_open) > 0`, and on any increase of
 `stashyard_replication_digest_mismatch_total`, `stashyard_replication_resyncs_total` or
 `stashyard_replication_link_key_failures_total`.
 

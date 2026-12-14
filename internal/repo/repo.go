@@ -62,6 +62,10 @@ type Repository struct {
 	Cleanup   *CleanupPolicy `json:"cleanup,omitempty"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
+	// ReplicationFencedAt is set while the repository is fenced for the promotion of a replica at another site
+	// (docs/replication.md): it accepts no change. Read-only: only stashyard admin replication fence and unfence change
+	// it.
+	ReplicationFencedAt *time.Time `json:"replicationFencedAt,omitempty"`
 
 	// exportSealed holds the encrypted secrets of the export targets, by target name.
 	exportSealed map[string]sealedExport
@@ -131,6 +135,9 @@ func (r *Replica) HomeRepository(own string) string {
 	return own
 }
 
+// Validate checks the replica definition alone, as a repository's validation does.
+func (r *Replica) Validate() error { return r.validate() }
+
 func (r *Replica) validate() error {
 	if !PeerNameRE.MatchString(r.Peer) {
 		return invalid("local.replica.peer: %q must name a replication peer: 1-63 characters of a-z, 0-9 and '-'", r.Peer)
@@ -145,6 +152,9 @@ func (r *Replica) validate() error {
 	}
 	return nil
 }
+
+// Fenced reports whether the repository is fenced for the promotion of a replica at another site: read-only.
+func (r *Repository) Fenced() bool { return r.ReplicationFencedAt != nil }
 
 // IsReplica reports whether the repository is a read-only replica of a repository whose home is a peer site.
 func (r *Repository) IsReplica() bool {
@@ -163,7 +173,8 @@ type Replication struct {
 // PeerNameRE matches a replication peer's name.
 var PeerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-func (r *Replication) validate() error {
+// Validate checks the peer names.
+func (r *Replication) Validate() error {
 	seen := map[string]bool{}
 	for _, p := range r.Peers {
 		if !PeerNameRE.MatchString(p) {
@@ -463,7 +474,7 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 			return invalid("local.%s", err)
 		}
 		if r.Local.Replication != nil {
-			if err := r.Local.Replication.validate(); err != nil {
+			if err := r.Local.Replication.Validate(); err != nil {
 				return err
 			}
 		}

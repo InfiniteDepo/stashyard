@@ -335,6 +335,32 @@ jobs:
         if: always()
         run: docker compose -f deploy/compose/docker-compose.yml down -v
 
+  ha-twosite:
+    # Two sites replicating (docs/replication.md): backfill and live changes, a forced promotion and the old home's
+    # demotion with its divergence, a partition between the sites, a feed retention overrun, and a mixed-version
+    # rolling upgrade of the home site from the commit before the replication fence: scripts/ha-twosite.sh, against
+    # test/ha/twosite. The script removes its stack on exit; the last step makes sure.
+    name: HA two sites (replication, promotion, partition, upgrade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Two-site scenarios
+        run: scripts/ha-twosite.sh
+      - name: Compose logs
+        if: failure()
+        run: docker compose -p stashyard-twosite -f test/ha/twosite/docker-compose.twosite.yml logs --no-color
+      - name: Stop the compose stack
+        if: always()
+        run: docker compose -p stashyard-twosite -f test/ha/twosite/docker-compose.twosite.yml down -v
+
   perf:
     # Performance smoke (requirements §12, §13 layer 11; docs/performance.md): the load and memory tests with PR
     # sizes, then the hot-path benchmarks of this commit and of the target branch on this same runner, failing on

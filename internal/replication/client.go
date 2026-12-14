@@ -58,6 +58,9 @@ func (e *PeerError) Error() string {
 // 410 (cursor_expired, snapshot_required, cursor_mismatch, feed_changed), a cursor past the head, or the repository
 // replaced at the home.
 func (e *PeerError) resync() bool {
+	if e.Code == CodeEpochSuperseded {
+		return false
+	}
 	return e.Status == http.StatusGone ||
 		(e.Status == http.StatusConflict && (e.Code == CodeCursorAhead || e.Code == CodeRepositoryReplaced))
 }
@@ -262,6 +265,11 @@ type feedArgs struct {
 	fingerprint      string
 	include, exclude []string
 	limit            int
+	// epoch is the home's repository epoch the replica has seen: a home whose repository is at a lower one was
+	// superseded by a promotion, and answers 409 epoch_superseded.
+	epoch int64
+	// promotion, with epoch, tells the home of a promotion at that epoch instead (tell.go).
+	promotion string
 }
 
 func (c *client) feed(ctx context.Context, name string, a feedArgs) (*FeedPage, error) {
@@ -276,11 +284,19 @@ func (c *client) feed(ctx context.Context, name string, a feedArgs) (*FeedPage, 
 	if a.limit > 0 {
 		q.Set("limit", strconv.Itoa(a.limit))
 	}
+	if a.epoch > 0 {
+		q.Set("epoch", strconv.FormatInt(a.epoch, 10))
+	}
+	if a.promotion != "" {
+		q.Set("promotion", a.promotion)
+	}
 	var p FeedPage
 	return &p, c.get(ctx, repoPath(name)+"/feed", q, &p)
 }
 
-func (c *client) snapshot(ctx context.Context, name, uid, feedID, after string, include, exclude []string, limit int) (*SnapshotPage, error) {
+// snapshot reads a page of the home's snapshot; epoch, if set, is the home's repository epoch the replica has seen
+// (see feedArgs).
+func (c *client) snapshot(ctx context.Context, name, uid, feedID, after string, include, exclude []string, epoch int64) (*SnapshotPage, error) {
 	q := filterQuery(url.Values{}, include, exclude)
 	if uid != "" {
 		q.Set("uid", uid)
@@ -291,8 +307,8 @@ func (c *client) snapshot(ctx context.Context, name, uid, feedID, after string, 
 	if after != "" {
 		q.Set("after", after)
 	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
+	if epoch > 0 {
+		q.Set("epoch", strconv.FormatInt(epoch, 10))
 	}
 	var p SnapshotPage
 	return &p, c.get(ctx, repoPath(name)+"/snapshot", q, &p)

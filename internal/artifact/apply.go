@@ -33,6 +33,9 @@ type ApplyOptions struct {
 	// replica with the artifact): the change is the home's. Without it a held artifact is not changed (ErrHeld). A
 	// hold placed at the replica itself (SetLocalHold) always wins: the change is refused with ErrLocalHold.
 	ReleaseHold bool
+	// Check, if set, runs first in the transaction that applies the change, before the artifact's row is locked; an
+	// error from it refuses the change.
+	Check func(ctx context.Context, tx pgx.Tx) error
 }
 
 var (
@@ -90,6 +93,11 @@ func (s *Store) Apply(ctx context.Context, repoID int64, path, digest string, u 
 	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
 		out, changed = nil, false
 		inner = s.InTx(tx)
+		if opts.Check != nil {
+			if err := opts.Check(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var held, local bool
 		var cur string
 		// The row lock orders this with SetLocalHold: a hold placed at the replica either is seen here, or is placed
@@ -170,6 +178,11 @@ func (s *Store) ApplyDelete(ctx context.Context, repoID int64, path string, tras
 	var deleted bool
 	err := db.Tx(ctx, s.q, func(tx pgx.Tx) error {
 		deleted = false
+		if opts.Check != nil {
+			if err := opts.Check(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var (
 			held, local bool
 			refs        int

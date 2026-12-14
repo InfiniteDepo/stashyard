@@ -62,6 +62,18 @@ const (
 	// CodeFeedChanged: the feed the peer names (feedId) is not this site's feed any more: it restarted after a
 	// restore or failover. A snapshot under way stops here instead of finishing against the old feed.
 	CodeFeedChanged = "feed_changed"
+	// CodeEpochSuperseded: the peer has seen the repository at a higher epoch than this site holds it: another site
+	// was promoted to be its home since, and this one was superseded. The peer stops (diverged) and never applies
+	// this site's changes. It is also the answer to a confirmed promotion (tell.go).
+	CodeEpochSuperseded = "epoch_superseded"
+	// CodePromotionPending: the answer to a peer that tells a fenced home it is about to promote its replica
+	// (promotion=pending): the home recorded it, and is not unfenced until the peer confirms or cancels it.
+	CodePromotionPending = "promotion_pending"
+	// CodePromotionCancelled: the answer to promotion=cancel: no promotion of that peer at that epoch is pending.
+	CodePromotionCancelled = "promotion_cancelled"
+	// CodePromotionRefused: the home did not take the peer's tell (it is not fenced, or the promotion was
+	// cancelled at the home, or confirmed already); the message says why.
+	CodePromotionRefused = "promotion_refused"
 )
 
 // ErrorBody is the body of an error answer of the replication API.
@@ -88,6 +100,11 @@ type RepositoryRef struct {
 	Epoch int64  `json:"epoch"`
 	// Deleted is set when the repository no longer exists at this site: only its remaining feed rows are served.
 	Deleted bool `json:"deleted,omitempty"`
+	// Fenced is set while the repository is fenced at this site for the promotion of a replica at another site: it
+	// accepts no change. FencedSeq is the seq of the feed row the fence wrote, once the sequencer has stamped it: a
+	// peer that has applied up to it holds every change this site made to the repository.
+	Fenced    bool   `json:"fenced,omitempty"`
+	FencedSeq *int64 `json:"fencedSeq,omitempty"`
 }
 
 // Event is one feed row.
@@ -159,6 +176,20 @@ type RepositoryDoc struct {
 	Format     string          `json:"format"`
 	Kind       string          `json:"kind"`
 	Definition json.RawMessage `json:"definition"`
+	// Promoted is set if this site's repository was a replica that was promoted to be the home: what it did not hold
+	// of its old home then.
+	Promoted *Promoted `json:"promoted,omitempty"`
+}
+
+// Promoted describes what a replica promoted to be its repository's home did not hold of the old home's: the paths
+// outside the include and exclude patterns it replicated with, the paths whose changes it had parked (open
+// divergence), and the paths where an administrator had kept its version over the home's. The old home, demoted, lists its own artifacts there as divergence rather than converging them.
+type Promoted struct {
+	Include []string  `json:"include,omitempty"`
+	Exclude []string  `json:"exclude,omitempty"`
+	Parked  []string  `json:"parked,omitempty"`
+	Kept    []string  `json:"kept,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // Register adds the replication API routes to mux.
@@ -338,6 +369,52 @@ func (s *Service) feedIDParam(w http.ResponseWriter, r *http.Request, c *call) b
 	return true
 }
 
+// epochParam checks the request's epoch, the repository epoch the peer has seen, against the repository's here. A
+// higher one means another site was promoted to be the repository's home since this one was: the peer must not apply
+// anything from here (409 epoch_superseded); nothing is recorded here. With promotion (pending, confirm or cancel), the request is a peer's
+// tell about its promotion at that epoch (tell.go), which the home records. It reports whether to go on.
+func (s *Service) epochParam(w http.ResponseWriter, r *http.Request, c *call, g *grantedRepo) bool {
+	q := r.URL.Query()
+	v, op := q.Get("epoch"), q.Get("promotion")
+	if op != "" && op != tellPending && op != tellConfirm && op != tellCancel {
+		httpx.Error(w, s.log, invalid("promotion must be pending, confirm or cancel"))
+		return false
+	}
+	if v == "" {
+		if op != "" {
+			httpx.Error(w, s.log, invalid("promotion needs the epoch the promotion sets"))
+			return false
+		}
+		return true
+	}
+	epoch, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || epoch < 1 {
+		httpx.Error(w, s.log, invalid("epoch must be the repository epoch the peer has seen (a positive number)"))
+		return false
+	}
+	if op != "" {
+		s.receiveTell(w, r, c, g, op, epoch)
+		return false
+	}
+	if g.Deleted || epoch <= g.Epoch {
+		return true
+	}
+	// Nothing is recorded: only the peer the repository is fenced for, telling of its promotion, makes this site
+	// record that it was superseded. Any peer could send a higher epoch.
+	s.log.Warn("replication: a peer has seen this repository at a higher epoch than this site's: another site may "+
+		"have been promoted to be its home (docs/replication-runbook.md)", "repository", g.Name, "peer", c.key.Peer,
+		"epoch", g.Epoch, "peerEpoch", epoch)
+	s.superseded(w, c, g, epoch)
+	return false
+}
+
+// superseded refuses a peer that has seen the repository at a higher epoch than this site's.
+func (s *Service) superseded(w http.ResponseWriter, c *call, g *grantedRepo, epoch int64) {
+	s.fail(w, c, http.StatusConflict, CodeEpochSuperseded, fmt.Sprintf(
+		"repository %s is at epoch %d here, but this peer has seen epoch %d: another site was promoted to be its "+
+			"home; this site's changes must not be applied", g.Name, g.Epoch, epoch))
+}
+
 // Fingerprint identifies a feed event a peer applied, beside its seq: a hash of its path, and its digest. A feed
 // restored from a backup hands the seq out again for another change, whose fingerprint differs.
 func Fingerprint(path, digest string) string {
@@ -377,11 +454,20 @@ func uidParam(r *http.Request) (string, error) {
 	return uid, nil
 }
 
+// fenceColumns select whether a repository r is fenced, and the seq of the feed row its fence wrote: the
+// repository.update row written in the fence's transaction, so created at the same transaction time (the fence sets
+// replication_fenced_at to now()). Found through the feed's created_at index, and only while fenced.
+const fenceColumns = `r.replication_fenced_at IS NOT NULL,
+	CASE WHEN r.replication_fenced_at IS NOT NULL THEN (SELECT f.seq FROM replication_feed f
+		WHERE f.created_at = r.replication_fenced_at AND f.seq IS NOT NULL AND f.repository_uid = r.uid
+		  AND f.type = 'repository.update' ORDER BY f.seq LIMIT 1) END`
+
 // live finds the live repository of that name, if it grants the peer.
 func (s *Service) live(ctx context.Context, c *call, name string) (*grantedRepo, error) {
 	var g grantedRepo
-	err := s.pool.QueryRow(ctx, `SELECT r.id, r.name, r.uid::text, r.replication_epoch FROM repositories r
-		WHERE r.name = $2 AND `+grantedWhere, c.key.Peer, name).Scan(&g.ID, &g.Name, &g.UID, &g.Epoch)
+	err := s.pool.QueryRow(ctx, `SELECT r.id, r.name, r.uid::text, r.replication_epoch, `+fenceColumns+`
+		FROM repositories r WHERE r.name = $2 AND `+grantedWhere, c.key.Peer, name).
+		Scan(&g.ID, &g.Name, &g.UID, &g.Epoch, &g.Fenced, &g.FencedSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -450,8 +536,8 @@ type RepositoryList struct {
 }
 
 func (s *Service) listRepositories(w http.ResponseWriter, r *http.Request, c *call) {
-	rows, err := s.pool.Query(r.Context(), `SELECT r.name, r.uid::text, r.replication_epoch, false FROM repositories r
-		WHERE `+grantedWhere+` ORDER BY r.name`, c.key.Peer)
+	rows, err := s.pool.Query(r.Context(), `SELECT r.name, r.uid::text, r.replication_epoch, false, `+fenceColumns+`
+		FROM repositories r WHERE `+grantedWhere+` ORDER BY r.name`, c.key.Peer)
 	if err != nil {
 		httpx.Error(w, s.log, err)
 		return
@@ -488,8 +574,14 @@ func (s *Service) repository(w http.ResponseWriter, r *http.Request, c *call) {
 		httpx.Error(w, s.log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, RepositoryDoc{FeedHeader: c.state.header(), Repository: g.RepositoryRef,
-		Format: rp.Format, Kind: string(rp.Kind), Definition: raw})
+	doc := RepositoryDoc{FeedHeader: c.state.header(), Repository: g.RepositoryRef, Format: rp.Format,
+		Kind: string(rp.Kind), Definition: raw}
+	if err := s.pool.QueryRow(r.Context(), `SELECT replication_promoted FROM repositories WHERE id = $1`, g.ID).
+		Scan(&doc.Promoted); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		httpx.Error(w, s.log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, doc)
 }
 
 // filters reads the include and exclude path patterns of a request: a path is served if it matches an include
@@ -565,7 +657,7 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	g, ok := s.feedRepo(w, r, c)
-	if !ok {
+	if !ok || !s.epochParam(w, r, c, g) {
 		return
 	}
 	page := FeedPage{Repository: g.RepositoryRef, After: after, Events: []Event{}}
@@ -796,7 +888,7 @@ func (s *Service) snapshot(w http.ResponseWriter, r *http.Request, c *call) {
 		httpx.Error(w, s.log, err)
 		return
 	}
-	if !s.feedIDParam(w, r, c) {
+	if !s.feedIDParam(w, r, c) || !s.epochParam(w, r, c, g) {
 		return
 	}
 	after := r.URL.Query().Get("after")

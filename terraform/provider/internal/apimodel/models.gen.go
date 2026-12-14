@@ -212,6 +212,60 @@ func (e PromotionMode) Valid() bool {
 	}
 }
 
+// Defines values for ReplicationDivergenceReason.
+const (
+	ReplicationDivergenceReasonDigestMismatch    ReplicationDivergenceReason = "digest_mismatch"
+	ReplicationDivergenceReasonHeld              ReplicationDivergenceReason = "held"
+	ReplicationDivergenceReasonInRelease         ReplicationDivergenceReason = "in_release"
+	ReplicationDivergenceReasonLocalHold         ReplicationDivergenceReason = "local_hold"
+	ReplicationDivergenceReasonLocalHoldReleased ReplicationDivergenceReason = "local_hold_released"
+	ReplicationDivergenceReasonRecheck           ReplicationDivergenceReason = "recheck"
+	ReplicationDivergenceReasonUnreplicated      ReplicationDivergenceReason = "unreplicated"
+)
+
+// Valid indicates whether the value is a known member of the ReplicationDivergenceReason enum.
+func (e ReplicationDivergenceReason) Valid() bool {
+	switch e {
+	case ReplicationDivergenceReasonDigestMismatch:
+		return true
+	case ReplicationDivergenceReasonHeld:
+		return true
+	case ReplicationDivergenceReasonInRelease:
+		return true
+	case ReplicationDivergenceReasonLocalHold:
+		return true
+	case ReplicationDivergenceReasonLocalHoldReleased:
+		return true
+	case ReplicationDivergenceReasonRecheck:
+		return true
+	case ReplicationDivergenceReasonUnreplicated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReplicationDivergenceResolution.
+const (
+	ReplicationDivergenceResolutionDiscarded ReplicationDivergenceResolution = "discarded"
+	ReplicationDivergenceResolutionHome      ReplicationDivergenceResolution = "home"
+	ReplicationDivergenceResolutionReplica   ReplicationDivergenceResolution = "replica"
+)
+
+// Valid indicates whether the value is a known member of the ReplicationDivergenceResolution enum.
+func (e ReplicationDivergenceResolution) Valid() bool {
+	switch e {
+	case ReplicationDivergenceResolutionDiscarded:
+		return true
+	case ReplicationDivergenceResolutionHome:
+		return true
+	case ReplicationDivergenceResolutionReplica:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReplicationEventType.
 const (
 	ArtifactDelete   ReplicationEventType = "artifact.delete"
@@ -265,25 +319,31 @@ func (e ReplicationLinkKeyResultChange) Valid() bool {
 
 // Defines values for ReplicationReplicaDivergenceReason.
 const (
-	DigestMismatch    ReplicationReplicaDivergenceReason = "digest_mismatch"
-	Held              ReplicationReplicaDivergenceReason = "held"
-	InRelease         ReplicationReplicaDivergenceReason = "in_release"
-	LocalHold         ReplicationReplicaDivergenceReason = "local_hold"
-	LocalHoldReleased ReplicationReplicaDivergenceReason = "local_hold_released"
+	ReplicationReplicaDivergenceReasonDigestMismatch    ReplicationReplicaDivergenceReason = "digest_mismatch"
+	ReplicationReplicaDivergenceReasonHeld              ReplicationReplicaDivergenceReason = "held"
+	ReplicationReplicaDivergenceReasonInRelease         ReplicationReplicaDivergenceReason = "in_release"
+	ReplicationReplicaDivergenceReasonLocalHold         ReplicationReplicaDivergenceReason = "local_hold"
+	ReplicationReplicaDivergenceReasonLocalHoldReleased ReplicationReplicaDivergenceReason = "local_hold_released"
+	ReplicationReplicaDivergenceReasonRecheck           ReplicationReplicaDivergenceReason = "recheck"
+	ReplicationReplicaDivergenceReasonUnreplicated      ReplicationReplicaDivergenceReason = "unreplicated"
 )
 
 // Valid indicates whether the value is a known member of the ReplicationReplicaDivergenceReason enum.
 func (e ReplicationReplicaDivergenceReason) Valid() bool {
 	switch e {
-	case DigestMismatch:
+	case ReplicationReplicaDivergenceReasonDigestMismatch:
 		return true
-	case Held:
+	case ReplicationReplicaDivergenceReasonHeld:
 		return true
-	case InRelease:
+	case ReplicationReplicaDivergenceReasonInRelease:
 		return true
-	case LocalHold:
+	case ReplicationReplicaDivergenceReasonLocalHold:
 		return true
-	case LocalHoldReleased:
+	case ReplicationReplicaDivergenceReasonLocalHoldReleased:
+		return true
+	case ReplicationReplicaDivergenceReasonRecheck:
+		return true
+	case ReplicationReplicaDivergenceReasonUnreplicated:
 		return true
 	default:
 		return false
@@ -784,8 +844,12 @@ const (
 	ReplicationErrorCodeCursorAhead        ReplicationErrorCode = "cursor_ahead"
 	ReplicationErrorCodeCursorExpired      ReplicationErrorCode = "cursor_expired"
 	ReplicationErrorCodeCursorMismatch     ReplicationErrorCode = "cursor_mismatch"
+	ReplicationErrorCodeEpochSuperseded    ReplicationErrorCode = "epoch_superseded"
 	ReplicationErrorCodeFeedChanged        ReplicationErrorCode = "feed_changed"
 	ReplicationErrorCodeNotFound           ReplicationErrorCode = "not_found"
+	ReplicationErrorCodePromotionCancelled ReplicationErrorCode = "promotion_cancelled"
+	ReplicationErrorCodePromotionPending   ReplicationErrorCode = "promotion_pending"
+	ReplicationErrorCodePromotionRefused   ReplicationErrorCode = "promotion_refused"
 	ReplicationErrorCodeRepositoryReplaced ReplicationErrorCode = "repository_replaced"
 	ReplicationErrorCodeSnapshotRequired   ReplicationErrorCode = "snapshot_required"
 )
@@ -799,9 +863,17 @@ func (e ReplicationErrorCode) Valid() bool {
 		return true
 	case ReplicationErrorCodeCursorMismatch:
 		return true
+	case ReplicationErrorCodeEpochSuperseded:
+		return true
 	case ReplicationErrorCodeFeedChanged:
 		return true
 	case ReplicationErrorCodeNotFound:
+		return true
+	case ReplicationErrorCodePromotionCancelled:
+		return true
+	case ReplicationErrorCodePromotionPending:
+		return true
+	case ReplicationErrorCodePromotionRefused:
 		return true
 	case ReplicationErrorCodeRepositoryReplaced:
 		return true
@@ -817,8 +889,12 @@ const (
 	GetApiReplicationV1Info401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1Info401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1Info401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1Info401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1Info401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1Info401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1Info401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1Info401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1Info401JSONResponseBodyCodeNotFound           GetApiReplicationV1Info401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Info401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1Info401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1Info401JSONResponseBodyCodePromotionPending   GetApiReplicationV1Info401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1Info401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1Info401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1Info401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1Info401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1Info401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1Info401JSONResponseBodyCode = "snapshot_required"
 )
@@ -832,9 +908,17 @@ func (e GetApiReplicationV1Info401JSONResponseBodyCode) Valid() bool {
 		return true
 	case GetApiReplicationV1Info401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1Info401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1Info401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1Info401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1Info401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -850,8 +934,12 @@ const (
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1Repositories401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1Repositories401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1Repositories401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeNotFound           GetApiReplicationV1Repositories401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1Repositories401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionPending   GetApiReplicationV1Repositories401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1Repositories401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1Repositories401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1Repositories401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1Repositories401JSONResponseBodyCode = "snapshot_required"
 )
@@ -865,9 +953,17 @@ func (e GetApiReplicationV1Repositories401JSONResponseBodyCode) Valid() bool {
 		return true
 	case GetApiReplicationV1Repositories401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1Repositories401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1Repositories401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1Repositories401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1Repositories401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -883,8 +979,12 @@ const (
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName400JSONResponseBodyCode = "snapshot_required"
 )
@@ -898,9 +998,17 @@ func (e GetApiReplicationV1RepositoriesName400JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesName400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -916,8 +1024,12 @@ const (
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName401JSONResponseBodyCode = "snapshot_required"
 )
@@ -931,9 +1043,17 @@ func (e GetApiReplicationV1RepositoriesName401JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesName401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -949,8 +1069,12 @@ const (
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName404JSONResponseBodyCode = "snapshot_required"
 )
@@ -964,9 +1088,17 @@ func (e GetApiReplicationV1RepositoriesName404JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesName404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -982,8 +1114,12 @@ const (
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesName409JSONResponseBodyCode = "snapshot_required"
 )
@@ -997,9 +1133,17 @@ func (e GetApiReplicationV1RepositoriesName409JSONResponseBodyCode) Valid() bool
 		return true
 	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesName409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1015,8 +1159,12 @@ const (
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode = "snapshot_required"
 )
@@ -1030,9 +1178,17 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1048,8 +1204,12 @@ const (
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode = "snapshot_required"
 )
@@ -1063,9 +1223,17 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1081,8 +1249,12 @@ const (
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode = "snapshot_required"
 )
@@ -1096,9 +1268,17 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1114,8 +1294,12 @@ const (
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode = "snapshot_required"
 )
@@ -1129,9 +1313,17 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1147,8 +1339,12 @@ const (
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode = "snapshot_required"
 )
@@ -1162,13 +1358,42 @@ func (e GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCode) V
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeNotFound:
 		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodePromotionRefused:
+		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeRepositoryReplaced:
 		return true
 	case GetApiReplicationV1RepositoriesNameBlobsDigest416JSONResponseBodyCodeSnapshotRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiReplicationV1RepositoriesNameFeedParamsPromotion.
+const (
+	GetApiReplicationV1RepositoriesNameFeedParamsPromotionCancel  GetApiReplicationV1RepositoriesNameFeedParamsPromotion = "cancel"
+	GetApiReplicationV1RepositoriesNameFeedParamsPromotionConfirm GetApiReplicationV1RepositoriesNameFeedParamsPromotion = "confirm"
+	GetApiReplicationV1RepositoriesNameFeedParamsPromotionPending GetApiReplicationV1RepositoriesNameFeedParamsPromotion = "pending"
+)
+
+// Valid indicates whether the value is a known member of the GetApiReplicationV1RepositoriesNameFeedParamsPromotion enum.
+func (e GetApiReplicationV1RepositoriesNameFeedParamsPromotion) Valid() bool {
+	switch e {
+	case GetApiReplicationV1RepositoriesNameFeedParamsPromotionCancel:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeedParamsPromotionConfirm:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeedParamsPromotionPending:
 		return true
 	default:
 		return false
@@ -1180,8 +1405,12 @@ const (
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode = "snapshot_required"
 )
@@ -1195,9 +1424,17 @@ func (e GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1213,8 +1450,12 @@ const (
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode = "snapshot_required"
 )
@@ -1228,9 +1469,17 @@ func (e GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1246,8 +1495,12 @@ const (
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode = "snapshot_required"
 )
@@ -1261,9 +1514,17 @@ func (e GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1279,8 +1540,12 @@ const (
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode = "snapshot_required"
 )
@@ -1294,9 +1559,17 @@ func (e GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1312,8 +1585,12 @@ const (
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode = "snapshot_required"
 )
@@ -1327,9 +1604,17 @@ func (e GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCode) Valid() 
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameFeed410JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1345,8 +1630,12 @@ const (
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode = "snapshot_required"
 )
@@ -1360,9 +1649,17 @@ func (e GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1378,8 +1675,12 @@ const (
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode = "snapshot_required"
 )
@@ -1393,9 +1694,17 @@ func (e GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1411,8 +1720,12 @@ const (
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode = "snapshot_required"
 )
@@ -1426,9 +1739,17 @@ func (e GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1444,8 +1765,12 @@ const (
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode = "snapshot_required"
 )
@@ -1459,9 +1784,17 @@ func (e GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCode) Valid(
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameRecord409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1495,8 +1828,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode = "snapshot_required"
 )
@@ -1510,9 +1847,17 @@ func (e GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCode) Valid
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1528,8 +1873,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode = "snapshot_required"
 )
@@ -1543,9 +1892,17 @@ func (e GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCode) Valid
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1561,8 +1918,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode = "snapshot_required"
 )
@@ -1576,9 +1937,17 @@ func (e GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCode) Valid
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1594,8 +1963,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode = "snapshot_required"
 )
@@ -1609,9 +1982,17 @@ func (e GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCode) Valid
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1627,8 +2008,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode = "snapshot_required"
 )
@@ -1642,9 +2027,17 @@ func (e GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCode) Valid
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSigning410JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1660,8 +2053,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode = "snapshot_required"
 )
@@ -1675,9 +2072,17 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1693,8 +2098,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode = "snapshot_required"
 )
@@ -1708,9 +2117,17 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot401JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1726,8 +2143,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode = "snapshot_required"
 )
@@ -1741,9 +2162,17 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot404JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1759,8 +2188,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode = "snapshot_required"
 )
@@ -1774,9 +2207,17 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot409JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1792,8 +2233,12 @@ const (
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeCursorAhead        GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "cursor_ahead"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeCursorExpired      GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "cursor_expired"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeCursorMismatch     GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "cursor_mismatch"
+	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeEpochSuperseded    GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "epoch_superseded"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeFeedChanged        GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "feed_changed"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeNotFound           GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "not_found"
+	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionCancelled GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "promotion_cancelled"
+	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionPending   GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "promotion_pending"
+	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionRefused   GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "promotion_refused"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeRepositoryReplaced GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "repository_replaced"
 	GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeSnapshotRequired   GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode = "snapshot_required"
 )
@@ -1807,9 +2252,17 @@ func (e GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCode) Vali
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeCursorMismatch:
 		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeEpochSuperseded:
+		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeFeedChanged:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeNotFound:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionCancelled:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionPending:
+		return true
+	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodePromotionRefused:
 		return true
 	case GetApiReplicationV1RepositoriesNameSnapshot410JSONResponseBodyCodeRepositoryReplaced:
 		return true
@@ -1985,6 +2438,51 @@ func (e GetApiV1FormatsName200JSONResponseBodyUploadKind) Valid() bool {
 	case Path:
 		return true
 	case Post:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetApiV1ReplicationDivergenceParamsStatus.
+const (
+	All      GetApiV1ReplicationDivergenceParamsStatus = "all"
+	Kept     GetApiV1ReplicationDivergenceParamsStatus = "kept"
+	Open     GetApiV1ReplicationDivergenceParamsStatus = "open"
+	Resolved GetApiV1ReplicationDivergenceParamsStatus = "resolved"
+)
+
+// Valid indicates whether the value is a known member of the GetApiV1ReplicationDivergenceParamsStatus enum.
+func (e GetApiV1ReplicationDivergenceParamsStatus) Valid() bool {
+	switch e {
+	case All:
+		return true
+	case Kept:
+		return true
+	case Open:
+		return true
+	case Resolved:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution.
+const (
+	PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionDiscard PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution = "discard"
+	PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionHome    PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution = "home"
+	PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionReplica PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution = "replica"
+)
+
+// Valid indicates whether the value is a known member of the PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution enum.
+func (e PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution) Valid() bool {
+	switch e {
+	case PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionDiscard:
+		return true
+	case PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionHome:
+		return true
+	case PostApiV1ReplicationDivergenceIdResolveJSONBodyResolutionReplica:
 		return true
 	default:
 		return false
@@ -2694,6 +3192,37 @@ type Release struct {
 	Repository *string `json:"repository,omitempty"`
 }
 
+// ReplicationDivergence defines model for ReplicationDivergence.
+type ReplicationDivergence struct {
+	// CurrentDigest What the replica holds at the path now (single entries)
+	CurrentDigest *string         `json:"currentDigest,omitempty"`
+	Details       *map[string]any `json:"details,omitempty"`
+	DetectedAt    *time.Time      `json:"detectedAt,omitempty"`
+
+	// HomeDigest What the home holds at the path, as last seen; empty for nothing
+	HomeDigest *string `json:"homeDigest,omitempty"`
+	HomeSeq    *int64  `json:"homeSeq,omitempty"`
+	Id         *int64  `json:"id,omitempty"`
+
+	// Kept The replica's version is kept (the home has not changed the path since)
+	Kept *bool `json:"kept,omitempty"`
+
+	// LocalDigest What the replica held when the entry was made
+	LocalDigest *string                          `json:"localDigest,omitempty"`
+	Path        *string                          `json:"path,omitempty"`
+	Reason      *ReplicationDivergenceReason     `json:"reason,omitempty"`
+	Repository  *string                          `json:"repository,omitempty"`
+	Resolution  *ReplicationDivergenceResolution `json:"resolution,omitempty"`
+	ResolvedAt  *time.Time                       `json:"resolvedAt,omitempty"`
+	ResolvedBy  *string                          `json:"resolvedBy,omitempty"`
+}
+
+// ReplicationDivergenceReason defines model for ReplicationDivergence.Reason.
+type ReplicationDivergenceReason string
+
+// ReplicationDivergenceResolution defines model for ReplicationDivergence.Resolution.
+type ReplicationDivergenceResolution string
+
 // ReplicationEvent defines model for ReplicationEvent.
 type ReplicationEvent struct {
 	At     *time.Time            `json:"at,omitempty"`
@@ -2709,7 +3238,7 @@ type ReplicationEventType string
 
 // ReplicationFeedHeader defines model for ReplicationFeedHeader.
 type ReplicationFeedHeader struct {
-	// Epoch Raised when the feed is fenced
+	// Epoch The feed's epoch; reserved (fencing raises the repository's epoch, not this one)
 	Epoch *int64 `json:"epoch,omitempty"`
 
 	// FeedId The feed's identity: a cursor from another feed is never valid here
@@ -2726,7 +3255,7 @@ type ReplicationFeedHeader struct {
 type ReplicationFeedPage struct {
 	After *int64 `json:"after,omitempty"`
 
-	// Epoch Raised when the feed is fenced
+	// Epoch The feed's epoch; reserved (fencing raises the repository's epoch, not this one)
 	Epoch  *int64              `json:"epoch,omitempty"`
 	Events *[]ReplicationEvent `json:"events,omitempty"`
 
@@ -2769,6 +3298,50 @@ type ReplicationFeedStats struct {
 
 	// Unsequenced Rows waiting for the sequencer
 	Unsequenced *int64 `json:"unsequenced,omitempty"`
+}
+
+// ReplicationHome defines model for ReplicationHome.
+type ReplicationHome struct {
+	// Enabled The repository writes the replication feed
+	Enabled *bool  `json:"enabled,omitempty"`
+	Epoch   *int64 `json:"epoch,omitempty"`
+
+	// FencedAt Set while the repository is fenced (read-only)
+	FencedAt *time.Time `json:"fencedAt,omitempty"`
+
+	// FencedFor The peer whose replica is to be promoted: the only one whose tells about a promotion the home takes
+	FencedFor *string   `json:"fencedFor,omitempty"`
+	Peers     *[]string `json:"peers,omitempty"`
+
+	// Pending A promotion a peer told this site it is about to commit, neither confirmed nor cancelled yet; the repository is not unfenced meanwhile
+	Pending *struct {
+		// CancellableAt From when it can be cancelled here (unfence with cancelPending)
+		CancellableAt *time.Time `json:"cancellableAt,omitempty"`
+		Epoch         *int64     `json:"epoch,omitempty"`
+		Peer          *string    `json:"peer,omitempty"`
+		Since         *time.Time `json:"since,omitempty"`
+	} `json:"pending,omitempty"`
+	Repository *string `json:"repository,omitempty"`
+
+	// SupersededEpoch The epoch of a peer's confirmed promotion: another site was promoted; demote this one
+	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
+
+	// Tell At a site promoted to be the home, until its old home confirms the promotion
+	Tell *struct {
+		Attempts  *int    `json:"attempts,omitempty"`
+		Confirmed *bool   `json:"confirmed,omitempty"`
+		Epoch     *int64  `json:"epoch,omitempty"`
+		Error     *string `json:"error,omitempty"`
+
+		// Peer The old home
+		Peer *string `json:"peer,omitempty"`
+
+		// Refused The old home refused the confirmation: it may be writable
+		Refused    *bool   `json:"refused,omitempty"`
+		Repository *string `json:"repository,omitempty"`
+		Uid        *string `json:"uid,omitempty"`
+	} `json:"tell,omitempty"`
+	Warning *string `json:"warning,omitempty"`
 }
 
 // ReplicationKey defines model for ReplicationKey.
@@ -2902,12 +3475,21 @@ type ReplicationReplica struct {
 	FeedId *openapi_types.UUID `json:"feedId,omitempty"`
 
 	// Head The home's last seq at the last pull
-	Head           *int64              `json:"head,omitempty"`
+	Head *int64 `json:"head,omitempty"`
+
+	// HomeEpoch The epoch of the home's repository last seen; a home below it is refused
+	HomeEpoch *int64 `json:"homeEpoch,omitempty"`
+
+	// HomeFencedSeq Set while the home is fenced: the seq of its fence
+	HomeFencedSeq  *int64              `json:"homeFencedSeq,omitempty"`
 	HomeRepository *string             `json:"homeRepository,omitempty"`
 	HomeUid        *openapi_types.UUID `json:"homeUid,omitempty"`
 
 	// HomeWarning What the replica found wrong at its home, such as nodes that do not write the feed
 	HomeWarning *string `json:"homeWarning,omitempty"`
+
+	// KeptPaths Paths whose replica version an administrator kept: they differ from the home until it changes them
+	KeptPaths *int64 `json:"keptPaths,omitempty"`
 
 	// LagEvents The home's events of the repository not applied yet, as of the last pull
 	LagEvents *int64 `json:"lagEvents,omitempty"`
@@ -2917,9 +3499,15 @@ type ReplicationReplica struct {
 	LastAppliedAt *time.Time `json:"lastAppliedAt,omitempty"`
 	LastContactAt *time.Time `json:"lastContactAt,omitempty"`
 	LastError     *string    `json:"lastError,omitempty"`
-	Peer          *string    `json:"peer,omitempty"`
-	ReconciledAt  *time.Time `json:"reconciledAt,omitempty"`
-	Repository    *string    `json:"repository,omitempty"`
+
+	// OpenDivergence Open divergence entries (the list shows the first 100)
+	OpenDivergence *int64  `json:"openDivergence,omitempty"`
+	Peer           *string `json:"peer,omitempty"`
+
+	// Promotable The home is fenced and the replica has applied up to the fence: it can be promoted without force
+	Promotable   *bool      `json:"promotable,omitempty"`
+	ReconciledAt *time.Time `json:"reconciledAt,omitempty"`
+	Repository   *string    `json:"repository,omitempty"`
 
 	// SiteWarning What is wrong at this site, such as nodes of an earlier release that do not know replicas (they would accept writes to them)
 	SiteWarning *string                  `json:"siteWarning,omitempty"`
@@ -2936,9 +3524,17 @@ type ReplicationReplicaState string
 // ReplicationRepositoryRef defines model for ReplicationRepositoryRef.
 type ReplicationRepositoryRef struct {
 	// Deleted The repository no longer exists; only its remaining feed rows are served
-	Deleted *bool   `json:"deleted,omitempty"`
-	Epoch   *int64  `json:"epoch,omitempty"`
-	Name    *string `json:"name,omitempty"`
+	Deleted *bool `json:"deleted,omitempty"`
+
+	// Epoch The repository's epoch: raised by a fence and by a promotion; a replica refuses a home below the highest it has seen
+	Epoch *int64 `json:"epoch,omitempty"`
+
+	// Fenced The repository is fenced (read-only) for the promotion of a replica elsewhere
+	Fenced *bool `json:"fenced,omitempty"`
+
+	// FencedSeq The seq of the fence's feed row, once stamped: a replica that has applied up to it holds every change
+	FencedSeq *int64  `json:"fencedSeq,omitempty"`
+	Name      *string `json:"name,omitempty"`
 
 	// Uid Stable across renames and reuse of the name: a new repository of the same name has another uid
 	Uid *openapi_types.UUID `json:"uid,omitempty"`
@@ -2948,7 +3544,7 @@ type ReplicationRepositoryRef struct {
 type ReplicationSnapshotPage struct {
 	After *string `json:"after,omitempty"`
 
-	// Epoch Raised when the feed is fenced
+	// Epoch The feed's epoch; reserved (fencing raises the repository's epoch, not this one)
 	Epoch *int64 `json:"epoch,omitempty"`
 
 	// FeedId The feed's identity: a cursor from another feed is never valid here
@@ -3077,8 +3673,11 @@ type Repository struct {
 		Url      string  `json:"url"`
 		Username *string `json:"username,omitempty"`
 	} `json:"remote,omitempty"`
-	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
-	Virtual   *struct {
+
+	// ReplicationFencedAt Set while the repository is fenced (read-only) for the promotion of a replica at another site (docs/replication.md)
+	ReplicationFencedAt *time.Time `json:"replicationFencedAt,omitempty"`
+	UpdatedAt           *time.Time `json:"updatedAt,omitempty"`
+	Virtual             *struct {
 		DefaultDeploy *string   `json:"defaultDeploy,omitempty"`
 		Members       *[]string `json:"members,omitempty"`
 	} `json:"virtual,omitempty"`
@@ -3699,7 +4298,7 @@ type Purged struct {
 type ReplicationError struct {
 	Code *ReplicationErrorCode `json:"code,omitempty"`
 
-	// Epoch Raised when the feed is fenced
+	// Epoch The feed's epoch; reserved (fencing raises the repository's epoch, not this one)
 	Epoch *int64  `json:"epoch,omitempty"`
 	Error *string `json:"error,omitempty"`
 
@@ -3790,7 +4389,21 @@ type GetApiReplicationV1RepositoriesNameFeedParams struct {
 
 	// Fingerprint The fingerprint of that event: hex of the first 16 bytes of the SHA-256 of its path, '/', its digest. If this site holds another event at that seq (a database restored from a backup), it answers 410 cursor_mismatch
 	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+
+	// Epoch The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded (another site was promoted to be the repository's home); nothing is recorded
+	Epoch *int64 `form:"epoch,omitempty" json:"epoch,omitempty"`
+
+	// Promotion With `epoch`, a tell about the peer's promotion of its replica at that epoch, in two phases: `pending`
+	// before it commits (the home, fenced, records it, and is not unfenced while it is pending), then `confirm`
+	// once it committed (the home records the epoch as superseding its own) or `cancel` if it failed. Taken
+	// only from the peer the repository is fenced for, while it is fenced. Answered with 409:
+	// `promotion_pending`, `epoch_superseded`, `promotion_cancelled`, or `promotion_refused` (the message says
+	// why). Audited at the home, refusals included.
+	Promotion *GetApiReplicationV1RepositoriesNameFeedParamsPromotion `form:"promotion,omitempty" json:"promotion,omitempty"`
 }
+
+// GetApiReplicationV1RepositoriesNameFeedParamsPromotion defines parameters for GetApiReplicationV1RepositoriesNameFeed.
+type GetApiReplicationV1RepositoriesNameFeedParamsPromotion string
 
 // GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameFeed400JSONResponseBody.Code.
 type GetApiReplicationV1RepositoriesNameFeed400JSONResponseBodyCode string
@@ -3860,10 +4473,13 @@ type GetApiReplicationV1RepositoriesNameSnapshotParams struct {
 	After *string `form:"after,omitempty" json:"after,omitempty"`
 
 	// FeedId The feed of the first page: another than this site's answers 410 feed_changed, so a backfill stops early when the home's feed restarts
-	FeedId  *openapi_types.UUID `form:"feedId,omitempty" json:"feedId,omitempty"`
-	Limit   *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Include *[]string           `form:"include,omitempty" json:"include,omitempty"`
-	Exclude *[]string           `form:"exclude,omitempty" json:"exclude,omitempty"`
+	FeedId *openapi_types.UUID `form:"feedId,omitempty" json:"feedId,omitempty"`
+
+	// Epoch The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded
+	Epoch   *int64    `form:"epoch,omitempty" json:"epoch,omitempty"`
+	Limit   *int      `form:"limit,omitempty" json:"limit,omitempty"`
+	Include *[]string `form:"include,omitempty" json:"include,omitempty"`
+	Exclude *[]string `form:"exclude,omitempty" json:"exclude,omitempty"`
 }
 
 // GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBodyCode defines model for GetApiReplicationV1RepositoriesNameSnapshot400JSONResponseBody.Code.
@@ -4043,6 +4659,61 @@ type PutApiV1GroupsNameScimJSONBody struct {
 	Provider string `json:"provider"`
 }
 
+// GetApiV1ReplicationDivergenceParams defines parameters for GetApiV1ReplicationDivergence.
+type GetApiV1ReplicationDivergenceParams struct {
+	Repository *string                                    `form:"repository,omitempty" json:"repository,omitempty"`
+	Status     *GetApiV1ReplicationDivergenceParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	Reason     *string                                    `form:"reason,omitempty" json:"reason,omitempty"`
+
+	// After The id to list after
+	After *int64 `form:"after,omitempty" json:"after,omitempty"`
+	Limit *int   `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetApiV1ReplicationDivergenceParamsStatus defines parameters for GetApiV1ReplicationDivergence.
+type GetApiV1ReplicationDivergenceParamsStatus string
+
+// PostApiV1ReplicationDivergenceIdResolveJSONBody defines body for PostApiV1ReplicationDivergenceIdResolve for application/json ContentType.
+type PostApiV1ReplicationDivergenceIdResolveJSONBody struct {
+	Resolution PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution `json:"resolution"`
+}
+
+// PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution defines model for PostApiV1ReplicationDivergenceIdResolveJSONBody.Resolution.
+type PostApiV1ReplicationDivergenceIdResolveJSONBodyResolution string
+
+// PostApiV1ReplicationHomesNameDemoteJSONBody defines body for PostApiV1ReplicationHomesNameDemote for application/json ContentType.
+type PostApiV1ReplicationHomesNameDemoteJSONBody struct {
+	Exclude *[]string `json:"exclude,omitempty"`
+
+	// Force Demote even if the writes the new home lacks cannot all be listed, or the new home cannot be asked
+	Force *bool `json:"force,omitempty"`
+
+	// HomeEpoch With force, if the new home cannot be asked: its epoch for the repository (the replica refuses it below). Default: the epoch it confirmed here of its promotion; with neither, refused (409)
+	HomeEpoch *int64    `json:"homeEpoch,omitempty"`
+	Include   *[]string `json:"include,omitempty"`
+
+	// Peer The peer site promoted in this site's place
+	Peer string `json:"peer"`
+
+	// Repository The repository's name there; default: the same
+	Repository *string `json:"repository,omitempty"`
+}
+
+// PostApiV1ReplicationHomesNameFenceJSONBody defines body for PostApiV1ReplicationHomesNameFence for application/json ContentType.
+type PostApiV1ReplicationHomesNameFenceJSONBody struct {
+	// Peer The peer site whose replica is to be promoted; one the repository grants (default: the only one, if it grants one; else required)
+	Peer *string `json:"peer,omitempty"`
+}
+
+// PostApiV1ReplicationHomesNameUnfenceJSONBody defines body for PostApiV1ReplicationHomesNameUnfence for application/json ContentType.
+type PostApiV1ReplicationHomesNameUnfenceJSONBody struct {
+	// CancelPending The epoch of a pending promotion (`pending` in the home's status) to cancel, once its peer is known not to have promoted; accepted once it is 5 minutes old
+	CancelPending *int64 `json:"cancelPending,omitempty"`
+
+	// Force Confirms that no replica was promoted
+	Force *bool `json:"force,omitempty"`
+}
+
 // PostApiV1ReplicationPeersNameKeysJSONBody defines body for PostApiV1ReplicationPeersNameKeys for application/json ContentType.
 type PostApiV1ReplicationPeersNameKeysJSONBody struct {
 	// ExpiresIn Lifetime; default: the key does not expire
@@ -4058,6 +4729,15 @@ type PostApiV1ReplicationPeersNameKeysJSONBody struct {
 type PostApiV1ReplicationPeersNameLinkKeyJSONBody struct {
 	// LinkKey The link key the peer showed: base64 of 32 bytes
 	LinkKey *string `json:"linkKey,omitempty"`
+}
+
+// PostApiV1ReplicationReplicasNamePromoteJSONBody defines body for PostApiV1ReplicationReplicasNamePromote for application/json ContentType.
+type PostApiV1ReplicationReplicasNamePromoteJSONBody struct {
+	// Force Promote without asking the home: for a home site that is lost
+	Force *bool `json:"force,omitempty"`
+
+	// Peers The peer sites the promoted repository grants; default: its old home
+	Peers *[]string `json:"peers,omitempty"`
 }
 
 // PostApiV1ReplicationReplicasNameActionParamsAction defines parameters for PostApiV1ReplicationReplicasNameAction.
@@ -4451,6 +5131,18 @@ type PostApiV1PermissionsJSONRequestBody = PermissionTarget
 // PutApiV1PermissionsNameJSONRequestBody defines body for PutApiV1PermissionsName for application/json ContentType.
 type PutApiV1PermissionsNameJSONRequestBody = PermissionTarget
 
+// PostApiV1ReplicationDivergenceIdResolveJSONRequestBody defines body for PostApiV1ReplicationDivergenceIdResolve for application/json ContentType.
+type PostApiV1ReplicationDivergenceIdResolveJSONRequestBody PostApiV1ReplicationDivergenceIdResolveJSONBody
+
+// PostApiV1ReplicationHomesNameDemoteJSONRequestBody defines body for PostApiV1ReplicationHomesNameDemote for application/json ContentType.
+type PostApiV1ReplicationHomesNameDemoteJSONRequestBody PostApiV1ReplicationHomesNameDemoteJSONBody
+
+// PostApiV1ReplicationHomesNameFenceJSONRequestBody defines body for PostApiV1ReplicationHomesNameFence for application/json ContentType.
+type PostApiV1ReplicationHomesNameFenceJSONRequestBody PostApiV1ReplicationHomesNameFenceJSONBody
+
+// PostApiV1ReplicationHomesNameUnfenceJSONRequestBody defines body for PostApiV1ReplicationHomesNameUnfence for application/json ContentType.
+type PostApiV1ReplicationHomesNameUnfenceJSONRequestBody PostApiV1ReplicationHomesNameUnfenceJSONBody
+
 // PostApiV1ReplicationPeersJSONRequestBody defines body for PostApiV1ReplicationPeers for application/json ContentType.
 type PostApiV1ReplicationPeersJSONRequestBody = ReplicationPeerInput
 
@@ -4462,6 +5154,9 @@ type PostApiV1ReplicationPeersNameKeysJSONRequestBody PostApiV1ReplicationPeersN
 
 // PostApiV1ReplicationPeersNameLinkKeyJSONRequestBody defines body for PostApiV1ReplicationPeersNameLinkKey for application/json ContentType.
 type PostApiV1ReplicationPeersNameLinkKeyJSONRequestBody PostApiV1ReplicationPeersNameLinkKeyJSONBody
+
+// PostApiV1ReplicationReplicasNamePromoteJSONRequestBody defines body for PostApiV1ReplicationReplicasNamePromote for application/json ContentType.
+type PostApiV1ReplicationReplicasNamePromoteJSONRequestBody PostApiV1ReplicationReplicasNamePromoteJSONBody
 
 // PostApiV1RepositoriesJSONRequestBody defines body for PostApiV1Repositories for application/json ContentType.
 type PostApiV1RepositoriesJSONRequestBody = Repository
