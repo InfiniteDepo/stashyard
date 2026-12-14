@@ -40,6 +40,7 @@ export const navGroups: Group[] = [
       ["/groups", "Groups", "users"],
       ["/permissions", "Permissions", "lock"],
       ["/ci-trust", "CI trust", "bot"],
+      ["/scim", "SCIM", "key-round"],
       ["/system", "System", "server"],
     ],
   },

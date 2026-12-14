@@ -263,6 +263,17 @@ export interface AuditEntry {
   details?: Record<string, unknown>;
 }
 
+/** A SCIM provisioning token, without its secret (SCIMToken in api/openapi.yaml). */
+export interface SCIMToken {
+  id: number;
+  provider: string;
+  name: string;
+  hint: string;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
 export interface Provider {
   name: string;
   type: string;

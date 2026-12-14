@@ -279,12 +279,35 @@ func TestSCIMDeprovisionAcrossNodes(t *testing.T) {
 func TestSCIMDisabledStaysDisabledUnderConfigAsCode(t *testing.T) {
 	nd := clusterWith(t, 1, withSCIMProvider(nil))[0]
 	a := nd.url
-	doc := "users:\n  - username: fox@example.com\n    source: oidc:corp\n    externalId: sub-fox\n    displayName: Fox\n"
+	doc := "users:\n  - username: fox@example.com\n    source: oidc:corp\n    externalId: sub-fox\n    displayName: Fox\n" +
+		"groups:\n  - name: developers\n    members: [fox@example.com]\n    scim: {provider: corp, displayName: Developers}\n"
 	mustDo(t, 200, "POST", a+"/api/v1/system/apply", doc, admin)
 	secret := scimToken(t, a)
 	// SCIM adopts the user who already exists under its provider (matched by username here).
 	id := scimUser(t, a, secret, "Fox@example.com")
 	key, _ := credentials(t, nd, id)
+
+	// The document maps developers to the provider's SCIM group, which the provider finds by its displayName and
+	// manages the SCIM members of, apart from the document's own members.
+	var found struct {
+		TotalResults int
+		Resources    []struct{ ID string }
+	}
+	mustDo(t, 200, "GET", a+`/scim/v2/Groups?filter=displayName%20eq%20%22developers%22`, "", scimHdr(secret)).json(t, &found)
+	if found.TotalResults != 1 {
+		t.Fatalf("SCIM groups = %+v", found)
+	}
+	mustDo(t, 204, "PATCH", a+"/scim/v2/Groups/"+found.Resources[0].ID, `{"Operations":[{"op":"add","path":"members",
+		"value":[{"value":"`+strconv.FormatInt(id, 10)+`"}]}]}`, scimHdr(secret))
+	var g struct {
+		Members, SCIMMembers []string
+		SCIM                 struct{ Provider, DisplayName string }
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/groups/developers", "", admin).json(t, &g)
+	if !slices.Equal(g.Members, []string{"fox@example.com"}) || !slices.Equal(g.SCIMMembers, []string{"fox@example.com"}) ||
+		g.SCIM.Provider != "corp" {
+		t.Fatalf("group = %+v", g)
+	}
 	setActive(t, a, secret, id, "False")
 
 	var res struct {
@@ -313,6 +336,11 @@ func TestSCIMDisabledStaysDisabledUnderConfigAsCode(t *testing.T) {
 	mustDo(t, 200, "POST", a+"/api/v1/system/apply", doc, admin).json(t, &again)
 	if len(again.Warnings) != 0 {
 		t.Errorf("warnings after an admin enabled the user: %v", again.Warnings)
+	}
+	// Applying again keeps the mapping and the SCIM members.
+	mustDo(t, 200, "GET", a+"/api/v1/groups/developers", "", admin).json(t, &g)
+	if !slices.Equal(g.SCIMMembers, []string{"fox@example.com"}) || g.SCIM.Provider != "corp" {
+		t.Errorf("group after applying again = %+v", g)
 	}
 }
 
