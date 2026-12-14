@@ -66,6 +66,9 @@ type PromotionTell struct {
 	// Attempts counts the confirmations that failed; Error is the last failure.
 	Attempts int    `json:"attempts,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Resolved is set, with Confirmed, when the confirmation never got through but is no longer needed: the old home
+	// follows this site's repository as a replica (it was demoted). It says how that was seen.
+	Resolved string `json:"resolved,omitempty"`
 }
 
 // PendingPromotion is a promotion a peer told this site, its home, it is about to commit, and has neither confirmed
@@ -98,7 +101,7 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 	)
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
-			fenced              bool
+			fenced, replica     bool
 			own                 int64
 			superseded, pending *int64
 			pendingPeer         string
@@ -106,12 +109,17 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 		)
 		if err := tx.QueryRow(ctx, `SELECT replication_fenced_at IS NOT NULL, replication_epoch,
 				replication_superseded_epoch, replication_pending_epoch, coalesce(replication_pending_peer, ''),
-				coalesce(replication_fenced_for, '')
+				coalesce(replication_fenced_for, ''), replication_home IS NOT NULL
 			FROM repositories WHERE id = $1 FOR UPDATE`, g.ID).
-			Scan(&fenced, &own, &superseded, &pending, &pendingPeer, &fencedFor); err != nil {
+			Scan(&fenced, &own, &superseded, &pending, &pendingPeer, &fencedFor, &replica); err != nil {
 			return err
 		}
 		code, msg, cancelled = CodePromotionRefused, "", false
+		if replica {
+			// Demoted since the request found it: it no longer serves the repository, as if it had not found it.
+			code = CodeNotFound
+			return nil
+		}
 		refuse := func(format string, args ...any) error {
 			msg = fmt.Sprintf(format, args...)
 			return nil
@@ -188,6 +196,10 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 		tellCancel: "replication.promotion.cancel"}[op]
 	s.audit(ctx, audit.Entry{Actor: "peer:" + peer, Action: action, Target: g.Name, IP: s.opts.ClientIP(r),
 		Success: code != CodePromotionRefused, Details: details})
+	if code == CodeNotFound {
+		s.notFound(w, c, "repository "+g.Name)
+		return
+	}
 	switch code {
 	case CodePromotionPending:
 		s.log.Warn("replication: a peer is promoting its replica of this repository; it stays fenced until the peer "+
@@ -247,6 +259,15 @@ func (s *Service) confirmTell(ctx context.Context, id int64, name string, t *Pro
 	default:
 		t.Attempts++
 		t.Error = err.Error()
+		// The old home may have been demoted to a replica of this site meanwhile: it then no longer serves the
+		// repository, and needs no confirmation.
+		if follows, ferr := s.oldHomeFollows(ctx, id, t.Peer); ferr != nil {
+			s.log.Warn("replication: check whether the old home follows this site", "repository", name, "err", ferr)
+		} else if follows {
+			t.Confirmed, t.Resolved = true, fmt.Sprintf("peer %s follows this site's repository as a replica (it "+
+				"was demoted); the confirmation is no longer needed", t.Peer)
+			err = nil
+		}
 	}
 	b, _ := json.Marshal(t)
 	uctx, cancel := bg(ctx)
@@ -258,6 +279,11 @@ func (s *Service) confirmTell(ctx context.Context, id int64, name string, t *Pro
 		s.log.Warn("replication: record a promotion's confirmation", "repository", name, "err", uerr)
 	}
 	switch {
+	case err == nil && t.Resolved != "":
+		s.audit(uctx, audit.Entry{Actor: "system", Action: "replication.promotion.confirm", Target: name, Success: true,
+			Details: map[string]any{"oldHome": t.Peer, "epoch": t.Epoch, "resolved": t.Resolved}})
+		s.log.Info("replication: the old home follows this site as a replica: its confirmation of the promotion is "+
+			"no longer needed", "repository", name, "oldHome", t.Peer, "epoch", t.Epoch)
 	case err == nil:
 		s.audit(uctx, audit.Entry{Actor: "system", Action: "replication.promotion.confirm", Target: name, Success: true,
 			Details: map[string]any{"oldHome": t.Peer, "epoch": t.Epoch}})
@@ -274,6 +300,19 @@ func (s *Service) confirmTell(ctx context.Context, id int64, name string, t *Pro
 			"oldHome", t.Peer, "epoch", t.Epoch, "err", err)
 	}
 	return err
+}
+
+// oldHomeFollows reports whether peer, the old home of a promoted repository (id), follows the repository from this
+// site as a replica: it holds a cursor in its feed, made when it started replicating it (a snapshot), as a home
+// demoted to a replica of this site does.
+func (s *Service) oldHomeFollows(ctx context.Context, id int64, peer string) (bool, error) {
+	ctx, cancel := bg(ctx)
+	defer cancel()
+	var follows bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM replication_peer_cursors c
+			JOIN replication_peers p ON p.id = c.peer_id JOIN repositories r ON r.uid = c.repository_uid
+		WHERE r.id = $1 AND p.name = $2)`, id, peer).Scan(&follows)
+	return follows, err
 }
 
 // confirmPromotions retries the confirmations of committed promotions their old home has not had yet, each after a
@@ -299,6 +338,21 @@ func (s *Service) confirmPromotions(ctx context.Context) {
 	}); err != nil {
 		s.log.Warn("replication: list unconfirmed promotions", "err", err)
 		return
+	}
+	// A refusal is not retried; but once the old home follows this site as a replica, it was demoted as the
+	// refusal said to do, and the promotion needs no confirmation any more.
+	if tag, err := s.pool.Exec(ctx, `UPDATE repositories r SET replication_promoted = jsonb_set(r.replication_promoted,
+			'{tell}', r.replication_promoted->'tell' || jsonb_build_object('confirmed', true, 'resolved',
+				'peer ' || (r.replication_promoted->'tell'->>'peer') || ' follows this site''s repository as a ' ||
+				'replica (it was demoted after refusing the confirmation); the confirmation is no longer needed'))
+		WHERE r.replication_home IS NULL AND r.replication_promoted->'tell'->>'confirmed' = 'false'
+		  AND r.replication_promoted->'tell'->>'refused' = 'true'
+		  AND EXISTS (SELECT 1 FROM replication_peer_cursors c JOIN replication_peers p ON p.id = c.peer_id
+			WHERE c.repository_uid = r.uid AND p.name = r.replication_promoted->'tell'->>'peer')`); err != nil {
+		s.log.Warn("replication: resolve refused confirmations", "err", err)
+	} else if tag.RowsAffected() > 0 {
+		s.log.Info("replication: old homes that refused a confirmation follow this site now: resolved",
+			"promotions", tag.RowsAffected())
 	}
 	now := time.Now()
 	for _, u := range list {

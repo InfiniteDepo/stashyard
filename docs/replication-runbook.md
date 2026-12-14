@@ -249,7 +249,10 @@ home there (`get-home`) and the old home is told; if it did not, the old home is
 If the promoting site could not cancel it (the 409 says so), or was lost before it confirmed, the old home shows the
 promotion as `pending` (peer, epoch, since when) with a warning, and refuses to be unfenced. If the promotion did
 commit and only its confirmation is late, the new home shows it as unconfirmed (`tell` in `get-home`) and keeps
-retrying: once it gets through, the old home records that it was superseded; demote it.
+retrying: once it gets through, the old home records that it was superseded; demote it. If the old home is demoted
+before the confirmation gets through (or after it refused one), the new home sees it follow the repository as a
+replica, stops retrying, and shows the `tell` as resolved (`confirmed`, with `resolved` saying how), without a
+warning; this is audited as `replication.promotion.confirm` with `resolved`.
 
 To give up on a pending promotion:
 

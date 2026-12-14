@@ -54,7 +54,8 @@ type HomeStatus struct {
 	// Pending is a promotion a peer told this site it is about to commit, and has neither confirmed nor cancelled
 	// (tell.go): the repository is not unfenced while it is pending.
 	Pending *PendingPromotion `json:"pending,omitempty"`
-	// Tell is set at a site promoted to be the repository's home until its old home confirms the promotion.
+	// Tell is set at a site promoted to be the repository's home until its old home confirms the promotion; it stays,
+	// resolved, if the old home was demoted to a replica of this site without the confirmation getting through.
 	Tell *PromotionTell `json:"tell,omitempty"`
 	// Warning says what to do next, if anything.
 	Warning string `json:"warning,omitempty"`
@@ -65,7 +66,8 @@ const homeColumns = `r.name, r.config #>> '{local,replication,enabled}' = 'true'
 		THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END)),
 	r.replication_epoch, r.replication_fenced_at, coalesce(r.replication_fenced_for, ''), r.replication_superseded_epoch,
 	r.replication_pending_epoch, coalesce(r.replication_pending_peer, ''), r.replication_pending_at,
-	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' THEN r.replication_promoted->'tell' END
+	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' OR r.replication_promoted->'tell' ? 'resolved'
+		THEN r.replication_promoted->'tell' END
 	FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
 	  AND (r.config #>> '{local,replication,enabled}' = 'true' OR r.replication_fenced_at IS NOT NULL
 	  	OR r.replication_epoch > 1)`
@@ -95,6 +97,7 @@ func scanHome(row pgx.CollectableRow) (*HomeStatus, error) {
 			"promote, cancel it here from %s on (unfence with cancelPending %d)", h.Pending.Peer,
 			h.Pending.Since.UTC().Format(time.RFC3339), h.Pending.Epoch,
 			h.Pending.CancellableAt.UTC().Format(time.RFC3339), h.Pending.Epoch)
+	case h.Tell != nil && h.Tell.Resolved != "":
 	case h.Tell != nil && h.Tell.Refused:
 		h.Warning = fmt.Sprintf("the old home, peer site %s, refused to confirm this promotion (%s): it may be "+
 			"writable; fence it there and demote it to a replica of this site", h.Tell.Peer, h.Tell.Error)

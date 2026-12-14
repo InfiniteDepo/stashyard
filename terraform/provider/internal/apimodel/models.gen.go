@@ -3326,7 +3326,7 @@ type ReplicationHome struct {
 	// SupersededEpoch The epoch of a peer's confirmed promotion: another site was promoted; demote this one
 	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
 
-	// Tell At a site promoted to be the home, until its old home confirms the promotion
+	// Tell At a site promoted to be the home, until its old home confirms the promotion; it stays, resolved, if the old home was demoted to a replica of this site without the confirmation getting through
 	Tell *struct {
 		Attempts  *int    `json:"attempts,omitempty"`
 		Confirmed *bool   `json:"confirmed,omitempty"`
@@ -3339,7 +3339,10 @@ type ReplicationHome struct {
 		// Refused The old home refused the confirmation: it may be writable
 		Refused    *bool   `json:"refused,omitempty"`
 		Repository *string `json:"repository,omitempty"`
-		Uid        *string `json:"uid,omitempty"`
+
+		// Resolved Set, with confirmed, once the old home follows this site's repository as a replica (it was demoted): the confirmation is no longer needed
+		Resolved *string `json:"resolved,omitempty"`
+		Uid      *string `json:"uid,omitempty"`
 	} `json:"tell,omitempty"`
 	Warning *string `json:"warning,omitempty"`
 }

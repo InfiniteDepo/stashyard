@@ -2872,7 +2872,7 @@ components:
             cancellableAt: {type: string, format: date-time, description: "From when it can be cancelled here (unfence with cancelPending)"}
         tell:
           type: object
-          description: At a site promoted to be the home, until its old home confirms the promotion
+          description: "At a site promoted to be the home, until its old home confirms the promotion; it stays, resolved, if the old home was demoted to a replica of this site without the confirmation getting through"
           properties:
             peer: {type: string, description: The old home}
             repository: {type: string}
@@ -2882,6 +2882,7 @@ components:
             refused: {type: boolean, description: "The old home refused the confirmation: it may be writable"}
             attempts: {type: integer}
             error: {type: string}
+            resolved: {type: string, description: "Set, with confirmed, once the old home follows this site's repository as a replica (it was demoted): the confirmation is no longer needed"}
         warning: {type: string}
     ReplicationDivergence:
       type: object
