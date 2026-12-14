@@ -473,11 +473,11 @@ func TestTwoSiteRetentionOverrun(t *testing.T) {
 	delete(want, "gone.txt")
 
 	// The retention is at least an hour: age the rows instead, and run the prune now rather than in five minutes.
-	uid := fmt.Sprintf(`(SELECT uid FROM repositories WHERE name = '%s')`, repo)
+	uid := fmt.Sprintf(`(SELECT uid from repositories WHERE name = '%s')`, repo)
 	sql(t, "site-a-pg", `UPDATE replication_feed SET created_at = now() - interval '8 days' WHERE repository_uid = `+uid)
 	sql(t, "site-a-pg", `UPDATE schedules SET next_run_at = now() WHERE name = 'replication-prune'`)
 	waitSites(t, "the prune raises B's floor past its cursor", 90*time.Second, func() (bool, string) {
-		out := sql(t, "site-a-pg", `SELECT count(*) FROM replication_peer_cursors WHERE floor_seq > acked_seq AND repository_uid = `+uid)
+		out := sql(t, "site-a-pg", `SELECT count(*) from replication_peer_cursors WHERE floor_seq > acked_seq AND repository_uid = `+uid)
 		return out == "1", out
 	})
 
