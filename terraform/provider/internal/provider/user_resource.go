@@ -56,7 +56,8 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{MarkdownDescription: "The username.", Computed: true,
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"username":     schema.StringAttribute{MarkdownDescription: "Username. Changing it replaces the user.", Required: true, PlanModifiers: replace},
+			"username": schema.StringAttribute{MarkdownDescription: "Username, in lower case. Changing it replaces the user.", Required: true, PlanModifiers: replace,
+				Validators: usernameValidators()},
 			"display_name": optStr("Display name."),
 			"email":        optStr("Email address."),
 			"password": schema.StringAttribute{MarkdownDescription: "Password of a local user, at least 12 characters. " +

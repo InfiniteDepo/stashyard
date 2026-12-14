@@ -200,7 +200,7 @@ func (d *userDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A user or service account. Needs an admin.",
 		Attributes: map[string]schema.Attribute{
-			"username":     schema.StringAttribute{MarkdownDescription: "Username.", Required: true},
+			"username":     schema.StringAttribute{MarkdownDescription: "Username, in lower case.", Required: true, Validators: usernameValidators()},
 			"display_name": computedStr("Display name."),
 			"email":        computedStr("Email address."),
 			"kind":         computedStr("`user` or `service`."),

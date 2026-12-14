@@ -52,7 +52,7 @@ Required:
 Optional:
 
 - `group` (String) A group name. Set user or group.
-- `user` (String) A username. Set user or group.
+- `user` (String) A username, in lower case. Set user or group.
 
 ## Import
 

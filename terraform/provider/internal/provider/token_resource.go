@@ -73,7 +73,7 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		importNote = "Import with `<service account>/<id>`."
 	}
 	saAttr := schema.StringAttribute{MarkdownDescription: "The service account the key belongs to. Changing it replaces the key.",
-		Required: true, PlanModifiers: replace}
+		Required: true, PlanModifiers: replace, Validators: usernameValidators()}
 	if !r.serviceAccount {
 		saAttr = schema.StringAttribute{MarkdownDescription: "Always empty: the key belongs to the provider's account (`owner`).",
 			Computed: true, PlanModifiers: keep}

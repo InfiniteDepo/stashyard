@@ -25,7 +25,7 @@ data "stashyard_user" "alice" {
 
 ### Required
 
-- `username` (String) Username.
+- `username` (String) Username, in lower case.
 
 ### Read-Only
 

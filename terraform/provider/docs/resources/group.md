@@ -35,7 +35,7 @@ resource "stashyard_group" "platform" {
 
 - `description` (String) Description.
 - `external_names` (Set of String) SSO group names or ids mapped to this group.
-- `members` (Set of String) Usernames of the members.
+- `members` (Set of String) Usernames of the members, in lower case.
 - `token_default_lifetime` (String) Lifetime of members' keys created without an expiry. A Go duration such as `10m`, or days such as `30d`; an equivalent value the server writes differently (`10m0s`) is no change.
 - `token_max_lifetime` (String) Maximum API key lifetime of members; the largest of a user's groups wins over the global value. A Go duration such as `10m`, or days such as `30d`; an equivalent value the server writes differently (`10m0s`) is no change.
 

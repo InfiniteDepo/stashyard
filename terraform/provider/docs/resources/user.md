@@ -40,7 +40,7 @@ variable "alice_password" {
 
 ### Required
 
-- `username` (String) Username. Changing it replaces the user.
+- `username` (String) Username, in lower case. Changing it replaces the user.
 
 ### Optional
 
