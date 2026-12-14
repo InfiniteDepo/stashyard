@@ -1946,6 +1946,9 @@ components:
         hardReached: {type: boolean, description: At or over a hard limit; uploads that add anything are refused}
     Error:
       type: object
+      description: >-
+        A validation message, or a fixed one that withholds internal details ("internal error", "upstream error"),
+        with the request ID that the X-Request-Id response header also carries and the server log records.
       properties:
         error: {type: string}
     Repository:

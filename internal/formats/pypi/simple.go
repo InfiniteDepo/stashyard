@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -287,7 +288,7 @@ func writeHTML(w http.ResponseWriter, r *http.Request, body string) {
 func writeJSON(w http.ResponseWriter, r *http.Request, contentType string, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, httpx.Message(w, slog.Default(), http.StatusInternalServerError, err), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", contentType)

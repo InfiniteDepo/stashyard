@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
@@ -202,13 +203,13 @@ func (p *githubProvider) unresolved() bool {
 func (p *githubProvider) passesLists(user githubAccount, orgs, teams []string) error {
 	allowedOrgs, allowedTeams := p.cfg.AllowedOrganizations, p.cfg.AllowedTeams
 	if len(p.users) > 0 && len(allowedOrgs)+len(allowedTeams) == 0 {
-		return fmt.Errorf("%s is %w: not an allowed GitHub account", user.Login, errNotAllowed)
+		return httpx.Publicf("%s is %w: not an allowed GitHub account", user.Login, errNotAllowed)
 	}
 	if len(allowedOrgs) > 0 && !slices.ContainsFunc(orgs, func(o string) bool { return slices.Contains(allowedOrgs, o) }) {
-		return fmt.Errorf("%s is %w: not a member of an allowed GitHub organization", user.Login, errNotAllowed)
+		return httpx.Publicf("%s is %w: not a member of an allowed GitHub organization", user.Login, errNotAllowed)
 	}
 	if len(allowedTeams) > 0 && !slices.ContainsFunc(teams, func(t string) bool { return slices.Contains(allowedTeams, t) }) {
-		return fmt.Errorf("%s is %w: not a member of an allowed GitHub team", user.Login, errNotAllowed)
+		return httpx.Publicf("%s is %w: not a member of an allowed GitHub team", user.Login, errNotAllowed)
 	}
 	return nil
 }
@@ -323,12 +324,12 @@ func (p *githubProvider) callback(w http.ResponseWriter, r *http.Request) (iam.E
 		p.s.opts.Logger.Info("GitHub sign-in not completed", "provider", p.source(), "error", githubText(e, 64),
 			"description", githubText(q.Get("error_description"), 200))
 		if e == "access_denied" {
-			return id, "", "", errors.New("access to the GitHub account was not granted")
+			return id, "", "", httpx.Public(errors.New("access to the GitHub account was not granted"))
 		}
-		return id, "", "", errors.New("GitHub did not complete the sign-in")
+		return id, "", "", httpx.Public(errors.New("GitHub did not complete the sign-in"))
 	}
 	if q.Get("state") != st.State {
-		return id, "", "", errors.New("state mismatch")
+		return id, "", "", httpx.Public(errors.New("state mismatch"))
 	}
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, p.s.opts.HTTPClient)
 	tok, err := p.oauth().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(st.Verifier))
@@ -383,7 +384,7 @@ func (p *githubProvider) identity(api githubAPI) (iam.ExternalIdentity, error) {
 		}
 	}
 	if id.Email == "" {
-		return id, errors.New("the GitHub account has no verified primary email address")
+		return id, httpx.Public(errors.New("the GitHub account has no verified primary email address"))
 	}
 	groups, err := p.admit(api, user)
 	if err != nil {
@@ -440,7 +441,7 @@ func (p *githubProvider) admit(api githubAPI, user githubAccount) ([]string, err
 		// inactivity limit applies instead of a rejection.
 		if err := p.passesLists(user, orgs, teams); err != nil {
 			if p.unresolved() {
-				return nil, fmt.Errorf("cannot tell whether %s is allowed: an allowedUsers login is not resolved yet", user.Login)
+				return nil, httpx.Publicf("cannot tell whether %s is allowed: an allowedUsers login is not resolved yet", user.Login)
 			}
 			return nil, err
 		}

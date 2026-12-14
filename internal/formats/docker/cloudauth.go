@@ -105,7 +105,9 @@ func (h *handler) registryCreds(ctx context.Context, rp *repo.Repository, host, 
 			err = fmt.Errorf("unknown cloudAuth type %q", ca.Type)
 		}
 		if err != nil {
-			cr = cloudCred{err: fmt.Errorf("%w: %s credentials for %s: %v", remote.ErrAuth, ca.Type, rp.Name, err), //nolint:errorlint // reported
+			// The cause is logged here only: it may derive from the configured secret, so the error that requests
+			// carry is fixed text.
+			cr = cloudCred{err: fmt.Errorf("%w: cannot obtain %s credentials for %s (see the server log)", remote.ErrAuth, ca.Type, rp.Name),
 				expires: time.Now().Add(credFailure)}
 			h.svc.Log.Warn("registry credentials failed", "repo", rp.Name, "type", ca.Type, "err", err)
 		} else {
@@ -264,6 +266,11 @@ func entraToken(ctx context.Context, client *http.Client, tenant, clientID, secr
 }
 
 func postForm(ctx context.Context, client *http.Client, endpoint string, form url.Values, out any) error {
+	// The host for messages comes from the endpoint, not from the request, which carries the form's secrets.
+	host := endpoint
+	if u, err := url.Parse(endpoint); err == nil {
+		host = u.Host
+	}
 	// G704: the endpoint is the configured registry's, or the operator's Entra ID authority.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode())) //nolint:gosec
 	if err != nil {
@@ -280,7 +287,7 @@ func postForm(ctx context.Context, client *http.Client, endpoint string, form ur
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s returned HTTP %d: %.200s", req.URL.Host, resp.StatusCode, body)
+		return fmt.Errorf("%s returned HTTP %d: %.200s", host, resp.StatusCode, body)
 	}
 	return json.Unmarshal(body, out)
 }
