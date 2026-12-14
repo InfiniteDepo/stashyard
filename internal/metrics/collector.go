@@ -56,7 +56,7 @@ var (
 	descReplRetained     = desc("replication_feed_retained_rows", "Rows kept in the replication feed, by state (sequenced: estimated from the table statistics; pending: waiting for the sequencer, counted).", "state")
 	descReplOldest       = desc("replication_feed_oldest_seconds", "Age of the oldest row kept in the replication feed (0 when none): near replication.feedRetention, a peer is about to miss changes.")
 	descReplPending      = desc("replication_feed_unsequenced_seconds", "Age of the oldest replication feed row the sequencer has not numbered yet (0 when none).")
-	descChecksumsPending = desc("blob_checksums_pending", "Estimated blobs still without a SHA-1 and MD5, as of the last blob.checksums run (the blobs after its cursor, from the table statistics, and those that failed).")
+	descChecksumsPending = desc("blob_checksums_pending", "Estimated blobs still without a SHA-1 and MD5: those the blob.checksums job could not read and that still have none, plus, until its pass is done, an estimate at its last run of those after its cursor (counted in the next 10000 blobs, extrapolated past them from the table statistics).")
 	descRefreshed        = desc("cluster_stats_refreshed_timestamp_seconds", "When this node last read the job queue and storage gauges from the database.")
 )
 
@@ -224,8 +224,14 @@ func (c *Collector) Refresh(ctx context.Context) {
 
 // checksums reports the pending estimate the last blob.checksums run saved; nothing before the first run.
 func (c *Collector) checksums(ctx context.Context) ([]prometheus.Metric, error) {
+	// Once a pass has finished (done_at), what is pending is the failed blobs that still have no checksums, counted
+	// now: one uploaded again since has them, and the gauge drops without waiting for the next pass. Before that,
+	// the estimate of the last run (blob.Store.estimatePending; the same failure count, the same query).
 	var pending *int64
-	if err := c.pool.QueryRow(ctx, "SELECT pending_estimate FROM blob_checksum_state").Scan(&pending); err != nil {
+	if err := c.pool.QueryRow(ctx, `SELECT CASE WHEN done_at IS NOT NULL THEN
+			(SELECT count(*) FROM blob_checksum_failures f JOIN blobs b ON b.digest = f.digest
+				WHERE b.sha1 IS NULL OR b.md5 IS NULL)
+		ELSE pending_estimate END FROM blob_checksum_state`).Scan(&pending); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}

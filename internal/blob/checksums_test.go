@@ -338,18 +338,18 @@ func TestBackfillChecksumsBudgetResumes(t *testing.T) {
 	s, pool, _ := setup(t)
 	ctx := context.Background()
 	repo := addRepo(t, pool)
-	for i := range 3 {
+	for i := range 5 {
 		c := []byte(fmt.Sprintf("resumable %d", i))
 		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
 		clearChecksums(t, pool, digest(c))
 	}
-	// A spent budget stops the run before it reads anything; the next run picks up every blob.
-	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{Budget: time.Nanosecond}, discard)
+	// A budget spent before the run starts reading still lets it go through its first batch: every run progresses.
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{Budget: time.Nanosecond, BatchSize: 2}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Filled != 0 || st.Done {
-		t.Fatalf("a run without budget = %+v, want nothing filled, not done", st)
+	if st.Filled != 2 || st.Done || st.Pending != 3 {
+		t.Fatalf("a run without budget = %+v, want its first batch (2) filled, 3 pending, not done", st)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -357,8 +357,143 @@ func TestBackfillChecksumsBudgetResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st2.Filled != 3 || !st2.Done {
-		t.Fatalf("second run = %+v, want 3 filled, done", st2)
+	if st2.Filled != 3 || !st2.Done || st2.Pending != 0 {
+		t.Fatalf("second run = %+v, want 3 filled, done, none pending", st2)
+	}
+}
+
+// One run at a time: a run that finds the lock held does nothing, and leaves the saved cursor alone.
+func TestBackfillChecksumsBusy(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	c := []byte("locked out")
+	put(t, s, pool, repo, "f", c)
+	clearChecksums(t, pool, digest(c))
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_state SET cursor = 'sha256:0'"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", blob.ChecksumsLockKey); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard)
+	if err != nil || !st.Busy || st.Filled != 0 {
+		t.Fatalf("run while another holds the lock = %+v, %v; want busy, nothing filled", st, err)
+	}
+	var cursor string
+	if err := pool.QueryRow(ctx, "SELECT cursor FROM blob_checksum_state").Scan(&cursor); err != nil || cursor != "sha256:0" {
+		t.Fatalf("cursor = %q (%v), want it untouched", cursor, err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", blob.ChecksumsLockKey); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Busy || st.Filled != 1 {
+		t.Fatalf("run after the lock is free = %+v, %v; want 1 filled", st, err)
+	}
+}
+
+// The estimate counts the blobs still without checksums after the cursor, whatever the table statistics say (a
+// table never analysed reports -1 rows).
+func TestBackfillChecksumsPendingEstimate(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	for i := range 6 {
+		c := []byte(fmt.Sprintf("estimated %d", i))
+		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
+		if i < 4 {
+			clearChecksums(t, pool, digest(c)) // two keep theirs: uploaded after the upgrade
+		}
+	}
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{MaxBlobs: 1}, discard)
+	if err != nil || st.Filled != 1 || st.Pending != 3 {
+		t.Fatalf("stats = %+v, %v; want 1 filled, 3 pending", st, err)
+	}
+	if g := pendingGauge(t, pool); g != 3 {
+		t.Errorf("stashyard_blob_checksums_pending = %v, want 3", g)
+	}
+}
+
+// Past its window, the estimate scales what it counted to the rest of the table, once the table has statistics;
+// before, it reports the window's count, a lower bound.
+func TestBackfillChecksumsPendingExtrapolated(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	for i := range 8 {
+		c := []byte(fmt.Sprintf("extrapolated %d", i))
+		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
+		clearChecksums(t, pool, digest(c))
+	}
+	defer blob.SetPendingWindow(2)()
+	var reltuples float64
+	if err := pool.QueryRow(ctx, "SELECT reltuples FROM pg_class WHERE oid = 'blobs'::regclass").Scan(&reltuples); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{MaxBlobs: 1}, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The cursor is now past one blob: of the 7 after it, the window sees 2, all pending. A new table has no
+	// statistics (reltuples -1) until autovacuum or ANALYZE gets to it.
+	if reltuples < 0 && st.Pending != 2 {
+		t.Errorf("without statistics: pending = %d, want the window's 2", st.Pending)
+	} else if reltuples >= 0 {
+		t.Logf("the table already had statistics (reltuples %v): the lower-bound case is not exercised", reltuples)
+	}
+	if _, err := pool.Exec(ctx, "ANALYZE blobs"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.BackfillChecksums(ctx, blob.BackfillOptions{MaxBlobs: 1}, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 8 rows, and 6 after the cursor still without checksums: scaled from the window, about 8 times the share of
+	// the digest space after the cursor. Not exact, but far above the window's 2.
+	if st.Pending <= 2 || st.Pending > 8 {
+		t.Errorf("with statistics: pending = %d, want an extrapolation above the window's 2 and at most 8", st.Pending)
+	}
+}
+
+// A blob the backfill could not read that is uploaded again gets its checksums then: it is no longer pending, and
+// the next pass forgets its failure.
+func TestBackfillChecksumsReuploadClearsPending(t *testing.T) {
+	s, pool, d := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	c := []byte("lost, then uploaded again")
+	put(t, s, pool, repo, "f", c)
+	clearChecksums(t, pool, digest(c))
+	if err := d.Delete(ctx, blob.Key(digest(c))); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Missing != 1 || !st.Done {
+		t.Fatalf("first pass = %+v, %v; want 1 missing, done", st, err)
+	}
+	if g := pendingGauge(t, pool); g != 1 {
+		t.Fatalf("stashyard_blob_checksums_pending = %v before the upload, want 1", g)
+	}
+	put(t, s, pool, repo, "again", c)
+	if got, _ := s.Checksums(ctx, digest(c)); got != sums(c) {
+		t.Fatalf("checksums after the upload = %+v, want %+v", got, sums(c))
+	}
+	if g := pendingGauge(t, pool); g != 0 {
+		t.Fatalf("stashyard_blob_checksums_pending = %v after the upload, want 0", g)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_state SET done_at = now() - interval '8 days'"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || !st.Done || st.Pending != 0 {
+		t.Fatalf("next pass = %+v, %v; want done, none pending", st, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM blob_checksum_failures").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d failures left (%v), want the uploaded blob's forgotten", n, err)
 	}
 }
 

@@ -6,10 +6,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/infinitedepo/stashyard/internal/blob"
-	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/metrics"
 )
@@ -25,27 +22,19 @@ const (
 	checksumsPause = time.Minute
 )
 
-// checksumsLockKey keeps one backfill running in the cluster at a time: runs are idempotent, but two would read the
-// same blobs, and the read rate is meant for the cluster.
-var checksumsLockKey = db.LockKey("blob-checksums")
-
 func (a *App) runChecksums(ctx context.Context, _ jobs.Job) error {
 	cfg := a.Config.Blob.Checksums
 	if !cfg.Enabled {
 		return nil // a continuation queued before the job was turned off
 	}
-	var st blob.BackfillStats
-	acquired, err := db.TryLock(ctx, a.Pool, checksumsLockKey, func(ctx context.Context, _ *pgxpool.Conn) error {
-		var err error
-		st, err = a.Blobs.BackfillChecksums(ctx, blob.BackfillOptions{Budget: cfg.Budget,
-			BytesPerSecond: int64(cfg.BytesPerSecond)}, a.Log)
-		return err
-	})
+	// One run at a time in the cluster: a run that finds another holding the backfill's lock returns Busy.
+	st, err := a.Blobs.BackfillChecksums(ctx, blob.BackfillOptions{Budget: cfg.Budget,
+		BytesPerSecond: int64(cfg.BytesPerSecond)}, a.Log)
 	// Counted also when the run ended in an error: what it filled stays filled.
 	metrics.BlobChecksumsFilled.Add(float64(st.Filled))
 	metrics.BlobChecksumsFailed.WithLabelValues("missing").Add(float64(st.Missing))
 	metrics.BlobChecksumsFailed.WithLabelValues("unreadable").Add(float64(st.Unreadable))
-	if err != nil || !acquired {
+	if err != nil || st.Busy {
 		return err
 	}
 	if st.Filled+st.Missing+st.Unreadable > 0 {
