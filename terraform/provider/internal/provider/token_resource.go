@@ -94,8 +94,8 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"change `rotate_when` on a schedule, for example with a `time_rotating` resource (hashicorp/time) whose " +
 			"rotation is shorter than `expires_in`. Removing `repositories`, `read_only = true` or `never_expires = true` " +
 			"from the configuration replaces the key, which would otherwise keep the restriction (or the missing expiry): " +
-			"the new key gets what the server decides (not before the first apply after an import, which records what the " +
-			"configuration sets). " +
+			"the new key gets what the server decides (for an imported key, once an apply has updated it, which records what " +
+			"the configuration sets). " +
 			importNote + " An imported key's `secret` stays empty. If the provider signs in with a limited key (some " +
 			"repositories, or read-only), new keys are limited the same way, and the provider cannot rotate or revoke them: " +
 			"manage keys with a username and password, or an unlimited key.",
