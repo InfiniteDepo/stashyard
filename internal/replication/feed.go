@@ -103,7 +103,25 @@ var _ artifact.UpdateHook = (*Service)(nil).ArtifactUpdated
 // in local.replication.peers) loses its cursor in the same transaction: changes made while it has no access are not
 // in its feed, so if it gets the repository back it starts again from a snapshot (the feed refuses a peer without a
 // cursor), and never takes up an old cursor across the gap.
+//
+// A fenced repository is neither changed nor deleted (a delete and a create would make a writable home), except by
+// its demotion; the store has locked its row, which orders this with Fence.
 func (s *Service) RepositoryChanged(ctx context.Context, tx pgx.Tx, id int64, old, cur *repo.Repository) error {
+	if _, demoting := ctx.Value(changeKey{}).(*demotion); !demoting {
+		var (
+			name   string
+			fenced bool
+		)
+		err := tx.QueryRow(ctx, `SELECT name, replication_fenced_at IS NOT NULL FROM repositories WHERE id = $1`, id).
+			Scan(&name, &fenced)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if fenced {
+			return fmt.Errorf("%w: %s is fenced (read-only) for the promotion of a replica at another site: its "+
+				"definition cannot change, nor can it be deleted, until it is unfenced or demoted", httpx.ErrConflict, name)
+		}
+	}
 	switch {
 	case old != nil && cur != nil && old.IsReplica() && !cur.IsReplica():
 		// A replica promoted to be the home (Promote): from here on it is a home like any other.

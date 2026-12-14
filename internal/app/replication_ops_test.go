@@ -88,6 +88,12 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A home of replicas becomes a replica only through its demotion, which tells its peers and lists what they lack.
+	toReplica := `{"format":"generic","kind":"local","local":{"replica":{"peer":"dr","repository":"mirror"}}}`
+	if res := mustDo(t, 409, "PUT", h+"/api/v1/repositories/files", toReplica, admin); !strings.Contains(string(res.body), "demote") {
+		t.Errorf("turning a home of replicas into a replica without demoting it: %s", res.body)
+	}
+
 	// Not fenced yet: no promotion without force.
 	if res := mustDo(t, 409, "POST", r+"/api/v1/replication/replicas/mirror/promote", "{}", admin); !strings.Contains(string(res.body), "not fenced") {
 		t.Errorf("promotion before the fence: %s", res.body)
@@ -106,6 +112,12 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 	if res := mustDo(t, 403, "PUT", h+"/generic/files/c.txt", "c1", admin); !strings.Contains(string(res.body), "fenced") {
 		t.Errorf("a write to the fenced home: %s", res.body)
 	}
+	// Nor does its definition change, or the repository go: a delete and a create would make a writable home.
+	def := `{"format":"generic","kind":"local","description":"changed","local":{"replication":{"enabled":false}}}`
+	if res := mustDo(t, 409, "PUT", h+"/api/v1/repositories/files", def, admin); !strings.Contains(string(res.body), "fenced") {
+		t.Errorf("an update of the fenced home: %s", res.body)
+	}
+	mustDo(t, 409, "DELETE", h+"/api/v1/repositories/files", "", admin)
 
 	// The fence holds in the transaction too: a node whose cached definition is from before the fence lets a write
 	// through its authorization, and the commit refuses it. The cache is filled before the row changes behind it.

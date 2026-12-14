@@ -183,7 +183,8 @@ stashyard admin replication promote libs-release
 ```
 
 A fenced home refuses writes in the transaction that would commit them, so no write lands after the fence, even on
-a node that has not noticed it yet. A replica is promotable once it is live, has applied the feed up to the row the
+a node that has not noticed it yet. Its definition cannot be changed, nor the repository deleted, until it is unfenced or
+demoted (409). A home of replicas is turned into a replica only by demoting it, never by updating its definition. A replica is promotable once it is live, has applied the feed up to the row the
 fence wrote, and the home has nothing after it; `promote` checks this with the home again before it promotes, and
 refuses with 409 otherwise. Before it commits, it tells the home the epoch it is about to take, which the home records
 (`supersededEpoch` in its status): from then on the home refuses to be unfenced, even with `-force`, so the two sites
