@@ -1,0 +1,52 @@
+# Stashyard on a UGREEN NAS: one node, PostgreSQL, filesystem storage, published on port 8080.
+# Reach it over Tailscale at http://<nas-tailscale-name>:8080 (see README.md next to this file).
+#
+#   cp .env.example .env    # then edit .env: passwords, key, the Tailscale name
+#   docker compose up -d
+name: stashyard
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stashyard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: stashyard
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "stashyard"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  stashyard:
+    image: ghcr.io/infinitedepo/stashyard:${STASHYARD_VERSION:-v0.1.0}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      STASHYARD_DATABASE_URL: postgres://stashyard:${POSTGRES_PASSWORD}@postgres:5432/stashyard?sslmode=disable
+      STASHYARD_STORAGE_TYPE: filesystem
+      STASHYARD_STORAGE_PATH: /data/blobs
+      STASHYARD_TRIVY_CACHE_DIR: /data/trivy
+      # The address clients use: the NAS's Tailscale name (MagicDNS) or its 100.x address.
+      STASHYARD_PUBLIC_URL: ${STASHYARD_PUBLIC_URL:?set STASHYARD_PUBLIC_URL in .env}
+      # The first admin, created on the first start only.
+      STASHYARD_ADMIN_USERNAME: admin
+      STASHYARD_ADMIN_PASSWORD: ${STASHYARD_ADMIN_PASSWORD:?set STASHYARD_ADMIN_PASSWORD in .env}
+      # Seals stored credentials (upstream passwords and the like). Keep a copy: without it they cannot be read.
+      STASHYARD_SECRETS_KEY: ${STASHYARD_SECRETS_KEY:?set STASHYARD_SECRETS_KEY in .env}
+      # Advisory feeds for the ecosystems you use (fewer feeds, less download on a NAS).
+      STASHYARD_OSV_FEEDS: ${STASHYARD_OSV_FEEDS:-npm,PyPI,Maven,Go}
+    volumes:
+      # A named volume, so the image's non-root user (65532) can write without changing NAS folder owners.
+      - data:/data
+
+volumes:
+  postgres:
+  data:
