@@ -330,6 +330,30 @@ describe("ReplicationPanel", () => {
     ]);
   });
 
+  it("asks which peer to fence a repository for when it grants several", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue(" hq ");
+    const two = { ...homeStatus, peers: ["dr", "hq"] };
+    let homes = [two];
+    const calls = site((method, url) => {
+      if (method === "GET" && url === "/api/v1/replication/status")
+        return json({ protocol: 1, pulling: true, peers: [peer, home], replicas: [], homes });
+      if (method === "POST" && url === "/api/v1/replication/homes/libs/fence") {
+        homes = [{ ...two, fencedAt: "2026-12-13T11:00:00Z", fencedFor: "hq", epoch: 2 }];
+        return json(homes[0]);
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<ReplicationPanel />);
+    await user.click(await screen.findByRole("button", { name: "Fence libs" }));
+    expect(await screen.findByText(/fenced .* for hq/)).toBeTruthy();
+    expect(prompt.mock.calls[0]?.[0]).toMatch(/\(dr, hq\)/);
+    expect(calls.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([
+      ["/api/v1/replication/homes/libs/fence", { peer: "hq" }],
+    ]);
+  });
+
   it("cancels a pending promotion by its epoch when unfencing, after confirmation", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const pending = {

@@ -82,8 +82,11 @@ from step 1 until step 4, typically a few minutes; reads go on at both sites.
    moment the command returns, on every node:
 
     ```sh
-    stashyard admin replication fence libs-release
+    stashyard admin replication fence libs-release -peer dr-west
     ```
+
+    `-peer` names the site whose replica is promoted (it may be left out if the repository grants only that one):
+    hq takes the promotion's tells only from it.
 
 2. At **dr-west**, wait until the replica has applied everything up to the fence:
 
@@ -174,8 +177,8 @@ it:
 4. [Resolve the divergence](#resolve-divergence) at hq, then update config-as-code as in the switchover.
 
 A replica that saw the new epoch and is still pointed at hq stops as `diverged`, with an error naming the epochs, and
-hq's `get-home` shows the higher epoch it was presented with a warning to demote. That is the signal that a site
-came back without being demoted.
+hq logs a warning naming the peer and the epochs (it records nothing: a peer's epoch is taken only from the peer a
+fenced hq was fenced for). That is the signal that a site came back without being demoted.
 
 ## Resolve divergence
 
@@ -210,8 +213,8 @@ A fence made by mistake, with no replica promoted, is undone at the home:
 stashyard admin replication unfence libs-release -force
 ```
 
-It is refused (409) once a replica's promotion was confirmed to the home, or any peer has presented a higher epoch for
-the repository: a replica was promoted in its place, and unfencing would leave two writable sites. Demote it instead.
+It is refused (409) once a replica's promotion was confirmed to the home: a replica was promoted in its place, and
+unfencing would leave two writable sites. Demote it instead.
 While a promotion is pending, see the next section.
 
 ## A promotion left pending

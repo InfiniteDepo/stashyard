@@ -64,7 +64,7 @@ const (
 	CodeFeedChanged = "feed_changed"
 	// CodeEpochSuperseded: the peer has seen the repository at a higher epoch than this site holds it: another site
 	// was promoted to be its home since, and this one was superseded. The peer stops (diverged) and never applies
-	// this site's changes; this site records the higher epoch, and cannot be unfenced.
+	// this site's changes. It is also the answer to a confirmed promotion (tell.go).
 	CodeEpochSuperseded = "epoch_superseded"
 	// CodePromotionPending: the answer to a peer that tells a fenced home it is about to promote its replica
 	// (promotion=pending): the home recorded it, and is not unfenced until the peer confirms or cancels it.
@@ -370,7 +370,7 @@ func (s *Service) feedIDParam(w http.ResponseWriter, r *http.Request, c *call) b
 
 // epochParam checks the request's epoch, the repository epoch the peer has seen, against the repository's here. A
 // higher one means another site was promoted to be the repository's home since this one was: the peer must not apply
-// anything from here (409 epoch_superseded). With promotion (pending, confirm or cancel), the request is a peer's
+// anything from here (409 epoch_superseded); nothing is recorded here. With promotion (pending, confirm or cancel), the request is a peer's
 // tell about its promotion at that epoch (tell.go), which the home records. It reports whether to go on.
 func (s *Service) epochParam(w http.ResponseWriter, r *http.Request, c *call, g *grantedRepo) bool {
 	q := r.URL.Query()
@@ -398,19 +398,11 @@ func (s *Service) epochParam(w http.ResponseWriter, r *http.Request, c *call, g 
 	if g.Deleted || epoch <= g.Epoch {
 		return true
 	}
-	ctx, cancel := bg(r.Context())
-	defer cancel()
-	tag, err := s.pool.Exec(ctx, `UPDATE repositories SET replication_superseded_epoch = $2
-		WHERE id = $1 AND coalesce(replication_superseded_epoch, 0) < $2`, g.ID, epoch)
-	if err != nil {
-		s.log.Warn("replication: record a superseding epoch", "repository", g.Name, "err", err)
-	} else if tag.RowsAffected() > 0 {
-		s.log.Error("replication: a peer has seen this repository at a higher epoch: another site was promoted to be "+
-			"its home; fence this one and demote it to a replica (docs/replication-runbook.md)", "repository", g.Name,
-			"peer", c.key.Peer, "epoch", g.Epoch, "peerEpoch", epoch)
-		s.audit(ctx, audit.Entry{Actor: "peer:" + c.key.Peer, Action: "replication.epoch.superseded", Target: g.Name,
-			IP: s.opts.ClientIP(r), Details: map[string]any{"epoch": g.Epoch, "peerEpoch": epoch}})
-	}
+	// Nothing is recorded: only the peer the repository is fenced for, telling of its promotion, makes this site
+	// record that it was superseded. Any peer could send a higher epoch.
+	s.log.Warn("replication: a peer has seen this repository at a higher epoch than this site's: another site may "+
+		"have been promoted to be its home (docs/replication-runbook.md)", "repository", g.Name, "peer", c.key.Peer,
+		"epoch", g.Epoch, "peerEpoch", epoch)
 	s.superseded(w, c, g, epoch)
 	return false
 }

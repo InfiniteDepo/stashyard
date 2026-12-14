@@ -625,6 +625,8 @@ export interface HomeStatus {
   peers: string[];
   epoch: number;
   fencedAt?: string;
+  /** The peer whose replica is to be promoted: the only one whose tells the home takes. */
+  fencedFor?: string;
   supersededEpoch?: number;
   /** A promotion a peer told this site it is about to commit, not confirmed or cancelled yet. */
   pending?: { peer: string; epoch: number; since: string; cancellableAt: string };

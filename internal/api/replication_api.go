@@ -410,7 +410,14 @@ func (a *api) fenceHome(w http.ResponseWriter, r *http.Request) {
 	if !a.admin(w, r) {
 		return
 	}
-	h, err := a.Replication.Fence(r.Context(), r.PathValue("name"), a.Auth.Actor(r), a.Auth.ClientIP(r))
+	var in replication.FenceInput
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	h, err := a.Replication.Fence(r.Context(), r.PathValue("name"), in, a.Auth.Actor(r), a.Auth.ClientIP(r))
 	if err != nil {
 		a.fail(w, err)
 		return

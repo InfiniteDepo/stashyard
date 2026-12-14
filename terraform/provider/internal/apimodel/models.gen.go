@@ -3308,7 +3308,10 @@ type ReplicationHome struct {
 
 	// FencedAt Set while the repository is fenced (read-only)
 	FencedAt *time.Time `json:"fencedAt,omitempty"`
-	Peers    *[]string  `json:"peers,omitempty"`
+
+	// FencedFor The peer whose replica is to be promoted: the only one whose tells about a promotion the home takes
+	FencedFor *string   `json:"fencedFor,omitempty"`
+	Peers     *[]string `json:"peers,omitempty"`
 
 	// Pending A promotion a peer told this site it is about to commit, neither confirmed nor cancelled yet; the repository is not unfenced meanwhile
 	Pending *struct {
@@ -4387,14 +4390,15 @@ type GetApiReplicationV1RepositoriesNameFeedParams struct {
 	// Fingerprint The fingerprint of that event: hex of the first 16 bytes of the SHA-256 of its path, '/', its digest. If this site holds another event at that seq (a database restored from a backup), it answers 410 cursor_mismatch
 	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
 
-	// Epoch The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded (another site was promoted to be the repository's home)
+	// Epoch The repository epoch the peer has seen: a higher one than this site's answers 409 epoch_superseded (another site was promoted to be the repository's home); nothing is recorded
 	Epoch *int64 `form:"epoch,omitempty" json:"epoch,omitempty"`
 
 	// Promotion With `epoch`, a tell about the peer's promotion of its replica at that epoch, in two phases: `pending`
 	// before it commits (the home, fenced, records it, and is not unfenced while it is pending), then `confirm`
-	// once it committed (the home records the epoch as superseding its own) or `cancel` if it failed. Answered
-	// with 409: `promotion_pending`, `epoch_superseded`, `promotion_cancelled`, or `promotion_refused` (the
-	// message says why). Audited at the home.
+	// once it committed (the home records the epoch as superseding its own) or `cancel` if it failed. Taken
+	// only from the peer the repository is fenced for, while it is fenced. Answered with 409:
+	// `promotion_pending`, `epoch_superseded`, `promotion_cancelled`, or `promotion_refused` (the message says
+	// why). Audited at the home, refusals included.
 	Promotion *GetApiReplicationV1RepositoriesNameFeedParamsPromotion `form:"promotion,omitempty" json:"promotion,omitempty"`
 }
 
@@ -4688,6 +4692,12 @@ type PostApiV1ReplicationHomesNameDemoteJSONBody struct {
 
 	// Repository The repository's name there; default: the same
 	Repository *string `json:"repository,omitempty"`
+}
+
+// PostApiV1ReplicationHomesNameFenceJSONBody defines body for PostApiV1ReplicationHomesNameFence for application/json ContentType.
+type PostApiV1ReplicationHomesNameFenceJSONBody struct {
+	// Peer The peer site whose replica is to be promoted; one the repository grants (default: the only one, if it grants one; else required)
+	Peer *string `json:"peer,omitempty"`
 }
 
 // PostApiV1ReplicationHomesNameUnfenceJSONBody defines body for PostApiV1ReplicationHomesNameUnfence for application/json ContentType.
@@ -5121,6 +5131,9 @@ type PostApiV1ReplicationDivergenceIdResolveJSONRequestBody PostApiV1Replication
 
 // PostApiV1ReplicationHomesNameDemoteJSONRequestBody defines body for PostApiV1ReplicationHomesNameDemote for application/json ContentType.
 type PostApiV1ReplicationHomesNameDemoteJSONRequestBody PostApiV1ReplicationHomesNameDemoteJSONBody
+
+// PostApiV1ReplicationHomesNameFenceJSONRequestBody defines body for PostApiV1ReplicationHomesNameFence for application/json ContentType.
+type PostApiV1ReplicationHomesNameFenceJSONRequestBody PostApiV1ReplicationHomesNameFenceJSONBody
 
 // PostApiV1ReplicationHomesNameUnfenceJSONRequestBody defines body for PostApiV1ReplicationHomesNameUnfence for application/json ContentType.
 type PostApiV1ReplicationHomesNameUnfenceJSONRequestBody PostApiV1ReplicationHomesNameUnfenceJSONBody

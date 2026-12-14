@@ -14,7 +14,7 @@
 -- repositories.replication_pending_epoch, _peer and _at are a promotion a peer told a fenced home it is about to
 -- commit (the first of two phases): it keeps the home from being unfenced until the peer confirms it (then
 -- replication_superseded_epoch is set) or cancels it, or an administrator cancels it at the home once it is old
--- enough.
+-- enough. replication_fenced_for is the peer a home was fenced for: the only one whose tells it takes.
 --
 -- repositories.replication_promoted is set when a replica is promoted: the include and exclude patterns it replicated
 -- with, and the paths whose changes it had parked (divergence still open). The old home, when it is demoted, lists its
@@ -32,6 +32,7 @@ ALTER TABLE repositories
     ADD COLUMN replication_pending_epoch    bigint,
     ADD COLUMN replication_pending_peer     text,
     ADD COLUMN replication_pending_at       timestamptz,
+    ADD COLUMN replication_fenced_for       text,
     ADD COLUMN replication_promoted         jsonb;
 
 ALTER TABLE replication_replicas

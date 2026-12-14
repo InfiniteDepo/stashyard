@@ -99,11 +99,13 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 			own                 int64
 			superseded, pending *int64
 			pendingPeer         string
+			fencedFor           string
 		)
 		if err := tx.QueryRow(ctx, `SELECT replication_fenced_at IS NOT NULL, replication_epoch,
-				replication_superseded_epoch, replication_pending_epoch, coalesce(replication_pending_peer, '')
+				replication_superseded_epoch, replication_pending_epoch, coalesce(replication_pending_peer, ''),
+				coalesce(replication_fenced_for, '')
 			FROM repositories WHERE id = $1 FOR UPDATE`, g.ID).
-			Scan(&fenced, &own, &superseded, &pending, &pendingPeer); err != nil {
+			Scan(&fenced, &own, &superseded, &pending, &pendingPeer, &fencedFor); err != nil {
 			return err
 		}
 		code, msg = CodePromotionRefused, ""
@@ -118,6 +120,9 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 				return refuse("the promotion's epoch %d is not above this site's %d", epoch, own)
 			case !fenced:
 				return refuse("%s is not fenced here: fence it before promoting a replica", g.Name)
+			case fencedFor != peer:
+				return refuse("%s is fenced here for the promotion of %s, not of peer %s: fence it for that peer "+
+					"(stashyard admin replication fence %s -peer %s)", g.Name, forWhom(fencedFor), peer, g.Name, peer)
 			case superseded != nil:
 				return refuse("%s was superseded at epoch %d already", g.Name, *superseded)
 			case pending != nil && pendingPeer != peer:
@@ -130,9 +135,11 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 			code = CodePromotionPending
 		case tellConfirm:
 			switch {
-			case superseded != nil && *superseded >= epoch:
+			case superseded != nil && *superseded >= epoch && fencedFor == peer:
 				code = CodeEpochSuperseded // confirmed already
 				return nil
+			case !fenced || fencedFor != peer:
+				return refuse("%s is not fenced here for the promotion of peer %s", g.Name, peer)
 			case pending == nil || *pending != epoch || pendingPeer != peer:
 				return refuse("no promotion of peer %s at epoch %d is pending here: it was cancelled at this site, "+
 					"which may have been unfenced and taken writes since; fence %s here and demote it to a replica of "+
@@ -339,4 +346,12 @@ func (s *Service) abandonPromotion(ctx context.Context, id int64, name string, t
 	return fmt.Errorf("%w: the promotion of %s failed (%v); its old home, peer site %s, had been told it was pending "+
 		"at epoch %d, and was told it is cancelled: it stays fenced. Promote again, or unfence it there to abort the "+
 		"switchover", httpx.ErrConflict, name, cause, t.Peer, t.Epoch)
+}
+
+// forWhom names the peer a repository is fenced for.
+func forWhom(peer string) string {
+	if peer == "" {
+		return "no peer"
+	}
+	return "peer " + peer
 }

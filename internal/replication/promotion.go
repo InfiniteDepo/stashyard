@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,10 +44,12 @@ type HomeStatus struct {
 	// Epoch is the repository's replication epoch: raised by a fence, and by the promotion that made this site its
 	// home.
 	Epoch int64 `json:"epoch"`
-	// FencedAt is set while the repository is fenced (read-only) for a promotion elsewhere.
-	FencedAt *time.Time `json:"fencedAt,omitempty"`
-	// SupersededEpoch is a higher epoch a peer has presented for the repository: another site was promoted to be its
-	// home. It cannot be unfenced; demote it to a replica of the new home.
+	// FencedAt is set while the repository is fenced (read-only) for a promotion elsewhere; FencedFor names the peer
+	// whose replica is to be promoted: the only peer whose tells about a promotion (tell.go) it takes.
+	FencedAt  *time.Time `json:"fencedAt,omitempty"`
+	FencedFor string     `json:"fencedFor,omitempty"`
+	// SupersededEpoch is the epoch of a promotion the peer the repository was fenced for confirmed (tell.go): another
+	// site was promoted to be its home. It cannot be unfenced; demote it to a replica of the new home.
 	SupersededEpoch *int64 `json:"supersededEpoch,omitempty"`
 	// Pending is a promotion a peer told this site it is about to commit, and has neither confirmed nor cancelled
 	// (tell.go): the repository is not unfenced while it is pending.
@@ -60,7 +63,7 @@ type HomeStatus struct {
 const homeColumns = `r.name, r.config #>> '{local,replication,enabled}' = 'true',
 	ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.config #> '{local,replication,peers}') = 'array'
 		THEN r.config #> '{local,replication,peers}' ELSE '[]'::jsonb END)),
-	r.replication_epoch, r.replication_fenced_at, r.replication_superseded_epoch,
+	r.replication_epoch, r.replication_fenced_at, coalesce(r.replication_fenced_for, ''), r.replication_superseded_epoch,
 	r.replication_pending_epoch, coalesce(r.replication_pending_peer, ''), r.replication_pending_at,
 	CASE WHEN r.replication_promoted->'tell'->>'confirmed' = 'false' THEN r.replication_promoted->'tell' END
 	FROM repositories r WHERE r.kind = 'local' AND r.replication_home IS NULL
@@ -75,7 +78,7 @@ func scanHome(row pgx.CollectableRow) (*HomeStatus, error) {
 		pendingPeer  string
 		pendingAt    *time.Time
 	)
-	err := row.Scan(&h.Repository, &enabled, &h.Peers, &h.Epoch, &h.FencedAt, &h.SupersededEpoch, &pendingEpoch,
+	err := row.Scan(&h.Repository, &enabled, &h.Peers, &h.Epoch, &h.FencedAt, &h.FencedFor, &h.SupersededEpoch, &pendingEpoch,
 		&pendingPeer, &pendingAt, &h.Tell)
 	h.Enabled = enabled != nil && *enabled
 	if pendingEpoch != nil && pendingAt != nil {
@@ -140,25 +143,45 @@ func allNodesFence(ctx context.Context, q system.Querier) error {
 	return nil
 }
 
+// FenceInput fences a repository.
+type FenceInput struct {
+	// Peer is the peer site whose replica is to be promoted: the only one whose tells about its promotion the home
+	// takes. It must be one the repository grants; by default the only one, if it grants one.
+	Peer string `json:"peer,omitempty"`
+}
+
 // Fence makes a repository whose home is this site read-only, and raises its epoch, so a replica at another site can
 // be promoted in its place without losing a change: every change committed before the fence is in the feed before the
-// fence's own row, and none is accepted after it. Fencing a fenced repository changes nothing.
-func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatus, error) {
-	changed := false
+// fence's own row, and none is accepted after it. Fencing a fenced repository changes nothing, but for the peer it is
+// fenced for, which can be changed while no promotion is pending.
+func (s *Service) Fence(ctx context.Context, name string, in FenceInput, actor, ip string) (*HomeStatus, error) {
+	return s.fence(ctx, name, in.Peer, true, actor, ip)
+}
+
+// fence fences a repository for peer; unless strict, a peer it cannot be fenced for leaves it fenced for none (a
+// demotion fences the repository only to stop writes).
+func (s *Service) fence(ctx context.Context, name, peer string, strict bool, actor, ip string) (*HomeStatus, error) {
+	changed, forChanged := false, false
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
-		changed = false
+		changed, forChanged = false, false
 		if err := allNodesFence(ctx, tx); err != nil {
 			return err
 		}
 		var (
 			id                 int64
-			kind               string
+			kind, fencedFor    string
 			replica, fenced    bool
 			replicated, exists bool
+			pending            bool
+			peers              []string
 		)
 		err := tx.QueryRow(ctx, `SELECT id, kind, replication_home IS NOT NULL, replication_fenced_at IS NOT NULL,
-				coalesce(config #>> '{local,replication,enabled}' = 'true', false), true
-			FROM repositories WHERE name = $1 FOR UPDATE`, name).Scan(&id, &kind, &replica, &fenced, &replicated, &exists)
+				coalesce(config #>> '{local,replication,enabled}' = 'true', false), true,
+				coalesce(replication_fenced_for, ''), replication_pending_epoch IS NOT NULL,
+				ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(config #> '{local,replication,peers}') = 'array'
+					THEN config #> '{local,replication,peers}' ELSE '[]'::jsonb END))
+			FROM repositories WHERE name = $1 FOR UPDATE`, name).
+			Scan(&id, &kind, &replica, &fenced, &replicated, &exists, &fencedFor, &pending, &peers)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("%w repository %s", ErrNotFound, name)
@@ -169,12 +192,37 @@ func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatu
 		case kind != string(repo.Local) || !replicated:
 			return fmt.Errorf("%w: %s is not a local repository with replication enabled: there is no replica to "+
 				"promote in its place", httpx.ErrConflict, name)
-		case fenced:
-			return nil
+		}
+		forPeer := peer
+		switch {
+		case peer == "" && fenced:
+			forPeer = fencedFor
+		case peer == "" && len(peers) == 1:
+			forPeer = peers[0]
+		case peer == "" && strict:
+			return invalid("%s grants %d peers (%s): name the one whose replica is to be promoted (peer)", name,
+				len(peers), strings.Join(peers, ", "))
+		case !slices.Contains(peers, peer) && strict:
+			return invalid("%s does not grant peer %s (local.replication.peers: %s)", name, peer, strings.Join(peers, ", "))
+		case !slices.Contains(peers, peer):
+			forPeer = ""
+		}
+		if fenced {
+			if forPeer == fencedFor {
+				return nil
+			}
+			if pending {
+				return fmt.Errorf("%w: a promotion of peer %s is pending for %s: it stays fenced for that peer",
+					httpx.ErrConflict, fencedFor, name)
+			}
+			forChanged = true
+			_, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_for = nullif($2, '') WHERE id = $1`, id,
+				forPeer)
+			return err
 		}
 		// now() is the transaction's time, which the feed row below is created at too (fenceColumns finds it so).
 		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_epoch = replication_epoch + 1,
-			replication_fenced_at = now() WHERE id = $1`, id); err != nil {
+			replication_fenced_at = now(), replication_fenced_for = nullif($2, '') WHERE id = $1`, id, forPeer); err != nil {
 			return err
 		}
 		if err := insert(ctx, tx, id, EventRepositoryUpdate, true); err != nil {
@@ -191,12 +239,14 @@ func (s *Service) Fence(ctx context.Context, name, actor, ip string) (*HomeStatu
 	if err != nil {
 		return nil, err
 	}
-	if changed {
-		s.Kick()
+	if changed || forChanged {
+		if changed {
+			s.Kick()
+		}
 		s.audit(ctx, audit.Entry{Actor: actor, Action: "replication.fence", Target: name, IP: ip, Success: true,
-			Details: map[string]any{"epoch": h.Epoch}})
+			Details: map[string]any{"epoch": h.Epoch, "peer": h.FencedFor}})
 		s.log.Warn("replication: repository fenced (read-only) for a promotion at another site", "repository", name,
-			"epoch", h.Epoch, "by", actor)
+			"epoch", h.Epoch, "peer", h.FencedFor, "by", actor)
 	}
 	return h, nil
 }
@@ -267,8 +317,8 @@ func (s *Service) Unfence(ctx context.Context, name string, in UnfenceInput, act
 		if pending != nil {
 			cancelled = &PendingPromotion{Peer: pendingPeer, Epoch: *pending, Since: *pendingAt}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_pending_epoch = NULL,
-				replication_pending_peer = NULL, replication_pending_at = NULL
+		if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_fenced_for = NULL,
+				replication_pending_epoch = NULL, replication_pending_peer = NULL, replication_pending_at = NULL
 			WHERE id = $1`, id); err != nil {
 			return err
 		}
@@ -345,7 +395,7 @@ func (s *Service) promoted(ctx context.Context, tx pgx.Tx, id int64, old *repo.R
 		tell = string(b)
 	}
 	err = tx.QueryRow(ctx, `UPDATE repositories r SET replication_home = NULL, replication_fenced_at = NULL,
-			replication_superseded_epoch = NULL, replication_pending_epoch = NULL, replication_pending_peer = NULL,
+			replication_fenced_for = NULL, replication_superseded_epoch = NULL, replication_pending_epoch = NULL, replication_pending_peer = NULL,
 			replication_pending_at = NULL,
 			replication_promoted = jsonb_build_object('include', $3::jsonb, 'exclude', $4::jsonb, 'parked', $5::jsonb,
 				'at', now()) || CASE WHEN $6::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('tell', $6::jsonb) END,
@@ -422,8 +472,8 @@ func (s *Service) demoted(ctx context.Context, tx pgx.Tx, id int64, old, cur *re
 		}
 		d.listed += n
 	}
-	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_superseded_epoch = NULL,
-			replication_pending_epoch = NULL, replication_pending_peer = NULL, replication_pending_at = NULL,
+	if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_fenced_at = NULL, replication_fenced_for = NULL,
+			replication_superseded_epoch = NULL, replication_pending_epoch = NULL, replication_pending_peer = NULL, replication_pending_at = NULL,
 			replication_promoted = NULL
 		WHERE id = $1`, id); err != nil {
 		return err
@@ -807,7 +857,7 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	if !rp.Fenced() {
 		// Writes stop first, in a transaction of their own: one that waited for the fence's lock is refused, rather
 		// than committed after the listing below.
-		if _, err := s.Fence(ctx, name, actor, ip); err != nil && !errors.Is(err, httpx.ErrConflict) {
+		if _, err := s.fence(ctx, name, in.Peer, false, actor, ip); err != nil && !errors.Is(err, httpx.ErrConflict) {
 			return nil, err
 		} else if err != nil && rp.Replicated() {
 			return nil, err

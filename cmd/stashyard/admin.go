@@ -61,8 +61,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
                                   replica now; stop or start pulling
   replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
-  replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
-                                  of it at another site (docs/replication-runbook.md)
+  replication fence <repository> [-peer p]   Make a repository homed here read-only (its epoch goes up) to
+                                  promote the replica of it at peer site p (needed if it grants several) in its
+                                  place (docs/replication-runbook.md)
   replication unfence <repository> -force [-cancel-pending epoch]   Make it writable again; only if no
                                   replica was promoted meanwhile. -cancel-pending cancels a promotion a peer told
                                   of and never confirmed, once it is old enough (docs/replication-runbook.md)
@@ -202,7 +203,7 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		ids           = fs.String("ids", "", "cleanup trash: comma-separated trash entry ids")
 		all           = fs.Bool("all", false, "cleanup trash restore: restore every entry")
 		force         = fs.Bool("force", false, "replication promote: without checking the home (it is lost); unfence: confirm; demote: even if the writes the new home lacks cannot all be listed")
-		peerName      = fs.String("peer", "", "replication demote: the peer site promoted in this site's place")
+		peerName      = fs.String("peer", "", "replication fence: the peer site whose replica is to be promoted (default: the only one granted); demote: the peer site promoted in this site's place")
 		homeRepo      = fs.String("home-repository", "", "replication demote: the repository's name at the new home (default: the same)")
 		peerList      = fs.String("peers", "", "replication promote: comma-separated peer sites the promoted repository grants (default: its old home)")
 		divStatus     = fs.String("status", "", "replication divergence: open (default), resolved, kept or all")
@@ -483,7 +484,11 @@ func admin(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 			}
 			return show("POST", "/api/v1/replication/homes/"+name+"/unfence", in)
 		}
-		return show("POST", "/api/v1/replication/homes/"+name+"/fence", nil)
+		var in map[string]any
+		if *peerName != "" {
+			in = map[string]any{"peer": *peerName}
+		}
+		return show("POST", "/api/v1/replication/homes/"+name+"/fence", in)
 	case "replication promote":
 		name, err := arg()
 		if err != nil {

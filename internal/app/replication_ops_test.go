@@ -332,8 +332,8 @@ func TestReplicationForcedPromotion(t *testing.T) {
 }
 
 // TestReplicationEpochFence: a home whose repository's epoch is below what its replica has seen (an old home that
-// came back after another site was promoted) is refused on both sides: it answers 409 epoch_superseded and records
-// the higher epoch, which keeps it from being unfenced; the replica stops as diverged and applies nothing from it.
+// came back after another site was promoted) is refused on both sides: it answers 409 epoch_superseded, and the
+// replica stops as diverged and applies nothing from it.
 func TestReplicationEpochFence(t *testing.T) {
 	home, replica := replicaSite(t), replicaSite(t)
 	h, r := home.url, replica.url
@@ -360,21 +360,12 @@ func TestReplicationEpochFence(t *testing.T) {
 		t.Errorf("diverged without naming the epoch: %+v", st)
 	}
 	mustDo(t, 404, "GET", r+"/generic/files/late.txt", "", admin)
+	// A higher epoch a peer presents is not recorded: only the peer a fenced home was fenced for, telling of its
+	// promotion, makes it record that it was superseded (TestReplicationTellsOnlyFromFencedPeer).
 	var superseded *int64
 	if err := home.app.Pool.QueryRow(ctx, `SELECT replication_superseded_epoch FROM repositories WHERE name = 'files'`).
-		Scan(&superseded); err != nil || superseded == nil || *superseded != 2 {
-		t.Fatalf("the home recorded no superseding epoch: %v %v", superseded, err)
-	}
-	if _, err := home.app.Pool.Exec(ctx, `UPDATE repositories SET replication_fenced_at = now() WHERE name = 'files'`); err != nil {
-		t.Fatal(err)
-	}
-	if res := mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/unfence", `{"force":true}`, admin); !strings.Contains(string(res.body), "two sites") {
-		t.Errorf("unfencing a superseded home: %s", res.body)
-	}
-	var hs struct{ Warning string }
-	mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin).json(t, &hs)
-	if !strings.Contains(hs.Warning, "demote") {
-		t.Errorf("home status warning = %q", hs.Warning)
+		Scan(&superseded); err != nil || superseded != nil {
+		t.Fatalf("the home recorded a superseding epoch from a plain request: %v %v", superseded, err)
 	}
 }
 
@@ -472,6 +463,7 @@ func TestReplicationResolveKeepsLocalHolds(t *testing.T) {
 type homeOpsStatus struct {
 	Epoch           int64
 	FencedAt        *string
+	FencedFor       string
 	SupersededEpoch *int64
 	Pending         *struct {
 		Peer  string
@@ -635,4 +627,56 @@ func TestReplicationCancelPendingPromotion(t *testing.T) {
 		t.Errorf("a tell to an unfenced home: %s", res.body)
 	}
 	mustDo(t, 400, "GET", feed+"later&epoch=4", "", key)
+}
+
+// TestReplicationTellsOnlyFromFencedPeer: a home takes tells about a promotion only from the peer it was fenced for,
+// and only while fenced; another peer granted the repository (a read-only third site) can neither make a promotion
+// pending nor mark the home superseded, and each refusal is audited. A repository granting several peers is fenced
+// for one named.
+func TestReplicationTellsOnlyFromFencedPeer(t *testing.T) {
+	home := replicaSite(t)
+	h := home.url
+	ctx := context.Background()
+	createRepo(t, h, `{"name":"files","format":"generic","kind":"local","local":{"replication":{"enabled":true,"peers":["dr","third"]}}}`)
+	dr, third := bearerOf(replicationKey(t, h, "dr")), bearerOf(replicationKey(t, h, "third"))
+	feed := h + "/api/replication/v1/repositories/files/feed?promotion="
+
+	// Unfenced: nobody's tell is taken, and a plain higher epoch records nothing.
+	mustDo(t, 409, "GET", feed+"pending&epoch=5", "", third)
+	if res := mustDo(t, 409, "GET", h+"/api/replication/v1/repositories/files/feed?epoch=5", "", third); !strings.Contains(string(res.body), "epoch_superseded") {
+		t.Errorf("a plain request at a higher epoch: %s", res.body)
+	}
+	if res := mustDo(t, 400, "POST", h+"/api/v1/replication/homes/files/fence", "", admin); !strings.Contains(string(res.body), "name the one") {
+		t.Errorf("fencing a repository granting two peers without naming one: %s", res.body)
+	}
+	mustDo(t, 400, "POST", h+"/api/v1/replication/homes/files/fence", `{"peer":"other"}`, admin)
+	var st homeOpsStatus
+	mustDo(t, 200, "POST", h+"/api/v1/replication/homes/files/fence", `{"peer":"dr"}`, admin)
+	if st = homeStatus(t, h, "files"); st.FencedAt == nil || st.FencedFor != "dr" || st.SupersededEpoch != nil {
+		t.Fatalf("fenced for dr = %+v", st)
+	}
+
+	for _, op := range []string{"pending", "confirm"} {
+		if res := mustDo(t, 409, "GET", feed+op+"&epoch=3", "", third); !strings.Contains(string(res.body), "promotion_refused") {
+			t.Errorf("third's %s: %s", op, res.body)
+		}
+	}
+	mustDo(t, 409, "GET", h+"/api/replication/v1/repositories/files/feed?epoch=9", "", third)
+	if st = homeStatus(t, h, "files"); st.Pending != nil || st.SupersededEpoch != nil {
+		t.Fatalf("the home after third's tells = %+v", st)
+	}
+	var refusals int
+	if err := home.app.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE actor = 'peer:third'
+		AND action IN ('replication.promotion.pending', 'replication.epoch.superseded') AND NOT success`).
+		Scan(&refusals); err != nil || refusals != 3 { // the tell before the fence too
+		t.Errorf("audited refusals = %d %v", refusals, err)
+	}
+	// While dr's promotion is pending, the fence cannot be moved to another peer.
+	mustDo(t, 409, "GET", feed+"pending&epoch=3", "", dr)
+	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/fence", `{"peer":"third"}`, admin)
+	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", third)
+	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", dr)
+	if st = homeStatus(t, h, "files"); st.SupersededEpoch == nil || *st.SupersededEpoch != 3 || st.Pending != nil {
+		t.Errorf("the home after dr's confirmation = %+v", st)
+	}
 }

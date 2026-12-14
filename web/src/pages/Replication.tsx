@@ -712,13 +712,21 @@ function Homes({ status, onChange }: { status: StatusState; onChange: () => void
   const [demoting, setDemoting] = useState<string>();
   const [result, setResult] = useState<string[]>();
   const fence = useAction(async (h: HomeStatus) => {
+    // Only the peer the repository is fenced for may tell it of its promotion: with several, ask which.
+    let peer: string | undefined;
+    if (h.peers.length > 1) {
+      peer = window
+        .prompt(`Fence ${h.repository} for the promotion of which peer? (${h.peers.join(", ")})`)
+        ?.trim();
+      if (!peer) return;
+    }
     if (
       !confirmed(
-        `Fence ${h.repository}? It becomes read-only here, so that a replica can be promoted in its place.`,
+        `Fence ${h.repository}? It becomes read-only here, so that ${peer ? `the replica at ${peer}` : "a replica"} can be promoted in its place.`,
       )
     )
       return;
-    await api.post(apiPath`/replication/homes/${h.repository}/fence`);
+    await api.post(apiPath`/replication/homes/${h.repository}/fence`, peer ? { peer } : undefined);
     onChange();
   });
   const unfence = useAction(async (h: HomeStatus) => {
@@ -768,7 +776,10 @@ function Homes({ status, onChange }: { status: StatusState; onChange: () => void
             promotion pending ({h.pending.peer}, epoch {h.pending.epoch})
           </StatusDot>
         ) : h.fencedAt ? (
-          <StatusDot tone="warning">fenced {relative(h.fencedAt)}</StatusDot>
+          <StatusDot tone="warning">
+            fenced {relative(h.fencedAt)}
+            {h.fencedFor && ` for ${h.fencedFor}`}
+          </StatusDot>
         ) : (
           <StatusDot tone="success">takes writes</StatusDot>
         ),

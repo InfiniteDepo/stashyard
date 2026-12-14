@@ -140,7 +140,7 @@ there):
   same transaction marks the fence's seq, which the home serves (`fencedSeq`). Writes are refused at the door (403)
   and, race-free, in the transaction that would commit them: the feed hook share-locks the repository row and
   refuses a fenced one, so a write that read a stale repository cache cannot commit after the fence. A fence is
-  undone only with an explicit force, and never once a peer presented a higher epoch (two writable sites).
+  undone only with an explicit force, and never once a peer confirmed its promotion (two writable sites).
 - **Promotion.** Without force, the replica asks the home's feed from its cursor: the home must be fenced, the
   replica live with its cursor at or past the fence's seq, and no event left; that request also acknowledges the
   cursor, so a later demotion finds nothing unacknowledged. With force (the home is lost), nothing is checked and
@@ -154,7 +154,9 @@ there):
   the promoting site's puller, and shown in its status. A pending promotion never confirmed or cancelled (the
   promoting site was lost) is cancelled by an administrator at the home, naming its epoch, once it is older than a
   timeout (5 minutes): recording supersession at the first phase instead would leave the home fenced for good after
-  a promotion that failed. Each tell is audited at the home.
+  a promotion that failed. The home takes tells only from the peer it was fenced for (`fence -peer`,
+  `replication_fenced_for`), while fenced, and audits each, refusals included: any peer granted the repository (a
+  read-only third site) can send an epoch, and a higher epoch on an ordinary request is refused but not recorded.
 - **Demotion and divergence.** The old home is fenced, then turned into a replica of the new home by
   `demote -peer`, which lists every feed row after the seq the new home's cursor acknowledged as `unreplicated`
   divergence (path and digest), in the same transaction, and drops the peers' cursors. The replica it becomes starts

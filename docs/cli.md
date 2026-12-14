@@ -158,8 +158,9 @@ Commands (through the REST API, as the signed-in user or -token):
   replication resync | retry | pause | resume <repository>   Copy the home's snapshot again; retry a stalled
                                   replica now; stop or start pulling
   replication homes | get-home <repository>   Repositories homed here that replicate, with their epoch and fence
-  replication fence <repository>  Make a repository homed here read-only (its epoch goes up) to promote a replica
-                                  of it at another site (docs/replication-runbook.md)
+  replication fence <repository> [-peer p]   Make a repository homed here read-only (its epoch goes up) to
+                                  promote the replica of it at peer site p (needed if it grants several) in its
+                                  place (docs/replication-runbook.md)
   replication unfence <repository> -force [-cancel-pending epoch]   Make it writable again; only if no
                                   replica was promoted meanwhile. -cancel-pending cancels a promotion a peer told
                                   of and never confirmed, once it is old enough (docs/replication-runbook.md)
@@ -288,7 +289,7 @@ $ stashyard admin users list -h
   -path string
     	vuln sbom: only this artifact
   -peer string
-    	replication demote: the peer site promoted in this site's place
+    	replication fence: the peer site whose replica is to be promoted (default: the only one granted); demote: the peer site promoted in this site's place
   -peer-url string
     	replication create-peer, update-peer: the base URL of a peer this site replicates from
   -peers string

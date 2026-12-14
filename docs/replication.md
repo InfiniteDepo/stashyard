@@ -175,8 +175,9 @@ fence or promotion is refused with 409, naming the nodes still on an earlier rel
 ### Planned switchover
 
 ```sh
-# at the home: stop writes; the epoch goes up and the repository turns read-only (uploads get 403)
-stashyard admin replication fence libs-release
+# at the home: stop writes; the epoch goes up and the repository turns read-only (uploads get 403);
+# -peer names the site to promote, if the repository grants several
+stashyard admin replication fence libs-release -peer dr-west
 # at the replica: wait until it is promotable (it applied every change up to the fence), then promote it
 stashyard admin replication get-replica libs-release
 stashyard admin replication promote libs-release
@@ -186,7 +187,9 @@ A fenced home refuses writes in the transaction that would commit them, so no wr
 a node that has not noticed it yet. Its definition cannot be changed, nor the repository deleted, until it is unfenced or
 demoted (409). A home of replicas is turned into a replica only by demoting it, never by updating its definition. A replica is promotable once it is live, has applied the feed up to the row the
 fence wrote, and the home has nothing after it; `promote` checks this with the home again before it promotes, and
-refuses with 409 otherwise. It tells the home of the promotion in two phases. Before it commits, it tells the home
+refuses with 409 otherwise. It tells the home of the promotion in two phases; the home takes these tells only from the peer it was fenced for
+(`fencedFor`), while fenced, and audits each, refusals included: another site granted the repository cannot make it
+pending or superseded. Before it commits, it tells the home
 the epoch it is about to take, which the home records as pending (`pending` in its status): the home is not unfenced
 while it is pending. Once the promotion has committed, it confirms it, and only then does the home record that it was
 superseded (`supersededEpoch`): from then on it refuses to be unfenced, even with `-force`, so the two sites never
@@ -221,13 +224,13 @@ clients away (DNS, load balancer) and fence it at once, then demote it as above.
 after the last change the new home acknowledged, the writes it made after the promotion included, as `unreplicated`
 divergence, path and digest. None of them is applied or overwritten automatically: each path keeps the old home's
 version until an administrator resolves it. A replica that has seen the repository at the new epoch refuses the old
-home and stops as `diverged`, and the old home records that a peer presented a higher epoch and shows it in its
-status (`supersededEpoch`, with a warning to demote). Replicas of third sites still pointed at the old home have not
+home and stops as `diverged`; the old home answers it with 409 and logs a warning, but records nothing (only a
+confirmed promotion does). Replicas of third sites still pointed at the old home have not
 seen it and would follow the old home's writes: point them at the new home first.
 
 A fenced home can be made writable again with `stashyard admin replication unfence <repository> -force`, for a fence
-made by mistake. It is refused once a peer has confirmed a promotion, or presented a higher epoch for the repository: a
-replica was promoted in its place, and unfencing would make two writable sites. While a promotion is pending (told,
+made by mistake. It is refused once a peer has confirmed a promotion: a replica was promoted in its place, and
+unfencing would make two writable sites. While a promotion is pending (told,
 neither confirmed nor cancelled: the promoting site was lost or cannot reach the home), it is refused unless
 `-cancel-pending <epoch>` names it, and only once it is 5 minutes old; check first that the peer did not promote
 ([runbook](replication-runbook.md#a-promotion-left-pending)).
