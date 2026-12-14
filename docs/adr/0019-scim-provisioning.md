@@ -50,7 +50,8 @@ group says nothing about whether it is that group.
   nodes of the previous release their source, so those nodes keep working during a rolling upgrade.
 - **Groups link only by an admin's mapping.** A SCIM group creates a new group, which SCIM then owns. It links to an
   existing group only when an admin maps that group to the provider and SCIM `displayName`
-  (`PUT /api/v1/groups/{name}/scim`); a name match alone is a `409` that says how to map. Deleting a mapped group,
+  (`PUT /api/v1/groups/{name}/scim`); a taken name gives the new group a stable suffix (a hash of the provider and
+  `displayName`), and only a `displayName` the provider already has is a `409`. Deleting a mapped group,
   or one that owns service accounts, through SCIM unmaps it instead.
 
 ## Consequences

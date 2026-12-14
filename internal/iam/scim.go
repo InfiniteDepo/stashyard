@@ -4,6 +4,8 @@ package iam
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -824,6 +826,33 @@ func groupNameFor(display string) string {
 	return n
 }
 
+// suffixedGroupName is name with a short suffix that is the same for every push of the provider's SCIM group
+// (a hash of the provider and the lowercased displayName), for when name is taken: "Dev Ops" and "Dev-Ops", or two
+// displayNames without a letter or digit of a-z and 0-9, would otherwise make the same name.
+func suffixedGroupName(name, provider, display string) string {
+	sum := sha256.Sum256([]byte(provider + "\x00" + strings.ToLower(display)))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+	if len(name) > 128-len(suffix) {
+		name = strings.Trim(name[:128-len(suffix)], "-._")
+	}
+	return name + suffix
+}
+
+// nameSCIMGroup runs set (an INSERT or UPDATE of the group's name to its argument) with the name groupNameFor gives
+// display or, if another group has that name, with suffixedGroupName's; each in a savepoint. It returns the name
+// used, or set's error: a unique violation if both names are taken.
+func nameSCIMGroup(ctx context.Context, tx pgx.Tx, provider, display string, set func(tx pgx.Tx, name string) error) (string, error) {
+	name := groupNameFor(display)
+	var err error
+	for _, n := range []string{name, suffixedGroupName(name, provider, display)} {
+		err = pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return set(tx, n) })
+		if !isUniqueViolationOn(err, "groups_name_key") {
+			return n, err
+		}
+	}
+	return "", err
+}
+
 // checkSCIMMembers refuses member ids that are not users the provider manages.
 func checkSCIMMembers(ctx context.Context, tx pgx.Tx, sc SCIMScope, ids []int64) error {
 	if len(ids) == 0 {
@@ -863,13 +892,17 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, sc SCIMScope, display, exte
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		name = groupNameFor(display)
-		err = tx.QueryRow(ctx, `INSERT INTO groups (name, description, scim_provider, scim_display_name, scim_external_id,
-			scim_created) VALUES ($1, $2, $3, $2, nullif($4, ''), true) RETURNING id`, name, display, sc.Provider, externalID).Scan(&id)
+		name, err = nameSCIMGroup(ctx, tx, sc.Provider, display, func(tx pgx.Tx, name string) error {
+			return tx.QueryRow(ctx, `INSERT INTO groups (name, description, scim_provider, scim_display_name,
+				scim_external_id, scim_created) VALUES ($1, $2, $3, $2, nullif($4, ''), true) RETURNING id`,
+				name, display, sc.Provider, externalID).Scan(&id)
+		})
+		if isUniqueViolationOn(err, "groups_scim_display_name") {
+			return scimConflict("group %q already exists for this provider", display)
+		}
 		if isUniqueViolation(err) {
-			return scimConflict("a group named %s exists and is not linked to this provider's SCIM group %q; an admin "+
-				"can link it (stashyard admin scim link-group %s -provider %s -display-name %q)", name, display, name,
-				sc.Provider, display)
+			return scimConflict("the group names %s and %s are both taken", groupNameFor(display),
+				suffixedGroupName(groupNameFor(display), sc.Provider, display))
 		}
 		if err != nil {
 			return err
@@ -959,13 +992,20 @@ func (s *Store) SCIMUpdateGroup(ctx context.Context, sc SCIMScope, id int64, ch 
 			if err != nil {
 				return err
 			}
-			if created {
-				name := groupNameFor(*d)
-				_, err := tx.Exec(ctx, "UPDATE groups SET name = $2, description = $3 WHERE id = $1", id, name, *d)
+			if created && groupNameFor(*d) != groupNameFor(display) {
+				_, err := nameSCIMGroup(ctx, tx, sc.Provider, *d, func(tx pgx.Tx, name string) error {
+					_, err := tx.Exec(ctx, "UPDATE groups SET name = $2, description = $3 WHERE id = $1", id, name, *d)
+					return err
+				})
 				if isUniqueViolation(err) {
-					return scimConflict("a group named %s already exists", name)
+					return scimConflict("the group names %s and %s are both taken", groupNameFor(*d),
+						suffixedGroupName(groupNameFor(*d), sc.Provider, *d))
 				}
 				if err != nil {
+					return err
+				}
+			} else if created {
+				if _, err := tx.Exec(ctx, "UPDATE groups SET description = $2 WHERE id = $1", id, *d); err != nil {
 					return err
 				}
 			}

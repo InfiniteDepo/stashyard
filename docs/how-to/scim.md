@@ -170,11 +170,15 @@ logs it and audits `group.orphaned-service-accounts`, so an admin can give the a
 
 A group the provider pushes is created as a new Stashyard group, named after its `displayName` (lowercased, with
 other characters than `a-z`, `0-9`, `.`, `_` and `-` turned into `-`): `Data Platform` becomes `data-platform`.
-SCIM owns that group's name and description, and the provider deleting it deletes it, with its grants.
+A `displayName` with none of those characters becomes `scim-group`. SCIM owns that group's name and description,
+and the provider deleting it deletes it, with its grants.
 
 SCIM never takes over an existing group by its name, because the name of a group in one provider says nothing
-about a group of the same name made by an admin or another provider. If a group of that name exists, the push is
-refused with `409`. To have the provider manage an existing group's members, map it first:
+about a group of the same name made by an admin or another provider. If the name is taken (by such a group, or
+because two `displayName`s such as `Dev Ops` and `Dev-Ops` make the same name), the new group's name gets a short
+suffix that depends only on the provider and the `displayName`, such as `dev-ops-3fa94c1e`, so it is the same on
+every server. Only a `displayName` the provider already has (compared case-insensitively) is refused with `409`.
+To have the provider manage an existing group's members instead, map it before the provider pushes the group:
 
 | Where | How |
 | --- | --- |

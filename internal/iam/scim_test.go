@@ -360,6 +360,47 @@ func TestSCIMConcurrentPatches(t *testing.T) {
 	}
 }
 
+// TestSCIMGroupNames: displayNames that make the same group name ("Dev Ops" and "Dev-Ops", names without a-z or
+// 0-9) get names with a stable suffix; only a displayName the provider already has is a conflict.
+func TestSCIMGroupNames(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	names := map[string]string{}
+	for _, d := range []string{"Dev Ops", "Dev-Ops", "开发", "运维"} {
+		g, err := s.SCIMCreateGroup(ctx, entra, d, "", nil)
+		if err != nil {
+			t.Fatalf("POST %q: %v", d, err)
+		}
+		names[d] = g.Group.Name
+	}
+	if names["Dev Ops"] != "dev-ops" || !strings.HasPrefix(names["Dev-Ops"], "dev-ops-") ||
+		names["开发"] != "scim-group" || !strings.HasPrefix(names["运维"], "scim-group-") || names["Dev-Ops"] == names["运维"] {
+		t.Errorf("names = %v", names)
+	}
+	// The suffix is the same in another database: it depends on the provider and displayName only.
+	s2 := newStore(t)
+	if _, err := s2.CreateGroup(ctx, &iam.Group{Name: "dev-ops"}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := s2.SCIMCreateGroup(ctx, entra, "Dev-Ops", "", nil); err != nil || g.Group.Name != names["Dev-Ops"] {
+		t.Errorf("suffix in another database: %+v %v, want %s", g, err, names["Dev-Ops"])
+	}
+	if _, err := s.SCIMCreateGroup(ctx, entra, "dev ops", "", nil); err == nil {
+		t.Error("a displayName the provider has twice")
+	} else if st, _ := scimStatus(err); st != http.StatusConflict {
+		t.Errorf("displayName twice: %v", err)
+	}
+	// A rename to a taken name gets the suffix too.
+	g, err := s.SCIMCreateGroup(ctx, entra, "QA", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err = s.SCIMUpdateGroup(ctx, entra, g.Group.ID, iam.SCIMGroupChange{DisplayName: ptr("Dev/Ops")}); err != nil ||
+		!strings.HasPrefix(g.Group.Name, "dev-ops-") || g.Group.Name == names["Dev-Ops"] || g.Group.Description != "Dev/Ops" {
+		t.Errorf("rename: %+v %v", g, err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {
@@ -653,27 +694,30 @@ func TestMembershipOlderNodes(t *testing.T) {
 }
 
 // TestSCIMGroupLinking: SCIM finds only groups linked to its own provider. A POST of a displayName whose group name
-// is taken by an unlinked group (local, or another provider's) is a conflict, never a takeover; an admin's link
-// lets the SCIM client manage the group's SCIM members; a SCIM DELETE of a linked group unlinks it.
+// is taken by an unlinked group (local, or another provider's) creates a group of its own, never a takeover; an
+// admin's link lets the SCIM client manage the group's SCIM members; a SCIM DELETE of a linked group unlinks it.
 func TestSCIMGroupLinking(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 	local, _ := s.CreateGroup(ctx, &iam.Group{Name: "platform", Members: []string{}})
-	if _, err := s.SCIMCreateGroup(ctx, entra, "Platform", "", nil); err == nil {
-		t.Fatal("SCIM took over the local group platform by name")
-	} else if st, _ := scimStatus(err); st != http.StatusConflict || !strings.Contains(err.Error(), "link-group") {
-		t.Errorf("POST over a local group: %v", err)
-	}
 	if got, total, _ := s.SCIMListGroups(ctx, entra, []iam.SCIMCond{{Attr: "displayname", Value: "platform"}}, 1, 10, true); total != 0 {
 		t.Errorf("SCIM finds an unlinked group: %v", got)
+	}
+	if g, err := s.SCIMCreateGroup(ctx, entra, "Platform", "", nil); err != nil || g.Group.ID == local.ID ||
+		!strings.HasPrefix(g.Group.Name, "platform-") {
+		t.Fatalf("POST over a local group's name: %+v %v", g, err)
+	} else if err := s.DeleteGroup(ctx, g.Group.Name); !errors.Is(err, iam.ErrInUse) {
+		t.Fatal(err)
+	} else if _, _, err := s.SCIMDeleteGroup(ctx, entra, g.Group.ID); err != nil {
+		t.Fatal(err)
 	}
 	okta := iam.SCIMScope{Provider: "okta", Source: "oidc:okta"}
 	og, err := s.SCIMCreateGroup(ctx, okta, "Data Science", "okta-1", nil)
 	if err != nil || og.Group.Name != "data-science" || !og.Group.SCIM.Created {
 		t.Fatalf("okta's group: %+v %v", og, err)
 	}
-	if _, err := s.SCIMCreateGroup(ctx, entra, "Data Science", "", nil); err == nil {
-		t.Error("entra took over okta's group")
+	if g, err := s.SCIMCreateGroup(ctx, entra, "Data Science", "", nil); err != nil || g.Group.ID == og.Group.ID {
+		t.Errorf("entra's group of okta's group's name: %+v %v", g, err)
 	}
 	if _, err := s.SCIMGetGroup(ctx, entra, og.Group.ID, true); err == nil {
 		t.Error("entra reads okta's group")
