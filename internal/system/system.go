@@ -29,7 +29,7 @@ const forgetAfter = 24 * time.Hour
 // heartbeat (nodes.features): FeatureReplication writes the replication feed (ADR 0018).
 var Features = []string{FeatureReplication}
 
-// FeatureReplication: the node writes every change of a replicated repository to the replication feed.
+// FeatureReplication means the node writes every change of a replicated repository to the replication feed.
 const FeatureReplication = "replication"
 
 // build identifies this node's build in nodes.features_build: a node of another build that takes over the row
