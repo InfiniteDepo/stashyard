@@ -4,6 +4,8 @@ package provider
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -22,6 +24,22 @@ func TestUsernameRule(t *testing.T) {
 		if usernameRE.MatchString(name) != ok {
 			t.Errorf("%q: valid %v, want %v", name, !ok, ok)
 		}
+	}
+}
+
+// The provider's rule is the server's, exactly: usernameRE in internal/iam (the module's repository holds both).
+// The server lower-cases a username before it checks it, so the server's rule is lower case already.
+func TestUsernameRuleIsTheServers(t *testing.T) {
+	src, err := os.ReadFile("../../../../internal/iam/iam.go")
+	if err != nil {
+		t.Fatalf("the server's username rule: %v", err)
+	}
+	m := regexp.MustCompile("(?m)^\\s*usernameRE\\s*=\\s*regexp\\.MustCompile\\(`([^`]+)`\\)").FindSubmatch(src)
+	if m == nil {
+		t.Fatal("usernameRE not found in internal/iam/iam.go")
+	}
+	if server := string(m[1]); server != usernameRE.String() {
+		t.Errorf("the provider's username rule %s differs from the server's %s", usernameRE, server)
 	}
 }
 
