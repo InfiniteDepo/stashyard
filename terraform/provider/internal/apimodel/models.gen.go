@@ -2913,15 +2913,18 @@ type ReplicationReplica struct {
 	LagEvents *int64 `json:"lagEvents,omitempty"`
 
 	// LagSeconds The age of the oldest of them
-	LagSeconds    *float32                 `json:"lagSeconds,omitempty"`
-	LastAppliedAt *time.Time               `json:"lastAppliedAt,omitempty"`
-	LastContactAt *time.Time               `json:"lastContactAt,omitempty"`
-	LastError     *string                  `json:"lastError,omitempty"`
-	Peer          *string                  `json:"peer,omitempty"`
-	ReconciledAt  *time.Time               `json:"reconciledAt,omitempty"`
-	Repository    *string                  `json:"repository,omitempty"`
-	State         *ReplicationReplicaState `json:"state,omitempty"`
-	UpdatedAt     *time.Time               `json:"updatedAt,omitempty"`
+	LagSeconds    *float32   `json:"lagSeconds,omitempty"`
+	LastAppliedAt *time.Time `json:"lastAppliedAt,omitempty"`
+	LastContactAt *time.Time `json:"lastContactAt,omitempty"`
+	LastError     *string    `json:"lastError,omitempty"`
+	Peer          *string    `json:"peer,omitempty"`
+	ReconciledAt  *time.Time `json:"reconciledAt,omitempty"`
+	Repository    *string    `json:"repository,omitempty"`
+
+	// SiteWarning What is wrong at this site, such as nodes of an earlier release that do not know replicas (they would accept writes to them)
+	SiteWarning *string                  `json:"siteWarning,omitempty"`
+	State       *ReplicationReplicaState `json:"state,omitempty"`
+	UpdatedAt   *time.Time               `json:"updatedAt,omitempty"`
 }
 
 // ReplicationReplicaDivergenceReason defines model for ReplicationReplica.Divergence.Reason.
