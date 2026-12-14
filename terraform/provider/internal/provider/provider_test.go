@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -374,9 +375,18 @@ func TestSettingDecoding(t *testing.T) {
 func TestTokenAndWebhookMapping(t *testing.T) {
 	tk := tokenFromAPI(&apimodel.Token{Id: ptrTo(7), Name: ptrTo("ci"), Owner: ptrTo("svc"), Hint: ptrTo("sy_ab"),
 		ReadOnly: ptrTo(false), Repositories: &[]string{}}, "sy_secret", nil)
-	if tk.ID.ValueString() != "7" || tk.Secret.ValueString() != "sy_secret" || !tk.ReadOnly.IsNull() ||
-		!tk.Repositories.IsNull() || tk.ExpiresAt.ValueString() != "" {
+	// What the server has, as it is: an unrestricted key that never expires (also after an import, with no prior).
+	if tk.ID.ValueString() != "7" || tk.Secret.ValueString() != "sy_secret" || tk.ReadOnly.IsNull() || tk.ReadOnly.ValueBool() ||
+		tk.Repositories.IsNull() || len(tk.Repositories.Elements()) != 0 || tk.ExpiresAt.ValueString() != "" ||
+		!tk.NeverExpires.ValueBool() || !tk.ExpiresIn.IsNull() {
 		t.Errorf("token %+v", tk)
+	}
+	// A key limited by the provider's own key, and an expiry.
+	exp := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	scoped := tokenFromAPI(&apimodel.Token{Id: ptrTo(8), ReadOnly: ptrTo(true), Repositories: &[]string{"b", "a"}, ExpiresAt: &exp}, "", nil)
+	if !scoped.ReadOnly.ValueBool() || !sameStrings(scoped.Repositories, setOf([]string{"a", "b"})) || scoped.NeverExpires.ValueBool() ||
+		scoped.ExpiresAt.ValueString() != "2027-01-02T03:04:05Z" {
+		t.Errorf("token %+v", scoped)
 	}
 	// Reads keep the secret from the state.
 	again := tokenFromAPI(&apimodel.Token{Id: ptrTo(7)}, "", &tk)

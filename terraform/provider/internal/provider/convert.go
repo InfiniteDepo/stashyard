@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -153,6 +154,22 @@ func setOf(s []string) types.Set {
 		elems[i] = types.StringValue(v)
 	}
 	return types.SetValueMust(types.StringType, elems)
+}
+
+// sameStrings reports whether two known sets of strings have the same elements.
+func sameStrings(a, b types.Set) bool {
+	as, bs := map[string]bool{}, map[string]bool{}
+	for _, e := range a.Elements() {
+		if v, ok := e.(types.String); ok {
+			as[v.ValueString()] = true
+		}
+	}
+	for _, e := range b.Elements() {
+		if v, ok := e.(types.String); ok {
+			bs[v.ValueString()] = true
+		}
+	}
+	return maps.Equal(as, bs)
 }
 
 // setOrEmpty is setOf for computed sets, which are empty rather than null.

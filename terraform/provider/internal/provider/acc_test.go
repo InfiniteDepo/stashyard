@@ -14,8 +14,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
+	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
 )
 
@@ -377,6 +379,7 @@ resource "stashyard_service_account_token" "ci" {
 			// Another change replaces the key.
 			{Config: cfg("2", true), Check: resource.TestCheckResourceAttr("stashyard_service_account_token.ci", "read_only", "true")},
 			{ResourceName: "stashyard_api_token.k", ImportState: true, ImportStateVerify: true,
+				// The server keeps neither the secret, nor rotate_when and expires_in, which are only inputs.
 				ImportStateVerifyIgnore: []string{"secret", "rotate_when", "expires_in"}},
 			{ResourceName: "stashyard_service_account_token.ci", ImportState: true, ImportStateVerify: true,
 				ImportStateIdFunc: func(s *terraform.State) (string, error) {
@@ -392,6 +395,89 @@ resource "stashyard_service_account_token" "ci" {
 			for _, tk := range tokens {
 				if deref(tk.Name) == key || deref(tk.Owner) == sa {
 					return fmt.Errorf("key %d (%s of %s) is not revoked", deref(tk.Id), deref(tk.Name), deref(tk.Owner))
+				}
+			}
+			return nil
+		},
+	})
+}
+
+// An imported key is not replaced (which would revoke it) by the first apply of a configuration that matches it:
+// expires_in, which the server does not keep, is adopted, and read_only, repositories and never_expires are what
+// the server has. After that apply, a change to expires_in replaces the key again.
+func TestAccTokenImport(t *testing.T) {
+	life, plain := name("tf-imp-life"), name("tf-imp-plain")
+	ids := map[string]int{}
+	cfg := func(expiresIn string) string {
+		return fmt.Sprintf(`
+resource "stashyard_api_token" "life" {
+  name       = %q
+  expires_in = %q
+}
+resource "stashyard_api_token" "plain" {
+  name          = %q
+  read_only     = false
+  repositories  = []
+}`, life, expiresIn, plain)
+	}
+	importStep := func(addr, key string) resource.TestStep {
+		return resource.TestStep{Config: cfg("90d"), ResourceName: addr, ImportState: true, ImportStatePersist: true,
+			ImportStateIdFunc: func(*terraform.State) (string, error) { return strconv.Itoa(ids[key]), nil }}
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Providers,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					c := testClient(t)
+					for k, in := range map[string]*apimodel.PostApiV1TokensJSONBody{
+						life:  {Name: life, ExpiresIn: ptrTo("90d")},
+						plain: {Name: plain},
+					} {
+						out, err := c.CreateToken(context.Background(), in)
+						if err != nil {
+							t.Fatal(err)
+						}
+						ids[k] = deref(out.Id)
+					}
+				},
+				Config: cfg("90d"), ResourceName: "stashyard_api_token.life", ImportState: true, ImportStatePersist: true,
+				ImportStateIdFunc: func(*terraform.State) (string, error) { return strconv.Itoa(ids[life]), nil },
+			},
+			importStep("stashyard_api_token.plain", plain),
+			// expires_in is set in the state, nothing else changes; the key is the same.
+			{Config: cfg("90d"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("stashyard_api_token.life", plancheck.ResourceActionUpdate),
+					plancheck.ExpectResourceAction("stashyard_api_token.plain", plancheck.ResourceActionNoop),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrWith("stashyard_api_token.life", "id", func(v string) error {
+						if v != strconv.Itoa(ids[life]) {
+							return fmt.Errorf("key %s replaced by %s", strconv.Itoa(ids[life]), v)
+						}
+						return nil
+					}),
+					resource.TestCheckResourceAttr("stashyard_api_token.life", "expires_in", "90d"),
+					resource.TestCheckResourceAttr("stashyard_api_token.life", "never_expires", "false"),
+					resource.TestCheckResourceAttr("stashyard_api_token.plain", "read_only", "false"),
+					resource.TestCheckResourceAttr("stashyard_api_token.plain", "repositories.#", "0"),
+					resource.TestCheckNoResourceAttr("stashyard_api_token.life", "secret"),
+				)},
+			// Once applied, a new lifetime is a new key.
+			{Config: cfg("60d"), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction("stashyard_api_token.life", plancheck.ResourceActionReplace),
+			}}},
+		},
+		CheckDestroy: func(s *terraform.State) error {
+			tokens, err := testClient(t).ListTokens(context.Background(), "")
+			if err != nil {
+				return err
+			}
+			for _, tk := range tokens {
+				if n := deref(tk.Name); n == life || n == plain {
+					return fmt.Errorf("key %d (%s) is not revoked", deref(tk.Id), n)
 				}
 			}
 			return nil

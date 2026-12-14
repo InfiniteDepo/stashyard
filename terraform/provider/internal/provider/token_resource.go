@@ -87,15 +87,21 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"id":              schema.StringAttribute{MarkdownDescription: "The key's id.", Computed: true, PlanModifiers: keep},
 			"service_account": saAttr,
 			"name":            schema.StringAttribute{MarkdownDescription: "Name.", Required: true, PlanModifiers: replace},
-			"repositories": schema.SetAttribute{MarkdownDescription: "Limit the key to these repositories or patterns; every repository the owner can reach if unset.",
-				Optional: true, ElementType: types.StringType,
-				PlanModifiers: []planmodifier.Set{setplanmodifier.RequiresReplace()}},
-			"read_only": schema.BoolAttribute{MarkdownDescription: "Allow only reads.", Optional: true,
-				PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()}},
-			"expires_in": schema.StringAttribute{MarkdownDescription: "Lifetime, such as `90d` or `720h`; the owner's default lifetime if unset. Capped by the key policy.",
-				Optional: true, PlanModifiers: replace},
-			"never_expires": schema.BoolAttribute{MarkdownDescription: "A key that does not expire, if the server allows them.",
-				Optional: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.RequiresReplace()}},
+			"repositories": schema.SetAttribute{MarkdownDescription: "Limit the key to these repositories or patterns. If unset, the " +
+				"server decides: every repository the owner can reach, or those of the provider's own key when it is limited.",
+				Optional: true, Computed: true, ElementType: types.StringType,
+				PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown(), setplanmodifier.RequiresReplace()}},
+			"read_only": schema.BoolAttribute{MarkdownDescription: "Allow only reads. If unset, the server decides: false, or true " +
+				"when the provider's own key is read-only.", Optional: true, Computed: true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), boolplanmodifier.RequiresReplace()}},
+			"expires_in": schema.StringAttribute{MarkdownDescription: "Lifetime, such as `90d` or `720h`; the owner's default lifetime if unset. " +
+				"Capped by the key policy. The server does not keep it, so setting it on an imported key changes nothing.",
+				Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(replaceUnlessImported,
+					"Changing it replaces the key, except when it is set for the first time after an import.",
+					"Changing it replaces the key, except when it is set for the first time after an import.")}},
+			"never_expires": schema.BoolAttribute{MarkdownDescription: "A key that does not expire, if the server allows them. If unset, " +
+				"whether the key has no expiry.", Optional: true, Computed: true,
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown(), boolplanmodifier.RequiresReplace()}},
 			"rotate_when": schema.MapAttribute{MarkdownDescription: "Arbitrary values; a change rotates the key (a new secret), such as `{ quarter = \"2026-Q3\" }` or a `time_rotating` id.",
 				Optional: true, ElementType: types.StringType},
 			"expires_at": schema.StringAttribute{MarkdownDescription: "When the key expires (RFC 3339), empty if never.", Computed: true, PlanModifiers: keep},
@@ -107,6 +113,19 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
+// privateImported marks a key imported and not applied since: the server does not keep expires_in, so an imported
+// key's state has none, and the first expires_in configured for it is no reason to replace it.
+const privateImported = "imported"
+
+func replaceUnlessImported(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	resp.RequiresReplace = true
+	if req.StateValue.IsNull() && req.Private != nil {
+		v, diags := req.Private.GetKey(ctx, privateImported)
+		resp.Diagnostics.Append(diags...)
+		resp.RequiresReplace = len(v) == 0
+	}
+}
+
 // ModifyPlan marks what a rotation changes as unknown when rotate_when changes.
 func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -115,7 +134,10 @@ func (r *tokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	var plan, state tokenModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() || plan.RotateWhen.Equal(state.RotateWhen) {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.RotateWhen.Equal(state.RotateWhen) {
 		return
 	}
 	for _, a := range []string{"secret", "hint", "expires_at"} {
@@ -131,8 +153,8 @@ func tokenFromAPI(t *apimodel.Token, secret string, prior *tokenModel) tokenMode
 		ID:             types.StringValue(strconv.Itoa(deref(t.Id))),
 		ServiceAccount: prior.ServiceAccount,
 		Name:           types.StringValue(deref(t.Name)),
-		Repositories:   optSet(prior.Repositories, t.Repositories),
-		ReadOnly:       optBool(prior.ReadOnly, t.ReadOnly),
+		Repositories:   prior.Repositories,
+		ReadOnly:       types.BoolValue(deref(t.ReadOnly)),
 		ExpiresIn:      prior.ExpiresIn,
 		NeverExpires:   prior.NeverExpires,
 		RotateWhen:     prior.RotateWhen,
@@ -146,6 +168,16 @@ func tokenFromAPI(t *apimodel.Token, secret string, prior *tokenModel) tokenMode
 	}
 	if m.Secret.IsUnknown() {
 		m.Secret = types.StringNull()
+	}
+	// What the server has, unless the prior value means the same (the order of a set does not matter).
+	if api := setOrEmpty(t.Repositories); m.Repositories.IsNull() || m.Repositories.IsUnknown() || !sameStrings(m.Repositories, api) {
+		m.Repositories = api
+	}
+	if m.NeverExpires.IsNull() || m.NeverExpires.IsUnknown() {
+		m.NeverExpires = types.BoolValue(t.ExpiresAt == nil)
+	}
+	if m.ExpiresIn.IsUnknown() {
+		m.ExpiresIn = types.StringNull()
 	}
 	if m.ServiceAccount.IsUnknown() || m.ServiceAccount.IsNull() {
 		m.ServiceAccount = types.StringNull()
@@ -227,9 +259,9 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Everything else requires replacement: only rotate_when changes here.
-	state := prior
-	state.RotateWhen = plan.RotateWhen
+	// Everything else requires replacement, but for expires_in set after an import and the server's values of
+	// unset attributes: only rotate_when changes the key.
+	state := plan
 	if !plan.RotateWhen.Equal(prior.RotateWhen) {
 		id, _ := strconv.ParseInt(prior.ID.ValueString(), 10, 64)
 		out, err := r.client.RotateToken(ctx, id)
@@ -240,6 +272,7 @@ func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		state = tokenFromAPI(&out.Token, out.Secret, &plan)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImported, nil)...)
 }
 
 func (r *tokenResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -270,4 +303,5 @@ func (r *tokenResource) ImportState(ctx context.Context, req resource.ImportStat
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImported, []byte("1"))...)
 }

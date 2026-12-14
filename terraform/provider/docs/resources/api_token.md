@@ -38,10 +38,10 @@ output "deploy_key" {
 
 ### Optional
 
-- `expires_in` (String) Lifetime, such as `90d` or `720h`; the owner's default lifetime if unset. Capped by the key policy.
-- `never_expires` (Boolean) A key that does not expire, if the server allows them.
-- `read_only` (Boolean) Allow only reads.
-- `repositories` (Set of String) Limit the key to these repositories or patterns; every repository the owner can reach if unset.
+- `expires_in` (String) Lifetime, such as `90d` or `720h`; the owner's default lifetime if unset. Capped by the key policy. The server does not keep it, so setting it on an imported key changes nothing.
+- `never_expires` (Boolean) A key that does not expire, if the server allows them. If unset, whether the key has no expiry.
+- `read_only` (Boolean) Allow only reads. If unset, the server decides: false, or true when the provider's own key is read-only.
+- `repositories` (Set of String) Limit the key to these repositories or patterns. If unset, the server decides: every repository the owner can reach, or those of the provider's own key when it is limited.
 - `rotate_when` (Map of String) Arbitrary values; a change rotates the key (a new secret), such as `{ quarter = "2026-Q3" }` or a `time_rotating` id.
 
 ### Read-Only
