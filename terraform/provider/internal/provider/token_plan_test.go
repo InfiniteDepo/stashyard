@@ -3,9 +3,14 @@
 package provider
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
@@ -61,5 +66,71 @@ func TestTokenRestrictionRemovedReplaces(t *testing.T) {
 	if resp := p.plan(open, map[string]tftypes.Value{"name": p.str("ci")},
 		private(map[string]string{privateConfigured: all})); len(resp.RequiresReplace) > 0 || len(resp.Diagnostics) > 0 {
 		t.Errorf("unrestricted key: replaced for %v; %s", replaces(resp), diagnostics(resp.Diagnostics))
+	}
+}
+
+// The imported flag clears without an Update: Read moves it a stage at a time (nextImportStage), so it lasts
+// through the plans before the first apply after the import, and is gone after the refresh that follows.
+func TestTokenImportedFlagClears(t *testing.T) {
+	ctx := context.Background()
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tokens" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []map[string]any{{"id": 7, "name": "ci", "owner": "admin",
+			"hint": "sy_ab", "readOnly": false, "repositories": []string{}}}})
+	}))
+	defer fake.Close()
+	p := newPlanner(t, "stashyard_api_token")
+	schemas, err := p.srv.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt := schemas.Provider.ValueType().(tftypes.Object)
+	pcfg, err := tfprotov6.NewDynamicValue(pt, withNulls(pt, map[string]tftypes.Value{
+		"url": p.str(fake.URL), "token": p.str("sy_test"), "max_retries": tftypes.NewValue(tftypes.Number, 0),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := p.srv.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: &pcfg}); err != nil || len(resp.Diagnostics) > 0 {
+		t.Fatalf("configure: %v %s", err, diagnostics(resp.Diagnostics))
+	}
+	state, err := tfprotov6.NewDynamicValue(p.typ, withNulls(p.typ, map[string]tftypes.Value{"id": p.str("7")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv := private(map[string]string{privateImported: "1"})
+	for i, want := range []string{"2", "3", "", ""} {
+		resp, err := p.srv.ReadResource(ctx, &tfprotov6.ReadResourceRequest{TypeName: "stashyard_api_token",
+			CurrentState: &state, Private: priv})
+		if err != nil || len(resp.Diagnostics) > 0 {
+			t.Fatalf("read %d: %v %s", i, err, diagnostics(resp.Diagnostics))
+		}
+		var m map[string][]byte
+		if len(resp.Private) > 0 {
+			if err := json.Unmarshal(resp.Private, &m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := string(m[privateImported]); got != want {
+			t.Errorf("read %d: imported %q, want %q", i, got, want)
+		}
+		state, priv = *resp.NewState, resp.Private
+	}
+	// While it is set, the first expires_in after the import is no replacement; once cleared, it is.
+	for flag, want := range map[string][]string{"3": nil, "": {"expires_in"}} {
+		kv := map[string]string{}
+		if flag != "" {
+			kv[privateImported] = flag
+		}
+		resp := p.plan(map[string]tftypes.Value{"id": p.str("7"), "name": p.str("ci"), "repositories": p.strSet(),
+			"read_only": p.boolean(false), "never_expires": p.boolean(true), "expires_at": p.str(""), "owner": p.str("admin"),
+			"hint": p.str("sy_ab")}, map[string]tftypes.Value{"name": p.str("ci"), "expires_in": p.str("30d")}, private(kv))
+		if got := replaces(resp); !slices.Equal(got, want) {
+			t.Errorf("imported %q: replaced for %v, want %v", flag, got, want)
+		}
 	}
 }

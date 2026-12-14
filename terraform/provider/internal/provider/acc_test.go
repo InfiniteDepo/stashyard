@@ -461,11 +461,16 @@ resource "stashyard_service_account_token" "ci" {
 
 // An imported key is not replaced (which would revoke it) by the first apply of a configuration that matches it:
 // expires_in, which the server does not keep, is adopted, and read_only, repositories and never_expires are what
-// the server has. After that apply, a change to expires_in replaces the key again.
+// the server has. After that apply, a change to expires_in replaces the key again, also the key the apply did not
+// change.
 func TestAccTokenImport(t *testing.T) {
 	life, plain := name("tf-imp-life"), name("tf-imp-plain")
 	ids := map[string]int{}
-	cfg := func(expiresIn string) string {
+	cfg := func(expiresIn string, plainExpiresIn ...string) string {
+		extra := ""
+		if len(plainExpiresIn) > 0 {
+			extra = fmt.Sprintf("\n  expires_in    = %q", plainExpiresIn[0])
+		}
 		return fmt.Sprintf(`
 resource "stashyard_api_token" "life" {
   name       = %q
@@ -474,8 +479,8 @@ resource "stashyard_api_token" "life" {
 resource "stashyard_api_token" "plain" {
   name          = %q
   read_only     = false
-  repositories  = []
-}`, life, expiresIn, plain)
+  repositories  = []%s
+}`, life, expiresIn, plain, extra)
 	}
 	importStep := func(addr, key string) resource.TestStep {
 		return resource.TestStep{Config: cfg("90d"), ResourceName: addr, ImportState: true, ImportStatePersist: true,
@@ -525,6 +530,10 @@ resource "stashyard_api_token" "plain" {
 			// Once applied, a new lifetime is a new key.
 			{Config: cfg("60d"), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 				plancheck.ExpectResourceAction("stashyard_api_token.life", plancheck.ResourceActionReplace),
+			}}},
+			// Also for the key that apply did not change (no Update): Read has cleared its imported flag since.
+			{Config: cfg("60d", "30d"), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction("stashyard_api_token.plain", plancheck.ResourceActionReplace),
 			}}},
 		},
 		CheckDestroy: func(s *terraform.State) error {

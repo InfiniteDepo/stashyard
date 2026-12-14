@@ -132,8 +132,25 @@ func (r *tokenResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 }
 
 // privateImported marks a key imported and not applied since: the server does not keep expires_in, so an imported
-// key's state has none, and the first expires_in configured for it is no reason to replace it.
+// key's state has none, and the first expires_in configured for it is no reason to replace it. ImportState sets it
+// to 1; Update clears it, and so does Read once the state the import reconciled has been through an apply
+// (nextImportStage).
 const privateImported = "imported"
+
+// nextImportStage is what Read makes of the imported flag. A key whose first apply after the import changed nothing
+// gets no Update, so Read clears the flag, a stage at a time: the import's own Read moves it from 1 to 2, the
+// refresh of the next plan or apply from 2 to 3, and only a refresh of a state an apply saved with 3 clears it.
+// The refresh of a plan alone is not saved, so every plan before the first apply still sees the flag. Unknown
+// values clear it.
+func nextImportStage(v []byte) []byte {
+	switch string(v) {
+	case "1":
+		return []byte("2")
+	case "2":
+		return []byte("3")
+	}
+	return nil
+}
 
 // privateConfigured lists the restrictions (restrictionAttrs) the configuration set when the key was last created
 // or updated, as a JSON array of attribute names. Unset, they are computed: the server's values stay in the state,
@@ -379,6 +396,10 @@ func (r *tokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 	state := tokenFromAPI(t, "", &prior)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	if v, diags := resp.Private.GetKey(ctx, privateImported); len(v) > 0 || diags.HasError() {
+		resp.Diagnostics.Append(diags...)
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privateImported, nextImportStage(v))...)
+	}
 }
 
 func (r *tokenResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
