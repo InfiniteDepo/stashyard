@@ -117,10 +117,12 @@ nav:
       - Git LFS: formats/gitlfs.md
       - Ansible Galaxy: formats/ansible.md
       - Vagrant: formats/vagrant.md
-  - REST API:
-      - Overview: api.md
-      - API reference: api-reference.md
+  - Reference:
+      - REST API overview: api.md
+      - REST API reference: api-reference.md
+      - CLI reference: cli.md
   - Architecture:
+      - Overview: architecture.md
       - Requirements: requirements.md
       - Decision records: adr/README.md
       - ADRs:

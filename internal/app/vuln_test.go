@@ -369,7 +369,7 @@ func TestVulnerabilityGate(t *testing.T) {
 	next := osvZip(t, osvRecord("GHSA-35jh-r3h4-6jhm", "CVE-2021-23337", "lodash", "HIGH", "4.17.21"),
 		osvRecord("GHSA-newe-r000-0000", "CVE-2026-0002", "lodash", "CRITICAL", ""))
 	mustDo(t, 200, "POST", b+"/api/v1/vulnerabilities/import?feed=npm", string(next), admin)
-	mustDo(t, 403, "GET", a+"/generic/js/lodash/4.17.21/lodash.tgz", "", nil)
+	eventuallyBlocked(t, a+"/generic/js/lodash/4.17.21/lodash.tgz", "CVE-2026-0002")
 	waitFor(t, func() bool {
 		mustDo(t, 200, "GET", a+"/api/v1/repositories/js/vulnerabilities?status=failed", "", devAuth).json(t, &rep)
 		return len(rep.Artifacts) == 2
@@ -425,12 +425,36 @@ func eventually(t *testing.T, code int, method, url string) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	waitWithin(t, 15*time.Second, cond)
+}
+
+// waitWithin polls cond until it holds, failing the test after d.
+func waitWithin(t *testing.T, d time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition not met in time")
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// eventuallyBlocked retries an anonymous download for up to 5 seconds until the vulnerability gate refuses it
+// naming cve. An advisory imported through one node reaches the gate's cache on the others asynchronously, through
+// LISTEN/NOTIFY.
+func eventuallyBlocked(t *testing.T, url, cve string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := do(t, "GET", url, nil, nil)
+		if r.code == 403 && strings.Contains(string(r.body), cve) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s = %d %s, want 403 naming %s", url, r.code, r.body, cve)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
