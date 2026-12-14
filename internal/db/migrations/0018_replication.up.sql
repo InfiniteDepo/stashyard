@@ -64,14 +64,22 @@ ALTER TABLE repositories
 CREATE UNIQUE INDEX repositories_uid ON repositories (uid);
 CREATE INDEX repositories_replication_home ON repositories (replication_home) WHERE replication_home IS NOT NULL;
 
--- The feed's identity, epoch and the last seq the sequencer handed out. One row. feed_id changes only if the feed is
--- started over; epoch is raised by a fence. Peers compare both with what they saw before, so a cursor from another
--- feed (a database restored from a backup, a different site) is never trusted.
+-- The feed's identity, epoch and the last seq the sequencer handed out. One row. epoch is raised by a fence. feed_id
+-- names this run of seqs; peers compare it with what they saw before. A database restored from a backup, or a
+-- failover to a standby that had not received every commit, brings back this row as it was, and the seqs after it
+-- would be handed out again for other changes: so the sequencer records the PostgreSQL server the feed runs on
+-- (pg_control_system()'s system identifier, the WAL timeline, the database's OID) and, when it takes the lead on a
+-- server that does not match, starts a new feed_id and drops every peer cursor, so every peer resyncs from a snapshot.
+-- A NULL part is one the database role could not read (pg_control_system() may be restricted on managed services):
+-- that part is not checked. A logical dump restored into the same database (pg_restore --clean) is not detected.
 CREATE TABLE replication_feed_state (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    feed_id   uuid NOT NULL DEFAULT gen_random_uuid(),
-    epoch     bigint NOT NULL DEFAULT 1 CHECK (epoch > 0),
-    last_seq  bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0)
+    singleton    boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    feed_id      uuid NOT NULL DEFAULT gen_random_uuid(),
+    epoch        bigint NOT NULL DEFAULT 1 CHECK (epoch > 0),
+    last_seq     bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+    pg_system_id bigint,
+    pg_timeline  bigint,
+    pg_database  bigint
 );
 INSERT INTO replication_feed_state DEFAULT VALUES;
 

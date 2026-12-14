@@ -57,6 +57,21 @@ behind is told its cursor expired (`410 cursor_expired`) and must resync from a 
 silently. Watch `stashyard_replication_feed_pruned_total{reason="expired"}` and the other
 [replication metrics](observability.md#replication).
 
+## Restores and failovers
+
+The feed's position is kept in the database, so restoring the database from a backup, or failing over to a standby
+that had not received every commit, would bring back an older position, and changes after it would be numbered
+again. The node that runs the sequencer therefore checks, whenever it takes over (at start, and after every
+failover), that the database server is the one the feed ran on: the server's system identifier, its WAL timeline
+and the database's OID. If not, it starts a new feed and every peer resyncs from a snapshot, which copies no blob
+twice but lists every artifact again. A failover counts even when nothing was lost.
+
+The check needs the database role to call `pg_control_system()` and `pg_walfile_name()`. PostgreSQL allows every
+role by default; a managed service may restrict them, in which case grant the role `pg_monitor`. Without them the
+node logs a warning, reports `stashyard_replication_feed_identity_unverified` = 1, and checks the database's OID
+only. A logical dump restored into the same database (`pg_restore --clean`) is never detected: after one, delete
+and create each peer again, which makes it resync.
+
 ## What is not replicated
 
 Users, groups and API keys, permissions, vulnerability policy and exceptions, cleanup policies, quotas, export

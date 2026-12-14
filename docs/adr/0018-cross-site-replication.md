@@ -42,11 +42,21 @@ there):
   each committed row with the next `seq` under a counter row lock, in batches that commit with the counter. A row
   that commits late gets a seq above everything stamped before, so a reader never finds a new row below its cursor.
   Replicas page by seq. The sequencer's transactions are fenced by its lock.
+- **The feed's identity.** The feed's state (its id and last seq) lives in the database, so a restore from a
+  backup, or a failover to a standby that had not received every commit, brings back an older last seq with the
+  same id: the seqs after it would be handed out again, for other changes, and a peer's cursor would silently skip
+  them. The sequencer therefore records the PostgreSQL server the feed runs on (the system identifier, the WAL
+  timeline and the database's OID) and checks it whenever it takes the lead, which follows every start and every
+  failover (the lock is lost with the session). On a server that does not match, it starts a new feed id and drops
+  every peer cursor, so every peer resyncs from a snapshot. A failover that lost nothing costs the same resync: the
+  server cannot tell. Parts the database role cannot read (`pg_control_system()` is restricted on some managed
+  services) are not compared, and the node logs a warning and reports a metric; a logical dump restored into the
+  same database is not detected.
 - **Events are hints.** A replica fetches the home's current record for the path an event names and converges to
   it: delivery is at least once, and applying is idempotent. Every blob is verified against its digest and size.
 - **The protocol.** `/api/replication/v1`, versioned by its path and a `Stashyard-Replication-Protocol` header.
-  Every answer carries the feed's id and epoch: a feed that was replaced (a database restore) or a home that was
-  fenced is detected, never skipped over. It serves the granted repositories, a repository's feed paged by seq
+  Every answer carries the feed's id and epoch, so a peer can tell another feed, or a fenced home, from the one it
+  followed. It serves the granted repositories, a repository's feed paged by seq
   and filtered by include and exclude globs, the current record of a path, a snapshot paged by path with the
   head it starts from, and blobs by digest with ranges.
 - **Cursors and retention.** A peer follows a repository's feed from a cursor, which it gets by starting a snapshot

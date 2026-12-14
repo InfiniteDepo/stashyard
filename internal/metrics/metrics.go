@@ -208,6 +208,18 @@ var (
 		Help: "Replication feed rows deleted by retention on this node, by reason (read: every peer following the repository had read them; " +
 			"expired: older than replication.feedRetention, so a peer that had not read them must resync).",
 	}, []string{"reason"})
+	// ReplicationFeedRestarts counts the times the sequencer started a new feed because the database server is not
+	// the one the feed ran on (a restore, or a failover): every peer then resyncs.
+	ReplicationFeedRestarts = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "replication_feed_restarts_total",
+		Help: "Times the sequencer on this node started a new replication feed because the database server changed (a restore or a failover); every peer resyncs.",
+	})
+	// ReplicationIdentityUnverified is 1 while this node runs the sequencer without being able to read part of the
+	// database server's identity (pg_control_system() or the WAL timeline): a restore or failover may go unnoticed.
+	ReplicationIdentityUnverified = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "replication_feed_identity_unverified",
+		Help: "1 while the replication sequencer on this node cannot read part of the database server's identity (system identifier or WAL timeline), so a restore or failover could reuse seqs unnoticed.",
+	})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
 	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "quota_refusals_total",
@@ -259,6 +271,7 @@ var all = []prometheus.Collector{
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures,
-	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned, QuotaRefusals, QuotaWarnings,
+	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned,
+	ReplicationFeedRestarts, ReplicationIdentityUnverified, QuotaRefusals, QuotaWarnings,
 	db.Retries, db.PoolResets,
 }

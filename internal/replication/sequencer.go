@@ -114,8 +114,13 @@ func (s *Service) RunSequencer(ctx context.Context) {
 }
 
 // lead stamps rows on the lock's connection until ctx ends or the connection fails. Its transactions are fenced by
-// the lock: they commit only while this node's session still holds it.
+// the lock: they commit only while this node's session still holds it. It first checks that the feed runs on the
+// database server it ran on before: taking the lead follows a start, and every failover (the lock is lost with the
+// session).
 func (s *Service) lead(ctx context.Context, conn *pgxpool.Conn) error {
+	if err := s.CheckIdentity(ctx, conn); err != nil {
+		return err
+	}
 	for {
 		if _, err := s.Sequence(ctx, conn); err != nil {
 			if ctx.Err() != nil {
@@ -130,4 +135,90 @@ func (s *Service) lead(ctx context.Context, conn *pgxpool.Conn) error {
 		case <-time.After(s.opts.Poll):
 		}
 	}
+}
+
+// serverIdentity is the PostgreSQL server and database the feed runs on. A nil part could not be read.
+type serverIdentity struct {
+	System, Timeline, Database *int64
+}
+
+// readIdentity reads the server's identity. Each part is read in its own statement, outside any transaction, so a
+// function the role may not call (pg_control_system() is restricted on some managed services) costs only that part.
+func readIdentity(ctx context.Context, q db.Conn) (id serverIdentity, complete bool) {
+	part := func(query string) *int64 {
+		var v int64
+		if err := q.QueryRow(ctx, query).Scan(&v); err != nil {
+			return nil
+		}
+		return &v
+	}
+	id.System = part("SELECT system_identifier FROM pg_control_system()")
+	// The timeline of the WAL being written now: it changes when a standby is promoted or a backup is restored to a
+	// point in time, at once (the last checkpoint's may lag behind).
+	id.Timeline = part("SELECT ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::bigint")
+	id.Database = part("SELECT oid::bigint FROM pg_database WHERE datname = current_database()")
+	return id, id.System != nil && id.Timeline != nil && id.Database != nil
+}
+
+// CheckIdentity compares the database server with the one the feed last ran on. On a server that does not match (a
+// restore from a backup, or a failover to a standby that may have missed commits), the seqs after the restored
+// last_seq were handed out before, for changes that may be lost: it starts a new feed (a new feed_id) and drops every
+// peer cursor in the same transaction, so every peer resyncs from a snapshot instead of trusting its cursor. Parts
+// the role cannot read are not compared; the node then logs a warning and sets
+// stashyard_replication_feed_identity_unverified.
+func (s *Service) CheckIdentity(ctx context.Context, q db.Conn) error {
+	cur, complete := readIdentity(ctx, q)
+	if complete {
+		metrics.ReplicationIdentityUnverified.Set(0)
+	} else {
+		metrics.ReplicationIdentityUnverified.Set(1)
+		s.log.Warn("replication: cannot read all of the database server's identity, so a restore or a failover that "+
+			"loses commits may go unnoticed by peers; grant the database role pg_monitor (or EXECUTE on "+
+			"pg_control_system() and pg_walfile_name())", "systemIdentifier", cur.System != nil,
+			"timeline", cur.Timeline != nil, "database", cur.Database != nil)
+	}
+	return db.Tx(ctx, q, func(tx pgx.Tx) error {
+		var was serverIdentity
+		var feedID string
+		if err := tx.QueryRow(ctx, `SELECT feed_id::text, pg_system_id, pg_timeline, pg_database
+			FROM replication_feed_state FOR UPDATE`).Scan(&feedID, &was.System, &was.Timeline, &was.Database); err != nil {
+			return err
+		}
+		changed := differs(was.System, cur.System) || differs(was.Timeline, cur.Timeline) ||
+			differs(was.Database, cur.Database)
+		if changed {
+			if _, err := tx.Exec(ctx, "DELETE FROM replication_peer_cursors"); err != nil {
+				return err
+			}
+		}
+		var next string
+		if err := tx.QueryRow(ctx, `UPDATE replication_feed_state SET
+				feed_id = CASE WHEN $1 THEN gen_random_uuid() ELSE feed_id END,
+				pg_system_id = coalesce($2, pg_system_id), pg_timeline = coalesce($3, pg_timeline),
+				pg_database = coalesce($4, pg_database)
+			RETURNING feed_id::text`, changed, cur.System, cur.Timeline, cur.Database).Scan(&next); err != nil {
+			return err
+		}
+		if changed {
+			metrics.ReplicationFeedRestarts.Inc()
+			s.log.Warn("replication: the database server is not the one the feed ran on (a restore from a backup, or a "+
+				"failover); started a new feed, and every peer resyncs from a snapshot", "previousFeed", feedID,
+				"feed", next, "systemIdentifier", fmtID(was.System, cur.System), "timeline", fmtID(was.Timeline, cur.Timeline),
+				"database", fmtID(was.Database, cur.Database))
+		}
+		return nil
+	})
+}
+
+// differs reports whether a part of the identity is known both before and now, and changed.
+func differs(was, now *int64) bool { return was != nil && now != nil && *was != *now }
+
+func fmtID(was, now *int64) string {
+	f := func(v *int64) string {
+		if v == nil {
+			return "unknown"
+		}
+		return fmt.Sprint(*v)
+	}
+	return f(was) + " -> " + f(now)
 }

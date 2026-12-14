@@ -21,11 +21,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -569,6 +571,12 @@ func TestSequencerOneLeader(t *testing.T) {
 	}
 	e.put(r, "one.txt", "1")
 	waitFor("the leader to stamp", func() bool { return e.rows()[1].Seq != nil })
+	// Taking the lead checked the database server's identity first (and recorded it).
+	var recorded bool
+	if err := e.pool.QueryRow(ctx, `SELECT pg_system_id IS NOT NULL AND pg_timeline IS NOT NULL
+		FROM replication_feed_state`).Scan(&recorded); err != nil || !recorded {
+		t.Errorf("the leader did not record the server's identity: %v", err)
+	}
 
 	stopLeader()
 	<-leaderDone
@@ -1112,5 +1120,106 @@ func TestResponseHeaders(t *testing.T) {
 		if c.ctype == "application/json" && !json.Valid(body) {
 			t.Errorf("GET %s: not JSON: %q", c.path, body)
 		}
+	}
+}
+
+// restricted is a database role that may not call pg_control_system() or pg_walfile_name(), as on some managed
+// services.
+type restricted struct{ *pgxpool.Pool }
+
+type errRow struct{ err error }
+
+func (r errRow) Scan(...any) error { return r.err }
+
+func (r restricted) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "pg_control_system") || strings.Contains(sql, "pg_walfile_name") {
+		return errRow{errors.New("ERROR: permission denied for function (SQLSTATE 42501)")}
+	}
+	return r.Pool.QueryRow(ctx, sql, args...)
+}
+
+// The feed is bound to the database server it runs on: when the sequencer takes the lead on another server (a
+// restore from a backup, a failover to a standby), seqs after the restored head would be handed out again, so it
+// starts a new feed and every peer resyncs from a snapshot. Parts of the identity the role cannot read are not
+// compared, and the node says so.
+func TestFeedIdentity(t *testing.T) {
+	e := newEnv(t)
+	e.repo("libs", true, "dr")
+	key := e.key("dr")
+	e.follow(key, "libs")
+	e.sequence()
+	feedID := func() string {
+		var id string
+		if err := e.pool.QueryRow(ctx, "SELECT feed_id::text FROM replication_feed_state").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := feedID()
+	if err := e.svc.CheckIdentity(ctx, e.pool); err != nil {
+		t.Fatal(err)
+	}
+	var sys, tl, dbOID *int64
+	if err := e.pool.QueryRow(ctx, "SELECT pg_system_id, pg_timeline, pg_database FROM replication_feed_state").
+		Scan(&sys, &tl, &dbOID); err != nil || sys == nil || tl == nil || dbOID == nil {
+		t.Fatalf("identity recorded: %v %v %v %v", sys, tl, dbOID, err)
+	}
+	if feedID() != first || testutil.ToFloat64(metrics.ReplicationIdentityUnverified) != 0 {
+		t.Fatal("the first check changed the feed, or reports the identity unverified")
+	}
+	_, cursor := e.readAll(key, "libs", 0, "")
+	restarts := testutil.ToFloat64(metrics.ReplicationFeedRestarts)
+
+	for _, part := range []string{"pg_system_id", "pg_timeline", "pg_database"} {
+		// The same server: nothing changes.
+		if err := e.svc.CheckIdentity(ctx, e.pool); err != nil || feedID() != first {
+			t.Fatalf("a check on the same server: %v, feed %s", err, feedID())
+		}
+		// As if the database came back on another server, or another timeline.
+		if _, err := e.pool.Exec(ctx, "UPDATE replication_feed_state SET "+part+" = "+part+" + 1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.CheckIdentity(ctx, e.pool); err != nil {
+			t.Fatal(err)
+		}
+		next := feedID()
+		if next == first {
+			t.Fatalf("%s changed: the feed was not started over", part)
+		}
+		first = next
+		var body ErrorBody
+		if code := e.get(key, fmt.Sprintf("/api/replication/v1/repositories/libs/feed?after=%d", cursor), &body); code != 410 ||
+			body.Code != CodeSnapshotRequired || body.FeedID != next {
+			t.Errorf("%s changed: the old cursor = %d %+v, want 410 snapshot_required on feed %s", part, code, body, next)
+		}
+		cursor = e.follow(key, "libs")
+	}
+	if got := testutil.ToFloat64(metrics.ReplicationFeedRestarts) - restarts; got != 3 {
+		t.Errorf("feed restarts counted: %v, want 3", got)
+	}
+
+	// A role that cannot read the system identifier or the timeline: those are not compared (and not overwritten),
+	// the database's OID still is, and the node reports the identity unverified.
+	r := restricted{e.pool}
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_feed_state SET pg_timeline = pg_timeline + 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.CheckIdentity(ctx, r); err != nil || feedID() != first {
+		t.Fatalf("an unreadable part changed: %v, feed %s, want it unchanged", err, feedID())
+	}
+	if testutil.ToFloat64(metrics.ReplicationIdentityUnverified) != 1 {
+		t.Error("the identity is not reported unverified")
+	}
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_feed_state SET pg_database = pg_database + 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.CheckIdentity(ctx, r); err != nil || feedID() == first {
+		t.Fatalf("the database's OID changed under a restricted role: %v, the feed was not started over", err)
+	}
+	// Back with full access: the timeline recorded before differs, so the feed starts over once more.
+	first = feedID()
+	if err := e.svc.CheckIdentity(ctx, e.pool); err != nil || feedID() == first ||
+		testutil.ToFloat64(metrics.ReplicationIdentityUnverified) != 0 {
+		t.Fatalf("full access again: %v, feed %s", err, feedID())
 	}
 }
