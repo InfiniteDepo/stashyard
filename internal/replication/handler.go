@@ -254,8 +254,14 @@ func (s *Service) authenticate(r *http.Request) (*call, error) {
 	ip := s.opts.ClientIP(r)
 	k, err := s.resolveKey(r.Context(), secret)
 	if errors.Is(err, ErrNotFound) {
-		s.audit(r.Context(), audit.Entry{Actor: "anonymous", Action: "replication.key.refused", IP: ip,
-			Details: map[string]any{"hint": keyHint(secret)}})
+		if ok, suppressed := s.refusals.audit(ip); ok {
+			details := map[string]any{"hint": keyHint(secret)}
+			if suppressed > 0 {
+				details["refusedSinceLastEntry"] = suppressed
+			}
+			s.audit(r.Context(), audit.Entry{Actor: "anonymous", Action: "replication.key.refused", IP: ip,
+				Details: details})
+		}
 		return nil, errBadKey
 	}
 	if err != nil {

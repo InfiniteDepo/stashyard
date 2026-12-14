@@ -94,6 +94,7 @@ type Service struct {
 	log       *slog.Logger
 	wake      chan struct{}
 	leading   atomic.Bool
+	refusals  *refusals
 }
 
 // New returns a Service.
@@ -114,7 +115,7 @@ func New(pool *pgxpool.Pool, repos *repo.Store, artifacts *artifact.Store, blobs
 		opts.ClientIP = func(r *http.Request) string { return r.RemoteAddr }
 	}
 	return &Service{pool: pool, repos: repos, artifacts: artifacts, blobs: blobs, opts: opts, log: opts.Logger,
-		wake: make(chan struct{}, 1)}
+		wake: make(chan struct{}, 1), refusals: newRefusals()}
 }
 
 // Retention returns how long unread feed rows stay.

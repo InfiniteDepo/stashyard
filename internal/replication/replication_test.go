@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
 	"github.com/infinitedepo/stashyard/internal/httpx"
@@ -1318,6 +1319,58 @@ func TestReplicationNeedsEveryNode(t *testing.T) {
 	for name, f := range map[string]func() error{"enable": enable, "create": create} {
 		if err := f(); err != nil {
 			t.Errorf("%s with every live node replicating: %v", name, err)
+		}
+	}
+}
+
+// A short or odd key is refused like any other, and refusals are audited at most once per address per minute (with
+// how many were not since), so made-up keys cannot flood the audit log.
+func TestKeyRefusals(t *testing.T) {
+	e := newEnv(t)
+	e.svc.opts.Audit = audit.New(e.pool, nil)
+	clock := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	e.svc.refusals.now = func() time.Time { return clock }
+	for _, k := range []string{"syr_", "syr_x", "syr_\xff\xfe<script>", "syr_" + strings.Repeat("a", 43)} {
+		if code := e.get(k, "/api/replication/v1/info", nil); code != 401 {
+			t.Errorf("key %q: %d, want 401", k, code)
+		}
+	}
+	refused := func() (n int, hints []string, suppressed []float64) {
+		t.Helper()
+		rows, err := e.pool.Query(ctx, `SELECT details FROM audit_log WHERE action = 'replication.key.refused' ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ds, err := pgx.CollectRows(rows, pgx.RowTo[map[string]any])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range ds {
+			hints = append(hints, fmt.Sprint(d["hint"]))
+			if v, ok := d["refusedSinceLastEntry"].(float64); ok {
+				suppressed = append(suppressed, v)
+			}
+		}
+		return len(ds), hints, suppressed
+	}
+	if n, hints, _ := refused(); n != 1 || hints[0] != "syr_…" {
+		t.Fatalf("audited %d refusals %v, want 1 within the minute", n, hints)
+	}
+	for range 50 {
+		e.get("syr_"+strings.Repeat("b", 43), "/api/replication/v1/info", nil)
+	}
+	if n, _, _ := refused(); n != 1 {
+		t.Errorf("audited %d refusals after 54 within a minute, want 1", n)
+	}
+	clock = clock.Add(refusalWindow)
+	e.get("syr_"+strings.Repeat("c", 43), "/api/replication/v1/info", nil)
+	if n, hints, suppressed := refused(); n != 2 || hints[1] != "syr_cccccc…" || len(suppressed) != 1 || suppressed[0] != 53 {
+		t.Errorf("a minute later: %d entries %v, refused since %v; want a second entry counting the 53 not audited", n, hints, suppressed)
+	}
+	// Hints keep only plain characters.
+	for secret, want := range map[string]string{"syr_\xff<a>": "syr_??a?…", "syr_ab<\"x": "syr_ab??x…", "syr_": "syr_…"} {
+		if h := keyHint(secret); h != want {
+			t.Errorf("keyHint(%q) = %q, want %q", secret, h, want)
 		}
 	}
 }

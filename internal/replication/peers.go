@@ -172,8 +172,22 @@ func scanKey(row pgx.Row) (*Key, error) {
 	return &k, err
 }
 
-// keyHint is the part of a secret shown in lists to recognise a key.
-func keyHint(secret string) string { return secret[:len(iam.ReplicationKeyPrefix)+6] + "…" }
+// keyHint is the part of a secret shown in lists to recognise a key: the prefix and up to 6 more characters. A
+// refused secret can be anything a client sent: it may be short, and only letters, digits, '-' and '_' are kept.
+func keyHint(secret string) string {
+	rest := strings.TrimPrefix(secret, iam.ReplicationKeyPrefix)
+	var b strings.Builder
+	b.WriteString(iam.ReplicationKeyPrefix)
+	for i := 0; i < len(rest) && i < 6; i++ {
+		switch c := rest[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('?')
+		}
+	}
+	return b.String() + "…"
+}
 
 // CreateKey creates a replication key for a peer and returns its secret, which is not stored and cannot be shown
 // again. A peer can have several keys, so a key is replaced without a gap: create the new one, switch the peer to

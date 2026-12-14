@@ -43,7 +43,8 @@ stashyard admin replication status
 The key starts with `syr_` and is shown once; Stashyard stores only its hash. It is accepted only by the
 replication API, `/api/replication/v1`, and only for the repositories that name its peer: every other route
 refuses it, and the replication API refuses every other credential, administrators' included. Its first use from
-an address, and every refused key, are recorded in the audit log. `stashyard admin replication revoke-key` ends a
+an address is recorded in the audit log, and so are refused keys, at most once a minute per address (the entry
+counts the refusals since the last one); `stashyard_replication_requests_total{peer=""}` counts every refusal. `stashyard admin replication revoke-key` ends a
 key at once.
 
 ## Cursors and feed retention
