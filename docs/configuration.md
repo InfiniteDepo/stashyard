@@ -360,7 +360,7 @@ auth:
       scopes: [openid, profile, email]    # default; add what your provider needs for group claims
       usernameClaim: preferred_username   # default; falls back to email
       groupsClaim: groups                 # default
-      scimUserNameClaim: ""               # default: usernameClaim; matches SCIM userName (docs/how-to/scim.md)
+      scimUserNameClaim: ""               # unset: SCIM users bind by externalId only (docs/how-to/scim.md)
       refreshCheck: false                 # keep refresh tokens and check users hourly; see below
   saml:
     - name: adfs                          # SP metadata: <publicURL>/api/v1/auth/saml/adfs/metadata

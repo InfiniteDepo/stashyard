@@ -32,8 +32,10 @@ group says nothing about whether it is that group.
 - **Matching.** `userName` is lowercased into the username and matched case-insensitively against the provider's
   existing users: their name at the last sign-in, external id or username. One match is adopted; two (accounts
   that differ only by case) are a `409` naming them; an account of another source is never taken over. At first
-  sign-in, a user SCIM created is found by the SAML NameID or the OIDC `usernameClaim` (both overridable with
-  `scimUserNameAttribute` and `scimUserNameClaim`) and bound to the sign-in's subject. Usernames widen to 1-256
+  sign-in, a user SCIM created is found by an `externalId` equal to an immutable id of the sign-in (OIDC `sub` or
+  `oid`, SAML NameID), else by the SAML NameID (or `scimUserNameAttribute`) or, only if configured, the OIDC
+  `scimUserNameClaim`, and bound to the sign-in's subject. OIDC name claims can be changed and reused, so they are
+  never matched by default. Usernames widen to 1-256
   characters including `+`, for every origin.
 - **Deactivation is reversible; deletion is not.** `active=false` disables the user, ends their sessions and
   disables their API keys (`tokens.disabled_at`), which stop at once on every node. `active=true` enables them

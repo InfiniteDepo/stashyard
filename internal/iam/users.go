@@ -412,8 +412,12 @@ type ExternalIdentity struct {
 	// Groups are the group names or ids from the provider's claims.
 	Groups []string
 	// UserNameKey is the name SCIM provisioning knows the user by: the SAML name id (or scimUserNameAttribute), or
-	// the OIDC provider's scimUserNameClaim. Compared lowercased.
+	// the claim the OIDC provider's scimUserNameClaim names, if set. Compared lowercased. Empty: SCIM users are not
+	// found by name.
 	UserNameKey string
+	// SubjectIDs are the identity's immutable ids that SCIM's externalId may hold: the OIDC sub and oid (Entra's
+	// object id) claims, the SAML NameID. Compared lowercased.
+	SubjectIDs []string
 }
 
 // ValidSource reports whether s names where users come from: local, ldap, oidc:<provider>, saml:<provider> or
@@ -454,7 +458,7 @@ func (s *Store) CreateExternalUser(ctx context.Context, id ExternalIdentity) (*U
 // UpsertExternalUser finds or creates the user for an SSO identity, refreshes their profile, and replaces their
 // SSO group memberships with the groups whose external names match the identity's groups. A user is found by source
 // and external id; failing that, a user SCIM created for this provider, who has no external id until this first
-// sign-in, is found by id.UserNameKey and bound to the external id.
+// sign-in, is found by an externalId among id.SubjectIDs or else by id.UserNameKey, and bound to the external id.
 func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*User, error) {
 	if id.Source == "" || id.Source == SourceLocal || id.ExternalID == "" {
 		return nil, invalid("external identities need a source and an id")
@@ -469,7 +473,7 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 		err := tx.QueryRow(ctx, `UPDATE users SET display_name = $3, email = $4, updated_at = now(),
 			idp_confirmed_at = now(), idp_rejected_at = NULL
 			WHERE source = $1 AND external_id = $2 RETURNING id`, id.Source, id.ExternalID, id.DisplayName, id.Email).Scan(&userID)
-		if errors.Is(err, pgx.ErrNoRows) && id.UserNameKey != "" {
+		if errors.Is(err, pgx.ErrNoRows) {
 			userID, err = bindProvisioned(ctx, tx, id)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -507,28 +511,49 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 	return s.GetUserByID(ctx, userID)
 }
 
-// bindProvisioned finds the user SCIM created for the identity's provider under id.UserNameKey, who has not
-// signed in yet, gives them the identity's external id and refreshes their profile. It returns pgx.ErrNoRows if
-// there is none. Two such users (which SCIM's own matching prevents) are refused rather than guessed between.
+// bindProvisioned finds the user SCIM created for the identity's provider, who has not signed in yet: the one whose
+// SCIM externalId is one of the identity's immutable SubjectIDs, or, if there is none, the one named
+// id.UserNameKey. It gives them the identity's external id, refreshes their profile and returns their id, or
+// pgx.ErrNoRows if there is none. Two candidates are refused rather than guessed between.
 func bindProvisioned(ctx context.Context, tx pgx.Tx, id ExternalIdentity) (int64, error) {
-	rows, err := tx.Query(ctx, `SELECT id FROM users WHERE source = $1 AND external_id IS NULL AND idp_user_name = $2
-		AND scim_deleted_at IS NULL ORDER BY id LIMIT 2 FOR UPDATE`, id.Source, id.UserNameKey)
-	if err != nil {
-		return 0, err
+	const unbound = `SELECT id FROM users WHERE source = $1 AND external_id IS NULL AND scim_provider IS NOT NULL
+		AND scim_deleted_at IS NULL AND `
+	ids, err := firstIDs(ctx, tx, unbound+"lower(scim_external_id) = ANY($2) ORDER BY id LIMIT 2 FOR UPDATE",
+		id.Source, lowerNonEmpty(id.SubjectIDs))
+	if err == nil && len(ids) == 0 && id.UserNameKey != "" {
+		ids, err = firstIDs(ctx, tx, unbound+"idp_user_name = $2 ORDER BY id LIMIT 2 FOR UPDATE", id.Source, id.UserNameKey)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	switch {
 	case err != nil:
 		return 0, err
 	case len(ids) == 0:
 		return 0, pgx.ErrNoRows
 	case len(ids) > 1:
-		return 0, invalid("more than one provisioned user is named %q", id.UserNameKey)
+		return 0, invalid("more than one provisioned user matches this sign-in")
 	}
 	_, err = tx.Exec(ctx, `UPDATE users SET external_id = $2, updated_at = now(), idp_confirmed_at = now(),
 		idp_rejected_at = NULL, display_name = CASE WHEN $3 = '' THEN display_name ELSE $3 END,
 		email = CASE WHEN $4 = '' THEN email ELSE $4 END WHERE id = $1`, ids[0], id.ExternalID, id.DisplayName, id.Email)
 	return ids[0], err
+}
+
+func firstIDs(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]int64, error) {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// lowerNonEmpty returns the non-empty values of ids, lowercased.
+func lowerNonEmpty(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
+		if v != "" {
+			out = append(out, strings.ToLower(v))
+		}
+	}
+	return out
 }
 
 func isUniqueViolation(err error) bool {

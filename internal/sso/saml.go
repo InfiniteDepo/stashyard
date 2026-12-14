@@ -260,6 +260,7 @@ func (p *samlProvider) acs(w http.ResponseWriter, r *http.Request) (iam.External
 		Email:       first(p.cfg.EmailAttribute),
 		Groups:      attr(p.cfg.GroupsAttribute),
 		UserNameKey: nameID,
+		SubjectIDs:  []string{nameID},
 	}
 	if p.cfg.SCIMUserNameAttribute != "" {
 		id.UserNameKey = first(p.cfg.SCIMUserNameAttribute)

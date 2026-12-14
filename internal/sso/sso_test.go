@@ -253,6 +253,63 @@ func TestOIDCLogin(t *testing.T) {
 	}
 }
 
+// TestOIDCBindsSCIMUsers: a user SCIM created is bound at their first OIDC sign-in by an externalId equal to the sub
+// or oid claim; by name only when the provider sets scimUserNameClaim (a name claim can change and be reused).
+func TestOIDCBindsSCIMUsers(t *testing.T) {
+	idp := newFakeOIDC(t)
+	h := newHarness(t, idp.Client(), []OIDCConfig{
+		{Name: "corp", Issuer: idp.URL, ClientID: "stashyard", ClientSecret: "s"},
+		{Name: "named", Issuer: idp.URL, ClientID: "stashyard", ClientSecret: "s", SCIMUserNameClaim: "upn"},
+	}, nil)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	byOID, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "ada@example.com", ExternalID: "OBJ-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName, err := h.store.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "bo@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := h.store.SCIMCreateUser(ctx, iam.SCIMScope{Provider: "named", Source: "oidc:named"},
+		iam.SCIMUser{UserName: "cy@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(provider string) int {
+		t.Helper()
+		res, err := h.client.Get(h.srv.URL + "/api/v1/auth/oidc/" + provider + "/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	subject := func(id int64) string {
+		t.Helper()
+		u, err := h.store.GetUserByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Subject
+	}
+
+	idp.claims = map[string]any{"sub": "pairwise-1", "oid": "obj-7", "preferred_username": "ada"}
+	if st := login("corp"); st != http.StatusOK || subject(byOID.User.ID) != "pairwise-1" {
+		t.Errorf("sign-in by oid: %d, subject %q", st, subject(byOID.User.ID))
+	}
+	// Without scimUserNameClaim, a name claim equal to the userName does not bind: the sign-in is refused, as the
+	// username is taken, and the SCIM user stays unbound.
+	idp.claims = map[string]any{"sub": "sub-2", "preferred_username": "bo@example.com", "upn": "bo@example.com"}
+	if st := login("corp"); st == http.StatusOK || subject(byName.User.ID) != "" {
+		t.Errorf("sign-in by name without scimUserNameClaim: %d, subject %q", st, subject(byName.User.ID))
+	}
+	idp.claims = map[string]any{"sub": "sub-3", "preferred_username": "someone", "upn": "CY@example.com"}
+	if st := login("named"); st != http.StatusOK || subject(named.User.ID) != "sub-3" {
+		t.Errorf("sign-in by scimUserNameClaim: %d, subject %q", st, subject(named.User.ID))
+	}
+}
+
 func TestStateAndReturnTo(t *testing.T) {
 	s := &SSO{opts: Options{Key: []byte(strings.Repeat("k", 32))}}
 	raw := s.sign(loginState{Provider: "oidc:x", State: "abc", Expires: time.Now().Add(time.Minute).Unix()})

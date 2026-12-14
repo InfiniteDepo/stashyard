@@ -232,7 +232,7 @@ type matchedUser struct {
 
 // SCIMCreateUser serves a SCIM POST /Users. The userName is matched, case-insensitively, against the provider's
 // existing users: their SAML name id or OIDC scimUserNameClaim at their last sign-in, their external id, or their
-// username. A user who signed in before is adopted; a user SCIM deleted is restored (enabled, without the keys
+// username; and the externalId against their external id (the subject of their sign-ins). A user who signed in before is adopted; a user SCIM deleted is restored (enabled, without the keys
 // that were revoked); a user SCIM already manages is a conflict, and so is a userName that matches two users (two
 // accounts whose names differ only by case, say): neither is guessed between. Otherwise a user is created, without
 // an external id until their first sign-in binds them (UpsertExternalUser).
@@ -245,8 +245,9 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 	var id int64
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
-			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2)
-			ORDER BY id FOR UPDATE`, sc.Source, key)
+			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2
+				OR ($3 <> '' AND lower(external_id) = lower($3)))
+			ORDER BY id FOR UPDATE`, sc.Source, key, in.ExternalID)
 		if err != nil {
 			return err
 		}

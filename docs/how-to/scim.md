@@ -84,27 +84,33 @@ without a path whose value is an object, `members[value eq "<id>"]` paths, `emai
 When the provider creates a user that already exists under its provider (someone who signed in before SCIM was set
 up), Stashyard adopts that account rather than creating another: their keys, permissions and history stay. The
 match is case-insensitive, on the user's name at their last sign-in (see below), their external id or their
-username. A `userName` that matches two accounts, such as two accounts whose ids differ only by case, is refused
+username; an `externalId` equal to their external id (their OIDC `sub` or SAML NameID) matches them too. A `userName` that matches two accounts, such as two accounts whose ids differ only by case, is refused
 with `409` and a message naming them; an admin must merge or delete the extra account first. A `userName` whose
 lowercase form is the username of a local user or of another provider's user is refused with `409` too: SCIM never
 takes over an account of another source.
 
 ### Matching SCIM users to sign-ins
 
-A user SCIM creates has no external id until their first sign-in. At that sign-in, Stashyard finds the account by
-the value SCIM sent as `userName`, compared case-insensitively, and binds the sign-in's subject to it; from then on
-the subject identifies the user, as for any SSO user. The value compared at sign-in is:
+A user SCIM creates has no external id until their first sign-in. At that sign-in, Stashyard finds the account and
+binds the sign-in's subject to it; from then on the subject identifies the user, as for any SSO user. The account is
+found, in this order:
 
-- for **SAML** providers, the NameID, or the attribute named by `scimUserNameAttribute`;
-- for **OIDC** providers, the claim named by `scimUserNameClaim`, which defaults to `usernameClaim`
-  (`preferred_username` by default).
+1. by SCIM's **`externalId`**, compared case-insensitively with the sign-in's immutable ids: for **OIDC**, the `sub`
+   claim and the `oid` claim (Entra ID's object id); for **SAML**, the NameID. Map `externalId` to that id in the
+   provider's provisioning settings: in **Entra ID**, `externalId` = `objectId` (the default mapping); in **Okta**,
+   `externalId` = the Okta user id (the `sub` of Okta's OIDC tokens).
+2. by SCIM's **`userName`**, compared case-insensitively with:
+   - for **SAML** providers, the NameID, or the attribute named by `scimUserNameAttribute`;
+   - for **OIDC** providers, the claim named by `scimUserNameClaim`, **only if it is set**. Names such as
+     `preferred_username` or `email` can change and be given to someone else later, so an OIDC provider without
+     `scimUserNameClaim` binds by `externalId` alone.
 
 ```yaml
 auth:
   oidc:
     - name: corp
       # ...
-      scimUserNameClaim: upn            # default: usernameClaim
+      scimUserNameClaim: upn            # unset by default: bind by externalId only
   saml:
     - name: okta
       # ...
@@ -114,8 +120,8 @@ auth:
 Choose a claim or attribute that holds the same value as SCIM's `userName` and that users cannot change themselves.
 Some SAML identity providers send a persistent, opaque NameID (Keycloak, for example): set
 `scimUserNameAttribute` to the attribute holding the user name, or have the provider send it as the NameID.
-In Entra ID, SCIM's `userName` is the user principal name by default, which is what `preferred_username` holds in
-v2.0 tokens. If no account matches, the sign-in creates a new user as usual.
+If no account matches, the sign-in creates a new user as usual; if its username is taken by the provisioned
+account, the sign-in is refused.
 
 ## Deactivation and deletion
 

@@ -183,6 +183,16 @@ func TestSCIMAdoptsAndBinds(t *testing.T) {
 		Username: "linus@example.com", UserNameKey: "linus@example.com"}); err == nil {
 		t.Error("another provider's user took the username")
 	}
+	// A user who signed in with OIDC before is adopted by an externalId equal to their subject, whatever the userName.
+	okta := iam.SCIMScope{Provider: "okta", Source: "oidc:okta"}
+	pat, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:okta", ExternalID: "00u1AbC", Username: "pat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.SCIMCreateUser(ctx, okta, iam.SCIMUser{UserName: "pat.smith@example.com", ExternalID: "00u1AbC"}); err != nil ||
+		!res.Adopted || res.User.ID != pat.ID {
+		t.Fatalf("adopt by externalId: %+v %v", res, err)
+	}
 	// A user disabled by SCIM before their first sign-in is bound but stays disabled.
 	off, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "off@example.com", Active: ptr(false)})
 	if err != nil || !off.User.Disabled {
