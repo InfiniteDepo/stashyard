@@ -123,6 +123,8 @@ that did not go to the upstream because another client was already downloading t
 | `stashyard_vuln_gate_unplaced_total` | counter | `repository`, `type` (`deb`, `apk`, `rpm`) |
 | `stashyard_vuln_image_scan_duration_seconds` | histogram | `scanner`, `result` (`ok`, `error`) |
 | `stashyard_vuln_archive_scan_duration_seconds` | histogram | `scanner` (`none` for an archive not scanned), `result` (`ok`, `error`, `skipped`: over a limit, unsafe or unreadable, see [Package archives](vulnerabilities.md#package-archives)) |
+| `stashyard_vuln_trivydb_refreshes_total` | counter | `result` (`imported`, `unchanged`, `error`) |
+| `stashyard_vuln_trivydb_import_duration_seconds` | histogram | `phase` (`download`, `stage`, `swap`) |
 | `stashyard_idp_refresh_failures_total` | counter | `provider` (OIDC refresh checks that failed without the provider refusing the token) |
 
 `allowed` is a download that was checked and passed (downloads the gate does not check, such as files without
@@ -133,6 +135,9 @@ Blocked downloads are also in the event log (`GET /api/v1/vulnerabilities/events
 their package URL names no distribution release: they are served unchecked. Set the `distribution` of the
 repository that holds them (see [Distribution packages](vulnerabilities.md#distribution-packages-apt-apk-rpm));
 each node also logs a warning for such a repository, at most once an hour.
+The [Trivy DB](vulnerabilities.md#trivy-db) import reads the database and stages its advisories without holding
+the advisory feeds' lock (`stage`), then swaps them in holding it (`swap`): a long `swap` delays OSV refreshes, not
+downloads.
 
 ### Storage
 

@@ -202,6 +202,17 @@ var (
 		Help:    "Package archive content scan time by scanner and result (ok, error, skipped: over the limits or unsafe).",
 		Buckets: []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
 	}, []string{"scanner", "result"})
+	// VulnTrivyDBRefreshes counts Trivy DB refreshes by result.
+	VulnTrivyDBRefreshes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "vuln_trivydb_refreshes_total",
+		Help: "Trivy DB refreshes by result (imported, unchanged, error).",
+	}, []string{"result"})
+	// VulnTrivyDBImportDuration observes the phases of a Trivy DB import.
+	VulnTrivyDBImportDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "vuln_trivydb_import_duration_seconds",
+		Help:    "Trivy DB import time by phase (download; stage, without the feeds' lock; swap, holding it).",
+		Buckets: []float64{.1, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600},
+	}, []string{"phase"})
 )
 
 // ForgetRepository drops the per-repository series of counters a deleted repository no longer adds to, so a
@@ -219,6 +230,6 @@ var all = []prometheus.Collector{
 	UpstreamErrorPages, UpstreamRateLimited, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
 	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
-	VulnScanDuration, VulnArchiveScanDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
+	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures, QuotaRefusals, QuotaWarnings,
 	db.Retries, db.PoolResets,
 }

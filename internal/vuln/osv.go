@@ -114,6 +114,16 @@ type Affected struct {
 	Versions  []string `json:"versions"`
 	// Severity overrides the advisory's severity for this package (some databases rate per package).
 	Severity string `json:"severity,omitempty"`
+	// SeveritySource names who rated Severity, when the entry says: a Trivy DB source such as "redhat" or "nvd".
+	SeveritySource string `json:"severitySource,omitempty"`
+	// VendorSeverity is true when Severity is the distribution vendor's own rating, which the gate prefers to
+	// other ratings of the same vulnerability (docs/vulnerabilities.md#severity).
+	VendorSeverity bool `json:"vendorSeverity,omitempty"`
+	// Attribution names the entry's publisher, for Trivy DB entries (whose publisher differs per distribution).
+	Attribution *Attribution `json:"attribution,omitempty"`
+	// Arches, if set, are the architectures the entry applies to (a Trivy DB entry of Rocky Linux or AlmaLinux):
+	// a package whose package URL names another arch skips it; one that names none is checked against all.
+	Arches []string `json:"arches,omitempty"`
 }
 
 // Match reports whether version is affected and, if so, the fixed versions above it (lowest first).

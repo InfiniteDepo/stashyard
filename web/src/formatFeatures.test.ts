@@ -16,6 +16,11 @@ describe("format features", () => {
     apk: "alpine:v3.18",
     rpm: "rocky:9 or almalinux:9",
   };
+  const notes: Record<string, string> = {
+    apk: "apk packages under a release branch such as v3.18/ are checked without it",
+    // Added with the Trivy DB as an advisory source: a note, not a change of a check the form made.
+    rpm: "rhel, amzn, sles and opensuse-leap packages are checked against the Trivy DB, when it is enabled",
+  };
   const legacy: Record<Feature, (f: string) => boolean> = {
     "local.versionPolicy": (f) => f === "maven",
     "local.exportTargets": (f) => f === "generic",
@@ -32,9 +37,7 @@ describe("format features", () => {
       }
       const d = distributionOf(f);
       expect(d?.example, f).toBe(Object.hasOwn(legacyDistributions, f) ? legacyDistributions[f] : undefined);
-      expect(d?.note, f).toBe(
-        f === "apk" ? "apk packages under a release branch such as v3.18/ are checked without it" : undefined,
-      );
+      expect(d?.note, f).toBe(Object.hasOwn(notes, f) ? notes[f] : undefined);
     }
   });
 
