@@ -227,8 +227,18 @@ func (s *Store) Create(ctx context.Context, r *Repository) (*Repository, error) 
 	return s.Get(ctx, r.Name)
 }
 
-// Update replaces a repository's configuration. Name, format and kind cannot change.
+// Update replaces a repository's configuration. Name, format and kind cannot change. A replica keeps what it copied
+// from its home (see UpdateFromHome).
 func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Repository, error) {
+	return s.update(ctx, name, r, false)
+}
+
+// UpdateFromHome is Update for replication: it changes what a replica copies from its home, which Update keeps.
+func (s *Store) UpdateFromHome(ctx context.Context, name string, r *Repository) (*Repository, error) {
+	return s.update(ctx, name, r, true)
+}
+
+func (s *Store) update(ctx context.Context, name string, r *Repository, fromHome bool) (*Repository, error) {
 	r.Name = name
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Lock the row before reading it: the definition read is the one this update replaces (the change hook
@@ -248,6 +258,9 @@ func (s *Store) Update(ctx context.Context, name string, r *Repository) (*Reposi
 		}
 		if r.Format != cur.Format || r.Kind != cur.Kind {
 			return invalid("format and kind cannot be changed; create a new repository instead")
+		}
+		if !fromHome {
+			r.keepHome(cur)
 		}
 		if err := sealExports(r, cur, s.box); err != nil {
 			return err

@@ -79,7 +79,8 @@ repositories:                            # same fields as the repositories API
     format: generic
     kind: local
     local:
-      replica: {peer: hq, repository: libs-release, exclude: ["nightly/**"]}   # a read-only copy of hq's libs-release
+      replica: {peer: hq, repository: libs-release, exclude: ["nightly/**"]}   # a read-only copy of hq's libs-release;
+                                         # its description and the local fields that shape serving are hq's, never these
   - name: upstream-files
     format: generic
     kind: remote

@@ -108,6 +108,21 @@ type Replica struct {
 	Exclude []string `json:"exclude,omitempty"`
 }
 
+// keepHome gives r, an update of cur, what cur copied from its home when both are replicas: the definition that
+// shapes serving (description, overwrite rules, upload size, version policy, distribution) is the home's
+// (docs/replication.md), so an update through the API or config as code keeps it, and replication alone changes it
+// (Store.UpdateFromHome). Config as code can then declare a replica without its home's values, without the two
+// undoing each other.
+func (r *Repository) keepHome(cur *Repository) {
+	if !r.IsReplica() || !cur.IsReplica() {
+		return
+	}
+	r.Description = cur.Description
+	l, c := r.Local, cur.Local
+	l.AllowOverwrite, l.OverwriteRules, l.MaxUploadSize = c.AllowOverwrite, c.OverwriteRules, c.MaxUploadSize
+	l.VersionPolicy, l.Distribution = c.VersionPolicy, c.Distribution
+}
+
 // HomeRepository is the repository's name at its home.
 func (r *Replica) HomeRepository(own string) string {
 	if r.Repository != "" {

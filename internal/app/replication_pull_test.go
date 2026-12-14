@@ -190,6 +190,39 @@ func TestReplicationPull(t *testing.T) {
 	}
 	mustDo(t, 409, "POST", r+"/api/v1/repositories/mirror/cleanup/run", "", admin)
 
+	// What shapes serving is the home's: the replica copies it, and an update there through the API or config as code
+	// keeps it rather than undo the copy.
+	type definition struct {
+		Description string
+		Local       struct {
+			AllowOverwrite bool
+			MaxUploadSize  int64
+			Replica        *struct{ Peer, Repository string }
+		}
+	}
+	mustDo(t, 200, "PUT", h+"/api/v1/repositories/files", `{"description":"the home's files","local":{"allowOverwrite":true,
+		"maxUploadSize":1048576,"replication":{"enabled":true,"peers":["dr"]}}}`, admin)
+	var def definition
+	waitUntil(t, "the home's definition copied", func() (bool, string) {
+		mustDo(t, 200, "GET", r+"/api/v1/repositories/mirror", "", admin).json(t, &def)
+		return def.Description == "the home's files" && def.Local.MaxUploadSize == 1048576, fmt.Sprintf("%+v", def)
+	})
+	mustDo(t, 200, "PUT", r+"/api/v1/repositories/mirror", `{"description":"mine","local":{"replica":{"peer":"home",
+		"repository":"files","exclude":["skip/**"]}}}`, admin)
+	mustDo(t, 200, "POST", r+"/api/v1/system/apply", `repositories:
+  - name: mirror
+    format: generic
+    kind: local
+    description: declared here
+    local:
+      replica: {peer: home, repository: files, exclude: ["skip/**"]}
+`, admin)
+	mustDo(t, 200, "GET", r+"/api/v1/repositories/mirror", "", admin).json(t, &def)
+	if def.Description != "the home's files" || !def.Local.AllowOverwrite || def.Local.MaxUploadSize != 1048576 ||
+		def.Local.Replica == nil || def.Local.Replica.Repository != "files" {
+		t.Errorf("an update at the replica changed what it copies from the home: %+v", def)
+	}
+
 	// Live: new content, an overwrite, a delete (into the trash).
 	mustDo(t, 201, "PUT", h+"/generic/files/d.txt", "v1 d.txt", admin)
 	mustDo(t, 201, "PUT", h+"/generic/files/a.txt", "v2 a.txt", admin)

@@ -1140,7 +1140,7 @@ func (s *Service) refreshHome(ctx context.Context, c *client, row *replicaRow, u
 		a, _ := json.Marshal(row.rp)
 		b, _ := json.Marshal(next)
 		if !bytes.Equal(a, b) {
-			updated, err := s.repos.Update(ctx, row.name, next)
+			updated, err := s.repos.UpdateFromHome(ctx, row.name, next)
 			if err != nil {
 				return fmt.Errorf("copy the home's definition of %s: %w", row.homeRepo, err)
 			}

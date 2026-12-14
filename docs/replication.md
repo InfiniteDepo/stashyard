@@ -111,7 +111,9 @@ One node at a time pulls (chosen by a database lock like the sequencer). For eac
 
 Deletions at the home move the replica's artifact to its trash (for `replication.trashRetention`, 30 days by
 default), so a deletion can be undone at the replica. The repository's definition fields that shape serving
-(description, overwrite rules, maximum upload size, version policy, distribution) are copied from the home.
+(description, overwrite rules, maximum upload size, version policy, distribution) are copied from the home, and
+only replication changes them: an update of the replica through the API or config as code keeps the copied values
+whatever it sets, so a declared replica needs none of them and never undoes the copy.
 
 A replica is read-only. Uploads, overwrites, deletions and property changes are refused with `403`, naming
 the home site and repository to write to instead; restoring from its trash is refused too. Cleanup policies do not
