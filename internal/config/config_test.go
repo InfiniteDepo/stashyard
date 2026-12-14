@@ -387,3 +387,33 @@ func TestWebhookNetworks(t *testing.T) {
 		}
 	}
 }
+
+func TestReplicationPuller(t *testing.T) {
+	cfg, err := Load("", base(map[string]string{"STASHYARD_REPLICATION_AUTO_RESYNC": "false",
+		"STASHYARD_REPLICATION_PULL_INTERVAL": "500ms", "STASHYARD_REPLICATION_RECONCILE_INTERVAL": "0s",
+		"STASHYARD_REPLICATION_PREFETCH": "8", "STASHYARD_REPLICATION_STALL_AFTER": "3"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Replication
+	if r.AutoResync || r.PullInterval != 500*time.Millisecond || r.ReconcileInterval != 0 || r.Prefetch != 8 ||
+		r.StallAfter != 3 || r.MaxBackoff != 5*time.Minute || r.TrashRetention != 30*24*time.Hour {
+		t.Errorf("replication = %+v", r)
+	}
+	if !Default().Replication.AutoResync {
+		t.Error("replication.autoResync is off by default")
+	}
+	for name, file := range map[string]string{
+		"fast pull":         "replication:\n  pullInterval: 1ms\n",
+		"backoff too short": "replication:\n  pullInterval: 10s\n  maxBackoff: 1s\n",
+		"reconcile":         "replication:\n  reconcileInterval: 1s\n",
+		"prefetch":          "replication:\n  prefetch: 0\n",
+		"stall":             "replication:\n  stallAfter: 0\n",
+		"trash":             "replication:\n  trashRetention: 1m\n",
+		"cert without key":  "replication:\n  clientCertFile: /etc/stashyard/client.pem\n",
+	} {
+		if _, err := Load(writeFile(t, file), base(nil)); err == nil || !strings.Contains(err.Error(), "replication.") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

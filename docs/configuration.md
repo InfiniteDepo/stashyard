@@ -143,9 +143,22 @@ webhooks:                         # deliveries of repository events to webhooks 
   allowedNetworks: []             # STASHYARD_WEBHOOK_ALLOWED_NETWORKS (comma-separated CIDRs): non-public networks global webhooks may reach
   repositoryAllowedNetworks: []   # STASHYARD_WEBHOOK_REPOSITORY_ALLOWED_NETWORKS: the same for repository webhooks
   allowInsecureHTTP: false        # STASHYARD_WEBHOOK_ALLOW_INSECURE_HTTP: allow http:// outside the allowed networks
-replication:                      # cross-site replication, home side (docs/replication.md)
+replication:                      # cross-site replication (docs/replication.md)
   feedRetention: 168h             # STASHYARD_REPLICATION_FEED_RETENTION: how long feed rows a peer has not read are kept
                                   # (at least 1h); a peer further behind resyncs from a snapshot
+  # The replica side: the puller copies repositories declared with local.replica from their home sites.
+  pullInterval: 2s                # STASHYARD_REPLICATION_PULL_INTERVAL: how often a caught-up replica asks its home (at least 100ms)
+  maxBackoff: 5m                  # STASHYARD_REPLICATION_MAX_BACKOFF: longest wait between failed pulls of a replica
+  stallAfter: 6                   # STASHYARD_REPLICATION_STALL_AFTER: failed pulls in a row before a replica shows as stalled
+  reconcileInterval: 6h           # STASHYARD_REPLICATION_RECONCILE_INTERVAL: compare each replica with its home's snapshot
+                                  # and repair what differs; 0 turns it off, else at least 1m
+  autoResync: true                # STASHYARD_REPLICATION_AUTO_RESYNC: when the home refuses a replica's cursor (410), start
+                                  # it again from a snapshot, with an audit entry and a metric; false: stop as diverged
+  trashRetention: 720h            # STASHYARD_REPLICATION_TRASH_RETENTION: how long a replicated delete stays in the replica's trash
+  prefetch: 4                     # STASHYARD_REPLICATION_PREFETCH: blobs downloaded at once ahead of applying (1-64)
+  allowInsecureHTTP: false        # STASHYARD_REPLICATION_ALLOW_INSECURE_HTTP: allow http:// peer URLs (tests only: keys cross in clear)
+  clientCertFile: ""              # STASHYARD_REPLICATION_CLIENT_CERT_FILE and
+  clientKeyFile: ""               # STASHYARD_REPLICATION_CLIENT_KEY_FILE: a PEM certificate and key for homes that require mTLS
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing

@@ -12,9 +12,10 @@ What is stored encrypted:
   `secretAccessKey`), in the repository definitions;
 - webhook signing secrets;
 - OIDC refresh tokens and GitHub OAuth tokens kept for the identity provider checks;
-- the replication key this site presents to each [replication peer](../replication.md), and the link key agreed at
-  pairing;
-- apk repositories' signing keys and Composer remotes' GitHub tokens, stored as files in the repositories.
+- the replication key this site presents to each [replication peer](../replication.md), and the link keys it shares
+  with each peer (the current one and, during a rotation, the next);
+- apk repositories' signing keys, a replica's copy of its home's apt and rpm signing seed, and Composer remotes'
+  GitHub tokens, stored as files in the repositories.
 
 Each stored value names the master key that wrapped its data key by the key's ID: 8 hex digits of an HMAC keyed
 with the key. Values stored before key IDs were recorded name none; they are opened with whichever configured key

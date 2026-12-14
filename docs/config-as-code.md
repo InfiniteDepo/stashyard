@@ -1,6 +1,6 @@
 # Configuration as code
 
-One YAML (or JSON) document declares users, groups, service accounts, repositories, permission targets, keyless
+One YAML (or JSON) document declares users, groups, service accounts, replication peers, repositories, permission targets, keyless
 CI trust rules, artifact properties and the [settings that can change at run time](configuration.md#settings-changed-at-run-time).
 Apply it at startup with `apply.file` (`STASHYARD_APPLY_FILE`), or at any time with
 
@@ -44,6 +44,17 @@ serviceAccounts:                         # how-to/service-accounts.md; their key
     ownerGroup: release-bots             # cannot change once created
     disabled: false                      # a disabled account's keys and ciTrust rules do not work
 
+replicationPeers:                        # cross-site replication peers (docs/replication.md), applied before repositories
+  - name: dr-west                        # a site that replicates repositories homed here: grant it in local.replication.peers
+    description: DR site, west
+  - name: hq                             # the home of repositories replicated here (local.replica)
+    url: https://registry.example.org
+    certSha256: ""                       # optional: pin the TLS certificate the url presents (SHA-256, hex)
+    keyFile: /run/secrets/hq-replication-key        # or key: the replication key (syr_...) hq made for this site
+    linkKeyFile: /run/secrets/hq-link-key           # or linkKey: the link key hq showed; a different one starts a rotation
+    # key and linkKey may be keyvault: references. Files and references are read only from the server's own file
+    # (apply.file), never for a document sent to POST /api/v1/system/apply. Left out, a stored value stays.
+
 repositories:                            # same fields as the repositories API
   - name: libs-release
     format: generic
@@ -60,6 +71,11 @@ repositories:                            # same fields as the repositories API
       rules:
         - {paths: ["releases/**"], action: keep}
         - {paths: ["snapshots/**"], action: cleanup, olderThan: 30d}
+  - name: libs-hq
+    format: generic
+    kind: local
+    local:
+      replica: {peer: hq, repository: libs-release, exclude: ["nightly/**"]}   # a read-only copy of hq's libs-release
   - name: upstream-files
     format: generic
     kind: remote
