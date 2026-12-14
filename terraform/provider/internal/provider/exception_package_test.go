@@ -34,6 +34,26 @@ func TestSamePackage(t *testing.T) {
 		{"pkg:npm/lodash", "pkg:pypi/lodash", false},
 		{"pkg:deb/debian/curl?distro=debian-12", "Debian:12/curl", true},
 		{"pkg:deb/debian/curl?distro=debian-12", "Debian:12/wget", false},
+		// A distribution package is one of a release: another release, or another distribution, is another package
+		// (as after an import of the exception of another release).
+		{"pkg:deb/debian/curl?distro=debian-12", "Debian:11/curl", false},
+		{"pkg:deb/debian/curl?distro=bookworm", "Debian:12/curl", true},
+		{"pkg:deb/debian/curl?distro=debian-12.4", "Debian:12/curl", true},
+		{"pkg:deb/ubuntu/curl?distro=ubuntu-22.04", "Ubuntu:22.04/curl", true},
+		{"pkg:deb/ubuntu/curl?distro=ubuntu-22.04", "Ubuntu:24.04/curl", false},
+		{"pkg:deb/ubuntu/curl?distro=ubuntu-22.04", "Debian:22/curl", false},
+		{"pkg:apk/alpine/openssl?distro=3.20.3", "Alpine:v3.20/openssl", true},
+		{"pkg:apk/alpine/openssl?distro=alpine-3.19", "Alpine:v3.20/openssl", false},
+		{"pkg:rpm/almalinux/openssl?distro=almalinux-9.4", "AlmaLinux:9/openssl", true},
+		{"pkg:rpm/rocky/openssl?distro=rocky-9", "Rocky Linux:9/openssl", true},
+		{"pkg:rpm/rocky/openssl?distro=rocky-9", "AlmaLinux:9/openssl", false},
+		{"pkg:rpm/opensuse/openssl?distro=opensuse-leap-15.5", "openSUSE Leap:15.5/openssl", true},
+		{"pkg:rpm/opensuse/openssl?distro=opensuse-leap-15.5", "openSUSE Leap:15.6/openssl", false},
+		{"pkg:rpm/amzn/openssl?distro=amzn-2018.03", "Amazon Linux:1/openssl", true},
+		{"pkg:rpm/amzn/openssl?distro=amzn-2023", "Amazon Linux:2023/openssl", true},
+		// No release, or a namespace the server refuses: never the same.
+		{"pkg:deb/debian/curl", "Debian:12/curl", false},
+		{"pkg:deb/kali/curl?distro=2024", "kali/curl", false},
 		{"not a purl", "not a purl", false},
 	} {
 		if got := samePackage(tc.config, tc.server); got != tc.same {

@@ -87,8 +87,9 @@ func (r *exceptionResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"ecosystem":    computed("The OSV ecosystem of the package."),
 			"package_name": computed("The package name."),
 			"approver":     computed("Who created it."),
-			"expired": schema.BoolAttribute{MarkdownDescription: "Whether it has expired. Plans fail while `expires_at` is in the " +
-				"past: set a new `expires_at` (which replaces the exception and deletes the expired one), or remove the resource.",
+			"expired": schema.BoolAttribute{MarkdownDescription: "Whether it has expired. While `expires_at` is in the past, plans " +
+				"warn and change nothing: set a new `expires_at` (which replaces the exception and deletes the expired one), " +
+				"or remove the resource.",
 				Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}},
 		},
 	}
@@ -184,8 +185,11 @@ func (r *exceptionResource) Read(ctx context.Context, req resource.ReadRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// ModifyPlan refuses an expires_at in the past, before the server does, with what to do: also for an exception
-// that has expired since it was created, which is not replaced with the same, past, expires_at.
+// ModifyPlan handles an expires_at in the past. A new exception with one is refused, before the server does, with
+// what to do. An existing one (one that has expired since it was created, or a new expires_at in the past) gets a
+// warning and no change: replacing it would fail, as the server refuses a past expires_at, and an error would fail
+// every plan of the workspace. The plan keeps the state's values, which Terraform accepts for attributes the
+// configuration also sets; a change that sets or unsets one cannot be planned so, and is refused.
 func (r *exceptionResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return // destroy
@@ -203,13 +207,41 @@ func (r *exceptionResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if t.After(time.Now()) {
 		return
 	}
-	what := "expires_at is in the past"
-	if !req.State.Raw.IsNull() {
-		what = "This vulnerability exception expired at " + exp.ValueString() + " and no longer applies"
+	const todo = "Set expires_at to a future time to accept the risk again (the exception is replaced, and the expired " +
+		"one deleted), or remove the resource to delete it."
+	if req.State.Raw.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("expires_at"), "Expired vulnerability exception",
+			"expires_at is in the past. "+todo)
+		return
 	}
-	resp.Diagnostics.AddAttributeError(path.Root("expires_at"), "Expired vulnerability exception",
-		what+". Set expires_at to a future time to accept the risk again (the exception is replaced, and the expired "+
-			"one deleted), or remove the resource to delete it.")
+	var config, state exceptionModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	for _, a := range []struct {
+		name          string
+		config, state interface{ IsNull() bool }
+	}{
+		{"package", config.Package, state.Package}, {"versions", config.Versions, state.Versions},
+		{"digest", config.Digest, state.Digest}, {"advisories", config.Advisories, state.Advisories},
+		{"rules", config.Rules, state.Rules},
+	} {
+		if a.config.IsNull() != a.state.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root(a.name), "Expired vulnerability exception",
+				"This change replaces the exception, which needs an expires_at in the future: "+exp.ValueString()+
+					" has passed. "+todo)
+			return
+		}
+	}
+	what := "This vulnerability exception expired at " + state.ExpiresAt.ValueString() + " and no longer applies."
+	if exp.ValueString() != state.ExpiresAt.ValueString() {
+		what = "expires_at " + exp.ValueString() + " is in the past, so this change is not planned."
+	}
+	resp.Diagnostics.AddAttributeWarning(path.Root("expires_at"), "Expired vulnerability exception",
+		what+" "+todo+" Until then, no change to it is planned.")
+	resp.Plan.Raw = req.State.Raw.Copy()
 }
 
 // Update is never called: every attribute requires replacement.

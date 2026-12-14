@@ -882,17 +882,27 @@ type GroupSCIM struct {
 }
 
 // linkGroup maps group id to provider l.Provider's SCIM group l.DisplayName. A group already linked to another
-// provider must be unlinked first; one SCIM created keeps its link.
+// provider must be unlinked first; one SCIM created keeps its link. The group is locked FOR UPDATE only when the
+// link changes: an unchanged link (an admin's save of the group as it is) takes no lock a merge would wait for.
 func linkGroup(ctx context.Context, tx pgx.Tx, id int64, l GroupSCIM) error {
 	var (
 		provider, display *string
 		created           bool
 	)
-	if err := tx.QueryRow(ctx, "SELECT scim_provider, scim_display_name, scim_created FROM groups WHERE id = $1 FOR UPDATE",
-		id).Scan(&provider, &display, &created); err != nil {
+	const q = "SELECT scim_provider, scim_display_name, scim_created FROM groups WHERE id = $1"
+	unchanged := func() bool {
+		return provider != nil && *provider == l.Provider && strings.EqualFold(*display, l.DisplayName)
+	}
+	if err := tx.QueryRow(ctx, q, id).Scan(&provider, &display, &created); err != nil {
 		return err
 	}
-	if provider != nil && *provider == l.Provider && strings.EqualFold(*display, l.DisplayName) {
+	if unchanged() {
+		return nil
+	}
+	if err := tx.QueryRow(ctx, q+" FOR UPDATE", id).Scan(&provider, &display, &created); err != nil {
+		return err
+	}
+	if unchanged() {
 		return nil
 	}
 	if provider != nil && *provider != l.Provider {
