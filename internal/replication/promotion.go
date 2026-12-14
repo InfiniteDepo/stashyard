@@ -236,6 +236,8 @@ type promotion struct {
 type demotion struct {
 	peer  string
 	force bool
+	// home is the new home's answer for the repository, or nil if it could not be asked (with force).
+	home *RepositoryDoc
 	// listed counts the writes listed as divergence; noCursor says the new home had no cursor here.
 	listed   int64
 	noCursor bool
@@ -349,6 +351,26 @@ type PromoteResult struct {
 	// Warnings say what to do at the old home.
 	Warnings []string    `json:"warnings"`
 	Home     *HomeStatus `json:"home"`
+}
+
+// peerClient returns a client for the peer site named, which this site pulls from.
+func (s *Service) peerClient(ctx context.Context, name string) (*client, error) {
+	row := &replicaRow{}
+	err := s.pool.QueryRow(ctx, `SELECT id, name, coalesce(url, ''), coalesce(cert_sha256, ''), coalesce(ca_cert, ''),
+			coalesce(sealed_key, '')
+		FROM replication_peers WHERE name = $1`, name).
+		Scan(&row.peer.ID, &row.peer.Name, &row.peer.URL, &row.peer.Pin, &row.peer.CACert, &row.sealedKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, invalid("no peer %s; create it first (stashyard admin replication create-peer)", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.peer.URL == "" || row.sealedKey == "" {
+		return nil, invalid("peer %s has no url or replication key to pull with; set them (stashyard admin "+
+			"replication update-peer %s -peer-url ... -key-file ...)", name, name)
+	}
+	return s.clientFor(row)
 }
 
 // errHomeCheck wraps a failed check of the home for a promotion without force.
@@ -542,6 +564,14 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	if !repo.PeerNameRE.MatchString(in.Peer) {
 		return nil, invalid("peer must name the peer site promoted in this site's place")
 	}
+	// Everything is checked before the repository is fenced: a demotion that cannot go ahead changes nothing.
+	rc := &repo.Replica{Peer: in.Peer, Repository: in.Repository, Include: in.Include, Exclude: in.Exclude}
+	if rc.Repository == name {
+		rc.Repository = ""
+	}
+	if err := rc.Validate(); err != nil {
+		return nil, err
+	}
 	rp, err := s.repos.Get(ctx, name)
 	if err != nil {
 		return nil, err
@@ -551,6 +581,22 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	}
 	if rp.Kind != repo.Local {
 		return nil, fmt.Errorf("%w: %s is not a local repository", httpx.ErrConflict, name)
+	}
+	c, err := s.peerClient(ctx, in.Peer)
+	if err != nil {
+		return nil, err
+	}
+	d := &demotion{peer: in.Peer, force: in.Force}
+	var warnings []string
+	if d.home, err = c.repository(ctx, rc.HomeRepository(name), ""); err != nil {
+		if !in.Force {
+			return nil, fmt.Errorf("%w: the new home, peer site %s, does not serve repository %s to this site (%v): "+
+				"promote it there and pair the sites the other way first (docs/replication-runbook.md); with force, "+
+				"this site is demoted without asking it", httpx.ErrConflict, in.Peer, rc.HomeRepository(name), err)
+		}
+		d.home = nil
+		warnings = append(warnings, fmt.Sprintf("the new home could not be asked (%v): the replica follows it once "+
+			"it answers", err))
 	}
 	if !rp.Fenced() {
 		// Writes stop first, in a transaction of their own: one that waited for the fence's lock is refused, rather
@@ -566,15 +612,11 @@ func (s *Service) Demote(ctx context.Context, name string, in DemoteInput, actor
 	}
 	next := rp.Clone()
 	next.Local.Replication = nil
-	next.Local.Replica = &repo.Replica{Peer: in.Peer, Repository: in.Repository, Include: in.Include, Exclude: in.Exclude}
-	if next.Local.Replica.Repository == name {
-		next.Local.Replica.Repository = ""
-	}
-	d := &demotion{peer: in.Peer, force: in.Force}
+	next.Local.Replica = rc
 	if _, err := s.repos.Update(context.WithValue(ctx, changeKey{}, d), name, next); err != nil {
 		return nil, err
 	}
-	res := &DemoteResult{Repository: name, NewHome: in.Peer, Unreplicated: d.listed, Warnings: []string{}}
+	res := &DemoteResult{Repository: name, NewHome: in.Peer, Unreplicated: d.listed, Warnings: append([]string{}, warnings...)}
 	if d.noCursor {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("peer %s had no cursor here: no writes were listed as "+
 			"divergence; the replica converges every path to its new home", in.Peer))

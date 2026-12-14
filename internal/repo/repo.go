@@ -135,6 +135,9 @@ func (r *Replica) HomeRepository(own string) string {
 	return own
 }
 
+// Validate checks the replica definition alone, as a repository's validation does.
+func (r *Replica) Validate() error { return r.validate() }
+
 func (r *Replica) validate() error {
 	if !PeerNameRE.MatchString(r.Peer) {
 		return invalid("local.replica.peer: %q must name a replication peer: 1-63 characters of a-z, 0-9 and '-'", r.Peer)

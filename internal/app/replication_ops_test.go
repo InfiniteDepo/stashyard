@@ -88,6 +88,17 @@ func TestReplicationPlannedSwitchover(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A demotion that cannot go ahead changes nothing: it does not fence the home. Here the peer is unknown, the
+	// definition invalid, or the peer one this site cannot pull from yet.
+	for _, body := range []string{`{"peer":"drr"}`, `{"peer":"dr","include":["["]}`, `{"peer":"dr","repository":"no/such"}`, `{"peer":"dr"}`} {
+		mustDo(t, 400, "POST", h+"/api/v1/replication/homes/files/demote", body, admin)
+	}
+	var unfenced struct{ FencedAt *string }
+	if mustDo(t, 200, "GET", h+"/api/v1/replication/homes/files", "", admin).json(t, &unfenced); unfenced.FencedAt != nil {
+		t.Fatal("a refused demotion fenced the home")
+	}
+	mustDo(t, 201, "PUT", h+"/generic/files/a0.txt", "a0", admin)
+
 	// A home of replicas becomes a replica only through its demotion, which tells its peers and lists what they lack.
 	toReplica := `{"format":"generic","kind":"local","local":{"replica":{"peer":"dr","repository":"mirror"}}}`
 	if res := mustDo(t, 409, "PUT", h+"/api/v1/repositories/files", toReplica, admin); !strings.Contains(string(res.body), "demote") {
