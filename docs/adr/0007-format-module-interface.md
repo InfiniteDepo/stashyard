@@ -1,3 +1,7 @@
+---
+title: "0007. Each package format is a self-contained module"
+description: "ADR 0007: each Stashyard package format is a self-contained Go module with local, remote and virtual repositories, added with one registration line and tests."
+---
 # 0007. Each package format is a self-contained module
 
 - Status: accepted

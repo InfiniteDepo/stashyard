@@ -1,4 +1,12 @@
+---
+title: "Install on Kubernetes (AKS) with the Helm chart"
+description: "Install Stashyard on Kubernetes with its Helm chart, shown on AKS with Azure Database for PostgreSQL, Blob Storage, Key Vault and workload identity set up."
+---
 # Install on Kubernetes (AKS)
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository with an official Helm chart. This guide
+installs it on Azure Kubernetes Service with managed PostgreSQL, Blob Storage and Key Vault, and the chart runs on
+any other Kubernetes cluster as well.
 
 The Helm chart in `deploy/helm/stashyard` runs Stashyard on any Kubernetes cluster. This guide runs it on Azure
 Kubernetes Service (AKS) with Azure Database for PostgreSQL, Azure Blob Storage and Azure Key Vault. Stashyard

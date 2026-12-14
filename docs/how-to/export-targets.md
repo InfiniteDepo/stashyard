@@ -1,3 +1,7 @@
+---
+title: "Export uploads to Azure Blob or S3"
+description: "Copy every file uploaded to a Stashyard generic repository to Azure Blob containers or S3 buckets, verified, through an outbox with retries and status per file."
+---
 # Export uploads to Azure Blob or S3
 
 A generic local repository can copy every file uploaded to it to an Azure Blob container or an S3 bucket (or

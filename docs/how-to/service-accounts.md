@@ -1,3 +1,7 @@
+---
+title: "Service accounts and their keys"
+description: "Stashyard service accounts for CI pipelines and servers: no password, API keys only, owned by a group that manages their keys, with permissions like any user."
+---
 # Service accounts
 
 A service account is an account for CI pipelines, servers and other software rather than a person. It has no

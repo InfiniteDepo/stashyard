@@ -1,3 +1,7 @@
+---
+title: "Helm charts: private chart repository and proxy"
+description: "Host and proxy classic Helm chart repositories with Stashyard: index.yaml, chart uploads via the ChartMuseum API and helm cm-push, and OCI charts too."
+---
 # Helm charts (classic chart repositories)
 
 A classic Helm chart repository: helm reads its `index.yaml` and downloads chart archives; charts are uploaded

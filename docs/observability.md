@@ -1,3 +1,7 @@
+---
+title: "Observability"
+description: "Stashyard monitoring: Prometheus metrics, health and readiness endpoints, structured JSON logs, OpenTelemetry traces and a ready-made Grafana dashboard."
+---
 # Observability
 
 Each Stashyard node exposes Prometheus metrics, health endpoints and structured logs, and can send OpenTelemetry

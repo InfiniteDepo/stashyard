@@ -1,4 +1,12 @@
+---
+title: "Replication"
+description: "Cross-site replication in Stashyard: local repositories copied from a home site to read-only replicas, with promotion, failover, divergence and key rotation."
+---
 # Replication
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository, and cross-site replication is part of
+its open source build. Each replicated local repository has one home site that takes writes; replicas at other sites
+pull its changes, serve them read-only, and can be promoted if the home is lost.
 
 Cross-site replication copies local repositories from their *home* site to read-only replicas at other Stashyard
 sites, each with its own database and storage. A replica can be promoted to be the home, in a planned switchover or

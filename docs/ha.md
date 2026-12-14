@@ -1,4 +1,11 @@
+---
+title: "High availability"
+description: "Run Stashyard as stateless nodes behind a load balancer, on PostgreSQL and S3 or Azure Blob: coordination, failure modes, database failover, rolling upgrades."
+---
 # High availability
+
+Stashyard is a free, Apache-2.0, self-hosted universal artifact repository, and high availability is part of its
+open source build: there is no paid tier or licence key to unlock it, and the same binary runs one node or many.
 
 Stashyard runs as any number of identical nodes behind an HTTP load balancer, without sticky sessions. Nodes keep no
 state of their own: PostgreSQL holds every piece of metadata and coordination, and the object store holds the

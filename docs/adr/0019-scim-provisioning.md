@@ -1,3 +1,7 @@
+---
+title: "0019. SCIM provisioning bound to a sign-in provider"
+description: "ADR 0019: Stashyard provisions users and groups with SCIM 2.0, each SCIM connection bound to one OIDC or SAML provider, so leavers lose access at once."
+---
 # 0019. SCIM provisioning bound to a sign-in provider
 
 - Status: accepted

@@ -1,3 +1,7 @@
+---
+title: "Configuration"
+description: "Every Stashyard setting as YAML and environment variables: database, S3, Azure Blob or filesystem storage, SSO, LDAP, SCIM, vulnerability gate and replication."
+---
 # Configuration
 
 A node reads defaults, then an optional YAML file (`stashyard serve -config stashyard.yaml` or

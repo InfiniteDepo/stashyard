@@ -1,3 +1,7 @@
+---
+title: "0016. Export targets through a transactional outbox"
+description: "ADR 0016: Stashyard copies uploads to Azure Blob and S3 export targets through a transactional outbox, so no upload is lost or exported twice when nodes die."
+---
 # 0016. Export targets through a transactional outbox
 
 - Status: accepted

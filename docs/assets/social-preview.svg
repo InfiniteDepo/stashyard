@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- The social preview (og:image, overrides/main.html) of the documentation site and the repository. The PNG next
+       to it is this file rendered at exactly 1280x640 in Chromium (Playwright, deviceScaleFactor 1) with the
+       portal's Inter font (web/src/assets/fonts/InterVariable.woff2) loaded; render it again after a change. -->
+  <rect width="1280" height="640" fill="#11161d"/>
+  <rect x="0" y="628" width="1280" height="12" fill="#3cd6c2"/>
+  <!-- The Stashyard mark (web/public/favicon.svg), scaled: a 2x2 yard of containers with one lit. -->
+  <g transform="translate(112 196) scale(7.5)">
+    <rect width="32" height="32" rx="7" fill="#1b232e"/>
+    <rect x="6" y="6" width="9" height="9" rx="2" fill="#67748a"/>
+    <rect x="17" y="6" width="9" height="9" rx="2" fill="#67748a"/>
+    <rect x="6" y="17" width="9" height="9" rx="2" fill="#67748a"/>
+    <rect x="17" y="17" width="9" height="9" rx="2" fill="#3cd6c2"/>
+  </g>
+  <g font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+    <text x="424" y="290" font-size="104" font-weight="700" fill="#f4f6f8" letter-spacing="-2">Stashyard</text>
+    <text x="428" y="358" font-size="38" font-weight="500" fill="#3cd6c2">Free, open source universal artifact repository</text>
+    <text x="428" y="420" font-size="28" font-weight="400" fill="#a9b3c1">Docker, npm, Maven, PyPI and 21 more formats</text>
+    <text x="428" y="460" font-size="28" font-weight="400" fill="#a9b3c1">Apache-2.0, self-hosted, high availability included</text>
+  </g>
+</svg>

@@ -10,6 +10,8 @@ on:
       - docs/**
       - api/openapi.yaml # rendered into docs/api-reference.md
       - mkdocs.yml
+      - overrides/** # theme overrides: social and structured data tags
+      - hooks/** # mkdocs hooks (hooks/seo.py)
       - requirements-docs.txt
       - requirements-docs.lock
       - .github/workflows/pages.yml

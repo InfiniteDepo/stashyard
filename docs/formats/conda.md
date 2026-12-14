@@ -1,3 +1,7 @@
+---
+title: "Conda: private channel and conda-forge proxy"
+description: "Host conda packages and proxy conda-forge or other channels with Stashyard: repodata.json and .zst, .conda and .tar.bz2 packages, for conda and mamba clients."
+---
 # Conda packages (conda, mamba)
 
 A conda channel: `conda` (and `mamba`) read `<subdir>/repodata.json` (or `repodata.json.zst`) and download

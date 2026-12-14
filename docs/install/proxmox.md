@@ -1,3 +1,7 @@
+---
+title: "Install on Proxmox VE"
+description: "Run Stashyard on Proxmox VE in an LXC container or a VM: the systemd setup, a proof-of-concept layout, high availability across Proxmox hosts and backups."
+---
 # Install on Proxmox VE
 
 On Proxmox VE, run Stashyard in an LXC container or in a VM. Either way, the setup inside the guest is the systemd

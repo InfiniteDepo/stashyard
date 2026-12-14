@@ -1,3 +1,7 @@
+---
+title: "REST API reference"
+description: "Every Stashyard REST API endpoint, generated from api/openapi.yaml at build time: repositories, artifacts, users, permissions, tokens, scans and replication."
+---
 # API reference
 
 This page is generated from [`api/openapi.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/api/openapi.yaml)

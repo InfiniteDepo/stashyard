@@ -1,3 +1,7 @@
+---
+title: "Storage usage and quotas"
+description: "How Stashyard counts storage usage per repository and enforces soft and hard quotas on local repositories, with metrics, warnings and what uploads see."
+---
 # Storage usage and quotas
 
 Every repository's storage usage is kept as it changes, and a local repository can have soft and hard limits on

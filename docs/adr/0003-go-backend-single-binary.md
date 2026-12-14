@@ -1,3 +1,7 @@
+---
+title: "0003. Go backend, one static binary with embedded portal"
+description: "ADR 0003: Stashyard's backend is written in Go and ships as one static binary with the web portal embedded, so operators deploy a single artifact on any host."
+---
 # 0003. Go backend, one static binary with embedded portal
 
 - Status: accepted

@@ -3,9 +3,12 @@
 # .github/workflows/pages.yml. Build it locally with:
 #   pip install --require-hashes -r requirements-docs.lock && mkdocs serve
 site_name: Stashyard
-site_description: Open source universal artifact repository
-# The Pages workflow sets SITE_URL to the published address.
-site_url: !ENV [SITE_URL, "http://127.0.0.1:8000/"]
+site_description: >-
+  Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: a caching proxy and private registry
+  for Docker, npm, Maven, PyPI and 21 more formats, with HA included.
+# The published address: canonical links, the sitemap, og:url and og:image are built from it. The Pages workflow
+# sets SITE_URL to the address GitHub Pages reports; `mkdocs serve` then serves the site under /stashyard/.
+site_url: !ENV [SITE_URL, "https://infinitedepo.github.io/stashyard/"]
 repo_url: https://github.com/InfiniteDepo/stashyard
 repo_name: InfiniteDepo/stashyard
 edit_uri: edit/main/docs/
@@ -17,7 +20,13 @@ watch:
 
 theme:
   name: material
+  # overrides/main.html adds the Open Graph, Twitter card and JSON-LD tags that hooks/seo.py prepares.
+  custom_dir: overrides
+  logo: assets/stashyard-mark.svg
+  favicon: assets/stashyard-mark.svg
   features:
+    - navigation.instant
+    - navigation.tracking
     - navigation.sections
     - navigation.top
     - navigation.footer
@@ -39,6 +48,17 @@ theme:
 extra_css:
   - css/mkdocsoad.css
 
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/InfiniteDepo/stashyard
+      name: Stashyard on GitHub
+
+# Structured data (JSON-LD) for every page: SoftwareApplication on the home page, BreadcrumbList everywhere, and
+# FAQPage built from the questions of pages whose front matter sets faq_schema: true (docs/faq.md).
+hooks:
+  - hooks/seo.py
+
 plugins:
   - search
   # Renders [OAD(../api/openapi.yaml)] in docs/api-reference.md into the API reference at build time (the path is
@@ -49,6 +69,7 @@ plugins:
 markdown_extensions:
   - admonition
   - attr_list
+  - footnotes
   - tables
   - toc:
       permalink: true

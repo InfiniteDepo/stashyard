@@ -1,3 +1,7 @@
+---
+title: "Docker and OCI registry: private registry and Docker Hub proxy"
+description: "A private Docker and OCI registry and Docker Hub pull-through cache with Stashyard: OCI distribution v1.1, referrers, multi-arch images and Trivy image scans."
+---
 # Docker and OCI images
 
 A container registry implementing the [OCI Distribution Specification](https://github.com/opencontainers/distribution-spec)

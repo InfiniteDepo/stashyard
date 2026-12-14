@@ -1,3 +1,7 @@
+---
+title: "NuGet: private feed and nuget.org proxy"
+description: "A private NuGet v3 feed and nuget.org proxy with Stashyard for dotnet, nuget and Visual Studio: restore, search, push and delete, with vulnerability gates."
+---
 # NuGet packages (NuGet v3)
 
 A NuGet v3 feed for dotnet, nuget and Visual Studio: restore through the package base address (flat container),

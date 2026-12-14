@@ -1,3 +1,7 @@
+---
+title: "CRAN: private R package repository and mirror"
+description: "A private CRAN repository and CRAN mirror cache with Stashyard: install.packages, pak, renv and remotes read it like any CRAN mirror, with OSV checks."
+---
 # R packages (CRAN)
 
 A CRAN repository is laid out as CRAN and its mirrors are, so `install.packages`, `available.packages`,

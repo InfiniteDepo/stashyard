@@ -1,3 +1,7 @@
+---
+title: "0008. A small built-in migration runner"
+description: "ADR 0008: Stashyard applies its PostgreSQL schema with a small built-in migration runner: embedded SQL, an advisory lock and one transaction per migration."
+---
 # 0008. A small built-in migration runner
 
 - Status: accepted

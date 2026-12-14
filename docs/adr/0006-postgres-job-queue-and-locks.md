@@ -1,3 +1,7 @@
+---
+title: "0006. Postgres job queue, advisory locks and cluster single-flight"
+description: "ADR 0006: Stashyard runs background jobs, leader tasks and single-flight remote downloads on PostgreSQL queues and advisory locks, with no Redis or broker."
+---
 # 0006. Postgres job queue, advisory locks and cluster single-flight
 
 - Status: accepted

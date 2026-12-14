@@ -1,3 +1,7 @@
+---
+title: "0010. Bootstrap token authorization until users and permissions exist"
+description: "ADR 0010: before users and permissions existed, a bootstrap token authorized Stashyard writes and admin calls, so the core platform was secure by default."
+---
 # 0010. Bootstrap token authorization until users and permissions exist
 
 - Status: superseded by [0011](0011-identity-and-access.md)

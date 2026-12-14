@@ -1,3 +1,7 @@
+---
+title: "Performance"
+description: "How Stashyard checks its performance targets with go test on real PostgreSQL: p99 metadata latency, 100 concurrent pulls on 2 CPUs, constant-memory streams."
+---
 # Performance
 
 Requirements §12 sets the phase 1 targets; this page says how they are measured. Everything runs from

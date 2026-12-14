@@ -1,3 +1,7 @@
+---
+title: "0004. PostgreSQL as the single source of truth; stateless nodes"
+description: "ADR 0004: all Stashyard metadata and coordination live in PostgreSQL, so nodes are stateless, need no sticky sessions and can be killed or added at any time."
+---
 # 0004. PostgreSQL as the single source of truth; stateless nodes
 
 - Status: accepted

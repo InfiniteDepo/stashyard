@@ -1,3 +1,7 @@
+---
+title: "0013. Cleanup and retention: planned runs, a trash table and legal holds"
+description: "ADR 0013: Stashyard cleanup runs are planned and previewed, deleted artifacts go to a trash table for restore, and legal holds always win over cleanup rules."
+---
 # 0013. Cleanup and retention: planned runs, a trash table and legal holds
 
 - Status: accepted

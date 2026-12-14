@@ -1,3 +1,7 @@
+---
+title: "0002. Apache-2.0, every feature open"
+description: "ADR 0002: Stashyard is Apache-2.0 with no paid tier: high availability, SSO, RBAC, vulnerability scanning and cleanup policies are all in the open source build."
+---
 # 0002. Apache-2.0, every feature open
 
 - Status: accepted

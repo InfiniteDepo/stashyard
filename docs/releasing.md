@@ -1,3 +1,7 @@
+---
+title: "Releases and versions"
+description: "Stashyard release versions (calendar versions vYYYY.M.N), what each release ships (binaries, multi-arch image, Helm chart, SBOMs) and how to verify signatures."
+---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Releases and versions

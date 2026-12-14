@@ -1,3 +1,7 @@
+---
+title: "Configuration as code"
+description: "Declare Stashyard users, groups, repositories, permissions, CI trust rules and settings in one YAML file, apply it with stashyard apply, export and import it."
+---
 # Configuration as code
 
 One YAML (or JSON) document declares users, groups, service accounts, replication peers, repositories, permission targets, keyless

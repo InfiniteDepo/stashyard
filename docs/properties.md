@@ -1,3 +1,7 @@
+---
+title: "Artifact properties"
+description: "Key/value properties on Stashyard artifacts, such as qa=passed or build.number=42: set them with their own permission, search by them and declare them as code."
+---
 # Artifact properties
 
 Properties are key/value labels on an artifact, such as `qa=passed`, `build.number=42` or `release.channel=stable`.
