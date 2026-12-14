@@ -631,6 +631,104 @@ func TestSCIMConcurrentAdminDisables(t *testing.T) {
 	}
 }
 
+// TestSCIMFindsKeyOnlyUsers: a user who signed in once and then uses only API keys is found by SCIM through the
+// immutable ids of that sign-in: a POST with that externalId adopts them, and a PATCH giving a provisioned user
+// that externalId merges it into them, so SCIM's active=false and DELETE reach their account without another
+// sign-in.
+func TestSCIMFindsKeyOnlyUsers(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	pol := iam.TokenPolicy{MaxLifetime: time.Hour, DefaultLifetime: time.Hour}
+	signIn := func(sub, oid, name string) *iam.User {
+		t.Helper()
+		u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "oidc:corp", ExternalID: sub, Username: name,
+			SubjectIDs: []string{sub, oid}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+
+	rob := signIn("pairwise-9", "obj-9", "rob")
+	robKey, _, _ := s.CreateToken(ctx, rob.ID, iam.NewToken{Name: "ci"}, pol, iam.OriginAPI)
+	res, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "rob.x@example.com", ExternalID: "obj-9"})
+	if err != nil || !res.Adopted || res.User.ID != rob.ID {
+		t.Fatalf("POST with the oid of a past sign-in: %+v %v", res, err)
+	}
+	if _, err := s.SCIMReplaceUser(ctx, corp, rob.ID, iam.SCIMUser{UserName: "rob.x@example.com", ExternalID: "obj-9",
+		Active: ptr(false)}); err != nil || keyWorks(t, s, robKey) {
+		t.Errorf("deactivate: %v, key works %v", err, keyWorks(t, s, robKey))
+	}
+
+	sue := signIn("pairwise-10", "obj-10", "sue")
+	sueKey, _, _ := s.CreateToken(ctx, sue.ID, iam.NewToken{Name: "ci"}, pol, iam.OriginAPI)
+	ghost, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "sue.x@example.com"})
+	if err != nil || !ghost.Created {
+		t.Fatalf("POST without externalId: %+v %v", ghost, err)
+	}
+	r, err := s.SCIMReplaceUser(ctx, corp, ghost.User.ID, iam.SCIMUser{UserName: "sue.x@example.com", ExternalID: "obj-10"})
+	if err != nil || r.User.ID != sue.ID || !r.Adopted || r.User.SCIM == nil {
+		t.Fatalf("PATCH externalId to the oid of a past sign-in: %+v %v", r, err)
+	}
+	if _, err := s.SCIMDeleteUser(ctx, corp, ghost.User.ID); err != nil || keyWorks(t, s, sueKey) {
+		t.Errorf("DELETE by the provisioned id: %v, key works %v", err, keyWorks(t, s, sueKey))
+	}
+}
+
+// TestSCIMPatchHoldsMatchLocks: a PATCH that changes externalId holds the match lock on the new value, as SCIM's
+// POST and a sign-in carrying that id do, so it does not run alongside the sign-in of the same person (each would
+// miss the other, and both accounts would stay).
+func TestSCIMPatchHoldsMatchLocks(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	corp := iam.SCIMScope{Provider: "corp", Source: "oidc:corp"}
+	res, err := s.SCIMCreateUser(ctx, corp, iam.SCIMUser{UserName: "val@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for a sign-in carrying obj-11, holding its match lock.
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('scim-match:oidc:corp:obj-11', 0))"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.SCIMReplaceUser(ctx, corp, res.User.ID, iam.SCIMUser{UserName: "val@example.com", ExternalID: "obj-11"})
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := s.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+			AND wait_event = 'advisory' AND datname = current_database()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the PATCH ran without the match lock on its new externalId: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the PATCH neither waited nor finished")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {

@@ -137,8 +137,14 @@ before Stashyard knew their name at the provider, and SCIM's `userName` differs 
 sign-in merges the SCIM user into their account, if the SCIM user's `externalId` (or `userName`, as above) matches
 that sign-in: the SCIM user's group memberships, permissions and API keys move to the account, which SCIM manages
 from then on, and the SCIM user is removed. The identity provider can keep using the SCIM id it was given; the
-resource it returns has the account's id. If the SCIM user was disabled, the account is disabled too. A provider
-never has two live SCIM users with the same `userName`.
+resource it returns has the account's id. If the SCIM user was disabled, the account is disabled too. A SCIM user
+is never merged into an admin account: that is audited as `scim.user.merge-refused` and left to an admin. A
+provider never has two live SCIM users with the same `userName`.
+
+Each sign-in also records its immutable ids, so SCIM finds a person who has signed in once (with this version)
+by `externalId` without waiting for another sign-in, which someone who works only with API keys may never do: a
+`POST` with that `externalId` adopts their account, and a `PATCH` that gives a provisioned user that
+`externalId` merges it into their account at once. `active=false` and `DELETE` then reach the account and its keys.
 
 ## Deactivation and deletion
 

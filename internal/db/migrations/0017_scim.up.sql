@@ -22,6 +22,9 @@ ALTER TABLE users
     -- name id, or the OIDC provider's scimUserNameClaim). A user SCIM creates has no external_id until their first
     -- sign-in, which finds them by it.
     ADD COLUMN idp_user_name    text,
+    -- The immutable ids of the user's last sign-in that SCIM's externalId may hold (OIDC sub and oid, SAML NameID):
+    -- SCIM finds an existing user by them without waiting for another sign-in.
+    ADD COLUMN idp_subject_ids  text[] NOT NULL DEFAULT '{}',
     -- When SCIM set active=false (the user and their keys are disabled, reversibly), and when SCIM deleted the user
     -- (their keys and sessions are revoked; the row stays for the audit log and uploader names).
     ADD COLUMN scim_disabled_at timestamptz,
@@ -31,6 +34,7 @@ CREATE INDEX users_idp_user_name ON users (source, idp_user_name) WHERE idp_user
 -- At most one live SCIM user of a provider per name, so a sign-in never has two to choose between.
 CREATE UNIQUE INDEX users_scim_idp_user_name ON users (source, lower(idp_user_name))
     WHERE scim_provider IS NOT NULL AND scim_deleted_at IS NULL;
+CREATE INDEX users_idp_subject_ids ON users USING gin (idp_subject_ids);
 CREATE INDEX users_unbound_scim_external_id ON users (source, scim_external_id)
     WHERE scim_provider IS NOT NULL AND external_id IS NULL;
 -- A user SCIM created for someone who already had an account (whose name at sign-in SCIM's matching did not know)

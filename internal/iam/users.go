@@ -514,6 +514,11 @@ func (s *Store) UpsertExternalUser(ctx context.Context, id ExternalIdentity) (*U
 		if err != nil {
 			return err
 		}
+		// SCIM finds the user by these ids from now on, without waiting for the next sign-in.
+		if _, err := tx.Exec(ctx, `UPDATE users SET idp_subject_ids = $2 WHERE id = $1 AND idp_subject_ids <> $2`,
+			userID, nonEmpty(id.SubjectIDs)); err != nil {
+			return err
+		}
 		if id.UserNameKey != "" {
 			// SCIM later finds the user by this name. A user SCIM manages keeps the name SCIM gave.
 			if _, err := tx.Exec(ctx, `UPDATE users SET idp_user_name = $2 WHERE id = $1 AND scim_provider IS NULL
@@ -611,6 +616,12 @@ func (s *Store) mergeProvisioned(ctx context.Context, tx pgx.Tx, userID int64, i
 // over, and it is deleted. Both rows must be locked. The merge is audited. An admin is never merged into, as the
 // ghost's SCIM state would then decide over an admin account: that is refused, audited, and the ghost left alone.
 func (s *Store) mergeSCIMUser(ctx context.Context, tx pgx.Tx, ghost, userID int64) error {
+	_, err := s.mergeSCIMUserInto(ctx, tx, ghost, userID)
+	return err
+}
+
+// mergeSCIMUserInto is mergeSCIMUser, reporting whether the ghost was merged (it is not into an admin).
+func (s *Store) mergeSCIMUserInto(ctx context.Context, tx pgx.Tx, ghost, userID int64) (bool, error) {
 	var (
 		name, provider, userName string
 		externalID, idpUserName  *string
@@ -622,16 +633,16 @@ func (s *Store) mergeSCIMUser(ctx context.Context, tx pgx.Tx, ghost, userID int6
 	if err := tx.QueryRow(ctx, `SELECT username, scim_provider, coalesce(scim_user_name, ''), scim_external_id,
 		idp_user_name, disabled, scim_disabled_at FROM users WHERE id = $1`, ghost).
 		Scan(&name, &provider, &userName, &externalID, &idpUserName, &disabled, &scimDisabled); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.QueryRow(ctx, "SELECT username, admin FROM users WHERE id = $1", userID).Scan(&into, &admin); err != nil {
-		return err
+		return false, err
 	}
 	details := map[string]any{"provider": provider, "merged": name, "scimId": strconv.FormatInt(ghost, 10),
 		"userName": userName}
 	if admin {
 		details["reason"] = "the account is an admin; an admin must merge or delete the provisioned user"
-		return s.record(ctx, tx, "scim.user.merge-refused", into, details)
+		return false, s.record(ctx, tx, "scim.user.merge-refused", into, details)
 	}
 	for _, q := range []string{
 		`INSERT INTO group_members (group_id, user_id, sources) SELECT group_id, $2, sources FROM group_members
@@ -646,33 +657,33 @@ func (s *Store) mergeSCIMUser(ctx context.Context, tx pgx.Tx, ghost, userID int6
 		"DELETE FROM users WHERE id = $1 AND id <> $2",
 	} {
 		if _, err := tx.Exec(ctx, q, ghost, userID); err != nil {
-			return fmt.Errorf("merge provisioned user %s: %w", name, err)
+			return false, fmt.Errorf("merge provisioned user %s: %w", name, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE users SET scim_provider = $2, scim_user_name = $3, scim_external_id = $4,
 		idp_user_name = $5, updated_at = now() WHERE id = $1`, userID, provider, userName, externalID, idpUserName); err != nil {
-		return err
+		return false, err
 	}
 	res := &SCIMResult{}
 	if disabled {
 		// Not an admin, so the disable needs no last-admin lock.
 		if err := s.applyActive(ctx, tx, userID, false, res, scimLocks{}); err != nil {
-			return err
+			return false, err
 		}
 		if scimDisabled == nil { // an admin's disable stays an admin's
 			if _, err := tx.Exec(ctx, "UPDATE users SET scim_disabled_at = NULL WHERE id = $1", userID); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	details["disabled"] = res.Disabled
-	return s.record(ctx, tx, "scim.user.merge", into, details)
+	return true, s.record(ctx, tx, "scim.user.merge", into, details)
 }
 
 // nonEmpty returns the non-empty values of ids. Subject ids (OIDC sub and oid, SAML NameID) are compared exactly:
 // an OIDC sub is case-sensitive.
 func nonEmpty(ids []string) []string {
-	return slices.DeleteFunc(slices.Clone(ids), func(v string) bool { return v == "" })
+	return slices.DeleteFunc(append([]string{}, ids...), func(v string) bool { return v == "" })
 }
 
 // lowerNonEmpty returns the non-empty values of ids, lowercased.

@@ -269,7 +269,7 @@ func (s *Store) SCIMCreateUser(ctx context.Context, sc SCIMScope, in SCIMUser) (
 		res = &SCIMResult{}
 		rows, err := tx.Query(ctx, `SELECT id, username, coalesce(external_id, ''), scim_provider, scim_deleted_at FROM users
 			WHERE kind = 'user' AND source = $1 AND (idp_user_name = $2 OR lower(external_id) = $2 OR username = $2
-				OR ($3 <> '' AND external_id = $3))
+				OR ($3 <> '' AND (external_id = $3 OR idp_subject_ids @> ARRAY[$3::text])))
 			ORDER BY id FOR UPDATE`, sc.Source, key, in.ExternalID)
 		if err != nil {
 			return err
@@ -601,12 +601,15 @@ func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in 
 // SCIMPatchUser serves a SCIM PATCH of a user the provider manages, as SCIMReplaceUser does with the attributes
 // patch returns. patch gets the user as they are, read and locked in the transaction that applies its result, so
 // concurrent PATCHes of one user apply one after the other and none undoes another.
-func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch func(cur *User) (SCIMUser, error)) (*SCIMResult, error) {
-	var res *SCIMResult
+func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, scimID int64, patch func(cur *User) (SCIMUser, error)) (*SCIMResult, error) {
+	var (
+		res *SCIMResult
+		id  int64
+	)
 	err := s.scimTx(ctx, sc.Source, scimLocks{}, func(tx pgx.Tx, held scimLocks) error {
 		res = &SCIMResult{}
 		var err error
-		if id, err = scimUserID(ctx, tx, id); err != nil {
+		if id, err = scimUserID(ctx, tx, scimID); err != nil {
 			return err
 		}
 		cur, err := scanUser(tx.QueryRow(ctx, "SELECT "+userColumns+userFrom+scimUserWhere+"AND u.id = $2 FOR UPDATE OF u",
@@ -624,6 +627,23 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 		key, err := in.validate()
 		if err != nil {
 			return err
+		}
+		oldExternalID := ""
+		if cur.SCIM != nil {
+			oldExternalID = cur.SCIM.ExternalID
+		}
+		// A new name or externalId is matched against sign-ins: hold its match locks, as SCIM's POST and a sign-in do.
+		changed := []string{}
+		if key != cur.idpUserName {
+			changed = append(changed, key)
+		}
+		if in.ExternalID != oldExternalID {
+			changed = append(changed, in.ExternalID)
+		}
+		for _, k := range changed {
+			if !held.has(k) {
+				return &errRelock{more: scimLocks{keys: changed}}
+			}
 		}
 		if key != cur.idpUserName {
 			var other string
@@ -644,6 +664,25 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 		}
 		if err != nil {
 			return err
+		}
+		if cur.Subject == "" && in.ExternalID != "" && in.ExternalID != oldExternalID {
+			// A user SCIM created who never signed in, given the immutable id of an existing account's sign-ins:
+			// the same person. Merge them now, so SCIM's later changes reach that account.
+			ids, err := firstIDs(ctx, tx, `SELECT id FROM users WHERE source = $1 AND kind = 'user' AND scim_provider IS NULL
+				AND (external_id = $2 OR idp_subject_ids @> ARRAY[$2::text]) ORDER BY id LIMIT 2 FOR UPDATE`,
+				sc.Source, in.ExternalID)
+			if err != nil {
+				return err
+			}
+			if len(ids) == 1 {
+				merged, err := s.mergeSCIMUserInto(ctx, tx, id, ids[0])
+				if err != nil {
+					return err
+				}
+				if merged {
+					id, res.Adopted = ids[0], true
+				}
+			}
 		}
 		if in.Active != nil {
 			if err := s.applyActive(ctx, tx, id, *in.Active, res, held); err != nil {
