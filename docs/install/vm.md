@@ -8,15 +8,22 @@ These steps are for Debian 12 or Ubuntu 24.04; other distributions differ only i
 
 ## 1. The binary
 
-Until releases are published, build the binary (Go and Node.js, see the README's Development section) or copy it out
-of the container image:
+Download the release archive for your platform from GitHub Releases ([versions and release
+assets](../releasing.md); verify it as SECURITY.md shows), build the binary (Go and Node.js, see the README's
+Development section), or copy it out of the container image:
 
 ```sh
-make build                                   # writes bin/stashyard
-# or: docker create --name sy <image> && docker cp sy:/usr/local/bin/stashyard . && docker rm sy
-sudo install -m 0755 bin/stashyard /usr/local/bin/stashyard
+V=2026.12.0                                  # the release, vYYYY.M.N without the v
+curl -fLO https://github.com/infinitedepo/stashyard/releases/download/v$V/stashyard_${V}_linux_amd64.tar.gz
+tar -xzf stashyard_${V}_linux_amd64.tar.gz stashyard
+sudo install -m 0755 stashyard /usr/local/bin/stashyard
+# or: make build (writes bin/stashyard)
+# or: docker create --name sy ghcr.io/infinitedepo/stashyard:$V && docker cp sy:/usr/local/bin/stashyard . && docker rm sy
 stashyard version
 ```
+
+`go install` does not work for Stashyard releases: the `v2026` tags are calendar versions that Go reads as major
+version 2026, which would need a `/v2026` module path ([details](../releasing.md#installing-a-release)).
 
 Container image scanning uses Trivy: the systemd unit runs `/usr/local/bin/trivy` to scan images before they are
 served, so install it there (from Trivy's releases or its apt repository). Without it, image scans fail. To turn

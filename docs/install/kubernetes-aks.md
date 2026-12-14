@@ -30,9 +30,12 @@ NS=stashyard                    # Kubernetes namespace
 HOST=registry.example.org
 ```
 
-The chart's default image is `ghcr.io/infinitedepo/stashyard` at the chart's version. Until a release is
-published there, build the image (`docker build -t <your registry>/stashyard:dev .`), push it to a registry the
-cluster can pull from, and set `image.repository` and `image.tag`.
+Each release attaches the chart, `stashyard-YYYY.M.N.tgz`, with its `version` and `appVersion` set to the release
+([versions and release assets](../releasing.md)); its default image is `ghcr.io/infinitedepo/stashyard` at that
+version, such as `2026.12.0`. Install it by its URL in place of `deploy/helm/stashyard` below. The chart in a checkout
+(`deploy/helm/stashyard`) is versioned `0.1.0`, an image tag no release has: with it, build the image
+(`docker build -t <your registry>/stashyard:dev .`), push it to a registry the cluster can pull from, and set
+`image.repository` and `image.tag`.
 
 ## 1. Managed identity
 
@@ -185,7 +188,8 @@ in-flight requests for `shutdownTimeoutSeconds` (30 by default).
 ## Upgrades
 
 `helm upgrade` replaces one pod at a time and never takes a ready replica away first (`maxUnavailable: 0`). Database
-migrations run on startup. Set `image.tag` to pin a version.
+migrations run on startup. Upgrade to a release with its chart; `image.tag` overrides the chart's image tag
+(`2026.12.0` or `v2026.12.0`; `2026.12` follows that month's patch releases).
 
 ## Chart values
 
