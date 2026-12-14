@@ -974,6 +974,24 @@ func (e PostApiV1UsersJSONBodyKind) Valid() bool {
 	}
 }
 
+// Defines values for PatchApiV1UsersName200JSONResponseBodyKind.
+const (
+	PatchApiV1UsersName200JSONResponseBodyKindService PatchApiV1UsersName200JSONResponseBodyKind = "service"
+	PatchApiV1UsersName200JSONResponseBodyKindUser    PatchApiV1UsersName200JSONResponseBodyKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the PatchApiV1UsersName200JSONResponseBodyKind enum.
+func (e PatchApiV1UsersName200JSONResponseBodyKind) Valid() bool {
+	switch e {
+	case PatchApiV1UsersName200JSONResponseBodyKindService:
+		return true
+	case PatchApiV1UsersName200JSONResponseBodyKindUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetApiV1VulnerabilitiesEventsParamsOutcome.
 const (
 	GetApiV1VulnerabilitiesEventsParamsOutcomeBlocked  GetApiV1VulnerabilitiesEventsParamsOutcome = "blocked"
@@ -1396,7 +1414,19 @@ type Group struct {
 	ExternalNames *[]string `json:"externalNames,omitempty"`
 	Members       *[]string `json:"members,omitempty"`
 	Name          string    `json:"name"`
-	SsoMembers    *[]string `json:"ssoMembers,omitempty"`
+
+	// Scim The SCIM group this group is mapped to (PUT /api/v1/groups/{name}/scim), or that created it
+	Scim *struct {
+		// Created SCIM created the group: it owns the group's name and description
+		Created     *bool   `json:"created,omitempty"`
+		DisplayName *string `json:"displayName,omitempty"`
+		ExternalId  *string `json:"externalId,omitempty"`
+		Provider    *string `json:"provider,omitempty"`
+	} `json:"scim,omitempty"`
+
+	// ScimMembers Members the SCIM group gives
+	ScimMembers *[]string `json:"scimMembers,omitempty"`
+	SsoMembers  *[]string `json:"ssoMembers,omitempty"`
 
 	// TokenDefaultLifetime Lifetime of members' keys created without an expiry; the largest of a user's groups wins over the global value, capped at the user's maximum
 	//
@@ -1623,6 +1653,21 @@ type RepositoryUsage struct {
 	TrashItems *int64 `json:"trashItems,omitempty"`
 }
 
+// SCIMToken defines model for SCIMToken.
+type SCIMToken struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty"`
+
+	// Hint First characters of the secret
+	Hint       *string    `json:"hint,omitempty"`
+	Id         *int       `json:"id,omitempty"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	Name       *string    `json:"name,omitempty"`
+
+	// Provider The OIDC or SAML provider whose users and groups the token manages
+	Provider *string `json:"provider,omitempty"`
+}
+
 // Setting defines model for Setting.
 type Setting struct {
 	// Config The value from the configuration file or environment
@@ -1646,7 +1691,10 @@ type Severity string
 // Token defines model for Token.
 type Token struct {
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt"`
+
+	// DisabledAt Set while SCIM has the owner disabled (active=false); the key is revoked if it stays disabled for auth.scim.revokeDisabledAfter
+	DisabledAt *time.Time `json:"disabledAt,omitempty"`
+	ExpiresAt  *time.Time `json:"expiresAt"`
 
 	// Hint First characters of the secret
 	Hint *string `json:"hint,omitempty"`
@@ -1731,6 +1779,23 @@ type User struct {
 	LastLoginAt   *time.Time `json:"lastLoginAt,omitempty"`
 	OwnerGroup    *string    `json:"ownerGroup,omitempty"`
 	PasswordSet   *bool      `json:"passwordSet,omitempty"`
+
+	// Scim Set for users SCIM provisioning manages (docs/how-to/scim.md)
+	Scim *struct {
+		// DeletedAt When SCIM deleted the user: keys and sessions were revoked and the account kept, disabled
+		DeletedAt *time.Time `json:"deletedAt,omitempty"`
+
+		// DisabledAt When SCIM set active=false; configuration as code does not enable the user again
+		DisabledAt *time.Time `json:"disabledAt,omitempty"`
+		ExternalId *string    `json:"externalId,omitempty"`
+
+		// InactiveRequestedAt When SCIM set active=false while an admin had the user disabled. Enabling the user applies SCIM's disable instead (audited as scim.user.inactive-applied, with a warning in the response), until SCIM sets active=true or an admin enables them again; the last enabled admin's enable stands (scim.user.inactive-overridden)
+		InactiveRequestedAt *time.Time `json:"inactiveRequestedAt,omitempty"`
+		Provider            *string    `json:"provider,omitempty"`
+
+		// UserName The SCIM userName as the identity provider sent it; a user SCIM created got its lowercase form as username, which a later userName change does not rename
+		UserName *string `json:"userName,omitempty"`
+	} `json:"scim,omitempty"`
 
 	// Source local, or the SSO provider (oidc:<name>, saml:<name>, github:<name>, ldap)
 	Source    *string    `json:"source,omitempty"`
@@ -2111,10 +2176,31 @@ type WebhookInput struct {
 // WebhookInputEvents defines model for WebhookInput.Events.
 type WebhookInputEvents string
 
+// CreatedSCIMToken defines model for CreatedSCIMToken.
+type CreatedSCIMToken struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty"`
+
+	// Hint First characters of the secret
+	Hint       *string    `json:"hint,omitempty"`
+	Id         *int       `json:"id,omitempty"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	Name       *string    `json:"name,omitempty"`
+
+	// Provider The OIDC or SAML provider whose users and groups the token manages
+	Provider *string `json:"provider,omitempty"`
+
+	// Secret syscim_..., for the identity provider's SCIM settings
+	Secret *string `json:"secret,omitempty"`
+}
+
 // CreatedToken defines model for CreatedToken.
 type CreatedToken struct {
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt"`
+
+	// DisabledAt Set while SCIM has the owner disabled (active=false); the key is revoked if it stays disabled for auth.scim.revokeDisabledAfter
+	DisabledAt *time.Time `json:"disabledAt,omitempty"`
+	ExpiresAt  *time.Time `json:"expiresAt"`
 
 	// Hint First characters of the secret
 	Hint *string `json:"hint,omitempty"`
@@ -2300,6 +2386,15 @@ type GetApiV1FormatsName200JSONResponseBodyFeatures string
 // GetApiV1FormatsName200JSONResponseBodyUploadKind defines model for GetApiV1FormatsName200JSONResponseBody.Upload.Kind.
 type GetApiV1FormatsName200JSONResponseBodyUploadKind string
 
+// PutApiV1GroupsNameScimJSONBody defines body for PutApiV1GroupsNameScim for application/json ContentType.
+type PutApiV1GroupsNameScimJSONBody struct {
+	// DisplayName The SCIM group's displayName, compared case-insensitively
+	DisplayName string `json:"displayName"`
+
+	// Provider An OIDC or SAML provider of the server
+	Provider string `json:"provider"`
+}
+
 // GetApiV1RepositoriesNameArtifactParams defines parameters for GetApiV1RepositoriesNameArtifact.
 type GetApiV1RepositoriesNameArtifactParams struct {
 	Path string `form:"path" json:"path"`
@@ -2473,6 +2568,13 @@ type GetApiV1RepositoriesNameWebhooksIdDeliveriesParams struct {
 	Before *int64 `form:"before,omitempty" json:"before,omitempty"`
 }
 
+// PostApiV1ScimTokensJSONBody defines body for PostApiV1ScimTokens for application/json ContentType.
+type PostApiV1ScimTokensJSONBody struct {
+	// Name A label; default: the provider's name
+	Name     *string `json:"name,omitempty"`
+	Provider string  `json:"provider"`
+}
+
 // GetApiV1SearchParams defines parameters for GetApiV1Search.
 type GetApiV1SearchParams struct {
 	// Q Text the path or package URL contains; required without a property filter
@@ -2556,6 +2658,9 @@ type PatchApiV1UsersNameJSONBody struct {
 	DisplayName *string `json:"displayName,omitempty"`
 	Email       *string `json:"email,omitempty"`
 }
+
+// PatchApiV1UsersName200JSONResponseBodyKind defines model for PatchApiV1UsersName200JSONResponseBody.Kind.
+type PatchApiV1UsersName200JSONResponseBodyKind string
 
 // PutApiV1UsersNamePasswordJSONBody defines body for PutApiV1UsersNamePassword for application/json ContentType.
 type PutApiV1UsersNamePasswordJSONBody struct {
@@ -2669,6 +2774,9 @@ type PostApiV1GroupsJSONRequestBody = Group
 // PutApiV1GroupsNameJSONRequestBody defines body for PutApiV1GroupsName for application/json ContentType.
 type PutApiV1GroupsNameJSONRequestBody = Group
 
+// PutApiV1GroupsNameScimJSONRequestBody defines body for PutApiV1GroupsNameScim for application/json ContentType.
+type PutApiV1GroupsNameScimJSONRequestBody PutApiV1GroupsNameScimJSONBody
+
 // PostApiV1PermissionsJSONRequestBody defines body for PostApiV1Permissions for application/json ContentType.
 type PostApiV1PermissionsJSONRequestBody = PermissionTarget
 
@@ -2704,6 +2812,9 @@ type PostApiV1RepositoriesNameWebhooksJSONRequestBody = WebhookInput
 
 // PutApiV1RepositoriesNameWebhooksIdJSONRequestBody defines body for PutApiV1RepositoriesNameWebhooksId for application/json ContentType.
 type PutApiV1RepositoriesNameWebhooksIdJSONRequestBody = WebhookInput
+
+// PostApiV1ScimTokensJSONRequestBody defines body for PostApiV1ScimTokens for application/json ContentType.
+type PostApiV1ScimTokensJSONRequestBody PostApiV1ScimTokensJSONBody
 
 // PostApiV1SystemApplyJSONRequestBody defines body for PostApiV1SystemApply for application/json ContentType.
 type PostApiV1SystemApplyJSONRequestBody = PostApiV1SystemApplyJSONBody
