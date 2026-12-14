@@ -790,8 +790,10 @@ const (
 // convergePath makes the replica's path what the home holds now: the home's current record, or none.
 func (s *Service) convergePath(ctx context.Context, c *client, row *replicaRow, path string, ev *Event,
 	pre *prefetched, signing *bool) error {
-	if replicaOnly(row.rp.Format)[path] {
-		return nil
+	if sealedFiles(row.rp.Format)[path] {
+		// An event for a sealed file, such as a signing key the home made after the backfill: the replica's own copy
+		// comes from the home's signing material. Until it is copied, the cursor holds.
+		return s.refreshSigningOnce(ctx, c, row, signing)
 	}
 	doc, err := c.record(ctx, row.homeRepo, row.homeUID, path)
 	if err != nil {
@@ -818,14 +820,7 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 		metrics.ReplicationApplied.WithLabelValues(res).Inc()
 	}()
 	if sealedFiles(row.rp.Format)[rec.Path] {
-		// A sealed file crosses sealed with the link key, and is sealed again here: its bytes differ from the home's.
-		if !*signing {
-			*signing = true
-			if err := s.refreshSigning(ctx, c, row, row.homeUID, row.feedID); err != nil {
-				return "", err
-			}
-		}
-		return resultUnchanged, nil
+		return resultUnchanged, s.refreshSigningOnce(ctx, c, row, signing)
 	}
 	local, err := s.artifacts.Get(ctx, row.repoID, rec.Path)
 	if errors.Is(err, artifact.ErrNotFound) {
@@ -1204,6 +1199,20 @@ func (s *Service) refreshSigning(ctx context.Context, c *client, row *replicaRow
 			return err
 		}
 	}
+	return nil
+}
+
+// refreshSigningOnce copies the home's signing material for a sealed file (refreshSigning), once per page of changes:
+// the material holds every sealed file of the repository. A sealed file crosses sealed with the link key, and is
+// sealed again here, so its bytes differ from the home's and it is never compared or fetched as an artifact.
+func (s *Service) refreshSigningOnce(ctx context.Context, c *client, row *replicaRow, done *bool) error {
+	if *done {
+		return nil
+	}
+	if err := s.refreshSigning(ctx, c, row, row.homeUID, row.feedID); err != nil {
+		return err
+	}
+	*done = true
 	return nil
 }
 

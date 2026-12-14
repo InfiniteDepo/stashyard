@@ -394,6 +394,44 @@ func TestReplicationPullSigning(t *testing.T) {
 	}
 }
 
+// TestReplicationPullKeyAfterBackfill: a signing key the home makes after the replica's backfill (an empty repository's
+// first index) reaches the replica through the feed, so its indexes stay byte for byte the home's.
+func TestReplicationPullKeyAfterBackfill(t *testing.T) {
+	home := cluster(t, 1)[0]
+	replica := replicaSite(t)
+	h, r := home.url, replica.url
+	repl := `"local":{"replication":{"enabled":true,"peers":["dr"]}}`
+	createRepo(t, h, `{"name":"apks","format":"apk","kind":"local","anonymousRead":true,`+repl+`}`)
+	createRepo(t, h, `{"name":"debs","format":"apt","kind":"local","anonymousRead":true,`+repl+`}`)
+	pairSites(t, h, r, "")
+	for n, f := range map[string]string{"apks": "apk", "debs": "apt"} {
+		createRepo(t, r, `{"name":"mirror-`+n+`","format":"`+f+`","kind":"local","anonymousRead":true,
+			"local":{"replica":{"peer":"home","repository":"`+n+`"}}}`)
+		waitUntil(t, n+" live", func() (bool, string) {
+			st := getReplica(t, r, "mirror-"+n)
+			return st.State == "live" && st.LastError == "", fmt.Sprintf("%+v", st)
+		})
+	}
+
+	pkg, _ := makeAPK("hello", "1.0-r0", "x86_64", "home")
+	mustDo(t, 201, "PUT", h+"/apk/apks/v3.20/main/hello.apk", string(pkg), admin)
+	mustDo(t, 201, "PUT", h+"/apt/debs/upload/stable/main/hello_1.0_amd64.deb",
+		string(makeDeb(t, "hello", "1.0", "amd64", "home")), admin)
+	for _, u := range [][2]string{
+		{"/apk/apks/keys/stashyard-apks.rsa.pub", "/apk/mirror-apks/keys/stashyard-apks.rsa.pub"},
+		{"/apk/apks/v3.20/main/x86_64/APKINDEX.tar.gz", "/apk/mirror-apks/v3.20/main/x86_64/APKINDEX.tar.gz"},
+		{"/apt/debs/key.asc", "/apt/mirror-debs/key.asc"},
+		{"/apt/debs/dists/stable/InRelease", "/apt/mirror-debs/dists/stable/InRelease"},
+	} {
+		mustDo(t, 200, "GET", h+u[0], "", nil)
+		waitUntil(t, u[1]+" identical", func() (bool, string) {
+			a, b := do(t, "GET", h+u[0], nil, nil), do(t, "GET", r+u[1], nil, nil)
+			return a.code == 200 && b.code == 200 && bytes.Equal(a.body, b.body),
+				fmt.Sprintf("home %d, replica %d %.300s", a.code, b.code, b.body)
+		})
+	}
+}
+
 // TestReplicationFeedChecks: the home refuses a snapshot or feed page of another feed (410 feed_changed), so a
 // backfill stops at once when the feed restarts, and a cursor whose last event's fingerprint differs from the event
 // it holds at that seq (410 cursor_mismatch), as after a restore that kept the server's identity.
