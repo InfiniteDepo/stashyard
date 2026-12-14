@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/config"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/rpm/rpmtest"
 	"github.com/infinitedepo/stashyard/internal/replication"
 )
@@ -548,6 +549,53 @@ func TestReplicaDownloadsRecordNothing(t *testing.T) {
 	if purl == nil {
 		t.Error("the home recorded no package URL")
 	}
+}
+
+// TestReplicaRefusesEveryWrite: a replica of each format refuses its uploads, publishes and pushes (formatWritePaths)
+// with 403 naming the home, even to an admin, and a build promotion into a replica is refused too.
+func TestReplicaRefusesEveryWrite(t *testing.T) {
+	n := clusterWith(t, 1, func(c *config.Config) {
+		c.Replication.PullInterval = time.Hour // nothing answers at the url
+	})[0]
+	a := n.url
+	link := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("l", 32)))
+	mustDo(t, 201, "PUT", a+"/api/v1/replication/peers/home", `{"url":"https://registry.example.org",
+		"key":"syr_`+strings.Repeat("A", 40)+`","linkKey":"`+link+`"}`, admin)
+	refused := func(what string, res resp) {
+		t.Helper()
+		if res.code != 403 || !strings.Contains(string(res.body), "replica") || !strings.Contains(string(res.body), "home") {
+			t.Errorf("%s = %d %.300s, want 403 naming the home", what, res.code, res.body)
+		}
+	}
+	for _, f := range format.All() {
+		name := "r-" + f.Name()
+		createRepo(t, a, `{"name":"`+name+`","format":"`+f.Name()+`","kind":"local",
+			"local":{"replica":{"peer":"home","repository":"`+f.Name()+`"}}}`)
+		writes, ok := formatWritePaths[f.Name()]
+		if !ok {
+			t.Errorf("format %s has no row in formatWritePaths", f.Name())
+		}
+		for _, w := range writes {
+			path := strings.ReplaceAll(w.path, "{r}", name)
+			refused(f.Name()+": "+w.method+" "+path, do(t, w.method, a+path, strings.NewReader(w.body), admin))
+		}
+	}
+	for _, need := range []string{"docker", "npm", "maven", "pypi"} {
+		if _, ok := format.Lookup(need); !ok {
+			t.Errorf("no %s format to check", need)
+		}
+	}
+
+	// A build promotion into a replica: refused, and nothing is copied.
+	createRepo(t, a, `{"name":"libs","format":"generic","kind":"local"}`)
+	mustDo(t, 201, "PUT", a+"/generic/libs/app/1/app.jar", "jar", admin)
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"1","close":true,
+		"artifacts":[{"repository":"libs","path":"app/1/app.jar"}]}`, admin)
+	for _, body := range []string{`{"target":"r-generic","status":"staged"}`, `{"target":"r-generic","status":"staged","mode":"move"}`} {
+		refused("promote "+body, do(t, "POST", a+"/api/v1/builds/app/1/promote", strings.NewReader(body), admin))
+	}
+	mustDo(t, 404, "GET", a+"/generic/r-generic/app/1/app.jar", "", admin)
+	mustDo(t, 200, "GET", a+"/generic/libs/app/1/app.jar", "", admin)
 }
 
 // TestReplicationFeedChecks: the home refuses a snapshot or feed page of another feed (410 feed_changed), so a
