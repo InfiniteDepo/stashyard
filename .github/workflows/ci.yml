@@ -33,7 +33,7 @@ jobs:
       - name: License headers
         run: ./scripts/check-license-headers.sh
       - name: Images pinned by digest (test/clients, test/live, workflows)
-        run: ./scripts/check-image-pins.sh
+        run: ./scripts/check-image-pins.sh && ./scripts/check-image-pins_test.sh
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
