@@ -282,6 +282,22 @@ func TestReplicationForcedPromotion(t *testing.T) {
 	}
 	mustDo(t, 400, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["a.txt"].ID), `{"resolution":"merge"}`, admin)
 
+	// Keeping the replica's version is measured against what the home holds there: refused while the replica has
+	// not compared the path with its home yet (as right after the demotion, before its first pull).
+	ctx := context.Background()
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE replication_divergence SET details = details - 'homeSeen' WHERE id = $1`,
+		byPath["x.txt"].ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := mustDo(t, 409, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["x.txt"].ID),
+		`{"resolution":"replica"}`, admin); !strings.Contains(string(res.body), "compared") {
+		t.Errorf("keeping a version before the home was compared: %s", res.body)
+	}
+	if _, err := home.app.Pool.Exec(ctx, `UPDATE replication_divergence SET details = details || '{"homeSeen": true}'
+		WHERE id = $1`, byPath["x.txt"].ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// Take the home's version of a.txt; keep the replica's x.txt and k.txt; discard y.txt's entry.
 	resolve := func(path, how string) {
 		mustDo(t, 200, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath[path].ID),

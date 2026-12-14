@@ -7,6 +7,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 // A replica refuses a home whose repository is at a lower epoch than it has seen: that home was superseded by the
@@ -24,5 +29,88 @@ func TestCheckEpochRefusesASupersededHome(t *testing.T) {
 	// The same epoch, not fenced, as seen before: nothing to record (no database needed).
 	if err := s.checkEpoch(context.Background(), row, RepositoryRef{Name: "files", Epoch: 3}); err != nil {
 		t.Fatalf("the same epoch: %v", err)
+	}
+}
+
+// replicaRepo creates a generic replica of repository files at peer hq.
+func (e *env) replicaRepo(name string) *repo.Repository {
+	e.t.Helper()
+	if _, err := e.svc.CreatePeer(ctx, PeerInput{Name: "hq", URL: "https://registry.example.org",
+		Key: "syr_" + strings.Repeat("a", 40)}, "test"); err != nil && !errors.Is(err, httpx.ErrConflict) {
+		e.t.Fatal(err)
+	}
+	r, err := e.repos.Create(ctx, &repo.Repository{Name: name, Format: "generic", Kind: repo.Local,
+		Local: &repo.LocalConfig{Replica: &repo.Replica{Peer: "hq", Repository: "files"}}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return r
+}
+
+// TestConvergeCheck: the puller's change to a path is refused in the transaction that would apply it when an
+// administrator kept the replica's version, or an unreplicated write parks the path; and the check holds the path's
+// lock, which a resolution of the path's divergence waits for. A resolution committed after the puller's first look
+// can therefore never be overwritten.
+func TestConvergeCheck(t *testing.T) {
+	e := newEnv(t)
+	r := e.replicaRepo("mirror")
+	kept := e.put(r, "kept.txt", "mine")
+	e.put(r, "parked.txt", "old home's")
+	if _, err := e.pool.Exec(ctx, `INSERT INTO replication_divergence (repository_id, path, reason, home_digest,
+			local_digest, resolved_at, resolved_by, resolution)
+		VALUES ($1, 'kept.txt', 'unreplicated', 'sha256:home', $2, now(), 'admin', 'replica'),
+			($1, 'parked.txt', 'unreplicated', NULL, NULL, NULL, NULL, NULL),
+			($1, 'locked.txt', 'held', NULL, NULL, NULL, NULL, NULL)`, r.ID, kept.Digest); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(path, homeDigest string) error {
+		_, err := e.arts.ApplyDelete(ctx, r.ID, path, 0, "test",
+			artifact.ApplyOptions{Check: e.svc.convergeCheck(r.ID, path, homeDigest)})
+		return err
+	}
+	if err := apply("kept.txt", "sha256:home"); !errors.Is(err, errPathKept) {
+		t.Errorf("converging a kept path: %v", err)
+	}
+	if err := apply("parked.txt", ""); !errors.Is(err, errPathParked) {
+		t.Errorf("converging a parked path: %v", err)
+	}
+	for _, p := range []string{"kept.txt", "parked.txt"} {
+		if _, err := e.arts.Get(ctx, r.ID, p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	// A kept version whose home changed since converges.
+	if err := apply("kept.txt", "sha256:newer"); err != nil {
+		t.Errorf("converging a kept path the home changed: %v", err)
+	}
+
+	// The path's lock orders a resolution with converging the path.
+	var id int64
+	if err := e.pool.QueryRow(ctx, `SELECT id FROM replication_divergence WHERE path = 'locked.txt'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := e.svc.convergeCheck(r.ID, "locked.txt", "")(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.svc.ResolveDivergence(ctx, id, ResolveDiscard, "admin", "192.0.2.1")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the resolution did not wait for the path's lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("resolve after the lock: %v", err)
 	}
 }

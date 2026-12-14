@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/db"
@@ -47,11 +48,61 @@ const divergenceCounts = `(SELECT count(*) FROM replication_divergence d
 	(SELECT count(DISTINCT d.path) FROM replication_divergence d WHERE d.repository_id = x.repository_id
 		AND d.resolution = 'replica' AND NOT d.details ? 'superseded')`
 
+// dbq is what kept and blocked query with: the pool, or a transaction.
+type dbq interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// Converging a path is refused in its transaction (convergeCheck) when:
+var (
+	// errPathKept: an administrator kept the replica's version, and the home still holds what it held then.
+	errPathKept = errors.New("the replica's version of the path is kept")
+	// errPathParked: an unreplicated write of the old home parks the path until it is resolved.
+	errPathParked = errors.New("the path is parked as divergence")
+)
+
+// lockPath takes, until tx ends, the lock that orders converging a replica's path with resolving its divergence.
+func lockPath(ctx context.Context, tx pgx.Tx, repoID int64, path string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(
+		hashtextextended('replication-path:' || $1::bigint::text || ':' || $2::text, 0))`, repoID, path)
+	return err
+}
+
+// convergeCheck is the check Apply and ApplyDelete run first in the transaction that converges path to what the
+// home holds (homeDigest, "" for none). Under the path's lock, which ResolveDivergence takes too, it refuses a path
+// whose replica version an administrator kept (errPathKept) or that an unreplicated write parks (errPathParked):
+// checked before the transaction only, a resolution committed in between would be lost.
+func (s *Service) convergeCheck(repoID int64, path, homeDigest string) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockPath(ctx, tx, repoID, path); err != nil {
+			return err
+		}
+		var local string
+		err := tx.QueryRow(ctx, `SELECT blob_digest FROM artifacts WHERE repository_id = $1 AND path = $2`,
+			repoID, path).Scan(&local)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if ok, err := kept(ctx, tx, repoID, path, homeDigest, local); err != nil {
+			return err
+		} else if ok {
+			return errPathKept
+		}
+		if ok, err := blocked(ctx, tx, repoID, path, homeDigest); err != nil {
+			return err
+		} else if ok {
+			return errPathParked
+		}
+		return nil
+	}
+}
+
 // kept reports whether an administrator kept the replica's version of path (holding localDigest, "" for none) while
 // the home holds homeDigest ("" for none): the path is then left as it is.
-func (s *Service) kept(ctx context.Context, repoID int64, path, homeDigest, localDigest string) (bool, error) {
+func kept(ctx context.Context, q dbq, repoID int64, path, homeDigest, localDigest string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM replication_divergence WHERE repository_id = $1
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM replication_divergence WHERE repository_id = $1
 			AND path = $2 AND resolution = 'replica' AND NOT details ? 'superseded'
 			AND home_digest IS NOT DISTINCT FROM nullif($3, '') AND local_digest IS NOT DISTINCT FROM nullif($4, ''))`,
 		repoID, path, homeDigest, localDigest).Scan(&ok)
@@ -60,9 +111,10 @@ func (s *Service) kept(ctx context.Context, repoID int64, path, homeDigest, loca
 
 // blocked reports whether path is parked by an open unreplicated entry (a write of an old home its successor never
 // had), recording what the home holds there now (homeDigest, "" for none), which keeping the replica's version
-// compares with later.
-func (s *Service) blocked(ctx context.Context, repoID int64, path, homeDigest string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE replication_divergence SET home_digest = nullif($3, '')
+// compares with later; homeSeen marks it as recorded ("" is the home holding nothing, not an unknown).
+func blocked(ctx context.Context, q dbq, repoID int64, path, homeDigest string) (bool, error) {
+	tag, err := q.Exec(ctx, `UPDATE replication_divergence SET home_digest = nullif($3, ''),
+			details = details || '{"homeSeen": true}'
 		WHERE repository_id = $1 AND path = $2 AND reason = $4 AND resolved_at IS NULL`,
 		repoID, path, homeDigest, DivergenceUnreplicated)
 	return tag.RowsAffected() > 0, err
@@ -127,17 +179,20 @@ type DivergenceEntry struct {
 	Kept bool `json:"kept"`
 	// CurrentDigest is what the replica holds at the path now ("" for nothing), on a single entry.
 	CurrentDigest *string `json:"currentDigest,omitempty"`
+	// homeSeen: the replica has recorded what the home holds at the path (HomeDigest) for an unreplicated entry.
+	homeSeen bool
 }
 
 const divergenceColumns = `d.id, r.name, d.path, d.reason, d.home_seq, coalesce(d.home_digest, ''),
 	coalesce(d.local_digest, ''), d.details, d.detected_at, d.resolved_at, coalesce(d.resolved_by, ''),
-	coalesce(d.resolution, ''), coalesce(d.resolution = 'replica' AND NOT d.details ? 'superseded', false)
+	coalesce(d.resolution, ''), coalesce(d.resolution = 'replica' AND NOT d.details ? 'superseded', false),
+	d.details ? 'homeSeen'
 	FROM replication_divergence d JOIN repositories r ON r.id = d.repository_id`
 
 func scanDivergence(row pgx.CollectableRow) (*DivergenceEntry, error) {
 	var e DivergenceEntry
 	err := row.Scan(&e.ID, &e.Repository, &e.Path, &e.Reason, &e.HomeSeq, &e.HomeDigest, &e.LocalDigest, &e.Details,
-		&e.DetectedAt, &e.ResolvedAt, &e.ResolvedBy, &e.Resolution, &e.Kept)
+		&e.DetectedAt, &e.ResolvedAt, &e.ResolvedBy, &e.Resolution, &e.Kept, &e.homeSeen)
 	if string(e.Details) == "{}" {
 		e.Details = nil
 	}
@@ -228,6 +283,22 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 		repoID  int64
 	)
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
+		// The path's lock first: it orders this with the puller converging the path, and with other resolutions of
+		// the path's entries.
+		var (
+			lockRepo     int64
+			lockPathName string
+		)
+		err := tx.QueryRow(ctx, `SELECT repository_id, path FROM replication_divergence WHERE id = $1`, id).
+			Scan(&lockRepo, &lockPathName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w divergence entry %d", ErrNotFound, id)
+		} else if err != nil {
+			return err
+		}
+		if err := lockPath(ctx, tx, lockRepo, lockPathName); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, "SELECT "+divergenceColumns+" WHERE d.id = $1 FOR UPDATE OF d", id)
 		if err != nil {
 			return err
@@ -278,6 +349,12 @@ func (s *Service) ResolveDivergence(ctx context.Context, id int64, resolution, a
 				repoID, e.Path, DivergenceRecheck, local, id)
 			return err
 		case ResolveReplica:
+			// Keeping the replica's version is measured against what the home holds: until the replica has compared
+			// the path with its home, that is not known, and the next change of the home would not be told apart.
+			if e.Reason == DivergenceUnreplicated && !e.homeSeen {
+				return fmt.Errorf("%w: the replica has not compared %s with its home yet; try again after its next "+
+					"pull (resume it if it is paused)", httpx.ErrConflict, e.Path)
+			}
 			// What the replica holds now, kept while the home holds what the entry last saw there.
 			_, err := tx.Exec(ctx, `UPDATE replication_divergence SET resolved_at = now(), resolved_by = $2,
 					resolution = 'replica', local_digest = nullif($3, '')

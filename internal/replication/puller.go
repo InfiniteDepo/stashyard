@@ -872,10 +872,11 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	if local != nil {
 		localDigest = local.Digest
 	}
-	if kept, err := s.kept(ctx, row.repoID, rec.Path, rec.Digest, localDigest); err != nil || kept {
+	// Checked again in the transaction that applies the change (convergeCheck).
+	if kept, err := kept(ctx, s.pool, row.repoID, rec.Path, rec.Digest, localDigest); err != nil || kept {
 		return resultKept, err
 	}
-	if blocked, err := s.blocked(ctx, row.repoID, rec.Path, rec.Digest); err != nil || blocked {
+	if blocked, err := blocked(ctx, s.pool, row.repoID, rec.Path, rec.Digest); err != nil || blocked {
 		return resultParked, err
 	}
 	if localHold {
@@ -902,8 +903,14 @@ func (s *Service) convergeRecord(ctx context.Context, c *client, row *replicaRow
 	_, _, err = s.artifacts.Apply(ctx, row.repoID, rec.Path, rec.Digest, u, artifact.Replicated{
 		ContentType: rec.ContentType, Metadata: rec.Metadata, Package: pkg, UploadedBy: rec.UploadedBy,
 		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, LegalHold: rec.LegalHold, Properties: rec.Properties,
-	}, artifact.ApplyOptions{ReleaseHold: true})
+	}, artifact.ApplyOptions{ReleaseHold: true, Check: s.convergeCheck(row.repoID, rec.Path, rec.Digest)})
 	switch {
+	case errors.Is(err, errPathKept):
+		return resultKept, nil
+	case errors.Is(err, errPathParked):
+		// Parked since the look above: record what the home holds, which the refused transaction did not.
+		_, err = blocked(ctx, s.pool, row.repoID, rec.Path, rec.Digest)
+		return resultParked, err
 	case errors.Is(err, artifact.ErrInRelease):
 		return resultParked, s.park(ctx, row, rec.Path, DivergenceInRelease, ev, rec.Digest, localDigest)
 	case errors.Is(err, artifact.ErrHeld):
@@ -932,15 +939,20 @@ func (s *Service) applyDelete(ctx context.Context, row *replicaRow, path string,
 	case err != nil:
 		return "", err
 	}
-	if kept, err := s.kept(ctx, row.repoID, path, "", local.Digest); err != nil || kept {
+	if kept, err := kept(ctx, s.pool, row.repoID, path, "", local.Digest); err != nil || kept {
 		return resultKept, err
 	}
-	if blocked, err := s.blocked(ctx, row.repoID, path, ""); err != nil || blocked {
+	if blocked, err := blocked(ctx, s.pool, row.repoID, path, ""); err != nil || blocked {
 		return resultParked, err
 	}
 	deleted, err := s.artifacts.ApplyDelete(ctx, row.repoID, path, s.opts.TrashRetention, "replication:"+row.peer.Name,
-		artifact.ApplyOptions{ReleaseHold: true})
+		artifact.ApplyOptions{ReleaseHold: true, Check: s.convergeCheck(row.repoID, path, "")})
 	switch {
+	case errors.Is(err, errPathKept):
+		return resultKept, nil
+	case errors.Is(err, errPathParked):
+		_, err = blocked(ctx, s.pool, row.repoID, path, "")
+		return resultParked, err
 	case errors.Is(err, artifact.ErrInRelease):
 		return resultParked, s.park(ctx, row, path, DivergenceInRelease, ev, "", "")
 	case errors.Is(err, artifact.ErrHeld):

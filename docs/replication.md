@@ -249,7 +249,8 @@ stashyard admin replication resolve 42 home|replica|discard
 - **replica** keeps the replica's version: the path is left as it is while the home holds what it held when the
   entry was resolved, and counted as *kept* (`-status kept`, the status's `keptPaths`,
   `stashyard_replication_kept_paths`). The next change of the path at the home converges it as usual. To make the
-  replica's version the home's for good, download it at the replica and upload it at the home.
+  replica's version the home's for good, download it at the replica and upload it at the home. For an `unreplicated` entry
+  it is refused (409) until the replica has compared the path with its new home (its next pull after the demotion).
 - **discard** closes the entry and changes nothing now: the path follows its home from the next change there, or
   the next reconcile.
 
