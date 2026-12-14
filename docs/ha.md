@@ -215,7 +215,17 @@ in each replica's status (`siteWarning`) and in `stashyard_replication_nodes_wit
 not refused or stopped: those two signals are the only sign of it.
 
 Fencing a home and promoting a replica ([Promotion](replication.md#promotion)) are refused the same way, naming the
-nodes, until every node supports them (the `replication-fence` feature).
+nodes, until every node supports them (the `replication-fence` feature). The check runs when they are asked for, so do not roll back
+to a release without that feature while promotion state is in use:
+
+- a node of an earlier release accepts writes to a fenced repository, which can then be lost when it is demoted
+  (check that `stashyard admin replication homes` shows no fenced repository);
+- its puller ignores what promotion parks or keeps, and converges `unreplicated` and kept paths to the home,
+  overwriting the old home's writes (check that `stashyard admin replication divergence -status open` lists no
+  `unreplicated` entry and `-status kept` lists nothing).
+
+Nodes of the earlier release cannot be refused from the new code, and the database schema keeps working for them
+(migrations only add), so these are checks to make before a rollback, not ones Stashyard makes.
 
 ### Upgrading to replication
 
