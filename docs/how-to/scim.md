@@ -61,15 +61,20 @@ auth:
 
 | SCIM | Stashyard |
 | --- | --- |
-| `userName` | the username, lowercased (matched case-insensitively) |
+| `userName` | the username of a user SCIM creates, lowercased; matched case-insensitively (see below). A later change of `userName` is matched from then on, but does not rename the user |
 | `displayName`, or `name.formatted`, or `name.givenName` + `name.familyName` | display name |
 | the primary email (else the `work` one, else the first) | email |
 | `active` | disabled, with the user's API keys (see below) |
-| `externalId` | kept and returned; not used for matching |
+| `externalId` | kept and returned; matched with an existing user's external id and a sign-in's immutable ids (see below) |
 | group `displayName` | the group's SCIM name; the group name of a group SCIM creates |
 | group `members` | the group's SCIM members |
 
 Other attributes (titles, addresses, phone numbers, the enterprise extension, passwords) are accepted and ignored.
+
+A username never changes once the user exists: it names the user in the audit log, in what they uploaded and in
+permission grants, and other servers restored from configuration as code know them by it. When the provider changes
+a user's `userName` (a name change, say), Stashyard matches the user by the new `userName` and updates their
+display name and email, and the username stays. An admin who wants the new name can create a new account.
 Usernames are 1-256 characters of `a-z`, `0-9`, `.`, `_`, `@`, `+` and `-`, starting with a letter or digit, so
 email-style user names such as `ada.lovelace+ops@example.com` work as they are.
 
@@ -87,8 +92,9 @@ without a path whose value is an object, `members[value eq "<id>"]` paths, `emai
 When the provider creates a user that already exists under its provider (someone who signed in before SCIM was set
 up), Stashyard adopts that account rather than creating another: their keys, permissions and history stay. The
 match is case-insensitive, on the user's name at their last sign-in (see below), their external id or their
-username; an `externalId` equal to their external id (their OIDC `sub` or SAML NameID) matches them too. A `userName` that matches two accounts, such as two accounts whose ids differ only by case, is refused
-with `409` and a message naming them; an admin must merge or delete the extra account first. A `userName` whose
+username; an `externalId` equal to their external id (their OIDC `sub` or SAML NameID) matches them too. A
+`userName` that matches two accounts, such as two accounts whose ids differ only by case, is refused with `409` and
+a message naming them; an admin must merge or delete the extra account first. A `userName` whose
 lowercase form is the username of a local user or of another provider's user is refused with `409` too: SCIM never
 takes over an account of another source.
 

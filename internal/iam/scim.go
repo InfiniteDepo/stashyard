@@ -196,7 +196,8 @@ func (sc SCIMScope) membership() string { return SCIMSource(sc.Provider) }
 
 // SCIMUser is a SCIM User resource's attributes as Stashyard keeps them.
 type SCIMUser struct {
-	// UserName is matched case-insensitively and, lowercased, becomes the username of a user SCIM creates.
+	// UserName is matched case-insensitively and, lowercased, becomes the username of a user SCIM creates. A later
+	// change does not rename the user.
 	UserName    string
 	ExternalID  string
 	DisplayName string
@@ -542,7 +543,8 @@ func (s *Store) SCIMListUsers(ctx context.Context, sc SCIMScope, conds []SCIMCon
 }
 
 // SCIMReplaceUser serves a SCIM PUT of a user the provider manages. A new userName must not match another user of
-// the provider; a user whose username is their userName is renamed with it.
+// the provider. It changes the name the user is matched by, never their username: that names them in the audit
+// log, in what they uploaded and in grants.
 func (s *Store) SCIMReplaceUser(ctx context.Context, sc SCIMScope, id int64, in SCIMUser) (*SCIMResult, error) {
 	return s.SCIMPatchUser(ctx, sc, id, func(*User) (SCIMUser, error) { return in, nil })
 }
@@ -573,8 +575,7 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 		if err != nil {
 			return err
 		}
-		username, oldKey := cur.Username, cur.idpUserName
-		if key != oldKey {
+		if key != cur.idpUserName {
 			var other string
 			err := tx.QueryRow(ctx, `SELECT username FROM users WHERE kind = 'user' AND source = $1 AND id <> $2
 				AND (idp_user_name = $3 OR lower(external_id) = $3 OR username = $3) LIMIT 1`, sc.Source, id, key).Scan(&other)
@@ -583,15 +584,6 @@ func (s *Store) SCIMPatchUser(ctx context.Context, sc SCIMScope, id int64, patch
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
-			}
-			if username == oldKey {
-				_, err := tx.Exec(ctx, "UPDATE users SET username = $2 WHERE id = $1", id, key)
-				if isUniqueViolation(err) {
-					return scimConflict("the username %q is taken by another account", key)
-				}
-				if err != nil {
-					return err
-				}
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE users SET scim_user_name = $2, scim_external_id = nullif($3, ''), idp_user_name = $4,

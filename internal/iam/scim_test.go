@@ -490,6 +490,37 @@ func TestUpdateUserAfterSCIMDisable(t *testing.T) {
 	}
 }
 
+// TestSCIMUserNameChange: a new userName changes what the user is matched and filtered by, their display name and
+// email; never their username.
+func TestSCIMUserNameChange(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	res, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "jo.old@example.com"})
+	if err != nil || res.User.Username != "jo.old@example.com" {
+		t.Fatalf("create: %+v %v", res, err)
+	}
+	r, err := s.SCIMReplaceUser(ctx, entra, res.User.ID, iam.SCIMUser{UserName: "Jo.New@example.com", DisplayName: "Jo New",
+		Email: "jo.new@example.com"})
+	if err != nil || r.User.Username != "jo.old@example.com" || r.User.SCIM.UserName != "Jo.New@example.com" ||
+		r.User.DisplayName != "Jo New" || r.User.Email != "jo.new@example.com" {
+		t.Fatalf("userName change: %+v %+v %v", r.User, r.User.SCIM, err)
+	}
+	got, total, err := s.SCIMListUsers(ctx, entra, []iam.SCIMCond{{Attr: "username", Value: "jo.new@EXAMPLE.com"}}, 1, 10)
+	if err != nil || total != 1 || got[0].ID != res.User.ID {
+		t.Errorf("filter by the new userName: %v %d %v", got, total, err)
+	}
+	// The user's first sign-in, under the new name, binds them.
+	u, err := s.UpsertExternalUser(ctx, iam.ExternalIdentity{Source: "saml:entra", ExternalID: "jo.new@example.com",
+		Username: "jo.new@example.com", UserNameKey: "jo.new@example.com"})
+	if err != nil || u.ID != res.User.ID || u.Username != "jo.old@example.com" {
+		t.Errorf("sign-in under the new name: %+v %v", u, err)
+	}
+	// A POST of the new name is the same user.
+	if _, err := s.SCIMCreateUser(ctx, entra, iam.SCIMUser{UserName: "jo.new@example.com"}); err == nil {
+		t.Error("a second user for the new userName")
+	}
+}
+
 // TestSCIMCaseDuplicates: two existing users of the provider whose ids differ only by case make a SCIM POST of that
 // name a 409 that says so; neither is adopted.
 func TestSCIMCaseDuplicates(t *testing.T) {

@@ -29,7 +29,8 @@ group says nothing about whether it is that group.
 - **A token is bound to one OIDC or SAML provider.** Its users get that provider's source (`oidc:<name>` or
   `saml:<name>`), so a SCIM user and the same person's sign-in are one account. A token sees and changes only its
   provider's users and groups.
-- **Matching.** `userName` is lowercased into the username and matched case-insensitively against the provider's
+- **Matching.** `userName` is lowercased into the username of a user SCIM creates (a later change of `userName`
+  changes what the user is matched by, never the username) and matched case-insensitively against the provider's
   existing users: their name at the last sign-in, external id or username. One match is adopted; two (accounts
   that differ only by case) are a `409` naming them; an account of another source is never taken over. At first
   sign-in, a user SCIM created is found by an `externalId` equal to an immutable id of the sign-in (OIDC `sub` or
