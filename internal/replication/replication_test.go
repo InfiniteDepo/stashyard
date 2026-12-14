@@ -1374,3 +1374,38 @@ func TestKeyRefusals(t *testing.T) {
 		}
 	}
 }
+
+// After a repository is deleted, a peer reads only its remaining rows that name it: rows written before the peer
+// was granted the repository stay out of its reach.
+func TestDeletedRepositoryRowsByPeer(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	dr := e.key("dr")
+	e.follow(dr, "libs")
+	e.put(r, "before.txt", "1") // not sequenced yet: it gets a seq above the late peer's cursor
+	r.Local.Replication.Peers = []string{"dr", "late"}
+	if _, err := e.repos.Update(ctx, "libs", r); err != nil {
+		t.Fatal(err)
+	}
+	late := e.key("late")
+	from := e.follow(late, "libs")
+	e.put(r, "after.txt", "2")
+	if err := e.repos.Delete(ctx, "libs"); err != nil {
+		t.Fatal(err)
+	}
+	e.sequence()
+	paths := func(key string, after int64) []string {
+		evs, _ := e.readAll(key, "libs", after, "")
+		var out []string
+		for _, ev := range evs {
+			out = append(out, ev.Type+" "+ev.Path)
+		}
+		return out
+	}
+	if got, want := paths(late, from), []string{"repository.update ", "artifact.put after.txt", "repository.delete "}; !slices.Equal(got, want) {
+		t.Errorf("the late peer read %v, want %v (not before.txt, written before it was granted)", got, want)
+	}
+	if got := paths(dr, 0); !slices.Contains(got, "artifact.put before.txt") || !slices.Contains(got, "repository.delete ") {
+		t.Errorf("dr read %v, want every row", got)
+	}
+}

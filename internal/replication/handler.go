@@ -534,9 +534,12 @@ func (s *Service) feed(w http.ResponseWriter, r *http.Request, c *call) {
 		if after > st.Head || !hasCursor || after < floor {
 			return nil
 		}
+		// A deleted repository's rows go only to the peers they name: those it granted when each was written.
 		rows, err := tx.Query(r.Context(), `SELECT seq, type, path, coalesce(digest, ''), size, created_at
-			FROM replication_feed WHERE repository_uid = $1 AND seq > $2 AND seq <= $3 ORDER BY seq LIMIT $4`,
-			g.UID, after, st.Head, limit+1)
+			FROM replication_feed WHERE repository_uid = $1 AND seq > $2 AND seq <= $3
+			  AND (NOT $5 OR $6 = ANY (peers))
+			ORDER BY seq LIMIT $4`,
+			g.UID, after, st.Head, limit+1, g.Deleted, c.key.Peer)
 		if err != nil {
 			return err
 		}
