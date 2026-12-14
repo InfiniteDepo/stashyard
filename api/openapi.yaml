@@ -1842,9 +1842,13 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
     delete:
       summary: Release an artifact's legal hold (manage on its path)
+      description: >-
+        At a replica, only a hold placed at the replica can be released here; a hold its home placed is the home's
+        to release (409).
       responses:
         "200": {description: The artifact, content: {application/json: {schema: {$ref: "#/components/schemas/Artifact"}}}}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/properties:
     parameters:
       - {name: name, in: path, required: true, schema: {type: string}}

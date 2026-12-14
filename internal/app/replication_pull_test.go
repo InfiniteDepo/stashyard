@@ -256,6 +256,23 @@ func TestReplicationPull(t *testing.T) {
 	mustDo(t, 200, "POST", r+"/api/v1/replication/replicas/mirror/retry", "", admin)
 	waitBody(t, r+"/generic/mirror/a.txt", 200, "v3 a.txt")
 
+	// A hold the home placed is the home's: the replica holds the artifact too, and cannot release it.
+	mustDo(t, 200, "PUT", h+"/api/v1/repositories/files/legal-hold?path=e.txt", "", admin)
+	held := func() bool {
+		var a struct{ LegalHold bool }
+		mustDo(t, 200, "GET", r+"/api/v1/repositories/mirror/artifact?path=e.txt", "", admin).json(t, &a)
+		return a.LegalHold
+	}
+	waitUntil(t, "the home's hold copied", func() (bool, string) { return held(), "not held" })
+	if res := mustDo(t, 409, "DELETE", r+"/api/v1/repositories/mirror/legal-hold?path=e.txt", "", admin); !strings.Contains(string(res.body), "home") {
+		t.Errorf("releasing the home's hold at the replica: %s", res.body)
+	}
+	if !held() {
+		t.Error("the replica released the home's hold")
+	}
+	mustDo(t, 200, "DELETE", h+"/api/v1/repositories/files/legal-hold?path=e.txt", "", admin)
+	waitUntil(t, "the home's release copied", func() (bool, string) { return !held(), "held" })
+
 	// Content that does not match the digest the home named is never stored: it is parked and counted.
 	corrupt.Store(true)
 	mustDo(t, 201, "PUT", h+"/generic/files/f.txt", "v1 f.txt", admin)

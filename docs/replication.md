@@ -126,8 +126,12 @@ into an ordinary repository needs promotion, which a later release adds.
 A legal hold placed at a replica is the replica's own. While it is in place, the home's changes to that path
 (overwrites, deletions, a released hold) are not applied: each is listed as divergence (`held`), and the feed goes
 on past it. When the hold is released the replica applies the home's current state of the path on its next retry
-(`stashyard admin replication retry <repository>`, or by itself within a minute). Holds placed at the home
-replicate like any other change.
+(`stashyard admin replication retry <repository>`, or by itself within a minute). The replica checks for its own
+hold as it applies each change, so a hold placed while a change is being applied is never lost.
+
+Holds placed at the home replicate like any other change, and only the home releases them: releasing one at the
+replica is refused with `409`. A hold placed at the replica on an artifact the home holds too is the replica's as
+well, and releasing it there leaves the home's hold in place, restored at the next retry.
 
 ### Status and actions
 
