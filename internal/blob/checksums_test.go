@@ -10,12 +10,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/metrics"
+	"github.com/infinitedepo/stashyard/internal/storage"
 )
 
 func sums(b []byte) blob.Checksums {
@@ -123,8 +127,8 @@ func TestBackfillChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Filled != 6 || st.Errors != 1 || st.Missing != 1 || !st.Done {
-		t.Fatalf("stats = %+v, want 6 filled, 1 error, 1 missing, done", st)
+	if st.Filled != 6 || st.Unreadable != 1 || st.Missing != 1 || !st.Done || st.Pending != 2 {
+		t.Fatalf("stats = %+v, want 6 filled, 1 unreadable, 1 missing, done, 2 pending", st)
 	}
 	for _, c := range append(contents, empty) {
 		got, err := s.Checksums(ctx, digest(c))
@@ -140,14 +144,193 @@ func TestBackfillChecksums(t *testing.T) {
 			t.Errorf("%q: checksums = %+v, want none", c, got)
 		}
 	}
+	failures := map[string]string{}
+	rows, _ := pool.Query(ctx, "SELECT digest, reason FROM blob_checksum_failures")
+	for rows.Next() {
+		var dg, reason string
+		if err := rows.Scan(&dg, &reason); err != nil {
+			t.Fatal(err)
+		}
+		failures[dg] = reason
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{digest(corrupt): "unreadable", digest(gone): "missing"}; fmt.Sprint(failures) != fmt.Sprint(want) {
+		t.Fatalf("failures = %v, want %v", failures, want)
+	}
 
-	// A later run finds only the unreadable ones and fills nothing.
+	if g := pendingGauge(t, pool); g != 2 {
+		t.Errorf("stashyard_blob_checksums_pending = %v, want 2", g)
+	}
+
+	// A later run skips the blobs that failed: it reads nothing.
 	st, err = s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Filled != 0 || !st.Done {
-		t.Fatalf("second run = %+v, want nothing filled, done", st)
+	if st.Filled != 0 || st.Unreadable != 0 || st.Missing != 0 || !st.Done {
+		t.Fatalf("second run = %+v, want nothing visited, done", st)
+	}
+}
+
+// pendingGauge is the value of stashyard_blob_checksums_pending that a metrics collector reads, or -1 without one.
+func pendingGauge(t *testing.T, pool *pgxpool.Pool) float64 {
+	t.Helper()
+	c := metrics.NewCollector(pool, discard)
+	c.Refresh(context.Background())
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c)
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fams {
+		if f.GetName() == "stashyard_blob_checksums_pending" {
+			return f.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+	return -1
+}
+
+func TestBackfillChecksumsRetriesFailures(t *testing.T) {
+	s, pool, d := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	c := []byte("restored later")
+	put(t, s, pool, repo, "f", c)
+	clearChecksums(t, pool, digest(c))
+	if err := d.Delete(ctx, blob.Key(digest(c))); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Missing != 1 {
+		t.Fatalf("first run = %+v, %v; want 1 missing", st, err)
+	}
+	// The object comes back (restored from a backup); within the retry interval the blob is still skipped.
+	if _, err := d.Put(ctx, blob.Key(digest(c)), bytes.NewReader(c)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Filled != 0 || st.Missing != 0 {
+		t.Fatalf("run within the retry interval = %+v, %v; want nothing visited", st, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_failures SET failed_at = now() - interval '8 days'"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || st.Filled != 0 || !st.Done {
+		t.Fatalf("run resting after a finished pass = %+v, %v; want nothing filled, done", st, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_state SET done_at = now() - interval '8 days'"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard)
+	if err != nil || st.Filled != 1 {
+		t.Fatalf("run after the retry interval = %+v, %v; want 1 filled", st, err)
+	}
+	if got, _ := s.Checksums(ctx, digest(c)); got != sums(c) {
+		t.Fatalf("checksums = %+v, want %+v", got, sums(c))
+	}
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM blob_checksum_failures").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d failures left (%v), want the filled blob's removed", n, err)
+	}
+}
+
+// After a pass that found nothing left, runs rest: they do not walk every blob again until the rescan is due.
+func TestBackfillChecksumsRestsAfterPass(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard); err != nil || !st.Done {
+		t.Fatalf("first pass = %+v, %v; want done", st, err)
+	}
+	// A node of the earlier release stores a blob without checksums.
+	c := []byte("written by an older node")
+	put(t, s, pool, repo, "f", c)
+	clearChecksums(t, pool, digest(c))
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{Rescan: time.Hour}, discard); err != nil || st.Filled != 0 || !st.Done {
+		t.Fatalf("run within the rescan interval = %+v, %v; want nothing filled, done", st, err)
+	}
+	if st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{Rescan: time.Nanosecond}, discard); err != nil || st.Filled != 1 || !st.Done {
+		t.Fatalf("run after the rescan interval = %+v, %v; want 1 filled, done", st, err)
+	}
+}
+
+// badAheadOfGood stores five blobs whose objects are corrupt and, after them in digest order, one good blob, all
+// without checksums, and returns the good one.
+func badAheadOfGood(t *testing.T, s *blob.Store, pool *pgxpool.Pool, d storage.Driver) []byte {
+	t.Helper()
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	var contents [][]byte
+	for i := range 6 {
+		contents = append(contents, []byte(fmt.Sprintf("ordered %d", i)))
+	}
+	sort.Slice(contents, func(i, j int) bool { return digest(contents[i]) < digest(contents[j]) })
+	for i, c := range contents {
+		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
+		clearChecksums(t, pool, digest(c))
+		if i < 5 {
+			if _, err := d.Put(ctx, blob.Key(digest(c)), bytes.NewReader([]byte("not the content"))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return contents[5]
+}
+
+// Runs that each read only a few blobs get past blobs that cannot be read: by the skip of recorded failures, and by
+// the cursor when failures are retried at once.
+func TestBackfillChecksumsProgressPastFailures(t *testing.T) {
+	for _, retry := range []time.Duration{0, time.Nanosecond} {
+		t.Run(fmt.Sprint("retry ", retry), func(t *testing.T) {
+			s, pool, d := setup(t)
+			ctx := context.Background()
+			good := badAheadOfGood(t, s, pool, d)
+			var filled []int
+			for range 3 {
+				st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{MaxBlobs: 2, BatchSize: 1, Retry: retry}, discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				filled = append(filled, st.Filled)
+			}
+			if fmt.Sprint(filled) != "[0 0 1]" {
+				t.Fatalf("filled per run = %v, want [0 0 1]", filled)
+			}
+			if got, _ := s.Checksums(ctx, digest(good)); got != sums(good) {
+				t.Fatalf("good blob: checksums = %+v, want %+v", got, sums(good))
+			}
+		})
+	}
+}
+
+// A run starting from a saved cursor wraps around to the blobs before it.
+func TestBackfillChecksumsWrapsAround(t *testing.T) {
+	s, pool, _ := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	var contents [][]byte
+	for i := range 3 {
+		c := []byte(fmt.Sprintf("wrap %d", i))
+		contents = append(contents, c)
+		put(t, s, pool, repo, fmt.Sprintf("f%d", i), c)
+		clearChecksums(t, pool, digest(c))
+	}
+	if _, err := pool.Exec(ctx, "UPDATE blob_checksum_state SET cursor = 'sha256:8'"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{}, discard)
+	if err != nil || st.Filled != 3 || !st.Done {
+		t.Fatalf("stats = %+v, %v; want 3 filled, done", st, err)
+	}
+	for _, c := range contents {
+		if got, _ := s.Checksums(ctx, digest(c)); got != sums(c) {
+			t.Errorf("%q: checksums = %+v, want %+v", c, got, sums(c))
+		}
+	}
+	var cursor string
+	if err := pool.QueryRow(ctx, "SELECT cursor FROM blob_checksum_state").Scan(&cursor); err != nil || cursor != "" {
+		t.Fatalf("cursor after a finished pass = %q (%v), want it reset", cursor, err)
 	}
 }
 
@@ -196,6 +379,29 @@ func TestBackfillChecksumsPaced(t *testing.T) {
 	}
 	if took := time.Since(start); took < 250*time.Millisecond {
 		t.Fatalf("300 bytes at 1000 B/s took %s, want at least 0.3 s", took)
+	}
+}
+
+// Probing for an object that is gone counts against the rate too: a store of lost objects is not hammered.
+func TestBackfillChecksumsPacesMissing(t *testing.T) {
+	s, pool, d := setup(t)
+	ctx := context.Background()
+	repo := addRepo(t, pool)
+	for i := range 3 {
+		c := bytes.Repeat([]byte{byte('a' + i)}, 200)
+		put(t, s, pool, repo, fmt.Sprint(i), c)
+		clearChecksums(t, pool, digest(c))
+		if err := d.Delete(ctx, blob.Key(digest(c))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	st, err := s.BackfillChecksums(ctx, blob.BackfillOptions{BytesPerSecond: 1000}, discard)
+	if err != nil || st.Missing != 3 {
+		t.Fatalf("stats = %+v, %v; want 3 missing", st, err)
+	}
+	if took := time.Since(start); took < 500*time.Millisecond {
+		t.Fatalf("3 probes of 200-byte blobs at 1000 B/s took %s, want at least 0.6 s", took)
 	}
 }
 

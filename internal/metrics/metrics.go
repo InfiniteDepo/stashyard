@@ -247,6 +247,17 @@ var (
 		Namespace: namespace, Name: "replication_link_key_failures_total",
 		Help: "Times the puller on this node could not open a home's signing material with the link key it holds for the peer (none, or not the home's), by peer.",
 	}, []string{"peer"})
+	// BlobChecksumsFilled counts blobs the blob.checksums job gave a SHA-1 and MD5 on this node (ADR 0020).
+	BlobChecksumsFilled = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Name: "blob_checksums_filled_total",
+		Help: "Blobs stored before checksums were recorded at ingest that the blob.checksums job on this node gave a SHA-1 and MD5.",
+	})
+	// BlobChecksumsFailed counts blobs the blob.checksums job could not read, by reason; each is skipped until the
+	// retry interval has passed.
+	BlobChecksumsFailed = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "blob_checksums_failed_total",
+		Help: "Blobs the blob.checksums job on this node could not read, by reason (missing: no object; unreadable: a read error or content not matching its digest).",
+	}, []string{"reason"})
 	// QuotaRefusals counts uploads refused by a repository's hard quota (docs/how-to/storage-quotas.md).
 	QuotaRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "quota_refusals_total",
@@ -301,5 +312,6 @@ var all = []prometheus.Collector{
 	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned,
 	ReplicationFeedRestarts, ReplicationIdentityUnverified, ReplicationApplied, ReplicationReceivedBytes,
 	ReplicationDigestMismatch, ReplicationResyncs, ReplicationLinkKeyFailures, QuotaRefusals, QuotaWarnings,
+	BlobChecksumsFilled, BlobChecksumsFailed,
 	db.Retries, db.PoolResets,
 }

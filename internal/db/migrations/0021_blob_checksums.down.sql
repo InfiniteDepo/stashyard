@@ -1,4 +1,4 @@
 -- SPDX-License-Identifier: Apache-2.0
-DROP INDEX blobs_md5;
-DROP INDEX blobs_sha1;
+DROP TABLE blob_checksum_failures;
+DROP TABLE blob_checksum_state;
 ALTER TABLE blobs DROP COLUMN md5, DROP COLUMN sha1;

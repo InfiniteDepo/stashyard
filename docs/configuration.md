@@ -122,6 +122,12 @@ gc:
   interval: 1h                    # STASHYARD_GC_INTERVAL
   grace: 24h                      # STASHYARD_GC_GRACE: minimum age of an unreferenced blob before deletion
   uploadGrace: 24h                # STASHYARD_GC_UPLOAD_GRACE: age at which an unfinished upload is abandoned
+blob:
+  checksums:                      # SHA-1 and MD5 of blobs stored before migration 21 (see "Blob checksums")
+    enabled: true                 # STASHYARD_BLOB_CHECKSUMS_ENABLED: false: such blobs get none until uploaded again
+    bytesPerSecond: 32MiB         # STASHYARD_BLOB_CHECKSUMS_BYTES_PER_SECOND: read rate from the store, cluster-wide (at least 1MiB)
+    interval: 6h                  # STASHYARD_BLOB_CHECKSUMS_INTERVAL: between scheduled runs (at least 1m)
+    budget: 10m                   # STASHYARD_BLOB_CHECKSUMS_BUDGET: longest run; an unfinished run continues a minute later
 cleanup:
   enabled: true                   # STASHYARD_CLEANUP_ENABLED: false pauses scheduled cleanup runs (docs/cleanup.md)
 jobs:
@@ -737,6 +743,33 @@ an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The c
 
 Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
 `stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
+
+## Blob checksums
+
+Stashyard records the SHA-1 and MD5 of every blob as it is uploaded, next to its sha256, and shows them in the
+artifact details (`sha1`, `md5`); clients of the [Artifactory-compatible API](adr/0020-artifactory-api.md) compare
+them. Blobs stored by a release before migration 21 have none. The `blob.checksums` job gives them theirs, by
+reading each such blob once, in full, from the object store:
+
+- **What it reads:** every blob stored before the upgrade, once: in effect the **whole store**. With S3 or Azure
+  Blob storage, that is one or more GET requests per blob and every stored byte transferred, billed as requests
+  and, unless the nodes run in the same region as the bucket or container, as data transfer (egress). Plan for it
+  before upgrading a large store, or turn the job off.
+- **How long:** reads are capped at `bytesPerSecond` across the cluster (one run at a time). At the default 32 MiB/s
+  that is about 38 days per 100 TiB stored (35 days per 100 TB), and about a tenth longer with the minute's pause
+  between runs of `budget`; 1 TiB takes about 9 hours. Raise the rate for a quicker backfill if the store and the
+  network can spare it; lower it if downloads slow down while it runs. Opening a blob counts as 64 KiB against
+  the rate, so a store of small or missing objects is not flooded with requests either.
+- **Progress:** each run continues where the last one stopped, and the job keeps running every minute until it
+  has gone round every blob. Then its runs (every `interval`) do nothing for 7 days, after which one pass walks the
+  blob table again (in the database, about half a second per million blobs) for blobs that nodes of the earlier
+  release stored meanwhile and for failed blobs due for a retry.
+  `stashyard_blob_checksums_pending` estimates the blobs left ([Observability](observability.md)).
+- **Failures:** a blob whose object is missing, cannot be read, or does not match its sha256 gets no checksums. It
+  is recorded and skipped for 7 days, then tried again; `stashyard_blob_checksums_failed_total{reason}` counts
+  them. A missing or corrupt object is worth investigating whatever the job does.
+- **Turned off** (`enabled: false`), blobs from before the upgrade show no `sha1` or `md5` until the same content
+  is uploaded again; everything else works as before.
 
 ## Export targets
 
