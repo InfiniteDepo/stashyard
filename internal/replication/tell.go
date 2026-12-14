@@ -92,7 +92,10 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 	ctx, cancel := bg(r.Context())
 	defer cancel()
 	peer := c.key.Peer
-	var code, msg string
+	var (
+		code, msg string
+		cancelled bool // a pending promotion was cancelled (not: there was nothing to cancel)
+	)
 	err := db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
 			fenced              bool
@@ -108,7 +111,7 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 			Scan(&fenced, &own, &superseded, &pending, &pendingPeer, &fencedFor); err != nil {
 			return err
 		}
-		code, msg = CodePromotionRefused, ""
+		code, msg, cancelled = CodePromotionRefused, "", false
 		refuse := func(format string, args ...any) error {
 			msg = fmt.Sprintf(format, args...)
 			return nil
@@ -155,11 +158,16 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 			switch {
 			case superseded != nil && *superseded >= epoch:
 				return refuse("the promotion at epoch %d was confirmed here: it cannot be cancelled", epoch)
-			case pending != nil && *pending == epoch && pendingPeer == peer:
+			case pending != nil && pendingPeer != peer:
+				// Only the peer whose promotion is pending can cancel it; another peer has nothing to cancel here.
+				return refuse("the promotion pending here is peer %s's, not peer %s's: it can be cancelled only by "+
+					"that peer, or here by an administrator", pendingPeer, peer)
+			case pending != nil && *pending == epoch:
 				if _, err := tx.Exec(ctx, `UPDATE repositories SET replication_pending_epoch = NULL,
 					replication_pending_peer = NULL, replication_pending_at = NULL WHERE id = $1`, g.ID); err != nil {
 					return err
 				}
+				cancelled = true
 			}
 			code = CodePromotionCancelled
 		}
@@ -172,6 +180,9 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 	details := map[string]any{"epoch": g.Epoch, "peerEpoch": epoch, "promotion": op}
 	if msg != "" {
 		details["refused"] = msg
+	}
+	if code == CodePromotionCancelled && !cancelled {
+		details["nothingToCancel"] = true
 	}
 	action := map[string]string{tellPending: "replication.promotion.pending", tellConfirm: "replication.epoch.superseded",
 		tellCancel: "replication.promotion.cancel"}[op]
@@ -189,10 +200,14 @@ func (s *Service) receiveTell(w http.ResponseWriter, r *http.Request, c *call, g
 			"peerEpoch", epoch)
 		s.superseded(w, c, g, epoch)
 	case CodePromotionCancelled:
-		s.log.Info("replication: a peer cancelled its promotion of this repository", "repository", g.Name,
-			"peer", peer, "epoch", epoch)
-		s.fail(w, c, http.StatusConflict, code, fmt.Sprintf("no promotion of peer %s at epoch %d is pending here", peer,
-			epoch))
+		answer := fmt.Sprintf("cancelled: no promotion of peer %s at epoch %d is pending here any more", peer, epoch)
+		if cancelled {
+			s.log.Info("replication: a peer cancelled its promotion of this repository", "repository", g.Name,
+				"peer", peer, "epoch", epoch)
+		} else {
+			answer = fmt.Sprintf("nothing to cancel: no promotion of peer %s at epoch %d is pending here", peer, epoch)
+		}
+		s.fail(w, c, http.StatusConflict, code, answer)
 	default:
 		s.log.Warn("replication: refused a peer's tell about a promotion", "repository", g.Name, "peer", peer,
 			"promotion", op, "epoch", epoch, "reason", msg)

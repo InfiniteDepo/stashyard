@@ -633,7 +633,11 @@ func TestReplicationCancelPendingPromotion(t *testing.T) {
 		ORDER BY id DESC LIMIT 1`).Scan(&details); err != nil || !strings.Contains(details, `"cancelledPromotion"`) {
 		t.Errorf("the unfence's audit entry = %s %v", details, err)
 	}
-	// The lost site comes back and confirms: refused, and nothing is recorded.
+	// The lost site comes back: its cancel finds nothing to cancel, and its confirmation is refused, recording nothing.
+	if res := mustDo(t, 409, "GET", feed+"cancel&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_cancelled") ||
+		!strings.Contains(string(res.body), "nothing to cancel") {
+		t.Errorf("a cancel after the administrator's: %s", res.body)
+	}
 	if res := mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", key); !strings.Contains(string(res.body), "promotion_refused") {
 		t.Errorf("a confirmation after the cancel: %s", res.body)
 	}
@@ -693,6 +697,18 @@ func TestReplicationTellsOnlyFromFencedPeer(t *testing.T) {
 	// While dr's promotion is pending, the fence cannot be moved to another peer.
 	mustDo(t, 409, "GET", feed+"pending&epoch=3", "", dr)
 	mustDo(t, 409, "POST", h+"/api/v1/replication/homes/files/fence", `{"peer":"third"}`, admin)
+	// Nor can another peer cancel it: refused (not answered as cancelled), audited, and it stays pending.
+	if res := mustDo(t, 409, "GET", feed+"cancel&epoch=3", "", third); !strings.Contains(string(res.body), "promotion_refused") ||
+		!strings.Contains(string(res.body), "peer dr's") {
+		t.Errorf("third's cancel of dr's pending promotion: %s", res.body)
+	}
+	if st = homeStatus(t, h, "files"); st.Pending == nil || st.Pending.Peer != "dr" || st.Pending.Epoch != 3 {
+		t.Fatalf("dr's promotion after third's cancel = %+v", st)
+	}
+	if err := home.app.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE actor = 'peer:third'
+		AND action = 'replication.promotion.cancel' AND NOT success`).Scan(&refusals); err != nil || refusals != 1 {
+		t.Errorf("audited cancel refusals = %d %v", refusals, err)
+	}
 	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", third)
 	mustDo(t, 409, "GET", feed+"confirm&epoch=3", "", dr)
 	if st = homeStatus(t, h, "files"); st.SupersededEpoch == nil || *st.SupersededEpoch != 3 || st.Pending != nil {
