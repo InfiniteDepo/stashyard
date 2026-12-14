@@ -70,6 +70,9 @@ func (s *Service) sequenceBatch(ctx context.Context, q db.Conn) (int, error) {
 		if n == 0 {
 			return nil
 		}
+		if s.stamped != nil {
+			s.stamped(ctx, tx)
+		}
 		if top != last+n {
 			return fmt.Errorf("%w: %d rows numbered %d..%d", errGap, n, last+1, top)
 		}

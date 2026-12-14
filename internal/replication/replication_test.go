@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -429,6 +430,25 @@ func (e *env) checkGapFree() {
 	}
 }
 
+// waitStamped waits for the sequencer to stamp every row.
+func (e *env) waitStamped() {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var pending int
+		if err := e.pool.QueryRow(ctx, "SELECT count(*) FROM replication_feed WHERE seq IS NULL").Scan(&pending); err != nil {
+			e.t.Fatal(err)
+		}
+		if pending == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("%d rows still without a seq", pending)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Under concurrent commits, some held open for a while, a reader following the feed by seq while the sequencer
 // runs sees every row exactly once, and each path's changes in the order they committed.
 func TestSequencerConcurrentCommits(t *testing.T) {
@@ -498,20 +518,7 @@ func TestSequencerConcurrentCommits(t *testing.T) {
 		seen, cursor = append(seen, got...), next
 	}
 	// Everything is committed: wait for the sequencer to stamp the rest, and read to the end.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var pending int
-		if err := e.pool.QueryRow(ctx, "SELECT count(*) FROM replication_feed WHERE seq IS NULL").Scan(&pending); err != nil {
-			t.Fatal(err)
-		}
-		if pending == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d rows still without a seq", pending)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	e.waitStamped()
 	got, _ := e.readAll(key, "libs", cursor, "")
 	seen = append(seen, got...)
 	e.checkGapFree()
@@ -536,6 +543,176 @@ func TestSequencerConcurrentCommits(t *testing.T) {
 		if !slices.Equal(order[path], want) {
 			t.Errorf("%s: feed order %v, commit order %v", path, order[path], want)
 		}
+	}
+}
+
+// Writers race on the same paths, with nothing ordering their commits but the database: the reader sees every
+// upload exactly once, without gaps, and the last upload of each path in the feed is the artifact stored there,
+// whether the changes of a path were numbered as they came or many in one batch.
+func TestSequencerConcurrentSamePaths(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	e.follow(key, "libs")
+	const writers, versions, paths = 6, 8, 3
+	upload := func(w, v int) {
+		u, err := e.blobs.Ingest(ctx, strings.NewReader(fmt.Sprintf("%d-%d", w, v)), blob.Expect{Size: -1})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		tx, err := e.pool.Begin(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		in := e.arts.InTx(tx)
+		if _, err := in.Put(ctx, r.ID, fmt.Sprintf("shared/%d.txt", (w+v)%paths), u,
+			artifact.PutOptions{Overwrite: true}); err != nil {
+			t.Error(err)
+			_ = tx.Rollback(ctx)
+			return
+		}
+		if (w+v)%2 == 0 {
+			time.Sleep(time.Duration(2+w) * time.Millisecond)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Error(err)
+			return
+		}
+		in.Committed()
+	}
+	sequencer := func() func() {
+		runCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { e.svc.RunSequencer(runCtx); close(done) }()
+		return func() { stop(); <-done }
+	}
+
+	// Round one: the sequencer numbers the uploads as they commit, while a reader follows the feed.
+	stop := sequencer()
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for v := range versions {
+				upload(w, v)
+			}
+		})
+	}
+	var seen []Event
+	cursor := int64(0)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	for finished := false; !finished; {
+		select {
+		case <-done:
+			finished = true
+		case <-time.After(3 * time.Millisecond):
+		}
+		got, next := e.readAll(key, "libs", cursor, "")
+		seen, cursor = append(seen, got...), next
+	}
+	e.waitStamped()
+	stop()
+	// Round two: the uploads commit while no sequencer runs, and one batch numbers them all, several to each path.
+	for w := range writers {
+		wg.Go(func() { upload(w, versions) })
+	}
+	wg.Wait()
+	stop = sequencer()
+	defer stop()
+	e.waitStamped()
+	got, _ := e.readAll(key, "libs", cursor, "")
+	seen = append(seen, got...)
+	e.checkGapFree()
+
+	last := map[string]string{}
+	digests := map[string]bool{}
+	for i, ev := range seen {
+		if i > 0 && ev.Seq != seen[i-1].Seq+1 {
+			t.Fatalf("the reader saw seq %d after %d", ev.Seq, seen[i-1].Seq)
+		}
+		if ev.Type == EventPut {
+			if digests[ev.Digest] {
+				t.Errorf("upload %s seen twice", ev.Digest)
+			}
+			digests[ev.Digest] = true
+			last[ev.Path] = ev.Digest
+		}
+	}
+	if len(digests) != writers*(versions+1) || len(last) != paths {
+		t.Fatalf("the reader saw %d uploads to %d paths, want %d to %d", len(digests), len(last), writers*(versions+1), paths)
+	}
+	for path, digest := range last {
+		a, err := e.arts.Get(ctx, r.ID, path)
+		if err != nil || a.Digest != digest {
+			t.Errorf("%s: the feed ends with %s, the repository holds %+v %v", path, digest, a, err)
+		}
+	}
+}
+
+// The leader's database session ends in the middle of a stamping transaction, after it numbered rows and before
+// the counter moved: nothing of it commits, the other node takes over, and the rows are numbered once, without gaps.
+func TestSequencerFenceLostMidStamp(t *testing.T) {
+	e := newEnv(t)
+	r := e.repo("libs", true, "dr")
+	key := e.key("dr")
+	e.follow(key, "libs")
+	var killed atomic.Bool
+	e.svc.stamped = func(ctx context.Context, tx pgx.Tx) {
+		if killed.Swap(true) {
+			return
+		}
+		var pid int32
+		if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			t.Error(err)
+			return
+		}
+		var ok bool
+		if err := e.pool.QueryRow(context.Background(), "SELECT pg_terminate_backend($1, 5000)", pid).Scan(&ok); err != nil || !ok {
+			t.Errorf("terminate the leader's session: %v %v", ok, err)
+		}
+	}
+	other := New(e.pool, e.repos, e.arts, e.blobs, Options{Poll: 5 * time.Millisecond, LeaderRetry: 20 * time.Millisecond})
+	for i := range 5 {
+		e.put(r, fmt.Sprintf("%d.txt", i), fmt.Sprint(i))
+	}
+	ctxA, stopA := context.WithCancel(ctx)
+	defer stopA()
+	doneA := make(chan struct{})
+	go func() { e.svc.RunSequencer(ctxA); close(doneA) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !killed.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("the leader never stamped")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The session is gone: the stamps it made were never committed, and the lock is free.
+	var stamped, counter int64
+	if err := e.pool.QueryRow(ctx, `SELECT count(seq), (SELECT last_seq FROM replication_feed_state)
+		FROM replication_feed`).Scan(&stamped, &counter); err != nil || stamped != 0 || counter != 0 {
+		t.Fatalf("after the session ended: %d rows stamped, counter %d, %v; want none", stamped, counter, err)
+	}
+	stopA()
+	<-doneA
+	ctxB, stopB := context.WithCancel(ctx)
+	defer stopB()
+	go other.RunSequencer(ctxB)
+	e.waitStamped()
+	e.checkGapFree()
+	events, _ := e.readAll(key, "libs", 0, "")
+	puts := 0
+	for i, ev := range events {
+		if ev.Seq != int64(i+1) {
+			t.Fatalf("event %d has seq %d", i, ev.Seq)
+		}
+		if ev.Type == EventPut {
+			puts++
+		}
+	}
+	if puts != 5 {
+		t.Errorf("%d uploads in the feed, want 5", puts)
 	}
 }
 
@@ -725,16 +902,23 @@ func TestKeyScope(t *testing.T) {
 	if code := e.get(key, "/api/replication/v1/info", nil); code != 401 {
 		t.Errorf("revoked key: %d, want 401", code)
 	}
-	short := 50 * time.Millisecond
-	d := iam.Duration(short)
-	expiring, _, err := e.svc.CreateKey(ctx, "dr", KeyInput{Name: "short", ExpiresIn: &d}, "test")
+	// A key's expiry is set from expiresIn; once it has passed (moved into the past here, rather than waited for),
+	// the key no longer works.
+	d := iam.Duration(time.Hour)
+	expiring, info, err := e.svc.CreateKey(ctx, "dr", KeyInput{Name: "short", ExpiresIn: &d}, "test")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info.ExpiresAt == nil || time.Until(*info.ExpiresAt) < 59*time.Minute || time.Until(*info.ExpiresAt) > time.Hour {
+		t.Errorf("expiresAt = %v, want an hour from now", info.ExpiresAt)
 	}
 	if code := e.get(expiring, "/api/replication/v1/info", nil); code != 200 {
 		t.Errorf("fresh key: %d, want 200", code)
 	}
-	time.Sleep(2 * short)
+	if _, err := e.pool.Exec(ctx, "UPDATE replication_keys SET expires_at = now() - interval '1 second' WHERE id = $1",
+		info.ID); err != nil {
+		t.Fatal(err)
+	}
 	if code := e.get(expiring, "/api/replication/v1/info", nil); code != 401 {
 		t.Errorf("expired key: %d, want 401", code)
 	}

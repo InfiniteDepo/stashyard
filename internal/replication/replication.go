@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -95,6 +96,9 @@ type Service struct {
 	wake      chan struct{}
 	leading   atomic.Bool
 	refusals  *refusals
+
+	// stamped, in tests, runs in a stamping transaction after the rows are numbered and before the counter moves.
+	stamped func(ctx context.Context, tx pgx.Tx)
 }
 
 // New returns a Service.

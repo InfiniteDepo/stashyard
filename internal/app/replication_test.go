@@ -293,3 +293,41 @@ func TestReplicationSequencerLeader(t *testing.T) {
 		}
 	}
 }
+
+// TestReplicationFeedFromServices: changes made by the services rather than an upload reach the feed: a cleanup run
+// moving an artifact to the trash, a restore from the trash, and a build promotion copying into another repository.
+func TestReplicationFeedFromServices(t *testing.T) {
+	nodes := cluster(t, 1)
+	a := nodes[0].url
+	repl := `"local":{"replication":{"enabled":true,"peers":["dr"]}}`
+	createRepo(t, a, `{"name":"libs","format":"generic","kind":"local",`+repl+`,
+		"cleanup":{"rules":[{"name":"snapshots","paths":["snapshots/**"],"action":"cleanup","olderThan":"30d"}]}}`)
+	createRepo(t, a, `{"name":"qa","format":"generic","kind":"local",`+repl+`}`)
+	key := replicationKey(t, a, "dr")
+	libs, qa := follow(t, a, key, "libs"), follow(t, a, key, "qa")
+	mustDo(t, 201, "PUT", a+"/generic/libs/snapshots/old.tgz", "old", admin)
+	mustDo(t, 201, "PUT", a+"/generic/libs/snapshots/new.tgz", "new", admin) // the newest of its folder stays
+	mustDo(t, 201, "PUT", a+"/generic/libs/app/1/app.jar", "jar", admin)
+	if _, err := nodes[0].app.Pool.Exec(context.Background(), `UPDATE artifacts SET updated_at = now() - interval '40 days'
+		WHERE path = 'snapshots/old.tgz'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cleanup moves the artifact to the trash: peers delete it.
+	mustDo(t, 202, "POST", a+"/api/v1/repositories/libs/cleanup/run", "", admin)
+	_, libs = waitFeed(t, a, key, "libs", libs, "artifact.delete", "snapshots/old.tgz")
+	// Restored from the trash, it is back.
+	var trash struct{ Entries []struct{ ID int64 } }
+	mustDo(t, 200, "GET", a+"/api/v1/repositories/libs/trash", "", admin).json(t, &trash)
+	if len(trash.Entries) != 1 {
+		t.Fatalf("trash = %+v", trash)
+	}
+	mustDo(t, 200, "POST", a+"/api/v1/repositories/libs/trash/restore", fmt.Sprintf(`{"ids":[%d]}`, trash.Entries[0].ID), admin)
+	waitFeed(t, a, key, "libs", libs, "artifact.put", "snapshots/old.tgz")
+
+	// A promotion copies the build's artifacts into the target repository.
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"app","number":"1","close":true,
+		"artifacts":[{"repository":"libs","path":"app/1/app.jar"}]}`, admin)
+	mustDo(t, 201, "POST", a+"/api/v1/builds/app/1/promote", `{"target":"qa","status":"staged"}`, admin)
+	waitFeed(t, a, key, "qa", qa, "artifact.put", "app/1/app.jar")
+}
