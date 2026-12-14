@@ -445,7 +445,7 @@ func (s *Service) abandonPromotion(ctx context.Context, id int64, name string, t
 		return nil
 	case outcomeUnknown:
 		u := &UnsettledPromotion{Tell: *t, TxID: txid, Since: time.Now().UTC(), Error: why}
-		go s.settleLater(id, name, u)
+		go s.settleLater(context.WithoutCancel(ctx), id, name, u)
 		s.log.Error("replication: a failed promotion may have committed; checking until it is known", "repository",
 			name, "oldHome", t.Peer, "epoch", t.Epoch, "txid", txid, "reason", why, "err", cause)
 		return fmt.Errorf("%w: the promotion of %s failed (%v), and whether it committed is not known yet: %s. Its "+
@@ -480,9 +480,8 @@ func (s *Service) cancelTell(ctx context.Context, t *PromotionTell) error {
 
 // settleLater records an unsettled promotion of a replica (repository id) and checks it again with a backoff, until
 // it is recorded (the puller then takes over: settlePromotions) or settled. It runs detached from the request that
-// promoted: the database may not answer at first.
-func (s *Service) settleLater(id int64, name string, u *UnsettledPromotion) {
-	ctx := context.Background()
+// promoted (ctx carries no cancellation): the database may not answer at first.
+func (s *Service) settleLater(ctx context.Context, id int64, name string, u *UnsettledPromotion) {
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			time.Sleep(min(s.opts.PullInterval<<min(attempt, 20), s.opts.MaxBackoff))
