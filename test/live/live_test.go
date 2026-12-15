@@ -1055,7 +1055,7 @@ func dockerFormat() *format {
 		_ = exec.Command("docker", "rmi", "-f", ref).Run()
 		for d := range strings.SplitSeq(digests, "\n") {
 			if name, dg, ok := strings.Cut(strings.TrimSpace(d), "@sha256:"); ok && strings.HasSuffix(name, "/"+repo+"/"+image) {
-				return []file{{name: image + ":" + p.Version, sha256: dg}}
+				return []file{{name: image + imageRefSep(p) + p.Version, sha256: dg}}
 			}
 		}
 		t.Fatalf("no digest for %s in %q", ref, digests)
