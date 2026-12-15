@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/felixge/httpsnoop"
+
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -234,10 +236,10 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, f *fileReques
 		h.fail(w, fmt.Errorf("%w: folders have no content: use a file's path", httpx.ErrNotFound))
 		return
 	}
-	cw := &capture{ResponseWriter: w, h: h, ctx: r.Context()}
+	cw := h.newCapture(w, r.Context(), false)
 	defer cw.finish()
 	if delegated[rp.Format] && !cache {
-		h.delegate(cw, r, rp.Format, rp.Name, f.path, nil, 0)
+		h.delegate(cw.out, r, rp.Format, rp.Name, f.path, nil, 0)
 		return
 	}
 	a, err := h.cached(r, rp, f.path, 0)
@@ -245,7 +247,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request, f *fileReques
 		cw.fail(err)
 		return
 	}
-	format.ServeArtifact(cw, r, h.opts.Services, rp, a)
+	format.ServeArtifact(cw.out, r, h.opts.Services, rp, a)
 }
 
 // cached finds a stored file, without fetching from any upstream: in a local repository, in a remote's cache, or in
@@ -298,6 +300,26 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request, principal *auth
 		h.fail(w, errFolderPut)
 		return
 	}
+	// A virtual repository deploys to its default deploy repository, which the format's handler would name in its
+	// errors (and the answer below names): one the caller may not read is refused here instead, naming only the key
+	// the caller gave, like any deploy the caller may not make (401 to an anonymous caller).
+	target, key := rp, f.key
+	if rp.Kind == repo.Virtual && rp.Virtual != nil && rp.Virtual.DefaultDeploy != "" {
+		readable, err := h.deployTarget(r, principal, rp.Virtual.DefaultDeploy, f.path)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		if readable == nil {
+			if principal.Anonymous() {
+				h.fail(w, auth.ErrUnauthenticated)
+				return
+			}
+			h.fail(w, httpx.Public(fmt.Errorf("%w: deploy on %s", auth.ErrForbidden, f.key)))
+			return
+		}
+		target, key = readable, readable.Name
+	}
 	sums, err := checksumHeaders(r.Header)
 	if err != nil {
 		h.fail(w, err)
@@ -335,19 +357,13 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request, principal *auth
 	if f.props != nil {
 		r = r.WithContext(artifact.WithDeployProperties(r.Context(), f.props))
 	}
-	cw := &capture{ResponseWriter: w, h: h, ctx: r.Context(), hold: true}
-	h.delegate(cw, r, rp.Format, rp.Name, f.path, body, size)
+	cw := h.newCapture(w, r.Context(), true)
+	h.delegate(cw.out, r, rp.Format, rp.Name, f.path, body, size)
 	if cw.finish() {
 		return
 	}
-	target, key := rp, f.key
-	if rp.Kind == repo.Virtual {
-		if target, err = h.get(r.Context(), rp.Virtual.DefaultDeploy); err != nil {
-			h.fail(w, err)
-			return
-		}
-		key = target.Name
-	}
+	// The answer names the repository the file went to only if the caller may read it (checked above); otherwise
+	// the key the caller gave.
 	res := deployResult{Repo: key, Path: "/" + f.path, CreatedBy: h.opts.Auth.Actor(r),
 		Created: time.Now().UTC().Format(timeFormat), DownloadURI: h.fileURL("", key, f.path),
 		URI: h.fileURL("api/storage/", key, f.path)}
@@ -372,6 +388,23 @@ func (h *Handler) deploy(w http.ResponseWriter, r *http.Request, principal *auth
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// deployTarget returns the default deploy repository name of a virtual repository if the caller may read path in
+// it, nil if not, or if it does not exist.
+func (h *Handler) deployTarget(r *http.Request, principal *auth.Principal, name, path string) (*repo.Repository, error) {
+	rp, err := h.get(r.Context(), name)
+	if errors.Is(err, repo.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ok, err := h.allowed(r.Context(), principal, rp, path, auth.Read)
+	if err != nil || !ok || format.Hidden(rp.Format, path) {
+		return nil, err
+	}
+	return rp, nil
 }
 
 // timeFormat is how Artifactory writes times: ISO 8601 with milliseconds.
@@ -471,38 +504,52 @@ func isHex(s string, n int) bool {
 // maxDigestCandidates bounds the files a checksum deploy looks at for one the caller may read.
 const maxDigestCandidates = 1000
 
-// readableByDigest finds a file, in any repository, whose content is digest and that the caller may read;
-// errChecksumUnknown if there is none, the same whether the content is not stored or only in files the caller may
-// not read. The answer is the same; the time it takes is not quite: checking files the caller may not read takes a
-// lookup each. Telling them apart that way needs the SHA-256 of the content, and tells only that some file holds it.
+// readableByDigest finds a file whose content is digest and that the caller may read; errChecksumUnknown if there
+// is none, the same whether the content is not stored or only in files the caller may not read.
+//
+// It takes the same steps whatever is stored where the caller may not read: the repositories the caller may read
+// (in full or in part) are found first, from the cached definitions and the caller's policy, and one query reads the
+// content's files in those repositories only. Copies in other repositories are never read, so how many there are
+// changes neither the answer nor the work. What remains is bounded and tells nothing new: in a repository the caller
+// may read only in part (a grant limited to paths), a copy at a path outside the grant is read and checked (in
+// memory) like any other; the caller may read that repository, and the copies there count towards
+// maxDigestCandidates.
 func (h *Handler) readableByDigest(r *http.Request, principal *auth.Principal, digest string) (*artifact.Artifact, error) {
-	var after int64
-	for seen := 0; seen < maxDigestCandidates; {
-		page, err := h.opts.Services.Artifacts.ByDigest(r.Context(), digest, after, 100)
+	all, err := h.list(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	readable := map[int64]*repo.Repository{}
+	ids := []int64{}
+	for _, rp := range all {
+		if rp.Kind == repo.Virtual {
+			continue // stores nothing of its own
+		}
+		ok, err := h.allowed(r.Context(), principal, rp, "", auth.Read)
 		if err != nil {
 			return nil, err
 		}
-		for _, a := range page {
-			after = a.ID
-			rp, err := h.opts.Repos.GetByID(r.Context(), a.RepositoryID)
-			if errors.Is(err, repo.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			ok, err := h.allowed(r.Context(), principal, rp, a.Path, auth.Read)
-			if err != nil {
-				return nil, err
-			}
-			if ok && !format.Hidden(rp.Format, a.Path) {
-				return a, nil
-			}
+		if ok {
+			readable[rp.ID] = rp
+			ids = append(ids, rp.ID)
 		}
-		if len(page) < 100 {
-			break
+	}
+	files, err := h.byDigest(r.Context(), digest, ids, maxDigestCandidates)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range files {
+		rp := readable[a.RepositoryID]
+		if rp == nil {
+			continue
 		}
-		seen += len(page)
+		ok, err := h.allowed(r.Context(), principal, rp, a.Path, auth.Read)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !format.Hidden(rp.Format, a.Path) {
+			return a, nil
+		}
 	}
 	return nil, errChecksumUnknown
 }
@@ -549,8 +596,8 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, f *fileRequest,
 		}
 	}
 	for _, p := range paths {
-		cw := &capture{ResponseWriter: w, h: h, ctx: r.Context(), hold: true}
-		h.delegate(cw, r, rp.Format, rp.Name, p, nil, 0)
+		cw := h.newCapture(w, r.Context(), true)
+		h.delegate(cw.out, r, rp.Format, rp.Name, p, nil, 0)
 		if cw.finish() {
 			return
 		}
@@ -560,35 +607,41 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, f *fileRequest,
 
 // deleteOne deletes one file through the handler and answers as it does, in Artifactory's error shape.
 func (h *Handler) deleteOne(w http.ResponseWriter, r *http.Request, rp *repo.Repository, path string) {
-	cw := &capture{ResponseWriter: w, h: h, ctx: r.Context(), hold: true}
-	h.delegate(cw, r, rp.Format, rp.Name, path, nil, 0)
+	cw := h.newCapture(w, r.Context(), true)
+	h.delegate(cw.out, r, rp.Format, rp.Name, path, nil, 0)
 	if !cw.finish() {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-// folderFiles lists the files under a folder that the caller may read, at most opts.FolderDeleteMax of them: a
-// folder with more is refused whole (409), and one with none is not found.
+// folderFiles lists the files under a folder that the caller may read. It reads at most opts.FolderDeleteMax files
+// under the folder, whether the caller may read them or not, so a folder holding mostly files the caller may not
+// read costs no more than one the caller may read whole: a folder with more is refused whole (409), and one with
+// none the caller may read is not found. The refusal tells a caller who may read part of the folder that it holds
+// more files than the limit, some perhaps hidden from them; nothing more.
 func (h *Handler) folderFiles(r *http.Request, rp *repo.Repository, folder string) ([]string, error) {
+	tooMany := httpx.Public(fmt.Errorf("%w: the folder holds more than %d files (artifactory.folderDelete.maxFiles): "+
+		"delete a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
 	var paths []string
-	after := ""
+	after, scanned := "", 0
 	for {
-		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, folder+"/", after, 1000)
+		// One more than the limit allows, at most: reading it is enough to refuse.
+		limit := min(1000, h.opts.FolderDeleteMax+1-scanned)
+		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, folder+"/", after, limit)
 		if err != nil {
 			return nil, err
 		}
 		for _, a := range page {
 			after = a.Path
+			if scanned++; scanned > h.opts.FolderDeleteMax {
+				return nil, tooMany
+			}
 			if h.opts.Auth.Authorize(r, rp, a.Path, auth.Read) != nil || format.Hidden(rp.Format, a.Path) {
 				continue
 			}
 			paths = append(paths, a.Path)
-			if len(paths) > h.opts.FolderDeleteMax {
-				return nil, httpx.Public(fmt.Errorf("%w: the folder holds more than %d files "+
-					"(artifactory.folderDelete.maxFiles): delete a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
-			}
 		}
-		if len(page) < 1000 {
+		if len(page) < limit {
 			break
 		}
 	}
@@ -612,10 +665,13 @@ func (h *Handler) delegate(w http.ResponseWriter, r *http.Request, formatName, n
 
 // capture passes a handler's answer on in Artifactory's shape: an error ({"error": "..."}) is rewritten as
 // {"errors":[...]}, with its status and message; a successful download gains X-Checksum-Sha1 and X-Checksum-Md5
-// next to the handler's X-Checksum-Sha256. With hold set, a successful answer is not passed on at all: the caller
-// writes its own.
+// next to the handler's X-Checksum-Sha256, a content type a browser cannot render as a page (format.SafeContentType)
+// and the API's security headers. With hold set, a successful answer is not passed on at all: the caller writes its
+// own. Handlers write to out, which intercepts only the status and the bodies of errors and held answers: a body
+// passed on goes straight to the real writer, which keeps its io.ReaderFrom (sendfile) and http.Flusher.
 type capture struct {
-	http.ResponseWriter
+	w      http.ResponseWriter // the real writer
+	out    http.ResponseWriter // what the handler writes to
 	h      *Handler
 	ctx    context.Context
 	hold   bool
@@ -623,19 +679,81 @@ type capture struct {
 	errBuf *bytes.Buffer
 }
 
-func (c *capture) WriteHeader(status int) {
+// maxErrorBody bounds the error body of a handler kept to be rewritten.
+const maxErrorBody = 64 << 10
+
+func (h *Handler) newCapture(w http.ResponseWriter, ctx context.Context, hold bool) *capture {
+	c := &capture{w: w, h: h, ctx: ctx, hold: hold}
+	c.out = httpsnoop.Wrap(w, httpsnoop.Hooks{
+		WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
+			return func(status int) {
+				if c.header(status) {
+					next(status)
+				}
+			}
+		},
+		Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
+			return func(b []byte) (int, error) {
+				c.implicit()
+				switch {
+				case c.errBuf != nil:
+					if c.errBuf.Len()+len(b) <= maxErrorBody {
+						c.errBuf.Write(b)
+					}
+					return len(b), nil
+				case c.hold:
+					return len(b), nil
+				}
+				return next(b)
+			}
+		},
+		ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
+			return func(src io.Reader) (int64, error) {
+				c.implicit()
+				switch {
+				case c.errBuf != nil:
+					return io.Copy(c.errBuf, io.LimitReader(src, maxErrorBody))
+				case c.hold:
+					return io.Copy(io.Discard, src)
+				}
+				return next(src)
+			}
+		},
+		Flush: func(next httpsnoop.FlushFunc) httpsnoop.FlushFunc {
+			return func() {
+				c.implicit()
+				if c.errBuf == nil && !c.hold {
+					next()
+				}
+			}
+		},
+	})
+	return c
+}
+
+// implicit records the implicit 200 of a body written without a status.
+func (c *capture) implicit() {
+	if c.status == 0 {
+		c.header(http.StatusOK)
+	}
+}
+
+// header records the handler's status and reports whether it goes to the real writer: not for an error, whose body
+// is kept to be rewritten, nor for a held answer. For a success, it adds the checksum headers, makes the content
+// type safe and sets the security headers again (the handler may have set a weaker policy).
+func (c *capture) header(status int) bool {
 	if c.status != 0 {
-		return
+		return false
 	}
 	c.status = status
 	if status >= 400 {
 		c.errBuf = &bytes.Buffer{}
-		return
+		return false
 	}
 	if c.hold {
-		return
+		return false
 	}
-	hdr := c.Header()
+	hdr := c.w.Header()
 	if sum := hdr.Get(headerSHA256); sum != "" && status < 300 {
 		if sums, err := c.h.opts.Services.Blobs.Checksums(c.ctx, "sha256:"+sum); err == nil {
 			if sums.SHA1 != "" {
@@ -646,20 +764,14 @@ func (c *capture) WriteHeader(status int) {
 			}
 		}
 	}
-	c.ResponseWriter.WriteHeader(status)
-}
-
-func (c *capture) Write(b []byte) (int, error) {
-	if c.status == 0 {
-		c.WriteHeader(http.StatusOK)
+	if ct := hdr.Get("Content-Type"); ct != "" {
+		if safe, inline := format.SafeContentType(ct); !inline {
+			hdr.Set("Content-Type", safe)
+			hdr.Set("Content-Disposition", "attachment")
+		}
 	}
-	if c.errBuf != nil {
-		return c.errBuf.Write(b)
-	}
-	if c.hold {
-		return len(b), nil
-	}
-	return c.ResponseWriter.Write(b)
+	secure(hdr)
+	return true
 }
 
 // fail answers err in Artifactory's shape, unless an answer was already started.
@@ -668,7 +780,7 @@ func (c *capture) fail(err error) {
 		return
 	}
 	c.status = httpx.Status(err)
-	c.h.fail(c.ResponseWriter, err)
+	c.h.fail(c.w, err)
 }
 
 // finish writes a captured error, and reports whether the answer was an error (written) rather than a success.
@@ -681,7 +793,7 @@ func (c *capture) finish() bool {
 	if json.Unmarshal(c.errBuf.Bytes(), &e) == nil && e.Error != "" {
 		msg = e.Error
 	}
-	writeError(c.ResponseWriter, c.status, msg)
+	writeError(c.w, c.status, msg)
 	c.errBuf = nil
 	return true
 }

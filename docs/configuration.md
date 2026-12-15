@@ -1028,16 +1028,17 @@ STASHYARD_ARTIFACTORY_ALIASES=libs-release-local=maven-releases,npm-remote=npmjs
 
 Keys match exactly (case included) and may be up to 64 letters, digits, `.`, `_` and `-`, so keys with capitals that
 are not valid Stashyard names can still be mapped; `api` is reserved. A node refuses to start, naming each conflict,
-when an alias is also the name of a repository or the `<remote>-cache` name of a remote, or when a repository
-`<x>-cache` exists next to a remote `<x>` (Artifactory addresses a remote's cache as `<remote>-cache`). While the
-gate is on, creating a repository that would cause such a conflict is refused: a repository named like an alias, a
+when a repository is named `api` (the API's endpoints are under `/artifactory/api/`), when an alias is also the name
+of a repository or the `<remote>-cache` name of a remote, or when a repository `<x>-cache` exists next to a remote
+`<x>` (Artifactory addresses a remote's cache as `<remote>-cache`). While the gate is on, creating a repository that
+would cause such a conflict is refused: a repository named `api`, a repository named like an alias, a
 `<remote>-cache` repository, or a remote whose `<remote>-cache` name is a repository or an alias. An alias whose
 target does not exist (deleted since, for example) is not a conflict: a node logs a warning for it at startup and
 starts, and the alias answers like a missing repository until the target is created again or the alias removed.
 
 `artifactory.folderDelete.maxFiles` (`STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES`, default 10,000, at most
-1,000,000) bounds a `DELETE` of a folder under `/artifactory/`: a folder holding more files the caller can read is
-left whole, and the answer is `409`.
+1,000,000) bounds a `DELETE` of a folder under `/artifactory/`: a folder holding more files (counting those the
+caller cannot read) is left whole, and the answer is `409`.
 
 ## Settings changed at run time
 

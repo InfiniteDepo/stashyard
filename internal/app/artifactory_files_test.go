@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ import (
 )
 
 // filesWorld is a node with the Artifactory-compatible API on, folder deletes bounded to 3 files, and dana, who may
-// read, deploy and delete in some repositories and only read in ro-files.
+// read, deploy and delete in some repositories (in parts, only under pub/ and mix/a*), and only read in ro-files.
 type filesWorld struct {
 	n       *node
 	url     string
@@ -59,12 +60,15 @@ func newFilesWorld(t *testing.T) *filesWorld {
 	createRepo(t, u, `{"name":"npmloc","format":"npm","kind":"local"}`)
 	createRepo(t, u, `{"name":"npmremote","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`)
 	createRepo(t, u, `{"name":"npmvirt","format":"npm","kind":"virtual","virtual":{"members":["npmloc","npmremote"]}}`)
+	// gv deploys to secret, which dana may not read; pubfiles anyone may read.
+	createRepo(t, u, `{"name":"gv","format":"generic","kind":"virtual","virtual":{"members":["files","secret"],"defaultDeploy":"secret"}}`)
+	createRepo(t, u, `{"name":"pubfiles","format":"generic","kind":"local","anonymousRead":true}`)
 	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"dana","password":"`+userPW+`"}`, admin)
 	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dana-rw","repositories":["files","files-q","libs",
-		"libs-virt","gremote","npmloc","npmremote","npmvirt"],"grants":[{"user":"dana","actions":["read","deploy","delete"]}]}`, admin)
+		"libs-virt","gremote","npmloc","npmremote","npmvirt","gv"],"grants":[{"user":"dana","actions":["read","deploy","delete"]}]}`, admin)
 	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dana-ro","repositories":["ro-files"],
 		"grants":[{"user":"dana","actions":["read"]}]}`, admin)
-	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dana-part","repositories":["parts"],"paths":["pub/**"],
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"dana-part","repositories":["parts"],"paths":["pub/**","mix","mix/a*"],
 		"grants":[{"user":"dana","actions":["read","deploy","delete"]}]}`, admin)
 	sess := login(t, u, "dana", userPW)
 	var key, ro struct{ Secret string }
@@ -286,6 +290,111 @@ func TestArtifactoryFolderDelete(t *testing.T) {
 	}
 	mustDo(t, 200, "GET", w.url+"/generic/files/held/x", "", w.dana)
 	mustDo(t, 200, "GET", w.url+"/generic/files/held/y", "", w.dana)
+
+	// The bound counts every file under the folder, also those the caller may not read: dana may read two of the
+	// six files under parts/mix, and the folder is refused whole all the same.
+	for _, p := range []string{"mix/a1", "mix/a2", "mix/b1", "mix/b2", "mix/b3", "mix/b4"} {
+		mustDo(t, 201, "PUT", w.url+"/generic/parts/"+p, p, admin)
+	}
+	if r := do(t, "DELETE", w.url+"/artifactory/parts/mix", nil, w.dana); r.code != 409 || !strings.Contains(jfrogError(t, r), "more than 3 files") {
+		t.Errorf("DELETE of a folder holding mostly files dana may not read = %d %s", r.code, r.body)
+	}
+	mustDo(t, 200, "GET", w.url+"/generic/parts/mix/a1", "", admin)
+	// Within the bound, the files dana may read go, and the others stay.
+	for _, p := range []string{"mix/b2", "mix/b3", "mix/b4"} {
+		mustDo(t, 204, "DELETE", w.url+"/generic/parts/"+p, "", admin)
+	}
+	mustDo(t, 204, "DELETE", w.url+"/artifactory/parts/mix", "", w.dana)
+	mustDo(t, 404, "GET", w.url+"/generic/parts/mix/a1", "", admin)
+	mustDo(t, 404, "GET", w.url+"/generic/parts/mix/a2", "", admin)
+	mustDo(t, 200, "GET", w.url+"/generic/parts/mix/b1", "", admin)
+}
+
+// TestArtifactoryVirtualDeployHiddenTarget: a deploy to a virtual repository whose default deploy repository the
+// caller may not read is refused naming only the virtual repository (401 to an anonymous caller), and writes nothing.
+func TestArtifactoryVirtualDeployHiddenTarget(t *testing.T) {
+	w := newFilesWorld(t)
+	for name, c := range map[string]struct {
+		hdr  map[string]string
+		code int
+		msg  string
+	}{
+		"dana":                 {w.dana, 403, "permission denied: deploy on gv"},
+		"dana's read-only key": {w.danaRO, 403, "permission denied: deploy on gv"},
+		"anonymous":            {nil, 401, "authentication required"},
+	} {
+		for _, hdr := range []map[string]string{c.hdr, withHdr(c.hdr, "X-Checksum-Deploy", "true", "X-Checksum-Sha256",
+			sum([]byte("new")))} {
+			r := do(t, "PUT", w.url+"/artifactory/gv/new.bin", strings.NewReader("new"), hdr)
+			if r.code != c.code || jfrogError(t, r) != c.msg || strings.Contains(string(r.body), "secret") ||
+				strings.Contains(fmt.Sprint(r.hdr), "secret") {
+				t.Errorf("%s: deploy through gv = %d %s %v, want %d %q", name, r.code, r.body, r.hdr, c.code, c.msg)
+			}
+		}
+	}
+	// Anyone may read pubv, but not its default deploy repository: an anonymous caller is asked for credentials,
+	// as for any deploy it may not make, and the target is not named.
+	createRepo(t, w.url, `{"name":"pubv","format":"generic","kind":"virtual","anonymousRead":true,
+		"virtual":{"members":["pubfiles","secret"],"defaultDeploy":"secret"}}`)
+	mustDo(t, 401, "GET", w.url+"/artifactory/gv/x", "", nil) // gv itself is hidden from anonymous callers
+	mustDo(t, 404, "GET", w.url+"/artifactory/pubv/x", "", nil)
+	r := do(t, "PUT", w.url+"/artifactory/pubv/new.bin", strings.NewReader("new"), nil)
+	if r.code != 401 || jfrogError(t, r) != "authentication required" || r.hdr.Get("WWW-Authenticate") == "" ||
+		strings.Contains(string(r.body), "secret") {
+		t.Errorf("anonymous deploy through pubv = %d %s %v", r.code, r.body, r.hdr)
+	}
+	if r := do(t, "PUT", w.url+"/artifactory/pubv/new.bin", strings.NewReader("new"), w.dana); r.code != 403 ||
+		jfrogError(t, r) != "permission denied: deploy on pubv" {
+		t.Errorf("dana's deploy through pubv = %d %s", r.code, r.body)
+	}
+	mustDo(t, 404, "GET", w.url+"/generic/secret/new.bin", "", admin)
+	// A caller who may read the target is told where the file went.
+	r = do(t, "PUT", w.url+"/artifactory/gv/new.bin", strings.NewReader("new"), admin)
+	var dj deployJSON
+	if err := json.Unmarshal(r.body, &dj); r.code != 201 || err != nil || dj.Repo != "secret" ||
+		!strings.HasSuffix(dj.DownloadURI, "/artifactory/secret/new.bin") || !strings.HasSuffix(dj.URI, "/artifactory/api/storage/secret/new.bin") {
+		t.Errorf("admin's deploy through gv = %d %s", r.code, r.body)
+	}
+	mustDo(t, 200, "GET", w.url+"/generic/secret/new.bin", "", admin)
+}
+
+// TestArtifactorySecurityHeaders: every answer under /artifactory says not to sniff its type and runs nothing a
+// browser could take for a page; a stored file of a type a browser would render is served as an attachment.
+func TestArtifactorySecurityHeaders(t *testing.T) {
+	w := newFilesWorld(t)
+	page := "<html><script>alert(1)</script></html>"
+	mustDo(t, 201, "PUT", w.url+"/generic/pubfiles/page.html", page, withHdr(admin, "Content-Type", "text/html"))
+	for _, c := range []struct {
+		method, path string
+		hdr          map[string]string
+		code         int
+	}{
+		{"GET", "/artifactory/api/system/ping", nil, 200},
+		{"GET", "/artifactory/api/nope", w.dana, 404},
+		{"POST", "/artifactory/api/system/ping", w.dana, 405},
+		{"GET", "/artifactory/no-such-repo/x", w.dana, 404},
+		{"GET", "/artifactory/pubfiles/page.html", nil, 200},
+		{"HEAD", "/artifactory/pubfiles/page.html", nil, 200},
+		{"PUT", "/artifactory/files/page.html", w.dana, 201},
+		{"GET", "/artifactory/files/page.html", w.dana, 200},
+		{"PUT", "/artifactory/ro-files/x", w.dana, 403},
+		{"GET", "/artifactory/api/repositories", w.dana, 200},
+	} {
+		var body io.Reader
+		hdr := c.hdr
+		if c.method == "PUT" {
+			body, hdr = strings.NewReader(page), withHdr(hdr, "Content-Type", "text/html")
+		}
+		r := do(t, c.method, w.url+c.path, body, hdr)
+		if r.code != c.code || r.hdr.Get("X-Content-Type-Options") != "nosniff" ||
+			r.hdr.Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
+			t.Errorf("%s %s = %d, headers %v", c.method, c.path, r.code, r.hdr)
+		}
+		if strings.HasSuffix(c.path, "page.html") && c.method != "PUT" &&
+			(strings.Contains(r.hdr.Get("Content-Type"), "html") || !strings.HasPrefix(r.hdr.Get("Content-Disposition"), "attachment")) {
+			t.Errorf("%s %s: a page served as %q, %q", c.method, c.path, r.hdr.Get("Content-Type"), r.hdr.Get("Content-Disposition"))
+		}
+	}
 }
 
 func TestArtifactoryMatrixProperties(t *testing.T) {
@@ -487,22 +596,29 @@ func TestArtifactoryFilesHiddenEqualsMissing(t *testing.T) {
 	mustDo(t, 404, "GET", w.url+"/generic/parts/pub/x.bin", "", admin)
 	mustDo(t, 200, "GET", w.url+"/generic/parts/priv/x.bin", "", admin)
 
-	// Readable but not writable: 403, in Artifactory's shape (401 to an anonymous caller of a public repository).
+	// Readable but not writable: 403, in Artifactory's shape (401, asking for credentials, to an anonymous caller of
+	// a public repository).
+	mustDo(t, 201, "PUT", w.url+"/generic/pubfiles/p.bin", "public", admin)
 	for _, c := range []struct {
 		method, path string
 		hdr          map[string]string
+		code         int
 	}{
-		{"PUT", "ro-files/new.bin", w.dana},
-		{"DELETE", "ro-files/r.bin", w.dana},
-		{"DELETE", "ro-files/dir/", w.dana},
-		{"PUT", "files/new.bin", w.danaRO},
-		{"DELETE", "files/keep.bin", w.danaRO},
+		{"PUT", "ro-files/new.bin", w.dana, 403},
+		{"DELETE", "ro-files/r.bin", w.dana, 403},
+		{"DELETE", "ro-files/dir/", w.dana, 403},
+		{"PUT", "files/new.bin", w.danaRO, 403},
+		{"DELETE", "files/keep.bin", w.danaRO, 403},
+		{"PUT", "pubfiles/new.bin", nil, 401},
+		{"DELETE", "pubfiles/p.bin", nil, 401},
 	} {
 		r := do(t, c.method, w.url+"/artifactory/"+c.path, strings.NewReader("x"), c.hdr)
-		if r.code != 403 || jfrogError(t, r) == "" {
-			t.Errorf("%s %s = %d %s", c.method, c.path, r.code, r.body)
+		if r.code != c.code || jfrogError(t, r) == "" || (c.code == 401) != (r.hdr.Get("WWW-Authenticate") != "") {
+			t.Errorf("%s %s = %d %s %v, want %d", c.method, c.path, r.code, r.body, r.hdr, c.code)
 		}
 	}
+	mustDo(t, 200, "GET", w.url+"/artifactory/pubfiles/p.bin", "", nil)
+	mustDo(t, 404, "GET", w.url+"/generic/pubfiles/new.bin", "", admin)
 	mustDo(t, 200, "GET", w.url+"/generic/ro-files/r.bin", "", admin)
 	mustDo(t, 404, "GET", w.url+"/generic/ro-files/new.bin", "", admin)
 	mustDo(t, 200, "GET", w.url+"/generic/ro-files/dir/r.bin", "", admin)

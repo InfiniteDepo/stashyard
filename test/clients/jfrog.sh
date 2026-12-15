@@ -5,7 +5,8 @@
 # started with STASHYARD_ARTIFACTORY_ENABLED=true. A pinned jf release is downloaded over https from JFrog's release
 # repository into an empty directory of its own and its SHA-256 checked before it runs. It checks jf c add with each
 # way of authenticating, then jf rt ping (a key that does not exist must fail it), then jf rt upload (a content PUT,
-# and a checksum deploy for a file of 10 KiB or more, with --target-props as matrix parameters), and downloads and
+# and a checksum deploy for a file of 10 KiB or more, with --target-props as matrix parameters), that a read-only
+# key cannot upload, that a repository the user may not read answers like one that does not exist, and downloads and
 # deletes of what it uploaded, every content checked by SHA-256.
 #
 # jf rt download and jf rt delete always search with AQL (api/search/aql) first, whatever the flags, which comes in a
@@ -126,6 +127,66 @@ props=$(curl -fsS -H "Authorization: Bearer $KEY" "$API/api/v1/repositories/$REP
 	fail "artifact details"
 printf '%s' "$props" | jq -e '.properties["build.name"] == "jf-test" and .properties.team == "infra"' >/dev/null ||
 	fail "properties of up/small.bin: $props"
+
+echo "== a read-only key cannot jf rt upload"
+resp=$(curl -fsS -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+	-d '{"name":"jfrog-cli-ro-'"$(date +%s)"'","expiresIn":"1d","readOnly":true}' "$API/api/v1/tokens") ||
+	fail "create a read-only API key"
+RO_KEY=$(printf '%s' "$resp" | jq -er .secret) || fail "no read-only API key in the response"
+jf c add read-only --artifactory-url "$URL" --access-token "$RO_KEY" --interactive=false
+if jf rt upload "$work/files/small.bin" "$REPO/ro/small.bin" --server-id read-only --flat >"$work/out" 2>&1 &&
+	jq -e '.totals.failure == 0' "$work/out" >/dev/null 2>&1; then
+	cat "$work/out" >&2
+	fail "a read-only key uploaded"
+fi
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/ro/small.bin")
+[ "$code" = 404 ] || fail "the read-only key's upload is there: GET answered $code"
+out=$(jf rt ping --server-id read-only) && [ "$out" = OK ] || fail "ping with the read-only key answered $out"
+
+# A user who may use $REPO only: a repository they may not read answers exactly like one that does not exist, to
+# curl and to jf rt upload.
+echo "== a hidden repository answers like a missing one"
+HIDDEN=jf-hidden
+code=$(curl -s -o "$work/out" -w '%{http_code}' -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+	-d '{"name":"'$HIDDEN'","format":"generic","kind":"local"}' "$API/api/v1/repositories")
+case $code in 201 | 409) ;; *) cat "$work/out" >&2; fail "create $HIDDEN answered $code" ;; esac
+JF_USER=jf-user
+JF_PASSWORD=jf-user-password-1
+code=$(curl -s -o "$work/out" -w '%{http_code}' -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+	-d '{"username":"'$JF_USER'","password":"'$JF_PASSWORD'"}' "$API/api/v1/users")
+case $code in 201 | 409) ;; *) cat "$work/out" >&2; fail "create user $JF_USER answered $code" ;; esac
+target='{"name":"jf-user","repositories":["'$REPO'"],"grants":[{"user":"'$JF_USER'","actions":["read","deploy"]}]}'
+code=$(curl -s -o "$work/out" -w '%{http_code}' -X PUT -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+	-d "$target" "$API/api/v1/permissions/jf-user")
+case $code in 200 | 201) ;; *)
+	code=$(curl -s -o "$work/out" -w '%{http_code}' -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+		-d "$target" "$API/api/v1/permissions")
+	[ "$code" = 201 ] || { cat "$work/out" >&2; fail "grant $JF_USER answered $code"; }
+	;;
+esac
+resp=$(curl -fsS -u "$JF_USER:$JF_PASSWORD" -H 'Content-Type: application/json' \
+	-d '{"name":"jfrog-cli-'"$(date +%s)"'","expiresIn":"1d"}' "$API/api/v1/tokens") || fail "create $JF_USER's API key"
+USER_KEY=$(printf '%s' "$resp" | jq -er .secret) || fail "no API key for $JF_USER in the response"
+for method in GET PUT DELETE; do
+	hidden=$(curl -s -o "$work/hidden" -w '%{http_code}' -X "$method" --data-binary @"$work/files/small.bin" \
+		-H "Authorization: Bearer $USER_KEY" "$API/artifactory/$HIDDEN/a/b.bin")
+	missing=$(curl -s -o "$work/missing" -w '%{http_code}' -X "$method" --data-binary @"$work/files/small.bin" \
+		-H "Authorization: Bearer $USER_KEY" "$API/artifactory/jf-no-such-repo/a/b.bin")
+	[ "$hidden" = 404 ] && [ "$missing" = 404 ] && cmp -s "$work/hidden" "$work/missing" ||
+		fail "$method of a hidden repository answered $hidden $(cat "$work/hidden"); a missing one $missing $(cat "$work/missing")"
+done
+jf c add user --artifactory-url "$URL" --access-token "$USER_KEY" --interactive=false
+for target in $HIDDEN jf-no-such-repo; do
+	if jf rt upload "$work/files/small.bin" "$target/a/small.bin" --server-id user --flat >"$work/$target.out" 2>&1 &&
+		jq -e '.totals.failure == 0' "$work/$target.out" >/dev/null 2>&1; then
+		cat "$work/$target.out" >&2
+		fail "jf rt upload to $target succeeded"
+	fi
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$ADMIN_PASSWORD" "$API/artifactory/$HIDDEN/a/small.bin")
+[ "$code" = 404 ] || fail "the upload to $HIDDEN is there: GET answered $code"
+upload_as_user=$(jf rt upload "$work/files/small.bin" "$REPO/user/small.bin" --server-id user --flat) ||
+	fail "jf rt upload as $JF_USER to $REPO: $upload_as_user"
 
 echo "== deletes"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/up/small.bin")

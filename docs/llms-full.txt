@@ -561,7 +561,9 @@ STASHYARD_ARTIFACTORY_ALIASES=libs-release-local=maven-releases,Libs-Snapshot=ma
 ```
 
 An answer names the key the client used. The rules aliases must follow, and the checks at startup, are in
-[configuration](https://infinitedepo.github.io/stashyard/configuration/#artifactory-compatible-api).
+[configuration](https://infinitedepo.github.io/stashyard/configuration/#artifactory-compatible-api). The key `api` is reserved: `/artifactory/api/` holds
+the API's endpoints. While the API is on, no repository can be created with that name, and a node refuses to start
+while one exists (created while the API was off): rename it, and give it an alias if clients must keep the key.
 
 A repository the caller may not read answers exactly like one that does not exist, whatever key or alias is used:
 `404` with the same body to a signed-in caller, and `401` asking for credentials to an anonymous one. Its name does
@@ -612,7 +614,10 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   native clients do, and it is then available here too. A folder has no content here (`404`); listings come with the
   storage API.
 - **Deploy** (`PUT`), to `generic` and `maven` repositories only (local, or virtual with a default deployment
-  repository). Other formats answer `405`: use the format's client. A remote's cache takes no deploys.
+  repository). Other formats answer `405`: use the format's client. A remote's cache takes no deploys. A deploy
+  through a virtual repository whose default deployment repository the caller cannot read is refused naming only the
+  virtual repository (`403` "permission denied: deploy on <key>", `401` to an anonymous caller), so the name of the
+  hidden repository never shows; the deploy JSON names the default deployment repository the file went to.
   - Checksums sent as `X-Checksum-Sha256`, `X-Checksum-Sha1`, `X-Checksum-Md5` or `X-Checksum` (its algorithm told by
     its length, as the JFrog CLI sends the SHA-256) are compared with the content; a mismatch discards the upload and
     answers `400`.
@@ -624,22 +629,34 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
 - **Checksum deploy** (`X-Checksum-Deploy: true`, no body) needs the SHA-256 (`X-Checksum-Sha256`, or a
   64-character `X-Checksum`), and a file with that content that the caller can read, in any repository. Then the
   stored content is deployed as if it had been uploaded, through the same checks. Otherwise the answer is `404`, the
-  same whether the content is not stored at all or only in files the caller cannot read; a request with only a SHA-1
+  same whether the content is not stored at all or only in files the caller cannot read. The search reads only the
+  repositories the caller can read, in one query, so copies elsewhere change neither the answer nor how long it
+  takes; it looks at the first 1,000 files with that content there, and in a repository the caller can read only
+  under some paths, files outside them count towards the 1,000 too. A request with only a SHA-1
   or MD5 is always `404`, because those collisions can be made on purpose. Clients then send the content: the JFrog
   CLI does for any answer but `2xx`, and tries a checksum deploy only for files of 10 KiB or more.
 - **Matrix properties.** `PUT .../file.jar;build.name=app;team=infra` sets the file's properties with the file, in
   the same transaction: a deploy that is refused stores neither. They replace the file's properties, also when the
   same file is deployed again; a deploy without them keeps the properties a file has (new content clears them, as
-  everywhere). Keys and values are percent-decoded as the JFrog CLI encodes them (`+` is a space): a literal `;` in a
-  path is `%3B`, a literal `,` in a value is `%2C`, and an encoded `/` (`%2F`) in a path segment is refused. Matrix
-  parameters must come at the end of the path. Multi-valued properties (`key=a,b`, or a key twice) answer `400`:
-  they come later. Other methods answer `400` when given matrix parameters.
+  everywhere). Keys and values are percent-decoded as the JFrog CLI encodes them: a literal `;` in a path is `%3B`,
+  a literal `,` in a value is `%2C`, and an encoded `/` (`%2F`) in a path segment is refused. Matrix parameters must
+  come at the end of the path. Multi-valued properties (`key=a,b`, or a key twice) answer `400`: they come later.
+  Other methods answer `400` when given matrix parameters (see the warning below about `+`).
+
 - **Delete** (`DELETE`), from `generic` and `maven` local repositories. A file is deleted as on its native path:
   legal holds and releases still protect it. A folder deletes every file under it that the caller can read; the
   caller needs delete on each, checked before any is deleted. A folder with more than
-  `artifactory.folderDelete.maxFiles` (10,000) such files is left whole, with `409`: delete a deeper path. A folder
+  `artifactory.folderDelete.maxFiles` (10,000) files is left whole, with `409`: delete a deeper path. The bound counts
+  every file under the folder, also those the caller cannot read, so that a folder of mostly hidden files costs no
+  more to refuse than any other; the `409` tells a caller who can read part of the folder only that it holds more
+  files than the bound. A folder
   delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
   deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
+
+!!! warning "A `+` in a matrix parameter is a space"
+    In a matrix parameter's key or value, `+` decodes as a space, as the JFrog CLI encodes a space:
+    `;version=1.0+build5` stores `1.0 build5`. Send `%2B` for a literal plus (`;version=1.0%2Bbuild5`). Scripts that
+    build deploy URLs by hand must encode it.
 
 With the JFrog CLI:
 

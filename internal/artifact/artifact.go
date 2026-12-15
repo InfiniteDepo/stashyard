@@ -656,14 +656,15 @@ func (s *Store) setHold(ctx context.Context, repoID int64, path string, update f
 	return a, err
 }
 
-// ByDigest returns up to limit artifacts, in any repository, whose content is the blob digest, ordered by id, with
-// ids above after.
-func (s *Store) ByDigest(ctx context.Context, digest string, after int64, limit int) ([]*Artifact, error) {
+// ByDigest returns up to limit artifacts (at most 1000) whose content is the blob digest, in the repositories
+// repoIDs only, ordered by id. Files in other repositories are not read at all: how many there are changes neither
+// the answer nor the work.
+func (s *Store) ByDigest(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*Artifact, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts WHERE blob_digest = $1 AND id > $2 ORDER BY id
-		LIMIT $3`, digest, after, limit)
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts WHERE blob_digest = $1 AND repository_id = ANY($2)
+		ORDER BY id LIMIT $3`, digest, repoIDs, limit)
 	if err != nil {
 		return nil, err
 	}

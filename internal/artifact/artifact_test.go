@@ -425,16 +425,23 @@ func TestDeployProperties(t *testing.T) {
 		t.Errorf("after Link = %v", p)
 	}
 
-	// ByDigest finds the files of a content, in any repository, page by page.
-	first, err := s.ByDigest(ctx, a.Digest, 0, 1)
-	if err != nil || len(first) != 1 {
-		t.Fatalf("ByDigest = %v, %v", first, err)
+	// ByDigest finds the files of a content in the repositories named only, ordered by id, up to the limit.
+	both, err := s.ByDigest(ctx, a.Digest, []int64{repoID, other}, 0)
+	if err != nil || len(both) != 2 || both[0].ID >= both[1].ID {
+		t.Fatalf("ByDigest = %v, %v", both, err)
 	}
-	rest, err := s.ByDigest(ctx, a.Digest, first[0].ID, 0)
-	if err != nil || len(rest) != 1 || rest[0].ID == first[0].ID {
-		t.Errorf("ByDigest after %d = %v, %v", first[0].ID, rest, err)
+	if first, err := s.ByDigest(ctx, a.Digest, []int64{repoID, other}, 1); err != nil || len(first) != 1 ||
+		first[0].ID != both[0].ID {
+		t.Errorf("ByDigest, limit 1 = %v, %v", first, err)
 	}
-	if none, err := s.ByDigest(ctx, "sha256:"+strings.Repeat("0", 64), 0, 10); err != nil || len(none) != 0 {
+	if only, err := s.ByDigest(ctx, a.Digest, []int64{other}, 0); err != nil || len(only) != 1 ||
+		only[0].RepositoryID != other {
+		t.Errorf("ByDigest in %d = %v, %v", other, only, err)
+	}
+	if none, err := s.ByDigest(ctx, a.Digest, nil, 0); err != nil || len(none) != 0 {
+		t.Errorf("ByDigest in no repository = %v, %v", none, err)
+	}
+	if none, err := s.ByDigest(ctx, "sha256:"+strings.Repeat("0", 64), []int64{repoID, other}, 10); err != nil || len(none) != 0 {
 		t.Errorf("ByDigest of nothing = %v, %v", none, err)
 	}
 }

@@ -17,8 +17,8 @@ func TestSafeContentType(t *testing.T) {
 		"application/vnd.example+xml": "application/octet-stream",
 		"":                            "application/octet-stream",
 	} {
-		if got, inline := safeContentType(in); got != want || inline != (got == in) {
-			t.Errorf("safeContentType(%q) = %q, %v", in, got, inline)
+		if got, inline := SafeContentType(in); got != want || inline != (got == in) {
+			t.Errorf("SafeContentType(%q) = %q, %v", in, got, inline)
 		}
 	}
 }

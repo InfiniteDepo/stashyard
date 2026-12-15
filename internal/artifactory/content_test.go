@@ -3,7 +3,9 @@
 package artifactory
 
 import (
+	"context"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -117,27 +119,88 @@ func TestCapture(t *testing.T) {
 		"":                         "Bad Gateway",
 	} {
 		rec := httptest.NewRecorder()
-		c := &capture{ResponseWriter: rec, h: h}
-		c.Header().Set("Retry-After", "2")
-		c.WriteHeader(http.StatusBadGateway)
-		c.WriteHeader(http.StatusOK) // ignored
-		_, _ = c.Write([]byte(body))
+		c := h.newCapture(rec, context.Background(), false)
+		c.out.Header().Set("Retry-After", "2")
+		c.out.WriteHeader(http.StatusBadGateway)
+		c.out.WriteHeader(http.StatusOK) // ignored
+		_, _ = c.out.Write([]byte(body))
 		if !c.finish() || rec.Code != http.StatusBadGateway || rec.Header().Get("Retry-After") != "2" ||
-			strings.TrimSpace(rec.Body.String()) != `{"errors":[{"status":502,"message":"`+want+`"}]}` {
+			strings.TrimSpace(rec.Body.String()) != `{"errors":[{"status":502,"message":"`+want+`"}]}` ||
+			rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != contentSecurityPolicy {
 			t.Errorf("%q: %d %v %s", body, rec.Code, rec.Header(), rec.Body)
 		}
 	}
+	// An error body that is read from a reader, and one too large, are kept within bounds.
 	rec := httptest.NewRecorder()
-	c := &capture{ResponseWriter: rec, h: h, hold: true}
-	if _, err := c.Write([]byte(`{"path":"a"}`)); err != nil || c.finish() || rec.Body.Len() != 0 || c.status != 200 {
+	c := h.newCapture(&fastWriter{ResponseRecorder: rec}, context.Background(), false)
+	c.out.WriteHeader(http.StatusNotFound)
+	_, _ = c.out.(io.ReaderFrom).ReadFrom(strings.NewReader(`{"error":"gone"}`))
+	_, _ = c.out.Write(make([]byte, maxErrorBody+1))
+	if !c.finish() || !strings.Contains(rec.Body.String(), `"gone"`) {
+		t.Errorf("error from a reader: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	c = h.newCapture(&fastWriter{ResponseRecorder: rec}, context.Background(), true)
+	if _, err := c.out.Write([]byte(`{"path":"a"}`)); err != nil || c.finish() || rec.Body.Len() != 0 || c.status != 200 {
 		t.Errorf("held success: %d %s", rec.Code, rec.Body)
+	}
+	if n, err := c.out.(io.ReaderFrom).ReadFrom(strings.NewReader("more")); err != nil || n != 4 || rec.Body.Len() != 0 {
+		t.Errorf("held ReadFrom: %d %v %s", n, err, rec.Body)
+	}
+	c.out.(http.Flusher).Flush()
+	if rec.Flushed {
+		t.Error("a held answer was flushed")
 	}
 	// An error before anything was written.
 	rec = httptest.NewRecorder()
-	c = &capture{ResponseWriter: rec, h: h}
+	c = h.newCapture(rec, context.Background(), false)
 	c.fail(errMultiValued)
 	c.fail(errExplode) // ignored: already answered
 	if !c.finish() || rec.Code != 400 || !strings.Contains(rec.Body.String(), "multi-valued") {
 		t.Errorf("fail: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// fastWriter is a response writer with sendfile and flushing, as net/http's is.
+type fastWriter struct {
+	*httptest.ResponseRecorder
+	readFrom int
+}
+
+func (f *fastWriter) ReadFrom(src io.Reader) (int64, error) {
+	f.readFrom++
+	return io.Copy(f.Body, src)
+}
+
+// A successful body goes straight to the real writer: its io.ReaderFrom and http.Flusher stay available, and the
+// content type is made safe and the security headers set again before the status goes out.
+func TestCaptureSuccessKeepsWriter(t *testing.T) {
+	h := New(Options{})
+	fw := &fastWriter{ResponseRecorder: httptest.NewRecorder()}
+	c := h.newCapture(fw, context.Background(), false)
+	rf, ok := c.out.(io.ReaderFrom)
+	fl, ok2 := c.out.(http.Flusher)
+	if !ok || !ok2 {
+		t.Fatalf("the wrapped writer lost ReaderFrom (%v) or Flusher (%v)", ok, ok2)
+	}
+	c.out.Header().Set("Content-Type", "text/html")
+	c.out.Header().Set("Content-Security-Policy", "sandbox")
+	if n, err := rf.ReadFrom(strings.NewReader("<p>content</p>")); err != nil || n != 14 {
+		t.Fatalf("ReadFrom = %d, %v", n, err)
+	}
+	fl.Flush()
+	hdr := fw.Header()
+	if fw.readFrom != 1 || fw.Body.String() != "<p>content</p>" || !fw.Flushed || fw.Code != 200 || c.finish() ||
+		hdr.Get("Content-Type") != "application/octet-stream" || hdr.Get("Content-Disposition") != "attachment" ||
+		hdr.Get("Content-Security-Policy") != contentSecurityPolicy {
+		t.Errorf("success: readFrom %d, flushed %v, %d %v %q", fw.readFrom, fw.Flushed, fw.Code, hdr, fw.Body)
+	}
+	// A type that is safe stays.
+	fw = &fastWriter{ResponseRecorder: httptest.NewRecorder()}
+	c = h.newCapture(fw, context.Background(), false)
+	c.out.Header().Set("Content-Type", "application/java-archive")
+	c.out.WriteHeader(http.StatusOK)
+	if fw.Header().Get("Content-Type") != "application/java-archive" || fw.Header().Get("Content-Disposition") != "" {
+		t.Errorf("safe type: %v", fw.Header())
 	}
 }

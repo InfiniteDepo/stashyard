@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -51,9 +52,12 @@ type Options struct {
 // Handler serves the API.
 type Handler struct {
 	opts Options
-	// get and allowed are opts.Repos.Get and opts.Auth.Allowed; tests replace them to see the steps a lookup takes.
-	get     func(ctx context.Context, name string) (*repo.Repository, error)
-	allowed func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
+	// get, allowed, list and byDigest are opts.Repos.Get, opts.Auth.Allowed, opts.Repos.List and
+	// opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
+	get      func(ctx context.Context, name string) (*repo.Repository, error)
+	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
+	list     func(ctx context.Context) ([]*repo.Repository, error)
+	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 }
 
 // New returns a Handler.
@@ -64,7 +68,10 @@ func New(opts Options) *Handler {
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
 	h := &Handler{opts: opts}
 	if opts.Repos != nil {
-		h.get = opts.Repos.Get
+		h.get, h.list = opts.Repos.Get, opts.Repos.List
+	}
+	if opts.Services != nil && opts.Services.Artifacts != nil {
+		h.byDigest = opts.Services.Artifacts.ByDigest
 	}
 	if opts.Auth != nil {
 		h.allowed = opts.Auth.Allowed
@@ -98,6 +105,7 @@ var routes = map[string]endpoint{
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	secure(w.Header()) // before anything is written, whatever answers
 	r, err := adapt(r)
 	if err != nil {
 		h.fail(w, err)

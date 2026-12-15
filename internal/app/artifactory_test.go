@@ -480,6 +480,7 @@ func TestArtifactoryNames(t *testing.T) {
 	createRepo(t, n.url, `{"name":"mirror","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`)
 	createRepo(t, n.url, `{"name":"mirror-cache","format":"generic","kind":"local"}`)
 	createRepo(t, n.url, `{"name":"libs","format":"generic","kind":"local"}`)
+	createRepo(t, n.url, `{"name":"api","format":"generic","kind":"local"}`) // made while the API is off
 	var logs strings.Builder
 	start := func(aliases map[string]string) error {
 		cfg := n.app.Config
@@ -494,7 +495,8 @@ func TestArtifactoryNames(t *testing.T) {
 	}
 	err := start(map[string]string{"Gone": "nothing-here", "libs": "mirror", "other-cache": "libs"})
 	for _, want := range []string{"libs is also the name of a repository",
-		"repository mirror-cache clashes with the cache of remote repository mirror"} {
+		"repository mirror-cache clashes with the cache of remote repository mirror",
+		"repository api cannot be served by the Artifactory-compatible API"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("startup error %v, want %q", err, want)
 		}
@@ -503,6 +505,10 @@ func TestArtifactoryNames(t *testing.T) {
 		t.Errorf("startup error %v names the alias whose target is missing: that is only a warning", err)
 	}
 	mustDo(t, 204, "DELETE", n.url+"/api/v1/repositories/mirror-cache", "", admin)
+	if err := start(nil); err == nil || !strings.Contains(err.Error(), "repository api cannot be served") {
+		t.Errorf("startup with a repository called api = %v, want it refused", err)
+	}
+	mustDo(t, 204, "DELETE", n.url+"/api/v1/repositories/api", "", admin)
 	if err := start(map[string]string{"mirror-cache": "libs"}); err == nil || !strings.Contains(err.Error(),
 		"mirror-cache is the name of remote repository mirror's cache") {
 		t.Errorf("startup with an alias taking a remote's cache name = %v, want it refused", err)
@@ -537,6 +543,7 @@ func TestArtifactoryNames(t *testing.T) {
 	createRepo(t, on.url, `{"name":"tools-cache","format":"generic","kind":"local"}`)
 	for body, want := range map[string]string{
 		`{"name":"libs-local","format":"generic","kind":"local"}`:                                    "artifactory.aliases",
+		`{"name":"api","format":"generic","kind":"local"}`:                                           "api is reserved",
 		`{"name":"proxy-cache","format":"generic","kind":"local"}`:                                   "cache of remote repository proxy",
 		`{"name":"tools","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`: "tools-cache",
 		`{"name":"kit","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`:   "kit-cache, which is an alias",

@@ -4,6 +4,7 @@ package artifactory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -53,6 +55,76 @@ func TestReadableSteps(t *testing.T) {
 	} {
 		if hs, ms := trace(hidden), trace(missing); hs != ms || !slices.Contains(strings.Split(hs, ","), "allowed") {
 			t.Errorf("%s takes %q, %s takes %q: want the same steps, a permission check included", hidden, hs, missing, ms)
+		}
+	}
+}
+
+// TestReadableByDigestSteps: a checksum deploy looks for the content only in the repositories the caller may read,
+// in one query: how many copies are stored where the caller may not read changes neither the steps nor the answer.
+// In a repository the caller may read in part, a copy outside the grant is checked and passed over.
+func TestReadableByDigestSteps(t *testing.T) {
+	const digest = "sha256:" + "ab"
+	repos := []*repo.Repository{
+		{ID: 1, Name: "open", Kind: repo.Local, Format: "generic"},
+		{ID: 2, Name: "secret", Kind: repo.Local, Format: "generic"},
+		{ID: 3, Name: "parts", Kind: repo.Local, Format: "generic"},
+		{ID: 4, Name: "all", Kind: repo.Virtual, Format: "generic"},
+	}
+	// The caller may read open, parts under pub/ only, and not secret.
+	readable := func(rp *repo.Repository, path string) bool {
+		switch rp.Name {
+		case "open", "all":
+			return true
+		case "parts":
+			return path == "" || strings.HasPrefix(path, "pub/")
+		}
+		return false
+	}
+	run := func(hidden int, stored []*artifact.Artifact) (string, *artifact.Artifact, error) {
+		var steps []string
+		h := New(Options{})
+		h.list = func(context.Context) ([]*repo.Repository, error) {
+			steps = append(steps, "list")
+			return repos, nil
+		}
+		h.allowed = func(_ context.Context, _ *auth.Principal, rp *repo.Repository, path string, _ auth.Action) (bool, error) {
+			steps = append(steps, "allowed "+rp.Name+":"+path)
+			return readable(rp, path), nil
+		}
+		all := slices.Clone(stored)
+		for i := range hidden {
+			all = append(all, &artifact.Artifact{ID: int64(100 + i), RepositoryID: 2, Path: fmt.Sprintf("s/%d", i), Digest: digest})
+		}
+		h.byDigest = func(_ context.Context, d string, ids []int64, limit int) ([]*artifact.Artifact, error) {
+			steps = append(steps, fmt.Sprintf("byDigest %v %d", ids, limit))
+			var out []*artifact.Artifact
+			for _, a := range all {
+				if a.Digest == d && slices.Contains(ids, a.RepositoryID) && len(out) < limit {
+					out = append(out, a)
+				}
+			}
+			return out, nil
+		}
+		a, err := h.readableByDigest(httptest.NewRequest(http.MethodPut, "/", nil), &auth.Principal{}, digest)
+		return strings.Join(steps, ","), a, err
+	}
+	privCopy := &artifact.Artifact{ID: 1, RepositoryID: 3, Path: "priv/x", Digest: digest}
+	pubCopy := &artifact.Artifact{ID: 2, RepositoryID: 3, Path: "pub/x", Digest: digest}
+	for _, stored := range [][]*artifact.Artifact{nil, {privCopy}, {privCopy, pubCopy}} {
+		steps0, a0, err0 := run(0, stored)
+		steps50, a50, err50 := run(50, stored)
+		if steps0 != steps50 || a0 != a50 || !errors.Is(err0, errChecksumUnknown) && err0 != nil || (err0 == nil) != (err50 == nil) {
+			t.Errorf("no hidden copy: %s -> %v %v; fifty: %s -> %v %v", steps0, a0, err0, steps50, a50, err50)
+		}
+		if strings.Count(steps0, "byDigest") != 1 || !strings.Contains(steps0, "byDigest [1 3] 1000") {
+			t.Errorf("steps %s: want one query, in the repositories the caller may read", steps0)
+		}
+		want := (*artifact.Artifact)(nil)
+		if len(stored) == 2 {
+			want = pubCopy
+		}
+		if a0 != want || (want == nil) != errors.Is(err0, errChecksumUnknown) {
+			t.Errorf("stored %v: found %v %v, want %v", stored, a0, err0, want)
 		}
 	}
 }
