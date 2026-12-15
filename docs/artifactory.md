@@ -8,10 +8,11 @@ description: "Point the JFrog CLI and Artifactory scripts at Stashyard: the /art
 Stashyard can answer part of JFrog Artifactory's REST API under `/artifactory/`, so the JFrog CLI (`jf`), the
 `setup-jfrog-cli` GitHub Action and scripts written for Artifactory can move to Stashyard with a new URL and key.
 The subset is being rolled out in steps ([ADR 0020](adr/0020-artifactory-api.md)). **Today it covers connecting
-(`jf c add`, `jf rt ping`), listing repositories, and deploying, downloading and deleting files (`jf rt upload`, and
-plain `GET`, `PUT` and `DELETE` from scripts). `jf rt download` and `jf rt delete`, searches and the storage and
-properties APIs are planned.** This page lists exactly what answers now and keeps that list current as each step
-ships.
+(`jf c add`, `jf rt ping`), listing repositories, deploying, downloading and deleting files (`jf rt upload`, and
+plain `GET`, `PUT` and `DELETE` from scripts), and the storage API: file and folder info, listings, and reading,
+setting and deleting properties (from scripts and `jf rt curl`). `jf rt download`, `jf rt delete`, `jf rt search`,
+`jf rt set-props` and `jf rt delete-props` (which all search with AQL first) and the quick searches are planned.**
+This page lists exactly what answers now and keeps that list current as each step ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
 format's own path, `/<format>/<repo>/` ([formats](formats/generic.md)).
@@ -117,6 +118,10 @@ repository it may not read, or outside the paths it may) answer exactly as for a
 | `GET`/`HEAD /artifactory/<key>/<path>` | The file, with `X-Checksum-Sha256`, `X-Checksum-Sha1` and `X-Checksum-Md5` (sha1 and md5 once known for older files), `ETag` and `Range` as on the native path. See [Files](#files). |
 | `PUT /artifactory/<key>/<path>[;key=value...]` | Deploys a file to a `generic` or `maven` repository; `201` with the deploy JSON. Checksum deploy, checksum verification and matrix properties are described under [Files](#files). |
 | `DELETE /artifactory/<key>/<path>` | Deletes a file, or every file under a folder (at most `artifactory.folderDelete.maxFiles`, 10,000), from a `generic` or `maven` local repository; `204`. |
+| `GET`/`HEAD /artifactory/api/storage/<key>/<path>` | File info, or folder info. See [Storage API](#storage-api). |
+| `GET /artifactory/api/storage/<key>/<path>?list[&deep=1&depth=N&listFolders=1&mdTimestamps=1&includeRootPath=1]` | A listing of the files the caller can read (at most `artifactory.listing.maxEntries`, 100,000). Signed-in callers only. |
+| `GET /artifactory/api/storage/<key>/<path>?properties[=k1,k2]` | A file's properties, each value as a one-element array; `404` when it has none of them. |
+| `PUT /artifactory/api/storage/<key>/<path>?properties=k=v;k2=v2[&recursive=0\|1]`, `DELETE ...?properties=k1,k2` | Sets or deletes properties of a file, or of every file under a folder; one value per key; `204`. |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -140,8 +145,8 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   cached. **Every other format is cache-only**: files in local repositories and files a remote has already cached,
   never fetched from an upstream. A file not yet cached answers `404` with "not cached; fetch it through
   /<format>/<repo>/ first": fetch it through the format's own path (`/npm/<repo>/`, `/pypi/<repo>/` and so on), as the
-  native clients do, and it is then available here too. A folder has no content here (`404`); listings come with the
-  storage API.
+  native clients do, and it is then available here too. A folder has no content here (`404`); list it with the
+  [storage API](#storage-api).
 - **Deploy** (`PUT`), to `generic` and `maven` repositories only (local, or virtual with a default deployment
   repository). Other formats answer `405`: use the format's client. A remote's cache takes no deploys. A deploy
   through a virtual repository whose default deployment repository the caller cannot read is refused naming only the
@@ -178,7 +183,8 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   `artifactory.folderDelete.maxFiles` (10,000) files is left whole, with `409`: delete a deeper path. The bound counts
   every file under the folder, also those the caller cannot read, so that a folder of mostly hidden files costs no
   more to refuse than any other; the `409` tells a caller who can read part of the folder only that it holds more
-  files than the bound. A folder
+  files than the bound. A folder of which the caller can read none of the files the bound lets it read answers `404`,
+  like one that does not exist, whatever its size. A folder
   delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
   deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
 
@@ -201,15 +207,82 @@ jf rt curl -XDELETE /files-local/app/1.0/
 with `api/search/aql` first, whatever the flags. `jf rt curl` passes the request on to `curl` with the server's URL
 and credentials, so it works for single files and folders.
 
+### Storage API
+
+`/artifactory/api/storage/<key>/<path>` describes what is stored, in Artifactory's shapes, under the key the client
+used (an alias, a name, or `<remote>-cache`). URLs in answers are absolute, made from `server.publicURL`.
+
+- **File info** (`GET`, no query): `uri`, `downloadUri`, `repo`, `path`, `created`, `createdBy`, `lastModified`,
+  `modifiedBy`, `lastUpdated`, `size` (a string), `mimeType`, `checksums` and `originalChecksums` (the same values:
+  content is verified on upload, never taken from the client). `createdBy` and `modifiedBy` are the user who uploaded
+  the file, and are left out for a file a remote cached. `lastModified` and `lastUpdated` are both the file's last
+  update, which a change of its properties also moves. `sha1` and `md5` are left out of the checksums of content
+  stored before Stashyard recorded them, until the background job has filled them in (as on downloads; the JFrog CLI
+  then skips its check).
+- **Folder info** (`GET` of a folder, with or without a trailing `/`): `uri`, `repo`, `path`, `created`,
+  `lastModified`, `lastUpdated` and `children` (`uri` and `folder` of each name directly under it). Folders are not
+  stored: a folder exists only as the prefix of files the caller can read, and its times are the oldest and newest of
+  those files. A repository's root (`path` `/`) always exists; an empty repository's has no children and the
+  repository's own times. There is no `createdBy` or `modifiedBy` for a folder.
+- **Listing** (`?list`): `uri`, `created` and `files`, each with `uri` (relative to the folder), `size` (a number, unlike file
+  info's string; `-1` for a folder), `lastModified`, `folder` and, for a file, `sha1` once known and `sha2` (its
+  SHA-256). Without `deep=1` it lists the files directly
+  under the folder; `listFolders=1` adds the folders; `deep=1` lists every file below, to `depth` levels if given (at
+  most 32), and with `listFolders=1` the folders on their way; `mdTimestamps=1` adds `{"properties": <time>}` to
+  files that have properties (the file's last update); `includeRootPath=1` adds the folder itself first, as `/`. A
+  listing needs a signed-in caller, as in Artifactory (`401` otherwise), and `?list` of a file is `400`.
+- **Properties** (`?properties`): `GET` answers `uri` and `properties`, each value as a one-element array (`404` with
+  "no properties found" when the file has none of the keys asked for; the JFrog CLI reads that as none). Folders have
+  no properties of their own. `PUT ?properties=k=v;k2=v2` (`;` or `|` between properties) sets those keys and keeps
+  the file's others; `DELETE ?properties=k1,k2` removes them. A `\` before `,`, `;`, `|`, `=` or `\` makes it part of
+  the key or value, as Artifactory documents (send it as `%5C`). A value list (`k=a,b`) or a key given twice answers
+  `400`: multi-valued properties come later. On a folder they apply to every file under it that the caller can read
+  (`recursive=1`, the default), bounded like a folder delete by `artifactory.folderDelete.maxFiles` (`409` past it,
+  nothing changed); `recursive=0` on a folder is `400`. The caller needs annotate on every file, checked before any
+  changes (`403`, or `401` to an anonymous caller). Each change goes through the same code as `/api/v1` properties
+  and is audited as `artifact.properties`, with `"api": "artifactory"`. Like a folder delete, a change under a folder
+  is not one transaction.
+
+What the caller cannot read is absent, exactly as if it did not exist: a file or folder outside the paths the
+caller may read answers like a repository that does not exist (`404`, or `401` to an anonymous caller, the same
+bytes), and listings and folder info leave such files out of entries, folders and times. The folders a format keeps
+for itself (npm's `_npm`, for example) are left out for every caller, in the query itself. A remote's cached files are
+listed as `<remote>-cache` only, and only what is cached; `api/storage/<remote>` answers `400` naming the
+`-cache` key. A virtual repository stores nothing of its own: its key answers `400`; use a member's.
+
+Listings and folder info are bounded. One with more than `artifactory.listing.maxEntries` (100,000) entries is
+refused with `400` before anything is written: list a deeper path. A deep listing with files more than 32 levels
+below the folder needs `depth`. Each query runs in a read-only transaction with a 10-second statement timeout (`400`
+"query too expensive" past it). For a caller who can read the whole repository, folder info and flat listings come
+from one grouping query. For a caller whose grants are limited to some paths, the files under the folder are read and
+checked one by one, at most `maxEntries` + 1 of them, whether the caller can read them or not: a folder holding more
+is refused with the same `400`, which tells such a caller only that the folder holds more files than the bound, and
+the time such a request takes grows with the files under the folder, up to the bound. If the caller can read none of
+the files read, the folder answers as one that does not exist (`404`; the root, as an empty repository), so a folder
+hidden from the caller does not show it exists by being too large. Only the files under the folder are read, by an
+index range scan, however many files the repository holds; a folder info or flat listing still reads every file
+below the folder (to group them), so listing a large repository's root can reach the timeout: list a deeper path.
+
+`?lastModified`, `?stats` and `?permissions` answer `400`: they are not supported.
+
+```sh
+jf rt curl -s "/api/storage/files-local/app/1.0/"                        # folder info
+jf rt curl -s "/api/storage/files-local/app/?list&deep=1&listFolders=1"  # a listing
+jf rt curl -s -XPUT "/api/storage/files-local/app/1.0/app.jar?properties=release=yes;team=infra"
+jf rt curl -s "/api/storage/files-local/app/1.0/app.jar?properties"
+```
+
+`jf rt set-props` and `jf rt delete-props` find their files with AQL first, which is planned, so they cannot be used
+yet; `jf rt curl` sends these requests with the server's URL and credentials.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):
 
-1. The storage API: file and folder info, `?list`, and properties.
-2. AQL (`jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`).
-3. Artifact, GAVC, property and checksum searches.
-4. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
-5. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. AQL (`jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`, `jf rt delete-props`).
+2. Artifact, GAVC, property and checksum searches.
+3. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
+4. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
@@ -231,7 +304,13 @@ such resource"}]}` today.
 | Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
 | Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only |
 | Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
-| `jf rt download`, `jf rt delete` | Yes | Not yet (they need AQL): use `jf rt curl` or `curl` |
+| `jf rt download`, `jf rt delete`, `jf rt set-props`, `jf rt delete-props` | Yes | Not yet (they need AQL): use `jf rt curl` or `curl` |
+| Storage API | Files, folders and repositories of every kind; folders are stored items | Files and folders of local repositories and `<remote>-cache`; folders exist only as prefixes of readable files; a virtual or remote key answers `400` |
+| Listings | Unbounded; anonymous callers refused | At most `artifactory.listing.maxEntries` entries and, without `depth`, 32 levels; anonymous callers refused |
+| `?lastModified`, `?stats`, `?permissions` | Yes | `400`: not supported |
+| Item properties | Several values per key; on files, folders and repositories | One value per key; on files only (a folder's apply to the files under it) |
+| Folder info | `createdBy`, `modifiedBy`, the folder's own times | No `createdBy` or `modifiedBy`; the times of its oldest and newest readable file |
+| `includeRootPath=1` | Includes the root path | Adds the listed folder itself as `/`, first (not verified against a live Artifactory) |
 | Prefix | `/artifactory` | `/artifactory`, fixed |
 | Cookies | Web UI sessions | Ignored under `/artifactory/`, which closes off cross-site requests |
 

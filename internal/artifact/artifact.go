@@ -657,8 +657,10 @@ func (s *Store) setHold(ctx context.Context, repoID int64, path string, update f
 }
 
 // ByDigest returns up to limit artifacts (at most 1000) whose content is the blob digest, in the repositories
-// repoIDs only, ordered by id. Files in other repositories are not read at all: how many there are changes neither
-// the answer nor the work.
+// repoIDs only, ordered by id. Files in other repositories do not change the answer; with the index on blob_digest
+// and repository_id (migration 22) they are skipped in the index and not read either, so they do not change the work
+// (while the older index on blob_digest alone remains, the planner may prefer it when repoIDs hold most of the
+// table's files, and then reads them).
 func (s *Store) ByDigest(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*Artifact, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000

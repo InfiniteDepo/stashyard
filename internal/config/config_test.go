@@ -462,8 +462,17 @@ func TestArtifactory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Artifactory.Enabled || cfg.Artifactory.Version != "7.90.0" || len(cfg.Artifactory.Aliases) != 0 ||
-		cfg.Artifactory.FolderDelete.MaxFiles != 10000 {
-		t.Errorf("defaults = %+v, want off, 7.90.0, no aliases, folder deletes of 10000 files", cfg.Artifactory)
+		cfg.Artifactory.FolderDelete.MaxFiles != 10000 || cfg.Artifactory.Listing.MaxEntries != 100000 {
+		t.Errorf("defaults = %+v, want off, 7.90.0, no aliases, folder deletes of 10000 files, listings of 100000 entries",
+			cfg.Artifactory)
+	}
+	cfg, err = Load(writeFile(t, "artifactory:\n  listing:\n    maxEntries: 60\n"), base(nil))
+	if err != nil || cfg.Artifactory.Listing.MaxEntries != 60 {
+		t.Errorf("listing.maxEntries from file = %+v, %v", cfg.Artifactory.Listing, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_ARTIFACTORY_LISTING_MAX_ENTRIES": "8"}))
+	if err != nil || cfg.Artifactory.Listing.MaxEntries != 8 {
+		t.Errorf("listing.maxEntries from env = %+v, %v", cfg.Artifactory.Listing, err)
 	}
 	cfg, err = Load(writeFile(t, "artifactory:\n  folderDelete:\n    maxFiles: 50\n"), base(nil))
 	if err != nil || cfg.Artifactory.FolderDelete.MaxFiles != 50 {
@@ -528,6 +537,8 @@ func TestArtifactoryErrors(t *testing.T) {
 		{"bad env bool", "", map[string]string{"STASHYARD_ARTIFACTORY_ENABLED": "maybe"}, "ARTIFACTORY_ENABLED"},
 		{"no folder delete", "artifactory:\n  folderDelete:\n    maxFiles: 0\n", nil, "artifactory.folderDelete.maxFiles must be between 1 and 1000000, not 0"},
 		{"folder delete too large", "", map[string]string{"STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES": "1000001"}, "folderDelete.maxFiles"},
+		{"no listing", "artifactory:\n  listing:\n    maxEntries: 0\n", nil, "artifactory.listing.maxEntries must be between 1 and 1000000, not 0"},
+		{"listing too large", "", map[string]string{"STASHYARD_ARTIFACTORY_LISTING_MAX_ENTRIES": "1000001"}, "listing.maxEntries"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := ""

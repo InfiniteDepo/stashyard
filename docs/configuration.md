@@ -225,6 +225,8 @@ artifactory:                      # the Artifactory-compatible API under /artifa
   aliases: {}                     # STASHYARD_ARTIFACTORY_ALIASES (key=name,key2=name2): Artifactory key -> repository
   folderDelete:
     maxFiles: 10000               # STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES: a DELETE of a folder with more files is refused (409)
+  listing:
+    maxEntries: 100000            # STASHYARD_ARTIFACTORY_LISTING_MAX_ENTRIES: a storage listing with more entries is refused (400)
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -1039,6 +1041,12 @@ starts, and the alias answers like a missing repository until the target is crea
 `artifactory.folderDelete.maxFiles` (`STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES`, default 10,000, at most
 1,000,000) bounds a `DELETE` of a folder under `/artifactory/`: a folder holding more files (counting those the
 caller cannot read) is left whole, and the answer is `409`.
+
+`artifactory.listing.maxEntries` (`STASHYARD_ARTIFACTORY_LISTING_MAX_ENTRIES`, default 100,000, at most 1,000,000)
+bounds the storage API (`/artifactory/api/storage/`): a listing (`?list`) or folder information with more entries
+is refused with `400`, asking for a deeper path, before anything is written. Where the caller can read only some
+paths of the repository, the bound counts every file read under the folder, also those the caller cannot read
+([storage API](artifactory.md#storage-api)).
 
 ## Settings changed at run time
 

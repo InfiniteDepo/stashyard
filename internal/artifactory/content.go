@@ -509,8 +509,9 @@ const maxDigestCandidates = 1000
 //
 // It takes the same steps whatever is stored where the caller may not read: the repositories the caller may read
 // (in full or in part) are found first, from the cached definitions and the caller's policy, and one query reads the
-// content's files in those repositories only. Copies in other repositories are never read, so how many there are
-// changes neither the answer nor the work. What remains is bounded and tells nothing new: in a repository the caller
+// content's files in those repositories only. Copies in other repositories never change the answer, and the index
+// on content and repository (migration 22) lets the query skip them without reading them, so their number does not
+// change the work either (see artifact.Store.ByDigest for when the planner may still read them). What remains is bounded and tells nothing new: in a repository the caller
 // may read only in part (a grant limited to paths), a copy at a path outside the grant is read and checked (in
 // memory) like any other; the caller may read that repository, and the copies there count towards
 // maxDigestCandidates.
@@ -614,26 +615,30 @@ func (h *Handler) deleteOne(w http.ResponseWriter, r *http.Request, rp *repo.Rep
 	}
 }
 
-// folderFiles lists the files under a folder that the caller may read. It reads at most opts.FolderDeleteMax files
+// folderFiles lists the files under a folder ("" for the whole repository) that the caller may read, for a folder
+// delete or a change of properties under a folder. It reads at most opts.FolderDeleteMax files
 // under the folder, whether the caller may read them or not, so a folder holding mostly files the caller may not
 // read costs no more than one the caller may read whole: a folder with more is refused whole (409), and one with
-// none the caller may read is not found. The refusal tells a caller who may read part of the folder that it holds
+// none the caller may read, among those read, is not found (it must not show that it exists by being too large). The refusal tells a caller who may read part of the folder that it holds
 // more files than the limit, some perhaps hidden from them; nothing more.
 func (h *Handler) folderFiles(r *http.Request, rp *repo.Repository, folder string) ([]string, error) {
 	tooMany := httpx.Public(fmt.Errorf("%w: the folder holds more than %d files (artifactory.folderDelete.maxFiles): "+
-		"delete a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
+		"use a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
 	var paths []string
 	after, scanned := "", 0
 	for {
 		// One more than the limit allows, at most: reading it is enough to refuse.
 		limit := min(1000, h.opts.FolderDeleteMax+1-scanned)
-		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, folder+"/", after, limit)
+		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, prefixOf(folder), after, limit)
 		if err != nil {
 			return nil, err
 		}
 		for _, a := range page {
 			after = a.Path
 			if scanned++; scanned > h.opts.FolderDeleteMax {
+				if len(paths) == 0 { // none the caller may read: not found, as a folder that does not exist
+					return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, folder)
+				}
 				return nil, tooMany
 			}
 			if h.opts.Auth.Authorize(r, rp, a.Path, auth.Read) != nil || format.Hidden(rp.Format, a.Path) {

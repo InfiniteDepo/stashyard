@@ -149,6 +149,12 @@ func HiddenFolder(formatName, name string) bool {
 	return false
 }
 
+// HiddenFolders returns the names of the folders hidden in repositories of the named format (see Hidden), for
+// queries that leave their paths out.
+func HiddenFolders(formatName string) []string {
+	return append([]string(nil), hiddenFolders(formatName)...)
+}
+
 func hiddenFolders(formatName string) []string {
 	mu.RLock()
 	f := registry[formatName]

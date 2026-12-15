@@ -492,7 +492,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		// Off, nothing under /artifactory is routed (ADR 0020): the generic 404, and none of its code runs.
 		art := artifactory.New(artifactory.Options{Repos: a.Repos, Auth: a.Auth, PublicURL: cfg.Server.PublicURL,
 			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log, Services: services,
-			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles})
+			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles,
+			ListingMax: cfg.Artifactory.Listing.MaxEntries})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}
