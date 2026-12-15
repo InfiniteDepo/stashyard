@@ -46,8 +46,13 @@ type Store struct {
 	names atomic.Pointer[nameSet]
 	// namesMu serialises starting a load of names, and installing what it read, against invalidations.
 	namesMu sync.Mutex
-	// reading is the load of names in progress, if any (guarded by namesMu): Gets that need the set meanwhile wait
-	// for it instead of reading it too, so a burst of lookups after a change reads the set once.
+	// reading is the latest load of names in progress, if any (guarded by namesMu). A Get that needs the set while
+	// that load has not started its query yet waits for it instead of reading the set too. A Get that comes once the
+	// query may have started must not use what it reads: it may have been read before a change that committed
+	// before that Get (on another node, whose notification is still on its way), and the client that made the change
+	// would not find it. Such a Get starts the next load, which waits for the one under way and then reads; Gets
+	// that come meanwhile share it. So a burst of lookups after a change reads the set at most twice, and every Get
+	// uses a set read after it came.
 	reading *namesRead
 	// failedAt is when the last load of names failed (guarded by namesMu). For namesBackoff after that, Get does not
 	// try again but reads the database for the name, so a failing database is not asked for the whole set on every
@@ -61,12 +66,13 @@ type Store struct {
 	// loads counts the definitions Get read from the database on their own; nameLoads the name sets read.
 	loads, nameLoads atomic.Int64
 	// loaded and namesLoaded, if set (by tests), run after Get read a definition, and after a name set was read,
-	// before either is kept; namesErr, if set, fails the reading of name sets.
-	loaded, namesLoaded func()
-	namesErr            func() error
-	formatKnown         func(string) bool
-	changed             ChangeHook
-	nameCheck           NameCheck
+	// before either is kept; namesReading runs when a load of names starts its query; namesErr, if set, fails the
+	// reading of name sets.
+	loaded, namesLoaded, namesReading func()
+	namesErr                          func() error
+	formatKnown                       func(string) bool
+	changed                           ChangeHook
+	nameCheck                         NameCheck
 }
 
 // NameCheck sees every repository about to be created, in the transaction that creates it, and refuses a name that
@@ -149,15 +155,19 @@ func (n *nameSet) current(ttl time.Duration) (map[string]struct{}, bool) {
 }
 
 // namesRead is a load of names in progress; done is closed once it ended, and set is then what it installed (nil
-// if it failed or a change was announced meanwhile).
+// if it failed or a change was announced meanwhile). started (guarded by namesMu) is set just before its query
+// starts: from then on, no Get may wait for it to use what it reads.
 type namesRead struct {
-	done chan struct{}
-	set  map[string]struct{}
+	done    chan struct{}
+	set     map[string]struct{}
+	started bool
 }
 
 // nameSet returns the set of repository names, reading it if needed; nil if it could not be read (or failed less
 // than namesBackoff ago), or if a change was announced while it was read (the set read may be missing a repository
-// created since). Only one load runs at a time: a Get that needs the set while it runs waits for its result.
+// created since). The set it returns was read after it was called, unless it was current then. One load runs at a
+// time: a Get that needs the set waits for the load that has not started its query yet, if there is one, else
+// starts the next.
 func (s *Store) nameSet(ctx context.Context) map[string]struct{} {
 	ttl := time.Duration(s.ttl.Load())
 	if set, ok := s.names.Load().current(ttl); ok {
@@ -172,20 +182,40 @@ func (s *Store) nameSet(ctx context.Context) map[string]struct{} {
 		s.namesMu.Unlock()
 		return nil
 	}
-	if f := s.reading; f != nil {
+	prev := s.reading
+	if prev != nil && !prev.started {
 		s.namesMu.Unlock()
 		select {
-		case <-f.done:
-			return f.set
+		case <-prev.done:
+			return prev.set
 		case <-ctx.Done():
 			return nil
 		}
 	}
+	// prev, if set, is a load whose query may have started before this Get came: this one is the next.
 	f := &namesRead{done: make(chan struct{})}
 	s.reading = f
-	gen := s.gen.Load()
 	s.namesMu.Unlock()
 	defer close(f.done)
+	if prev != nil {
+		select {
+		case <-prev.done:
+		case <-ctx.Done():
+			s.namesMu.Lock()
+			if s.reading == f {
+				s.reading = nil
+			}
+			s.namesMu.Unlock()
+			return nil
+		}
+	}
+	s.namesMu.Lock()
+	f.started = true
+	gen := s.gen.Load()
+	s.namesMu.Unlock()
+	if s.namesReading != nil {
+		s.namesReading()
+	}
 
 	s.nameLoads.Add(1)
 	read := time.Now()
@@ -337,9 +367,12 @@ func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Checked and kept under namesMu, so an invalidation cannot come between the check and the keeping.
+		s.namesMu.Lock()
 		if s.gen.Load() == gen {
 			s.cache.Set(name, r)
 		}
+		s.namesMu.Unlock()
 	}
 	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil

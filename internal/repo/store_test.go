@@ -438,7 +438,9 @@ func TestNameSetReadsDefinitions(t *testing.T) {
 	}
 }
 
-// After a change, the lookups that need the set of names meanwhile share one read of it.
+// After a change, the lookups that need the set of names meanwhile share its reads: those that come before a read
+// starts its query share that read, and those that come once it started share the next one (TestNameSetReadAfterGet
+// says why), so a burst of lookups reads the set at most twice.
 func TestNameSetReadOnce(t *testing.T) {
 	ctx := context.Background()
 	s := repo.NewStore(dbtest.New(t), box(t), nil, known)
@@ -446,37 +448,107 @@ func TestNameSetReadOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Forget()
-	release := make(chan struct{})
+	for _, at := range []string{"before the query", "after the query"} {
+		t.Run(at, func(t *testing.T) {
+			s.Forget()
+			release := make(chan struct{})
+			var once sync.Once
+			hold := func() { once.Do(func() { <-release }) }
+			// The first read waits before its query, or after it, until every lookup came.
+			s.SetNamesReading(nil)
+			s.SetNamesLoaded(nil)
+			if at == "before the query" {
+				s.SetNamesReading(hold)
+			} else {
+				s.SetNamesLoaded(hold)
+			}
+			defer s.SetNamesReading(nil)
+			defer s.SetNamesLoaded(nil)
+			before := s.NameLoads()
+			const n = 100
+			var wg sync.WaitGroup
+			errs := make(chan error, n)
+			for i := range n {
+				wg.Go(func() {
+					name := "exists"
+					if i%2 == 1 {
+						name = "missing"
+					}
+					_, err := s.Get(ctx, name)
+					if (name == "exists") != (err == nil) {
+						errs <- err
+					}
+				})
+			}
+			// Let every Get reach the set before the read in progress ends.
+			time.Sleep(200 * time.Millisecond)
+			close(release)
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Errorf("Get: %v", err)
+			}
+			// Before the query, the first Get starts the read and marks it started at once (its hook runs then):
+			// the others come once it started, and share the next read, as after the query.
+			if got := s.NameLoads() - before; got != 2 {
+				t.Errorf("%d concurrent lookups read the set of names %d times, want 2", n, got)
+			}
+		})
+	}
+}
+
+// TestNameSetReadAfterGet: a lookup never uses a set of names, or a definition, read by a query that may have started
+// before the lookup came. A change made on another node commits, its client is told, and the client asks this node,
+// all before the change's notification reaches this node: had the lookup used a read under way since before the
+// commit, it would answer "not found" for the new repository (and the old definition of a changed one).
+func TestNameSetReadAfterGet(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	s := repo.NewStore(pool, box(t), nil, known)
+	other := repo.NewStore(pool, box(t), nil, known) // another node, whose notifications this one has not seen
+	if _, err := s.Create(ctx, &repo.Repository{Name: "changed", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
+	}
+	s.Forget()
+	release, reading := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	s.SetNamesLoaded(func() { once.Do(func() { <-release }) })
-	before := s.NameLoads()
-	const n = 100
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			name := "exists"
-			if i%2 == 1 {
-				name = "missing"
-			}
-			_, err := s.Get(ctx, name)
-			if (name == "exists") != (err == nil) {
-				errs <- err
-			}
-		}()
+	s.SetNamesLoaded(func() {
+		once.Do(func() {
+			close(reading)
+			<-release
+		})
+	})
+	defer s.SetNamesLoaded(nil)
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.Get(ctx, "changed")
+		first <- err
+	}()
+	<-reading // a read of the names is under way: its query is over
+	if _, err := other.Create(ctx, &repo.Repository{Name: "created", Format: "generic", Kind: repo.Local}); err != nil {
+		t.Fatal(err)
 	}
-	// Let every Get reach the set before the read in progress ends.
-	time.Sleep(200 * time.Millisecond)
+	if _, err := other.Update(ctx, "changed", &repo.Repository{Name: "changed", Format: "generic", Kind: repo.Local,
+		Description: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	type got struct {
+		r   *repo.Repository
+		err error
+	}
+	created, changed := make(chan got, 1), make(chan got, 1)
+	go func() { r, err := s.Get(ctx, "created"); created <- got{r, err} }()
+	go func() { r, err := s.Get(ctx, "changed"); changed <- got{r, err} }()
+	time.Sleep(200 * time.Millisecond) // both lookups wait, before the read under way ends
 	close(release)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Errorf("Get: %v", err)
+	if err := <-first; err != nil {
+		t.Fatal(err)
 	}
-	if got := s.NameLoads() - before; got != 1 {
-		t.Errorf("%d concurrent lookups read the set of names %d times, want 1", n, got)
+	if g := <-created; g.err != nil {
+		t.Errorf("a repository created before the lookup, while a read of the names was under way: %v", g.err)
+	}
+	if g := <-changed; g.err != nil || g.r.Description != "after" {
+		t.Errorf("a definition changed before the lookup, while a read of the names was under way: %+v %v", g.r, g.err)
 	}
 }
 

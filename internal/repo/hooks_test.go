@@ -10,6 +10,9 @@ func (s *Store) SetLoaded(f func()) { s.loaded = f }
 // SetNamesLoaded runs f whenever the set of names has been read, before it is kept.
 func (s *Store) SetNamesLoaded(f func()) { s.namesLoaded = f }
 
+// SetNamesReading runs f whenever a load of the set of names starts its query.
+func (s *Store) SetNamesReading(f func()) { s.namesReading = f }
+
 // SetNamesErr makes reading the set of names fail with what f returns (nil: read it).
 func (s *Store) SetNamesErr(f func() error) { s.namesErr = f }
 
