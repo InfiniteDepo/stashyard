@@ -6,7 +6,8 @@
 # repository into an empty directory of its own and its SHA-256 checked before it runs. It checks jf c add with each
 # way of authenticating, then jf rt ping (a key that does not exist must fail it), then jf rt upload (a content PUT,
 # and a checksum deploy for a file of 10 KiB or more, with --target-props as matrix parameters), that a read-only
-# key cannot upload, that a repository the user may not read answers like one that does not exist, and downloads and
+# key cannot upload, that a repository the user may not read answers like one that does not exist, the storage API
+# (file and folder info, a listing, and properties read, set and deleted, through jf rt curl), and downloads and
 # deletes of what it uploaded, every content checked by SHA-256.
 #
 # jf rt download and jf rt delete always search with AQL (api/search/aql) first, whatever the flags, which comes in a
@@ -128,6 +129,47 @@ props=$(curl -fsS -H "Authorization: Bearer $KEY" "$API/api/v1/repositories/$REP
 printf '%s' "$props" | jq -e '.properties["build.name"] == "jf-test" and .properties.team == "infra"' >/dev/null ||
 	fail "properties of up/small.bin: $props"
 
+# The storage API through jf rt curl, which sends the server's URL and key (jf rt search and set-props need AQL).
+# storage <query>: jf rt curl GET of api/storage/$REPO/<query>, into $work/out; it must answer 200.
+storage() {
+	code=$(jf rt curl --server-id token -s -o "$work/out" -w '%{http_code}' "/api/storage/$REPO/$1")
+	[ "$code" = 200 ] || { cat "$work/out" >&2; fail "jf rt curl api/storage/$REPO/$1 answered $code"; }
+}
+echo "== the storage API: file info, folder info, listings"
+storage up/small.bin
+jq -e --arg s "$(sha "$work/files/small.bin")" --arg r "$REPO" '.repo == $r and .path == "/up/small.bin" and
+	.size == "1024" and .checksums.sha256 == $s and (.checksums.sha1 | test("^[0-9a-f]{40}$")) and
+	.originalChecksums == .checksums and (.downloadUri | endswith("/artifactory/" + $r + "/up/small.bin")) and
+	(.uri | endswith("/artifactory/api/storage/" + $r + "/up/small.bin"))' "$work/out" >/dev/null ||
+	fail "file info: $(cat "$work/out")"
+storage up/
+jq -e '.path == "/up" and ([.children[] | select(.uri == "/small.bin" and .folder == false)] | length) == 1 and
+	([.children[] | select(.uri == "/copy" and .folder == true)] | length) == 1' "$work/out" >/dev/null ||
+	fail "folder info: $(cat "$work/out")"
+storage 'up/?list&deep=1&listFolders=1&mdTimestamps=1'
+jq -e '([.files[].uri] | index("/copy/big.bin") != null and index("/copy") != null) and
+	([.files[] | select(.uri == "/small.bin")][0] | .size == "1024" and (.sha1 | length) == 40 and
+	.mdTimestamps.properties != null and .folder == false) and
+	([.files[] | select(.uri == "/copy")][0] | .size == "-1" and .folder == true)' "$work/out" >/dev/null ||
+	fail "listing: $(cat "$work/out")"
+echo "== the storage API: properties"
+storage 'up/small.bin?properties=build.name'
+jq -e '.properties == {"build.name": ["jf-test"]}' "$work/out" >/dev/null || fail "properties: $(cat "$work/out")"
+code=$(jf rt curl --server-id token -s -o "$work/out" -w '%{http_code}' -XPUT "/api/storage/$REPO/up/small.bin?properties=release=yes;stage=qa")
+[ "$code" = 204 ] || { cat "$work/out" >&2; fail "PUT properties answered $code"; }
+code=$(jf rt curl --server-id token -s -o "$work/out" -w '%{http_code}' -XDELETE "/api/storage/$REPO/up/small.bin?properties=stage")
+[ "$code" = 204 ] || { cat "$work/out" >&2; fail "DELETE properties answered $code"; }
+storage 'up/small.bin?properties'
+jq -e '.properties.release == ["yes"] and .properties.stage == null and .properties.team == ["infra"]' "$work/out" \
+	>/dev/null || fail "properties after PUT and DELETE: $(cat "$work/out")"
+code=$(jf rt curl --server-id token -s -o "$work/out" -w '%{http_code}' -XPUT "/api/storage/$REPO/up/small.bin?properties=k=a,b")
+[ "$code" = 400 ] && jq -e '.errors[0].message | test("multi-valued")' "$work/out" >/dev/null ||
+	fail "a multi-valued property answered $code $(cat "$work/out")"
+code=$(jf rt curl --server-id token -s -o "$work/out" -w '%{http_code}' -XPUT "/api/storage/$REPO/up/?properties=folder=set")
+[ "$code" = 204 ] || { cat "$work/out" >&2; fail "PUT properties on a folder answered $code"; }
+storage 'up/copy/big.bin?properties=folder'
+jq -e '.properties.folder == ["set"]' "$work/out" >/dev/null || fail "a folder's files: $(cat "$work/out")"
+
 echo "== a read-only key cannot jf rt upload"
 resp=$(curl -fsS -u "admin:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
 	-d '{"name":"jfrog-cli-ro-'"$(date +%s)"'","expiresIn":"1d","readOnly":true}' "$API/api/v1/tokens") ||
@@ -142,6 +184,8 @@ fi
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/ro/small.bin")
 [ "$code" = 404 ] || fail "the read-only key's upload is there: GET answered $code"
 out=$(jf rt ping --server-id read-only) && [ "$out" = OK ] || fail "ping with the read-only key answered $out"
+code=$(jf rt curl --server-id read-only -s -o "$work/out" -w '%{http_code}' -XPUT "/api/storage/$REPO/up/small.bin?properties=k=v")
+[ "$code" = 403 ] || { cat "$work/out" >&2; fail "the read-only key set a property: $code"; }
 
 # A user who may use $REPO only: a repository they may not read answers exactly like one that does not exist, to
 # curl and to jf rt upload.
@@ -174,6 +218,16 @@ for method in GET PUT DELETE; do
 		-H "Authorization: Bearer $USER_KEY" "$API/artifactory/jf-no-such-repo/a/b.bin")
 	[ "$hidden" = 404 ] && [ "$missing" = 404 ] && cmp -s "$work/hidden" "$work/missing" ||
 		fail "$method of a hidden repository answered $hidden $(cat "$work/hidden"); a missing one $missing $(cat "$work/missing")"
+done
+for request in "GET a/b.bin" "GET a/" "GET ?list&deep=1" "GET a/b.bin?properties" "PUT a/b.bin?properties=k=v" \
+	"DELETE a/?properties=k"; do
+	method=${request%% *} query=${request#* }
+	hidden=$(curl -s -o "$work/hidden" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $USER_KEY" \
+		"$API/artifactory/api/storage/$HIDDEN/$query")
+	missing=$(curl -s -o "$work/missing" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $USER_KEY" \
+		"$API/artifactory/api/storage/jf-no-such-repo/$query")
+	[ "$hidden" = 404 ] && [ "$missing" = 404 ] && cmp -s "$work/hidden" "$work/missing" ||
+		fail "storage $request of a hidden repository answered $hidden $(cat "$work/hidden"); a missing one $missing $(cat "$work/missing")"
 done
 jf c add user --artifactory-url "$URL" --access-token "$USER_KEY" --interactive=false
 for target in $HIDDEN jf-no-such-repo; do

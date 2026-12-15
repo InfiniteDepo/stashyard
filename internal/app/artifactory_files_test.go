@@ -31,7 +31,7 @@ type filesWorld struct {
 	fetched int
 }
 
-func newFilesWorld(t *testing.T) *filesWorld {
+func newFilesWorld(t *testing.T, opts ...func(*config.Config)) *filesWorld {
 	t.Helper()
 	w := &filesWorld{}
 	w.upstrm = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -46,6 +46,9 @@ func newFilesWorld(t *testing.T) *filesWorld {
 	w.n = clusterWith(t, 1, func(c *config.Config) {
 		artifactoryOn(map[string]string{"Files-Local": "files"})(c)
 		c.Artifactory.FolderDelete.MaxFiles = 3
+		for _, o := range opts {
+			o(c)
+		}
 	})[0]
 	u := w.n.url
 	w.url = u

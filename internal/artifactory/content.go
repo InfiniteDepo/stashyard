@@ -614,20 +614,21 @@ func (h *Handler) deleteOne(w http.ResponseWriter, r *http.Request, rp *repo.Rep
 	}
 }
 
-// folderFiles lists the files under a folder that the caller may read. It reads at most opts.FolderDeleteMax files
+// folderFiles lists the files under a folder ("" for the whole repository) that the caller may read, for a folder
+// delete or a change of properties under a folder. It reads at most opts.FolderDeleteMax files
 // under the folder, whether the caller may read them or not, so a folder holding mostly files the caller may not
 // read costs no more than one the caller may read whole: a folder with more is refused whole (409), and one with
 // none the caller may read is not found. The refusal tells a caller who may read part of the folder that it holds
 // more files than the limit, some perhaps hidden from them; nothing more.
 func (h *Handler) folderFiles(r *http.Request, rp *repo.Repository, folder string) ([]string, error) {
 	tooMany := httpx.Public(fmt.Errorf("%w: the folder holds more than %d files (artifactory.folderDelete.maxFiles): "+
-		"delete a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
+		"use a deeper path", httpx.ErrConflict, h.opts.FolderDeleteMax))
 	var paths []string
 	after, scanned := "", 0
 	for {
 		// One more than the limit allows, at most: reading it is enough to refuse.
 		limit := min(1000, h.opts.FolderDeleteMax+1-scanned)
-		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, folder+"/", after, limit)
+		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, prefixOf(folder), after, limit)
 		if err != nil {
 			return nil, err
 		}

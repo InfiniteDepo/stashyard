@@ -11,7 +11,8 @@
 //     refused with a hint, and the portal's session cookie is ignored;
 //   - a repository the caller may not read answers exactly like one that does not exist (notFound);
 //   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
-//     (content.go).
+//     (content.go);
+//   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go).
 package artifactory
 
 import (
@@ -45,8 +46,11 @@ type Options struct {
 	// served, deployed and deleted through them.
 	Services *format.Services
 	Handlers map[string]http.Handler
-	// FolderDeleteMax is the most files a DELETE of a folder removes (artifactory.folderDelete.maxFiles).
+	// FolderDeleteMax is the most files a DELETE of a folder removes (artifactory.folderDelete.maxFiles), and a
+	// change of properties under a folder changes.
 	FolderDeleteMax int
+	// ListingMax is the most entries a storage listing or folder info holds (artifactory.listing.maxEntries).
+	ListingMax int
 }
 
 // Handler serves the API.
@@ -59,6 +63,8 @@ type Handler struct {
 	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
 	list     func(ctx context.Context) ([]*repo.Repository, error)
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
+	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
+	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 }
 
 // New returns a Handler.
@@ -75,7 +81,7 @@ func New(opts Options) *Handler {
 		h.byDigest = opts.Services.Artifacts.ByDigest
 	}
 	if opts.Auth != nil {
-		h.allowed = opts.Auth.Allowed
+		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
 	}
 	return h
 }
@@ -102,6 +108,8 @@ var routes = map[string]endpoint{
 	"/api/v1/uploads/config": {[]string{http.MethodGet, http.MethodHead}, (*Handler).uploadsConfig},
 	"/api/repositories":      {[]string{http.MethodGet, http.MethodHead}, (*Handler).listRepositories},
 	"/api/repositories/":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).getRepository},
+	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
+		(*Handler).storage},
 }
 
 // ServeHTTP implements http.Handler.
@@ -124,7 +132,7 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 			h.file(w, r, p) // /<key>/<path>: files
 			return
 		}
-		// Everything under api/ not served yet (storage, search) and everything never served: the same answer
+		// Everything under api/ not served yet (search) and everything never served: the same answer
 		// whatever the path names, so it tells nothing about repositories.
 		h.fail(w, errNotFound)
 		return

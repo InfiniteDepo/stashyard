@@ -28,7 +28,7 @@ the two honestly, with sources, and describes a migration path.
 | SCIM | Yes, SCIM 2.0 ([SCIM](../how-to/scim.md)) | Enterprise X and above; not in Pro X [^pricing] |
 | Multi-site replication | Yes, pull-based, with promotion ([replication](../replication.md)) | Multisite replication and repository federation in Enterprise X; not in Pro X [^pricing] |
 | Vulnerability blocking | OSV advisories for every format with an OSV ecosystem, Trivy image scans, block or report-only policies, malicious package blocking ([vulnerability gate](../vulnerabilities.md)) | Container scanning, code and binary SCA and malicious package detection included in self-managed Pro X and Enterprise X; Curation is an add-on [^pricing] |
-| Artifactory REST API and JFrog CLI | **Partial, being rolled out**: an opt-in subset under `/artifactory/` lets `jf c add` and `jf rt ping` connect, lists repositories, and deploys, downloads and deletes files (`jf rt upload`, curl; other formats than generic and Maven download cache-only); `jf rt download`, `jf rt delete`, searches and properties are planned ([Artifactory API](../artifactory.md)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
+| Artifactory REST API and JFrog CLI | **Partial, being rolled out**: an opt-in subset under `/artifactory/` lets `jf c add` and `jf rt ping` connect, lists repositories, deploys, downloads and deletes files (`jf rt upload`, curl; other formats than generic and Maven download cache-only), and serves the storage API (file and folder info, listings, properties) to scripts; `jf rt download`, `jf rt delete`, `jf rt set-props` and searches are planned ([Artifactory API](../artifactory.md)) | Native: the JFrog CLI "automates access to Artifactory and Mission Control through their respective REST APIs" [^cli] |
 | Hosted SaaS | No; self-hosted only | Yes [^pricing] |
 
 ## Where Artifactory is stronger
@@ -38,8 +38,9 @@ the two honestly, with sources, and describes a migration path.
   replace it today.
 - **The JFrog API and CLI.** Pipelines built on the JFrog CLI or Artifactory's REST API work with Artifactory as is.
   Stashyard's compatible subset so far connects the CLI, lists repositories, and deploys, downloads and deletes
-  files (`jf rt upload`, curl scripts); `jf rt download`, `jf rt delete` (which need AQL), searches and properties
-  are planned ([Artifactory API](../artifactory.md)).
+  files (`jf rt upload`, curl scripts) and serves the storage API (info, listings and properties) to scripts;
+  `jf rt download`, `jf rt delete` and `jf rt set-props` (which need AQL) and searches are planned
+  ([Artifactory API](../artifactory.md)).
 - **A hosted service and a vendor.** JFrog sells SaaS plans and commercial support [^pricing]. Stashyard is
   self-hosted only, with community support on GitHub.
 - **Federation and security add-ons.** Federated repositories, Platform Federation, Advanced Security and Curation

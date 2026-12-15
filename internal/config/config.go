@@ -360,6 +360,14 @@ type Artifactory struct {
 	Aliases map[string]string `yaml:"aliases"`
 	// FolderDelete bounds deleting a folder.
 	FolderDelete ArtifactoryFolderDelete `yaml:"folderDelete"`
+	// Listing bounds the storage API's listings.
+	Listing ArtifactoryListing `yaml:"listing"`
+}
+
+// ArtifactoryListing bounds the storage API's listings and folder information (api/storage).
+type ArtifactoryListing struct {
+	// MaxEntries is the most entries one answer holds; past it the answer is 400, asking for a deeper path.
+	MaxEntries int `yaml:"maxEntries"`
 }
 
 // ArtifactoryFolderDelete bounds a DELETE of a folder under /artifactory.
@@ -381,6 +389,9 @@ func (a Artifactory) validate(publicURL string) []error {
 	}
 	if a.FolderDelete.MaxFiles < 1 || a.FolderDelete.MaxFiles > 1000000 {
 		errs = append(errs, fmt.Errorf("artifactory.folderDelete.maxFiles must be between 1 and 1000000, not %d", a.FolderDelete.MaxFiles))
+	}
+	if a.Listing.MaxEntries < 1 || a.Listing.MaxEntries > 1000000 {
+		errs = append(errs, fmt.Errorf("artifactory.listing.maxEntries must be between 1 and 1000000, not %d", a.Listing.MaxEntries))
 	}
 	if !artifactoryVersionRE.MatchString(a.Version) {
 		errs = append(errs, fmt.Errorf("artifactory.version %q must be a version such as 7.90.0", a.Version))
@@ -561,7 +572,7 @@ func Default() Config {
 		Storage:     Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:          GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:     Cleanup{Enabled: true},
-		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}},
+		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -796,6 +807,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 
 	ints := map[string]*int{
 		"ARTIFACTORY_FOLDER_DELETE_MAX_FILES": &cfg.Artifactory.FolderDelete.MaxFiles,
+		"ARTIFACTORY_LISTING_MAX_ENTRIES":     &cfg.Artifactory.Listing.MaxEntries,
 		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
 		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,

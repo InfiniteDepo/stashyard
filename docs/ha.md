@@ -258,6 +258,16 @@ compute its SHA-1 and MD5: in effect a read of the **whole store**, with the req
 Azure Blob storage, at 32 MiB/s by default (about 38 days per 100 TiB). See
 [Blob checksums](configuration.md#blob-checksums) to plan for it, change the rate, or turn it off.
 
+### Upgrading to the storage API
+
+Migration 22 replaces the index of `artifacts` by content with one by content and repository, so that finding a
+readable copy of some content (a checksum deploy) never reads copies in repositories the caller may not read. Building
+it reads the whole table and holds PostgreSQL's SHARE lock on `artifacts` until it is done, which **blocks uploads,
+deletes and remote fetches into a cache** (downloads of stored files go on; their counts, written in the background,
+wait): about a second per million files in our measurement. It has the same 10-second
+`lock_timeout` as migrations 19 to 21 for getting the lock, and is retried at the next start if it gives up. On a
+large instance, upgrade at a quiet time; nodes of the earlier release keep working with the new index.
+
 ## Metrics
 
 All on `/metrics` ([Observability](observability.md)):

@@ -69,6 +69,8 @@ func TestArtifactoryGateOff(t *testing.T) {
 		{"GET", "/api/system/version"}, {"GET", "/api/v1/uploads/config"}, {"GET", "/api/repositories"},
 		{"GET", "/api/repositories/libs"}, {"POST", "/api/search/aql"}, {"GET", "/api/storage/libs/a.txt"},
 		{"GET", "/libs/a.txt"}, {"PUT", "/libs/b.txt"}, {"DELETE", "/libs/a.txt"}, {"GET", "/api/system/usage"},
+		{"GET", "/api/storage/libs?list&deep=1"}, {"PUT", "/api/storage/libs/a.txt?properties=k=v"},
+		{"DELETE", "/api/storage/libs/a.txt?properties=k"},
 	} {
 		for _, hdr := range []map[string]string{nil, admin, {"X-JFrog-Art-Api": token}} {
 			body := strings.NewReader("")
@@ -128,7 +130,7 @@ func TestArtifactorySystem(t *testing.T) {
 		t.Errorf("uploads/config = %s", r.body)
 	}
 	// Not served (yet, or ever): one answer, whatever the path names.
-	for _, p := range []string{"/api/system/usage", "/api/security/token", "/api/storage/libs", "/api", "", "/"} {
+	for _, p := range []string{"/api/system/usage", "/api/security/token", "/api/search/artifact", "/api", "", "/"} {
 		r := mustDo(t, 404, "GET", base+p, "", admin)
 		if msg := jfrogError(t, r); msg != "not found: no such resource" {
 			t.Errorf("%s: %q", p, msg)

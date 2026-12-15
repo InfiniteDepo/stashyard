@@ -8,6 +8,9 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 // TestContract compares what each endpoint encodes with the hand-written shapes in testdata/contract.json.
@@ -38,7 +41,11 @@ func TestContract(t *testing.T) {
 			URL: upstreamURL("https://registry.example.org/npm?token=placeholder")},
 		"virtualConfig": repositoryConfig{Key: "libs-virtual", RClass: "virtual", PackageType: "maven",
 			Repositories: []string{"libs-release-local", "npm-remote"}, DefaultDeploymentRepo: "libs-release-local"},
-		"deploy": deployOf(),
+		"deploy":         deployOf(),
+		"fileInfo":       fileInfoOfContract(),
+		"folderInfo":     folderInfoOfContract(),
+		"itemProperties": itemPropertiesOfContract(),
+		"fileList":       fileListOfContract(),
 	} {
 		got, err := json.Marshal(v)
 		if err != nil {
@@ -67,6 +74,58 @@ func deployOf() deployResult {
 		Created:     time.Date(2026, 1, 2, 3, 4, 5, 678e6, time.UTC).Format(timeFormat),
 		DownloadURI: h.fileURL("", key, path), URI: h.fileURL("api/storage/", key, path),
 		MimeType: "application/java-archive", Size: "1024", Checksums: &c, OriginalChecksums: &c}
+}
+
+// The storage API's answers for the examples of the contract, built as storage.go builds them.
+var (
+	contractCreated  = time.Date(2026, 1, 2, 3, 4, 5, 678e6, time.UTC)
+	contractModified = time.Date(2026, 2, 3, 4, 5, 6, 789e6, time.UTC)
+	contractSums     = checksums{SHA1: "0123456789abcdef0123456789abcdef01234567", MD5: "0123456789abcdef0123456789abcdef",
+		SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+)
+
+func contractHandler() *Handler { return New(Options{PublicURL: "https://registry.example.org/"}) }
+
+func fileInfoOfContract() fileInfo {
+	h := contractHandler()
+	const key, path = "libs-release-local", "org/acme/lib/ver/lib-ver.pom"
+	return fileInfo{URI: h.storageURL(key, path), DownloadURI: h.fileURL("", key, path), Repo: key, Path: "/" + path,
+		Created: stamp(contractCreated), CreatedBy: "deployer", LastModified: stamp(contractModified),
+		ModifiedBy: "deployer", LastUpdated: stamp(contractModified), Size: "1024", MimeType: "application/pom+xml",
+		Checksums: contractSums, OriginalChecksums: contractSums}
+}
+
+func folderInfoOfContract() folderInfo {
+	h := contractHandler()
+	children := []artifact.ChildEntry{{Name: "child1", Folder: true, CreatedAt: contractCreated, UpdatedAt: contractCreated},
+		{Name: "child2", CreatedAt: contractModified, UpdatedAt: contractModified}}
+	created, modified := folderTimes(&repo.Repository{}, "org/acme", children)
+	fi := folderInfo{URI: h.storageURL("libs-release-local", "org/acme"), Repo: "libs-release-local", Path: "/org/acme",
+		Created: created, LastModified: modified, LastUpdated: modified}
+	for _, c := range children {
+		fi.Children = append(fi.Children, folderChild{URI: "/" + c.Name, Folder: c.Folder})
+	}
+	return fi
+}
+
+func itemPropertiesOfContract() any {
+	h := contractHandler()
+	return struct {
+		URI        string              `json:"uri"`
+		Properties map[string][]string `json:"properties"`
+	}{URI: h.storageURL("libs-release-local", "org/acme/lib/ver/lib-ver.pom"),
+		Properties: map[string][]string{"p1": {"v1"}, "p2": {"v4"}}}
+}
+
+func fileListOfContract() fileList {
+	h := contractHandler()
+	s := &storageRequest{mdTimestamps: true}
+	return fileList{URI: h.storageURL("libs-release-local", "org/acme"), Created: stamp(contractCreated),
+		Files: []listEntry{
+			h.entry(s, "/archived", artifact.ChildEntry{Folder: true, UpdatedAt: contractModified}),
+			h.entry(s, "/doc.txt", artifact.ChildEntry{Size: 253207, UpdatedAt: contractModified,
+				SHA1: "0123456789abcdef0123456789abcdef01234567", HasProperties: true}),
+		}}
 }
 
 func TestPackageTypes(t *testing.T) {
