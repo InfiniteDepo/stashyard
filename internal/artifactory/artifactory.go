@@ -9,7 +9,9 @@
 //   - errors are Artifactory's {"errors":[{"status":N,"message":"..."}]}, with the messages of httpx.Message;
 //   - credentials are adapted (adapt): X-JFrog-Art-Api carries a Stashyard API key, JFrog keys and tokens are
 //     refused with a hint, and the portal's session cookie is ignored;
-//   - a repository the caller may not read answers exactly like one that does not exist (notFound).
+//   - a repository the caller may not read answers exactly like one that does not exist (notFound);
+//   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
+//     (content.go).
 package artifactory
 
 import (
@@ -19,7 +21,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -37,14 +41,24 @@ type Options struct {
 	// Aliases maps Artifactory keys to Stashyard repository names (artifactory.aliases).
 	Aliases map[string]string
 	Log     *slog.Logger
+	// Services are the formats' services, and Handlers the formats' handlers by name (format.Mount): files are
+	// served, deployed and deleted through them.
+	Services *format.Services
+	Handlers map[string]http.Handler
+	// FolderDeleteMax is the most files a DELETE of a folder removes (artifactory.folderDelete.maxFiles).
+	FolderDeleteMax int
 }
 
 // Handler serves the API.
 type Handler struct {
 	opts Options
-	// get and allowed are opts.Repos.Get and opts.Auth.Allowed; tests replace them to see the steps a lookup takes.
-	get     func(ctx context.Context, name string) (*repo.Repository, error)
-	allowed func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
+	// get, exists, allowed, list and byDigest are opts.Repos.Get, opts.Repos.Exists, opts.Auth.Allowed,
+	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
+	get      func(ctx context.Context, name string) (*repo.Repository, error)
+	exists   func(ctx context.Context, name string) (bool, error)
+	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
+	list     func(ctx context.Context) ([]*repo.Repository, error)
+	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 }
 
 // New returns a Handler.
@@ -55,7 +69,10 @@ func New(opts Options) *Handler {
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
 	h := &Handler{opts: opts}
 	if opts.Repos != nil {
-		h.get = opts.Repos.Get
+		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
+	}
+	if opts.Services != nil && opts.Services.Artifacts != nil {
+		h.byDigest = opts.Services.Artifacts.ByDigest
 	}
 	if opts.Auth != nil {
 		h.allowed = opts.Auth.Allowed
@@ -89,6 +106,7 @@ var routes = map[string]endpoint{
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	secure(w.Header()) // before anything is written, whatever answers
 	r, err := adapt(r)
 	if err != nil {
 		h.fail(w, err)
@@ -102,8 +120,12 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
 	ep, rest, ok := lookup(p)
 	if !ok {
-		// Everything not served yet (deploy, download, storage, search) and everything never served: the same
-		// answer whatever the path names, so it tells nothing about repositories.
+		if p != "/api" && !strings.HasPrefix(p, "/api/") {
+			h.file(w, r, p) // /<key>/<path>: files
+			return
+		}
+		// Everything under api/ not served yet (storage, search) and everything never served: the same answer
+		// whatever the path names, so it tells nothing about repositories.
 		h.fail(w, errNotFound)
 		return
 	}

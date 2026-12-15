@@ -1,5 +1,5 @@
 {
-  "comment": "Response shapes of JFrog Artifactory's public REST API documentation (Get Repositories, Repository Configuration, the error schema) and of jfrog-client-go (api/system/version, api/v1/uploads/config), written by hand with placeholder data only (ADR 0020, Test plan).",
+  "comment": "Response shapes of JFrog Artifactory's public REST API documentation (Get Repositories, Repository Configuration, Deploy Artifact, the error schema) and of jfrog-client-go (api/system/version, api/v1/uploads/config), written by hand with placeholder data only (ADR 0020, Test plan).",
   "error": {"errors": [{"status": 404, "message": "repository not found"}]},
   "version": {"version": "7.90.0", "revision": "stashyard-dev", "addons": [], "license": ""},
   "uploadsConfig": {"supported": false},
@@ -9,5 +9,6 @@
   ],
   "localConfig": {"key": "libs-release-local", "rclass": "local", "packageType": "maven", "description": "Local repository for in-house libraries"},
   "remoteConfig": {"key": "npm-remote", "rclass": "remote", "packageType": "npm", "description": "", "url": "https://registry.example.org/npm"},
-  "virtualConfig": {"key": "libs-virtual", "rclass": "virtual", "packageType": "maven", "description": "", "repositories": ["libs-release-local", "npm-remote"], "defaultDeploymentRepo": "libs-release-local"}
+  "virtualConfig": {"key": "libs-virtual", "rclass": "virtual", "packageType": "maven", "description": "", "repositories": ["libs-release-local", "npm-remote"], "defaultDeploymentRepo": "libs-release-local"},
+  "deploy": {"repo": "libs-release-local", "path": "/org/acme/lib/1.0/lib-1.0.jar", "created": "2026-01-02T03:04:05.678Z", "createdBy": "deployer", "downloadUri": "https://registry.example.org/artifactory/libs-release-local/org/acme/lib/1.0/lib-1.0.jar", "mimeType": "application/java-archive", "size": "1024", "checksums": {"sha1": "0123456789abcdef0123456789abcdef01234567", "md5": "0123456789abcdef0123456789abcdef", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "originalChecksums": {"sha1": "0123456789abcdef0123456789abcdef01234567", "md5": "0123456789abcdef0123456789abcdef", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "uri": "https://registry.example.org/artifactory/api/storage/libs-release-local/org/acme/lib/1.0/lib-1.0.jar"}
 }

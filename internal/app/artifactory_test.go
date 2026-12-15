@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/app"
 	"github.com/infinitedepo/stashyard/internal/config"
@@ -127,11 +128,15 @@ func TestArtifactorySystem(t *testing.T) {
 		t.Errorf("uploads/config = %s", r.body)
 	}
 	// Not served (yet, or ever): one answer, whatever the path names.
-	for _, p := range []string{"/api/system/usage", "/api/security/token", "/libs/a.txt", "/api/storage/libs", "", "/"} {
+	for _, p := range []string{"/api/system/usage", "/api/security/token", "/api/storage/libs", "/api", "", "/"} {
 		r := mustDo(t, 404, "GET", base+p, "", admin)
 		if msg := jfrogError(t, r); msg != "not found: no such resource" {
 			t.Errorf("%s: %q", p, msg)
 		}
+	}
+	// Files of a repository that does not exist: the answer for a missing repository.
+	if r := mustDo(t, 404, "GET", base+"/libs/a.txt", "", admin); jfrogError(t, r) != "repository not found" {
+		t.Errorf("/libs/a.txt: %s", r.body)
 	}
 }
 
@@ -147,7 +152,7 @@ type artifactoryWorld struct {
 func newArtifactoryWorld(t *testing.T) *artifactoryWorld {
 	t.Helper()
 	n := artifactoryNode(t, map[string]string{
-		"Libs-Release-Local": "pub", "Secret-Local": "secret", "mirror-alias": "mirror",
+		"Libs-Release-Local": "pub", "Secret-Local": "secret", "mirror-alias": "mirror", "Gone-Local": "gone",
 	}, func(off string) { setupArtifactoryRepos(t, off) })
 	u := n.url
 	sess := login(t, u, "dana", userPW)
@@ -299,10 +304,11 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 		"anonymous": nil, "dana": bearerOf(w.dana), "dana by password": w.danaPW, "scoped key": bearerOf(w.danaRO),
 		"X-JFrog-Art-Api": {"X-JFrog-Art-Api": w.dana},
 	}
-	// Each hidden key, and keys that name nothing (a missing name, alias and cache, an invalid name).
+	// Each hidden key, and keys that name nothing (a missing name, alias and cache, the cache name of a repository
+	// that is no remote, an invalid name).
 	hidden := []string{"secret", "Secret-Local", "hidden-mirror", "hidden-mirror-cache"}
-	missing := []string{"no-such-repo", "No-Such-Local", "ghost-cache", "secret-cache", "UPPER", strings.Repeat("x", 4000),
-		strings.Repeat("y", 4000) + "-cache"}
+	missing := []string{"no-such-repo", "No-Such-Local", "Gone-Local", "no-such-mirror", "ghost-cache", "secret-cache",
+		"pub-cache", "mixed-cache", "UPPER", strings.Repeat("x", 4000), strings.Repeat("y", 4000) + "-cache"}
 	for name, hdr := range callers {
 		ref := do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, hdr)
 		want := http.StatusNotFound
@@ -344,17 +350,35 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 		mustDo(t, 200, "GET", w.url+"/artifactory/api/repositories/"+key, "", admin)
 	}
 
-	// Once seen, neither a hidden nor a missing name costs a database read: the repository store remembers misses
-	// as it remembers repositories, so how long an answer takes does not tell them apart.
+	// A hidden and a missing name cost the same database reads: no definition (the repository store reads every
+	// definition with its set of names), and one lookup of a name per name the key could stand for (the store makes
+	// it for a valid name outside its set, which another node may have just created; the API makes the same for a
+	// repository it hides). So how long an answer takes does not tell them apart.
 	repos := w.node.app.Repos
+	// The store's set of names and cached definitions must not expire in the middle of the measurement.
+	defer repos.SetTTL(time.Hour)()
+	repos.Forget()
+	do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, bearerOf(w.dana)) // reads the set again
 	before := repos.Loads()
+	probes := func(key string) int64 {
+		p := repos.Probes()
+		do(t, "GET", w.url+"/artifactory/api/repositories/"+key, nil, bearerOf(w.dana))
+		return repos.Probes() - p
+	}
 	for range 3 {
+		for hiddenKey, missingKey := range map[string]string{"secret": "no-such-repo", "Secret-Local": "Gone-Local",
+			"hidden-mirror": "no-such-mirror", "hidden-mirror-cache": "ghost-cache", "secret-cache": "ghost-cache",
+			"pub-cache": "ghost-cache", "mixed-cache": "ghost-cache"} {
+			if h, m := probes(hiddenKey), probes(missingKey); h != m || h == 0 {
+				t.Errorf("%s took %d lookups of a name, %s %d: want the same, at least one", hiddenKey, h, missingKey, m)
+			}
+		}
 		for _, key := range append(hidden, missing...) {
 			do(t, "GET", w.url+"/artifactory/api/repositories/"+key, nil, bearerOf(w.dana))
 		}
 	}
 	if n := repos.Loads() - before; n != 0 {
-		t.Errorf("looking up names seen before read the database %d times, want none", n)
+		t.Errorf("looking up names seen before read %d definitions, want none", n)
 	}
 	// Probing names keeps nothing: the store holds the names of the repositories, and no more.
 	nameLoads := repos.NameLoads()
@@ -471,6 +495,7 @@ func TestArtifactoryNames(t *testing.T) {
 	createRepo(t, n.url, `{"name":"mirror","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`)
 	createRepo(t, n.url, `{"name":"mirror-cache","format":"generic","kind":"local"}`)
 	createRepo(t, n.url, `{"name":"libs","format":"generic","kind":"local"}`)
+	createRepo(t, n.url, `{"name":"api","format":"generic","kind":"local"}`) // made while the API is off
 	var logs strings.Builder
 	start := func(aliases map[string]string) error {
 		cfg := n.app.Config
@@ -485,7 +510,8 @@ func TestArtifactoryNames(t *testing.T) {
 	}
 	err := start(map[string]string{"Gone": "nothing-here", "libs": "mirror", "other-cache": "libs"})
 	for _, want := range []string{"libs is also the name of a repository",
-		"repository mirror-cache clashes with the cache of remote repository mirror"} {
+		"repository mirror-cache clashes with the cache of remote repository mirror",
+		"repository api cannot be served by the Artifactory-compatible API"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("startup error %v, want %q", err, want)
 		}
@@ -494,6 +520,10 @@ func TestArtifactoryNames(t *testing.T) {
 		t.Errorf("startup error %v names the alias whose target is missing: that is only a warning", err)
 	}
 	mustDo(t, 204, "DELETE", n.url+"/api/v1/repositories/mirror-cache", "", admin)
+	if err := start(nil); err == nil || !strings.Contains(err.Error(), "repository api cannot be served") {
+		t.Errorf("startup with a repository called api = %v, want it refused", err)
+	}
+	mustDo(t, 204, "DELETE", n.url+"/api/v1/repositories/api", "", admin)
 	if err := start(map[string]string{"mirror-cache": "libs"}); err == nil || !strings.Contains(err.Error(),
 		"mirror-cache is the name of remote repository mirror's cache") {
 		t.Errorf("startup with an alias taking a remote's cache name = %v, want it refused", err)
@@ -528,6 +558,7 @@ func TestArtifactoryNames(t *testing.T) {
 	createRepo(t, on.url, `{"name":"tools-cache","format":"generic","kind":"local"}`)
 	for body, want := range map[string]string{
 		`{"name":"libs-local","format":"generic","kind":"local"}`:                                    "artifactory.aliases",
+		`{"name":"api","format":"generic","kind":"local"}`:                                           "api is reserved",
 		`{"name":"proxy-cache","format":"generic","kind":"local"}`:                                   "cache of remote repository proxy",
 		`{"name":"tools","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`: "tools-cache",
 		`{"name":"kit","format":"npm","kind":"remote","remote":{"url":"https://npm.example.org"}}`:   "kit-cache, which is an alias",

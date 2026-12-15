@@ -39,10 +39,21 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
+	secure(w.Header())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(ErrorBody{Errors: []ErrorItem{{Status: status, Message: msg}}})
+}
+
+// contentSecurityPolicy is the Content-Security-Policy of every answer under the prefix: nothing it serves is a
+// page, so a browser that opens one runs and loads nothing.
+const contentSecurityPolicy = "sandbox; default-src 'none'"
+
+// secure sets the security headers every answer under the prefix carries.
+func secure(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", contentSecurityPolicy)
 }
 
 // Credential headers.

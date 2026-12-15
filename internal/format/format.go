@@ -202,11 +202,15 @@ func All() []Format {
 	return out
 }
 
-// Mount registers every format's handler on mux under /<name>/, and at the root patterns of RootMounters.
-func Mount(mux *http.ServeMux, svc *Services) {
+// Mount registers every format's handler on mux under /<name>/, and at the root patterns of RootMounters. It
+// returns the handlers by format name (each takes the path without the /<name> prefix), so other APIs can serve
+// requests through exactly the same handlers.
+func Mount(mux *http.ServeMux, svc *Services) map[string]http.Handler {
+	handlers := map[string]http.Handler{}
 	for _, f := range All() {
 		prefix := "/" + f.Name()
 		h := labelled(f.Name(), nosniff(f.Handler(svc)))
+		handlers[f.Name()] = h
 		mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
 		if rm, ok := f.(RootMounter); ok {
 			for _, p := range rm.RootPatterns() {
@@ -214,6 +218,7 @@ func Mount(mux *http.ServeMux, svc *Services) {
 			}
 		}
 	}
+	return handlers
 }
 
 // labelled records the format serving a request, for the request metrics.

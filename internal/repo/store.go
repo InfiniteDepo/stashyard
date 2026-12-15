@@ -37,26 +37,45 @@ type Store struct {
 	box   *secret.Box
 	cache *cache.Cache[*Repository]
 	// names is the set of every repository's name, read in one query (the table is small) on first use and again
-	// after every change: Get answers a name outside it with ErrNotFound without a database round trip, and keeps
-	// nothing for it, so neither probing names nor how long an answer takes costs memory or reveals anything (ADR
-	// 0020, "hidden repositories answer like missing ones"). nil until loaded, after a change, and when loading
-	// failed: Get then reads the database for the name, so a load that fails never hides a repository.
-	// Like a cached definition, a set is read again after cacheTTL, in case a notification was missed.
+	// after every change, together with every definition, which fills the cache: Get answers a name in it from the
+	// cache, and a name outside it after one cheap lookup of that name (Exists: the repository may have been created
+	// on another node since the set was read, its notification still on its way), keeping nothing for a name that
+	// does not exist, so probing names costs no memory (ADR 0020, "hidden repositories answer like missing ones").
+	// nil until loaded, after a change, and when loading failed: Get then reads the database for the name, so a load
+	// that fails never hides a repository.
+	// Like a cached definition, a set is read again after its lifetime (cacheTTL), in case a notification was missed.
 	names atomic.Pointer[nameSet]
-	// namesMu serialises loading names and installing them against invalidations.
+	// namesMu serialises starting a load of names, and installing what it read, against invalidations.
 	namesMu sync.Mutex
+	// reading is the latest load of names in progress, if any (guarded by namesMu). A Get that needs the set while
+	// that load has not started its query yet waits for it instead of reading the set too. A Get that comes once the
+	// query may have started must not use what it reads: it may have been read before a change that committed
+	// before that Get (on another node, whose notification is still on its way), and the client that made the change
+	// would not find it. Such a Get starts the next load, which waits for the one under way and then reads; Gets
+	// that come meanwhile share it. So a burst of lookups after a change reads the set at most twice, and every Get
+	// uses a set read after it came.
+	reading *namesRead
+	// failedAt is when the last load of names failed (guarded by namesMu). For namesBackoff after that, Get does not
+	// try again but reads the database for the name, so a failing database is not asked for the whole set on every
+	// lookup.
+	failedAt time.Time
+	// ttl is how long a set of names (and the definitions read with it) is used, in nanoseconds; see SetTTL.
+	ttl atomic.Int64
 	// gen counts invalidations. Get caches a definition, and a load installs a name set, only if no invalidation
 	// happened since it started reading, so what was read just before a change was announced is never kept after it.
 	gen atomic.Uint64
-	// loads counts the definitions Get read from the database; nameLoads the name sets read.
+	// loads counts the definitions Get read from the database on their own; nameLoads the name sets read.
 	loads, nameLoads atomic.Int64
+	// probes counts the lookups of single names (Exists).
+	probes atomic.Int64
 	// loaded and namesLoaded, if set (by tests), run after Get read a definition, and after a name set was read,
-	// before either is kept; namesErr, if set, fails the reading of name sets.
-	loaded, namesLoaded func()
-	namesErr            func() error
-	formatKnown         func(string) bool
-	changed             ChangeHook
-	nameCheck           NameCheck
+	// before either is kept; namesReading runs when a load of names starts its query; namesErr, if set, fails the
+	// reading of name sets.
+	loaded, namesLoaded, namesReading func()
+	namesErr                          func() error
+	formatKnown                       func(string) bool
+	changed                           ChangeHook
+	nameCheck                         NameCheck
 }
 
 // NameCheck sees every repository about to be created, in the transaction that creates it, and refuses a name that
@@ -86,6 +105,7 @@ func (s *Store) hook(ctx context.Context, tx pgx.Tx, id int64, old, cur *Reposit
 // cache is invalidated by changes made on any node.
 func NewStore(pool *pgxpool.Pool, box *secret.Box, bus *notify.Bus, formatKnown func(string) bool) *Store {
 	s := &Store{pool: pool, box: box, cache: cache.New[*Repository](cacheTTL), formatKnown: formatKnown}
+	s.ttl.Store(int64(cacheTTL))
 	if bus != nil {
 		// Virtual repositories embed member lists; dropping everything is simplest and changes are rare.
 		bus.Subscribe(Topic, func(string) { s.invalidate() })
@@ -102,12 +122,26 @@ func (s *Store) invalidate() {
 	defer s.namesMu.Unlock()
 	s.gen.Add(1)
 	s.names.Store(nil)
+	s.reading = nil // a load in progress may miss the change: the next Get starts another
+	s.failedAt = time.Time{}
 	s.cache.Clear()
 }
 
-// namesTTL is how long a set of names is used before it is read again, like a cached definition (a variable for
-// tests).
-var namesTTL = cacheTTL
+// SetTTL sets how long this node uses a set of names and a cached definition before reading them again (30 s by
+// default), and returns a function that restores the previous value. It applies to what is read from now on: call
+// Forget to read everything again. For tests, which must not see a set expire in the middle of a measurement.
+func (s *Store) SetTTL(d time.Duration) (restore func()) {
+	old := time.Duration(s.ttl.Swap(int64(d)))
+	s.cache.SetTTL(d)
+	return func() {
+		s.ttl.Store(int64(old))
+		s.cache.SetTTL(old)
+	}
+}
+
+// namesBackoff is how long Get reads the database for each name, without trying to read the set of names again,
+// after reading the set failed (a variable for tests).
+var namesBackoff = time.Second
 
 // nameSet is a set of repository names and when it was read.
 type nameSet struct {
@@ -115,71 +149,156 @@ type nameSet struct {
 	read  time.Time
 }
 
-// current returns the set's names if it is set and not older than namesTTL.
-func (n *nameSet) current() (map[string]struct{}, bool) {
-	if n == nil || time.Since(n.read) > namesTTL {
+// current returns the set's names if it is set and not older than ttl.
+func (n *nameSet) current(ttl time.Duration) (map[string]struct{}, bool) {
+	if n == nil || time.Since(n.read) > ttl {
 		return nil, false
 	}
 	return n.names, true
 }
 
-// nameSet returns the set of repository names, reading it if needed; nil if it could not be read, or if a change
-// was announced while it was read (the set read may be missing a repository created since).
+// namesRead is a load of names in progress; done is closed once it ended, and set is then what it installed (nil
+// if it failed or a change was announced meanwhile). started (guarded by namesMu) is set just before its query
+// starts: from then on, no Get may wait for it to use what it reads.
+type namesRead struct {
+	done    chan struct{}
+	set     map[string]struct{}
+	started bool
+}
+
+// nameSet returns the set of repository names, reading it if needed; nil if it could not be read (or failed less
+// than namesBackoff ago), or if a change was announced while it was read (the set read may be missing a repository
+// created since). The set it returns was read after it was called, unless it was current then. One load runs at a
+// time: a Get that needs the set waits for the load that has not started its query yet, if there is one, else
+// starts the next.
 func (s *Store) nameSet(ctx context.Context) map[string]struct{} {
-	if set, ok := s.names.Load().current(); ok {
+	ttl := time.Duration(s.ttl.Load())
+	if set, ok := s.names.Load().current(ttl); ok {
 		return set
 	}
 	s.namesMu.Lock()
-	if set, ok := s.names.Load().current(); ok { // another Get read it meanwhile
+	if set, ok := s.names.Load().current(ttl); ok { // another Get read it meanwhile
 		s.namesMu.Unlock()
 		return set
 	}
+	if !s.failedAt.IsZero() && time.Since(s.failedAt) < namesBackoff {
+		s.namesMu.Unlock()
+		return nil
+	}
+	prev := s.reading
+	if prev != nil && !prev.started {
+		s.namesMu.Unlock()
+		select {
+		case <-prev.done:
+			return prev.set
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	// prev, if set, is a load whose query may have started before this Get came: this one is the next.
+	f := &namesRead{done: make(chan struct{})}
+	s.reading = f
+	s.namesMu.Unlock()
+	defer close(f.done)
+	if prev != nil {
+		select {
+		case <-prev.done:
+		case <-ctx.Done():
+			s.namesMu.Lock()
+			if s.reading == f {
+				s.reading = nil
+			}
+			s.namesMu.Unlock()
+			return nil
+		}
+	}
+	s.namesMu.Lock()
+	f.started = true
 	gen := s.gen.Load()
 	s.namesMu.Unlock()
+	if s.namesReading != nil {
+		s.namesReading()
+	}
+
 	s.nameLoads.Add(1)
 	read := time.Now()
-	set, err := s.readNames(ctx)
+	set, defs, err := s.readAll(ctx)
 	if s.namesLoaded != nil {
 		s.namesLoaded()
 	}
-	if err != nil {
-		return nil
-	}
 	s.namesMu.Lock()
 	defer s.namesMu.Unlock()
+	if s.reading == f {
+		s.reading = nil
+	}
+	if err != nil {
+		if ctx.Err() == nil && s.gen.Load() == gen { // not this request's own cancellation
+			s.failedAt = time.Now()
+		}
+		return nil
+	}
 	if s.gen.Load() != gen {
 		return nil
 	}
+	s.failedAt = time.Time{}
+	for _, r := range defs {
+		s.cache.Set(r.Name, r)
+	}
 	s.names.Store(&nameSet{names: set, read: read})
+	f.set = set
 	return set
 }
 
-func (s *Store) readNames(ctx context.Context) (map[string]struct{}, error) {
+// readAll reads every repository, in one statement: the set of names, and the definitions that decode.
+func (s *Store) readAll(ctx context.Context) (map[string]struct{}, []*Repository, error) {
 	if s.namesErr != nil {
 		if err := s.namesErr(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
+	var defs []*Repository
 	var names []string
 	err := db.Retry(ctx, s.pool, func() error {
-		rows, err := s.pool.Query(ctx, "SELECT name FROM repositories")
+		defs, names = defs[:0], names[:0]
+		rows, err := s.pool.Query(ctx, `SELECT r.id, r.name, r.format, r.kind, r.description, r.config, r.created_at,
+				r.updated_at, r.replication_fenced_at,
+				COALESCE((SELECT array_agg(m.name ORDER BY v.position) FROM virtual_members v
+					JOIN repositories m ON m.id = v.member_id WHERE v.virtual_id = r.id), '{}')
+			FROM repositories r`)
 		if err != nil {
 			return err
 		}
-		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				r       Repository
+				raw     []byte
+				members []string
+			)
+			if err := rows.Scan(&r.ID, &r.Name, &r.Format, &r.Kind, &r.Description, &raw, &r.CreatedAt,
+				&r.UpdatedAt, &r.ReplicationFencedAt, &members); err != nil {
+				return err
+			}
+			names = append(names, r.Name)
+			// One that does not decode is not cached: Get reads it on its own and reports the error.
+			if err := r.decode(raw, members); err == nil {
+				defs = append(defs, &r)
+			}
+		}
+		return rows.Err()
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	set := make(map[string]struct{}, len(names))
 	for _, n := range names {
 		set[n] = struct{}{}
 	}
-	return set, nil
+	return set, defs, nil
 }
 
-// Loads returns how many definitions Get has read from the database (its cache misses), for tests and diagnostics.
+// Loads returns how many definitions Get has read from the database on their own (its cache misses; not those read
+// with a set of names), for tests and diagnostics.
 func (s *Store) Loads() int64 { return s.loads.Load() }
 
 // NameLoads returns how many times the set of repository names was read from the database.
@@ -225,16 +344,26 @@ func (s *Store) OpenPassword(sealed string) (string, error) {
 // Get returns a repository by name.
 // The first repository a request gets is the one it addresses, for the request metrics.
 //
-// A name that is not a valid repository name, or that is not in the node's set of names, is ErrNotFound at once:
-// no database round trip, and nothing kept, whatever the name (ErrNotFound does not quote a name that is not valid,
-// which may be long).
+// A name that is not a valid repository name is ErrNotFound at once, without a database round trip (ErrNotFound does
+// not quote it: it may be long). A valid name that is not in the node's set of names takes one lookup (Exists), so
+// a repository another node just created is found before its notification arrives; nothing is kept for a name
+// that does not exist.
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 	if !ValidName(name) {
 		return nil, ErrNotFound
 	}
 	if set := s.nameSet(ctx); set != nil {
 		if _, ok := set[name]; !ok {
-			return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+			// Not in the set, which may have been read before another node created the repository and before that
+			// node's notification reached this one: its client, told it was created, must find it here too. One
+			// lookup of the name settles it; nothing is kept for a name that does not exist.
+			found, err := s.Exists(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+			}
 		}
 	}
 	r, ok := s.cache.Get(name)
@@ -251,13 +380,31 @@ func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Checked and kept under namesMu, so an invalidation cannot come between the check and the keeping.
+		s.namesMu.Lock()
 		if s.gen.Load() == gen {
 			s.cache.Set(name, r)
 		}
+		s.namesMu.Unlock()
 	}
 	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil
 }
+
+// Exists reports whether a repository is called name, in one database round trip: the lookup Get makes for a
+// valid name its set of names lacks. The Artifactory-compatible API makes it for a repository it answers like a
+// missing one, so that both take that round trip.
+func (s *Store) Exists(ctx context.Context, name string) (bool, error) {
+	s.probes.Add(1)
+	var found bool
+	err := db.Retry(ctx, s.pool, func() error {
+		return s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM repositories WHERE name = $1)", name).Scan(&found)
+	})
+	return found, err
+}
+
+// Probes returns how many times Exists read the database, for tests and diagnostics.
+func (s *Store) Probes() int64 { return s.probes.Load() }
 
 // GetByID returns a repository by id.
 func (s *Store) GetByID(ctx context.Context, id int64) (*Repository, error) {
@@ -295,10 +442,6 @@ func (s *Store) load(ctx context.Context, q querier, name string) (*Repository, 
 	if err != nil {
 		return nil, err
 	}
-	var sc storedConfig
-	if err := json.Unmarshal(raw, &sc); err != nil {
-		return nil, fmt.Errorf("decode config of %s: %w", name, err)
-	}
 	var members []string
 	if r.Kind == Virtual {
 		rows, err := q.Query(ctx, `SELECT m.name FROM virtual_members v JOIN repositories m ON m.id = v.member_id
@@ -310,8 +453,20 @@ func (s *Store) load(ctx context.Context, q querier, name string) (*Repository, 
 			return nil, err
 		}
 	}
-	r.fromStored(sc, members)
+	if err := r.decode(raw, members); err != nil {
+		return nil, err
+	}
 	return &r, nil
+}
+
+// decode fills in r from its stored config and, for a virtual repository, its members.
+func (r *Repository) decode(raw []byte, members []string) error {
+	var sc storedConfig
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return fmt.Errorf("decode config of %s: %w", r.Name, err)
+	}
+	r.fromStored(sc, members)
+	return nil
 }
 
 // List returns every repository ordered by name.

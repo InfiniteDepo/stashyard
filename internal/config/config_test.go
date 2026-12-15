@@ -461,8 +461,17 @@ func TestArtifactory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Artifactory.Enabled || cfg.Artifactory.Version != "7.90.0" || len(cfg.Artifactory.Aliases) != 0 {
-		t.Errorf("defaults = %+v, want off, 7.90.0, no aliases", cfg.Artifactory)
+	if cfg.Artifactory.Enabled || cfg.Artifactory.Version != "7.90.0" || len(cfg.Artifactory.Aliases) != 0 ||
+		cfg.Artifactory.FolderDelete.MaxFiles != 10000 {
+		t.Errorf("defaults = %+v, want off, 7.90.0, no aliases, folder deletes of 10000 files", cfg.Artifactory)
+	}
+	cfg, err = Load(writeFile(t, "artifactory:\n  folderDelete:\n    maxFiles: 50\n"), base(nil))
+	if err != nil || cfg.Artifactory.FolderDelete.MaxFiles != 50 {
+		t.Errorf("folderDelete.maxFiles from file = %+v, %v", cfg.Artifactory.FolderDelete, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES": "7"}))
+	if err != nil || cfg.Artifactory.FolderDelete.MaxFiles != 7 {
+		t.Errorf("folderDelete.maxFiles from env = %+v, %v", cfg.Artifactory.FolderDelete, err)
 	}
 	cfg, err = Load(writeFile(t, "server:\n  publicURL: https://registry.example.org\nartifactory:\n  enabled: true\n"+
 		"  version: 7.100.1\n  aliases:\n    Libs-Release-Local: maven-releases\n    npm.remote_1: npmjs\n"), base(nil))
@@ -517,6 +526,8 @@ func TestArtifactoryErrors(t *testing.T) {
 		{"alias to itself", "artifactory:\n  aliases:\n    libs: libs\n", nil, "libs maps to itself"},
 		{"malformed env pair", "", map[string]string{"STASHYARD_ARTIFACTORY_ALIASES": "libs=files,broken"}, `ARTIFACTORY_ALIASES: "broken" is not key=name`},
 		{"bad env bool", "", map[string]string{"STASHYARD_ARTIFACTORY_ENABLED": "maybe"}, "ARTIFACTORY_ENABLED"},
+		{"no folder delete", "artifactory:\n  folderDelete:\n    maxFiles: 0\n", nil, "artifactory.folderDelete.maxFiles must be between 1 and 1000000, not 0"},
+		{"folder delete too large", "", map[string]string{"STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES": "1000001"}, "folderDelete.maxFiles"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := ""

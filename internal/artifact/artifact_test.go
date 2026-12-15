@@ -342,3 +342,106 @@ func TestPutSameContentAgain(t *testing.T) {
 		}
 	}
 }
+
+// Properties given with WithDeployProperties commit with the file, in its transaction: a write that fails stores
+// neither, and the same file again still sets them.
+func TestDeployProperties(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	blobs := blob.NewStore(pool, d)
+	s := artifact.NewStore(pool, blobs, slog.New(slog.DiscardHandler))
+	var repoID, other int64
+	if err := pool.QueryRow(ctx, `INSERT INTO repositories (name, format, kind) VALUES ('r', 'generic', 'local') RETURNING id`).Scan(&repoID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO repositories (name, format, kind) VALUES ('o', 'generic', 'local') RETURNING id`).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(content string) *blob.Upload {
+		u, err := blobs.Ingest(ctx, strings.NewReader(content), blob.Expect{Size: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	props := func(path string) map[string]string {
+		t.Helper()
+		a, err := s.Get(ctx, repoID, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.Properties(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	with := artifact.WithDeployProperties(ctx, map[string]string{"build.name": "app", "qa": "passed"})
+	a, err := s.Put(with, repoID, "a.txt", ingest("one"), artifact.PutOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := props("a.txt"); len(got) != 2 || got["qa"] != "passed" {
+		t.Errorf("after Put = %v", got)
+	}
+	// The same file again, with other properties: they replace the old ones.
+	if _, err := s.Put(artifact.WithDeployProperties(ctx, map[string]string{"qa": "failed"}), repoID, "a.txt",
+		ingest("one"), artifact.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := props("a.txt"); len(got) != 1 || got["qa"] != "failed" {
+		t.Errorf("after the same file again = %v", got)
+	}
+	// Without them, Put leaves the properties alone.
+	if _, err := s.Put(ctx, repoID, "a.txt", ingest("one"), artifact.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := props("a.txt"); got["qa"] != "failed" {
+		t.Errorf("after a Put without properties = %v", got)
+	}
+	// A write that is refused stores neither the file nor its properties.
+	if _, err := s.Put(artifact.WithDeployProperties(ctx, map[string]string{"qa": "x"}), repoID, "a.txt", ingest("three"),
+		artifact.PutOptions{}); !errors.Is(err, artifact.ErrExists) {
+		t.Fatalf("refused Put: %v", err)
+	}
+	if got := props("a.txt"); got["qa"] != "failed" {
+		t.Errorf("after a refused Put = %v", got)
+	}
+	// Invalid properties fail the write, in its transaction.
+	bad := artifact.WithDeployProperties(ctx, map[string]string{"bad key": "x"})
+	if _, err := s.Put(bad, repoID, "b.txt", ingest("b"), artifact.PutOptions{}); !errors.Is(err, artifact.ErrInvalidProperty) {
+		t.Fatalf("invalid properties: %v", err)
+	}
+	if _, err := s.Get(ctx, repoID, "b.txt"); !errors.Is(err, artifact.ErrNotFound) {
+		t.Errorf("the file of a write with invalid properties was stored: %v", err)
+	}
+	// Link too.
+	if _, err := s.Link(with, other, "copy.txt", a.Digest, artifact.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := s.Get(ctx, other, "copy.txt")
+	if p, _ := s.Properties(ctx, c.ID); p["build.name"] != "app" {
+		t.Errorf("after Link = %v", p)
+	}
+
+	// ByDigest finds the files of a content in the repositories named only, ordered by id, up to the limit.
+	both, err := s.ByDigest(ctx, a.Digest, []int64{repoID, other}, 0)
+	if err != nil || len(both) != 2 || both[0].ID >= both[1].ID {
+		t.Fatalf("ByDigest = %v, %v", both, err)
+	}
+	if first, err := s.ByDigest(ctx, a.Digest, []int64{repoID, other}, 1); err != nil || len(first) != 1 ||
+		first[0].ID != both[0].ID {
+		t.Errorf("ByDigest, limit 1 = %v, %v", first, err)
+	}
+	if only, err := s.ByDigest(ctx, a.Digest, []int64{other}, 0); err != nil || len(only) != 1 ||
+		only[0].RepositoryID != other {
+		t.Errorf("ByDigest in %d = %v, %v", other, only, err)
+	}
+	if none, err := s.ByDigest(ctx, a.Digest, nil, 0); err != nil || len(none) != 0 {
+		t.Errorf("ByDigest in no repository = %v, %v", none, err)
+	}
+	if none, err := s.ByDigest(ctx, "sha256:"+strings.Repeat("0", 64), []int64{repoID, other}, 10); err != nil || len(none) != 0 {
+		t.Errorf("ByDigest of nothing = %v, %v", none, err)
+	}
+}

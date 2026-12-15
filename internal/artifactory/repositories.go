@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/infinitedepo/stashyard/internal/auth"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -23,41 +24,81 @@ const cacheSuffix = "-cache"
 // resolve finds the repository an Artifactory key names: an alias (exact match), else a repository of that name,
 // else, for <name>-cache, the remote repository <name> (only if no repository is really called <name>-cache). A key
 // that is no valid repository name and no alias names nothing. It returns nil for a key that names nothing.
-func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, error) {
+//
+// It also returns pad: the names whose lookup a key of the same shape that names nothing would cost and this one did
+// not. While the store's set of names is current, it looks up in the database each valid name it does not know
+// (repo.Store.Get) and answers the others from memory; a key naming nothing looks up the name it stands for and, for
+// <name>-cache, <name> too. A caller that answers as if the key named nothing makes these lookups (repo.Store.Exists),
+// so that answer takes as long whatever exists: a hidden repository, <name>-cache of a local or virtual <name>, an
+// alias ending in -cache.
+func (h *Handler) resolve(ctx context.Context, key string) (rp *repo.Repository, pad []string, err error) {
 	name, aliased := h.opts.Aliases[key]
 	if !aliased {
 		name = key
 	}
+	// What a key naming nothing costs depends only on the key: the name it stands for, and <name> for <name>-cache
+	// (for an alias too, which does not stand for <name>, so that it cannot be told from a key that names nothing).
+	base, suffixed := strings.CutSuffix(key, cacheSuffix)
+	suffixed = suffixed && base != ""
+	if repo.ValidName(name) {
+		pad = append(pad, name)
+	}
+	if suffixed && repo.ValidName(base) {
+		pad = append(pad, base)
+	}
 	// The store answers a name that is not a valid one as missing at once, as it does a name no repository has; the
 	// lookup is made anyway, so every key takes the same steps.
-	rp, err := h.get(ctx, name)
+	rp, err = h.get(ctx, name)
 	if err == nil {
-		return rp, nil
+		return rp, pad, nil
 	}
 	if !errors.Is(err, repo.ErrNotFound) {
-		return nil, err
+		return nil, nil, err
 	}
-	if base, ok := strings.CutSuffix(name, cacheSuffix); ok && !aliased && base != "" {
+	pad = slices.DeleteFunc(pad, func(n string) bool { return n == name }) // looked up in the database
+	if suffixed && !aliased {
 		rp, err := h.get(ctx, base)
 		if err == nil && rp.Kind == repo.Remote {
-			return rp, nil
+			return rp, pad, nil
 		}
 		if err != nil && !errors.Is(err, repo.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
+		}
+		if err != nil {
+			pad = slices.DeleteFunc(pad, func(n string) bool { return n == base })
 		}
 	}
-	return nil, nil
+	return nil, pad, nil
+}
+
+// lookUp makes the lookups pad names (see resolve), for an answer as if the key named nothing.
+func (h *Handler) lookUp(ctx context.Context, pad []string) error {
+	for _, name := range pad {
+		if _, err := h.exists(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
 // may not read both give nil: the caller then answers notFound, the same for both, byte for byte. Both take the same
-// steps: the same lookups, then a permission check (against a stand-in for a missing repository). A lookup of a
-// missing name never reads the database: the store answers it from its in-memory set of repository names. A lookup
-// of an existing repository is served from the store's cache, except the first after a change or after the cache's
-// 30-second lifetime, which reads its definition; so answers about hidden and missing repositories take the same
-// time while the cache is warm, and a hidden one can take one database round trip longer when it is not.
+// steps: the same lookups, a permission check (against a stand-in for a missing repository), and one database round
+// trip. While the store's set of repository names is current, a valid name outside it costs the store one lookup of
+// the name (it may have been created on another node a moment ago), and an existing one is answered from memory, so
+// a hidden repository takes that same lookup here. When the set is read again (after a change, or every 30
+// seconds), the lookup that reads it waits for that one query, whichever name it asked for. Only while the set
+// cannot be read at all do lookups read the database for each whole definition, and then a hidden repository's
+// answer takes one round trip longer than a missing one's. A key that is no valid name is answered without any round
+// trip: that tells only that the name is not valid, which anyone can check.
 func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
-	rp, err := h.resolve(r.Context(), key)
+	return h.readableAt(r, p, key, "")
+}
+
+// readableAt is readable for a path in the repository (the repository itself for ""): a grant limited to other
+// paths, or a folder the format hides, makes it unreadable too.
+func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path string) (*repo.Repository, error) {
+	rp, pad, err := h.resolve(r.Context(), key)
 	if err != nil {
 		return nil, err
 	}
@@ -65,14 +106,22 @@ func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*rep
 	if target == nil {
 		target = &repo.Repository{Name: key}
 	}
-	ok, err := h.allowed(r.Context(), p, target, "", auth.Read)
+	ok, err := h.allowed(r.Context(), p, target, path, auth.Read)
 	if err != nil {
 		return nil, err
 	}
-	if rp == nil || !ok {
-		return nil, nil
+	if rp == nil || !ok || format.Hidden(rp.Format, path) {
+		// The lookups a key naming nothing costs that this one did not (resolve), so that a hidden repository and a
+		// name naming nothing take the same time.
+		return nil, h.lookUp(r.Context(), pad)
 	}
 	return rp, nil
+}
+
+// cacheKey reports whether key named rp as <remote>-cache, its cached content.
+func (h *Handler) cacheKey(key string, rp *repo.Repository) bool {
+	_, aliased := h.opts.Aliases[key]
+	return !aliased && rp.Name != key
 }
 
 // notFound is the answer for a repository that does not exist and for one the caller may not read: 401 with

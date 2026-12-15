@@ -361,6 +361,11 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 		if qr, err = CheckQuota(ctx, tx, repoID, addBytes, addArtifacts, opts.UploadedBy); err != nil {
 			return err
 		}
+		if props, ok := deployProperties(ctx); ok {
+			if err := replaceProperties(ctx, tx, got.ID, props); err != nil {
+				return err
+			}
+		}
 		if s.hook != nil {
 			return s.hook.InTx(ctx, tx, Change{RepositoryID: repoID, Path: path, Digest: got.Digest, Size: got.Size,
 				ContentType: got.ContentType, Overwritten: overwritten, UploadedBy: got.UploadedBy})
@@ -369,6 +374,12 @@ func (s *Store) insert(ctx context.Context, repoID int64, path, digest string, o
 	})
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, err
+	}
+	if props, ok := deployProperties(ctx); ok && errors.Is(err, errUnchanged) {
+		// The same file again: its row is unchanged, but the properties sent with it are still set.
+		if _, err := s.SetProperties(ctx, repoID, path, props); err != nil {
+			return nil, err
+		}
 	}
 	if err == nil && s.hook != nil && !s.inTx {
 		s.hook.Committed()
@@ -643,6 +654,30 @@ func (s *Store) setHold(ctx context.Context, repoID int64, path string, update f
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
 	return a, err
+}
+
+// ByDigest returns up to limit artifacts (at most 1000) whose content is the blob digest, in the repositories
+// repoIDs only, ordered by id. Files in other repositories are not read at all: how many there are changes neither
+// the answer nor the work.
+func (s *Store) ByDigest(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*Artifact, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts WHERE blob_digest = $1 AND repository_id = ANY($2)
+		ORDER BY id LIMIT $3`, digest, repoIDs, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Artifact
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // List returns up to limit artifacts whose path starts with prefix and sorts after `after`, ordered by path.

@@ -156,6 +156,13 @@ func TestMavenRemoteChecksums(t *testing.T) {
 	file := func(v string) (string, []byte) {
 		return fmt.Sprintf("/com/example/lib/%s/lib-%s.jar", v, v), []byte("PK\x03\x04 lib " + v)
 	}
+	// The counter belongs to the process: what earlier runs of this test (go test -count) counted is still in it.
+	unverified := func() float64 {
+		m := mustDo(t, 200, "GET", n.url+"/metrics", "", admin)
+		v, _ := metric(string(m.body), "stashyard_upstream_unverified_total", `format="maven"`, `upstream="central"`)
+		return v
+	}
+	unverifiedBefore := unverified()
 
 	// .sha256 right, .sha1 wrong: verified against the .sha256, the .sha1 is not asked for.
 	p, jar := file("1.0")
@@ -233,9 +240,8 @@ func TestMavenRemoteChecksums(t *testing.T) {
 	if r := mustDo(t, 200, "GET", n.url+"/maven/central"+p, "", nil); string(r.body) != string(jar) {
 		t.Errorf("unverified file = %q", r.body)
 	}
-	m := mustDo(t, 200, "GET", n.url+"/metrics", "", admin)
-	if v, _ := metric(string(m.body), "stashyard_upstream_unverified_total", `format="maven"`, `upstream="central"`); v != 2 {
-		t.Errorf("stashyard_upstream_unverified_total = %v, want 2 (refused and missing checksums)", v)
+	if v := unverified() - unverifiedBefore; v != 2 {
+		t.Errorf("stashyard_upstream_unverified_total went up by %v, want 2 (refused and missing checksums)", v)
 	}
 }
 

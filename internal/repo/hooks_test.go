@@ -10,6 +10,9 @@ func (s *Store) SetLoaded(f func()) { s.loaded = f }
 // SetNamesLoaded runs f whenever the set of names has been read, before it is kept.
 func (s *Store) SetNamesLoaded(f func()) { s.namesLoaded = f }
 
+// SetNamesReading runs f whenever a load of the set of names starts its query.
+func (s *Store) SetNamesReading(f func()) { s.namesReading = f }
+
 // SetNamesErr makes reading the set of names fail with what f returns (nil: read it).
 func (s *Store) SetNamesErr(f func() error) { s.namesErr = f }
 
@@ -21,9 +24,10 @@ func (s *Store) NameCount() int {
 	return -1
 }
 
-// SetNamesTTL sets how long a set of names is used, until the returned function restores it.
-func SetNamesTTL(d time.Duration) (restore func()) {
-	old := namesTTL
-	namesTTL = d
-	return func() { namesTTL = old }
+// SetNamesBackoff sets how long Get leaves the set of names alone after reading it failed, until the returned
+// function restores it.
+func SetNamesBackoff(d time.Duration) (restore func()) {
+	old := namesBackoff
+	namesBackoff = d
+	return func() { namesBackoff = old }
 }

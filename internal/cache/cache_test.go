@@ -28,6 +28,12 @@ func TestCache(t *testing.T) {
 	if _, ok := c.Get("b"); ok {
 		t.Error("expired key still present")
 	}
+	c.SetTTL(time.Hour)
+	c.Set("d", 4)
+	now = now.Add(30 * time.Minute)
+	if _, ok := c.Get("d"); !ok {
+		t.Error("an entry stored after SetTTL expired at the old lifetime")
+	}
 	c.Set("c", 3)
 	c.Clear()
 	if c.Len() != 0 {

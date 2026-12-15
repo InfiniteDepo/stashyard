@@ -143,7 +143,7 @@ search combines several keys.
 | --- | --- |
 | `GET`/`HEAD /artifactory/<repo>/<path>` | Delegates in-process to the repository's format handler for `generic` and `maven`, whose client paths are their stored paths. For other formats, serves stored files from local repositories and remote caches through `format.ServeArtifact`, with the vulnerability gate and **cache only, no upstream fetch**: a file not yet cached answers `404` with "not cached; fetch it through /<format>/<repo>/ first", and docs/artifactory.md says so. Adds `X-Checksum-Sha1`, `X-Checksum-Md5` and `X-Checksum-Sha256`, plus Range support as today. |
 | `PUT /artifactory/<repo>/<path>[;k=v...]` | `generic` and `maven` only, through their handlers, so version policy, overwrite rules, quotas, Maven metadata, hooks and audit all apply. Other formats answer `405`, saying "use the format's client". Supplied `X-Checksum-Sha1`, `-Md5`, `-Sha256` and `X-Checksum` are verified after ingest; a mismatch discards the upload and answers `400`. Matrix properties are validated before ingest and committed in the same transaction as the artifact. The answer is `201` with the deploy JSON (`repo`, `path`, `created`, `createdBy`, `downloadUri`, `mimeType`, `size` as a string, `checksums`, `originalChecksums`, `uri`). `X-Explode-Archive` answers `400`. |
-| Checksum deploy (`X-Checksum-Deploy: true`) | Links an existing blob, with no body. It needs a **sha256** (`X-Checksum-Sha256`, or a 64-character `X-Checksum`). The blob must back an artifact the caller can **read**, in any repository. Otherwise the answer is `404`, the same whether the blob is missing or unreadable, and every client falls back to sending the content. Requests with only sha1 or md5 always get `404` (see Security). |
+| Checksum deploy (`X-Checksum-Deploy: true`) | Links an existing blob, with no body. It needs a **sha256** (`X-Checksum-Sha256`, or a 64-character `X-Checksum`). The blob must back an artifact the caller can **read**, in any repository. Otherwise the answer is `404`, the same whether the blob is missing or unreadable, and every client falls back to sending the content. Requests with only sha1 or md5 always get `404` (see Security). Implemented (step 3) as a server-side copy of the stored content through the format's handler, so every deploy check applies; the content is still stored once. |
 | `DELETE /artifactory/<repo>/<path>` | A file: `artifact.Store.Delete`, which honours legal holds and release and build pins. A folder: deletes the files under it, needing `delete` on each, up to `folderDelete.maxFiles` (10,000). Above that, nothing is deleted and the answer is `409`, saying to delete a deeper path. |
 | `GET /artifactory/api/storage/<repo>/<path>` | File info and folder info. A folder exists only as a prefix of readable files: its `created` and `lastModified` come from the oldest and newest file under it, and `children` comes from `artifact.Store.Tree`. Remote caches answer as `<remote>-cache`. |
 | `...?list[&deep=1&depth=N&listFolders=1&mdTimestamps=1&includeRootPath=1]` | Lists readable files only, with `sha1` once known. The answer is counted before it is written: above `listing.maxEntries` (100,000) it is `400`, saying to narrow the path. |
@@ -274,12 +274,24 @@ handlers called through delegation get it through the response writer. `/api/v1`
   the default. `offset + limit` is at most 100,000. A trimmed result gets Artifactory's `notification`. Every AQL and
   search query runs in a read-only transaction with `SET LOCAL statement_timeout` (`aql.timeout`, 10 s); a timeout
   answers `400` ("query too expensive").
-- **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in
-  one query and read again after every change (the repository notification, a reconnect, or 30 s). A name outside
-  it, or one that is not a valid name, is missing at once, with no database read and nothing kept, so probing names
-  neither costs memory nor shows in timing. Reading the set again after a change, the node keeps it only if no
-  further change was announced meanwhile; if the set cannot be read, lookups go to the database. The first lookup
-  of an existing repository after a change (or after its cached definition's 30 s) still reads its definition.
+- **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in one
+  query together with every definition (which fills the definition cache), and read again after every change (the
+  repository notification, a reconnect, or 30 s). A name that is not a valid name is missing at once. A valid name
+  outside the set costs one indexed lookup of that name (`SELECT EXISTS ... WHERE name = $1`): another node may have
+  created it since the set was read, before its notification arrived, and the client that created it must find it on
+  every node. Nothing is kept for a name that does not exist, so probing names costs no memory. A name in the set is
+  answered from the cache; when the API hides such a repository from the caller, it makes the same lookup of its name,
+  so a hidden and a missing repository both cost exactly one lookup (measured medians: 126 µs each for a hidden and a
+  missing name; without the API's lookup the hidden one answered 15 µs sooner). The count depends only on the key: a
+  `<name>-cache` key that names nothing looks up both names, so every such key answered as missing costs two lookups,
+  whether `<name>` is missing, a local or virtual repository (readable or not) or a remote hidden from the caller, and
+  for an alias ending in `-cache` or a repository really called `<name>-cache` (medians: 137 µs for `secret-cache` and
+  136 µs for `nosuch-cache`; with one lookup fewer for an existing `<name>`, `secret-cache` answered 13 µs sooner,
+  telling that `secret` exists). A lookup shares a read of the set only if that read has not started its query yet, so
+  it never uses a set read before it came. Reading the set again after a change, the node keeps it only if no further
+  change was announced meanwhile. If the set cannot be read, lookups go to the database for each name, and the node
+  tries the set again after a 1 s backoff, not on every lookup; only then can a hidden repository answer one round
+  trip slower than a missing one.
 - **No leak through results, counts or errors.** The readable repository set (key scope, grants and anonymous read)
   is resolved first, and SQL only ever sees `repository_id = ANY($readable)`. A repository the caller cannot read is
   never read, timed or counted. Path-limited grants and `format.Hidden` folders are filtered inside the store loop,

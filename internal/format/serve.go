@@ -31,7 +31,7 @@ func StreamArtifact(w http.ResponseWriter, r *http.Request, svc *Services, a *ar
 	etag := `"` + a.Digest + `"`
 	h := w.Header()
 	h.Set("ETag", etag)
-	ct, inline := safeContentType(a.ContentType)
+	ct, inline := SafeContentType(a.ContentType)
 	h.Set("Content-Type", ct)
 	if !inline {
 		h.Set("Content-Disposition", "attachment")
@@ -142,9 +142,10 @@ var safeTypes = map[string]bool{
 	"application/pgp-signature": true, "image/png": true, "image/jpeg": true, "image/gif": true,
 }
 
-// safeContentType returns the Content-Type to serve stored content with, and whether it may be shown inline.
+// SafeContentType returns the Content-Type to serve stored content with, and whether it may be shown inline (if
+// not, serve it as an attachment).
 // Vendor types (OCI manifests, Helm charts) are kept, except XML-based ones, which browsers can render as XHTML.
-func safeContentType(ct string) (string, bool) {
+func SafeContentType(ct string) (string, bool) {
 	mt, _, _ := strings.Cut(ct, ";")
 	mt = strings.ToLower(strings.TrimSpace(mt))
 	switch {

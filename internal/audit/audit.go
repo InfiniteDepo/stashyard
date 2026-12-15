@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"strconv"
 	"time"
 
@@ -43,12 +44,33 @@ func New(pool *pgxpool.Pool, log *slog.Logger) *Log {
 	return &Log{pool: pool, log: log}
 }
 
+// apiKey is the context key of WithAPI.
+type apiKey struct{}
+
+// WithAPI marks ctx as serving a request of a compatibility API, such as "artifactory": every entry recorded with
+// it, or with a context derived from it, carries "api": name in its details, so the log tells which client surface
+// made the change.
+func WithAPI(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, apiKey{}, name)
+}
+
+// marked returns e with the API of ctx, if any, in a copy of its details.
+func marked(ctx context.Context, e Entry) Entry {
+	d := maps.Clone(e.Details)
+	if d == nil {
+		d = map[string]any{}
+	}
+	if api, ok := ctx.Value(apiKey{}).(string); ok {
+		d["api"] = api
+	}
+	e.Details = d
+	return e
+}
+
 // Record appends an entry. A failure to write is logged, never returned: the action itself already happened.
 // The entry is also written to the structured log, so it reaches log pipelines even if the database is down.
 func (l *Log) Record(ctx context.Context, e Entry) {
-	if e.Details == nil {
-		e.Details = map[string]any{}
-	}
+	e = marked(ctx, e)
 	l.log.Info("audit", "actor", e.Actor, "action", e.Action, "target", e.Target, "ip", e.IP, "success", e.Success)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -61,9 +83,7 @@ func (l *Log) Record(ctx context.Context, e Entry) {
 // RecordTx appends an entry in tx, so it commits or rolls back with the change it records. Unlike Record it returns
 // the error, which fails the change.
 func (l *Log) RecordTx(ctx context.Context, tx pgx.Tx, e Entry) error {
-	if e.Details == nil {
-		e.Details = map[string]any{}
-	}
+	e = marked(ctx, e)
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_log (actor, action, target, ip, success, details)
 		VALUES ($1, $2, $3, $4, $5, $6)`, e.Actor, e.Action, e.Target, e.IP, e.Success, e.Details); err != nil {
 		return err
