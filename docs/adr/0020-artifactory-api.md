@@ -274,20 +274,24 @@ handlers called through delegation get it through the response writer. `/api/v1`
   the default. `offset + limit` is at most 100,000. A trimmed result gets Artifactory's `notification`. Every AQL and
   search query runs in a read-only transaction with `SET LOCAL statement_timeout` (`aql.timeout`, 10 s); a timeout
   answers `400` ("query too expensive").
-- **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in
-  one query together with every definition (which fills the definition cache), and read again after every change
-  (the repository notification, a reconnect, or 30 s). A name that is not a valid name is missing at once. A valid
-  name outside the set costs one indexed lookup of that name (`SELECT EXISTS ... WHERE name = $1`): another node may
-  have created it since the set was read, before its notification arrived, and the client that created it must
-  find it on every node. Nothing is kept for a name that does not exist, so probing names costs no memory. A name in
-  the set is answered from the cache; when the API hides such a repository from the caller, it makes the same
-  lookup of its name, so a hidden and a missing repository both cost exactly one lookup (measured medians:
-  126 µs each for a hidden and a missing name; without the API's lookup the hidden one answered 15 µs sooner). A
-  lookup shares a read of the set only if that read has not started its query yet, so it never uses a set read
-  before it came. Reading the set again after a change, the node keeps it only if no further change was announced
-  meanwhile. If the set cannot be read, lookups go to the database for each name, and the node tries the set again
-  after a 1 s backoff, not on every lookup; only then can a hidden repository answer one round trip slower than a
-  missing one.
+- **Hidden and missing take the same time.** Each node holds the set of all repository names in memory, read in one
+  query together with every definition (which fills the definition cache), and read again after every change (the
+  repository notification, a reconnect, or 30 s). A name that is not a valid name is missing at once. A valid name
+  outside the set costs one indexed lookup of that name (`SELECT EXISTS ... WHERE name = $1`): another node may have
+  created it since the set was read, before its notification arrived, and the client that created it must find it on
+  every node. Nothing is kept for a name that does not exist, so probing names costs no memory. A name in the set is
+  answered from the cache; when the API hides such a repository from the caller, it makes the same lookup of its name,
+  so a hidden and a missing repository both cost exactly one lookup (measured medians: 126 µs each for a hidden and a
+  missing name; without the API's lookup the hidden one answered 15 µs sooner). The count depends only on the key: a
+  `<name>-cache` key that names nothing looks up both names, so every such key answered as missing costs two lookups,
+  whether `<name>` is missing, a local or virtual repository (readable or not) or a remote hidden from the caller, and
+  for an alias ending in `-cache` or a repository really called `<name>-cache` (medians: 137 µs for `secret-cache` and
+  136 µs for `nosuch-cache`; with one lookup fewer for an existing `<name>`, `secret-cache` answered 13 µs sooner,
+  telling that `secret` exists). A lookup shares a read of the set only if that read has not started its query yet, so
+  it never uses a set read before it came. Reading the set again after a change, the node keeps it only if no further
+  change was announced meanwhile. If the set cannot be read, lookups go to the database for each name, and the node
+  tries the set again after a 1 s backoff, not on every lookup; only then can a hidden repository answer one round
+  trip slower than a missing one.
 - **No leak through results, counts or errors.** The readable repository set (key scope, grants and anonymous read)
   is resolved first, and SQL only ever sees `repository_id = ANY($readable)`. A repository the caller cannot read is
   never read, timed or counted. Path-limited grants and `format.Hidden` folders are filtered inside the store loop,

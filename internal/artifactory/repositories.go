@@ -24,30 +24,61 @@ const cacheSuffix = "-cache"
 // resolve finds the repository an Artifactory key names: an alias (exact match), else a repository of that name,
 // else, for <name>-cache, the remote repository <name> (only if no repository is really called <name>-cache). A key
 // that is no valid repository name and no alias names nothing. It returns nil for a key that names nothing.
-func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, error) {
+//
+// It also returns pad: the names whose lookup a key of the same shape that names nothing would cost and this one did
+// not. While the store's set of names is current, it looks up in the database each valid name it does not know
+// (repo.Store.Get) and answers the others from memory; a key naming nothing looks up the name it stands for and, for
+// <name>-cache, <name> too. A caller that answers as if the key named nothing makes these lookups (repo.Store.Exists),
+// so that answer takes as long whatever exists: a hidden repository, <name>-cache of a local or virtual <name>, an
+// alias ending in -cache.
+func (h *Handler) resolve(ctx context.Context, key string) (rp *repo.Repository, pad []string, err error) {
 	name, aliased := h.opts.Aliases[key]
 	if !aliased {
 		name = key
 	}
+	// What a key naming nothing costs depends only on the key: the name it stands for, and <name> for <name>-cache
+	// (for an alias too, which does not stand for <name>, so that it cannot be told from a key that names nothing).
+	base, suffixed := strings.CutSuffix(key, cacheSuffix)
+	suffixed = suffixed && base != ""
+	if repo.ValidName(name) {
+		pad = append(pad, name)
+	}
+	if suffixed && repo.ValidName(base) {
+		pad = append(pad, base)
+	}
 	// The store answers a name that is not a valid one as missing at once, as it does a name no repository has; the
 	// lookup is made anyway, so every key takes the same steps.
-	rp, err := h.get(ctx, name)
+	rp, err = h.get(ctx, name)
 	if err == nil {
-		return rp, nil
+		return rp, pad, nil
 	}
 	if !errors.Is(err, repo.ErrNotFound) {
-		return nil, err
+		return nil, nil, err
 	}
-	if base, ok := strings.CutSuffix(name, cacheSuffix); ok && !aliased && base != "" {
+	pad = slices.DeleteFunc(pad, func(n string) bool { return n == name }) // looked up in the database
+	if suffixed && !aliased {
 		rp, err := h.get(ctx, base)
 		if err == nil && rp.Kind == repo.Remote {
-			return rp, nil
+			return rp, pad, nil
 		}
 		if err != nil && !errors.Is(err, repo.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
+		}
+		if err != nil {
+			pad = slices.DeleteFunc(pad, func(n string) bool { return n == base })
 		}
 	}
-	return nil, nil
+	return nil, pad, nil
+}
+
+// lookUp makes the lookups pad names (see resolve), for an answer as if the key named nothing.
+func (h *Handler) lookUp(ctx context.Context, pad []string) error {
+	for _, name := range pad {
+		if _, err := h.exists(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
@@ -67,7 +98,7 @@ func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*rep
 // readableAt is readable for a path in the repository (the repository itself for ""): a grant limited to other
 // paths, or a folder the format hides, makes it unreadable too.
 func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path string) (*repo.Repository, error) {
-	rp, err := h.resolve(r.Context(), key)
+	rp, pad, err := h.resolve(r.Context(), key)
 	if err != nil {
 		return nil, err
 	}
@@ -79,16 +110,10 @@ func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path strin
 	if err != nil {
 		return nil, err
 	}
-	if rp == nil {
-		return nil, nil
-	}
-	if !ok || format.Hidden(rp.Format, path) {
-		// A missing name costs the store one lookup of the name (repo.Store.Exists); a hidden repository, answered
-		// from the store's memory, takes the same one, so both take the same time.
-		if _, err := h.exists(r.Context(), rp.Name); err != nil {
-			return nil, err
-		}
-		return nil, nil
+	if rp == nil || !ok || format.Hidden(rp.Format, path) {
+		// The lookups a key naming nothing costs that this one did not (resolve), so that a hidden repository and a
+		// name naming nothing take the same time.
+		return nil, h.lookUp(r.Context(), pad)
 	}
 	return rp, nil
 }

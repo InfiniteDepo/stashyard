@@ -304,10 +304,11 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 		"anonymous": nil, "dana": bearerOf(w.dana), "dana by password": w.danaPW, "scoped key": bearerOf(w.danaRO),
 		"X-JFrog-Art-Api": {"X-JFrog-Art-Api": w.dana},
 	}
-	// Each hidden key, and keys that name nothing (a missing name, alias and cache, an invalid name).
+	// Each hidden key, and keys that name nothing (a missing name, alias and cache, the cache name of a repository
+	// that is no remote, an invalid name).
 	hidden := []string{"secret", "Secret-Local", "hidden-mirror", "hidden-mirror-cache"}
 	missing := []string{"no-such-repo", "No-Such-Local", "Gone-Local", "no-such-mirror", "ghost-cache", "secret-cache",
-		"UPPER", strings.Repeat("x", 4000), strings.Repeat("y", 4000) + "-cache"}
+		"pub-cache", "mixed-cache", "UPPER", strings.Repeat("x", 4000), strings.Repeat("y", 4000) + "-cache"}
 	for name, hdr := range callers {
 		ref := do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, hdr)
 		want := http.StatusNotFound
@@ -366,7 +367,8 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 	}
 	for range 3 {
 		for hiddenKey, missingKey := range map[string]string{"secret": "no-such-repo", "Secret-Local": "Gone-Local",
-			"hidden-mirror": "no-such-mirror", "hidden-mirror-cache": "ghost-cache"} {
+			"hidden-mirror": "no-such-mirror", "hidden-mirror-cache": "ghost-cache", "secret-cache": "ghost-cache",
+			"pub-cache": "ghost-cache", "mixed-cache": "ghost-cache"} {
 			if h, m := probes(hiddenKey), probes(missingKey); h != m || h == 0 {
 				t.Errorf("%s took %d lookups of a name, %s %d: want the same, at least one", hiddenKey, h, missingKey, m)
 			}

@@ -26,9 +26,13 @@ func TestReadableSteps(t *testing.T) {
 	repos := map[string]*repo.Repository{
 		"secret":        {Name: "secret", Kind: repo.Local, Format: "generic"},
 		"hidden-mirror": {Name: "hidden-mirror", Kind: repo.Remote, Format: "npm"},
+		"open":          {Name: "open", Kind: repo.Local, Format: "generic"},
+		"all":           {Name: "all", Kind: repo.Virtual, Format: "generic"},
+		"cellar-cache":  {Name: "cellar-cache", Kind: repo.Local, Format: "generic"},
 	}
 	var steps []string
-	h := New(Options{Aliases: map[string]string{"Secret-Local": "secret", "Gone-Local": "gone"}})
+	h := New(Options{Aliases: map[string]string{"Secret-Local": "secret", "Gone-Local": "gone",
+		"vault-cache": "secret", "lost-cache": "gone"}})
 	h.get = func(_ context.Context, name string) (*repo.Repository, error) {
 		steps = append(steps, "get")
 		if rp, ok := repos[name]; ok {
@@ -43,9 +47,9 @@ func TestReadableSteps(t *testing.T) {
 		steps = append(steps, "exists")
 		return true, nil
 	}
-	h.allowed = func(context.Context, *auth.Principal, *repo.Repository, string, auth.Action) (bool, error) {
+	h.allowed = func(_ context.Context, _ *auth.Principal, rp *repo.Repository, _ string, _ auth.Action) (bool, error) {
 		steps = append(steps, "allowed")
-		return false, nil
+		return rp.Name == "open" || rp.Name == "all", nil
 	}
 	p := &auth.Principal{User: &iam.User{Username: "dana"}}
 	trace := func(key string) string {
@@ -62,10 +66,25 @@ func TestReadableSteps(t *testing.T) {
 		"Secret-Local":        "Gone-Local",   // by alias (one naming a repository since deleted)
 		"hidden-mirror-cache": "ghost-cache",  // by a remote's cache name
 		"hidden-mirror":       "no-such-mirror",
+		// <name>-cache of a repository that is no remote names nothing, whether <name> exists, is readable or not.
+		"secret-cache": "ghost-cache",
+		"open-cache":   "ghost-cache",
+		"all-cache":    "ghost-cache",
+		"vault-cache":  "lost-cache", // aliases ending in -cache
 	} {
 		if hs, ms := trace(hidden), trace(missing); hs != ms || !slices.Contains(strings.Split(hs, ","), "allowed") ||
 			!slices.Contains(strings.Split(hs, ","), "exists") {
 			t.Errorf("%s takes %q, %s takes %q: want the same steps, a permission check included", hidden, hs, missing, ms)
+		}
+	}
+	// Every key ending in -cache that answers as missing makes as many lookups of a name in the database: an alias,
+	// and a repository really called <name>-cache, too (they skip a lookup answered from memory, not one of these).
+	lookups := func(key string) int { return strings.Count(trace(key), "exists") }
+	want := lookups("ghost-cache")
+	for _, key := range []string{"secret-cache", "open-cache", "all-cache", "hidden-mirror-cache", "vault-cache",
+		"lost-cache", "cellar-cache"} {
+		if n := lookups(key); n != want || want != 2 {
+			t.Errorf("%s makes %d lookups of a name, ghost-cache %d: want 2 each", key, n, want)
 		}
 	}
 }
