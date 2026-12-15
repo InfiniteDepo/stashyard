@@ -124,7 +124,8 @@ func fileListOfContract() fileList {
 		Files: []listEntry{
 			h.entry(s, "/archived", artifact.ChildEntry{Folder: true, UpdatedAt: contractModified}),
 			h.entry(s, "/doc.txt", artifact.ChildEntry{Size: 253207, UpdatedAt: contractModified,
-				SHA1: "0123456789abcdef0123456789abcdef01234567", HasProperties: true}),
+				SHA1:   "0123456789abcdef0123456789abcdef01234567",
+				SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", HasProperties: true}),
 		}}
 }
 

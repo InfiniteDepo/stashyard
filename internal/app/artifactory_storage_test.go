@@ -54,7 +54,8 @@ type folderInfoJSON struct {
 type fileListJSON struct {
 	URI, Created string
 	Files        []struct {
-		URI, Size, LastModified, SHA1 string
+		URI, LastModified, SHA1, SHA2 string
+		Size                          int64
 		Folder                        bool
 		MdTimestamps                  map[string]string
 	}
@@ -236,7 +237,7 @@ func TestArtifactoryStorageList(t *testing.T) {
 		switch f.URI {
 		case "/top.txt":
 			c := []byte("content of top.txt")
-			if f.Folder || f.Size != fmt.Sprint(len(c)) || f.SHA1 != sha1Hex(c) || f.MdTimestamps["properties"] != f.LastModified {
+			if f.Folder || f.Size != int64(len(c)) || f.SHA1 != sha1Hex(c) || f.SHA2 != sha256Hex(c) || f.MdTimestamps["properties"] != f.LastModified {
 				t.Errorf("top.txt = %+v", f)
 			}
 		case "/a/one.txt":
@@ -244,7 +245,7 @@ func TestArtifactoryStorageList(t *testing.T) {
 				t.Errorf("a file without properties has metadata timestamps: %+v", f)
 			}
 		case "/a", "/a/b":
-			if !f.Folder || f.Size != "-1" || f.SHA1 != "" || f.LastModified == "" {
+			if !f.Folder || f.Size != -1 || f.SHA1 != "" || f.SHA2 != "" || f.LastModified == "" {
 				t.Errorf("folder %+v", f)
 			}
 		}
@@ -535,6 +536,53 @@ func TestArtifactoryStorageProperties(t *testing.T) {
 // TestArtifactoryStorageHiddenEqualsMissing extends the leak matrix to the storage API: info, listings and
 // properties of a repository, folder or file the caller may not read answer byte for byte like those of a
 // repository that does not exist; listings and folder info show nothing hidden, in entries, folders or times; and a
+// TestArtifactoryStorageHiddenPastBound: a folder holding more files than the bounds, none of which the caller may
+// read, answers exactly like one that does not exist (not 400 or 409, which would show that it exists), for info,
+// listings, property changes and a folder delete; and nothing is changed. The root of a repository the caller may
+// read always exists: past the bound it stays 400.
+func TestArtifactoryStorageHiddenPastBound(t *testing.T) {
+	w := newFilesWorld(t, func(c *config.Config) { c.Artifactory.Listing.MaxEntries = 3 }) // folderDelete.maxFiles is 3
+	for i := range 5 {
+		mustDo(t, 201, "PUT", w.url+fmt.Sprintf("/generic/parts/priv/%d.bin", i), "private", admin)
+	}
+	mustDo(t, 201, "PUT", w.url+"/generic/parts/pub/x.bin", "public", admin)
+	callers := map[string]map[string]string{"anonymous": nil, "dana": w.dana, "dana's read-only key": w.danaRO}
+	for _, v := range []struct{ method, url string }{
+		{"GET", w.storage("%s")}, {"GET", w.storage("%s?list")}, {"GET", w.storage("%s?list&deep=1&listFolders=1")},
+		{"PUT", w.storage("%s?properties=k=v")}, {"DELETE", w.storage("%s?properties=k")},
+		{"DELETE", w.url + "/artifactory/%s"},
+	} {
+		for name, hdr := range callers {
+			ref := do(t, v.method, fmt.Sprintf(v.url, "parts/nothing"), nil, hdr)
+			want := http.StatusNotFound
+			if hdr == nil {
+				want = http.StatusUnauthorized
+			}
+			if ref.code != want {
+				t.Fatalf("%s %s, %s: missing = %d %s", v.method, v.url, name, ref.code, ref.body)
+			}
+			for _, p := range []string{"parts/priv", "parts/priv/"} {
+				got := do(t, v.method, fmt.Sprintf(v.url, p), nil, hdr)
+				if got.code != ref.code || string(got.body) != string(ref.body) || !sameHeaders(got.hdr, ref.hdr) {
+					t.Errorf("%s %s, %s: %d %s %v; missing: %d %s %v", v.method, fmt.Sprintf(v.url, p), name,
+						got.code, got.body, got.hdr, ref.code, ref.body, ref.hdr)
+				}
+			}
+		}
+	}
+	for i := range 5 {
+		mustDo(t, 200, "GET", w.url+fmt.Sprintf("/generic/parts/priv/%d.bin", i), "", admin)
+	}
+	var v1 struct{ Properties map[string]string }
+	mustDo(t, 200, "GET", w.url+"/api/v1/repositories/parts/artifact?path=priv/0.bin", "", admin).json(t, &v1)
+	if len(v1.Properties) != 0 {
+		t.Errorf("parts/priv/0.bin = %v", v1.Properties)
+	}
+	if r := do(t, "GET", w.storage("parts"), nil, w.dana); r.code != 400 || !strings.Contains(jfrogError(t, r), "maxEntries") {
+		t.Errorf("the root past the bound = %d %s", r.code, r.body)
+	}
+}
+
 // hidden repository takes as many lookups of a name as a missing one.
 func TestArtifactoryStorageHiddenEqualsMissing(t *testing.T) {
 	w := newFilesWorld(t, func(c *config.Config) {

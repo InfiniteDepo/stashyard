@@ -260,13 +260,16 @@ Azure Blob storage, at 32 MiB/s by default (about 38 days per 100 TiB). See
 
 ### Upgrading to the storage API
 
-Migration 22 replaces the index of `artifacts` by content with one by content and repository, so that finding a
-readable copy of some content (a checksum deploy) never reads copies in repositories the caller may not read. Building
-it reads the whole table and holds PostgreSQL's SHARE lock on `artifacts` until it is done, which **blocks uploads,
-deletes and remote fetches into a cache** (downloads of stored files go on; their counts, written in the background,
-wait): about a second per million files in our measurement. It has the same 10-second
-`lock_timeout` as migrations 19 to 21 for getting the lock, and is retried at the next start if it gives up. On a
-large instance, upgrade at a quiet time; nodes of the earlier release keep working with the new index.
+Migration 22 adds two indexes to `artifacts`: one by content and repository, so that finding a readable copy of some
+content (a checksum deploy) skips copies in repositories the caller may not read, and one by repository and path in
+byte order, so that folder info and listings read only the files under the folder. It drops nothing. Building each
+reads the whole table and holds PostgreSQL's SHARE lock on `artifacts` until it is done. That lock lets reads
+through (downloads, listings, searches) but **blocks every write to `artifacts`**: uploads, deletes, property
+changes, files a remote fetches into its cache, the download counts written in the background, and VACUUM. In our
+measurements each index takes up to about 0.7 seconds per million files, so writes wait up to about 1.5 seconds per
+million files in all. The migration has the same 10-second `lock_timeout` as migrations 19 to 21 for getting the
+lock (not for the build), and is retried at the next start if it gives up. On a large instance, upgrade at a quiet
+time; nodes of the earlier release keep working with the new indexes.
 
 ## Metrics
 

@@ -126,7 +126,7 @@ func TestDeepEntries(t *testing.T) {
 		}
 	}
 	entries, _, _ := h.deepEntries(&storageRequest{depth: 1, listFolders: true}, "p/", files)
-	if entries[0].LastModified != stamp(now.Add(time.Hour)) || entries[0].Size != "-1" {
+	if entries[0].LastModified != stamp(now.Add(time.Hour)) || entries[0].Size != -1 {
 		t.Errorf("folder a = %+v: want its newest file's time", entries[0])
 	}
 	if _, err := uris(&storageRequest{listFolders: true}); err == nil || !strings.Contains(err.Error(), "maxEntries") {

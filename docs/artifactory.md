@@ -183,7 +183,8 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   `artifactory.folderDelete.maxFiles` (10,000) files is left whole, with `409`: delete a deeper path. The bound counts
   every file under the folder, also those the caller cannot read, so that a folder of mostly hidden files costs no
   more to refuse than any other; the `409` tells a caller who can read part of the folder only that it holds more
-  files than the bound. A folder
+  files than the bound. A folder of which the caller can read none of the files the bound lets it read answers `404`,
+  like one that does not exist, whatever its size. A folder
   delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
   deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
 
@@ -223,8 +224,9 @@ used (an alias, a name, or `<remote>-cache`). URLs in answers are absolute, made
   stored: a folder exists only as the prefix of files the caller can read, and its times are the oldest and newest of
   those files. A repository's root (`path` `/`) always exists; an empty repository's has no children and the
   repository's own times. There is no `createdBy` or `modifiedBy` for a folder.
-- **Listing** (`?list`): `uri`, `created` and `files`, each with `uri` (relative to the folder), `size` (`"-1"` for a
-  folder), `lastModified`, `folder` and, for a file, `sha1` once known. Without `deep=1` it lists the files directly
+- **Listing** (`?list`): `uri`, `created` and `files`, each with `uri` (relative to the folder), `size` (a number, unlike file
+  info's string; `-1` for a folder), `lastModified`, `folder` and, for a file, `sha1` once known and `sha2` (its
+  SHA-256). Without `deep=1` it lists the files directly
   under the folder; `listFolders=1` adds the folders; `deep=1` lists every file below, to `depth` levels if given (at
   most 32), and with `listFolders=1` the folders on their way; `mdTimestamps=1` adds `{"properties": <time>}` to
   files that have properties (the file's last update); `includeRootPath=1` adds the folder itself first, as `/`. A
@@ -255,7 +257,11 @@ below the folder needs `depth`. Each query runs in a read-only transaction with 
 from one grouping query. For a caller whose grants are limited to some paths, the files under the folder are read and
 checked one by one, at most `maxEntries` + 1 of them, whether the caller can read them or not: a folder holding more
 is refused with the same `400`, which tells such a caller only that the folder holds more files than the bound, and
-the time such a request takes grows with the files under the folder, up to the bound.
+the time such a request takes grows with the files under the folder, up to the bound. If the caller can read none of
+the files read, the folder answers as one that does not exist (`404`; the root, as an empty repository), so a folder
+hidden from the caller does not show it exists by being too large. Only the files under the folder are read, by an
+index range scan, however many files the repository holds; a folder info or flat listing still reads every file
+below the folder (to group them), so listing a large repository's root can reach the timeout: list a deeper path.
 
 `?lastModified`, `?stats` and `?permissions` answer `400`: they are not supported.
 

@@ -147,10 +147,11 @@ jq -e '.path == "/up" and ([.children[] | select(.uri == "/small.bin" and .folde
 	([.children[] | select(.uri == "/copy" and .folder == true)] | length) == 1' "$work/out" >/dev/null ||
 	fail "folder info: $(cat "$work/out")"
 storage 'up/?list&deep=1&listFolders=1&mdTimestamps=1'
-jq -e '([.files[].uri] | index("/copy/big.bin") != null and index("/copy") != null) and
-	([.files[] | select(.uri == "/small.bin")][0] | .size == "1024" and (.sha1 | length) == 40 and
+jq -e --arg s "$(sha "$work/files/small.bin")" '([.files[].uri] | index("/copy/big.bin") != null and
+	index("/copy") != null) and
+	([.files[] | select(.uri == "/small.bin")][0] | .size == 1024 and (.sha1 | length) == 40 and .sha2 == $s and
 	.mdTimestamps.properties != null and .folder == false) and
-	([.files[] | select(.uri == "/copy")][0] | .size == "-1" and .folder == true)' "$work/out" >/dev/null ||
+	([.files[] | select(.uri == "/copy")][0] | .size == -1 and .folder == true)' "$work/out" >/dev/null ||
 	fail "listing: $(cat "$work/out")"
 echo "== the storage API: properties"
 storage 'up/small.bin?properties=build.name'

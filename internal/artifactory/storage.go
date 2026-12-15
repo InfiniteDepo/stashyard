@@ -558,7 +558,7 @@ func (h *Handler) children(ctx context.Context, st *artifact.Store, p *auth.Prin
 			c.UpdatedAt = f.UpdatedAt
 		}
 		if !folder {
-			c.Size, c.SHA1, c.HasProperties = f.Size, f.SHA1, f.HasProperties
+			c.Size, c.SHA1, c.SHA256, c.HasProperties = f.Size, f.SHA1, f.SHA256, f.HasProperties
 		}
 	}
 	if len(order) > h.opts.ListingMax {
@@ -591,8 +591,11 @@ func (h *Handler) everywhere(ctx context.Context, p *auth.Principal, rp *repo.Re
 	return false, nil
 }
 
-// files reads the files under prefix that the caller may read, in path order. It reads at most opts.ListingMax+1
-// files, whether the caller may read them or not: more is tooMany.
+// files reads the files under prefix that the caller may read, in byte order of their paths. It reads at most
+// opts.ListingMax+1 files, whether the caller may read them or not: more is tooMany, unless the caller may read none
+// of those read, when the answer is no files, as for a folder that does not exist (a folder holding only files
+// hidden from the caller must not show that it exists by being too large to list). The root of a repository the
+// caller may read always exists, so there it stays tooMany.
 func (h *Handler) files(ctx context.Context, st *artifact.Store, p *auth.Principal, rp *repo.Repository,
 	prefix string) ([]artifact.FileEntry, error) {
 	hidden := format.HiddenFolders(rp.Format)
@@ -611,6 +614,9 @@ func (h *Handler) files(ctx context.Context, st *artifact.Store, p *auth.Princip
 		for _, f := range page {
 			after = f.Path
 			if scanned++; scanned > h.opts.ListingMax {
+				if len(out) == 0 && prefix != "" {
+					return nil, nil
+				}
 				return nil, h.tooMany()
 			}
 			if !everywhere {
@@ -637,12 +643,15 @@ type fileList struct {
 	Files   []listEntry `json:"files"`
 }
 
+// listEntry is one file or folder of a listing. Unlike file info, its size is a number (-1 for a folder), and a
+// file has its sha2 (SHA-256) as well as its sha1 once known.
 type listEntry struct {
 	URI          string            `json:"uri"`
-	Size         string            `json:"size"`
+	Size         int64             `json:"size"`
 	LastModified string            `json:"lastModified"`
 	Folder       bool              `json:"folder"`
 	SHA1         string            `json:"sha1,omitempty"`
+	SHA2         string            `json:"sha2,omitempty"`
 	MdTimestamps map[string]string `json:"mdTimestamps,omitempty"`
 }
 
@@ -690,7 +699,7 @@ func (h *Handler) listing(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	created, modified := folderTimes(rp, s.path, children)
 	out := fileList{URI: h.storageURL(s.key, s.path), Created: created, Files: []listEntry{}}
 	if s.includeRoot {
-		out.Files = append(out.Files, listEntry{URI: "/", Size: "-1", LastModified: modified, Folder: true})
+		out.Files = append(out.Files, listEntry{URI: "/", Size: -1, LastModified: modified, Folder: true})
 	}
 	if !s.deep {
 		for _, c := range children {
@@ -710,9 +719,9 @@ func (h *Handler) listing(w http.ResponseWriter, r *http.Request, p *auth.Princi
 
 // entry is one listing entry for c at uri.
 func (h *Handler) entry(s *storageRequest, uri string, c artifact.ChildEntry) listEntry {
-	e := listEntry{URI: uri, Size: "-1", LastModified: stamp(c.UpdatedAt), Folder: c.Folder}
+	e := listEntry{URI: uri, Size: -1, LastModified: stamp(c.UpdatedAt), Folder: c.Folder}
 	if !c.Folder {
-		e.Size, e.SHA1 = strconv.FormatInt(c.Size, 10), c.SHA1
+		e.Size, e.SHA1, e.SHA2 = c.Size, c.SHA1, c.SHA256
 		if s.mdTimestamps && c.HasProperties {
 			e.MdTimestamps = map[string]string{"properties": stamp(c.UpdatedAt)}
 		}
@@ -740,7 +749,7 @@ func (h *Handler) deepEntries(s *storageRequest, prefix string, files []artifact
 				"or list a deeper path", httpx.ErrBadRequest, maxListDepth))
 		}
 		c := artifact.ChildEntry{Name: rel, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt, Size: f.Size, SHA1: f.SHA1,
-			HasProperties: f.HasProperties}
+			SHA256: f.SHA256, HasProperties: f.HasProperties}
 		all = append(all, c)
 		if s.listFolders {
 			for i := 1; i < len(segs) && i <= depth; i++ {
