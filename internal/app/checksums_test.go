@@ -62,19 +62,20 @@ func TestArtifactChecksums(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes[1].app.Queue.Kick()
+	// The job counts what it filled once its transaction committed, so the count may come a moment after the
+	// checksums show: both are waited for.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		d := get()
-		if d.SHA1 == wantSHA1 && d.MD5 == wantMD5 {
+		got := testutil.ToFloat64(metrics.BlobChecksumsFilled)
+		if d.SHA1 == wantSHA1 && d.MD5 == wantMD5 && got >= filled+1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the job did not fill the checksums: %+v", d)
+			t.Fatalf("the job did not fill the checksums, or did not count them: %+v; "+
+				"stashyard_blob_checksums_filled_total = %v, want at least %v", d, got, filled+1)
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-	if got := testutil.ToFloat64(metrics.BlobChecksumsFilled); got < filled+1 {
-		t.Errorf("stashyard_blob_checksums_filled_total = %v, want at least %v", got, filled+1)
 	}
 }
 
