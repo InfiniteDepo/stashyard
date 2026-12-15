@@ -52,9 +52,10 @@ type Options struct {
 // Handler serves the API.
 type Handler struct {
 	opts Options
-	// get, allowed, list and byDigest are opts.Repos.Get, opts.Auth.Allowed, opts.Repos.List and
-	// opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
+	// get, exists, allowed, list and byDigest are opts.Repos.Get, opts.Repos.Exists, opts.Auth.Allowed,
+	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
 	get      func(ctx context.Context, name string) (*repo.Repository, error)
+	exists   func(ctx context.Context, name string) (bool, error)
 	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
 	list     func(ctx context.Context) ([]*repo.Repository, error)
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
@@ -68,7 +69,7 @@ func New(opts Options) *Handler {
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
 	h := &Handler{opts: opts}
 	if opts.Repos != nil {
-		h.get, h.list = opts.Repos.Get, opts.Repos.List
+		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
 	}
 	if opts.Services != nil && opts.Services.Artifacts != nil {
 		h.byDigest = opts.Services.Artifacts.ByDigest

@@ -152,7 +152,7 @@ type artifactoryWorld struct {
 func newArtifactoryWorld(t *testing.T) *artifactoryWorld {
 	t.Helper()
 	n := artifactoryNode(t, map[string]string{
-		"Libs-Release-Local": "pub", "Secret-Local": "secret", "mirror-alias": "mirror",
+		"Libs-Release-Local": "pub", "Secret-Local": "secret", "mirror-alias": "mirror", "Gone-Local": "gone",
 	}, func(off string) { setupArtifactoryRepos(t, off) })
 	u := n.url
 	sess := login(t, u, "dana", userPW)
@@ -306,8 +306,8 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 	}
 	// Each hidden key, and keys that name nothing (a missing name, alias and cache, an invalid name).
 	hidden := []string{"secret", "Secret-Local", "hidden-mirror", "hidden-mirror-cache"}
-	missing := []string{"no-such-repo", "No-Such-Local", "ghost-cache", "secret-cache", "UPPER", strings.Repeat("x", 4000),
-		strings.Repeat("y", 4000) + "-cache"}
+	missing := []string{"no-such-repo", "No-Such-Local", "Gone-Local", "no-such-mirror", "ghost-cache", "secret-cache",
+		"UPPER", strings.Repeat("x", 4000), strings.Repeat("y", 4000) + "-cache"}
 	for name, hdr := range callers {
 		ref := do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, hdr)
 		want := http.StatusNotFound
@@ -349,21 +349,34 @@ func TestArtifactoryHiddenEqualsMissing(t *testing.T) {
 		mustDo(t, 200, "GET", w.url+"/artifactory/api/repositories/"+key, "", admin)
 	}
 
-	// Neither a hidden nor a missing name costs a database read, even one never looked up before: the repository
-	// store reads every definition with its set of names, so how long an answer takes does not tell them apart.
+	// A hidden and a missing name cost the same database reads: no definition (the repository store reads every
+	// definition with its set of names), and one lookup of a name per name the key could stand for (the store makes
+	// it for a valid name outside its set, which another node may have just created; the API makes the same for a
+	// repository it hides). So how long an answer takes does not tell them apart.
 	repos := w.node.app.Repos
 	// The store's set of names and cached definitions must not expire in the middle of the measurement.
 	defer repos.SetTTL(time.Hour)()
 	repos.Forget()
 	do(t, "GET", w.url+"/artifactory/api/repositories/no-such-repo", nil, bearerOf(w.dana)) // reads the set again
 	before := repos.Loads()
+	probes := func(key string) int64 {
+		p := repos.Probes()
+		do(t, "GET", w.url+"/artifactory/api/repositories/"+key, nil, bearerOf(w.dana))
+		return repos.Probes() - p
+	}
 	for range 3 {
+		for hiddenKey, missingKey := range map[string]string{"secret": "no-such-repo", "Secret-Local": "Gone-Local",
+			"hidden-mirror": "no-such-mirror", "hidden-mirror-cache": "ghost-cache"} {
+			if h, m := probes(hiddenKey), probes(missingKey); h != m || h == 0 {
+				t.Errorf("%s took %d lookups of a name, %s %d: want the same, at least one", hiddenKey, h, missingKey, m)
+			}
+		}
 		for _, key := range append(hidden, missing...) {
 			do(t, "GET", w.url+"/artifactory/api/repositories/"+key, nil, bearerOf(w.dana))
 		}
 	}
 	if n := repos.Loads() - before; n != 0 {
-		t.Errorf("looking up names seen before read the database %d times, want none", n)
+		t.Errorf("looking up names seen before read %d definitions, want none", n)
 	}
 	// Probing names keeps nothing: the store holds the names of the repositories, and no more.
 	nameLoads := repos.NameLoads()

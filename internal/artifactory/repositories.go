@@ -52,12 +52,14 @@ func (h *Handler) resolve(ctx context.Context, key string) (*repo.Repository, er
 
 // readable resolves key and checks that the caller may read it. A repository that does not exist and one the caller
 // may not read both give nil: the caller then answers notFound, the same for both, byte for byte. Both take the same
-// steps: the same lookups, then a permission check (against a stand-in for a missing repository). Neither lookup
-// reads the database while the store's set of repository names is current: it is read in one query together with
-// every definition, so a missing name is answered from the set and an existing one from the cache. When the set is
-// read again (after a change, or every 30 seconds), the lookup that reads it waits for that one query, whichever
-// name it asked for. Only while the set cannot be read at all do lookups read the database for each name, and then a
-// hidden repository's answer can take one round trip longer than a missing one's.
+// steps: the same lookups, a permission check (against a stand-in for a missing repository), and one database round
+// trip. While the store's set of repository names is current, a valid name outside it costs the store one lookup of
+// the name (it may have been created on another node a moment ago), and an existing one is answered from memory, so
+// a hidden repository takes that same lookup here. When the set is read again (after a change, or every 30
+// seconds), the lookup that reads it waits for that one query, whichever name it asked for. Only while the set
+// cannot be read at all do lookups read the database for each whole definition, and then a hidden repository's
+// answer takes one round trip longer than a missing one's. A key that is no valid name is answered without any round
+// trip: that tells only that the name is not valid, which anyone can check.
 func (h *Handler) readable(r *http.Request, p *auth.Principal, key string) (*repo.Repository, error) {
 	return h.readableAt(r, p, key, "")
 }
@@ -77,7 +79,15 @@ func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path strin
 	if err != nil {
 		return nil, err
 	}
-	if rp == nil || !ok || format.Hidden(rp.Format, path) {
+	if rp == nil {
+		return nil, nil
+	}
+	if !ok || format.Hidden(rp.Format, path) {
+		// A missing name costs the store one lookup of the name (repo.Store.Exists); a hidden repository, answered
+		// from the store's memory, takes the same one, so both take the same time.
+		if _, err := h.exists(r.Context(), rp.Name); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
 	return rp, nil

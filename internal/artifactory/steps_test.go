@@ -19,7 +19,9 @@ import (
 )
 
 // TestReadableSteps: a repository the caller may not read and one that does not exist are looked up in the same
-// steps (the same lookups, then one permission check), so neither answers measurably faster than the other.
+// steps (the same lookups, one permission check, and as many lookups of a name in the database: the store makes one
+// for a valid name it does not know, and the handler one for a repository it hides), so neither answers measurably
+// faster than the other.
 func TestReadableSteps(t *testing.T) {
 	repos := map[string]*repo.Repository{
 		"secret":        {Name: "secret", Kind: repo.Local, Format: "generic"},
@@ -32,7 +34,14 @@ func TestReadableSteps(t *testing.T) {
 		if rp, ok := repos[name]; ok {
 			return rp, nil
 		}
+		if repo.ValidName(name) {
+			steps = append(steps, "exists") // as repo.Store.Get does, for a name outside its set
+		}
 		return nil, fmt.Errorf("%w: %s", repo.ErrNotFound, name)
+	}
+	h.exists = func(context.Context, string) (bool, error) {
+		steps = append(steps, "exists")
+		return true, nil
 	}
 	h.allowed = func(context.Context, *auth.Principal, *repo.Repository, string, auth.Action) (bool, error) {
 		steps = append(steps, "allowed")
@@ -45,15 +54,17 @@ func TestReadableSteps(t *testing.T) {
 		if rp != nil || err != nil {
 			t.Fatalf("%s: %v %v, want hidden", key, rp, err)
 		}
+		slices.Sort(steps) // the order does not change the time taken
 		return strings.Join(steps, ",")
 	}
 	for hidden, missing := range map[string]string{
 		"secret":              "no-such-repo", // by name
 		"Secret-Local":        "Gone-Local",   // by alias (one naming a repository since deleted)
 		"hidden-mirror-cache": "ghost-cache",  // by a remote's cache name
-		"hidden-mirror":       "UPPER",        // a key that is no valid name
+		"hidden-mirror":       "no-such-mirror",
 	} {
-		if hs, ms := trace(hidden), trace(missing); hs != ms || !slices.Contains(strings.Split(hs, ","), "allowed") {
+		if hs, ms := trace(hidden), trace(missing); hs != ms || !slices.Contains(strings.Split(hs, ","), "allowed") ||
+			!slices.Contains(strings.Split(hs, ","), "exists") {
 			t.Errorf("%s takes %q, %s takes %q: want the same steps, a permission check included", hidden, hs, missing, ms)
 		}
 	}
