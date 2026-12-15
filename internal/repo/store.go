@@ -37,11 +37,12 @@ type Store struct {
 	box   *secret.Box
 	cache *cache.Cache[*Repository]
 	// names is the set of every repository's name, read in one query (the table is small) on first use and again
-	// after every change, together with every definition, which fills the cache: Get answers a name outside it with
-	// ErrNotFound without a database round trip, and keeps nothing for it, and answers a name in it from the cache,
-	// so neither probing names nor how long an answer takes costs memory or reveals anything (ADR 0020, "hidden
-	// repositories answer like missing ones"). nil until loaded, after a change, and when loading failed: Get then
-	// reads the database for the name, so a load that fails never hides a repository.
+	// after every change, together with every definition, which fills the cache: Get answers a name in it from the
+	// cache, and a name outside it after one cheap lookup of that name (Exists: the repository may have been created
+	// on another node since the set was read, its notification still on its way), keeping nothing for a name that
+	// does not exist, so probing names costs no memory (ADR 0020, "hidden repositories answer like missing ones").
+	// nil until loaded, after a change, and when loading failed: Get then reads the database for the name, so a load
+	// that fails never hides a repository.
 	// Like a cached definition, a set is read again after its lifetime (cacheTTL), in case a notification was missed.
 	names atomic.Pointer[nameSet]
 	// namesMu serialises starting a load of names, and installing what it read, against invalidations.
@@ -65,6 +66,8 @@ type Store struct {
 	gen atomic.Uint64
 	// loads counts the definitions Get read from the database on their own; nameLoads the name sets read.
 	loads, nameLoads atomic.Int64
+	// probes counts the lookups of single names (Exists).
+	probes atomic.Int64
 	// loaded and namesLoaded, if set (by tests), run after Get read a definition, and after a name set was read,
 	// before either is kept; namesReading runs when a load of names starts its query; namesErr, if set, fails the
 	// reading of name sets.
@@ -341,16 +344,26 @@ func (s *Store) OpenPassword(sealed string) (string, error) {
 // Get returns a repository by name.
 // The first repository a request gets is the one it addresses, for the request metrics.
 //
-// A name that is not a valid repository name, or that is not in the node's set of names, is ErrNotFound at once:
-// no database round trip, and nothing kept, whatever the name (ErrNotFound does not quote a name that is not valid,
-// which may be long).
+// A name that is not a valid repository name is ErrNotFound at once, without a database round trip (ErrNotFound does
+// not quote it: it may be long). A valid name that is not in the node's set of names takes one lookup (Exists), so
+// a repository another node just created is found before its notification arrives; nothing is kept for a name
+// that does not exist.
 func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 	if !ValidName(name) {
 		return nil, ErrNotFound
 	}
 	if set := s.nameSet(ctx); set != nil {
 		if _, ok := set[name]; !ok {
-			return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+			// Not in the set, which may have been read before another node created the repository and before that
+			// node's notification reached this one: its client, told it was created, must find it here too. One
+			// lookup of the name settles it; nothing is kept for a name that does not exist.
+			found, err := s.Exists(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+			}
 		}
 	}
 	r, ok := s.cache.Get(name)
@@ -377,6 +390,21 @@ func (s *Store) Get(ctx context.Context, name string) (*Repository, error) {
 	metrics.SetRepository(ctx, r.Name, string(r.Kind))
 	return r.Clone(), nil
 }
+
+// Exists reports whether a repository is called name, in one database round trip: the lookup Get makes for a
+// valid name its set of names lacks. The Artifactory-compatible API makes it for a repository it answers like a
+// missing one, so that both take that round trip.
+func (s *Store) Exists(ctx context.Context, name string) (bool, error) {
+	s.probes.Add(1)
+	var found bool
+	err := db.Retry(ctx, s.pool, func() error {
+		return s.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM repositories WHERE name = $1)", name).Scan(&found)
+	})
+	return found, err
+}
+
+// Probes returns how many times Exists read the database, for tests and diagnostics.
+func (s *Store) Probes() int64 { return s.probes.Load() }
 
 // GetByID returns a repository by id.
 func (s *Store) GetByID(ctx context.Context, id int64) (*Repository, error) {

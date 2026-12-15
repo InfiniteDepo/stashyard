@@ -137,6 +137,29 @@ func createRepo(t testing.TB, base, body string) {
 	}
 }
 
+// TestCreatedOnOneNodeFoundOnAnother: a client told a repository was created on one node finds it on another at
+// once, before that node has heard of the creation.
+func TestCreatedOnOneNodeFoundOnAnother(t *testing.T) {
+	nodes := cluster(t, 2)
+	a, b := nodes[0].url, nodes[1].url
+	// One whose notification never reaches node b (written to the database directly), while node b holds a set of
+	// names read before it.
+	mustDo(t, 404, "GET", b+"/api/v1/repositories/nothing-yet", "", admin) // node b reads its set of names
+	if _, err := nodes[0].app.Pool.Exec(context.Background(), `INSERT INTO repositories (name, format, kind, description, config)
+		VALUES ('unannounced', 'generic', 'local', '', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, 200, "GET", b+"/api/v1/repositories/unannounced", "", admin)
+	// And through the API, one after the other, each looked up on the other node at once.
+	for i := range 200 {
+		name := fmt.Sprintf("made-%d", i)
+		createRepo(t, a, `{"name":"`+name+`","format":"generic","kind":"local"}`)
+		if r := do(t, "GET", b+"/api/v1/repositories/"+name, nil, admin); r.code != http.StatusOK {
+			t.Fatalf("%s on the other node, right after it was created: %d %s", name, r.code, r.body)
+		}
+	}
+}
+
 func sum(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
