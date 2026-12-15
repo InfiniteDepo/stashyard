@@ -296,18 +296,24 @@ func TestReplicationForcedPromotion(t *testing.T) {
 	mustDo(t, 400, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["a.txt"].ID), `{"resolution":"merge"}`, admin)
 
 	// Keeping the replica's version is measured against what the home holds there: refused while the replica has
-	// not compared the path with its home yet (as right after the demotion, before its first pull).
+	// not compared the path with its home yet (as right after the demotion, before its first pull). Shown on an entry
+	// made by hand, for a path no pull compares: the puller compares every parked path again now and then (the first
+	// time right after it caught up, which may still be under way here) and records what the home holds, so an entry
+	// of a.txt, x.txt, k.txt or y.txt may be compared again between any two requests. unseen.txt is stored at neither
+	// site, and a hold placed at the replica (its own entry) keeps the puller from comparing the path at all.
 	ctx := context.Background()
-	if _, err := home.app.Pool.Exec(ctx, `UPDATE replication_divergence SET details = details - 'homeSeen' WHERE id = $1`,
-		byPath["x.txt"].ID); err != nil {
+	var unseen int64
+	if err := home.app.Pool.QueryRow(ctx, `WITH r AS (SELECT id FROM repositories WHERE name = 'files'),
+			hold AS (INSERT INTO replication_divergence (repository_id, path, reason) SELECT id, 'unseen.txt', 'local_hold' FROM r)
+		INSERT INTO replication_divergence (repository_id, path, reason, local_digest)
+		SELECT id, 'unseen.txt', 'unreplicated', $1 FROM r RETURNING id`, byPath["x.txt"].LocalDigest).Scan(&unseen); err != nil {
 		t.Fatal(err)
 	}
-	if res := mustDo(t, 409, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, byPath["x.txt"].ID),
+	if res := mustDo(t, 409, "POST", fmt.Sprintf("%s/api/v1/replication/divergence/%d/resolve", h, unseen),
 		`{"resolution":"replica"}`, admin); !strings.Contains(string(res.body), "compared") {
 		t.Errorf("keeping a version before the home was compared: %s", res.body)
 	}
-	if _, err := home.app.Pool.Exec(ctx, `UPDATE replication_divergence SET details = details || '{"homeSeen": true}'
-		WHERE id = $1`, byPath["x.txt"].ID); err != nil {
+	if _, err := home.app.Pool.Exec(ctx, `DELETE FROM replication_divergence WHERE path = 'unseen.txt'`); err != nil {
 		t.Fatal(err)
 	}
 
