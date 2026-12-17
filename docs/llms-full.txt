@@ -2212,9 +2212,14 @@ Pull every image on the path to a working Stashyard from a registry outside the 
 | Component | Pull it from |
 | --- | --- |
 | Stashyard (`image.repository`) | `ghcr.io/infinitedepo/stashyard`, or a copy in your cloud registry |
-| PostgreSQL, if it runs in the cluster | its publisher's registry, or your cloud registry |
+| The chart's `wait-for-postgresql` init container (`postgresql.image`, used even with an external database) | its publisher's registry, or your cloud registry |
+| PostgreSQL, if it runs in the cluster, and the chart's bundled Azurite (`azurite.image`) or MinIO (`minio.image`) if enabled | their publishers' registries, or your cloud registry |
 | The ingress controller, cert-manager, external-dns | their publishers' registries, or your cloud registry |
 | CNI, CSI drivers, CoreDNS, kube-proxy, other `kube-system` images | the cloud provider's registry (MCR on AKS, the EKS registries on EKS), as the platform installs them |
+| The pause (sandbox) image | the provider's registry, as the node image sets it |
+
+The pause image that holds every pod's sandbox is set in containerd's node configuration, not in any pod spec, so
+no admission policy sees it: leave it on the provider's registry.
 
 A copy in the cloud registry next to the cluster is the most robust: it shares the cluster's availability and needs no
 credentials beyond the cluster's own identity.
@@ -2299,6 +2304,7 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: stashyard
+        app.kubernetes.io/instance: stashyard   # the Helm release name
         app.kubernetes.io/component: server
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
@@ -2306,6 +2312,7 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels:
         app.kubernetes.io/name: stashyard
+        app.kubernetes.io/instance: stashyard
         app.kubernetes.io/component: server
 ```
 
@@ -2332,12 +2339,15 @@ time, with PDBs respected.
 
 ### AKS
 
-Upgrade node pools with a surge, so AKS adds new nodes first and drains old ones one at a time, honouring PDBs:
+Upgrade node pools with a surge of one node, so AKS adds a new node before it drains an old one, one node at a
+time, honouring PDBs. A percentage surge (`--max-surge 33%`) adds and drains that share of the pool at once, three
+nodes at a time in a nine-node pool; PDBs still hold, but several nodes go together.
 
 ```sh
 # Upgrade the control plane only, then each node pool.
 az aks upgrade --name "$CLUSTER" --resource-group "$RG" --kubernetes-version "$VERSION" --control-plane-only
-az aks nodepool update --cluster-name "$CLUSTER" --resource-group "$RG" --name "$POOL" --max-surge 33%
+az aks nodepool update --cluster-name "$CLUSTER" --resource-group "$RG" --name "$POOL" --max-surge 1
+# With an Azure CLI that has --max-unavailable on node pools, also set it to 0, so no node goes before its surge one.
 az aks nodepool upgrade --cluster-name "$CLUSTER" --resource-group "$RG" --name "$POOL" \
   --kubernetes-version "$VERSION"
 # Node image updates (no Kubernetes version change) the same way:
@@ -2356,7 +2366,8 @@ For a larger change, or to be able to go back, use a **blue/green** node pool:
 
 ### EKS managed node groups
 
-Managed node groups replace nodes with a rolling update that respects PDBs. Limit it to one node at a time, then
+Managed node groups replace nodes with a rolling update that respects PDBs. With `maxUnavailable=1`, at most one
+node is drained and replaced at a time (a larger value or a percentage drains several together). Set it, then
 upgrade:
 
 ```sh
@@ -2413,9 +2424,10 @@ Symptoms: Stashyard's pods are in `ImagePullBackOff` or `ErrImagePull` and nothi
    digest, which needs nothing from the cluster:
 
     ```sh
-    kubectl -n stashyard set image deployment/stashyard \
+    # <fullname> is the chart's full name: the release name, or <release>-stashyard (kubectl get deploy -n stashyard)
+    kubectl -n stashyard set image deployment/<fullname> \
       stashyard=ghcr.io/infinitedepo/stashyard@sha256:<digest>
-    kubectl -n stashyard rollout status deployment/stashyard
+    kubectl -n stashyard rollout status deployment/<fullname>
     ```
 
     Do the same for its database, ingress controller or certificate manager if they are stuck too. If the nodes

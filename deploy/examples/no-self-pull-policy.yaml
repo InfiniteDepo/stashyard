@@ -55,6 +55,14 @@ metadata:
 spec:
   policyName: stashyard-no-self-pull
   validationActions: [Deny]
+  # Only the bootstrap namespaces: with failurePolicy: Fail, an error in the policy must never block other pods.
+  # Keep this list and the ConfigMap's namespaces alike.
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [kube-system, stashyard, ingress-nginx, cert-manager]
   paramRef:
     name: stashyard-no-self-pull
     namespace: stashyard

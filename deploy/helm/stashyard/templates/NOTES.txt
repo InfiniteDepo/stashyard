@@ -26,7 +26,10 @@ Back up the secrets key: stored upstream credentials cannot be read without it.
 
 The bundled {{ join " and " $bundled }} {{ if gt (len $bundled) 1 }}are{{ else }}is{{ end }} for evaluation only.
 {{- end }}
-{{- /* Warn when the cluster would pull Stashyard's own image through Stashyard (docs/operations/cluster-registry.md). */}}
+{{- /* Warn when the cluster would pull Stashyard's own image through Stashyard (docs/operations/cluster-registry.md).
+Hosts are compared lowercased with any port stripped on both sides, so a different port on the same host still warns:
+an image from localhost:5000 with a publicURL of http://localhost:8080 gives a warning that may be false, on
+purpose, since telling them apart would need knowing what serves each port. */}}
 {{- $imageHost := "" }}
 {{- $first := index (splitList "/" .Values.image.repository) 0 }}
 {{- if and (contains "/" .Values.image.repository) (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) }}
