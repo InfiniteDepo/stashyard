@@ -231,6 +231,13 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     maxQueryLength: 6000          # STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH: bytes; a longer AQL query is refused (400)
     maxResults: 10000             # STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS: results per answer, and the default .limit
     timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: the whole request; past it, 400 "query too expensive"
+  rate:                           # every request under /artifactory/, per caller and node; past it, 429
+    perSecond: 200                # STASHYARD_ARTIFACTORY_RATE_PER_SECOND
+    burst: 400                    # STASHYARD_ARTIFACTORY_RATE_BURST
+  search:
+    rate:                         # api/search/* (AQL and quick searches), on top of rate
+      perSecond: 10               # STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND
+      burst: 20                   # STASHYARD_ARTIFACTORY_SEARCH_RATE_BURST
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -1059,6 +1066,14 @@ is the most results in one answer and the default `.limit`; a larger `.limit` is
 short carries Artifactory's `notification`. `timeout` (`STASHYARD_ARTIFACTORY_AQL_TIMEOUT`, default `10s`, 100 ms to
 10 minutes) bounds the whole request, every statement of the read-only transaction it runs in together; past it
 the answer is `400` "query too expensive".
+
+`artifactory.rate` and `artifactory.search.rate` are token buckets per caller (an API key, a user, or the client
+address for anonymous callers and failed credentials), on each node ([rate limits](artifactory.md#rate-limits)).
+`perSecond` is the refill rate and `burst` the bucket's size, each 1 to 1,000,000. Every request under
+`/artifactory/` counts against `artifactory.rate` (default 200 a second, bursts of 400), and a search
+(`/artifactory/api/search/*`) also against `artifactory.search.rate` (default 10 a second, bursts of 20). Past
+either, the answer is `429` with `Retry-After`. The limit across the cluster is the node count times these. Set
+`server.trustProxyHeaders` behind a load balancer, or every anonymous caller shares the balancer's address.
 
 ## Settings changed at run time
 

@@ -386,6 +386,16 @@ Artifactory quick search has no `range`), and `timeout` (10 seconds), past which
 expensive". A query string longer than 64 KiB answers `400`. An artifact or property search reads every file of the
 repositories it searches; name them in `repos`. A checksum search reads only the files with that content.
 
+### Rate limits
+
+Each caller has a token bucket on each node: an API key has its own, a user signed in with a password has one, and
+anonymous callers, and callers whose credentials fail, share one per client address. Every request under
+`/artifactory/` takes a token from `artifactory.rate` (200 a second, bursts of 400), and a search
+(`/artifactory/api/search/*`: AQL and the quick searches) also takes one from `artifactory.search.rate` (10 a
+second, bursts of 20). Past either, the answer is `429` with `Retry-After` in seconds. Nodes do not share buckets,
+so behind a load balancer a caller can make that many requests to each node. Requests outside `/artifactory/` are
+not counted.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):

@@ -494,7 +494,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log, Services: services,
 			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles,
 			ListingMax: cfg.Artifactory.Listing.MaxEntries, AQLMaxQuery: cfg.Artifactory.AQL.MaxQueryLength,
-			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout})
+			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout,
+			RatePerSecond: cfg.Artifactory.Rate.PerSecond, RateBurst: cfg.Artifactory.Rate.Burst,
+			SearchRatePerSecond: cfg.Artifactory.Search.Rate.PerSecond, SearchRateBurst: cfg.Artifactory.Search.Rate.Burst})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}

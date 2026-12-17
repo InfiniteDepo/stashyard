@@ -492,6 +492,22 @@ func TestArtifactory(t *testing.T) {
 			t.Errorf("aql %s: %v", bad, err)
 		}
 	}
+	if r := cfg.Artifactory; r.Rate != (ArtifactoryRate{PerSecond: 200, Burst: 400}) ||
+		r.Search.Rate != (ArtifactoryRate{PerSecond: 10, Burst: 20}) {
+		t.Errorf("default rates = %+v, %+v", r.Rate, r.Search.Rate)
+	}
+	cfg, err = Load(writeFile(t, "artifactory:\n  rate:\n    perSecond: 50\n  search:\n    rate:\n      burst: 5\n"),
+		base(map[string]string{"STASHYARD_ARTIFACTORY_RATE_BURST": "60", "STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND": "3"}))
+	if r := cfg.Artifactory; err != nil || r.Rate != (ArtifactoryRate{PerSecond: 50, Burst: 60}) ||
+		r.Search.Rate != (ArtifactoryRate{PerSecond: 3, Burst: 5}) {
+		t.Errorf("rates from file and env = %+v, %+v, %v", r.Rate, r.Search.Rate, err)
+	}
+	for _, bad := range []string{"rate:\n    perSecond: 0", "rate:\n    burst: 1000001", "search:\n    rate:\n      perSecond: 0"} {
+		if _, err := Load(writeFile(t, "artifactory:\n  "+bad+"\n"), base(nil)); err == nil ||
+			!strings.Contains(err.Error(), "must be between 1 and 1000000") {
+			t.Errorf("rate %q: %v", bad, err)
+		}
+	}
 	cfg, err = Load(writeFile(t, "artifactory:\n  folderDelete:\n    maxFiles: 50\n"), base(nil))
 	if err != nil || cfg.Artifactory.FolderDelete.MaxFiles != 50 {
 		t.Errorf("folderDelete.maxFiles from file = %+v, %v", cfg.Artifactory.FolderDelete, err)

@@ -58,6 +58,11 @@ type Options struct {
 	AQLMaxQuery   int
 	AQLMaxResults int
 	AQLTimeout    time.Duration
+	// RatePerSecond and RateBurst limit each caller's requests under the prefix (artifactory.rate), and
+	// SearchRatePerSecond and SearchRateBurst its requests to api/search/* (artifactory.search.rate); zero takes
+	// the default.
+	RatePerSecond, RateBurst             int
+	SearchRatePerSecond, SearchRateBurst int
 }
 
 // Handler serves the API.
@@ -72,6 +77,8 @@ type Handler struct {
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
+	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
+	rate, searchRate *limiter
 }
 
 // New returns a Handler.
@@ -89,6 +96,9 @@ func New(opts Options) *Handler {
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
+		h.rate = newLimiter(orDefault(opts.RatePerSecond, defaultRate), orDefault(opts.RateBurst, defaultBurst))
+		h.searchRate = newLimiter(orDefault(opts.SearchRatePerSecond, defaultSearchRate),
+			orDefault(opts.SearchRateBurst, defaultSearchBurst))
 	}
 	return h
 }
@@ -138,6 +148,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
+	if h.limited(w, r, strings.HasPrefix(p, "/api/search/")) {
+		return
+	}
 	ep, rest, ok := lookup(p)
 	if !ok {
 		if p != "/api" && !strings.HasPrefix(p, "/api/") {
