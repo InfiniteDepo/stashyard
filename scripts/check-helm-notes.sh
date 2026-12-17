@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Checks the Helm chart's NOTES warning (docs/operations/cluster-registry.md): it is printed when image.repository's
-# registry host is Stashyard's own public or ingress host, and not otherwise. Needs helm.
+# registry host is Stashyard's own public or ingress host, and not otherwise. Needs helm and kubectl pointing at a
+# cluster: helm install --dry-run=client still asks the cluster for its version. Nothing is installed.
 # Usage: scripts/check-helm-notes.sh [chart dir]
 set -euo pipefail
 
