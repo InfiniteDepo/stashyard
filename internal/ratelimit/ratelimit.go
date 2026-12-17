@@ -100,7 +100,8 @@ func (l *Limiter) Check(key string) (bool, time.Duration) {
 	return false, time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
 }
 
-// Charge takes a token from key's bucket, into debt of one token at most.
+// Charge takes a token from key's bucket, into debt if need be, so every charge is repaid before Check passes again.
+// The debt is bounded by the requests that passed Check before any was charged, which PerKey caps.
 func (l *Limiter) Charge(key string) {
 	if l == nil {
 		return
@@ -110,7 +111,7 @@ func (l *Limiter) Charge(key string) {
 	now := l.now()
 	b := l.bucket(key, now)
 	l.refill(b, now)
-	b.tokens = max(b.tokens-1, -1)
+	b.tokens--
 }
 
 // bucket returns key's bucket, making a full one if there is none. Call with mu held.
@@ -156,7 +157,7 @@ func (l *Limiter) sweep(now time.Time) {
 	}
 	l.lastSweep = now
 	for k, b := range l.buckets {
-		if now.Sub(b.at) >= full || b.tokens+now.Sub(b.at).Seconds()*l.rate >= l.burst {
+		if b.tokens+now.Sub(b.at).Seconds()*l.rate >= l.burst { // a bucket in debt takes longer than full
 			delete(l.buckets, k)
 		}
 	}

@@ -55,14 +55,55 @@ func TestCheckAndCharge(t *testing.T) {
 	if ok, wait := l.Check("ip"); ok || wait != time.Second {
 		t.Fatalf("after 2 charges: %v, %s", ok, wait)
 	}
-	l.Charge("ip") // into debt: one token short at most
+	l.Charge("ip") // into debt: each charge is repaid
 	l.Charge("ip")
-	if _, wait := l.Check("ip"); wait != 2*time.Second {
-		t.Fatalf("in debt: wait %s, want 2s", wait)
+	if _, wait := l.Check("ip"); wait != 3*time.Second {
+		t.Fatalf("in debt: wait %s, want 3s", wait)
 	}
-	now = now.Add(2 * time.Second)
+	now = now.Add(3 * time.Second)
 	if ok, _ := l.Check("ip"); !ok {
 		t.Fatal("not refilled")
+	}
+}
+
+// Failures checked at once all pass Check before any is charged; each is still repaid: with a burst of 1 at one
+// token a second, 8 failures keep the next check out for 8 seconds, even across a sweep.
+func TestConcurrentFailuresRepaid(t *testing.T) {
+	now := time.Unix(1000, 0)
+	l := New(1, 1)
+	l.now = func() time.Time { return now }
+	var mu sync.Mutex
+	var passed atomic.Int32
+	var checked, wg sync.WaitGroup
+	checked.Add(8)
+	for range 8 {
+		wg.Go(func() {
+			ok, _ := l.Check("ip")
+			checked.Done()
+			checked.Wait() // all checked before any is charged
+			if ok {
+				passed.Add(1)
+				mu.Lock()
+				l.Charge("ip")
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if passed.Load() != 8 {
+		t.Fatalf("%d of 8 passed Check", passed.Load())
+	}
+	if ok, wait := l.Check("ip"); ok || wait != 8*time.Second {
+		t.Fatalf("after 8 failures: %v, wait %s, want 8s", ok, wait)
+	}
+	now = now.Add(5 * time.Second)
+	l.Allow("other") // sweeps: the bucket in debt is kept
+	if ok, wait := l.Check("ip"); ok || wait != 3*time.Second {
+		t.Fatalf("5s later: %v, wait %s, want 3s", ok, wait)
+	}
+	now = now.Add(3 * time.Second)
+	if ok, _ := l.Check("ip"); !ok {
+		t.Fatal("not repaid after 8s")
 	}
 }
 
