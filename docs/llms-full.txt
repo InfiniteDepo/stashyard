@@ -660,7 +660,8 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   files than the bound. A folder of which the caller can read none of the files the bound lets it read answers `404`,
   like one that does not exist, whatever its size. A folder
   delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
-  deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
+  deleted. The files are read, and deleted, in byte order of their paths, by a range of an index that holds the
+  folder's files only, so a small folder in a large repository is quick. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
 
 !!! warning "A `+` in a matrix parameter is a space"
     In a matrix parameter's key or value, `+` decodes as a space, as the JFrog CLI encodes a space:
