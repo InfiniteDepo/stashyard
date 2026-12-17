@@ -15,6 +15,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // maxControl caps a package's control file, and maxControlTar its control.tar unpacked (maintainer scripts and
@@ -179,7 +181,7 @@ func readControlTar(name string, r io.Reader) (paragraph, error) {
 		r, err = xz.NewReader(r)
 	case ".zst":
 		var d *zstd.Decoder
-		if d, err = zstd.NewReader(r); err == nil {
+		if d, err = zstd.NewReader(r, zstd.WithDecoderMaxMemory(unpack.MaxZstdWindow)); err == nil {
 			defer d.Close()
 			r = d
 		}

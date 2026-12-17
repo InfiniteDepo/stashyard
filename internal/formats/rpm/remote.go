@@ -43,12 +43,13 @@ const (
 	// permanent marks cached files that never change (checked against a checksum).
 	permanent time.Duration = -1
 
-	maxRepomd   = 4 << 20  // repomd.xml and its signature
-	maxMetadata = 1 << 30  // a metadata file as stored
-	maxUnpacked = 2 << 30  // a metadata file unpacked
-	maxPackage  = 16 << 30 // a package
-	maxKeyring  = 1 << 20  // a trusted keyring
-	keptIndexes = 8        // parsed upstream package lists kept in memory
+	maxRepomd     = 4 << 20   // repomd.xml and its signature
+	maxMetadata   = 1 << 30   // a metadata file as stored
+	maxUnpacked   = 2 << 30   // a metadata file unpacked
+	maxZstdWindow = 128 << 20 // a zstd stream's window (zstd allows streams to ask for 512 MiB), as unpack.MaxZstdWindow
+	maxPackage    = 16 << 30  // a package
+	maxKeyring    = 1 << 20   // a trusted keyring
+	keptIndexes   = 8         // parsed upstream package lists kept in memory
 )
 
 // errStale means an upstream file is not what the metadata that lists it says.
@@ -459,7 +460,7 @@ func unpack(name string, r io.Reader) (io.ReadCloser, error) {
 		zr, err = xz.NewReader(r)
 	case strings.HasSuffix(name, ".zst"):
 		var d *zstd.Decoder
-		if d, err = zstd.NewReader(r); err == nil {
+		if d, err = zstd.NewReader(r, zstd.WithDecoderMaxMemory(maxZstdWindow)); err == nil {
 			zr, closer = d, d.Close
 		}
 	case strings.HasSuffix(name, ".bz2"):

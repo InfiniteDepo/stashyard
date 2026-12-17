@@ -60,3 +60,10 @@ func PreviousReleaseFindings(ctx context.Context, pool *pgxpool.Pool, purl strin
 	}
 	return match(cands, pkg.Version), nil
 }
+
+// SetOSVCaps lowers the caps on an OSV export's entries and unpacked size until the returned function restores them.
+func SetOSVCaps(entries int, unpacked int64) (restore func()) {
+	oldEntries, oldUnpacked := maxOSVEntries, maxOSVUnpacked
+	maxOSVEntries, maxOSVUnpacked = entries, unpacked
+	return func() { maxOSVEntries, maxOSVUnpacked = oldEntries, oldUnpacked }
+}

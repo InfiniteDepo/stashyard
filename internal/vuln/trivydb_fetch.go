@@ -24,6 +24,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // DefaultTrivyDBRepository is the Trivy DB's home: an OCI artifact on GitHub's container registry, rebuilt by Aqua
@@ -253,13 +254,22 @@ func (t *trivyFile) fetch(_ context.Context, dir string, maxSize int64) (string,
 	return path, meta, copyLimited(path, f, maxSize)
 }
 
+// trivyArchiveSlack is what a db.tar.gz may unpack to beyond trivy.db's size cap (metadata.json, headers, and
+// whatever else an archive holds), and maxTrivyEntries caps its entries: the archive holds two files.
+const (
+	trivyArchiveSlack = 64 << 20
+	maxTrivyEntries   = 1000
+)
+
 // extractTrivyArchive extracts trivy.db and metadata.json from a db.tar.gz into dir.
 func extractTrivyArchive(r io.Reader, dir string, maxSize int64) (string, trivyMeta, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return "", trivyMeta{}, fmt.Errorf("%w: %w", ErrInvalidTrivyDB, err)
 	}
-	tr := tar.NewReader(zr)
+	// Hardening: trivy.db is capped by copyLimited, but entries skipped here are decompressed too, so the whole
+	// stream and its entry count are capped as well.
+	tr := unpack.NewTar(zr, maxSize+trivyArchiveSlack, maxTrivyEntries)
 	var meta *trivyMeta
 	path := ""
 	for {

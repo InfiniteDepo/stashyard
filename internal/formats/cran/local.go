@@ -4,7 +4,6 @@ package cran
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/md5" //nolint:gosec // R's indexes give MD5 sums
@@ -24,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // maxDescription caps a DESCRIPTION file read from a package.
@@ -237,7 +237,10 @@ func zipDescription(r io.Reader, size int64, name string) ([]byte, error) {
 	if n != size {
 		return nil, errors.New("the package changed while it was read")
 	}
-	zr, err := zip.NewReader(tmp, n)
+	zr, err := unpack.OpenZip(tmp, n, unpack.MaxEntries)
+	if errors.Is(err, unpack.ErrTooLarge) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("the package is not a .zip")
 	}

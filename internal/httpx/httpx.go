@@ -27,6 +27,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/quota"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -195,6 +196,8 @@ func Status(err error) int {
 		errors.Is(err, artifact.ErrInRelease), errors.Is(err, repo.ErrInRelease),
 		errors.Is(err, ErrConflict):
 		return http.StatusConflict
+	case errors.Is(err, unpack.ErrTooLarge): // before ErrBadRequest, which formats often wrap around it
+		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, artifact.ErrInvalidProperty), errors.Is(err, blob.ErrDigestMismatch),
 		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
 		errors.Is(err, declarative.ErrInvalid):

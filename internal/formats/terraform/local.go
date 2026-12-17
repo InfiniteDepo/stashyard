@@ -3,7 +3,6 @@
 package terraform
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -21,6 +20,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // providerMeta is a stored provider archive's metadata.
@@ -190,7 +190,11 @@ func checkZip(ctx context.Context, upl *blob.Upload) error {
 	if err != nil {
 		return err
 	}
-	if _, err := zip.NewReader(tmp, n); err != nil {
+	_, err = unpack.OpenZip(tmp, n, unpack.MaxEntries)
+	if errors.Is(err, unpack.ErrTooLarge) {
+		return err
+	}
+	if err != nil {
 		return errors.New("not a zip archive")
 	}
 	return nil

@@ -8,7 +8,6 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // ArchiveScanner scans the extracted content of a package archive: vendored code and bundled binaries the
@@ -113,6 +113,10 @@ func IsScannedArchive(p string) bool { return archiveKind(p) != 0 }
 // maxNesting is how deep archives inside archives are extracted, such as a gem's data.tar.gz. Nested zips (jars in
 // a fat jar) are left whole: Trivy reads them itself.
 const maxNesting = 2
+
+// tarEntryOverhead is what a gzipped tar stream may unpack to per entry beyond the files' data, for its headers
+// (long names included) and padding.
+const tarEntryOverhead = 4 << 10
 
 // unscannable is why an archive cannot be scanned safely: over a limit, an unsafe entry path, or not a readable
 // archive. It is stored as the scan's outcome, not retried.
@@ -324,7 +328,9 @@ func (x *extractor) stream(r *bufio.Reader, prefix string, depth int) (ok bool, 
 			return true, refuse("corrupt gzip stream: %v", err)
 		}
 		defer func() { _ = gz.Close() }()
-		br := bufio.NewReader(gz)
+		// Hardening: cap what the stream unpacks to, tar headers and skipped data included, not only the files
+		// written (which the budget caps): data a tar reader skips would otherwise be decompressed unbounded.
+		br := bufio.NewReader(unpack.NewReader(gz, x.lim.MaxExtractedSize+int64(x.lim.MaxFiles)*tarEntryOverhead+(1<<20)))
 		if head, _ = br.Peek(512); !isTar(head) {
 			if depth == 0 {
 				return true, refuse("the gzip stream is not a tar archive")
@@ -340,6 +346,9 @@ func (x *extractor) stream(r *bufio.Reader, prefix string, depth int) (ok bool, 
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return true, nil
+		}
+		if errors.Is(err, unpack.ErrTooLarge) {
+			return true, refuse("the archive extracts to more than the scan limit (%s)", repo.ByteSize(x.lim.MaxExtractedSize))
 		}
 		if err != nil {
 			return true, refuse("corrupt tar archive: %v", err)
@@ -417,94 +426,14 @@ func (x *extractor) zip(f io.ReaderAt, size int64) error {
 	return nil
 }
 
-// zipEntries refuses a zip whose central directory holds more than max entries. It finds the directory as
-// zip.NewReader does (the end record, zip64 records, a prefix such as a launcher script before the archive) and walks
-// its headers the way that reader does, until one is not a directory header, without keeping them.
+// zipEntries refuses a zip whose central directory holds more than max entries, before zip.NewReader loads it.
 func zipEntries(f io.ReaderAt, size int64, maxEntries int) error {
-	start, err := zipDirectory(f, size)
-	if err != nil {
+	err := unpack.ZipEntries(f, size, maxEntries)
+	switch {
+	case errors.Is(err, unpack.ErrTooLarge):
+		return refuse("the archive has more than %d entries", maxEntries)
+	case err != nil:
 		return refuse("corrupt zip archive: %v", err)
 	}
-	r := bufio.NewReader(io.NewSectionReader(f, start, size-start))
-	hdr := make([]byte, 46)
-	for n := 0; ; n++ {
-		if _, err := io.ReadFull(r, hdr); err != nil || binary.LittleEndian.Uint32(hdr) != 0x02014b50 {
-			return nil
-		}
-		if n >= maxEntries {
-			return refuse("the archive has more than %d entries", maxEntries)
-		}
-		skip := int64(binary.LittleEndian.Uint16(hdr[28:])) + int64(binary.LittleEndian.Uint16(hdr[30:])) +
-			int64(binary.LittleEndian.Uint16(hdr[32:]))
-		if _, err := r.Discard(int(skip)); err != nil {
-			return nil
-		}
-	}
-}
-
-// zipDirectory returns the offset of a zip's central directory, computed as archive/zip computes it.
-func zipDirectory(f io.ReaderAt, size int64) (int64, error) {
-	bLen := min(size, int64(65*1024))
-	buf := make([]byte, bLen)
-	if _, err := f.ReadAt(buf, size-bLen); err != nil && !errors.Is(err, io.EOF) {
-		return 0, err
-	}
-	p := -1
-	for i := len(buf) - 22; i >= 0; i-- {
-		if binary.LittleEndian.Uint32(buf[i:]) == 0x06054b50 {
-			p = i
-			break
-		}
-	}
-	if p < 0 {
-		return 0, errors.New("no end of central directory")
-	}
-	end := size - bLen + int64(p)
-	b := buf[p:]
-	records := uint64(binary.LittleEndian.Uint16(b[10:]))
-	dirSize := uint64(binary.LittleEndian.Uint32(b[12:]))
-	dirOffset := uint64(binary.LittleEndian.Uint32(b[16:]))
-	if records == 0xffff || dirSize == 0xffffffff || dirOffset == 0xffffffff {
-		var err error
-		if end, dirSize, dirOffset, err = zip64End(f, size, end, dirSize, dirOffset); err != nil {
-			return 0, err
-		}
-	}
-	const maxInt64 = uint64(1<<63 - 1)
-	if dirSize > maxInt64 || dirOffset > maxInt64 {
-		return 0, errors.New("bad central directory")
-	}
-	base := end - int64(dirSize) - int64(dirOffset)       // #nosec G115 -- both checked above
-	if o := base + int64(dirOffset); o < 0 || o >= size { // #nosec G115 -- checked above
-		return 0, errors.New("central directory outside the file")
-	}
-	if base > 0 {
-		// As archive/zip: a directory header at the stated offset means there is no prefix after all.
-		h := make([]byte, 4)
-		if _, err := f.ReadAt(h, int64(dirOffset)); err == nil && binary.LittleEndian.Uint32(h) == 0x02014b50 { // #nosec G115 -- checked above
-			base = 0
-		}
-	}
-	return base + int64(dirOffset), nil // #nosec G115 -- checked above
-}
-
-// zip64End reads the zip64 end record that a locator just before the end record at end points to, if there is one,
-// and returns its offset and the directory's size and offset from it; otherwise it returns its arguments.
-func zip64End(f io.ReaderAt, size, end int64, dirSize, dirOffset uint64) (int64, uint64, uint64, error) {
-	loc := make([]byte, 20)
-	if end < 20 {
-		return end, dirSize, dirOffset, nil
-	}
-	if _, err := f.ReadAt(loc, end-20); err != nil || binary.LittleEndian.Uint32(loc) != 0x07064b50 {
-		return end, dirSize, dirOffset, nil
-	}
-	off := binary.LittleEndian.Uint64(loc[8:])
-	if size < 56 || off > uint64(size-56) { // #nosec G115 -- size-56 is not negative here
-		return 0, 0, 0, errors.New("bad zip64 locator")
-	}
-	rec := make([]byte, 56)
-	if _, err := f.ReadAt(rec, int64(off)); err != nil || binary.LittleEndian.Uint32(rec) != 0x06064b50 { // #nosec G115 -- off < size
-		return 0, 0, 0, errors.New("bad zip64 end record")
-	}
-	return int64(off), binary.LittleEndian.Uint64(rec[40:]), binary.LittleEndian.Uint64(rec[48:]), nil // #nosec G115 -- off < size
+	return nil
 }

@@ -5,12 +5,15 @@ package nuget
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/cleanup"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 func TestNormalizeVersion(t *testing.T) {
@@ -59,6 +62,21 @@ func TestReadNupkg(t *testing.T) {
 	}
 	if _, _, err := readNupkg(bytes.NewReader([]byte("nope")), 4); err == nil {
 		t.Error("a non-zip was accepted")
+	}
+}
+
+// TestReadNupkgEntryCap checks that a package's entries are counted before its central directory is loaded.
+func TestReadNupkgEntryCap(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := range unpack.MaxEntries + 1 {
+		if _, err := zw.CreateHeader(&zip.FileHeader{Name: strconv.Itoa(i), Method: zip.Store}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = zw.Close()
+	if _, _, err := readNupkg(bytes.NewReader(buf.Bytes()), int64(buf.Len())); !errors.Is(err, unpack.ErrTooLarge) {
+		t.Errorf("too many entries: %v", err)
 	}
 }
 

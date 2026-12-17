@@ -4,7 +4,6 @@ package cocoapods
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -21,10 +20,18 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // maxPodspec caps a podspec read from an archive.
 const maxPodspec = 1 << 20
+
+// Hardening caps on reading an uploaded pod archive: what a .tar.gz unpacks to while its podspec is looked for
+// (binary frameworks make large pods), and the entries of a .tar.gz or .zip. Variables for tests.
+var (
+	maxPodUnpacked int64 = 1 << 30
+	maxPodEntries        = 100_000
+)
 
 // podMeta is an uploaded archive's metadata: the podspec it carries.
 type podMeta struct {
@@ -96,6 +103,10 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 	if err == nil {
 		err = checkPodspec(spec, name, version)
 	}
+	if errors.Is(err, unpack.ErrTooLarge) {
+		h.fail(w, err) // 413
+		return
+	}
 	if err != nil {
 		h.fail(w, fmt.Errorf("%w: %v", httpx.ErrBadRequest, err)) //nolint:errorlint // a 400
 		return
@@ -142,17 +153,23 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 // archivePodspec reads <name>.podspec.json from an uploaded archive: at its root or in its single top-level
 // directory.
 func (h *handler) archivePodspec(ctx context.Context, upl *blob.Upload, name, file string) (json.RawMessage, error) {
+	rc, err := upl.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return readArchivePodspec(rc, name, file)
+}
+
+// readArchivePodspec reads <name>.podspec.json from the archive file (a .zip or a .tar.gz) that rc reads, within
+// maxPodUnpacked and maxPodEntries.
+func readArchivePodspec(rc io.Reader, name, file string) (json.RawMessage, error) {
 	want := name + ".podspec.json"
 	atTop := func(entry string) bool {
 		entry = strings.TrimPrefix(entry, "./")
 		dir, base := path.Split(entry)
 		return base == want && strings.Count(dir, "/") <= 1
 	}
-	rc, err := upl.Open(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rc.Close() }()
 	if strings.HasSuffix(file, ".zip") {
 		// zip needs random access: spool to a temporary file.
 		f, err := os.CreateTemp("", "stashyard-pod-*.zip")
@@ -164,7 +181,10 @@ func (h *handler) archivePodspec(ctx context.Context, upl *blob.Upload, name, fi
 		if err != nil {
 			return nil, err
 		}
-		zr, err := zip.NewReader(f, n)
+		zr, err := unpack.OpenZip(f, n, maxPodEntries)
+		if errors.Is(err, unpack.ErrTooLarge) {
+			return nil, err
+		}
 		if err != nil {
 			return nil, errors.New("not a zip archive")
 		}
@@ -184,11 +204,14 @@ func (h *handler) archivePodspec(ctx context.Context, upl *blob.Upload, name, fi
 	if err != nil {
 		return nil, errors.New("not a gzip archive")
 	}
-	tr := tar.NewReader(zr)
+	tr := unpack.NewTar(zr, maxPodUnpacked, maxPodEntries)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("the archive has no %s at its root (convert a Ruby podspec with pod ipc spec)", want)
+		}
+		if errors.Is(err, unpack.ErrTooLarge) {
+			return nil, err
 		}
 		if err != nil {
 			return nil, errors.New("not a tar.gz archive")

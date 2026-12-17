@@ -31,6 +31,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 const (
@@ -579,7 +580,7 @@ func (h *handler) readPackages(ctx context.Context, a *artifact.Artifact, ext st
 		zr, err = gzip.NewReader(rc)
 	case ".zst":
 		var d *zstd.Decoder
-		if d, err = zstd.NewReader(rc); err == nil {
+		if d, err = zstd.NewReader(rc, zstd.WithDecoderMaxMemory(unpack.MaxZstdWindow)); err == nil {
 			defer d.Close()
 			zr = d
 		}

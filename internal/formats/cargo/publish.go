@@ -3,7 +3,6 @@
 package cargo
 
 import (
-	"archive/tar"
 	"compress/gzip"
 	"context"
 	"encoding/binary"
@@ -20,10 +19,18 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // maxPublishMeta caps the JSON part of a publish request.
 const maxPublishMeta = 1 << 20
+
+// Hardening caps on reading an uploaded crate: what its tarball unpacks to (crates.io allows 512 MiB) and its number
+// of entries. Variables for tests.
+var (
+	maxCrateUnpacked int64 = 512 << 20
+	maxCrateEntries        = 50_000
+)
 
 // entry is a version's line in the index.
 type entry struct {
@@ -179,6 +186,10 @@ func (h *handler) publish(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 	}
 	defer upl.Discard(ctx)
 	if err := checkCrate(ctx, upl, pm.Name+"-"+pm.Vers+"/"); err != nil {
+		if errors.Is(err, unpack.ErrTooLarge) {
+			h.fail(w, err) // 413
+			return
+		}
 		bad("%v", err)
 		return
 	}
@@ -253,16 +264,25 @@ func checkCrate(ctx context.Context, upl *blob.Upload, dir string) error {
 		return err
 	}
 	defer func() { _ = rc.Close() }()
-	zr, err := gzip.NewReader(rc)
+	return readCrate(rc, dir)
+}
+
+// readCrate checks that r is a gzipped tarball whose entries are all under dir, with a Cargo.toml, reading it
+// within maxCrateUnpacked and maxCrateEntries.
+func readCrate(r io.Reader, dir string) error {
+	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return errors.New("the crate is not gzipped")
 	}
-	tr := tar.NewReader(zr)
+	tr := unpack.NewTar(zr, maxCrateUnpacked, maxCrateEntries)
 	manifest := false
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, unpack.ErrTooLarge) {
+			return err
 		}
 		if err != nil {
 			return fmt.Errorf("the crate is not a valid tarball: %w", err)
