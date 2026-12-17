@@ -11,7 +11,8 @@ The subset is being rolled out in steps ([ADR 0020](adr/0020-artifactory-api.md)
 (`jf c add`, `jf rt ping`), listing repositories, deploying, downloading and deleting files (`jf rt upload`, and
 plain `GET`, `PUT` and `DELETE` from scripts), the storage API (file and folder info, listings, and reading,
 setting and deleting properties), AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
-and `jf rt delete-props` work, and the artifact, GAVC, property and checksum searches.**
+and `jf rt delete-props` work, and the artifact, GAVC, property and checksum searches. The `setup-jfrog-cli`
+action and the Gradle and Maven Artifactory plugins work, with build-info publishing off.**
 This page lists exactly what answers now and keeps that list current as each step ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
@@ -63,19 +64,62 @@ open to anonymous read are listed without credentials.
 Pass the URL and a key as secrets. Until build-info publishing is available, turn the automatic publish off:
 
 ```yaml
-- uses: jfrog/setup-jfrog-cli@v4
+- uses: jfrog/setup-jfrog-cli@6675b0cafba62cbd35fa7ea400b8add57b450719 # v5.3.7
   env:
     JF_URL: https://registry.example.org
     JF_ACCESS_TOKEN: ${{ secrets.STASHYARD_KEY }}
   with:
+    version: 2.137.0
+    download-repository: jfrog-cli-releases # optional: install the CLI through Stashyard
     disable-auto-build-publish: true
 - run: jf rt ping
 ```
 
-`JF_URL` is the platform URL; `jf` adds `/artifactory/` itself. The action's OIDC sign-in
-(`oidc-provider-name`) needs `/access/api/v1/oidc/token`, which is planned; use a key meanwhile, or Stashyard's
-own [keyless CI](configuration.md#keyless-ci) with each format's client. This workflow is not yet run in
-Stashyard's CI; `jf c add` and `jf rt ping` are, with each way of authenticating above.
+`JF_URL` is the platform URL; `jf` adds `/artifactory/` itself. To install the CLI through Stashyard instead of
+from `releases.jfrog.io`, create a `generic` remote repository with the URL
+`https://releases.jfrog.io/artifactory/jfrog-cli` and name it in `download-repository`. The action then downloads
+`<JF_URL>/artifactory/<repository>/v2/<version>/jfrog-cli-<os>-<arch>/jfrog` with the key, and later runs get the
+cached copy. Give a concrete `version`: with `latest`, the action asks for the literal path `v2/[RELEASE]`, which
+the remote caches like any other file.
+
+The action's post step runs `jf rt ping`, then the job summary; with `disable-auto-build-publish: true` it publishes
+nothing. Its OIDC sign-in (`oidc-provider-name`) needs `/access/api/v1/oidc/token`, which is planned; use a key
+meanwhile, or Stashyard's own [keyless CI](configuration.md#keyless-ci) with each format's client.
+
+Stashyard's CI runs exactly this: the action at the commit above, installing the CLI through such a remote, then
+`jf rt ping`, `jf rt upload` with properties, `jf rt download --spec`, `jf rt search --props`, `jf rt set-props`
+and `jf rt delete` with the server it configured, and a check that the post step's `jf rt ping` succeeded
+(`test/clients/setup-jfrog-cli.sh`).
+
+## Gradle and Maven Artifactory plugins
+
+The JFrog Gradle plugin (`com.jfrog.artifactory`) and Maven plugin (`org.jfrog.buildinfo:artifactory-maven-plugin`)
+deploy through `/artifactory/` with their usual settings: the context URL is `https://registry.example.org/artifactory`,
+the user name is yours and the password is a Stashyard key. Turn build-info publishing off (`setPublishBuildInfo(false)` in the Gradle
+Kotlin DSL; `<publishBuildInfo>false</publishBuildInfo>` in Maven's `<publisher>`), since `api/build` is planned. Builds
+resolve what they deployed with a plain Maven repository at `https://registry.example.org/artifactory/<repo>` (or
+the format's own path, `/maven/<repo>/`).
+
+```kotlin
+artifactory {
+    publish {
+        contextUrl = "https://registry.example.org/artifactory"
+        repository {
+            repoKey = "libs-release"
+            username = "dana"
+            password = providers.environmentVariable("STASHYARD_KEY").get()
+        }
+        defaults { publications("mavenJava") }
+        setPublishBuildInfo(false)
+    }
+}
+```
+
+Stashyard's CI deploys a library with each plugin (Gradle plugin 6.0.6 with `artifactoryPublish`, Maven plugin 3.7.1
+with `mvn deploy`) to a `maven` and a `generic` repository and resolves it back from both
+(`test/live/artifactory_plugins_test.go`). The Maven plugin deploys on `mvn deploy` in place of Maven's own deploy plugin, so the POM needs no
+`<distributionManagement>`. Plain `mvn deploy` and `gradle publish` to `/maven/<repo>/` work without either
+plugin.
 
 ## Repository keys and aliases
 
@@ -414,8 +458,7 @@ not counted.
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):
 
-1. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
-2. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. Build-info publishing, then `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
