@@ -1,6 +1,6 @@
 ---
 title: "0021. Git server with pull requests (Bitbucket DC compatible) and MCP for every repository type"
-description: "ADR 0021: a Git server with pull requests and a Bitbucket DC API, one share and Git pods per project on Kubernetes, and MCP with OAuth for all repositories."
+description: "ADR 0021: a Git server with pull requests and a Bitbucket DC API, one volume and Git pods per project on Kubernetes, and MCP with OAuth for all repositories."
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 0021. Git server with pull requests (Bitbucket DC compatible) and MCP for every repository type
@@ -20,10 +20,10 @@ owner's answers of 2026-12-16 merged in; the rest of the record explains them.
   permission levels, Stashyard's users, groups, SSO and API keys, and one audit log. Remote and virtual Git
   repositories, mirroring and forks are later work.
 - **Kubernetes only**, 1.30 or later. VM and Docker installs keep artifacts and MCP, with no Git.
-- **One share per project**: a classic Azure Files NFS share in one of the operator's pre-created SSD storage
-  accounts, an EFS file system, or a PVC of the Azure Files or EFS CSI driver, created with the project's first
-  repository. Each repository is a folder in it. Quota, bill and snapshots
-  are per project.
+- **One volume per project**: a dynamically provisioned PVC from an operator's StorageClass, which gives the project
+  a classic Azure Files NFS share in a pre-created storage account, or an EFS access point on a shared file system.
+  It is created with the project's first repository, and each repository is a folder in it. Quota is per project;
+  on Azure so are the bill and snapshots, while on EFS cost is a Stashyard usage report.
 - A PostgreSQL advisory lock per repository serializes pushes, merges and ref updates.
 - Pull requests with four merge strategies, merge checks, a protected `main`, bot accounts with a badge, and
   `.stashyard/rules.yaml` read from the target branch (falling back to the default branch), with a `devsensei.yaml`
@@ -40,8 +40,9 @@ owner's answers of 2026-12-16 merged in; the rest of the record explains them.
 - The main Stashyard pods serve the portal, the APIs, MCP and SSH. They authenticate every request and route Git
   work, by project key, to that project's Git pods with a short-lived internal token.
 - A controller in the main pods (one leader) creates, per project, a PVC, a Deployment of project Git pods, a Service
-  and an HPA, under a namespaced Role and an admission policy that limits what it may create.
-- Project Git pods run git on their own project's share only, as non-root under the Restricted Pod Security Standard.
+  and an HPA, under a namespaced Role, with no cluster-scoped rights, and an admission policy that limits what it may
+  create. The cluster's StorageClasses provision the volumes; Stashyard calls no cloud storage API.
+- Project Git pods run git on their own project's volume only, as non-root under the Restricted Pod Security Standard.
   Every pod uses one image, git on a distroless glibc base. Nothing is privileged.
 - Projects scale to zero after 2 hours idle and wake on the next request; admins can pin a project warm.
 - PostgreSQL holds everything but objects and refs; project pods reach it only through the chart's PgBouncer. Git
@@ -56,10 +57,11 @@ owner's answers of 2026-12-16 merged in; the rest of the record explains them.
 - **Cold starts of 10 to 30 s** for the first request to a sleeping project, and two hops for every Git request.
 - **Git on NFSv4.1 with no prior art.** Neither GitLab nor Bitbucket supports repositories on NFSv4.1; the evidence is
   this project's own tests on each provider.
-- **A daily recovery point for one repository**, from incremental bundle exports; whole projects restore from
-  snapshots.
-- Not yet asked of the owner: the controller's minimal ClusterRole for static PersistentVolumes, which is the
-  default (see [Open questions](#open-questions)).
+- **A daily recovery point for one repository**, from incremental bundle exports. Whole projects restore from
+  snapshots on Azure, and from their repositories' bundles on EFS, where AWS Backup covers only the whole file
+  system.
+- **No separate EFS bill per project:** on EFS, per-project cost is Stashyard's usage report, and the quota is
+  Stashyard's soft quota.
 
 ## Context
 
@@ -76,11 +78,10 @@ The decisions, in short:
 1. One share per project, created at run time, with each repository a folder in it (per-project quota, billing and
    snapshots). The owner changed this on 2026-12-16 from one share per repository; see
    [Storage](#storage-one-share-per-project).
-2. Providers at launch: Azure Files (NFS), AWS EFS and Kubernetes PVCs (a ReadWriteMany StorageClass of an isolating
-   driver: Azure Files CSI or EFS CSI), all mounted by per-project Git pods on Kubernetes. No local directory or plain
-   NFS-directory provider.
+2. Providers at launch: Azure Files (NFS) and AWS EFS, both as dynamically provisioned Kubernetes PVCs of their CSI
+   drivers, mounted by per-project Git pods. No local directory or plain NFS-directory provider.
 3. A PostgreSQL lock per repository serializes pushes, merges and ref updates across pods. Reads run anywhere.
-4. Backups: storage-native snapshots (per project), plus a scheduled git bundle and pull-request export (per
+4. Backups: storage-native snapshots (per project, on Azure), plus a scheduled git bundle and pull-request export (per
    repository) into an artifact repository.
 5. HTTPS and SSH in v1: an SSH port, user SSH keys, host keys shared across pods, and TCP passthrough at the load
    balancer.
@@ -163,13 +164,15 @@ Package repositories (`repositories`, names `^[a-z0-9][a-z0-9._-]{0,63}$`, globa
 
 ### Owner decisions
 
-The owner answered every open choice on 2026-12-16 (answers 10 to 14 in the final review). The text that depends on each answer links here.
+The owner answered every open choice on 2026-12-16 (answers 10 to 15 in the final review). The text that depends on each answer links here.
 
-1. **EFS model.** An EFS file system per share, which is one per project (answer 3).
+1. **EFS model.** First an EFS file system per project; replaced by answer 15, an access point per project on a
+   shared file system.
 2. **PVC drivers.** Isolating drivers only: Azure Files CSI and EFS CSI. `nfs.csi.k8s.io` and other
    subdirectory-style provisioners are refused at startup with a clear error.
 3. **Storage unit.** One share per project on every provider, with each repository a folder in it. This changes
-   decision 1, and settles the Azure cost question: the share minimum is paid per project.
+   decision 1, and settles the Azure cost question: the share minimum is paid per project. "Share" means the
+   project's volume: an Azure share, or an EFS access point (answer 15).
 4. **Runtime.** Kubernetes only, with per-project Git pods that mount only their project's PVC, and no privileged
    mount helper. See [Project Git pods](#project-git-pods).
 5. **Scale target.** Up to 200 projects with hundreds of repositories each, 20,000 to 60,000 repositories. See
@@ -193,7 +196,12 @@ The owner answered every open choice on 2026-12-16 (answers 10 to 14 in the fina
     their size as the hard limit. See [Storage](#storage-one-share-per-project).
 14. **Single-repository restore.** Incremental bundle exports daily and a full one weekly, skipping unchanged
     repositories, so a single-repository restore loses at most one day; whole projects restore from storage
-    snapshots. See [Backups](#backups).
+    snapshots (on EFS, from bundles). See [Backups](#backups).
+15. **Volumes and rights.** Replacing the ClusterRole for static PersistentVolumes: each project's PVC is provisioned
+    dynamically by an operator's StorageClass, as CloudBees CI's operations center gets volumes for its managed
+    controllers. On Azure a `file.csi.azure.com` class per pre-created storage account (a share per PVC); on AWS an
+    `efs.csi.aws.com` class in `efs-ap` mode per file system (an access point per PVC). The controller has no
+    cluster-scoped rights and creates no PersistentVolumes. See [Storage](#storage-one-share-per-project).
 
 ### Projects, repositories and permissions
 
@@ -221,291 +229,289 @@ The owner answered every open choice on 2026-12-16 (answers 10 to 14 in the fina
 
 ### Storage: one share per project
 
-Each **project** gets one share object: an Azure file share, an EFS file system, or a PVC of an isolating driver.
-Whatever the provider, project Git pods reach it as a Kubernetes PVC (see [Project Git pods](#project-git-pods)). Each repository is a folder
-inside its project's share, `<share root>/repos/<repo-id>.git`, named by id so that renaming a repository or its
-project never touches storage. The owner chose this on 2026-12-16, replacing one share per repository (decision 1
-as first written; see [Alternatives considered](#alternatives-considered)).
+Each **project** gets one volume: a **PersistentVolumeClaim** `stashyard-git-p<project-id>` in the release namespace,
+ReadWriteMany, **dynamically provisioned** by a StorageClass of the Azure Files or the EFS CSI driver (decided,
+[answer 15](#owner-decisions)). This is the model CloudBees CI uses for the controllers its operations center
+manages: the operator owns the StorageClass, the application asks for a claim, and the cluster's provisioner makes
+the volume. Stashyard creates no PersistentVolumes and no cloud resources, and has no cluster-scoped rights. Each
+repository is a folder inside its project's volume, `<volume root>/repos/<repo-id>.git`, named by id so that renaming
+a repository or its project never touches storage. One volume per project, rather than per repository, is the
+owner's choice of 2026-12-16 (decision 1 as changed; see [Alternatives considered](#alternatives-considered)).
 
-A provider interface (`gitstore.Provider`: `Create`, `Resize`, `Snapshot`, `DeleteSnapshot`, `Delete`, `Describe`,
-`MountSource`) hides the three providers. One provider is configured per cluster (`git.storage.provider`). Every
-share object is tagged or labelled with the cluster id and the project id, so orphans can be found. The share root
-holds a `.stashyard-project` marker file with the project id; each repository folder holds a `stashyard-repo` file
-with the repository id, which Git ignores in a bare repository.
+The volume root holds a `.stashyard-project` marker file with the project id; each repository folder holds a
+`stashyard-repo` file with the repository id, which Git ignores in a bare repository. Every PVC is labelled
+`stashyard.io/cluster=<id>` and `stashyard.io/project=<project-id>`.
 
-**What a project gets from its share.**
+**One model, two drivers.** Only isolating drivers are accepted (decided, [answer 2](#owner-decisions)); what each
+driver makes per PVC differs:
 
-- **Its own quota, bill and snapshots.** Quota, cost and snapshots are per project, not per repository. A
-  single-repository restore uses the repository's bundle and pull-request export (see [Backups](#backups)), not a
-  share snapshot.
+| | Azure Files CSI (`file.csi.azure.com`) | EFS CSI (`efs.csi.aws.com`) |
+| --- | --- | --- |
+| Per-project object | A classic NFS file share of its own, in the storage account the StorageClass names (decided, [answer 10](#owner-decisions)) | An EFS access point of its own (its own directory and POSIX identity) on the file system the StorageClass names |
+| Quota | The PVC's `requests.storage` is the share's provisioned size, a hard limit enforced by Azure; growing it is a PVC patch (`allowVolumeExpansion: true`) | None from EFS: the size in the PVC is not enforced. Stashyard's soft quota applies (below) |
+| Bill | Per share, so per project | One EFS bill per file system. **Per-project cost is a Stashyard usage report** (each project's measured size and traffic), not a separate bill |
+| Snapshots | Per share: a `VolumeSnapshot` of the project's PVC | None per project: AWS Backup covers the whole file system. **A whole-project restore on EFS uses the repositories' bundles** ([answer 14](#owner-decisions)) |
+| Who provisions | The driver's controller, with its own Azure identity, in pre-created accounts | The driver's controller, with its own IAM role, on pre-created file systems |
+| Limits that matter | Per storage account (table below) | 10,000 access points per file system by default, raisable ([quotas](https://docs.aws.amazon.com/efs/latest/ug/limits.html)); Elastic throughput and IOPS per file system; 25,000 connections per file system |
+
+Every other provisioner is refused. The controller reads the provisioner that bound each project's PVC from the
+PVC's own `volume.kubernetes.io/storage-provisioner` annotation, which needs no cluster-scoped right, and refuses to
+start a project whose volume came from another driver, such as in-tree `nfs`, `nfs.csi.k8s.io` or
+`nfs-subdir-external-provisioner`, which hand out subdirectories of one export with no isolation.
+
+**The StorageClasses.** The Helm chart renders them from its values (`git.storage.azure.accounts` or
+`git.storage.efs.fileSystems`), one class per storage account or file system, so each class's parameters are known
+and checked when the chart is installed; an operator who brings their own classes lists them in
+`git.storage.classes` and the chart checks them at install time with Helm's `lookup`. Stashyard itself never reads a
+StorageClass (that would need a cluster-scoped `get`). Every class has `volumeBindingMode: Immediate`, so the
+`git.provision` job sees a provisioning failure on the PVC instead of a pod stuck `Pending`, and a sleeping project
+still has a bound volume to snapshot or resize; `allowVolumeExpansion: true`; and the mount options below.
+
+- **Azure: one StorageClass per pre-created storage account.**
+
+  ```yaml
+  provisioner: file.csi.azure.com
+  parameters:
+    protocol: nfs
+    storageAccount: <pre-created account>   # the account must already exist
+    resourceGroup: <its resource group>
+    skuName: PremiumV2_LRS                   # or PremiumV2_ZRS, Premium_LRS, Premium_ZRS, as the account is
+    rootSquashType: NoRootSquash
+    mountPermissions: "0770"
+    fsGroupChangePolicy: OnRootMismatch
+    provisionedIOPS: "3000"                  # provisioned v2 only (driver v1.33.4 or later)
+    provisionedBandwidth: "100"
+  mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4]
+  ```
+
+  With `storageAccount` set, the driver creates each PVC's share in that existing account and never creates one
+  ([driver parameters](https://github.com/kubernetes-sigs/azurefile-csi-driver/blob/master/docs/driver-parameters.md)).
+  The account's limits decide how many projects one class can hold, from Microsoft's
+  [scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets) and
+  [billing](https://learn.microsoft.com/en-us/azure/storage/files/understanding-billing) pages. NFS needs an SSD
+  account, provisioned v2 or v1 (pay-as-you-go does not support NFS):
+
+  | | SSD provisioned v2 (`PremiumV2_LRS`, `PremiumV2_ZRS`) | SSD provisioned v1 (`Premium_LRS`, `Premium_ZRS`) |
+  | --- | --- | --- |
+  | Classic shares per account | 50 | 1,024 (Microsoft recommends 50 or fewer) |
+  | Account capacity, IOPS and throughput | 256 TiB, 102,400 IOPS, 10,340 MiB/s | 100 TiB, 102,400 IOPS, 10,340 MiB/s |
+  | Share minimum | 32 GiB, 3,000 IOPS and 100 MiB/s, each provisioned separately | 100 GiB; IOPS and throughput follow from the size |
+  | How performance scales | Set per share. Recommended IOPS `3000 + 1 × GiB`, throughput `100 + ceil(0.1 × GiB)` MiB/s; each may be set up to 5× its recommendation | Baseline IOPS `3000 + 1 × GiB` (burst to `max(3 × GiB, 10000)`), throughput `100 + ceil(0.04 × GiB) + ceil(0.06 × GiB)` MiB/s; at most 102,400 IOPS and 10,340 MiB/s |
+  | Oversubscribing the account | Not possible: the shares' provisioned storage, IOPS and throughput cannot exceed the account's | Possible: usage above the account's limits is throttled |
+
+  - **So 200 projects need several accounts, and so several classes.** On provisioned v2, an account's 102,400 IOPS
+    hold at most 34 shares at the 3,000-IOPS minimum (34 × 3,000 = 102,000), fewer than its 50-share limit, so 200
+    projects need at least 6 accounts, 7 with headroom, and more if shares are provisioned above the minimum. On
+    provisioned v1, 200 shares of 100 GiB fit one account's share and capacity limits, but their baseline (200 ×
+    3,100 = 620,000 IOPS) would oversubscribe its 102,400 IOPS six times over, against Microsoft's advice of at most
+    50 shares, so the chart sets 50 projects per class: 4 accounts.
+  - **Cost** ([answer 3](#owner-decisions)). Every share is provisioned and billed at its minimum whether it is used
+    or not, once per project that has a repository. With provisioned v2, which Microsoft recommends for new
+    deployments, 200 projects cost at least 6,400 GiB, 600,000 IOPS and 20,000 MiB/s provisioned; with provisioned
+    v1, at least 20,000 GiB.
+  - **Encryption in transit** is a property of the pre-created account here: the driver's `encryptInTransit`
+    parameter applies only to accounts the driver creates itself. With it on, the driver mounts through its AZNFS
+    helper.
+- **AWS: one StorageClass per pre-created EFS file system**, normally one.
+
+  ```yaml
+  provisioner: efs.csi.aws.com
+  parameters:
+    provisioningMode: efs-ap
+    fileSystemId: fs-0123456789abcdef0
+    directoryPerms: "700"
+    uid: "65532"                             # with uid and gid set, gidRangeStart/End are not used
+    gid: "65532"
+    basePath: /stashyard                     # where access-point directories go; not an isolation boundary
+    subPathPattern: ${.PVC.namespace}/${.PVC.name}
+    ensureUniqueDirectory: "true"            # the default; keeps two access points off one directory
+    reuseAccessPoint: "false"                # the default; true would share an access point by PVC name
+  mountOptions: [tls, nfsvers=4.1, hard, lookupcache=positive]
+  ```
+
+  Each PVC gets an access point whose root is its own directory under `basePath`, created with mode `700` and owned
+  by 65532, and which presents every client request as uid and gid 65532
+  ([driver parameters](https://github.com/kubernetes-sigs/aws-efs-csi-driver/blob/master/docs/parameters.md)). A
+  project pod therefore sees only its own project's directory. `gidRangeStart` and `gidRangeEnd` (50,000 to
+  7,000,000 by default) would give each access point its own POSIX identity instead; they are not used, because one
+  identity matches the uid the pods run as, and the access point's root directory already separates projects.
+  - **How many projects per file system.** EFS allows 10,000 access points per file system by default (raisable
+    through AWS Support), so the 200-project target fits in one file system 50 times over. Add a second file system,
+    as a second StorageClass, when the first nears its access points, when its Elastic throughput or IOPS limits
+    (250,000 read and 50,000 write IOPS by default; 60 GiB/s read and 5 GiB/s write in the largest Regions) or its
+    25,000 connections become the bottleneck, or to split the backup scope, bill or blast radius for a group of
+    projects.
+  - **Cost.** One file system means one EFS bill. Per-project cost becomes **a Stashyard usage report**: each
+    project's measured size (the sum of its repositories' sizes) and its traffic, from Stashyard's own metrics.
+    Operators who need a separate AWS bill for some projects put them on another file system and StorageClass.
+  - **Quota.** EFS has no size limit or quota at all, so **Stashyard's soft quota is the enforcement** (decided,
+    [answer 13](#owner-decisions); below).
+  - **Restore.** AWS Backup backs up the whole file system, not one project. A whole-project restore on EFS is done
+    from the repositories' bundle exports ([answer 14](#owner-decisions)); an AWS Backup restore is for losing the
+    whole file system.
+  - **The file system is the operator's:** created encrypted, with a mount target in each Availability Zone the nodes
+    run in, a security group allowing TCP 2049 only from the nodes, and a file system policy that denies connections
+    without TLS (`aws:SecureTransport` false) and grants `ClientMount` and `ClientWrite` only to the EFS CSI driver's
+    node role, with no `ClientRootAccess`; without a policy, EFS grants full access to any client that can reach a
+    mount target ([IAM for NFS clients](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html)).
+    The install docs give the policy. Mount targets no longer grow with projects: the 1,400 per VPC no longer bound
+    the design.
+
+**Placement.** A new project's PVC goes to the configured class with the most headroom: projects per class below its
+`maxProjects` (34 for a provisioned v2 account, 50 for v1, 1,000 for an EFS file system by default), counted from
+Stashyard's own PVCs. A full set of classes refuses new projects with "no storage class has room; add a storage
+account (or file system) and its class". A volume never moves between classes by itself.
+
+**Mount options.** The CSI driver mounts the volume on the node, so the options that [Git on NFS](#git-on-nfs) relies
+on are in the StorageClass: `nfsvers=4.1`, `hard` and `lookupcache=positive` on both drivers, `nconnect=4` on Azure
+only (EFS does not support `nconnect`), plus EFS's `tls`. Stashyard cannot read the StorageClass at run time, so each
+project pod checks its own mount in `/proc/self/mountinfo` at start: the file system must be `nfs4`, `hard`, with
+`lookupcache=pos` or `none`. A pod whose mount fails the check stays unready, and the project shows why.
+
+**What a project gets from its volume.**
+
+- **Its own quota and, on Azure, its own bill and snapshots** (above). A single-repository restore uses the
+  repository's bundle and pull-request export (see [Backups](#backups)), never a snapshot.
 - **Repositories do not block each other.** The PostgreSQL lock stays per repository (see
-  [Git on NFS](#git-on-nfs)), so pushes to two repositories in one
-  project run in parallel. Only quota is shared, and it is checked per project (below).
-- **Isolation per provider:**
-  - **Azure file share.** A separate cloud resource, with its own enforced quota, bill and snapshots.
-  - **EFS file system** (decided, [answer 1](#owner-decisions), per project). A separate file system with
-    its own mount targets, bill, AWS Backup recovery points and throughput. EFS has no size limit or quota to set, so
-    the project quota is Stashyard's own (see Quota below).
-  - **PVC**, of an isolating driver only (decided, [answer 2](#owner-decisions)):
-    - `file.csi.azure.com` with `protocol: nfs` creates an Azure share per PVC, with Azure's quota.
-    - `efs.csi.aws.com` with dynamic provisioning creates an access point per PVC on one operator-chosen file
-      system. That isolates the directory and the POSIX identity, but quota and bill belong to the file system, so
-      Stashyard's own quota applies. Operators who want a bill per project use the EFS provider instead.
-    - Every other provisioner is refused at startup, with an error naming the StorageClass, its provisioner and the
-      two accepted ones. That includes in-tree `nfs`, `nfs.csi.k8s.io` and `nfs-subdir-external-provisioner`, which
-      hand out subdirectories of one export with no isolation, and drivers that are not NFS-backed (below).
+  [Git on NFS](#git-on-nfs)), so pushes to two repositories in one project run in parallel. Only quota is shared,
+  and it is checked per project (below).
 
-**When the share is created.** A project's share is created when its **first repository** is created, not when the
+**When the volume is created.** A project's PVC is created when its **first repository** is created, not when the
 project is created:
 
 - Projects are often created empty, for permissions first or by the importer for a Bitbucket project with no
-  repositories, and an empty project should cost nothing. On Azure every share is billed at its provisioned minimum from
-  the moment it exists, and on EFS every file system counts against the 1,000 per account and the 1,400 mount targets
-  per VPC.
+  repositories, and an empty project should cost nothing: on Azure every share is billed at its provisioned minimum
+  from the moment it exists.
 - Creating a project stays synchronous and cannot fail on storage, as in Bitbucket: `POST /rest/api/1.0/projects`
   answers `201` at once.
-- The cost is that the first repository of a project waits for the share (seconds on Azure, minutes on EFS with its
-  mount targets). Later repositories in the project are created at once. An admin who wants no wait can provision a
-  project's share ahead (`POST /api/v1/git/projects/{key}/storage`, `PROJECT_ADMIN`).
+- The first repository of a project waits for its volume (seconds for an access point, about as long as a share
+  creation on Azure). Later repositories in the project are created at once. An admin who wants no wait can
+  provision a project's volume ahead (`POST /api/v1/git/projects/{key}/storage`, `PROJECT_ADMIN`).
 
-| | Azure Files (NFS) | AWS EFS | Kubernetes PVC |
-| --- | --- | --- | --- |
-| Per-project object | A classic NFS file share (`Microsoft.Storage/storageAccounts/fileServices/shares`) in one of the operator's pre-created SSD `FileStorage` storage accounts | A file system, with one mount target in each configured subnet (one subnet per Availability Zone) | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass (`file.csi.azure.com` with NFS, or `efs.csi.aws.com`) |
-| API | ARM `PUT`/`PATCH`/`DELETE` `.../storageAccounts/{account}/fileServices/default/shares/{share}`?api-version=2026-09-01`, with `enabledProtocols: NFS`, `shareQuota` (GiB), `rootSquash`, and on provisioned v2 accounts `provisionedIops` and `provisionedBandwidthMibps`; `GET` of the account and a share list for placement ([create](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/create)) | `CreateFileSystem` (`CreationToken` for idempotency, `Encrypted`, `KmsKeyId`, `PerformanceMode: generalPurpose`, `ThroughputMode`, `Backup`, `Tags`; [create](https://docs.aws.amazon.com/efs/latest/ug/API_CreateFileSystem.html)), `CreateMountTarget` (`FileSystemId`, `SubnetId`, `SecurityGroups`; [mount target](https://docs.aws.amazon.com/efs/latest/ug/API_CreateMountTarget.html)), `CreateAccessPoint` (one per file system, for the POSIX owner below), `PutFileSystemPolicy`, `DescribeFileSystems`, `DescribeMountTargets`, `DeleteMountTarget`, `DeleteFileSystem` (`aws-sdk-go-v2/service/efs`). Creation and deletion are asynchronous: both answer while the `LifeCycleState` is `creating` or `deleting` | `create`, `get`, `watch` and `delete` of `persistentvolumeclaims`. `get` of the bound `persistentvolumes`. `create`, `get` and `delete` of `volumesnapshots` (`snapshot.storage.k8s.io/v1`) |
-| Least privilege | A custom role scoped to each listed storage account: `Microsoft.Storage/storageAccounts/read`, `Microsoft.Storage/storageAccounts/fileServices/read`, and `Microsoft.Storage/storageAccounts/fileServices/shares/read`, `.../write` and `.../delete` ([permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage)). No right to create or change accounts. Workload identity, as for Blob and Key Vault today | Stashyard's role: `elasticfilesystem:CreateFileSystem` with `aws:RequestTag/stashyard-cluster` required and `elasticfilesystem:Encrypted` true; `elasticfilesystem:TagResource` (IAM checks it when tags are given on create), conditioned on `elasticfilesystem:CreateAction=CreateFileSystem`; `CreateMountTarget`, `CreateAccessPoint`, `DeleteMountTarget`, `DeleteFileSystem`, `PutFileSystemPolicy`, `DescribeMountTargets` and `DescribeFileSystems`, all with `aws:ResourceTag/stashyard-cluster`. EFS also requires `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` and `ec2:CreateNetworkInterface` for `CreateMountTarget`, and `ec2:DeleteNetworkInterface` for `DeleteMountTarget`. No security-group rights: Stashyard only names the operator's group. The EFS CSI driver's node role mounts: `elasticfilesystem:ClientMount` and `ClientWrite` on file systems tagged with the cluster, granted by the file system policy; no `ClientRootAccess` ([actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticfilesystem.html)) | The namespaced Role under [Project Git pods](#project-git-pods). In the Azure and EFS modes, also a ClusterRole for static `persistentvolumes` |
-| Quota | Provisioned size (`shareQuota`), enforced by Azure. Growing it is a `PATCH`, within the account's limits | **None in EFS**: a file system has no size limit and no quota setting. Stashyard enforces the project's `quota_bytes` itself (below) | `resources.requests.storage`, enforced by `file.csi.azure.com`; not by `efs.csi.aws.com`, so Stashyard enforces it there. Growing it needs `allowVolumeExpansion` |
-| Limits | Per account: 50 classic shares on provisioned v2, 1,024 on provisioned v1 (50 or fewer recommended); 102,400 IOPS and 10,340 MiB/s; 256 TiB (v2) or 100 TiB (v1). Per share: at least 32 GiB, 3,000 IOPS and 100 MiB/s (v2) or 100 GiB (v1); 200 snapshots. 250 storage accounts per subscription and region, raisable to 500 ([scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets)); see the account sizing below | 1,000 file systems (projects) per account and region by default, raisable through Service Quotas. Not raisable: one mount target per file system per Availability Zone, 1,400 mount targets per VPC, 5 security groups per mount target, 25,000 connections per file system ([quotas](https://docs.aws.amazon.com/efs/latest/ug/limits.html)). Each mount target is an EC2 network interface with an IP address in its subnet, counted against the network-interface quota (5,000 per Availability Zone by default, raisable; [VPC quotas](https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html)) | Those of the StorageClass, plus `ResourceQuota` (`requests.storage`, `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/requests.storage`) |
-| Snapshots | `PUT` of the share with `$expand=snapshots` creates a share snapshot; deleted with the `x-ms-snapshot` header. 200 per share; the share must have been mounted once before its first snapshot | AWS Backup of the project's own file system: automatic backups (`Backup: true` on create; daily, kept 35 days, in the default EFS vault) or the operator's backup plan selecting the cluster tag. A restore, full or item-level, goes to the same or a new file system, always into a new `aws-backup-restore_<datetime>` directory, never in place ([EFS backups](https://docs.aws.amazon.com/efs/latest/ug/awsbackup.html), [restore](https://docs.aws.amazon.com/aws-backup/latest/devguide/restoring-efs.html)) | `VolumeSnapshot`, if the CSI driver supports it |
-| Network | The account's network rules: a private endpoint, or a service endpoint with virtual-network rules for the nodes' subnet, set by the operator on each account. NFS has no user authentication: network rules are the access control ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)) | Mount targets in operator-chosen subnets of the nodes' VPC. The operator creates one security group for them, allowing inbound TCP 2049 from the nodes' security group, and the nodes' group allows outbound TCP 2049 to it ([security groups](https://docs.aws.amazon.com/efs/latest/ug/network-access.html)). Without a security group, EFS uses the VPC's default group, so Stashyard refuses to start with none configured | The cluster network |
+**Quota is per project** (decided, [answer 13](#owner-decisions)). Every project has `quota_bytes`, and its usage is
+the sum of its repositories' sizes.
 
-- **Go SDKs.** `sdk/resourcemanager/storage/armstorage/v4` (v4.3.0) for Azure, `aws-sdk-go-v2/service/efs` (v1.55.1) for AWS, and
-  `k8s.io/client-go` for Kubernetes.
-- **Azure: classic NFS shares in pre-created SSD storage accounts** (decided, [answer 10](#owner-decisions)). AKS
-  mounts classic Azure Files NFS shares with the Azure Files CSI driver (`file.csi.azure.com`), so Stashyard uses them
-  and does not depend on the standalone `Microsoft.FileShares` resource. Each project's share is a classic share,
-  `sy-<cluster>-p<project-id>`, with `enabledProtocols: NFS` and `rootSquash: NoRootSquash`, in a `FileStorage`
-  account that the operator creates and lists in `git.storage.azure.accounts`. Stashyard never creates accounts, so
-  its role stays scoped to the listed ones.
-  - **Per-account limits**, from Microsoft's
-    [scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets) and
-    [billing](https://learn.microsoft.com/en-us/azure/storage/files/understanding-billing) pages. NFS needs an SSD
-    account, provisioned v2 or v1 (pay-as-you-go does not support NFS):
+- **Azure:** the share's provisioned size, the PVC's `requests.storage`, is the hard limit, enforced by Azure.
+- **EFS:** Stashyard enforces a **soft quota**. It counts each push's bytes with the quota reservation rows below
+  and refuses a push that would go over. Storage never refuses a write, so maintenance (a repack or garbage
+  collection, which writes new packs before deleting old ones) may go over the quota briefly; it is not stopped.
+- A repository's size is the sum of its pack and loose object sizes, read after every push and maintenance run
+  (`git count-objects -v`) and stored on the repository row, so the portal shows each repository's share of the
+  project's usage, and the usage report adds them up per project.
+- The `pre-receive` step measures the received pack in the quarantine directory (`GIT_QUARANTINE_PATH`, where
+  receive-pack has already written it). It then reserves that many bytes against the project in one short
+  transaction: it locks the project row (`SELECT ... FROM git_projects WHERE id = $p FOR UPDATE`), sums the
+  project's unexpired rows in `git_quota_reservations`, and inserts a row for this push (its push id, the pod's UID,
+  the byte count, and an expiry of `git.maxPushDuration`, 1 hour) only if `used_bytes` plus the reservations plus
+  the pack fit in `quota_bytes`. Otherwise the push is refused with a message naming the project quota, the
+  project's usage and the pack size. The row lock is held for milliseconds, so pushes to different repositories of
+  one project never wait for each other, and together they cannot pass the quota.
+- The push deletes its reservation when it ends, whichever way, and updates `used_bytes` from the new size. **A
+  crashed pod cannot leak quota:** the sum ignores expired reservations, the hourly storage reconcile deletes them,
+  and stale-lock recovery (see [Git on NFS](#git-on-nfs)) deletes the reservations of a pod whose lock lease
+  expired. Git deletes a refused push's quarantine, so nothing is kept.
+- Maintenance needs headroom: a full or geometric repack writes the new pack before it deletes the old ones, and
+  retired packs are kept for an hour (below), so one repository's usage can briefly reach about twice its size.
+  Maintenance runs one repository at a time per project, and on Azure is skipped, with a warning, when the free space
+  reported by the share (`statfs`) is below that repository's size; on EFS `statfs` reports no meaningful limit, so
+  the repack runs. On Azure a provisioned size of at least the project's usage plus its largest repository is
+  recommended, and the portal warns above 50 %.
+- On Azure a write that hits the quota fails in Git with `ENOSPC`, and Stashyard reports "project storage is full"
+  rather than Git's error. A repack that hits `ENOSPC` leaves the old packs in place and is retried after the volume
+  is grown.
 
-    | | SSD provisioned v2 (`PremiumV2_LRS`, `PremiumV2_ZRS`) | SSD provisioned v1 (`Premium_LRS`, `Premium_ZRS`) |
-    | --- | --- | --- |
-    | Classic shares per account | 50 | 1,024 (Microsoft recommends 50 or fewer) |
-    | Account capacity, IOPS and throughput | 256 TiB, 102,400 IOPS, 10,340 MiB/s | 100 TiB, 102,400 IOPS, 10,340 MiB/s |
-    | Share minimum | 32 GiB, 3,000 IOPS and 100 MiB/s, each provisioned separately | 100 GiB; IOPS and throughput follow from the size |
-    | How performance scales | Set per share. Recommended IOPS `3000 + 1 × GiB`, throughput `100 + ceil(0.1 × GiB)` MiB/s; each may be set up to 5× its recommendation | Baseline IOPS `3000 + 1 × GiB` (burst to `max(3 × GiB, 10000)`), throughput `100 + ceil(0.04 × GiB) + ceil(0.06 × GiB)` MiB/s; at most 102,400 IOPS and 10,340 MiB/s |
-    | Oversubscribing the account | Not possible: the shares' provisioned storage, IOPS and throughput cannot exceed the account's | Possible: usage above the account's limits is throttled |
+**Credentials.** Stashyard's own cloud identity needs **no rights for Git storage**: it calls no Azure or AWS API for
+it. The CSI drivers provision with their own identities, which the operator grants as each driver documents: on AKS
+the Azure Files driver's identity needs to create and delete shares in the listed accounts (the driver documents
+Storage Account Contributor); on EKS the EFS driver's controller role needs `CreateAccessPoint`, `DeleteAccessPoint`,
+`DescribeAccessPoints`, `DescribeFileSystems` and `TagResource` on the listed file systems, and its node role the
+mount rights above.
 
-  - **So 200 projects need several accounts.** On provisioned v2, an account's 102,400 IOPS hold at most 34 shares
-    at the 3,000-IOPS minimum (34 × 3,000 = 102,000), fewer than its 50-share limit, so 200 projects need at least 6
-    accounts, 7 with headroom, and more if shares are provisioned above the minimum. On provisioned v1, 200 shares of
-    100 GiB fit one account's share and capacity limits, but their baseline (200 × 3,100 = 620,000 IOPS) would
-    oversubscribe its 102,400 IOPS six times over, against Microsoft's advice of at most 50 shares, so Stashyard
-    places at most 50 per account: 4 accounts.
-  - **Placement is capacity-based.** A new project's share goes to the listed account with the most headroom that
-    fits it: share count below `git.storage.azure.maxSharesPerAccount` (50), and on provisioned v2 the account's
-    remaining storage, IOPS and throughput. Stashyard reads each account's shares and their provisioned values from
-    Azure rather than trusting its own count. Growing a share that its account cannot absorb is refused with a message
-    to add an account; a share never moves between accounts by itself. The portal shows each account's use and warns
-    at 80 %, and startup validation checks every listed account's kind, SKU, region and network rules.
-  - **Cost: decided** ([answer 3](#owner-decisions)). Every share is provisioned and billed at its minimum whether
-    it is used or not, once per project that has a repository. The default is provisioned v2, which Microsoft
-    recommends for new deployments: 200 projects cost at least 6,400 GiB, 600,000 IOPS and 20,000 MiB/s provisioned.
-    Provisioned v1 accounts (`git.storage.azure.billing: provisionedV1`) cost at least 20,000 GiB for 200 projects,
-    with IOPS and throughput included.
-  - `git.storage.azure.defaults` sets the provisioned values for new project shares, and an admin can change them per
-    project. Encryption in transit is on, and the Azure Files CSI driver mounts through its AZNFS helper.
-- **AWS: one EFS file system per project** (decided, [answer 1](#owner-decisions)).
-  - Each file system is created encrypted, in `generalPurpose` mode, with `ThroughputMode: elastic` by default
-    (`git.storage.efs.throughputMode`; the API's own default is `bursting`), and tagged `stashyard-cluster`,
-    `stashyard-project` and `Name`. `CreationToken` is `sy-<cluster>-p<project-id>`, so a retried create answers
-    `FileSystemAlreadyExists` with the existing id instead of making a second file system.
-  - It gets one mount target in each subnet listed in `git.storage.efs.subnets`, one subnet per Availability Zone the
-    cluster's nodes run in, with the security group in `git.storage.efs.securityGroups`. EFS allows only one mount target per
-    file system per Availability Zone.
-  - Stashyard sets a file system policy on each new file system (`PutFileSystemPolicy`): it denies connections
-    without TLS (`aws:SecureTransport` false) and allows `ClientMount` and `ClientWrite` only to the EFS CSI driver's
-    node role, through a mount target and the project's access point. Without a policy, EFS's default grants full access to any client that can
-    reach a mount target ([IAM for NFS clients](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html)).
-  - Cost: EFS has no minimum fee and no per-file-system or mount-target charge; storage, throughput and backups are
-    billed by use ([pricing](https://aws.amazon.com/efs/pricing/)). A cost allocation tag on `stashyard-project`
-    splits the bill per project. Clients reading through a mount target in another Availability Zone pay cross-zone
-    transfer, so every zone with nodes gets a mount target.
-  - Limits, now counted in projects: 1,000 file systems per account and region (raisable), and 1,400 mount targets
-    per VPC (not raisable), which is at most 466 projects with mount targets in three zones, 700 in two and 1,400 in
-    one. See [Risks](#risks).
-- **Every mode ends in one PVC per project** in the release namespace, named `stashyard-git-p<project-id>`,
-  labelled, which the project's Git pods mount.
-  - **Azure and EFS modes:** Stashyard creates the share or file system as above, then a static `PersistentVolume`
-    for it named `sy-<cluster>-git-p<project-id>` (`file.csi.azure.com` with `protocol: nfs`, or `efs.csi.aws.com`
-    with the file system and its access point as the volume handle), **pre-bound** to the project's PVC through
-    `spec.claimRef` (the release namespace and `stashyard-git-p<project-id>`), and then the PVC with
-    `spec.volumeName` set to that PV. It records the PV's UID; if a PV of that name already exists and is not the
-    one it recorded, provisioning fails instead of binding to it.
-  - **`pvc` mode:** the PVC is dynamically provisioned by the configured StorageClass.
-  - **Only isolating drivers** (decided, [answer 2](#owner-decisions)). Startup validation reads the configured
-    StorageClass and refuses to start the Git service unless its provisioner is `file.csi.azure.com` with
-    `protocol: nfs` or `efs.csi.aws.com`, as above.
-  - **`volumeBindingMode: Immediate` is required** in `pvc` mode, and checked at startup together with the
-    provisioner: a `WaitForFirstConsumer` StorageClass is refused. The `git.provision` job waits for the PVC to be
-    bound before it creates the project's Deployment and initializes repositories, so a provisioning failure (quota,
-    permissions) is reported on the project instead of as a pod stuck `Pending`, and a project at zero replicas still
-    has a bound volume to snapshot and resize. Static PVs are bound by name at once. A PVC not bound within 10
-    minutes fails the job.
-  - **Stashyard sets the NFS mount options.** The CSI driver mounts the volume on the node, so the options that
-    [Git on NFS](#git-on-nfs) relies on go into each static PV's `spec.mountOptions`: `nfsvers=4.1`, `hard`,
-    `lookupcache=positive`, `nconnect=4` where the driver supports it, plus the driver's own options for encryption
-    in transit (EFS's `tls`; AZNFS on Azure). In `pvc` mode Stashyard cannot set them, so startup validation reads
-    the StorageClass's `mountOptions` and refuses one that sets `soft` or `softerr`, or that lacks
-    `lookupcache=positive` (also written `pos`) or `lookupcache=none`; a missing `nconnect` is a warning. The exact
-    option set per driver is confirmed in phases 2a and 4 (see [Open questions](#open-questions)).
-- **Quota is per project** (decided, [answer 13](#owner-decisions)). Every project has `quota_bytes`, and its usage
-  is the sum of its repositories' sizes.
-  - **Azure shares and `file.csi.azure.com` PVCs:** the share's provisioned size is the hard limit, enforced by
-    Azure.
-  - **EFS and `efs.csi.aws.com` PVCs:** EFS has no size limit or quota setting at all, so Stashyard enforces a
-    **soft quota**. It counts each push's bytes with the quota reservation rows below and refuses a push that would
-    go over. Storage never refuses a write, so maintenance (a repack or garbage collection, which writes new packs
-    before deleting old ones) may go over the quota briefly; it is not stopped.
-  - A repository's size is the sum of its pack and loose object sizes, read after every push and maintenance run
-    (`git count-objects -v`) and stored on the repository row, so the portal shows each repository's share of the
-    project's usage. On EFS the portal also shows the file system's metered size (`SizeInBytes`), which is what is
-    billed; AWS says it is eventually consistent, so it is never used for enforcement.
-  - The `pre-receive` step measures the received pack in the quarantine directory (`GIT_QUARANTINE_PATH`, where
-    receive-pack has already written it). It then reserves that many bytes against the project in one short
-    transaction: it locks the project row (`SELECT ... FROM git_projects WHERE id = $p FOR UPDATE`), sums the
-    project's unexpired rows in `git_quota_reservations`, and inserts a row for this push (its push id, the pod, the
-    byte count, and an expiry of `git.maxPushDuration`, 1 hour) only if `used_bytes` plus the reservations plus the
-    pack fit in `quota_bytes`. Otherwise the push is refused with a message naming the project quota, the project's
-    usage and the pack size. The row lock is held for milliseconds, so pushes to different repositories of one
-    project never wait for each other, and together they cannot pass the quota.
-  - The push deletes its reservation when it ends, whichever way, and updates `used_bytes` from the new size. **A
-    crashed pod cannot leak quota:** the sum ignores expired reservations, the hourly storage reconcile deletes them,
-    and stale-lock recovery (see [Git on NFS](#git-on-nfs)) deletes the reservations of a pod whose lock lease expired.
-    Git deletes a refused push's quarantine, so nothing is kept.
-  - Maintenance needs headroom: a full or geometric repack writes the new pack before it deletes the old ones, and
-    retired packs are kept for an hour (below), so one repository's usage can briefly reach about twice its size.
-    Maintenance runs one repository at a time per project, and is skipped, with a warning, when the free space
-    reported by the share (`statfs`) is below that repository's size. On EFS `statfs` reports no meaningful limit,
-    so this check does not apply there and the repack runs. Where the provider enforces quota, a provisioned size of
-    at least the project's usage plus its largest repository is recommended, and the portal warns above 50 %.
-  - Where the provider enforces quota, a write that hits it fails in Git with `ENOSPC`, and Stashyard reports
-    "project storage is full" rather than Git's error. A repack that hits `ENOSPC` leaves the old packs in place and is
-    retried after the quota is raised.
-- **Credentials** are ambient: workload identity on AKS, IRSA or EKS Pod Identity on EKS, the pod's service account on
-  Kubernetes. No long-lived key is stored. Startup validation checks the
-  permissions once, with a describe call, and logs what is missing.
-- **NFS has no user authentication.** Azure Files NFS shares authenticate no user: network rules (a private endpoint,
-  or `allowedSubnets`) are the only access control
-  ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)). Any host on an allowed
-  subnet can mount any share and write as any uid. The install docs therefore require a dedicated node pool subnet
-  for the cluster, shares reachable only from it, and on EFS the mount-target security group allowing only the
-  nodes' group plus the file system policy above, which replaces EFS's default open access with IAM for the CSI
-  driver's role. Inside the cluster, only project pods mount a project's PVC, and the NetworkPolicy keeps other
-  pods from reaching them.
+**NFS has no user authentication.** Azure Files NFS shares authenticate no user: the storage account's network rules
+(a private endpoint, or a service endpoint with virtual-network rules) are the only access control
+([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)). Any host on an allowed
+subnet can mount any share in the account and write as any uid. The install docs therefore require a dedicated node
+pool subnet for the cluster, accounts reachable only from it, and on EFS the mount-target security group allowing
+only the nodes plus the file system policy above. Inside the cluster, only project pods mount a project's PVC, the
+admission policy keeps the controller from mounting anything else, and the NetworkPolicy keeps other pods from
+reaching project pods.
 
 **Provisioning lifecycle and failures.**
 
 1. **Creating a repository** inserts it in `provisioning` state.
-   - If its project's share is `ready`, the repository is initialized at once, under its lock: `git init --bare` in
+   - If its project's volume is `ready`, the repository is initialized at once, under its lock: `git init --bare` in
      `repos/<repo-id>.git` with the repository's configuration, then the marker file. The `POST` answers `201` with
      `"state": "ready"`.
    - Otherwise the same transaction enqueues a `git.provision` job for the project (one per project, however many
      repositories wait), and the `POST` answers `201` with `"state": "provisioning"`. The Bitbucket API answers the
      same, and clients that poll the repository see `AVAILABLE` once ready (Bitbucket's `INITIALISING`/`AVAILABLE`
-     states). When the share is ready, the job initializes every repository of the project that is waiting.
-2. **The `git.provision` job** (ADR 0006: any node, lease, retries) creates the project's share with an idempotency
-   key:
-   - Azure: the share name `sy-<cluster>-p<project-id>` itself, in the account chosen by placement (above), which is
-     recorded before the create so a retry uses the same account;
-   - EFS: `CreationToken` = `sy-<cluster>-p<project-id>` (at most 64 characters);
-   - Kubernetes: the PVC name.
+     states). When the volume is ready, the job initializes every repository of the project that is waiting.
+2. **The `git.provision` job** (ADR 0006: any pod, lease, retries) picks the class (placement, above), records it,
+   and creates the PVC; the PVC's name is the idempotency key, so a retry finds the claim it made. It waits for the
+   PVC to be `Bound`, checks the provisioner annotation, then creates the project's Deployment, Service and HPA and
+   scales it to one replica. The first project pod checks its mount, prepares the volume root (below) and
+   initializes the waiting repositories. The volume then becomes `ready`.
 
-   It waits for the share to be ready, creates the static PV and the PVC (or the PVC alone in `pvc` mode), then the
-   project's Deployment, Service and HPA, and scales it to one replica. The first project pod prepares the share root
-   (below) and initializes the waiting repositories. The share then becomes `ready`.
-
-   **EFS is several asynchronous steps,** each idempotent and each polled with `DescribeFileSystems` or
-   `DescribeMountTargets`:
-   1. `CreateFileSystem` answers while the file system is `creating`. The job waits for `available`, because a mount
-      target can only be created on an available file system.
-   2. `PutFileSystemPolicy` (above).
-   3. `CreateMountTarget` in each configured subnet. The job first lists existing mount targets, so a retry creates
-      only the missing ones; a `MountTargetConflict` for a zone that already has one of this file system's mount
-      targets counts as done. `CreateMountTarget` returns once the network interface exists, while the mount target
-      is still `creating`.
-   4. The job waits until every mount target is `available`, in every zone, before any pod mounts, because the CSI
-      driver mounts through the mount target of the node's own zone. The wait is bounded by `git.storage.efs.readyTimeout` (15 minutes).
-   5. `CreateAccessPoint` with root directory `/stashyard` and `CreationInfo` uid and gid 65532, mode `0750`, so
-      the project pods own their root without any root process; then the static PV and the rest as above.
-
-   **Ownership of the share root.** No Stashyard process runs as root, so the volume must already be writable by
+   **Ownership of the volume root.** No Stashyard process runs as root, so the volume must already be writable by
    uid 65532 when a project pod mounts it:
-   - **EFS:** the project's access point creates its root directory owned by 65532 (above).
-   - **`efs.csi.aws.com` in `pvc` mode:** the StorageClass's `uid` and `gid` parameters, set to 65532, do the same
-     for the access point the driver creates.
-   - **Azure, static or dynamic:** shares keep `rootSquash: NoRootSquash`. The pod runs with `fsGroup: 65532`, and the
-     PV or StorageClass sets the driver's `fsGroupChangePolicy: OnRootMismatch` and `mountPermissions: "0770"`, so the
-     driver, which mounts as root on the node, gives the root to group 65532 with group write
-     ([driver parameters](https://github.com/kubernetes-sigs/azurefile-csi-driver/blob/master/docs/driver-parameters.md)).
+   - **EFS:** the access point creates its root directory owned by 65532 with mode `700` (the class's `uid`, `gid`
+     and `directoryPerms`), and presents every request as 65532.
+   - **Azure:** shares keep `NoRootSquash`. The pod runs with `fsGroup: 65532`, and the class sets
+     `fsGroupChangePolicy: OnRootMismatch` and `mountPermissions: "0770"`, so the driver, which mounts as root on the
+     node, gives the root to group 65532 with group write.
 
    The first project pod then creates `repos/`, `trash/` and `incoming/` with mode `0750` and writes the
-   `.stashyard-project` marker.    A root that is neither empty nor marked with the expected project id is never changed, and provisioning fails.
+   `.stashyard-project` marker. A root that is neither empty nor marked with the expected project id is never
+   changed, and provisioning fails.
 
    **`safe.directory`.** Git refuses to work in a repository whose owner differs from the current user unless it is
    listed in `safe.directory`. Stashyard runs Git with `GIT_CONFIG_NOSYSTEM=1` and `HOME=/nonexistent`, so neither a
-   system nor a global config file exists to list it. So every invocation passes `-c safe.directory=<repository path>`.
-   With the ownership above this is normally unneeded, but it keeps Git working on a share whose owner is mapped
-   differently (`AllSquash`, a driver's own uid).
-3. **Failures:**
-   - A quota error, a permission error, or an invalid configuration (`4xx` from the cloud) fails the job at once. The
-     project's share and its waiting repositories become `failed`, with the provider's message (secrets removed),
-     shown in the portal and the API.
-   - A throttled or `5xx` answer is retried with backoff: 5 attempts over about 15 minutes, then `failed`.
-   - EFS-specific failures, all shown with the action to take:
-     - `FileSystemLimitExceeded`: the account's file-system quota (1,000 by default, one per project) is reached;
-       raise it through Service Quotas.
-     - `NoFreeAddressesInSubnet` and `NetworkInterfaceLimitExceeded`: a mount-target subnet is full, or the
-       network-interface quota is reached.
-     - `SecurityGroupNotFound` and `SubnetNotFound`: the configuration is wrong.
-     - A file system or mount target in the `error` state, or not `available` within `readyTimeout`.
-
-     The job does not delete a half-created file system on failure. Retrying resumes it; deleting the project, or
-     the reconcile job, removes its mount targets and then the file system.
-   - An admin can retry a failed project share, which re-runs the job for every waiting repository, or delete the
-     waiting repositories.
-4. **A `git.storage.reconcile` job** runs hourly on one node. It lists the shares tagged with the cluster id and
+   system nor a global config file exists to list it. So every invocation passes `-c safe.directory=<repository
+   path>`. With the ownership above this is normally unneeded, but it keeps Git working on a volume whose owner is
+   mapped differently (`AllSquash`, or an access point with its own gid).
+3. **Failures.** The job reads the PVC's events (`ProvisioningFailed`, with the driver's message: an Azure account out
+   of room or quota, a missing permission, an EFS access-point limit). A PVC not `Bound` within 10 minutes, or a
+   provisioner refused as above, fails the job: the project's volume and its waiting repositories become `failed`,
+   with the message, shown in the portal and the API. An admin can retry, which deletes the failed PVC and makes a
+   new one, possibly in another class, or delete the waiting repositories.
+4. **A `git.storage.reconcile` job** runs hourly on one pod. It lists the labelled PVCs in the release namespace and
    compares them with the database:
-   - a share with no project row is deleted after 24 hours;
-   - a project whose share is gone has its share and repositories marked `failed`;
-   - a repository folder with no row, or a row with no folder, is reported;
-   - on EFS, a file system missing a mount target in a configured subnet gets one, so adding a zone to
-     `git.storage.efs.subnets` reaches existing projects;
+   - a PVC with no project row is purged (below) and deleted after 24 hours;
+   - a project whose PVC is gone, or `Lost`, has its volume and repositories marked `failed`;
+   - a repository folder with no row, or a row with no folder, is reported by the project's pod when it next runs;
+   - with a `Retain` reclaim policy, the volumes of deleted PVCs are listed for an administrator (below);
    - all are reported as metrics (`stashyard_git_storage_orphans`, `stashyard_git_storage_missing`).
+
+   It cannot see PersistentVolumes or cloud resources, and does not need to: every volume it owns has a PVC.
 5. **Deleting a repository** moves it to `deleting` and renames its folder to `trash/<repo-id>-<time>.git` on the same
-   share, under its lock, which is instant. The folder is removed after the soft-delete grace period
-   (`git.deleteGrace`, 7 days), during which an admin can restore the repository by renaming it back. **The share is
-   never deleted with a repository,** even the last one: an empty project keeps its share, its quota and its
+   volume, under its lock, which is instant. The folder is removed after the soft-delete grace period
+   (`git.deleteGrace`, 7 days), during which an admin can restore the repository by renaming it back. **The volume is
+   never deleted with a repository,** even the last one: an empty project keeps its volume, its quota and its
    snapshots until the project itself is deleted.
 6. **Deleting a project** is allowed only when it has no live repositories, as in Bitbucket. Repositories still in
-   their delete grace period are purged with it (their rows go; their folders stay in the retained share). The
-   project row is removed at once, so its key can be reused, but its share is kept, marked `retained`, for `git.storage.projectRetention`
-   (30 days), so an admin can still recover a repository from it or its snapshots; its project Deployment, Service and
-   HPA are deleted at once. Then a job deletes the PVC and static PV, the share, and the `git_shares` row. On EFS,
-   `DeleteMountTarget` forcibly breaks any mount still using it, so no pod may still run; the job then deletes every mount target, waits until none is left
-   (`DeleteFileSystem` refuses a file system that has any), and deletes the file system. AWS Backup recovery points
-   are not deleted with it: the default EFS vault refuses deletion, and they expire under their own retention. A new
-   project with the same key gets a new id, and so a new share.
+   their delete grace period are purged with it (their rows go; their folders stay in the retained volume). The
+   project row is removed at once, so its key can be reused; its Deployment, Service and HPA are deleted at once,
+   but its PVC is kept, marked `retained`, for `git.storage.projectRetention` (30 days), so an admin can still recover
+   a repository from it (`stashyard admin git restore --retained <project-id>` starts a project pod on it) or from its
+   snapshots. Then a job **purges** it: a short-lived project pod deletes everything under the volume root, because
+   the EFS driver deletes an access point but not its directory unless its controller runs with
+   `--delete-access-point-root-dir`. Then it deletes the PVC and the `git_shares` row. What happens to the volume is
+   the StorageClass's **reclaim policy**:
+   - **`Delete`, the chart's default.** The driver deletes the Azure share, or the EFS access point, at once. Stashyard's
+     own 30-day retention, its snapshots and the bundle exports are the safety net.
+   - **`Retain`,** for operators who want a volume to survive anything that deletes its PVC, including the deletion of
+     the namespace. Released volumes are then never deleted automatically: Stashyard cannot see or delete
+     PersistentVolumes, so it records each PVC's bound volume name in `git_shares` and lists the released ones
+     (`stashyard admin git storage released`) for a cluster administrator to delete.
+
+   A new project with the same key gets a new id, and so a new PVC.
 7. **Moving a repository to another project** (`PUT {R}` with a different `project.key`, as in Bitbucket, or the
-   portal; `REPO_ADMIN` on the repository and `PROJECT_ADMIN` on the target) copies the repository between shares.
-   Each project pod mounts only its own share, its git has no network transport (`NO_CURL`,
+   portal; `REPO_ADMIN` on the repository and `PROJECT_ADMIN` on the target) copies the repository between volumes.
+   Each project pod mounts only its own volume, its git has no network transport (`NO_CURL`,
    `protocol.allow=never`), and the NetworkPolicy lets project pods talk only to main pods. So the copy is made of
    bundles that a main pod streams from one project pod to the other. It is a `git.move` job, run by a main pod,
    which wakes both projects:
-   1. The target project's share is provisioned if needed, and the target quota is checked for the repository's
+   1. The target project's volume is provisioned if needed, and the target quota is checked for the repository's
       size.
    2. **A first copy, without the lock.** The main pod asks the source project pod for `git bundle create - --all`
       (every ref, including `refs/pull-requests/*` and `refs/stashyard/*`) and streams it, unbuffered, to the
@@ -521,8 +527,8 @@ project is created:
       `git fsck --connectivity-only` passes.
    4. It renames `incoming/<repo-id>.git` to `repos/<repo-id>.git`, deletes the bundles, and in one transaction,
       still holding the lock, updates the repository's `project_id` and both projects' `used_bytes`. Reads switch to
-      the new share with the next request.
-   5. It releases the lock, and moves the old folder to the source share's `trash/`, removed after
+      the new volume with the next request.
+   5. It releases the lock, and moves the old folder to the source volume's `trash/`, removed after
       `git.deleteGrace`.
 
    The repository's id, pull requests, permissions and history stay as they are; only its clone URL changes, as in
@@ -539,54 +545,38 @@ repositories, `/rest/`, `/mcp`, SSH) also acts as the controller for Git. One ma
 controller, under a PostgreSQL advisory lock with fencing, as other singleton jobs do (ADR 0006). Per project it
 creates, in the release namespace, all labelled `stashyard.io/cluster=<id>` and `stashyard.io/project=<project-id>`:
 
-- the **PVC** `stashyard-git-p<project-id>` (above), which the CSI driver provisions, or binds to the static PV that
-  Stashyard created for the project's Azure share or EFS file system;
+- the **PVC** `stashyard-git-p<project-id>` (above), which the StorageClass's CSI driver provisions;
 - a **Deployment** `stashyard-git-p<project-id>` of project Git pods, which mount that PVC at
   `/var/lib/stashyard/git/project` and nothing else from storage;
 - a **Service** of the same name (`ClusterIP`, port 8080), through which main pods reach them;
 - a **HorizontalPodAutoscaler** for the Deployment (below).
 
 The main pods' ServiceAccount gets a namespaced Role and nothing privileged: `persistentvolumeclaims`, `deployments`,
-`services` and `horizontalpodautoscalers` create, get, list, watch, patch and delete; `pods` and `endpointslices`
-get, list and watch; `volumesnapshots` create, get, list and delete. It cannot create pods directly. The Azure and EFS
-modes also need a ClusterRole for `persistentvolumes` create, get, list and delete, because a static PV is
-cluster-scoped; the `pvc` mode needs no ClusterRole.
+`services` and `horizontalpodautoscalers` create, get, list, watch, patch and delete; `pods`, `endpointslices` and
+`events` get, list and watch; `volumesnapshots` create, get, list and delete. It cannot create pods directly. **It
+has no cluster-scoped rights at all** (decided, [answer 15](#owner-decisions)): no ClusterRole, no PersistentVolumes,
+no StorageClasses. Volumes come only from the StorageClasses the operator installed.
 
-**An admission policy limits what the controller can create.** The rights above would let a compromised main pod
-create a `hostPath` or arbitrary-NFS PersistentVolume, bind a PVC to it and mount it in a Deployment of its own, and
-the Restricted Pod Security Standard does not look at PersistentVolumes. So the Helm chart ships a
-`ValidatingAdmissionPolicy` and its binding (`admissionregistration.k8s.io/v1`, stable since Kubernetes 1.30;
+**An admission policy limits what the controller can create.** A namespaced Role still lets a compromised main pod
+create a Deployment that mounts something else, or a PVC that names a pre-existing PersistentVolume (`spec.volumeName`)
+such as an administrator's `hostPath` volume, and the Restricted Pod Security Standard does not look at volumes'
+backends. So the Helm chart ships a `ValidatingAdmissionPolicy` and its binding (`admissionregistration.k8s.io/v1`,
+stable since Kubernetes 1.30;
 [ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)).
 They apply only to requests from the main pods' ServiceAccount (a `matchConditions` expression on
-`request.userInfo.username`), take the release's values from a parameter ConfigMap, and match `CREATE` on all three
-kinds below and `DELETE` on `persistentvolumes`. With CEL rules they refuse:
+`request.userInfo.username`), take the release's values from a parameter ConfigMap, match `CREATE` and `UPDATE` of
+PersistentVolumeClaims and Deployments in the release namespace, and refuse, with CEL rules:
 
-- a PersistentVolume that is not `spec.csi` with driver `file.csi.azure.com` or `efs.csi.aws.com`, that lacks this
-  release's `stashyard.io/cluster` label, whose name is not `sy-<cluster>-git-p<id>`, whose `spec.claimRef` is not
-  the release namespace's `stashyard-git-p<id>` with the same id, or whose target is not the configured provider's:
-  an EFS volume handle of the form `fs-<id>::fsap-<id>`, or an Azure share in one of the listed storage accounts;
-- the deletion of a PersistentVolume whose `oldObject` lacks this release's `stashyard.io/cluster` label or is not
-  named `sy-<cluster>-git-p<id>`. The ClusterRole's `delete` right is cluster-wide, so without this rule a compromised
-  main pod could delete other applications' PVs, and under a `Delete` reclaim policy that destroys their storage;
-- a PersistentVolumeClaim not named `stashyard-git-p<id>`, or that names a StorageClass other than the configured
-  one, or whose `spec.volumeName` is anything but `sy-<cluster>-git-p<id>` with the PVC's own id. In `pvc` mode
-  `spec.volumeName` must be empty. CEL in an admission policy sees only the object being admitted, not the PV a
-  PVC names, so the policy cannot check that PV's labels; the naming rule and the pre-binding stand in for that
-  (see [Risks](#risks));
+- a PersistentVolumeClaim not named `stashyard-git-p<id>`, whose `storageClassName` is not in the release's
+  allowlist (the classes in `git.storage`), whose access mode is not `ReadWriteMany`, or whose `spec.volumeName` is
+  set: every project volume is provisioned dynamically, so no claim may name an existing volume;
 - a Deployment whose pod template uses an image other than the release image (by digest), a ServiceAccount other
-  than the project pods' own, `automountServiceAccountToken` other than `false`, a volume other than its project's
-  PVC and an `emptyDir`, a host namespace or port, a security context outside the Restricted standard, or a command
-  other than `stashyard git-project`.
+  than the project pods' own, `automountServiceAccountToken` other than `false`, a volume other than its own
+  project's PVC and an `emptyDir` (no `hostPath`, no inline CSI or NFS volume), a host namespace or port, a security
+  context outside the Restricted standard, or a command other than `stashyard git-project`.
 
-**This is the default, not yet confirmed by the owner:** the controller's only cluster-scoped right is a minimal
-ClusterRole on PersistentVolumes, for the static Azure Files and EFS PVs; the admission policy restricts its creates
-and deletes to PVs that carry the controller's own labels and name, and its creates to an allowed CSI driver; everything else stays namespaced. See
-[Risks](#risks) and [Open questions](#open-questions).
-
-Because of the policy, the Git server needs **Kubernetes 1.30 or later**, checked at startup. The project pods' ServiceAccount has no
-Role at all, and its token is not mounted. Where an isolating driver can provision the volumes, **the `pvc` mode is
-recommended**: it needs no ClusterRole, and the controller never names a volume's target, so there is less for the
-policy to guard.
+The policy is the reason the Git server needs **Kubernetes 1.30 or later**, checked at startup. The project pods'
+ServiceAccount has no Role at all, and its token is not mounted.
 
 **Network policy.** A NetworkPolicy lets only main pods reach project pods, on the internal port. Project pods may
 reach only the chart's PgBouncer (see [Sizing](#sizing)), the main pods' internal port, and the cluster DNS (UDP and
@@ -690,11 +680,11 @@ expand-then-contract rule, so both versions work against the same schema.
 **Garbage collection.** The controller reconciles on every change it sees (informers on its labelled Deployments,
 Services, HPAs and PVCs) and fully every 10 minutes:
 
-- a Deployment, Service or HPA labelled with this cluster whose project has no share row, or whose share is
+- a Deployment, Service or HPA labelled with this cluster whose project has no volume row, or whose volume is
   `retained` or being deleted, is deleted at once;
-- a PVC or static PV whose project is gone is handled with its share by the storage reconcile job (above): deleted
+- a PVC whose project is gone is handled by the storage reconcile job (above): purged and deleted
   after 24 hours, or after `git.storage.projectRetention` for a deleted project;
-- a project whose share is `ready` but which has no Deployment gets one.
+- a project whose volume is `ready` but which has no Deployment gets one.
 
 Orphans are reported as `stashyard_git_orphans{kind}`.
 
@@ -731,14 +721,12 @@ Orphans are reported as `stashyard_git_orphans{kind}`.
 The design is sized for the owner's target ([answer 5](#owner-decisions)): **up to 200 projects with hundreds of
 repositories each, 20,000 to 60,000 repositories**, with headroom to twice that.
 
-- **Storage objects.** 200 project shares, PVCs and (in the Azure and EFS modes) static PVs.
-  - Azure: 200 classic shares in at least 7 provisioned v2 accounts (34 minimum-size shares fit one account's
-    IOPS), or 4 provisioned v1 accounts at 50 shares each, of the 250 accounts per subscription and region. At the
-    v2 minimum that is at least 6,400 GiB, 600,000 IOPS and 20,000 MiB/s provisioned before any data.
-  - EFS: 200 of the 1,000 file systems per account and region, with no quota increase. With mount targets in three
-    zones, 600 of the 1,400 mount targets per VPC (the limit is 466 projects in three zones, 700 in two), and 200
-    network interfaces and addresses per zone's mount-target subnet, so a `/24` per zone is enough and a `/23` leaves
-    room.
+- **Storage objects.** 200 project PVCs, each with the volume its driver provisions.
+  - Azure: 200 classic shares in at least 7 provisioned v2 accounts and classes (34 minimum-size shares fit one
+    account's IOPS), or 4 provisioned v1 accounts at 50 shares each, of the 250 accounts per subscription and region.
+    At the v2 minimum that is at least 6,400 GiB, 600,000 IOPS and 20,000 MiB/s provisioned before any data.
+  - EFS: 200 access points on one file system, of its 10,000 by default. Mount targets stay one per zone for the
+    file system, whatever the number of projects.
 - **Pods.** At most 200 project Deployments. If every project were awake with one replica, 200 small pods; with the
   2-hour idle time, the expected number at any moment is the projects used in the last two hours. A cluster sized for
   the target should hold 200 project pods at their requests (50 CPU and 100 GiB at the defaults), plus the HPA's
@@ -804,7 +792,7 @@ repositories each, 20,000 to 60,000 repositories**, with headroom to twice that.
   content.
 - The weak spots are client caches: a negative directory-entry cache can hide a new loose object or ref from another
   node for up to the attribute-cache timeout. `lookupcache=positive` turns off negative lookup caching, at some cost
-  in `LOOKUP` calls; Stashyard puts it in every static PV's mount options and refuses a StorageClass without it (see
+  in `LOOKUP` calls; it is in every StorageClass's mount options, and each project pod refuses a mount without it (see
   [Storage](#storage-one-share-per-project)). Bitbucket Data Center recommends `lookupcache=pos` for its NFS shared home
   ([cluster setup](https://confluence.atlassian.com/bitbucketserver/set-up-a-bitbucket-data-center-cluster-996641208.html)),
   and GitLab's NFS page says negative cache results cause problems with Git
@@ -1469,25 +1457,20 @@ AI apps such as Claude Desktop and IDEs. Bearer API keys stay, for headless bot 
 
 ### Backups
 
-- **Storage-native snapshots**, through the provider:
-  - Azure share snapshots;
-  - EFS: AWS Backup of the project's own file system, by automatic backups or the operator's plan;
-  - Kubernetes `VolumeSnapshot`.
-
-  Snapshots are **per project**, because the share is. A `git.snapshot` job per project, on its schedule (default
-  daily, keep 7), takes them through the cloud or Kubernetes API from a main pod. It **does not wake the project and
-  takes no repository locks**: a snapshot is crash-consistent, like the state after a power cut. Git writes and
-  fsyncs objects before the refs that name them (`core.fsync`, above) and moves every file into place by rename, so a
-  snapshot holds at worst stale `.lock` files and unreferenced objects, which stale-lock recovery and maintenance
-  clean up after a restore. Restoring a snapshot restores the whole project, then runs `git fsck
-  --connectivity-only` on each repository. **A single repository is restored from its bundles and pull-request
-  export** (below), never by rolling back the project's share.
-  On EFS the schedule is AWS Backup's, not this job's, and a backup is not taken at one instant: AWS says files
-  changed during a backup may be captured inconsistently. Git writes objects before the refs that name them, so a
-  backup taken during a push can usually be repaired with `git fsck` and the bundle export, which is consistent,
-  stays the reference copy. An EFS restore (`stashyard admin git restore --efs-recovery-point`) restores to a new
-  file system, moves the contents of its `aws-backup-restore_<datetime>` directory to the root (a rename on one file
-  system), and attaches it to the project after the mount targets are ready.
+- **Storage-native snapshots, on Azure.** A `git.snapshot` job per project, on its schedule (default daily, keep 7),
+  creates a `VolumeSnapshot` of the project's PVC from a main pod, with the chart's `VolumeSnapshotClass` for
+  `file.csi.azure.com`, which snapshots the project's share. It **does not wake the project and takes no repository
+  locks**: a snapshot is crash-consistent, like the state after a power cut. Git writes and fsyncs objects before the
+  refs that name them (`core.fsync`, above) and moves every file into place by rename, so a snapshot holds at worst
+  stale `.lock` files and unreferenced objects, which stale-lock recovery and maintenance clean up after a restore.
+  Restoring a snapshot (a new PVC from the `VolumeSnapshot`, swapped in for the project's) restores the whole
+  project, then runs `git fsck --connectivity-only` on each repository. **A single repository is restored from its
+  bundles and pull-request export** (below), never by rolling back the project's volume.
+- **On EFS there is no per-project snapshot.** The EFS CSI driver offers none, and AWS Backup backs up the whole
+  file system, all projects together, on the operator's schedule; a backup is not taken at one instant, and AWS says
+  files changed during it may be captured inconsistently. So **a whole-project restore on EFS restores each of its
+  repositories from its bundle chain and pull-request export** ([answer 14](#owner-decisions)), at most a day old.
+  An AWS Backup restore is the recovery for losing the file system itself.
 - **Bundles and pull-request data.** A `git.export` job writes, under the repository lock only while it lists
   refs, and only for repositories pushed or changed since their last export:
   - **incremental bundles**, `git bundle create <file> --all --not <tips of the last export>`, holding only what
@@ -1503,7 +1486,7 @@ AI apps such as Claude Desktop and IDEs. Bearer API keys stay, for headless bot 
   into a `generic` artifact repository (`git.export.repository`), at
   `<KEY>/<slug>/<UTC time>/{full.bundle|incremental.bundle,prs.json}`, with retention by the existing cleanup rules,
   which keep a chain whole. A restore command, `stashyard admin git restore`, creates a repository from a full
-  bundle, its incrementals in order and the latest JSON, in its project's share or another project's. This is the
+  bundle, its incrementals in order and the latest JSON, in its project's volume or another project's. This is the
   single-repository restore. The test plan restores one in CI.
 
 ### Data model
@@ -1547,16 +1530,16 @@ CREATE TABLE git_repositories (
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (project_id, slug)
 );
-CREATE TABLE git_shares (                            -- one per project, created with its first repository
+CREATE TABLE git_shares (                            -- one volume (PVC) per project, created with its first repository
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id bigint UNIQUE REFERENCES git_projects (id) ON DELETE SET NULL,  -- NULL while retained after delete
     retain_until timestamptz,                        -- set when the project is deleted (projectRetention)
-    provider text NOT NULL CHECK (provider IN ('azure', 'efs', 'pvc')),
-    external_id text NOT NULL UNIQUE,                -- ARM id, EFS file-system ARN, namespace/PVC name
-                                                     -- (EFS mount targets are listed from AWS, not stored)
-    resolved_source jsonb NOT NULL DEFAULT '{}',     -- for display and diagnostics: PV, PVC, share or file system
+    storage_class text NOT NULL,                     -- the class placement chose
+    driver text NOT NULL CHECK (driver IN ('file.csi.azure.com', 'efs.csi.aws.com')),
+    pvc_name text NOT NULL UNIQUE,                   -- stashyard-git-p<project-id>, in the release namespace
+    volume_name text,                                -- the bound PV's name, as read from the PVC (Retain cleanup list)
     provisioned_bytes bigint, last_error text NOT NULL DEFAULT '',
-    state text NOT NULL CHECK (state IN ('provisioning', 'ready', 'failed', 'retained', 'deleting')),
+    state text NOT NULL CHECK (state IN ('provisioning', 'ready', 'failed', 'retained', 'deleting', 'released')),
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE git_lock_leases (                       -- one per locked operation in progress (stale-lock recovery)
@@ -1724,16 +1707,19 @@ cutover, and each writes a report. The steps, the key rules, the source-safety r
 git:
   enabled: false                 # STASHYARD_GIT_ENABLED
   storage:
-    provider: azure              # azure | efs | pvc
-    azure: {subscriptionId: "", billing: provisionedV2,          # or provisionedV1
-            accounts: [],        # pre-created SSD FileStorage accounts: {resourceGroup, name}
-            maxSharesPerAccount: 50,
-            defaults: {storageGiB: 32, iops: 3000, throughputMiBps: 100}}
-    efs: {region: "", subnets: [], securityGroups: [], throughputMode: elastic, backup: automatic,   # or plan
-          kmsKeyId: "", readyTimeout: 15m}
-    pvc: {storageClass: "", size: 32Gi}   # PVCs live in the release namespace; Immediate binding required
-    mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4]   # on static PVs
-    projectRetention: 720h       # a deleted project's share is kept this long
+    # The chart renders one StorageClass per account or file system (Immediate binding, volume expansion, the
+    # mount options below); Stashyard needs no cloud rights for these.
+    azure:
+      billing: provisionedV2     # or provisionedV1; sets skuName and maxProjects per class
+      accounts: []               # pre-created SSD FileStorage accounts: {name, resourceGroup, maxProjects}
+      defaults: {storageGiB: 32, iops: 3000, throughputMiBps: 100}
+      mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4]
+    efs:
+      fileSystems: []            # pre-created file systems: {id, maxProjects: 1000}
+      mountOptions: [tls, nfsvers=4.1, hard, lookupcache=positive]   # EFS does not support nconnect
+    classes: []                  # or the operator's own StorageClasses: {name, maxProjects}; checked at install
+    reclaimPolicy: Delete        # or Retain: released volumes are listed for an administrator
+    projectRetention: 720h       # a deleted project's PVC is kept this long
   project:                       # per-project Git pods (Kubernetes 1.30 or later)
     idleTimeout: 2h              # scale to zero after this long without a request
     wakeTimeout: 50s             # below the common 60 s proxy timeout
@@ -1794,8 +1780,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
        minimal set, and a person's API key accepted, then refused under `mcp.apiKeys: service`;
      - a mutation check on each permission filter.
 2. **Git foundations on PVCs (XL, split into 2a storage and 2b serving).**
-   - 2a scope: the data model (0024), projects, repositories and permissions in `/api/v1` and the portal, the provider
-     interface with the PVC provider, the controller with project Deployments, Services and HPAs, routing and waking
+   - 2a scope: the data model (0024), projects, repositories and permissions in `/api/v1` and the portal, dynamic
+     project PVCs with placement across StorageClasses and the project pods' mount check, the controller with project Deployments, Services and HPAs, routing and waking
      with its rate limit, scale to zero, draining, garbage collection, the Helm RBAC, admission policy,
      NetworkPolicy and PgBouncer, and the reconcile jobs.
    - 2b scope: git built in the image and the base-image change, smart HTTP, the hooks, the per-repository lock,
@@ -1803,18 +1789,22 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
    - Tests:
      - kind in CI with an in-cluster NFS server and `nfs.csi.k8s.io`, allowed only in test builds (the
        `gitstore_testdrivers` build tag), because release builds refuse it;
-     - the startup refusal, in a release build, of `nfs.csi.k8s.io` and in-tree `nfs` StorageClasses, of a
-       `WaitForFirstConsumer` StorageClass, of one whose `mountOptions` set `soft` or lack `lookupcache=positive`,
-       and of Kubernetes below 1.30;
-     - the admission policy refusing, for the main pods' ServiceAccount, a `hostPath` PV, a plain NFS PV, a CSI PV of
-       another driver, a PV with another name or `claimRef`, the deletion of a PV without this release's label or
-       name (another application's PV, unbound, with a `Delete` reclaim policy, survives), a PVC whose `volumeName`
-       names another PV (or any PV in `pvc` mode), and Deployments with another image, a mounted token, a `hostPath` volume or another
-       ServiceAccount, while the controller's own objects pass;
-     - two repositories in one project on one share: concurrent pushes to both proceed in parallel; the project quota
+     - in a release build, a project whose PVC was bound by `nfs.csi.k8s.io` refused, a project pod whose mount is
+       `soft` or lacks `lookupcache=pos` staying unready with the reason shown, a PVC left `Pending` (a
+       `WaitForFirstConsumer` class) failing the job after 10 minutes, and Kubernetes below 1.30 refused;
+     - the chart's StorageClasses rendered from its values (one per account or file system, Immediate binding, volume
+       expansion, the mount options), and an operator's class without them failing the install;
+     - the main pods' ServiceAccount having no cluster-scoped right (a `kubectl auth can-i --list` check);
+     - the admission policy refusing, for the main pods' ServiceAccount, a PVC with `spec.volumeName` set, a PVC of a
+       class outside the allowlist or not `ReadWriteMany`, and Deployments with another image, a mounted token, a
+       `hostPath` or inline volume or another ServiceAccount, while the controller's own objects pass;
+     - placement: projects filling one class move to the next, and a full set of classes refusing a new project;
+     - project deletion: the PVC kept for the retention, then purged and deleted; with `Retain`, the released volume
+       listed;
+     - two repositories in one project on one volume: concurrent pushes to both proceed in parallel; the project quota
        refuses a push that would cross it, including two concurrent pushes that only together would;
-     - the first repository of a project waiting for its share, and the second created at once;
-     - deleting the last repository keeping the share, and deleting the project removing it after the retention;
+     - the first repository of a project waiting for its volume, and the second created at once;
+     - deleting the last repository keeping the volume, and deleting the project removing it after the retention;
      - a repository moved between projects while pushes run, by bundles through a main pod with the NetworkPolicy
        enforced: no push lost, refs and `git fsck` equal;
      - a pod killed after reserving quota: the reservation expires and is deleted, and the quota is free again;
@@ -1850,23 +1840,23 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 4. **Azure Files and EFS providers, and backups (L).** Both cloud providers, snapshots, bundle exports, and
    `admin git restore`.
    - Tests:
-     - `test/live` jobs gated on credentials, like `internal/azuretest`: create, resize, snapshot and delete; least
-       privilege checked by running with exactly the documented role and policy;
-     - static PVs for an Azure share and an EFS file system with its access point, mounted by project pods on nodes
-       in two zones, writable as uid 65532 with no root process;
-     - EFS: a project's first repository created with mount targets in two zones, mounted from a pod in each, and a create retried
-       after a failure at each step (the file system, the policy, each mount target) ending with one file system and
-       one mount target per zone; `FileSystemLimitExceeded` and a full subnet simulated and reported; a project's
-       deletion, after its retention, leaving no mount target, network interface or file system;
-     - EFS: an AWS Backup recovery point restored to a new file system with `admin git restore`, and `git fsck` clean;
+     - `test/live` jobs gated on credentials, like `internal/azuretest`, on AKS and EKS with the chart's
+       StorageClasses: a project's PVC provisioned, grown, snapshotted (Azure) and deleted, with Stashyard's own
+       identity holding no storage rights and the drivers holding exactly the documented ones;
+     - Azure: a share per PVC in the class's pre-created account, writable as uid 65532 through `fsGroup` and
+       `mountPermissions`, mounted with `nconnect` and encryption in transit; placement across two accounts, and an
+       account full by IOPS (provisioned v2) refusing a new share with the driver's message shown;
+     - EFS: an access point per PVC under `basePath`, owned by 65532 with mode `700`, mounted from pods in two zones;
+       one project's pod unable to reach another project's directory; a PVC deleted with the project leaving no access
+       point and, after the purge, an empty directory;
+     - EFS: a whole project restored from its repositories' bundles, and `git fsck` clean;
      - a CSI driver node pod killed and restarted while clones run over TLS mounts (EFS and AZNFS), and how long the
        mounts stall recorded;
-     - a reconcile test with an orphan share;
-     - Azure placement across two listed accounts: a share placed by headroom, an account full by IOPS (provisioned
-       v2) or by share count refused, and a resize the account cannot absorb refused;
+     - a reconcile test with an orphan PVC;
      - in CI with PVCs: a bundle exported and restored as a single repository, without touching the rest of its
        project, and the restored repository's refs and pull requests compared;
-     - a project snapshot taken while pushes run to two of its repositories, and restored, with `git fsck` clean.
+     - an Azure project snapshot taken while pushes run to two of its repositories, and restored, with `git fsck`
+       clean.
 5. **Pull requests (XL, split into 5a API and 5b portal).**
    - Scope: the model (0025, 0026), PR refs, rescoping, reviews, comments and tasks, build statuses, merge checks,
      the four strategies, branch protection, bots, pull-request webhooks, audit, and the portal's pull-request pages
@@ -1905,7 +1895,7 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
        thin pack, both with `git fsck` clean;
      - a fixture Bitbucket API served by a Go test server, built from the same OpenAPI shapes with placeholder data:
        paging, archived repositories, placeholder users, a re-run importing only changes, an empty project getting
-       no share, and a project's share grown to fit its repositories;
+       no volume, and a project's volume grown to fit its repositories;
      - a `devsensei.yaml` pull request opened by the importer;
      - commit ids and build statuses preserved, and comments on commits that Bitbucket no longer holds reported;
      - access keys shared across repositories, and a key that is also a user key, imported as described;
@@ -1916,23 +1906,24 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 ## Consequences
 
 - Stashyard becomes a Git host, on Kubernetes only. Its one image gains a git binary and glibc. Its install gains a
-  controller with namespaced RBAC (and a ClusterRole for static PVs in the Azure and EFS modes), per-project
-  Deployments, a second load-balancer port, and cloud permissions to create storage. Nothing in it is privileged.
+  controller with namespaced RBAC only, per-project Deployments and PVCs, a second load-balancer port, and
+  StorageClasses for the operator's pre-created storage accounts or EFS file systems. Stashyard needs no cloud rights
+  for Git storage and nothing in it is privileged; the CSI drivers provision with their own identities.
   Installs that do not enable Git keep none of that, and VM and Docker installs cannot enable it.
 - Repository traffic goes through two hops, a main pod and a project pod, and a project that has slept answers its
   first request after a cold start of 10 to 30 s. Upgrades drain long Git streams on both tiers.
-- Every project with a repository is a separate cloud resource (an Azure share, an EFS file system or a PVC) with its
-  own bill, quota and snapshots, which is the owner's aim (decision 1 as changed). Repositories inside a project
-  share these. Resource quotas (shares, file systems, mount targets, network interfaces) and the Azure minimum cost
-  grow with the number of projects, not repositories, and not with size; EFS has no minimum. Azure enforces its
-  quota; on EFS and `efs.csi.aws.com` PVCs the project quota is Stashyard's own check.
+- Every project with a repository has its own volume, which is the owner's aim (decision 1 as changed). On Azure it
+  is a separate share with its own bill, hard quota and snapshots; the Azure minimum cost and the number of storage
+  accounts grow with the number of projects. On EFS it is an access point: its own directory, but one bill, one
+  backup and one set of mount targets for the whole file system, a soft quota, and per-project cost from Stashyard's
+  usage report. Repositories inside a project share their volume.
 - Restoring one repository means its bundle and pull-request export, not a storage snapshot, which covers its whole
   project. The daily incremental bundle export is therefore the recovery point for a single repository: at most one
   day is lost.
-- Moving a repository between projects copies its data between shares, which takes time in proportion to its size.
+- Moving a repository between projects copies its data between volumes, which takes time in proportion to its size.
 - Correctness rests on three layers:
-  - NFSv4.1's atomic create and rename, with `hard` mounts and `lookupcache=positive` set on every volume by
-    Stashyard (static PVs) or required of the StorageClass (`pvc` mode);
+  - NFSv4.1's atomic create and rename, with `hard` mounts and `lookupcache=positive` from the StorageClass, checked
+    by every project pod;
   - Git's lockfiles and expected old values;
   - the PostgreSQL lock with fencing.
 
@@ -1945,31 +1936,28 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - **Cost of one share per project on Azure (decision 1).** Every share is billed at its minimum, 32 GiB, 3,000 IOPS
   and 100 MiB/s on provisioned v2 or 100 GiB on provisioned v1, once per project that holds a repository: 200 small
   projects cost 200 minimums. The docs will give a cost example.
-- **Azure storage accounts are the operator's.** Stashyard cannot create them, so new projects fail with "no storage
-  account has room" once the listed accounts are full: on provisioned v2 an account's IOPS, not its 50-share limit,
+- **Azure storage accounts are the operator's.** Neither Stashyard nor the driver (with `storageAccount` set) creates
+  them, so new projects fail with "no storage class has room" once the listed accounts' classes are full: on provisioned v2 an account's IOPS, not its 50-share limit,
   bind first (34 minimum-size shares). The portal warns at 80 %, and the install docs size the account list for the
   expected projects.
 - **Repositories in a project share their storage.** One busy or runaway repository uses the project's quota,
-  throughput and IOPS, and a hung or failed share takes every repository of the project with it. The per-repository
+  throughput and IOPS, and a hung or failed volume takes every repository of the project with it. The per-repository
   lock keeps pushes independent, but nothing isolates their I/O. Projects with very large repositories can be split.
-- **No storage-enforced quota on EFS (decision 1).** EFS file systems have no size limit, so the project quota is
-  Stashyard's check in `pre-receive`, not a limit the storage enforces. Anything writing outside a push (a repack,
-  an admin on the host) is not stopped, and a bug in the check is not caught by storage. The same holds for
-  `efs.csi.aws.com` PVCs, whose access points share one file system's bill as well.
-- **EFS scale: 1,000 file systems per account and region** by default. One project with a repository is one file
-  system, so the quota must be raised before the thousandth such project; the portal warns at 80 % (from
-  `DescribeFileSystems`).
-- **EFS scale: mount targets and network interfaces.** Each project's file system has one mount target per zone,
-  each an EC2 network interface with its own IP address. The 1,400 mount targets per VPC cannot be raised, so a VPC
-  holds at most 466 projects with mount targets in three zones, 700 in two and 1,400 in one. Mount-target subnets
-  need one free address per project (a `/24` holds about 250), and the network-interface quota (5,000 per zone by
-  default) counts them too. The install docs require dedicated, large mount-target subnets, and the portal shows the use of
-  each limit. Fewer zones trade capacity for cross-zone transfer cost and zone failure. Beyond that, a cluster needs
-  another VPC or account; EFS Endpoints might remove the need for mount targets
-  (see [Open questions](#open-questions)).
-- **PVC provider limited to two drivers (decision 2).** By the owner's answer only isolating drivers are accepted: `file.csi.azure.com` with NFS
-  and `efs.csi.aws.com`. On-premises clusters with only CephFS, Longhorn or a plain NFS server cannot use the PVC
-  provider.
+- **No storage-enforced quota or bill per project on EFS (answers 13 and 15).** An access point has no size limit,
+  so the project quota is Stashyard's check in `pre-receive`, not a limit the storage enforces. Anything writing
+  outside a push (a repack, an admin on a node) is not stopped, and a bug in the check is not caught by storage. All
+  projects on a file system share one bill, one throughput and IOPS budget, and one AWS Backup; per-project cost is
+  Stashyard's usage report, and a noisy project can slow the others on its file system.
+- **No per-project snapshot on EFS.** A whole-project restore on EFS rebuilds the project from its repositories'
+  bundle chains, at most a day old, which takes time in proportion to the project's size.
+- **Only two drivers (decision 2).** By the owner's answer only isolating drivers are accepted: `file.csi.azure.com`
+  with NFS and `efs.csi.aws.com` in `efs-ap` mode. On-premises clusters with only CephFS, Longhorn or a plain NFS
+  server cannot run the Git server.
+- **The reclaim policy decides what a deleted PVC takes with it.** With `Delete`, the chart's default, deleting a
+  project's PVC deletes its Azure share or EFS access point at once, and so does anything else that deletes the PVC,
+  such as deleting the release namespace; Stashyard's retention, Azure snapshots and the bundle exports are the
+  safety net. With `Retain`, volumes survive, but Stashyard cannot see or delete PersistentVolumes, so released ones
+  wait for an administrator, from Stashyard's list.
 - **Cold starts.** A sleeping project's first caller waits 10 to 30 s, and longer if the cluster must add a node.
   Clients with short timeouts (some CI plugins) may fail that first call. `min_replicas` and `prewarm` remove it for
   projects that need it; phase 2 measures the real time.
@@ -1978,27 +1966,17 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
   cost of a new component in the chart, queueing when its pools are full, and request code that must avoid what
   transaction mode rules out; a code path that slips a session `SET` or a named prepared statement through it fails in
   CI's kind cluster, which runs the chart's PgBouncer.
-- **The controller's rights (default, owner not yet asked).** The main pods can create Deployments and, in the Azure
-  and EFS modes, cluster-scoped PersistentVolumes through a minimal ClusterRole. Without the chart's admission policy a compromised main pod could mount any NFS server or host
-  path; with it, that depends on the policy's CEL rules being right, which phase 2a tests one refusal at a time. An
-  install that removes the policy loses that protection, so startup checks that it is present and bound.
+- **The controller's rights.** The main pods can create PVCs and Deployments in their namespace, with no
+  cluster-scoped right. Without the chart's admission policy, a compromised main pod could claim an existing
+  PersistentVolume by name (`spec.volumeName`), such as an administrator's `hostPath` volume, or mount an inline
+  volume in a Deployment; with it, that depends on the policy's CEL rules being right, which phase 2a tests one
+  refusal at a time. An install that removes the policy loses that protection, so startup checks that it is present
+  and bound.
 - **Draining long streams.** Upgrades and scale-downs wait up to `drainTimeout` for running clones and pushes on both
   tiers, so a rolling upgrade is slow, and a stream longer than the drain time is cut and must be retried.
 - **The controller is a new moving part.** If it stops, running projects keep serving, but sleeping projects cannot
   wake and new projects cannot start. It runs on every main pod with one leader, so it fails over as other singleton
   jobs do.
-- **A PV with a matching name made by someone else.** The admission policy cannot read the PV that a PVC names. A
-  PersistentVolume that an admin created by hand under a name of the form `sy-<cluster>-git-p<id>`, with no
-  `spec.claimRef`, could be claimed by a PVC of that id, and a `hostPath` PV so named would then be mounted by a
-  project pod. The mitigations: the controller creates the PV before the PVC and fails if the name exists with a UID
-  it did not record; its own PVs are pre-bound with `spec.claimRef`, which Kubernetes honours by binding the PV only
-  to that claim; the policy refuses PVs of that name from the controller unless they are CSI with an allowed driver;
-  and the controller has no right to update PVs. What remains is an admin with cluster rights creating such a PV
-  first, which the install docs warn against and the reconcile job reports (a PV of the pattern without Stashyard's
-  labels).
-- **Static PVs need a ClusterRole.** The Azure and EFS modes create cluster-scoped PersistentVolumes, which a strictly
-  namespaced install cannot, and which only the admission policy keeps safe. Such installs use the `pvc` mode, and
-  lose the per-project EFS file system.
 - **CI exercises only `nfs.csi.k8s.io`, which release builds refuse.** kind has neither Azure Files nor EFS, so the
   drivers the product supports (their mounting, access points, `fsGroup` handling, mount options and TLS tunnels) are
   tested only in the credential-gated `test/live` jobs of phase 4, which do not run on every change. A regression
@@ -2036,7 +2014,7 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
   for driver upgrades one node at a time, and phase 4 measures the stall.
 - **Repack doubles usage.** A full repack briefly needs about twice the repository's size, on top of the rest of the
   project. Maintenance runs one repository per project at a time and is skipped when free space is short (see Quota),
-  so a repository in a nearly full project may go unrepacked until the project's share is resized.
+  so a repository in a nearly full project may go unrepacked until the project's volume is grown.
 - **Moves under the lock.** Moving a large repository holds its lock while the last changes are copied, so pushes to
   it wait or fail for that time. The unlocked first copy keeps this short, but a repository with many new loose
   objects since the first copy holds it longer.
@@ -2049,23 +2027,28 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 
 - **One share per repository.** The first version of decision 1, with each repository its own share. It gives the
   most isolation, but Azure bills every share at a 32 GiB minimum, so a thousand small repositories cost a thousand
-  minimums; EFS allows 1,000 file systems per account and at most 466 per VPC across three zones; and every share needs
+  minimums; and every share needs
   its own volume and, in this design, its own Git pods. The owner replaced it with one share per project on 2026-12-16, keeping per-project
   quota, bill and snapshots at a fraction of the cost and resource count.
 - **Standalone `Microsoft.FileShares` shares on Azure.** They need no storage account and allow 10,000 shares per
   subscription and region, but the Azure Files CSI driver documents mounting only shares in storage accounts, and
   their Go SDK is pre-1.0. The owner chose classic shares, which AKS mounts today ([answer 10](#owner-decisions)).
+- **Static PersistentVolumes created by the controller** (the default before answer 15). Stashyard would create each
+  project's Azure share or EFS file system through the cloud APIs, then a PersistentVolume pre-bound to the project's
+  PVC. It gave a separate EFS file system, bill and backup per project, but needed a cluster-scoped ClusterRole on
+  PersistentVolumes, cloud rights to create storage, an admission policy on PV names, drivers and claims, and it
+  spent EFS mount targets per project (1,400 per VPC). The owner chose dynamic provisioning instead
+  ([answer 15](#owner-decisions)).
+- **An EFS file system per project with dynamic provisioning.** The EFS CSI driver provisions access points only, so
+  a file system per project would mean a StorageClass per project, made by the operator or by a controller with
+  cluster rights. Projects that need their own EFS bill go on another file system and class instead.
 - **A folder per repository on a single backend** (one share or NFS export for the whole cluster). It is the simplest
   and cheapest, with one mount per node, but it gives no quota, bill or snapshot per project or repository, and one
   hung or full share stops every repository. It does not meet decision 1, and decision 2 excludes a plain
   NFS-directory provider.
-- **EFS access points on one file system, one per project.** Cheaper to create and limited only by 10,000 access
-  points per file system, but an access point is a directory with a POSIX identity: it has no quota, bill or backup
-  of its own, so it does not meet decision 1. The owner chose a file system per share (2026-12-16). The
-  `efs.csi.aws.com` PVC provider does use access points; operators who need a bill per project use the EFS provider.
-- **Creating a project's share when the project is created.** It would make a repository's creation always instant,
-  but every empty project would pay Azure's minimum and use an EFS file system and its mount targets. The share is
-  created with the first repository instead, and admins can provision it ahead.
+- **Creating a project's volume when the project is created.** It would make a repository's creation always instant,
+  but every empty project would pay Azure's minimum. The volume is created with the first repository instead, and
+  admins can provision it ahead.
 - **A privileged mount helper on every node** (`stashyard-mountd`, a DaemonSet with hostPath and mount propagation,
   so main pods could see any share). It was this record's first design. It needed a privileged DaemonSet, a mount
   socket, its own tunnel management and a VM variant, and it put every share on every node. The owner chose
@@ -2115,32 +2098,29 @@ Not in version 1, and not contradicted by anything above:
 Facts this record relies on that could not be verified from primary sources while it was written, and choices left
 for a later phase. Each is settled in the phase named.
 
-1. **Azure classic share properties** (phase 4). The provisioned v2 properties of a classic share in `armstorage`
-   (`provisionedIops` and `provisionedBandwidthMibps`), and the Azure Files CSI driver's setting for encryption in
-   transit on a static PV, are taken from the API reference and the driver's parameter list as remembered, not
-   re-read; phase 4 checks them against the SDK and the driver.
-2. **EFS details to confirm in phase 4.**
-   - The EFS CSI static volume handle for a file system with an access point (`<fs-id>::<fsap-id>`) is taken from
-     the driver's examples, not read in its current docs.
-   - `PutFileSystemPolicy` has a lockout safety check; whether a policy granting access only to the EFS CSI node
-     role, not to the calling role, needs `BypassPolicyLockoutSafetyCheck` was not checked.
-   - Whether `ec2:CreateNetworkInterface` can be scoped to the configured subnets and security group for EFS's
-     requester-managed interfaces; until tested, the policy scopes it as tightly as the test allows.
-   - Whether `Backup: true` needs anything beyond `CreateFileSystem` (for example AWS Backup's service-linked role)
-     in a fresh account.
-   - EFS Endpoints (`CreateMountSession`, `elasticfilesystem:AccessedViaRegionalEndpoint`) let clients connect
-     without a mount target, and the EFS CSI driver's README says a file system without a reachable mount target is
-     mounted through an endpoint with TLS and IAM. Whether that could replace mount targets inside the VPC, and so
-     lift the 1,400 limit, was not read further. At the 200-project target the limit is not reached.
-   - AWS Backup's console allows five items per item-level restore and its API more; Stashyard uses full restores
-     to a new file system, so this does not matter.
-3. **CSI driver details** (phase 2a and 4).
-   - The mount options each driver accepts and passes through: `nconnect` with EFS's `tls` mounts through
-     `efs-utils`, and with Azure's AZNFS encryption in transit; and whether either driver adds `lookupcache`
-     itself.
-   - That `mountPermissions: "0770"` with `fsGroupChangePolicy: OnRootMismatch` and the pod's `fsGroup` leave the
-     root of an Azure NFS share writable by group 65532, on static and dynamic volumes alike.
-   - That the `uid` and `gid` StorageClass parameters of `efs.csi.aws.com` set the access point's owner as assumed.
+1. **Azure Files CSI parameters** (phase 2a and 4). The parameter names in this record (`protocol`,
+   `storageAccount`, `resourceGroup`, `skuName`, `rootSquashType`, `mountPermissions`, `fsGroupChangePolicy`,
+   `provisionedIOPS`, `provisionedBandwidth`, `encryptInTransit`) were read in the driver's parameter list. Not
+   confirmed there: that the `PremiumV2_*` SKUs work with `protocol: nfs` in a pre-created account (the page says
+   NFS needs a Premium account and lists v2 SKUs, but not the two together), how encryption in transit is turned on
+   for a pre-created account's NFS shares, and that `VolumeSnapshot` creation and restore work for NFS shares (the
+   page recommends driver v1.33.4 or later "for NFS snapshot restore support").
+2. **EFS CSI parameters and limits** (phase 2a and 4). `provisioningMode: efs-ap`, `fileSystemId`, `directoryPerms`,
+   `uid`, `gid`, `gidRangeStart` and `gidRangeEnd` (50,000 to 7,000,000 by default, unused when `uid` and `gid` are
+   set), `basePath`, `subPathPattern` (default `/${.PV.name}`), `ensureUniqueDirectory` (default true),
+   `reuseAccessPoint` (default false) and the controller flag `--delete-access-point-root-dir` were read in the
+   driver's parameter documentation. The access-point limit is **10,000 per file system** by default, raisable,
+   on AWS's EFS quotas page; the driver's docs state no limit, and the 1,000 sometimes quoted is not on either page.
+   Not confirmed:
+   - that `${.PVC.namespace}/${.PVC.name}` in `subPathPattern` makes nested directories as written;
+   - that the access point presents every request as the class's `uid` and `gid`, as EFS access points do in general;
+   - the exact IAM actions the driver's controller role needs, taken from its example policy as remembered.
+3. **Mount options and the mount check** (phase 2a and 4). AWS says EFS does not support `nconnect`, so EFS classes
+   leave it out. Whether the Azure driver passes `nconnect` through with AZNFS encryption in transit, whether either
+   driver adds `lookupcache` itself, and that `/proc/self/mountinfo` inside the pod shows the NFS options the node
+   mounted with (it shows the mount as the pod's mount namespace sees it) are checked in phase 2a. Also that
+   `mountPermissions: "0770"` with `fsGroupChangePolicy: OnRootMismatch` and the pod's `fsGroup` leave the root of an
+   Azure NFS share writable by group 65532.
 4. **Hard-linked retired packs across NFS clients** (phase 2b). That a reader on another client keeps reading a pack
    whose path was replaced, while a hard link keeps the inode alive, is this record's design assumption, not a
    documented guarantee. Phase 2b tests it and falls back as described under Maintenance.
@@ -2188,29 +2168,22 @@ for a later phase. Each is settled in the phase named.
       pod;
     - that Git honours `uploadpack.packObjectsHook` only from protected configuration, so the `-c` override is
       belt and braces.
-17. **The admission policy and pre-binding** (phase 2a). How `spec.claimRef` pre-binding behaves (a PV with a
-    `claimRef` binds only to that claim; a PVC with `volumeName` binds a PV without one if it fits) is taken from
-    Kubernetes' "Reserving a PersistentVolume" documentation as remembered; the fetched page was cut off before that
-    section. Phase 2a tests both. The admission policy itself:
+17. **The admission policy** (phase 2a). That a PVC with `spec.volumeName` set can claim an existing unbound
+    PersistentVolume, which is why the policy forbids it, is Kubernetes' documented pre-binding behaviour as
+    remembered; the fetched page was cut off before that section. The admission policy itself:
     `ValidatingAdmissionPolicy` being stable in `admissionregistration.k8s.io/v1`
     since Kubernetes 1.30, and taking parameters from a ConfigMap, were read on its Kubernetes page. That
     `matchConditions` can test `request.userInfo.username` was not read there (that part of the page was not
     reached); if it cannot, the binding matches all requests and the rules exempt everything but the main pods'
     ServiceAccount inside the expressions.
-18. **The controller's ClusterRole, awaiting the owner.** The default in this record is a minimal ClusterRole on
-    PersistentVolumes only (create, get, list and delete), for the static Azure Files and EFS PVs, with the admission
-    policy limiting creates and deletes to PVs that carry the controller's labels and name, and creates to
-    `file.csi.azure.com` or `efs.csi.aws.com`;
-    all other rights stay namespaced (see [Project Git pods](#project-git-pods)). The owner has not been asked
-    whether a cluster-scoped right is acceptable; if not, installs use the `pvc` mode only.
-19. **pgx through PgBouncer** (phase 2a). That `QueryExecModeExec` handles every query the project pods run (it takes
+18. **pgx through PgBouncer** (phase 2a). That `QueryExecModeExec` handles every query the project pods run (it takes
     parameter types from the Go types, so ambiguous parameters need explicit casts), checked by running CI's kind
     cluster through the chart's PgBouncer.
-20. **Bundle transfer details** (phase 2a). That `git bundle unbundle` accepts a bundle read from a file on the share
+19. **Bundle transfer details** (phase 2a). That `git bundle unbundle` accepts a bundle read from a file on the share
     with `protocol.allow=never` set (it uses no transport), and that `git bundle create` with `--all --not <oids>`
     succeeds or reports an empty bundle cleanly when nothing changed, are to be checked; the move job treats "no
     change" by comparing refs first.
-21. **Killing Git on a hung mount.** That `SIGKILL` ends a process blocked on a `hard` NFS mount (the kernel's NFS
+20. **Killing Git on a hung mount.** That `SIGKILL` ends a process blocked on a `hard` NFS mount (the kernel's NFS
     client waiting killably) is assumed for the 10 s fail-stop deadline; phase 2a checks it against a stopped NFS
     server.
 
@@ -2327,7 +2300,7 @@ Part of [The Bitbucket DC importer](#the-bitbucket-dc-importer).
 | Step | Bitbucket calls | Mapping |
 | --- | --- | --- |
 | Users and groups | `GET /rest/api/1.0/admin/users`, `/admin/groups`, `/admin/groups/more-members` (system admin), or `/rest/api/1.0/users` | By username, then by e-mail, onto existing Stashyard users, which come from SSO, LDAP or SCIM. Unmatched users become disabled placeholder users (`source = 'import:bitbucket'`, external id = Bitbucket user id), so authorship is kept. An admin can merge a placeholder into a real user later. Groups map by name onto Stashyard groups, created if missing, with members only where users matched |
-| Projects | `GET /rest/api/1.0/projects`; `{P}/permissions/users` and `/groups` | Same key, name and description; grants as is. No share is created for a project until its first repository is imported, so empty Bitbucket projects cost nothing |
+| Projects | `GET /rest/api/1.0/projects`; `{P}/permissions/users` and `/groups` | Same key, name and description; grants as is. No volume is created for a project until its first repository is imported, so empty Bitbucket projects cost nothing |
 | Repositories | `GET {P}/repos`; `{R}`; `{R}/permissions/users` and `/groups`; `{R}/settings/pull-requests`; `/rest/default-reviewers/1.0/.../conditions`; `/rest/branch-permissions/2.0/.../restrictions`; `/rest/required-builds/1.0/.../conditions`; `{R}/webhooks` | Same slug; settings, restrictions, conditions and webhooks to their tables. Webhook secrets cannot be read and must be re-entered; the report lists them |
 | Content | A fetch by Stashyard's own Go smart-HTTP client on a main pod: protocol v2 `ls-refs` and `fetch` with the token, for `refs/heads/*`, `refs/tags/*` and `refs/pull-requests/*`. The pack is streamed to the target project pod, indexed there with `git index-pack --stdin --fix-thin`, and the refs are set with `git update-ref --stdin`, with no hooks and no checks. A re-run sends the current tips as `have`s, so it fetches only a thin pack of what changed | Objects and refs byte for byte; commit ids do not change. Bitbucket keeps `refs/pull-requests/<n>/from` only while a pull request is open, so the commits of declined pull requests whose branch was deleted, and the earlier commits of rebased or force-pushed pull requests, may be missing. Comments anchored to missing commits are imported with their anchor kept but shown as outdated without a diff, and the report lists every pull request and comment affected |
 | Pull requests | `GET {R}/pull-requests?state=ALL&order=OLDEST`; per pull request `/activities`, `/blocker-comments`, `/participants` | Same numbers, states, refs, authors, timestamps (Bitbucket's millisecond epochs), reviewers and statuses with reviewed commit, comments with threads and anchors, tasks, and merge and decline activities. `next_pr_number` continues after the highest |
@@ -2336,10 +2309,10 @@ Part of [The Bitbucket DC importer](#the-bitbucket-dc-importer).
 | Rules | `GET {R}/raw/devsensei.yaml?at=<default branch>` | Converted as above, proposed as a pull request |
 
 - **Storage per project.** Before the first repository of a project is imported, the importer provisions the
-  project's share and waits for it. Each repository's fetched pack is measured as it streams, and the
+  project's volume and waits for it. Each repository's fetched pack is measured as it streams, and the
   project's quota, and on Azure its provisioned size, is raised if needed to the project's imported size plus its
   largest repository (the repack headroom above), and at least `git.storage.azure.defaults` on Azure. A run with
-  `--dry-run` reports the size each project will need. Every repository lands in its own project's share, so a
+  `--dry-run` reports the size each project will need. Every repository lands in its own project's volume, so a
   project's repositories can be imported in parallel without blocking each other.
 - **SSH keys.** `ssh_keys.fingerprint` is unique, because a key must identify exactly one principal. So:
   - **User keys** go onto the matched user. A user key of a placeholder user is imported, disabled, with that user.
