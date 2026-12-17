@@ -100,10 +100,9 @@ Package repositories (`repositories`, names `^[a-z0-9][a-z0-9._-]{0,63}$`, globa
 The owner has not yet answered these. Each is written as a proposal, not a settled fact, and the text that depends on
 it links here. Phases that need an answer do not start without it.
 
-1. **The EFS model.** (a) one EFS file system with an access point per repository: cheap and quick to create, but no
-   quota, no separate bill and no isolation beyond a directory; or (b) one EFS file system per repository: its own
-   bill and backup, still no quota, and 1,000 file systems per account by default. Neither gives the per-repository
-   quota decision 1 asks for. Needed before phase 4.
+1. **The EFS model. Decided** (owner's answer, 2026-12-16): one EFS file system per repository, which gives each
+   repository its own bill, backups and throughput. EFS has no size limit to set, so the quota is enforced by
+   Stashyard. See [Storage](#storage-one-share-per-repository).
 2. **nfs-subdir PVCs.** Whether StorageClasses that hand out subdirectories of one export (`nfs.csi.k8s.io`,
    nfs-subdir-external-provisioner) are allowed, given that they give no isolation or capacity enforcement. Needed
    before phase 2a ships its documentation.
@@ -149,7 +148,7 @@ it links here. Phases that need an answer do not start without it.
 
 ### Storage: one share per repository
 
-Each repository gets its own share object: an Azure file share, an EFS file system or access point, or a PVC. A
+Each repository gets its own share object: an Azure file share, an EFS file system, or a PVC. A
 provider interface (`gitstore.Provider`: `Create`, `Resize`, `Snapshot`, `DeleteSnapshot`, `Delete`, `Describe`,
 `MountSource`) hides the three providers. One provider is configured per cluster (`git.storage.provider`). Every
 share object is tagged or labelled with the cluster id and the repository id, so orphans can be found.
@@ -158,27 +157,27 @@ share object is tagged or labelled with the cluster id and the repository id, so
 
 - **Azure file share.** Each is a separate cloud resource, with its own enforced quota, its own bill and its own
   snapshots. This is decision 1 in full.
-- **EFS access point.** It is a root directory and a POSIX identity on one shared file system. It has no quota, bill
-  or snapshot of its own: those belong to the file system.
-- **EFS file system per repository.** It gives a separate bill and backups, but still no quota (EFS has none).
+- **EFS file system** (decided, [item 1](#owner-decisions-pending)). Each repository is its own file system, with its
+  own mount targets, bill, AWS Backup recovery points and throughput. EFS has no size limit or quota to set: a file
+  system grows with what is written. The per-repository quota is therefore Stashyard's own (see Quota below).
 - **PVC.** It is only as isolated as its driver makes it.
   - `file.csi.azure.com` creates a share per PVC, with Azure's quota.
-  - `efs.csi.aws.com` creates an access point per PVC.
+  - `efs.csi.aws.com` creates an access point per PVC on one file system, with no quota of its own.
   - `nfs.csi.k8s.io` creates a subdirectory on one NFS server, with no quota, bill, snapshot or access isolation of
     its own.
 
-Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#owner-decisions-pending), items 1 and
-2).
+Whether nfs.csi PVCs satisfy decision 1 is for the owner ([Owner decisions pending](#owner-decisions-pending),
+item 2).
 
 | | Azure Files (NFS) | AWS EFS | Kubernetes PVC |
 | --- | --- | --- | --- |
-| Per-repository object | A file share. The default is `Microsoft.FileShares/fileShares` (standalone). Classic `Microsoft.Storage/storageAccounts/fileServices/shares` is an option. | Pending (below): an access point on one EFS file system, whose root directory is `/stashyard/<repo-id>`, or one file system per repository | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass, with `volumeBindingMode: Immediate` |
-| API | ARM `PUT/PATCH/DELETE .../providers/Microsoft.FileShares/fileShares/{name}?api-version=2026-09-01`, body `protocol: NFS`, `provisionedStorageGiB`, `provisionedIOPerSec`, `provisionedThroughputMiBPerSec`, `nfsProtocolProperties.rootSquash`, `.encryptionInTransitRequired`, `publicNetworkAccess`, `publicAccessProperties.allowedSubnets` ([create or update](https://learn.microsoft.com/en-us/rest/api/fileshares/file-shares/create-or-update)). Classic: `PUT .../storageAccounts/{account}/fileServices/default/shares/{share}?api-version=2026-09-01`, with `enabledProtocols: NFS`, `shareQuota` (GiB), `rootSquash`; `$expand=snapshots` lists snapshots ([create](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/create)) | `CreateAccessPoint` (`FileSystemId`, `PosixUser`, `RootDirectory.Path` and `CreationInfo`, `Tags`, `ClientToken`), `DescribeAccessPoints`, `DeleteAccessPoint` (`aws-sdk-go-v2/service/efs`) | `create`, `get`, `watch` and `delete` of `persistentvolumeclaims`. `get` of the bound `persistentvolumes`. `create`, `get` and `delete` of `volumesnapshots` (`snapshot.storage.k8s.io/v1`) |
-| Least privilege | A custom role scoped to the resource group, with `Microsoft.FileShares/fileShares/read`, `write` and `delete` and the snapshot actions (exact strings unverified; see [Open questions](#open-questions)). For classic shares, scoped to one storage account: `Microsoft.Storage/storageAccounts/fileServices/shares/read`, `.../write` and `.../delete`, plus `Microsoft.Storage/storageAccounts/fileServices/read` ([permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage)). Workload identity, as for Blob and Key Vault today | `elasticfilesystem:CreateAccessPoint` on the one file-system ARN, with `aws:RequestTag/stashyard-cluster` required; `elasticfilesystem:TagResource` (needed when tagging on create), conditioned on `elasticfilesystem:CreateAction=CreateAccessPoint`; `elasticfilesystem:DeleteAccessPoint` with `aws:ResourceTag/stashyard-cluster`; `DescribeAccessPoints`, `DescribeFileSystems` and `DescribeMountTargets`. For mounting (the mount helper's role): `elasticfilesystem:ClientMount` and `ClientWrite`, conditioned on `elasticfilesystem:AccessPointArn` ([actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticfilesystem.html)). No `ClientRootAccess` | A namespaced Role: `persistentvolumeclaims` create, get, list, watch and delete; `volumesnapshots` create, get, list and delete. A ClusterRole: `persistentvolumes` get. Nothing else |
-| Quota | Provisioned size (`provisionedStorageGiB`, or `shareQuota` for classic), enforced by Azure. Growing it is a `PATCH` | **None in EFS.** Stashyard enforces the quota itself (below) | `resources.requests.storage`, enforced only if the CSI driver enforces it (Azure Files CSI does; `nfs.csi.k8s.io` and EFS CSI do not, as far as their docs say). Growing it needs `allowVolumeExpansion` |
-| Limits | `Microsoft.FileShares`: 10,000 shares per subscription per region; at least 32 GiB, 3,000 IOPS and 100 MiB/s each; 200 snapshots per share. Classic: 50 shares per provisioned v2 account, 1,024 per provisioned v1 account (100 GiB minimum) ([scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets)) | 10,000 access points per file system and 1,000 file systems per account and region, both raisable; 25,000 connections per file system ([quotas](https://docs.aws.amazon.com/efs/latest/ug/limits.html)) | Those of the StorageClass, plus `ResourceQuota` (`requests.storage`, `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/requests.storage`) |
-| Snapshots | `Microsoft.FileShares`: `PUT .../fileShares/{name}/fileShareSnapshots/{snapshot}` (asynchronous, `202`; [snapshot API](https://learn.microsoft.com/en-us/rest/api/fileshares/file-share-snapshot/create-or-update)). Classic: `PUT` of the share with `$expand=snapshots`, deleted with the `x-ms-snapshot` header. 200 per share; the share must have been mounted once before its first snapshot | AWS Backup of the whole file system, with item-level restore of a directory into a new `aws-backup-restore_<time>` directory, never in place ([restore](https://docs.aws.amazon.com/aws-backup/latest/devguide/restoring-efs.html)). No per-access-point snapshot | `VolumeSnapshot`, if the CSI driver supports it |
-| Network | A private endpoint, or a service endpoint with `allowedSubnets`. NFS has no user authentication: network rules are the access control ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)) | Mount targets in the nodes' VPC, with a security group allowing TCP 2049 from the nodes only | The cluster network |
+| Per-repository object | A file share. The default is `Microsoft.FileShares/fileShares` (standalone). Classic `Microsoft.Storage/storageAccounts/fileServices/shares` is an option. | A file system, with one mount target in each configured subnet (one subnet per Availability Zone) | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass, with `volumeBindingMode: Immediate` |
+| API | ARM `PUT/PATCH/DELETE .../providers/Microsoft.FileShares/fileShares/{name}?api-version=2026-09-01`, body `protocol: NFS`, `provisionedStorageGiB`, `provisionedIOPerSec`, `provisionedThroughputMiBPerSec`, `nfsProtocolProperties.rootSquash`, `.encryptionInTransitRequired`, `publicNetworkAccess`, `publicAccessProperties.allowedSubnets` ([create or update](https://learn.microsoft.com/en-us/rest/api/fileshares/file-shares/create-or-update)). Classic: `PUT .../storageAccounts/{account}/fileServices/default/shares/{share}?api-version=2026-09-01`, with `enabledProtocols: NFS`, `shareQuota` (GiB), `rootSquash`; `$expand=snapshots` lists snapshots ([create](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/create)) | `CreateFileSystem` (`CreationToken` for idempotency, `Encrypted`, `KmsKeyId`, `PerformanceMode: generalPurpose`, `ThroughputMode`, `Backup`, `Tags`; [create](https://docs.aws.amazon.com/efs/latest/ug/API_CreateFileSystem.html)), `CreateMountTarget` (`FileSystemId`, `SubnetId`, `SecurityGroups`; [mount target](https://docs.aws.amazon.com/efs/latest/ug/API_CreateMountTarget.html)), `PutFileSystemPolicy`, `DescribeFileSystems`, `DescribeMountTargets`, `DeleteMountTarget`, `DeleteFileSystem` (`aws-sdk-go-v2/service/efs`). Creation and deletion are asynchronous: both answer while the `LifeCycleState` is `creating` or `deleting` | `create`, `get`, `watch` and `delete` of `persistentvolumeclaims`. `get` of the bound `persistentvolumes`. `create`, `get` and `delete` of `volumesnapshots` (`snapshot.storage.k8s.io/v1`) |
+| Least privilege | A custom role scoped to the resource group, with `Microsoft.FileShares/fileShares/read`, `write` and `delete` and the snapshot actions (exact strings unverified; see [Open questions](#open-questions)). For classic shares, scoped to one storage account: `Microsoft.Storage/storageAccounts/fileServices/shares/read`, `.../write` and `.../delete`, plus `Microsoft.Storage/storageAccounts/fileServices/read` ([permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage)). Workload identity, as for Blob and Key Vault today | Stashyard's role: `elasticfilesystem:CreateFileSystem` with `aws:RequestTag/stashyard-cluster` required and `elasticfilesystem:Encrypted` true; `elasticfilesystem:TagResource` (IAM checks it when tags are given on create), conditioned on `elasticfilesystem:CreateAction=CreateFileSystem`; `CreateMountTarget`, `DeleteMountTarget`, `DeleteFileSystem`, `PutFileSystemPolicy`, `DescribeMountTargets` and `DescribeFileSystems`, all with `aws:ResourceTag/stashyard-cluster`. EFS also requires `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` and `ec2:CreateNetworkInterface` for `CreateMountTarget`, and `ec2:DeleteNetworkInterface` for `DeleteMountTarget`. No security-group rights: Stashyard only names the operator's group. mountd's role: `DescribeFileSystems` and `DescribeMountTargets`, and `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on file systems tagged with the cluster ([actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticfilesystem.html)) | A namespaced Role: `persistentvolumeclaims` create, get, list, watch and delete; `volumesnapshots` create, get, list and delete. A ClusterRole: `persistentvolumes` get. Nothing else |
+| Quota | Provisioned size (`provisionedStorageGiB`, or `shareQuota` for classic), enforced by Azure. Growing it is a `PATCH` | **None in EFS**: a file system has no size limit and no quota setting. Stashyard enforces `quota_bytes` itself (below) | `resources.requests.storage`, enforced only if the CSI driver enforces it (Azure Files CSI does; `nfs.csi.k8s.io` and EFS CSI do not, as far as their docs say). Growing it needs `allowVolumeExpansion` |
+| Limits | `Microsoft.FileShares`: 10,000 shares per subscription per region; at least 32 GiB, 3,000 IOPS and 100 MiB/s each; 200 snapshots per share. Classic: 50 shares per provisioned v2 account, 1,024 per provisioned v1 account (100 GiB minimum) ([scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets)) | 1,000 file systems per account and region by default, raisable through Service Quotas. Not raisable: one mount target per file system per Availability Zone, 1,400 mount targets per VPC, 5 security groups per mount target, 25,000 connections per file system ([quotas](https://docs.aws.amazon.com/efs/latest/ug/limits.html)). Each mount target is an EC2 network interface with an IP address in its subnet, counted against the network-interface quota (5,000 per Availability Zone by default, raisable; [VPC quotas](https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html)) | Those of the StorageClass, plus `ResourceQuota` (`requests.storage`, `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/requests.storage`) |
+| Snapshots | `Microsoft.FileShares`: `PUT .../fileShares/{name}/fileShareSnapshots/{snapshot}` (asynchronous, `202`; [snapshot API](https://learn.microsoft.com/en-us/rest/api/fileshares/file-share-snapshot/create-or-update)). Classic: `PUT` of the share with `$expand=snapshots`, deleted with the `x-ms-snapshot` header. 200 per share; the share must have been mounted once before its first snapshot | AWS Backup of the repository's own file system: automatic backups (`Backup: true` on create; daily, kept 35 days, in the default EFS vault) or the operator's backup plan selecting the cluster tag. A restore, full or item-level, goes to the same or a new file system, always into a new `aws-backup-restore_<datetime>` directory, never in place ([EFS backups](https://docs.aws.amazon.com/efs/latest/ug/awsbackup.html), [restore](https://docs.aws.amazon.com/aws-backup/latest/devguide/restoring-efs.html)) | `VolumeSnapshot`, if the CSI driver supports it |
+| Network | A private endpoint, or a service endpoint with `allowedSubnets`. NFS has no user authentication: network rules are the access control ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)) | Mount targets in operator-chosen subnets of the nodes' VPC. The operator creates one security group for them, allowing inbound TCP 2049 from the nodes' security group, and the nodes' group allows outbound TCP 2049 to it ([security groups](https://docs.aws.amazon.com/efs/latest/ug/network-access.html)). Without a security group, EFS uses the VPC's default group, so Stashyard refuses to start with none configured | The cluster network |
 
 - **Go SDKs.** `sdk/resourcemanager/fileshares/armfileshares` (v0.1.0, pre-1.0) and
   `sdk/resourcemanager/storage/armstorage/v4` (v4.3.0) for Azure, `aws-sdk-go-v2/service/efs` (v1.55.1) for AWS, and
@@ -192,22 +191,24 @@ Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#o
   - `git.storage.azure.defaults` sets the provisioned values for new repositories, and an admin can change them per
     repository. Encryption in transit is required (`encryptionInTransitRequired: Enabled`), which needs the AZNFS mount
     helper (below).
-- **AWS: two models, owner decision pending** ([item 1](#owner-decisions-pending)). Neither model gives a
-  per-repository quota, because EFS has none.
-  - **(a) An access point per repository on one file system** that the operator creates, with its mount targets,
-    backups and throughput mode.
-    - What it gives: a separate root directory and a fixed POSIX identity (uid/gid 65532, the image's `nonroot`,
-      created through `CreationInfo`).
-    - Permissions: only the access-point actions in the table.
-    - Limits: 10,000 repositories per file system.
-    - Shared with every other repository: quota (enforced by Stashyard), bill and backups.
-  - **(b) A file system per repository.** It has its own bill, its own AWS Backup plan and its own throughput.
-    - Permissions: `CreateFileSystem`, `CreateMountTarget` in every Availability Zone, `DeleteFileSystem` and
-      `DeleteMountTarget`, plus EC2 permissions on the mount targets' network interfaces and security groups.
-    - Limits: 1,000 repositories per account and region unless the quota is raised.
-    - Cost: each file system and its mount targets are separate resources to create and to clean up.
-  - Either way, mounting through an access point needs the EFS mount helper with `tls`
-    ([access points](https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html)).
+- **AWS: one EFS file system per repository** (decided, [item 1](#owner-decisions-pending)).
+  - Each file system is created encrypted, in `generalPurpose` mode, with `ThroughputMode: elastic` by default
+    (`git.storage.efs.throughputMode`; the API's own default is `bursting`), and tagged `stashyard-cluster`,
+    `stashyard-repo` and `Name`. `CreationToken` is `sy-<cluster>-<repo-id>`, so a retried create answers
+    `FileSystemAlreadyExists` with the existing id instead of making a second file system.
+  - It gets one mount target in each subnet listed in `git.storage.efs.subnets`, one subnet per Availability Zone the
+    nodes run in, with the security group in `git.storage.efs.securityGroups`. EFS allows only one mount target per
+    file system per Availability Zone.
+  - Stashyard sets a file system policy on each new file system (`PutFileSystemPolicy`): it denies connections
+    without TLS (`aws:SecureTransport` false) and allows `ClientMount`, `ClientWrite` and `ClientRootAccess` only to
+    mountd's role through a mount target. Without a policy, EFS's default grants full access to any client that can
+    reach a mount target ([IAM for NFS clients](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html)).
+  - Cost: EFS has no minimum fee and no per-file-system or mount-target charge; storage, throughput and backups are
+    billed by use ([pricing](https://aws.amazon.com/efs/pricing/)). Each repository's costs carry its own resource and
+    tags, so a cost allocation tag on `stashyard-repo` splits the bill per repository. Clients reading through a mount
+    target in another Availability Zone pay cross-zone transfer, so every zone with nodes gets a mount target.
+  - Limits: see [Risks](#risks). The 1,000 file systems per account and region can be raised; the 1,400 mount
+    targets per VPC cannot, and with mount targets in two or more zones they are the tighter limit.
 - **Kubernetes creates one PVC per repository** in the release namespace, named `stashyard-git-<repo-id>`, labelled,
   with an owner annotation. See below for how a node reaches its data.
   - **Binding must be `Immediate`.** A PVC of a StorageClass with `volumeBindingMode: WaitForFirstConsumer` is never
@@ -217,17 +218,21 @@ Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#o
   - **nfs-subdir PVCs are an owner decision pending** ([item 2](#owner-decisions-pending)). A StorageClass of
     `nfs.csi.k8s.io` (or the older nfs-subdir provisioner) gives each repository only a directory on one server. This
     record proposes accepting it as a "shared server" mode, labelled as such in the portal, with Stashyard's own quota.
-- **Quota.** Every repository has `quota_bytes`. Where the provider does not enforce it (EFS, and PVCs on drivers that
-  do not), Stashyard does:
+- **Quota.** Every repository has `quota_bytes`. Where the provider does not enforce it, Stashyard does. That means
+  always on EFS, which has no size limit or quota setting at all, and on PVCs of drivers that do not enforce capacity.
+  On those providers the quota is a Stashyard check, not a storage limit: a write is never refused by storage, and
+  a repack may briefly go over the quota.
   - The size is the sum of pack and loose object sizes, read after every push and maintenance run
-    (`git count-objects -v`).
+    (`git count-objects -v`). On EFS the portal also shows the file system's metered size (`SizeInBytes`), which is
+    what is billed; AWS says it is eventually consistent, so it is never used for enforcement.
   - The `pre-receive` step measures the received pack in the quarantine directory (`GIT_QUARANTINE_PATH`, where
     receive-pack has already written it). It refuses a push whose current size plus that pack would cross the quota,
     with a message naming the quota and both sizes. The quarantine is then deleted by Git, so nothing is kept.
   - Maintenance needs headroom: a full or geometric repack writes the new pack before it deletes the old ones, and
     retired packs are kept for an hour (below), so usage can briefly reach about twice the repository's size.
     Maintenance is skipped, with a warning, when the free space reported by the share (`statfs`) is below the
-    repository's size. Where the provider enforces quota, a provisioned size at least twice the repository's size is
+    repository's size. On EFS `statfs` reports no meaningful limit, so this check does not apply there and the repack
+    runs. Where the provider enforces quota, a provisioned size at least twice the repository's size is
     recommended, and the portal warns above 50 %.
   - Where the provider enforces quota, a write that hits it fails in Git with `ENOSPC`, and Stashyard reports
     "repository storage is full" rather than Git's error. A repack that hits `ENOSPC` leaves the old packs in place
@@ -243,11 +248,24 @@ Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#o
    `AVAILABLE` once ready (Bitbucket's `INITIALISING`/`AVAILABLE` states).
 2. The job (ADR 0006: any node, lease, retries) creates the share with an idempotency key:
    - Azure: the share name `sy-<cluster>-<repo-id>` itself;
-   - EFS: `ClientToken` = repository id;
+   - EFS: `CreationToken` = `sy-<cluster>-<repo-id>` (at most 64 characters);
    - Kubernetes: the PVC name.
 
    It waits for the share to be ready, mounts it, and runs `git init --bare` with the repository's configuration.
    The repository then becomes `ready`.
+
+   **EFS is several asynchronous steps,** each idempotent and each polled with `DescribeFileSystems` or
+   `DescribeMountTargets`:
+   1. `CreateFileSystem` answers while the file system is `creating`. The job waits for `available`, because a mount
+      target can only be created on an available file system.
+   2. `PutFileSystemPolicy` (above).
+   3. `CreateMountTarget` in each configured subnet. The job first lists existing mount targets, so a retry creates
+      only the missing ones; a `MountTargetConflict` for a zone that already has one of this file system's mount
+      targets counts as done. `CreateMountTarget` returns once the network interface exists, while the mount target
+      is still `creating`.
+   4. The job waits until every mount target is `available`, in every zone, before any node mounts, because a node
+      mounts through its own zone's mount target. The wait is bounded by `git.storage.efs.readyTimeout` (15 minutes).
+   5. mountd mounts it and the job runs `git init --bare`.
 
    **Ownership of the share root.** A new Azure Files NFS share, and the export or subdirectory a PVC driver
    creates, has a root owned by `root:root` with mode `0755`, so Stashyard (uid 65532) cannot write in it. The share
@@ -257,8 +275,8 @@ Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#o
      whose root is still `root:root` and empty, then writes the `.stashyard-repo` marker file.
    - **PVCs:** the same, where the export allows it. Drivers that set ownership at creation (`mountPermissions`,
      `uid`/`gid` parameters) are configured to do so, and mountd only checks.
-   - **EFS access points:** already owned by 65532 through `RootDirectory.CreationInfo` (`OwnerUid`, `OwnerGid`,
-     `Permissions: 0750`) and `PosixUser`, so mountd only checks.
+   - **EFS:** the same as Azure. mountd mounts with its role, which the file system policy grants `ClientRootAccess`,
+     and runs the same `chown` and `chmod` on an empty root.
 
    A root that is neither empty nor marked with the expected repository id is never changed, and provisioning fails.
 
@@ -271,15 +289,30 @@ Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#o
    - A quota error, a permission error, or an invalid configuration (`4xx` from the cloud) fails the job at once. The
      repository becomes `failed`, with the provider's message (secrets removed), shown in the portal and the API.
    - A throttled or `5xx` answer is retried with backoff: 5 attempts over about 15 minutes, then `failed`.
+   - EFS-specific failures, all shown with the action to take:
+     - `FileSystemLimitExceeded`: the account's file-system quota (1,000 by default) is reached; raise it through
+       Service Quotas.
+     - `NoFreeAddressesInSubnet` and `NetworkInterfaceLimitExceeded`: a mount-target subnet is full, or the
+       network-interface quota is reached.
+     - `SecurityGroupNotFound` and `SubnetNotFound`: the configuration is wrong.
+     - A file system or mount target in the `error` state, or not `available` within `readyTimeout`.
+
+     The job does not delete a half-created file system on failure. Deleting a failed repository, or the reconcile
+     job, removes its mount targets and then the file system.
    - An admin can retry a failed repository, or delete it.
    - Deleting a repository in `failed` or `provisioning` state deletes whatever share exists for it.
 4. A `git.storage.reconcile` job runs hourly on one node. It lists the shares tagged with the cluster id and compares
    them with the database:
    - a share with no repository is deleted after 24 hours;
    - a repository whose share is gone is marked `failed`;
+   - on EFS, a file system missing a mount target in a configured subnet gets one, so adding a zone to
+     `git.storage.efs.subnets` reaches existing repositories;
    - both are reported as metrics (`stashyard_git_storage_orphans`, `stashyard_git_storage_missing`).
 5. Deletion moves the repository to `deleting`, unmounts it on every node (below), deletes the share and then deletes
-   the row. A soft-delete grace period (`git.deleteGrace`, 7 days) keeps the share, renamed in the database only, so
+   the row. On EFS, `DeleteMountTarget` forcibly breaks any mount still using it, so nodes unmount first; the job then
+   deletes every mount target, waits until none is left (`DeleteFileSystem` refuses a file system that has any), and
+   deletes the file system. AWS Backup recovery points are not deleted with it: the default EFS vault refuses deletion,
+   and they expire under their own retention. A soft-delete grace period (`git.deleteGrace`, 7 days) keeps the share, renamed in the database only, so
    an admin can restore it.
 
 ### Mounting on every node
@@ -298,7 +331,7 @@ sees them through a shared directory.
   [Alternatives considered](#alternatives-considered).
 
   It ships in its own image (`stashyard-mountd`), based on Debian slim, with `nfs-common`, the AZNFS helper (Azure
-  encryption in transit) and `amazon-efs-utils` (EFS TLS and access points). It is not distroless, because these
+  encryption in transit) and `amazon-efs-utils` (EFS TLS and IAM). It is not distroless, because these
   helpers need a shell and stunnel or efs-proxy. It is built from this repository, with the same Go code for its
   control loop.
 - **Mount propagation.** mountd mounts each share at `/var/lib/stashyard/git/mnt/<repo-id>` on the host, through a
@@ -315,7 +348,8 @@ sees them through a shared directory.
        - Azure: the ARM `GET` of the share named `sy-<cluster>-<repo-id>`, whose `hostName` and `mountName` must
          belong to the configured subscription and resource group, or the configured storage account for classic
          shares;
-       - EFS: `DescribeAccessPoints` on the configured file system, matching the tags;
+       - EFS: `DescribeFileSystems`, matching the `stashyard-cluster` and `stashyard-repo` tags, then
+         `DescribeMountTargets` for the mount target in the node's Availability Zone, which must be `available`;
        - Kubernetes: the PVC `stashyard-git-<repo-id>` in the configured namespace, its bound PV, and the PV's
          StorageClass, which must be the configured one.
      - mountd has its own read-only credentials for these calls and caches the answer per repository.
@@ -343,7 +377,8 @@ sees them through a shared directory.
     encryption in transit is required. `nconnect` is the same on every mount, because Azure does not support
     different `nconnect` values for shares behind one endpoint, and AZNFS cannot mix TLS and plain mounts to one
     server address ([mount NFS](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-how-to-mount-nfs-shares)).
-  - EFS: `-t efs -o tls,iam,accesspoint=<fsap>` through the mount helper; underneath, the helper uses `nfsvers=4.1`,
+  - EFS: `-t efs -o tls,iam,mounttargetip=<ip>` of `<fs-id>:/` through the mount helper, with the IP of the node's
+    own zone's mount target, so mounting does not depend on resolving the file system's DNS name; underneath, the helper uses `nfsvers=4.1`,
     `rsize=1048576`, `wsize=1048576`, `hard`, `timeo=600`, `retrans=2` and `noresvport`.
   - PVC sources: `vers=4.1,hard,timeo=600,retrans=2,noresvport`.
 
@@ -356,7 +391,8 @@ sees them through a shared directory.
   require:
   - a dedicated subnet for Stashyard nodes;
   - shares reachable only from it;
-  - EFS access restricted by IAM (`iam` mount option) and security groups.
+  - on EFS, the mount-target security group allowing only the nodes' group, and the file system policy above, which
+    replaces EFS's default open access with IAM (`iam` mount option) for mountd's role only.
 - **Failure modes.**
   - **A mount fails** (network, permission, server). The request answers `503 Service Unavailable` with
     `Retry-After: 10` over HTTPS, or the SSH session exits with "repository temporarily unavailable on this node".
@@ -1032,12 +1068,17 @@ applies, as above.
 
 - **Storage-native snapshots**, through the provider:
   - Azure share snapshots;
-  - EFS: AWS Backup of the whole file system, configured by the operator;
+  - EFS: AWS Backup of the repository's own file system, by automatic backups or the operator's plan;
   - Kubernetes `VolumeSnapshot`.
 
   A snapshot is taken by a `git.snapshot` job per repository on its schedule (default daily, keep 7). For Azure and
   PVCs, the job takes the repository lock for the moment of the snapshot call, so no push is half-applied in it.
-  For EFS, snapshots are not per repository, and a restore is a directory restore from AWS Backup.
+  On EFS the schedule is AWS Backup's, not this job's, and a backup is not taken at one instant: AWS says files
+  changed during a backup may be captured inconsistently. Git writes objects before the refs that name them, so a
+  backup taken during a push can usually be repaired with `git fsck` and the bundle export, which is consistent,
+  stays the reference copy. An EFS restore (`stashyard admin git restore --efs-recovery-point`) restores to a new
+  file system, moves the contents of its `aws-backup-restore_<datetime>` directory to the root (a rename on one file
+  system), and attaches it to the repository after the mount targets are ready.
 - **Bundles and pull-request data.** A `git.export` job (default weekly per repository) writes, under the repository
   lock only while it lists refs:
   - `git bundle create --all`;
@@ -1086,7 +1127,8 @@ CREATE TABLE git_repositories (
 CREATE TABLE git_shares (
     repository_id bigint PRIMARY KEY REFERENCES git_repositories (id) ON DELETE RESTRICT,
     provider text NOT NULL CHECK (provider IN ('azure', 'efs', 'pvc')),
-    external_id text NOT NULL UNIQUE,                -- ARM id, access point ARN, namespace/PVC name
+    external_id text NOT NULL UNIQUE,                -- ARM id, EFS file-system ARN, namespace/PVC name
+                                                     -- (EFS mount targets are listed from AWS, not stored)
     resolved_source jsonb NOT NULL DEFAULT '{}',     -- for display and diagnostics only; mountd resolves its own
     provisioned_bytes bigint, state text NOT NULL, last_error text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
@@ -1260,7 +1302,8 @@ git:
     provider: azure              # azure | efs | pvc
     azure: {subscriptionId: "", resourceGroup: "", location: "", model: fileShares,   # or classic + storageAccount
             defaults: {storageGiB: 32, iops: 3000, throughputMiBps: 100}, allowedSubnets: []}
-    efs: {fileSystemId: "", region: ""}
+    efs: {region: "", subnets: [], securityGroups: [], throughputMode: elastic, backup: automatic,   # or plan
+          kmsKeyId: "", readyTimeout: 15m}
     pvc: {storageClass: "", namespace: "", size: 32Gi}
   mount: {socket: /var/lib/stashyard/git/mountd.sock, root: /var/lib/stashyard/git/mnt, idle: 30m, max: 2000}
   ssh: {port: 7999, proxyProtocol: false, maxSessions: 500}
@@ -1317,6 +1360,11 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
      - `test/live` jobs gated on credentials, like `internal/azuretest`: create, resize, snapshot and delete; least
        privilege checked by running with exactly the documented role and policy;
      - mounts on two VMs or nodes;
+     - EFS: a repository created with mount targets in two zones, mounted from a node in each, and a create retried
+       after a failure at each step (the file system, the policy, each mount target) ending with one file system and
+       one mount target per zone; `FileSystemLimitExceeded` and a full subnet simulated and reported; deletion
+       leaving no mount target, network interface or file system;
+     - EFS: an AWS Backup recovery point restored to a new file system with `admin git restore`, and `git fsck` clean;
      - a mountd restart and a mountd kill on a node with clones running over TLS mounts (EFS and AZNFS), which resume
        without errors;
      - a reconcile test with an orphan share;
@@ -1369,10 +1417,12 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - Stashyard becomes a Git host. Its image gains a git binary and glibc. Its install gains a privileged mount helper on
   every host, a second load-balancer port, and cloud permissions to create storage. Installs that do not enable Git
   keep none of that: the helper, the port and the permissions are only needed with `git.enabled`.
-- With Azure standalone shares, every repository is a separate cloud resource with its own quota and bill, which is
-  the owner's aim (decision 1); cost and resource quotas grow with the number of repositories, not with their size.
-  That does not hold for EFS access points or nfs.csi PVCs, which are directories of a shared volume with no quota of
-  their own (see [Owner decisions pending](#owner-decisions-pending), items 1 and 2).
+- With Azure standalone shares and EFS, every repository is a separate cloud resource with its own bill and backups,
+  which is the owner's aim (decision 1). Azure enforces its quota; on EFS the quota is Stashyard's own check, because
+  EFS has no size limit. Resource quotas (shares, file systems, mount targets, network interfaces) grow with the
+  number of repositories, not with their size. On Azure the cost does too, through the 32 GiB minimum; EFS has no
+  minimum. nfs.csi PVCs are directories of a shared volume with no quota of their own (see
+  [Owner decisions pending](#owner-decisions-pending), item 2).
 - Correctness rests on three layers:
   - NFSv4.1's atomic create and rename, with `lookupcache=positive`;
   - Git's lockfiles and expected old values;
@@ -1388,9 +1438,19 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
   3,000 IOPS and 100 MiB/s each. A thousand small repositories cost a thousand such minimums, which is far more than one
   share holding them all. Classic shares avoid neither the minimum (provisioned v1: 100 GiB) nor the account limits
   (50 shares per provisioned v2 account). The docs will give a cost example. This is recorded, not changed.
-- **No quota in EFS (decision 1).** Per-repository quota on EFS is Stashyard's own, checked between pushes, so a single
-  push can overshoot it. Billing per repository on EFS is also not native: there is one file system bill, split by
-  Stashyard's size reports. Snapshots on EFS are per file system.
+- **No storage-enforced quota on EFS (decision 1).** EFS file systems have no size limit, so the per-repository quota
+  is Stashyard's check in `pre-receive`, not a limit the storage enforces. Anything writing outside a push (a repack,
+  an admin on the host) is not stopped, and a bug in the check is not caught by storage.
+- **EFS scale: 1,000 file systems per account and region** by default. One repository is one file system, so the
+  quota must be raised before the thousandth repository; the portal warns at 80 % (from `DescribeFileSystems`).
+- **EFS scale: mount targets and network interfaces.** Each repository has one mount target per zone, each an EC2
+  network interface with its own IP address. The 1,400 mount targets per VPC cannot be raised, so a VPC holds at most
+  466 repositories with mount targets in three zones, 700 in two and 1,400 in one. Mount-target subnets need one free
+  address per repository (a `/24` holds about 250), and the network-interface quota (5,000 per zone by default)
+  counts them too. The install docs require dedicated, large mount-target subnets, and the portal shows the use of
+  each limit. Fewer zones trade capacity for cross-zone transfer cost and zone failure. Beyond that, a cluster needs
+  another VPC or account; EFS Endpoints might remove the need for mount targets
+  (see [Open questions](#open-questions)).
 - **PVC provider limited to NFS-backed volumes (decision 2).** Pods cannot gain volumes at run time. Without calling
   CSI drivers directly, only NFS-backed PVs can be mounted by the helper.
 - **Privileged helper and hostPath.** Clusters that enforce the Baseline or Restricted Pod Security Standard on the
@@ -1439,6 +1499,9 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 
 - **One shared volume with a directory per repository.** This is simpler, cheaper, and one mount per node. It was
   rejected by decision 1 (per-repository quota, billing and isolation) and decision 2 (no NFS-directory provider).
+- **EFS access points on one file system, one per repository.** Cheaper to create and limited only by 10,000 access
+  points per file system, but an access point is a directory with a POSIX identity: it has no quota, bill or backup of
+  its own, so it does not meet decision 1. The owner chose a file system per repository (2026-12-16).
 - **Mounting from inside the Stashyard process** with a userspace NFS client. Git needs a kernel file system, so only
   go-git could use it, and go-git was rejected. A privileged Stashyard container was rejected as well: it would give the
   whole server root-level mount rights.
@@ -1479,10 +1542,21 @@ for a later phase. Each is settled in the phase named.
    `write` and `delete`, and the same under `fileShares/fileShareSnapshots`) are not in Azure's published
    permissions list. They are taken from `az provider operation show --namespace Microsoft.FileShares` when phase 4
    starts, and the custom role is tested by running with exactly it.
-2. **AWS Backup item-level restore limits** (phase 4). Item-level restore of a directory is documented, but the page
-   gives both "up to five" and "up to 10" items, and it restores into a new directory, never in place. A repository
-   restore on EFS therefore copies back from the restore directory under the repository lock, or uses the bundle
-   export.
+2. **EFS details to confirm in phase 4.**
+   - The root directory of a new EFS file system is assumed to be owned by root with mode `0755`, like an Azure
+     share's; mountd checks rather than assumes.
+   - The `mounttargetip` option of `amazon-efs-utils` is assumed to work together with `tls` and `iam`.
+   - `PutFileSystemPolicy` has a lockout safety check; whether a policy granting access only to mountd's role, not to
+     the calling role, needs `BypassPolicyLockoutSafetyCheck` was not checked.
+   - Whether `ec2:CreateNetworkInterface` can be scoped to the configured subnets and security group for EFS's
+     requester-managed interfaces; until tested, the policy scopes it as tightly as the test allows.
+   - Whether `Backup: true` needs anything beyond `CreateFileSystem` (for example AWS Backup's service-linked role)
+     in a fresh account.
+   - EFS Endpoints (`CreateMountSession`, `elasticfilesystem:AccessedViaRegionalEndpoint`) let clients connect
+     without a mount target, from outside the VPC. Whether they could replace mount targets inside the VPC, and so
+     lift the 1,400 limit, was not read.
+   - AWS Backup's console allows five items per item-level restore and its API more; Stashyard uses full restores
+     to a new file system, so this does not matter.
 3. **Capacity enforcement by `nfs.csi.k8s.io`** (phase 2a). Its docs do not mention it; it is assumed not to enforce
    capacity (Azure Files CSI does; EFS CSI documents that it does not). Also the exact PV attributes mountd reads for
    each driver.
