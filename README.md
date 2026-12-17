@@ -326,6 +326,7 @@ The documentation site, <https://infinitedepo.github.io/stashyard/>, is built fr
     - [0018. Cross-site replication: a pull feed from a single home per repository](docs/adr/0018-cross-site-replication.md)
     - [0019. SCIM provisioning bound to a sign-in provider](docs/adr/0019-scim-provisioning.md)
     - [0020. An Artifactory-compatible API subset under /artifactory](docs/adr/0020-artifactory-api.md)
+    - [0021. Git server with pull requests (Bitbucket DC compatible) and MCP for every repository type](docs/adr/0021-git-server.md)
     - [Template for new records](docs/adr/0000-template.md)
 
 For AI assistants and other tools, the site also serves [`llms.txt`](https://infinitedepo.github.io/stashyard/llms.txt)

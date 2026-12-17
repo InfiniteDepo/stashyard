@@ -185,4 +185,5 @@ nav:
           - adr/0018-cross-site-replication.md
           - adr/0019-scim-provisioning.md
           - adr/0020-artifactory-api.md
+          - adr/0021-git-server.md
           - adr/0000-template.md

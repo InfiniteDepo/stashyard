@@ -1,0 +1,1240 @@
+---
+title: "0021. Git server with pull requests (Bitbucket DC compatible) and MCP for every repository type"
+description: "ADR 0021: Stashyard as a Git server with pull requests, a Bitbucket DC compatible API and one NFS share per repository, plus MCP for every repository type."
+---
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# 0021. Git server with pull requests (Bitbucket DC compatible) and MCP for every repository type
+
+- Status: proposed
+- Date: 2026-12-16
+
+## Context
+
+Issue #118 makes Stashyard a Git server with pull requests, to replace Bitbucket Data Center. People and AI clients
+push and pull code, create branches, open and review pull requests, view diffs, add reviewers, comment, approve and
+merge. The same issue adds a Model Context Protocol (MCP) server for every repository type. The owner's sixteen
+decisions in #118 are fixed. This record settles how to build them; where research found a decision risky, the risk
+is recorded under [Risks](#risks), and the decision is not changed. A later comment on #118 limits version 1 to
+**local Git repositories**: remote (caching) and virtual Git repositories and push mirroring are
+[future work](#future-work).
+
+The decisions, in short:
+
+1. One share per repository, created at run time (per-repository quota, billing and isolation).
+2. Providers at launch: Azure Files (NFS), AWS EFS and Kubernetes PVCs (a ReadWriteMany StorageClass). No local
+   directory or plain NFS-directory provider.
+3. A PostgreSQL lock per repository serializes pushes, merges and ref updates across nodes. Reads run anywhere.
+4. Backups: storage-native snapshots, plus a scheduled git bundle and pull-request export into an artifact repository.
+5. HTTPS and SSH in v1: an SSH port, user SSH keys, host keys shared across nodes, and TCP passthrough at the load
+   balancer.
+6. Bitbucket-style projects with keys (`ENG/api`), with permissions at project and repository level.
+7. Stashyard's users, groups, LDAP, SSO and API keys. An API key is the HTTPS git password. SSH keys live on the user
+   profile. One audit log.
+8. Merge strategies: merge commit, squash, fast-forward only, and rebase and merge. Each repository has an allowed
+   set and a default.
+9. Merge checks: minimum approvals, green builds, no "needs work", and resolved tasks, all available per repository.
+   A rules file in the repository adds merge and code-owner rules, like DevSensei's `devsensei.yaml` for Bitbucket.
+10. That file is `.stashyard/rules.yaml`, in Stashyard's own format inspired by DevSensei, with an importer from
+    `devsensei.yaml`.
+11. `main` is protected by default: no force-push, no deletion, and changes only through a merged pull request.
+    Admins can relax this. `rules.yaml` adds rules for other branches.
+12. A subset of the Bitbucket Server/DC REST API 1.0: projects, repositories, branches, pull requests, diffs,
+    comments, tasks, reviewers, approve and needs-work, merge, and build status.
+13. A native Go MCP server for all repository types (packages, images and Git), speaking the current MCP spec over
+    streamable HTTP, with the same authentication, permissions and HA.
+14. Bot service accounts with a bot badge. Rules can require a human approval on `main` and forbid bots approving
+    their own pull requests.
+15. Webhooks for push and pull-request events through the existing webhook system are in v1. Forks, mirroring and a
+    built-in CI runner are out of v1.
+16. A full Bitbucket DC importer in v1: repositories, branches, tags, pull requests, comments, approvals and
+    permissions.
+
+What Stashyard has today, and what this design builds on:
+
+- **Stateless nodes** behind a load balancer without sticky sessions, PostgreSQL as the only source of truth (ADR
+  0004), session-level advisory locks with fencing ([High availability](../ha.md)), and jobs claimed with
+  `FOR UPDATE SKIP LOCKED` under a lease (ADR 0006).
+- **Identity** (ADR 0011). Users have `kind` `user` or `service`. Groups come from SSO, SCIM or LDAP. `sy_` API keys
+  can be scoped to repository names or patterns and to read-only, and they work as the password of HTTP Basic. The
+  audit log is `audit_log`.
+- **Webhooks** (migration 0014): a transactional outbox (`webhook_deliveries`) with signed deliveries. A webhook
+  belongs to a row in `repositories` or is global.
+- **Secrets** are sealed in the database with the envelope-encrypted secret box (`internal/secret`).
+- **The image** is `gcr.io/distroless/static-debian12:nonroot`. It has no shell and no libc, and it runs as a
+  non-root user. Trivy is copied in as a static binary (ADR 0015).
+- **The Artifactory API** (ADR 0020) set the pattern for a compatibility surface: a gate that is off by default, an
+  endpoint list kept exact, golden JSON written from public docs, and real clients in CI.
+
+Package repositories (`repositories`, names `^[a-z0-9][a-z0-9._-]{0,63}$`, global namespace) and Git repositories
+(namespaced by project key) are different things. Git repositories get their own tables and do not appear in
+`repositories`.
+
+## Decision
+
+### Scope of version 1
+
+- **In:**
+  - Local Git repositories in projects, over HTTPS and SSH.
+  - Pull requests with reviews, comments, tasks, build statuses, merge checks and four merge strategies.
+  - Branch protection and `.stashyard/rules.yaml`.
+  - The Bitbucket REST subset below.
+  - MCP for every repository type.
+  - Push and pull-request webhooks.
+  - Snapshots and bundle exports.
+  - The Bitbucket DC importer.
+- **Out:**
+  - Forks and personal repositories (`~user`).
+  - Mirroring of any kind.
+  - Remote and virtual Git repositories.
+  - A CI runner.
+  - Code search across repositories. Repository-scoped `git grep` is in.
+  - Git LFS inside Git repositories. The existing `gitlfs` format already serves LFS objects, and repositories point
+    `lfs.url` at it, as today.
+  - Commit signing by the server. Signatures in pushed commits are kept and shown.
+- **The feature gate.** `git.enabled` is off by default, as `artifactory.enabled` is (ADR 0020). When it is off,
+  nothing below is routed and the SSH listener is not opened. It is node configuration, because it changes routing
+  and opens a port.
+
+### Projects, repositories and permissions
+
+- **Projects.** A project has a key that matches `^[A-Z][A-Z0-9_]{0,127}$`, as Bitbucket's does, plus a name and a
+  description.
+- **Repositories.** A repository has a slug that matches `^[a-z0-9][a-z0-9._-]{0,127}$`, unique within its project.
+  Its name is free text. Clone URLs are case-insensitive on the key, as in Bitbucket:
+  - `https://<host>/scm/<key>/<slug>.git`
+  - `ssh://git@<host>:7999/<key>/<slug>.git`
+- **Permissions** are Bitbucket's levels, granted to users and groups:
+  - project `PROJECT_READ`, `PROJECT_WRITE` and `PROJECT_ADMIN`;
+  - repository `REPO_READ`, `REPO_WRITE` and `REPO_ADMIN`;
+  - a global `PROJECT_CREATE`.
+
+  A repository grant adds to its project's grant and never takes it away. Stashyard admins can do everything.
+  Anonymous read is a per-project and per-repository flag, off by default. These are their own tables, not permission
+  targets: permission targets match repository names and paths, while Bitbucket permissions are per object, and the
+  importer and the REST API both need Bitbucket's shape.
+- **Key scopes.** An API key's `repositories` scope accepts `git:<KEY>/<slug>` and `git:<KEY>/*` patterns, next to
+  package repository names. `read_only` keys can fetch but never push, comment or approve.
+- **Hidden equals missing**, as under `/artifactory`. A repository the caller cannot read answers like one that does
+  not exist:
+  - `404` over HTTPS (`401` with `WWW-Authenticate` for anonymous callers, so git asks for credentials);
+  - "repository not found" over SSH.
+
+### Storage: one share per repository
+
+Each repository lives on its own share. A provider interface (`gitstore.Provider`: `Create`, `Resize`, `Snapshot`,
+`DeleteSnapshot`, `Delete`, `Describe`, `MountSource`) hides the three providers. One provider is configured per
+cluster (`git.storage.provider`). Every share is tagged or labelled with the cluster id and the repository id, so
+orphans can be found.
+
+| | Azure Files (NFS) | AWS EFS | Kubernetes PVC |
+| --- | --- | --- | --- |
+| Per-repository object | A file share. The default is `Microsoft.FileShares/fileShares` (standalone). Classic `Microsoft.Storage/storageAccounts/fileServices/shares` is an option. | An access point on one EFS file system, whose root directory is `/stashyard/<repo-id>` | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass |
+| API | ARM `PUT/PATCH/DELETE .../providers/Microsoft.FileShares/fileShares/{name}?api-version=2026-09-01`, body `protocol: NFS`, `provisionedStorageGiB`, `provisionedIOPerSec`, `provisionedThroughputMiBPerSec`, `nfsProtocolProperties.rootSquash`, `.encryptionInTransitRequired`, `publicNetworkAccess`, `publicAccessProperties.allowedSubnets` ([create or update](https://learn.microsoft.com/en-us/rest/api/fileshares/file-shares/create-or-update)). Classic: `PUT .../storageAccounts/{account}/fileServices/default/shares/{share}?api-version=2026-09-01`, with `enabledProtocols: NFS`, `shareQuota` (GiB), `rootSquash`; `$expand=snapshots` lists snapshots ([create](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/create)) | `CreateAccessPoint` (`FileSystemId`, `PosixUser`, `RootDirectory.Path` and `CreationInfo`, `Tags`, `ClientToken`), `DescribeAccessPoints`, `DeleteAccessPoint` (`aws-sdk-go-v2/service/efs`) | `create`, `get`, `watch` and `delete` of `persistentvolumeclaims`. `get` of the bound `persistentvolumes`. `create`, `get` and `delete` of `volumesnapshots` (`snapshot.storage.k8s.io/v1`) |
+| Least privilege | A custom role scoped to the resource group, with `Microsoft.FileShares/fileShares/read`, `write` and `delete` and the snapshot actions (exact strings unverified; see [Open questions](#open-questions)). For classic shares, scoped to one storage account: `Microsoft.Storage/storageAccounts/fileServices/shares/read`, `.../write` and `.../delete`, plus `Microsoft.Storage/storageAccounts/fileServices/read` ([permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage)). Workload identity, as for Blob and Key Vault today | `elasticfilesystem:CreateAccessPoint` on the one file-system ARN, with `aws:RequestTag/stashyard-cluster` required; `elasticfilesystem:TagResource` (needed when tagging on create), conditioned on `elasticfilesystem:CreateAction=CreateAccessPoint`; `elasticfilesystem:DeleteAccessPoint` with `aws:ResourceTag/stashyard-cluster`; `DescribeAccessPoints`, `DescribeFileSystems` and `DescribeMountTargets`. For mounting (the mount helper's role): `elasticfilesystem:ClientMount` and `ClientWrite`, conditioned on `elasticfilesystem:AccessPointArn` ([actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticfilesystem.html)). No `ClientRootAccess` | A namespaced Role: `persistentvolumeclaims` create, get, list, watch and delete; `volumesnapshots` create, get, list and delete. A ClusterRole: `persistentvolumes` get. Nothing else |
+| Quota | Provisioned size (`provisionedStorageGiB`, or `shareQuota` for classic), enforced by Azure. Growing it is a `PATCH` | **None in EFS.** Stashyard enforces the quota itself (below) | `resources.requests.storage`, enforced only if the CSI driver enforces it (Azure Files CSI does; `nfs.csi.k8s.io` and EFS CSI do not, as far as their docs say). Growing it needs `allowVolumeExpansion` |
+| Limits | `Microsoft.FileShares`: 10,000 shares per subscription per region; at least 32 GiB, 3,000 IOPS and 100 MiB/s each; 200 snapshots per share. Classic: 50 shares per provisioned v2 account, 1,024 per provisioned v1 account (100 GiB minimum) ([scale targets](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-scale-targets)) | 10,000 access points per file system and 1,000 file systems per account and region, both raisable; 25,000 connections per file system ([quotas](https://docs.aws.amazon.com/efs/latest/ug/limits.html)) | Those of the StorageClass, plus `ResourceQuota` (`requests.storage`, `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/requests.storage`) |
+| Snapshots | `Microsoft.FileShares`: `PUT .../fileShares/{name}/fileShareSnapshots/{snapshot}` (asynchronous, `202`; [snapshot API](https://learn.microsoft.com/en-us/rest/api/fileshares/file-share-snapshot/create-or-update)). Classic: `PUT` of the share with `$expand=snapshots`, deleted with the `x-ms-snapshot` header. 200 per share; the share must have been mounted once before its first snapshot | AWS Backup of the whole file system, with item-level restore of a directory into a new `aws-backup-restore_<time>` directory, never in place ([restore](https://docs.aws.amazon.com/aws-backup/latest/devguide/restoring-efs.html)). No per-access-point snapshot | `VolumeSnapshot`, if the CSI driver supports it |
+| Network | A private endpoint, or a service endpoint with `allowedSubnets`. NFS has no user authentication: network rules are the access control ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)) | Mount targets in the nodes' VPC, with a security group allowing TCP 2049 from the nodes only | The cluster network |
+
+- **Go SDKs.** `sdk/resourcemanager/fileshares/armfileshares` (v0.1.0, pre-1.0) and
+  `sdk/resourcemanager/storage/armstorage/v4` (v4.3.0) for Azure, `aws-sdk-go-v2/service/efs` (v1.55.1) for AWS, and
+  `k8s.io/client-go` for Kubernetes.
+- **Azure uses standalone `Microsoft.FileShares` shares by default.** A classic provisioned v2 storage account holds
+  only 50 shares, so classic shares would need Stashyard to create storage accounts too, which needs a much wider role.
+  Standalone shares need no storage account and allow 10,000 shares per subscription and region.
+  - **Cost is the price.** Every share is provisioned and billed at 32 GiB, 3,000 IOPS and 100 MiB/s at least,
+    whether it is used or not (see [Risks](#risks)).
+  - `git.storage.azure.defaults` sets the provisioned values for new repositories, and an admin can change them per
+    repository. Encryption in transit is required (`encryptionInTransitRequired: Enabled`), which needs the AZNFS mount
+    helper (below).
+- **AWS uses access points on one file system** that the operator creates, with its mount targets, backups and
+  throughput mode. An access point per repository gives a separate root directory and a fixed POSIX identity
+  (uid/gid 65532, the image's `nonroot`). A file system per repository would hit the 1,000 file-system quota and need
+  `CreateFileSystem`, `CreateMountTarget` and EC2 network permissions. Mounting an access point needs the EFS mount
+  helper with `tls` ([access points](https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html)).
+- **Kubernetes creates one PVC per repository** in the release namespace, named `stashyard-git-<repo-id>`, labelled,
+  with an owner annotation. See below for how a node reaches its data.
+- **Quota.** Every repository has `quota_bytes`. Where the provider does not enforce it (EFS, and PVCs on drivers that
+  do not), Stashyard does:
+  - The size is the sum of pack and loose object sizes, read after every push and maintenance run
+    (`git count-objects -v`).
+  - The `pre-receive` step refuses a push once the repository is over its quota, with a message naming the quota.
+  - A push that would cross the quota is not refused, because its size is not known until it is received.
+  - Where the provider enforces quota, a write that hits it fails in Git with `ENOSPC`, and Stashyard reports
+    "repository storage is full" rather than Git's error.
+- **Credentials** are ambient: workload identity on AKS, IRSA or EKS Pod Identity on EKS, the pod's service account on
+  Kubernetes, and the instance or managed identity on VMs. No long-lived key is stored. Startup validation checks the
+  permissions once, with a describe call, and logs what is missing.
+
+**Provisioning lifecycle and failures.** Creating a repository is asynchronous:
+
+1. `POST` inserts the repository in `provisioning` state, with a `git.provision` job, in one transaction, and answers
+   `201` with `"state": "provisioning"`. The Bitbucket API answers the same, and clients that poll the repository see
+   `AVAILABLE` once ready (Bitbucket's `INITIALISING`/`AVAILABLE` states).
+2. The job (ADR 0006: any node, lease, retries) creates the share with an idempotency key:
+   - Azure: the share name `sy-<cluster>-<repo-id>` itself;
+   - EFS: `ClientToken` = repository id;
+   - Kubernetes: the PVC name.
+
+   It waits for the share to be ready, mounts it, and runs `git init --bare` with the repository's configuration.
+   The repository then becomes `ready`.
+3. Failures:
+   - A quota error, a permission error, or an invalid configuration (`4xx` from the cloud) fails the job at once. The
+     repository becomes `failed`, with the provider's message (secrets removed), shown in the portal and the API.
+   - A throttled or `5xx` answer is retried with backoff: 5 attempts over about 15 minutes, then `failed`.
+   - An admin can retry a failed repository, or delete it.
+   - Deleting a repository in `failed` or `provisioning` state deletes whatever share exists for it.
+4. A `git.storage.reconcile` job runs hourly on one node. It lists the shares tagged with the cluster id and compares
+   them with the database:
+   - a share with no repository is deleted after 24 hours;
+   - a repository whose share is gone is marked `failed`;
+   - both are reported as metrics (`stashyard_git_storage_orphans`, `stashyard_git_storage_missing`).
+5. Deletion moves the repository to `deleting`, unmounts it on every node (below), deletes the share and then deletes
+   the row. A soft-delete grace period (`git.deleteGrace`, 7 days) keeps the share, renamed in the database only, so
+   an admin can restore it.
+
+### Mounting on every node
+
+The image cannot run `mount`: it has no shell, no `mount.nfs`, and no `CAP_SYS_ADMIN`. A running Kubernetes pod also
+cannot gain new volumes, because a pod's volumes are fixed when it is created. A repository created at run time must
+still be readable on every node without a restart. So mounts are made by a small helper on each host, and Stashyard
+sees them through a shared directory.
+
+- **`stashyard-mountd`** is a separate, privileged process:
+  - On Kubernetes, a DaemonSet in the release's namespace, with `privileged: true`.
+  - On VMs, a root systemd unit.
+
+  It ships in its own image (`stashyard-mountd`), based on Debian slim, with `nfs-common`, the AZNFS helper (Azure
+  encryption in transit) and `amazon-efs-utils` (EFS TLS and access points). It is not distroless, because these
+  helpers need a shell and stunnel or efs-proxy. It is built from this repository, with the same Go code for its
+  control loop.
+- **Mount propagation.** mountd mounts each share at `/var/lib/stashyard/git/mnt/<repo-id>` on the host, through a
+  hostPath with `mountPropagation: Bidirectional`. Stashyard pods mount the same hostPath read-write with
+  `mountPropagation: HostToContainer`, so a mount made after the pod started appears inside it. On VMs, both run on
+  the host, and nothing extra is needed.
+- **Mounts are made on demand and kept warm.**
+  1. When a node first needs a repository, Stashyard asks mountd over a Unix socket in the shared directory:
+     `Mount(repo-id, source, options)`. The source comes from the database: the share's host and export, the EFS
+     file system and access point, or the PV's NFS source.
+  2. mountd mounts it, checks that the mount point holds the repository's marker file (`.stashyard-repo`, containing
+     the repository id), and answers.
+  3. Mounts unused for `git.mount.idle` (30 minutes) are unmounted.
+  4. At most `git.mount.max` (2,000) are kept per node; beyond that, the least recently used idle mount goes first.
+  5. When a repository is deleted, a `NOTIFY` tells every node to unmount it.
+  6. A mountd restart re-reads `/proc/self/mountinfo` and keeps existing mounts.
+- **The PVC provider resolves the PV's NFS source.** Kubernetes has no API to mount a PVC into a running pod.
+  mountd reads the bound PV and mounts its backend directly:
+  - in-tree `nfs`;
+  - `nfs.csi.k8s.io` (`server`, `share` and subdirectory);
+  - `file.csi.azure.com` with `protocol: nfs`;
+  - `efs.csi.aws.com` (file system and access point).
+
+  A PV of any other driver (CephFS, Longhorn and others) fails provisioning with "StorageClass `<name>` is not
+  NFS-backed; Stashyard cannot mount it at run time". Calling a CSI node plugin's `NodePublishVolume` directly would
+  cover every driver, but it competes with kubelet for the same volumes. It is listed under
+  [Open questions](#open-questions), not built.
+- **Mount options**, all NFSv4.1:
+  - Azure: `vers=4,minorversion=1,sec=sys,nconnect=4,rsize=1048576,wsize=1048576`, through the AZNFS helper when
+    encryption in transit is required. `nconnect` is the same on every mount, because Azure does not support
+    different `nconnect` values for shares behind one endpoint, and AZNFS cannot mix TLS and plain mounts to one
+    server address ([mount NFS](https://learn.microsoft.com/en-us/azure/storage/files/storage-files-how-to-mount-nfs-shares)).
+  - EFS: `-t efs -o tls,iam,accesspoint=<fsap>` through the mount helper; underneath, the helper uses `nfsvers=4.1`,
+    `rsize=1048576`, `wsize=1048576`, `hard`, `timeo=600`, `retrans=2` and `noresvport`.
+  - PVC sources: `vers=4.1,hard,timeo=600,retrans=2,noresvport`.
+
+  Every mount adds `lookupcache=positive` (see below). `hard` is required: `soft` mounts can turn a slow server into a
+  silently short write.
+- **Failure modes.**
+  - **A mount fails** (network, permission, server). The request answers `503 Service Unavailable` with
+    `Retry-After: 10` over HTTPS, or the SSH session exits with "repository temporarily unavailable on this node".
+    mountd retries with backoff, and the node's `/readyz` stays true, because one repository's mount is not the
+    node's health. `stashyard_git_mount_failures_total{reason}` counts failures. An alert rule in the Helm chart fires
+    when the same repository fails on every node for 5 minutes.
+  - **A mount hangs** (a `hard` mount to a server that stopped answering). Processes touching it block in the kernel,
+    and no timeout frees them. So every Git process for a repository first does a `stat` of the marker file on a
+    separate goroutine with a 5-second deadline. If that fails, the repository is marked unavailable on the node for
+    60 seconds, and requests fail fast instead of piling up. Git processes already blocked stay blocked until the
+    server answers. The concurrency limit below bounds how many there can be.
+  - **mountd is down.** Existing mounts keep working, because mounts belong to the host kernel, not to mountd. New
+    mounts fail as above until it restarts.
+  - **Pod Security.** The DaemonSet needs a namespace that allows `privileged`, and Stashyard pods need hostPath, which
+    the Baseline Pod Security Standard forbids. The Helm chart labels its namespace for that and documents it (see
+    [Risks](#risks)).
+
+### Git on NFS
+
+**Git's own safety on NFS.**
+
+- Git writes objects and packs to temporary files and renames them into place. It takes ref locks and other locks by
+  creating `<name>.lock` with `O_CREAT|O_EXCL`, which NFSv4 implements atomically at the server, and commits them with
+  `rename`, which is also atomic at the server.
+- Close-to-open consistency means that a file renamed into place and opened afterwards on another node shows its full
+  content.
+- The weak spots are client caches: a negative directory-entry cache can hide a new loose object or ref from another
+  node for up to the attribute-cache timeout. `lookupcache=positive` turns off negative lookup caching, at some cost
+  in `LOOKUP` calls. Bitbucket Data Center recommends `lookupcache=pos` for its NFS shared home
+  ([cluster setup](https://confluence.atlassian.com/bitbucketserver/set-up-a-bitbucket-data-center-cluster-996641208.html)),
+  and GitLab's NFS page says negative cache results cause problems with Git
+  ([NFS](https://docs.gitlab.com/administration/nfs/)).
+
+**Repository configuration**, written at `git init` and enforced at every start:
+
+- `core.fsync=objects,reference,derived-metadata`, `core.fsyncMethod=fsync`. Git's default fsyncs only packs, and
+  references are not fsynced unless `reference` is listed. These settings exist since Git 2.36
+  ([git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsync)). `batch` is not used:
+  Git documents it as safe only on some local file systems, not NFS.
+- `receive.fsckObjects=true`, `transfer.unpackLimit=1` (every push is kept as a pack, never exploded into many small
+  NFS files), `core.logAllRefUpdates=true`, `gc.auto=0` (maintenance is scheduled, below) and
+  `repack.writeBitmaps=true`.
+- `core.hooksPath` points at the hooks directory below. `receive.denyDeletes` and `receive.denyNonFastForwards` are
+  not set: branch protection is decided in the hooks, per branch.
+- The ref backend stays `files`. Reftable (Git 2.45) would make updates to many refs atomic and cheaper, but it is
+  newer on NFS. `git refs migrate` can switch later (see [Open questions](#open-questions)).
+
+**The per-repository PostgreSQL lock.**
+
+- **The lock.** A session-level advisory lock on a dedicated connection, keyed by `hashtextextended('git:' ||
+  repo_id, 0)`. It is taken only on a writable server, with fencing, as described in [High availability](../ha.md).
+  Pushes, merges, ref updates through the API, branch and tag deletion, and maintenance take it. Fetches, clones,
+  diffs and reads never do.
+- **Pushes** take it at the start of the hook phase, not for the whole push:
+  1. `git receive-pack` receives the pack into its quarantine directory (`GIT_QUARANTINE_PATH`) without the lock.
+     A slow upload never blocks others.
+  2. Git then runs the `pre-receive` hook before it migrates the objects.
+  3. The hook is the Stashyard binary itself. It calls back to its parent Stashyard process over a Unix socket, with a
+     per-invocation token passed in the environment.
+  4. The parent takes the repository lock (waiting at most `git.lockTimeout`, 30 s; otherwise the push is refused
+     with "repository busy, try again"), checks permissions, branch protection and quota, and answers.
+  5. The `reference-transaction` hook (Git 2.28) runs in its `prepared` state with the lock held. It checks again
+     with the final list of ref updates, and can still abort.
+  6. In its `committed` state it records the ref changes in PostgreSQL (`git_ref_changes`), together with the
+     webhook outbox rows and the audit entry, in one transaction.
+  7. The lock is released when `receive-pack` exits.
+- **Merges and API ref updates** run under the lock from start to end. They run `git update-ref` with the expected
+  old value, so Git itself refuses a stale update.
+- **Git's lockfiles remain the last line of defence.** If a node lost its lock (its database session ended) while
+  Git was updating refs, and another node took the lock, the second writer fails on `<ref>.lock` or on the
+  old-value check. It cannot overwrite the first writer's work. The PostgreSQL lock adds what lockfiles cannot:
+  - checks evaluated against a stable state;
+  - one writer across many refs;
+  - maintenance excluded while a push runs.
+- **Stale lockfiles.** A node that dies during a ref update leaves a `.lock` file behind, and every later push fails
+  on it. Each locked operation sets `git_repositories.dirty_since` before touching the repository and clears it after.
+  A lock holder that finds `dirty_since` set, from a session that no longer exists, removes `*.lock` files under
+  `refs/`, `packed-refs.lock` and `config.lock` that are older than the previous holder's start, then clears the flag.
+  This is safe because no one else may write while the lock is held.
+- **Drift.** If the database transaction in the `committed` state fails after Git has already moved the refs, the
+  ref changes stay in Git, which is the truth for refs. `git.refs.reconcile` (after every locked operation that failed
+  to record, and hourly) compares the repository's refs with the last recorded state. It writes the missing
+  `git_ref_changes` rows and events, marked `"reconciled": true`.
+
+**Maintenance.**
+
+- `git.maintenance` jobs run per repository: after every 50 pushes or 24 hours, whichever comes first, and only
+  between `git.maintenance.window` hours if set. They hold the repository lock and run:
+  - `git pack-refs --all --prune`;
+  - `git repack -d --geometric=2 --write-midx --write-bitmap-index` (geometric, so a large repository is not
+    rewritten each time);
+  - `git commit-graph write --reachable --split`;
+  - and once a week, a cruft repack that collects unreachable objects with `--cruft --cruft-expiration=2.weeks.ago`.
+- **Readers on other nodes keep their packs.** `repack -d` deletes the packs it replaced, and a reader on another node
+  that has such a pack open gets `ESTALE`. NFS "silly rename" protects only readers on the same client. So
+  maintenance first hard-links each pack it is about to replace (`.pack`, `.idx`, `.rev`, `.bitmap`) into
+  `objects/pack/.stashyard-retired/<time>/`, then repacks. Git treats the hard link as an ordinary file, and readers
+  that resolved the old path keep reading through the NFS file handle, whose inode lives on. The retired links are
+  deleted after `git.maintenance.packGrace` (1 hour), the longest expected clone. This is an implementation detail to
+  verify in phase 2's NFS tests: if `ESTALE` still appears, maintenance uses `repack` without `-d` and deletes the
+  replaced packs after the grace period instead.
+- `git fsck --connectivity-only` runs monthly and after a dirty-lock recovery. Failures are reported, never repaired
+  automatically.
+
+**Performance budget** (targets to measure in phase 2 on each provider, not promises):
+
+| Operation | Target, p95 |
+| --- | --- |
+| No-op fetch, protocol v2, repository with 10,000 refs | under 300 ms |
+| Push of one small commit, including hooks, the lock, fsync and the database record | under 1.5 s |
+| Clone of a 1 GiB repository with bitmaps | bounded by share throughput, at least 50 MiB/s on Azure SSD at 100 MiB/s provisioned |
+| Pull-request diff of up to 1,000 changed files | under 2 s, larger diffs are truncated (below) |
+| Server-side merge check (`merge-tree --write-tree`) | under 2 s for 10,000 changed files |
+
+- **Concurrency.** Per node, `git.maxConcurrentPacks` (default the number of CPUs × 2) bounds concurrent
+  `upload-pack`/`pack-objects` processes, and a queue waits at most 30 s before answering `503`. `uploadpack.allowFilter`
+  (partial clone) and protocol v2 are on.
+- **Limits.**
+  - Diffs are cut at `git.diff.maxLines` (10,000) and `git.diff.maxFiles` (1,000) per page, with a truncation marker.
+  - A file larger than `git.maxBrowseSize` (5 MiB) is shown as "too large" and served raw only.
+  - A single push is limited to `git.maxPushSize` (5 GiB) and a single object to `git.maxObjectSize` (100 MiB,
+    through `receive.maxInputSize` and a pre-receive check). Larger files belong in Git LFS.
+
+### How Git is run
+
+- **The `git` program.** The image ships a git binary built from pinned source: the current Git 2.x release when
+  phase 2 lands (2.56.1 today, at least 2.53); the tarball's sha256 is checked in the Dockerfile. It is built with
+  `NO_PERL`, `NO_PYTHON`, `NO_TCLTK`, `NO_GETTEXT`, `NO_CURL` and `NO_EXPAT`, so it needs neither remote helpers nor
+  the network. zlib is linked statically. Since Git 2.55 the build uses Rust by default; the build stage installs a
+  pinned Rust toolchain rather than setting `NO_RUST`, because Git 3.0 makes Rust mandatory
+  ([INSTALL](https://github.com/git/git/blob/master/INSTALL)).
+- **The base image changes** from `distroless/static-debian12` to `gcr.io/distroless/base-nossl-debian13:nonroot`,
+  which adds glibc; distroless now publishes only Debian 13 variants
+  ([distroless](https://github.com/GoogleContainerTools/distroless/blob/main/README.md)). Stashyard itself stays a static `CGO_ENABLED=0` binary. Only `git` (with its builtins `upload-pack`,
+  `receive-pack`, `pack-objects`, `merge-tree`, `replay` and so on) is copied. Its `libexec/git-core` is reduced to the
+  builtins it needs, without any shell scripts. Git invokes a shell only for aliases, shell-style hooks and configured
+  commands, none of which Stashyard uses.
+- **No `git http-backend`.** Stashyard implements the smart HTTP protocol itself and runs:
+  - `git upload-pack --stateless-rpc` and `git receive-pack --stateless-rpc` for HTTPS, with `--advertise-refs` for
+    `info/refs`;
+  - plain `upload-pack` and `receive-pack` for SSH.
+
+  Gitea and Forgejo do the same
+  ([githttp.go](https://github.com/go-gitea/gitea/blob/main/routers/web/repo/githttp.go)). `GIT_PROTOCOL` passes protocol v2 through. Running the programs directly keeps
+  authentication, the per-repository lock, timeouts, concurrency limits, metrics and request bodies in Go, instead of
+  in CGI environment variables. Every process runs with a cleared environment, `GIT_CONFIG_NOSYSTEM=1`,
+  `HOME=/nonexistent`, a context deadline, and stdout and stderr streamed, never buffered whole.
+- **Server-side operations use the git program, not a Go library.**
+  - Merges: `git merge-tree --write-tree --merge-base` (Git 2.40) computes the result in a bare repository with no
+    working tree. Conflicts come back as an exit status and a list of files.
+  - Squash: `merge-tree` then `commit-tree` with one parent.
+  - Fast-forward: `update-ref` after an ancestry check.
+  - Rebase and merge: `git replay --onto --ref-action=print` (Git 2.44, still marked experimental; since 2.53 it
+    updates refs itself unless told to print them) to rewrite the commits, then a fast-forward under the lock.
+
+  If `git replay`'s interface changes, the fallback is a `merge-tree` per commit, a cherry-pick done with
+  `commit-tree`. Diffs come from `git diff-tree` and `git diff` with `--numstat` and `-z`, files from `cat-file --batch`
+  and `ls-tree -z`.
+- **go-git is rejected** for both serving and merging. It has no three-way merge, its server side lags behind
+  protocol v2 and the fsync and lockfile behaviour above, and a second Git implementation writing to the same
+  repositories is a second set of NFS bugs.
+
+### SSH
+
+- **Built in, with `golang.org/x/crypto/ssh`** (v0.62.0), which is already a dependency. Port `git.ssh.port` defaults to 7999,
+  Bitbucket's default, so imported clone URLs keep their port.
+  - Only public-key authentication.
+  - The user is always `git`. The key identifies the Stashyard user, looked up by its SHA-256 fingerprint in
+    `ssh_keys`.
+  - Only `exec` requests for `git-upload-pack '<path>'`, `git-receive-pack '<path>'` and `git-upload-archive` are
+    accepted. No shell, no port forwarding, no agent forwarding.
+  - Accepted key types: Ed25519, ECDSA (P-256, P-384, P-521) and RSA of at least 3072 bits, signed with `rsa-sha2-256`
+    or `rsa-sha2-512` (not `ssh-rsa`/SHA-1). `x/crypto/ssh` supports all of these as host key algorithms too.
+- **OpenSSH is rejected.** It would need `sshd`, root for privilege separation, an `AuthorizedKeysCommand` helper and
+  a shell. None of these fits the image, and each would duplicate authentication.
+- **Host keys are shared by every node.** At first start, under an advisory lock, one node generates an Ed25519 key, an
+  ECDSA P-256 key and an RSA 3072 key. It stores them in `ssh_host_keys`, with the private key sealed by the secret
+  box. Every node loads the same keys, so a client sees the same host key whichever node the load balancer picks.
+  - Operators can supply their own keys, for example the keys of the Bitbucket server being replaced, through
+    `stashyard admin git host-key import`. Users' `known_hosts` then keep working after the move.
+  - Rotation: adding a key of another type is safe. Replacing a key of the same type breaks `known_hosts`.
+    `x/crypto/ssh` has no implementation of OpenSSH's `hostkeys-00@openssh.com` rotation extension, so rotation is a
+    documented manual step in v1.
+- **Load balancer.** TCP passthrough on the SSH port. TLS or HTTP proxying cannot carry SSH.
+  - `git.ssh.proxyProtocol: true` accepts the PROXY protocol v1/v2 header (`github.com/pires/go-proxyproto` v0.16.0,
+    Apache-2.0), so the audit log has the client's address,
+    and the load balancer must then send it.
+  - Idle timeouts: the server sends a `keepalive@openssh.com` global request every 30 s (`x/crypto/ssh` has no
+    built-in server keepalive), so a clone that waits on the server, for example while `pack-objects` counts
+    objects, is not cut by a load balancer idle timeout. AWS NLB drops idle TCP flows after 350 s by default
+    (configurable from 60 to 6,000 s,
+    [NLB](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html)); Azure Load
+    Balancer after 4 minutes by default (4 to 100,
+    [Azure LB](https://learn.microsoft.com/en-us/azure/load-balancer/load-balancer-tcp-reset)). The Helm chart
+    adds a `LoadBalancer` Service for port 7999 next to the HTTP one.
+  - Shutdown: `/readyz` turns false, the listener closes, and running sessions get `server.shutdownTimeout` to finish.
+  - Limits: `git.ssh.maxSessions` per node (default 500), 3 authentication attempts per connection, and a 30 s
+    handshake deadline.
+
+### Authentication, identities and audit
+
+- **HTTPS.** HTTP Basic with any username and an API key as the password (`sy_...`), or a local or LDAP password with
+  lockout, as today. Bearer API keys work too. Portal sessions work for the web UI and its API calls only, never for
+  git.
+- **SSH keys** are added on the user's profile (`/api/v1/users/me/ssh-keys`, the portal, and Bitbucket's
+  `/rest/ssh/1.0/keys`), at most 50 per user. A key belongs to exactly one user. Disabling a user disables their keys
+  immediately, through the same `NOTIFY` that drops cached users.
+- **Bots.** `users.bot` (boolean) marks service accounts used by automation and AI agents. The portal and the REST
+  API show a bot badge (Bitbucket JSON: `"type": "SERVICE"`, plus `"stashyardBot": true`). Rules can treat bot
+  approvals differently (below). Only service accounts can be bots.
+- **Audit.**
+  - Pushes (per ref: old, new, forced or not), branch and tag changes, pull-request state changes, approvals, merges,
+    permission changes, SSH key changes, rules-file changes and imports all go to `audit_log`, with
+    `details.git = {project, repo}`.
+  - Every fetch is counted in metrics. Fetches are not audited per request, because there are too many; they are
+    sampled at `git.audit.fetchSampleRate`, 0 by default.
+
+### Pull requests
+
+- **Shape.** A pull request has a per-repository number (Bitbucket's `id`), a title, a description, a source branch, a
+  target branch, an author, reviewers and participants, a state (`OPEN`, `MERGED`, `DECLINED`), a draft flag and an
+  optimistic-locking `version`. Every update must send the version, as in Bitbucket, and a stale version answers
+  `409`. Source and target are in the same repository, because v1 has no forks.
+- **PR refs.** Stashyard keeps `refs/pull-requests/<n>/from` (the source head) up to date, so CI can fetch a pull
+  request even after its branch is deleted, and the commits stay reachable after a merge or decline. Bitbucket has
+  not created `refs/pull-requests/<n>/merge` since 7.0
+  ([7.0 notes](https://confluence.atlassian.com/display/BitbucketServer/Bitbucket+Server+7.0+release+notes)), and
+  Stashyard does not either: the trial merge is kept under `refs/stashyard/pr/<n>/merge`, which is not advertised.
+- **Rescoping.** A push to the source or target branch updates the pull request in the `committed` hook transaction:
+  - a `RESCOPED` activity records the added and removed commits;
+  - with `git.pr.resetApprovalsOnChange` (per repository, default on) approvals are reset, `rules.yaml` can narrow
+    this to code owners of changed files, and "needs work" stays;
+  - the trial merge is recomputed asynchronously.
+- **Reviews.** A participant's status is `UNAPPROVED`, `APPROVED` or `NEEDS_WORK`, with the commit they reviewed. The
+  author cannot approve their own pull request.
+- **Comments.**
+  - General comments, replies, and inline comments anchored to a file and line of a diff: `path`, `line`, `lineType`
+    `ADDED`/`REMOVED`/`CONTEXT`, `fileType` `FROM`/`TO`, `fromHash` and `toHash`, `diffType`.
+  - A comment whose anchor no longer matches the latest diff is shown as outdated with its original diff, as Bitbucket
+    does.
+  - A **task** is a blocker comment: `severity: BLOCKER`, with state `OPEN` or `RESOLVED`, Bitbucket's model since
+    the `/blocker-comments` endpoints.
+  - Text is Markdown, rendered with raw HTML escaped. `@user` mentions notify, through webhooks and e-mail where
+    configured.
+- **Build statuses** are per commit and key: `SUCCESSFUL`, `FAILED`, `INPROGRESS`, `CANCELLED` and `UNKNOWN`
+  (Bitbucket 11.0's enum; the legacy `/rest/build-status/1.0` endpoint accepts only the first three), with name, URL, description, ref, build number, duration and test results. A pull request
+  shows the statuses of its source head.
+- **Merge checks**, each on or off per repository (and per branch through `rules.yaml`), all evaluated under the
+  repository lock just before a merge:
+  1. Minimum approvals: count, and optionally "from code owners" or "from humans".
+  2. Builds green: every status on the source head `SUCCESSFUL`, and at least `n`, or the named required build keys
+     (Bitbucket's required builds), present and successful.
+  3. No `NEEDS_WORK`.
+  4. All tasks resolved.
+  5. The checks `rules.yaml` adds for the target branch.
+
+  `GET .../merge` returns every vetoing check with a message, Bitbucket's `vetoes`.
+- **Merge strategies.** Each repository has an allowed set and a default among `merge-commit` (`--no-ff`), `squash`,
+  `ff-only` and `rebase-merge`. Bitbucket's strategy ids (`no-ff`, `squash`, `ff-only`, `rebase-no-ff`, `rebase-ff-only`,
+  `squash-ff-only`, `ff`) map onto them, and the unmapped ones answer `400` naming the supported set. The merge commit
+  message has a Bitbucket-like default template and can be overridden per merge. The merge is done as described under
+  [How Git is run](#how-git-is-run), then the target ref is updated with its expected old value under the lock.
+- **Branch protection.**
+  - The default branch (`main` unless set otherwise) is protected from creation:
+    - no force-push;
+    - no deletion;
+    - no direct push: changes only through a merged pull request.
+  - A `REPO_ADMIN` can relax each of these, per repository, with an audit entry and a reason. Project admins can set
+    the default for new repositories.
+  - The restrictions match Bitbucket's restriction types `read-only`, `no-deletes`, `fast-forward-only` and
+    `pull-request-only`, with exemptions for users and groups.
+  - Other branches get rules from `rules.yaml` and from admin-set restrictions (Bitbucket's branch permissions API).
+- **Draft pull requests** cannot be merged. Reviewers are not notified until the pull request is ready.
+- **Auto-merge.** Bitbucket's `auto-merge` endpoint, which merges when all checks pass, is out of v1 and answers
+  `404`. It is listed under future work.
+
+### The rules file: `.stashyard/rules.yaml`
+
+**Where and when it applies.**
+
+- The file is read from the **target branch's** head at evaluation time, never from the pull request's source. A
+  pull request cannot loosen the rules it is checked against.
+- DevSensei reads its file from the default branch. Stashyard reads the target branch, so a release branch can carry
+  its own rules. When the target branch has no file, the default branch's file applies.
+- Parsed results are cached per blob id (`git_rules_cache`).
+- A file that does not parse or validate blocks merges into that branch, with the validation errors as the veto
+  message, as DevSensei does for an invalid file. The push that introduces it is not refused, because refusing would
+  stop people fixing it.
+- Admin-set checks and default branch protection are a floor: `rules.yaml` can only add requirements, never remove
+  them.
+- A change to `.stashyard/rules.yaml` is itself a path rule: unless the file names other owners for `.stashyard/`,
+  it needs a `REPO_ADMIN`'s approval.
+
+**Schema sketch, version 1.** The JSON Schema is published at `/api/v1/git/rules-schema.json` for editors, as
+DevSensei publishes its own.
+
+```yaml
+version: 1
+
+groups:                          # named sets of users and groups, used below
+  payments: ["@alice", "@bob", "@@payments-team"]   # @user, @@group (a Stashyard group)
+
+codeOwners:                      # last matching line wins, as CODEOWNERS and DevSensei
+  - path: "**"
+    owners: ["@@platform"]
+  - path: "services/payments/**"
+    owners: ["@@payments"]
+  - path: "!services/payments/fixtures/**"          # exclusion
+
+branches:
+  - match: "main"                # glob over the target branch; "regex:" prefix for a regular expression
+    mergeStrategies: [squash, merge-commit]
+    defaultStrategy: squash
+    checks:
+      minApprovals: 2
+      codeOwnerApprovals: 1      # per owned path touched: at least one owner approves
+      requireHumanApproval: true # bot approvals do not count toward the above
+      buildsGreen: {minSuccessful: 1, required: ["ci/build", "ci/test"]}
+      noNeedsWork: true
+      tasksResolved: true
+      custom:                    # small expression language, as DevSensei's merge checks
+        - title: "Title names a Jira key"
+          check: "title ~= regex('[A-Z]+-[0-9]+.*')"
+  - match: "release/*"
+    protect: {forcePush: false, delete: false, pullRequestOnly: true}
+    checks: {minApprovals: 1, buildsGreen: true}
+
+defaultReviewers:
+  - target: "main"
+    source: "feature/**"         # optional
+    paths: ["docs/**"]           # optional: only when the pull request touches these
+    reviewers: ["@@docs"]
+    pick: {random: 1}            # optional: all (default), random: n
+  - target: "*"
+    reviewers: codeOwners        # add the owners of the changed paths
+
+bots:
+  approvalsCount: false          # bot approvals never count toward minApprovals
+  mayApproveOwn: false           # a bot may not approve a pull request it authored (always false for humans)
+  mayMerge: ["@renovate-bot"]    # bots allowed to press merge; others are refused
+```
+
+- **The expression language for `custom` checks.**
+  - Attributes: `title`, `description`, `source`, `destination`, `draft`, `author`, `author.bot`, `approved-by`,
+    `changed-files`, `open-tasks` and `builds.successful`.
+  - Operators: `=`, `!=`, `~=` (a glob, or `regex('...')`) and `~!=`, plus `count()`, `not`, `and` and `or`.
+  - It is parsed into an AST and evaluated in Go, with no code execution, at most 64 nodes and 1 ms per check.
+- **Limits:** the file is at most 256 KiB, with 500 `codeOwners` lines and 100 branch entries. Globs are compiled with
+  the existing `internal/pathmatch`.
+
+**The `devsensei.yaml` importer.** What DevSensei documents, at
+[help.elevatic.com/devsensei-onpremise](https://help.elevatic.com/devsensei-onpremise/config-file-specification).
+The vendor is Elevatic: formerly Mibex Software's "Code Owners for Bitbucket", then Communardo.
+
+- **The file.** `devsensei.yaml` at the repository root, read from the default branch.
+- **Top-level keys** `workflows`, `includes`, `shared` and `run-schedule`. A workflow has `name`, `conditions`,
+  `retrigger-on`, `actions`, `merge-checks` and `custom-attributes`.
+- **Conditions** are expressions such as `destination ~= 'release/*'`, `not(draft)` and `count(approved-by) >= 3`,
+  with `and:` and `or:` blocks.
+- **`custom-attributes`:**
+  - `custom-groups`: a name mapped to users (`@alice`, e-mail addresses) and groups (`@@group`);
+  - `codeowners.rules`: CODEOWNERS lines, where the last match wins and `!pattern` excludes.
+- **Actions** include:
+  - `add-reviewers` (`members: codeowners` or a list, `assignment-limit`, `assignment-routing: {random: n}` or
+    `{least-busy: n}`, `strategy`);
+  - `add-watchers`, `unapprove`;
+  - `add-comment` (`task: true` makes a task);
+  - `add-checklist`, `decline`, `suggest-description`, `schedule-auto-merge`.
+- **`merge-checks` entries:**
+  - a custom check (`title`, `check`);
+  - `minimum-approvals: n`, `minimum-successful-builds: n`, `no-open-tasks`;
+  - `codeowners-check` (CODEOWNERS `Check(@@group >= n)` lines);
+  - `team-approval`.
+
+The importer maps:
+
+| devsensei.yaml | rules.yaml |
+| --- | --- |
+| `custom-groups` | `groups` (`@@group` names resolved against imported groups) |
+| `codeowners.rules` lines | `codeOwners` entries, order kept, `!` exclusions kept |
+| workflow `conditions` on `destination` (`=`, `~=`) | a `branches[].match` per distinct destination pattern |
+| `merge-checks: minimum-approvals: n` | `checks.minApprovals: n` |
+| `minimum-successful-builds: n` | `checks.buildsGreen.minSuccessful: n` |
+| `no-open-tasks` | `checks.tasksResolved: true` |
+| `codeowners-check: Check(@@g >= n)` | `checks.codeOwnerApprovals: n`, scoped to `g`'s paths. Combinations with `\|`, `&`, `OverallCheck` and `AllGroupsCheck` that do not map are reported |
+| custom `check` expressions over supported attributes | `checks.custom` |
+| `add-reviewers` with `members`, `assignment-routing.random` | `defaultReviewers` with `pick.random` |
+| conditions on `author` used to treat bots | reported, for a person to turn into a `bots` entry |
+| `add-comment`, `add-checklist`, `decline`, `suggest-description`, `schedule-auto-merge`, `unapprove`, `add-watchers`, `team-approval`, `retrigger-on`, `includes`, `run-schedule`, Jira attributes, `least-busy` routing | not mapped; listed in the report |
+
+- **The conversion is never silent.** It writes `.stashyard/rules.yaml` plus a report of every unmapped or
+  approximated line, and proposes them as a pull request authored by the importer's bot account, as DevSensei's own
+  CODEOWNERS migration does.
+- **Not in the public docs:**
+  - the full JSON Schema, which is served only by a running Bitbucket at `/rest/codeowners/1.0/devsensei/schema`;
+  - how `shared:` must be written (the docs show both a mapping and a list);
+  - a "labels" attribute the migration page mentions.
+
+  The importer treats keys it does not know as "not mapped" and reports them. It never guesses.
+
+### The Bitbucket DC REST API subset
+
+**Base paths.**
+
+- Served at the server root under `/rest/`, so clients configured with `https://<host>` work unchanged.
+- `1.0` and `latest` are both accepted, as Bitbucket accepts both.
+- JSON shapes, paging (`start`, `limit` up to 1,000, `size`, `isLastPage`, `nextPageStart`, `values`) and the error
+  shape (`{"errors":[{"context","message","exceptionName"}]}`) follow Bitbucket 11.0's OpenAPI description,
+  `https://dac-static.atlassian.com/server/bitbucket/11.0.swagger.v3.json`, read for this record.
+
+**The v1 endpoint list.** In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is
+`{P}/repos/{repositorySlug}`.
+
+| Area | Endpoints |
+| --- | --- |
+| System | `GET /rest/api/1.0/application-properties` (reports `version` from `git.bitbucket.version`, default `9.4.0`, and `displayName: "Stashyard"`) |
+| Projects | `GET`/`POST /rest/api/1.0/projects`; `GET`/`PUT`/`DELETE {P}` |
+| Project permissions | `GET`/`PUT`/`DELETE {P}/permissions/users` and `{P}/permissions/groups` (`?name=&permission=`) |
+| Repositories | `GET /rest/api/1.0/repos` (search); `GET`/`POST {P}/repos`; `GET`/`PUT`/`DELETE {R}` |
+| Repository permissions | `GET`/`PUT`/`DELETE {R}/permissions/users` and `{R}/permissions/groups` |
+| Branches | `GET`/`POST {R}/branches`; `GET`/`PUT {R}/branches/default` and `{R}/default-branch`; `POST`/`DELETE /rest/branch-utils/1.0/projects/{projectKey}/repos/{repositorySlug}/branches` |
+| Tags | `GET`/`POST {R}/tags`; `GET {R}/tags/{name}`; `POST /rest/git/1.0/projects/{projectKey}/repos/{repositorySlug}/tags`; `DELETE /rest/git/1.0/.../tags/{name}` |
+| Commits and files | `GET {R}/commits`; `GET {R}/commits/{commitId}`; `GET {R}/commits/{commitId}/changes`; `GET {R}/commits/{commitId}/diff/{path}`; `GET {R}/compare/commits`, `{R}/compare/changes`, `{R}/compare/diff{path}`; `GET {R}/diff/{path}`; `GET {R}/browse[/{path}]`; `GET {R}/files[/{path}]`; `GET {R}/raw/{path}`; `PUT {R}/browse/{path}` (edit a file as a commit, branch protection applies) |
+| Build status | `GET`/`POST`/`DELETE {R}/commits/{commitId}/builds`; legacy `GET`/`POST /rest/build-status/1.0/commits/{commitId}`; `GET /rest/build-status/1.0/commits/stats/{commitId}`; `POST /rest/build-status/1.0/commits/stats` |
+| Pull requests | `GET`/`POST {R}/pull-requests`; `GET`/`PUT`/`DELETE {R}/pull-requests/{id}`; `GET {R}/pull-requests/{id}.diff` and `.patch`; `GET .../{id}/activities`, `/changes`, `/commits`, `/diff/{path}`, `/merge-base`; `GET`/`POST .../{id}/merge`; `POST .../{id}/decline`; `POST .../{id}/reopen` |
+| Reviewers | `GET`/`POST`/`DELETE .../{id}/participants`; `PUT`/`DELETE .../{id}/participants/{userSlug}` (status `APPROVED`, `NEEDS_WORK`, `UNAPPROVED`); legacy `POST`/`DELETE .../{id}/approve`; `GET`/`PUT`/`DELETE .../{id}/review` (draft review) |
+| Comments and tasks | `GET`/`POST .../{id}/comments`; `GET`/`PUT`/`DELETE .../{id}/comments/{commentId}` (`?version=`); `GET`/`POST .../{id}/blocker-comments`; `GET`/`PUT`/`DELETE .../{id}/blocker-comments/{commentId}` |
+| Dashboard | `GET /rest/api/1.0/dashboard/pull-requests`; `GET /rest/api/1.0/inbox/pull-requests` and `/count` |
+| Settings | `GET`/`POST {R}/settings/pull-requests` (merge strategies and checks) |
+| Default reviewers | `GET /rest/default-reviewers/1.0/projects/{projectKey}[/repos/{repositorySlug}]/conditions`; `POST .../condition`; `PUT`/`DELETE .../condition/{id}`; `GET .../repos/{repositorySlug}/reviewers` (stored as admin settings, combined with `rules.yaml`) |
+| Required builds | `GET .../required-builds/1.0/projects/{projectKey}/repos/{repositorySlug}/conditions`; `POST .../condition`; `PUT`/`DELETE .../condition/{id}` |
+| Branch permissions | `GET`/`POST /rest/branch-permissions/2.0/projects/{projectKey}[/repos/{repositorySlug}]/restrictions`; `GET`/`DELETE .../restrictions/{id}` |
+| Webhooks | `GET`/`POST {P}/webhooks` and `{R}/webhooks`; `GET`/`PUT`/`DELETE .../webhooks/{webhookId}`; `POST .../webhooks/test`. Bitbucket's event names (`repo:refs_changed`, `pr:opened`, `pr:from_ref_updated`, `pr:reviewer:approved`, `pr:merged`, `pr:declined`, `pr:comment:added` and the others) and payload shapes, delivered by the existing outbox. A webhook's `secret` signs with `X-Hub-Signature`, as Bitbucket does |
+| Users and keys | `GET /rest/api/1.0/users` (`?filter=`); `GET /rest/api/1.0/users/{userSlug}`; `GET`/`POST`/`DELETE /rest/ssh/1.0/keys`; `GET`/`DELETE /rest/ssh/1.0/keys/{keyId}` |
+
+**Not in v1, answering `404` with a message:**
+
+- forks and personal repositories;
+- mirroring and `/rest/mirroring`;
+- Code Insights reports and annotations (`/rest/insights`);
+- comment reactions, suggestions and `apply-suggestion`;
+- `auto-merge`, `rebase` (`/rest/git/1.0/.../rebase`) and commit comments;
+- deployments;
+- repository and project access keys (`/rest/keys`) and HTTP access tokens (`/rest/access-tokens`);
+- admin users and groups (users come from Stashyard's own identity);
+- labels, secret scanning and rate-limit settings.
+
+Access keys and HTTP access tokens map onto Stashyard service accounts and scoped API keys, which the importer creates.
+
+**Authentication** under `/rest/`: Basic with an API key or a password, and Bearer with an API key. Bitbucket HTTP
+access tokens cannot be verified here and answer `401` ("create a Stashyard API key"). The hidden-equals-missing rule
+applies, as above.
+
+**Compatibility test plan.**
+
+- **Contract tests.** Golden JSON for every v1 endpoint and its errors, written by hand from the 11.0 OpenAPI
+  description with placeholder data only (`example.org`, `ENG/example-repo`, `owner@example.com`), as ADR 0020 did.
+  No captures from a real Bitbucket are used.
+- **Real clients in CI**, against the two-node compose stack, at pinned versions with recorded checksums:
+  - `atlassian-python-api` (its `Bitbucket` class): projects, repositories, branches, pull requests, comments, tasks,
+    participants and merge;
+  - `gfleury/go-bitbucket-v1`, a Go client generated for REST 1.0: the same, from Go;
+  - Renovate, with its `bitbucket-server` platform, run once against a fixture repository: it opens, updates and
+    auto-merges a pull request through build status, which covers the default-reviewers and build-status calls bots
+    make;
+  - the Jenkins Bitbucket Branch Source plugin, in a `test/live` job (Jenkins is heavy for every CI run): branch and
+    pull-request discovery, webhook registration and build status;
+  - stock `git` (the CI image's version and the oldest supported, 2.30) over HTTPS and SSH, protocol v0 and v2, with
+    shallow and partial clones;
+  - Git Credential Manager, configured for a Bitbucket DC host (it supports only Basic for Data Center), as a smoke
+    test with an API key as the password;
+  - in `test/live`, not on every CI run: the Atlassian-supported Jenkins Bitbucket Server Integration plugin, the
+    `bkt` CLI ([avivsinai/bitbucket-cli](https://github.com/avivsinai/bitbucket-cli), which supports Data Center and
+    ships an MCP server), Atlassian for VS Code's Bitbucket DC support, and two community MCP servers for Bitbucket
+    DC ([b1ff/atlassian-dc-mcp](https://github.com/b1ff/atlassian-dc-mcp) and
+    [pdogra1299/bitbucket-mcp-server](https://github.com/pdogra1299/bitbucket-mcp-server)), so AI agents already
+    built for Bitbucket DC are checked unchanged.
+- **AI agents.** An MCP client test (below) and a scripted agent run, with a recorded tool-call transcript, that
+  clones, branches, commits, pushes, opens a pull request, comments and merges, all with a bot service account.
+- Every client is a pinned release whose checksum is recorded, run in its own empty directory, as ADR 0020's JFrog
+  CLI job does. Licences: `atlassian-python-api` and the Bitbucket Server Integration plugin Apache-2.0,
+  `go-bitbucket-v1`, Branch Source, Git Credential Manager and `bkt` MIT, Renovate AGPL-3.0 (run as a tool, never
+  linked).
+
+### MCP for every repository type
+
+- **Spec revision.** The current MCP specification is **2026-07-28**
+  ([specification](https://modelcontextprotocol.io/specification/latest)). It removes sessions, `Mcp-Session-Id`, the
+  `initialize` handshake, the HTTP `GET` stream and `Last-Event-ID` resumability. Each request carries its protocol
+  version and client capabilities in `_meta`. Servers implement `server/discover` and no longer send requests to
+  clients. This suits stateless nodes behind a load balancer without sticky sessions exactly.
+- **Library.** The official Go SDK, `github.com/modelcontextprotocol/go-sdk`, v1.9.1 (released 2026-12-07; MIT for
+  existing code, Apache-2.0 for new contributions).
+  - It supports 2026-07-28 and negotiates down to 2025-11-25 and earlier.
+  - On streamable HTTP, 2026-07-28 is offered only with `StreamableHTTPOptions{Stateless: true}`, which Stashyard sets.
+    Older clients then fall back to the 2025-11-25 behaviour, still without server-side session state.
+  - Tools are registered with `mcp.AddTool[In, Out]`, which infers JSON Schemas from Go types.
+  - Hand-rolling the protocol was considered and rejected: the 2026-07-28 change shows how fast the protocol moves, and
+    the SDK tracks it.
+  - `mark3labs/mcp-go` (MIT) does not claim 2026-07-28 support.
+- **Endpoint.** `POST /mcp`, one endpoint for all repository types, behind the gate `mcp.enabled` (off by default).
+  - `GET` and `DELETE` answer `405`.
+  - The SDK does not check `Origin` by default. Stashyard wraps the handler with `net/http`'s cross-origin protection
+    and refuses browser origins other than `server.publicURL`.
+  - Request bodies are capped at 4 MiB. A per-principal rate limit (`mcp.rate`, 20/s, burst 40) answers `429`.
+- **Authentication.** An API key as `Authorization: Bearer sy_...`, checked by a custom `auth.TokenVerifier`.
+  Authorization is optional in the spec, and every client named below sends a static bearer header. Stashyard also
+  serves RFC 9728 protected-resource metadata, pointing at no authorization server, so clients that look for OAuth
+  get a clear answer. OAuth, with Stashyard's SSO as the authorization server, is an [open question](#open-questions).
+  Key scopes and read-only keys apply to every tool.
+- **Tool discovery is filtered.** A caller sees only the tools their key allows: a read-only key gets no write tools.
+  Every result is checked again on call. Tool annotations mark `readOnlyHint` and `destructiveHint`. Results carry
+  `structuredContent` with an `outputSchema`, plus a text copy for older clients. Lists are paged with an opaque
+  `cursor` and at most 100 items.
+- **The tool set:**
+
+| Area | Tools | Needs |
+| --- | --- | --- |
+| Repositories (packages and images) | `repositories_list` (format, kind), `repository_get` | read |
+| Artifacts | `artifacts_search` (path or purl text, properties, repository, format), `artifact_get` (metadata, checksums, properties, vulnerability summary), `artifact_tree` (folder listing), `artifact_read_text` (UTF-8 files up to 1 MiB, such as `pom.xml` or `package.json`), `package_versions` (by purl or format coordinates) | read |
+| Artifacts, writes | `artifact_properties_set`, `artifact_properties_delete` | annotate |
+| | `artifact_delete` (destructive, honours legal holds and pins) | delete |
+| Images | `image_tags`, `image_manifest` (platforms, layers, referrers), `image_scan_result` | read |
+| Vulnerabilities | `vulnerabilities_for_artifact`, `vulnerability_exceptions_list` | read |
+| Builds | `builds_list`, `build_get` | read |
+| Git projects and repositories | `git_projects_list`, `git_repos_list`, `git_repo_get` | `PROJECT_READ`/`REPO_READ` |
+| Git content | `git_branches_list`, `git_tags_list`, `git_commits_list` (ref, path, limit), `git_commit_get`, `git_tree_list`, `git_file_read` (up to 1 MiB, text), `git_compare` (diff between refs, truncated as above), `git_grep` (one ref, a fixed string or a regular expression, at most 500 matches and 10 s) | `REPO_READ` |
+| Git writes | `git_branch_create`, `git_branch_delete`, `git_commit_files` (one commit of up to 100 files and 10 MiB onto a branch, under the lock and branch protection), `git_tag_create` | `REPO_WRITE` |
+| Pull requests | `pr_list`, `pr_get`, `pr_diff`, `pr_changes`, `pr_commits`, `pr_activities`, `pr_comments_list`, `pr_merge_check` (vetoes) | `REPO_READ` |
+| Pull requests, writes | `pr_create`, `pr_update` (title, description, reviewers, draft), `pr_comment_add` (general, reply or inline with path and line), `pr_task_add`, `pr_task_resolve`, `pr_review_set` (approve, needs work, unapprove), `pr_decline`, `pr_reopen`, `pr_merge` (strategy, message) | `REPO_READ` to comment and review; `REPO_WRITE` to create, merge or decline |
+| Build status | `build_status_list`, `build_status_set` | read / `REPO_WRITE` |
+| Rules | `rules_validate` (parse and validate a `rules.yaml` text against the schema, without committing) | `REPO_READ` |
+
+- **No upload tool in v1.** Binary uploads through JSON-RPC are a poor fit. Native clients and the REST API remain the
+  way to publish. MCP tools never return secrets, tokens or credentials of remote repositories.
+- **Clients tested in CI:**
+  - the Go SDK's own client;
+  - FastMCP 4 (Python, `Client(url, auth=<key>)`; FastMCP 2 clients speak the same streamable HTTP and bearer header);
+  - MCP Inspector v2 in CLI mode (`--transport http --header`);
+  - Claude Code (`claude mcp add --transport http ... --header "Authorization: Bearer ..."`), as a manual release
+    check.
+
+  Each runs `server/discover` or the older `initialize`, lists tools with a read-only key and a write key, and calls
+  one tool of each area across both nodes of the compose stack (no affinity).
+
+### Webhooks
+
+- **Events.** Push and pull-request events are new event types in the existing system:
+  - `git.refs.changed`;
+  - `git.pr.opened`, `.updated`, `.rescoped`, `.reviewer.updated`, `.approved`, `.needs_work`, `.comment.added`,
+    `.merged`, `.declined`, `.reopened` and `.deleted`.
+- **Where they are queued.** In the same transaction as the change; for pushes, the `committed` hook transaction.
+  `webhooks` gains a nullable `git_repository_id` (and `git_project_id`), and a webhook belongs to at most one of a
+  package repository, a Git repository or a project.
+- **Two payload styles.** Stashyard's payload shape and HMAC headers for webhooks created through `/api/v1`, and
+  Bitbucket's event names, payloads and `X-Hub-Signature` for webhooks created through `/rest/`. Jenkins and other
+  Bitbucket integrations then work unchanged.
+
+### Backups
+
+- **Storage-native snapshots**, through the provider:
+  - Azure share snapshots;
+  - EFS: AWS Backup of the whole file system, configured by the operator;
+  - Kubernetes `VolumeSnapshot`.
+
+  A snapshot is taken by a `git.snapshot` job per repository on its schedule (default daily, keep 7). For Azure and
+  PVCs, the job takes the repository lock for the moment of the snapshot call, so no push is half-applied in it.
+  For EFS, snapshots are not per repository, and a restore is a directory restore from AWS Backup.
+- **Bundles and pull-request data.** A `git.export` job (default weekly per repository) writes, under the repository
+  lock only while it lists refs:
+  - `git bundle create --all`;
+  - a JSON export of the repository's pull requests, participants, comments, tasks, build statuses, branch
+    restrictions and settings.
+
+  Both go into a `generic` artifact repository (`git.export.repository`), at
+  `<KEY>/<slug>/<UTC time>/{repo.bundle,prs.json}`, with retention by the existing cleanup rules. A restore command,
+  `stashyard admin git restore`, creates a repository from a bundle and its JSON. The test plan restores one in CI.
+
+### Data model
+
+Migrations start at **0024**; 0023 is taken by the pending artifacts index change. Each `ALTER` of an existing table
+sets `lock_timeout = '10s'`, as 0015 to 0023 do. A sketch, without every index:
+
+```sql
+-- 0024_git_core
+ALTER TABLE users ADD COLUMN bot boolean NOT NULL DEFAULT false,
+    ADD CONSTRAINT users_bot_service CHECK (NOT bot OR kind = 'service');
+
+CREATE TABLE git_projects (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    key text NOT NULL UNIQUE CHECK (key ~ '^[A-Z][A-Z0-9_]{0,127}$'),
+    name text NOT NULL, description text NOT NULL DEFAULT '',
+    anonymous_read boolean NOT NULL DEFAULT false,
+    settings jsonb NOT NULL DEFAULT '{}',            -- defaults for new repositories
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE git_repositories (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id bigint NOT NULL REFERENCES git_projects (id) ON DELETE RESTRICT,
+    slug text NOT NULL CHECK (slug ~ '^[a-z0-9][a-z0-9._-]{0,127}$'),
+    name text NOT NULL, description text NOT NULL DEFAULT '',
+    state text NOT NULL CHECK (state IN ('provisioning', 'ready', 'failed', 'deleting', 'deleted', 'archived')),
+    state_message text NOT NULL DEFAULT '',
+    default_branch text NOT NULL DEFAULT 'main',
+    anonymous_read boolean NOT NULL DEFAULT false,
+    settings jsonb NOT NULL DEFAULT '{}',            -- merge strategies, checks, protection overrides
+    quota_bytes bigint, size_bytes bigint NOT NULL DEFAULT 0,
+    next_pr_number bigint NOT NULL DEFAULT 1,
+    dirty_since timestamptz,                         -- set during locked writes (stale-lock recovery)
+    deleted_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (project_id, slug)
+);
+CREATE TABLE git_shares (
+    repository_id bigint PRIMARY KEY REFERENCES git_repositories (id) ON DELETE RESTRICT,
+    provider text NOT NULL CHECK (provider IN ('azure', 'efs', 'pvc')),
+    external_id text NOT NULL UNIQUE,                -- ARM id, access point ARN, namespace/PVC name
+    mount_source jsonb NOT NULL,                     -- host, export, options; resolved PV source
+    provisioned_bytes bigint, state text NOT NULL, last_error text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE git_permissions (                       -- project and repository grants, Bitbucket levels
+    project_id bigint REFERENCES git_projects (id) ON DELETE CASCADE,
+    repository_id bigint REFERENCES git_repositories (id) ON DELETE CASCADE,
+    user_id bigint REFERENCES users (id) ON DELETE CASCADE,
+    group_id bigint REFERENCES groups (id) ON DELETE CASCADE,
+    level text NOT NULL CHECK (level IN ('PROJECT_READ', 'PROJECT_WRITE', 'PROJECT_ADMIN',
+                                         'REPO_READ', 'REPO_WRITE', 'REPO_ADMIN', 'PROJECT_CREATE')),
+    CHECK ((user_id IS NULL) <> (group_id IS NULL))  -- plus: exactly one scope, level matching the scope
+);
+CREATE TABLE ssh_keys (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    label text NOT NULL DEFAULT '', public_key text NOT NULL,
+    fingerprint text NOT NULL UNIQUE,                -- SHA256:...
+    created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz
+);
+CREATE TABLE ssh_host_keys (algorithm text PRIMARY KEY, public_key text NOT NULL,
+    private_key text NOT NULL,                       -- sealed with the secret box
+    created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE git_ref_changes (                       -- push log, activity and reconciliation
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    repository_id bigint NOT NULL REFERENCES git_repositories (id) ON DELETE CASCADE,
+    ref text NOT NULL, old_oid text NOT NULL, new_oid text NOT NULL, forced boolean NOT NULL,
+    actor_id bigint REFERENCES users (id) ON DELETE SET NULL, via text NOT NULL,  -- https, ssh, api, merge
+    reconciled boolean NOT NULL DEFAULT false, at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE webhooks ADD COLUMN git_project_id bigint REFERENCES git_projects (id) ON DELETE CASCADE,
+                     ADD COLUMN git_repository_id bigint REFERENCES git_repositories (id) ON DELETE CASCADE,
+                     ADD COLUMN style text NOT NULL DEFAULT 'stashyard' CHECK (style IN ('stashyard', 'bitbucket'));
+
+-- 0025_git_pull_requests
+CREATE TABLE pull_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    repository_id bigint NOT NULL REFERENCES git_repositories (id) ON DELETE CASCADE,
+    number bigint NOT NULL, version int NOT NULL DEFAULT 0,
+    title text NOT NULL CHECK (length(title) <= 255), description text NOT NULL DEFAULT '',
+    author_id bigint NOT NULL REFERENCES users (id),
+    state text NOT NULL CHECK (state IN ('OPEN', 'MERGED', 'DECLINED')), draft boolean NOT NULL DEFAULT false,
+    from_ref text NOT NULL, from_oid text NOT NULL, to_ref text NOT NULL, to_oid text NOT NULL,
+    merge_oid text, merge_strategy text, closed_by bigint REFERENCES users (id),
+    created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, closed_at timestamptz,
+    UNIQUE (repository_id, number)
+);
+CREATE UNIQUE INDEX pull_requests_one_open ON pull_requests (repository_id, from_ref, to_ref) WHERE state = 'OPEN';
+CREATE TABLE pull_request_participants (
+    pull_request_id bigint NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    user_id bigint NOT NULL REFERENCES users (id),
+    role text NOT NULL CHECK (role IN ('AUTHOR', 'REVIEWER', 'PARTICIPANT')),
+    status text NOT NULL DEFAULT 'UNAPPROVED' CHECK (status IN ('UNAPPROVED', 'APPROVED', 'NEEDS_WORK')),
+    reviewed_oid text, updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (pull_request_id, user_id)
+);
+CREATE TABLE pull_request_comments (                 -- comments, replies and tasks (severity BLOCKER)
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    pull_request_id bigint NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    parent_id bigint REFERENCES pull_request_comments (id) ON DELETE CASCADE,
+    author_id bigint NOT NULL REFERENCES users (id), text text NOT NULL CHECK (length(text) <= 32768),
+    severity text NOT NULL DEFAULT 'NORMAL' CHECK (severity IN ('NORMAL', 'BLOCKER')),
+    state text NOT NULL DEFAULT 'OPEN' CHECK (state IN ('OPEN', 'RESOLVED', 'PENDING')),  -- PENDING: draft review
+    anchor jsonb,                                    -- path, srcPath, line, lineType, fileType, fromHash, toHash, diffType
+    thread_resolved boolean NOT NULL DEFAULT false, version int NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, deleted_at timestamptz
+);
+CREATE TABLE pull_request_activities (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    pull_request_id bigint NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    action text NOT NULL,                            -- OPENED, UPDATED, RESCOPED, COMMENTED, APPROVED, REVIEWED, ...
+    actor_id bigint REFERENCES users (id), data jsonb NOT NULL DEFAULT '{}', at timestamptz NOT NULL
+);
+
+-- 0026_git_checks_and_rules
+CREATE TABLE build_statuses (
+    repository_id bigint NOT NULL REFERENCES git_repositories (id) ON DELETE CASCADE,
+    commit_oid text NOT NULL, key text NOT NULL CHECK (length(key) <= 255),
+    state text NOT NULL CHECK (state IN ('SUCCESSFUL', 'FAILED', 'INPROGRESS', 'CANCELLED', 'UNKNOWN')),
+    name text NOT NULL DEFAULT '', url text NOT NULL, description text NOT NULL DEFAULT '',
+    ref text, build_number text, duration_ms bigint, test_results jsonb,
+    created_by bigint REFERENCES users (id), created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL,
+    PRIMARY KEY (repository_id, commit_oid, key)
+);
+CREATE TABLE git_branch_restrictions (               -- admin-set; rules.yaml adds to them at evaluation time
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id bigint REFERENCES git_projects (id) ON DELETE CASCADE,
+    repository_id bigint REFERENCES git_repositories (id) ON DELETE CASCADE,
+    type text NOT NULL CHECK (type IN ('read-only', 'no-deletes', 'fast-forward-only', 'pull-request-only')),
+    matcher_type text NOT NULL CHECK (matcher_type IN ('BRANCH', 'PATTERN', 'MODEL_BRANCH')), matcher text NOT NULL,
+    exempt_users bigint[] NOT NULL DEFAULT '{}', exempt_groups bigint[] NOT NULL DEFAULT '{}'
+);
+CREATE TABLE git_default_reviewer_conditions (...);  -- Bitbucket's conditions: source and target matchers,
+CREATE TABLE git_required_build_conditions (...);    -- reviewers, required approvals; build keys per ref matcher
+CREATE TABLE git_rules_cache (repository_id bigint, blob_oid text, parsed jsonb, errors jsonb,
+    PRIMARY KEY (repository_id, blob_oid));
+
+-- 0027_git_import
+CREATE TABLE git_import_runs (id, source_url, started_by, state, options jsonb, cursor jsonb, report jsonb, ...);
+CREATE TABLE git_import_map (run_id, kind, source_id text, target_id bigint, PRIMARY KEY (run_id, kind, source_id));
+```
+
+- **Git is the truth for refs and objects.** Pull requests, reviews, comments, statuses and settings live only in
+  PostgreSQL. The bundle export above is what makes them restorable together.
+- **Rows that point at users** (authors, actors, participants) never cascade on user deletion. Users are disabled,
+  not deleted, once they have Git history, and the API refuses to delete them.
+
+### The Bitbucket DC importer
+
+`stashyard admin git import bitbucket --url https://bitbucket.example.org --token <admin HTTP access token>
+[--project KEY ...] [--dry-run]`, also in the portal. Runs are jobs (`git_import_runs`), resumable from their
+cursor, one repository at a time per worker, with `git.import.concurrency` (default 2) workers. Calls follow
+Bitbucket's paging until `isLastPage`.
+
+| Step | Bitbucket calls | Mapping |
+| --- | --- | --- |
+| Users and groups | `GET /rest/api/1.0/admin/users`, `/admin/groups`, `/admin/groups/more-members` (system admin), or `/rest/api/1.0/users` | By username, then by e-mail, onto existing Stashyard users, which come from SSO, LDAP or SCIM. Unmatched users become disabled placeholder users (`source = 'import:bitbucket'`, external id = Bitbucket user id), so authorship is kept. An admin can merge a placeholder into a real user later. Groups map by name onto Stashyard groups, created if missing, with members only where users matched |
+| Projects | `GET /rest/api/1.0/projects`; `{P}/permissions/users` and `/groups` | Same key, name and description; grants as is |
+| Repositories | `GET {P}/repos`; `{R}`; `{R}/permissions/users` and `/groups`; `{R}/settings/pull-requests`; `/rest/default-reviewers/1.0/.../conditions`; `/rest/branch-permissions/2.0/.../restrictions`; `/rest/required-builds/1.0/.../conditions`; `{R}/webhooks` | Same slug; settings, restrictions, conditions and webhooks to their tables. Webhook secrets cannot be read and must be re-entered; the report lists them |
+| Content | `git clone --mirror` over HTTPS with the token (`refs/heads/*`, `refs/tags/*`, `refs/pull-requests/*`), then a push into the new repository through Stashyard's internal path, with no hooks and no checks | Objects and refs byte for byte. Commit ids do not change, so comment anchors and build statuses stay valid |
+| Pull requests | `GET {R}/pull-requests?state=ALL&order=OLDEST`; per pull request `/activities`, `/blocker-comments`, `/participants` | Same numbers, states, refs, authors, timestamps (Bitbucket's millisecond epochs), reviewers and statuses with reviewed commit, comments with threads and anchors, tasks, and merge and decline activities. `next_pr_number` continues after the highest |
+| Build statuses | `GET /rest/build-status/1.0/commits/{id}` for the heads of open pull requests and each branch head | Copied |
+| Keys | `GET /rest/ssh/1.0/keys?user=` (admin); `/rest/keys/1.0/projects/{p}/repos/{r}/ssh` | User keys onto the matched users. Repository access keys onto a read-only or write service account per repository, with the key |
+| Rules | `GET {R}/raw/devsensei.yaml?at=<default branch>` | Converted as above, proposed as a pull request |
+
+- **Cutover.** A run can be repeated. Later runs import only what changed since the cursor: pull requests by
+  `updatedDate`, refs by comparing them. The documented cutover is:
+  1. run once;
+  2. set the Bitbucket repositories read-only (archive them, `PUT {R}` with `archived: true`);
+  3. run again;
+  4. switch DNS or clone URLs.
+- **Every run writes a report:** counts, placeholder users, unmapped settings, secrets to re-enter and
+  `devsensei.yaml` lines not converted.
+- **The importer only reads from Bitbucket.** The one exception is archiving, which it does only when asked
+  (`--archive-source`).
+
+### Configuration
+
+```yaml
+git:
+  enabled: false                 # STASHYARD_GIT_ENABLED
+  storage:
+    provider: azure              # azure | efs | pvc
+    azure: {subscriptionId: "", resourceGroup: "", location: "", model: fileShares,   # or classic + storageAccount
+            defaults: {storageGiB: 32, iops: 3000, throughputMiBps: 100}, allowedSubnets: []}
+    efs: {fileSystemId: "", region: ""}
+    pvc: {storageClass: "", namespace: "", size: 32Gi}
+  mount: {socket: /var/lib/stashyard/git/mountd.sock, root: /var/lib/stashyard/git/mnt, idle: 30m, max: 2000}
+  ssh: {port: 7999, proxyProtocol: false, maxSessions: 500}
+  lockTimeout: 30s
+  maxConcurrentPacks: 0          # 0 = 2 x CPUs
+  maxPushSize: 5GiB
+  maxObjectSize: 100MiB
+  diff: {maxLines: 10000, maxFiles: 1000}
+  maintenance: {window: "", packGrace: 1h}
+  export: {repository: "", schedule: weekly}
+  deleteGrace: 168h
+  bitbucket: {version: "9.4.0"}  # reported by application-properties
+mcp:
+  enabled: false                 # STASHYARD_MCP_ENABLED
+  rate: {perSecond: 20, burst: 40}
+```
+
+## Rollout
+
+One phase at a time, each as one or a few PRs in this order. The feature gates stay off by default until phase 9.
+Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and XL is larger and split into PRs.
+
+1. **MCP for packages and images (M).** It needs nothing from Git, so it ships value first.
+   - Scope: `/mcp` with the Go SDK in stateless mode, bearer API keys, origin protection, the rate limit, and the
+     package, image, vulnerability and build tools.
+   - Tests:
+     - a table test per tool for permissions (anonymous, read-only key, scoped key, path-limited grant), with hidden
+       repositories invisible in lists, counts and errors;
+     - golden `outputSchema`s;
+     - the Go SDK client, FastMCP and MCP Inspector in CI against both compose nodes;
+     - a mutation check on each permission filter.
+2. **Git foundations on PVCs (XL, split into 2a storage and 2b serving).**
+   - 2a scope: the data model (0024), projects, repositories and permissions in `/api/v1` and the portal, the provider
+     interface with the PVC provider, `stashyard-mountd` and its image, the Helm DaemonSet, and the reconcile job.
+   - 2b scope: git built in the image and the base-image change, smart HTTP, the hooks, the per-repository lock,
+     stale-lock recovery, maintenance, quotas, and `git_ref_changes` with push webhooks.
+   - Tests:
+     - kind in CI with an in-cluster NFS server and `nfs.csi.k8s.io`;
+     - clone, push, force-push refusal on `main`, and concurrent pushes to one repository from both nodes (one wins,
+       the other is refused or retried, nothing is lost);
+     - a node killed during a push (no corruption, the stale lock recovered);
+     - maintenance during clones on the other node (no `ESTALE` failures), and `git fsck` clean after every test;
+     - a mount failure (`503`) and a hung NFS server (fast failure);
+     - quota refusal;
+     - the performance budget measured and recorded;
+     - an `ls -l` of the image proving no shell.
+3. **SSH (M).** The server, host keys, user keys, the PROXY protocol, and the Helm Service.
+   - Tests: OpenSSH clients clone and push through both nodes and see one host key; key types refused (RSA 2048,
+     `ssh-rsa`); `exec` requests other than git refused; a disabled user's key refused at once; graceful drain.
+4. **Azure Files and EFS providers, and backups (L).** Both cloud providers, snapshots, bundle exports, and
+   `admin git restore`.
+   - Tests:
+     - `test/live` jobs gated on credentials, like `internal/azuretest`: create, resize, snapshot and delete; least
+       privilege checked by running with exactly the documented role and policy;
+     - mounts on two VMs or nodes;
+     - a reconcile test with an orphan share;
+     - in CI with PVCs: a bundle exported and restored, and the restored repository's refs and pull requests compared.
+5. **Pull requests (XL, split into 5a API and 5b portal).**
+   - Scope: the model (0025, 0026), PR refs, rescoping, reviews, comments and tasks, build statuses, merge checks,
+     the four strategies, branch protection, bots, pull-request webhooks, audit, and the portal's pull-request pages
+     and diff view.
+   - Tests:
+     - each merge strategy against Git's own result;
+     - a conflict reported;
+     - stale `version` gives `409`;
+     - approvals reset on push;
+     - every check vetoing alone;
+     - a bot unable to approve its own pull request;
+     - the human-approval rule;
+     - a merge racing a push from the other node (the lock serializes; the expected old value refuses a stale
+       update);
+     - Playwright tests of the portal pages.
+6. **Rules file (M).** `.stashyard/rules.yaml`, code owners, default reviewers, custom checks, the schema, and the
+   `devsensei.yaml` converter.
+   - Tests:
+     - the parser fuzzed (`FuzzRules`), as AQL is;
+     - rules read from the target branch, not the source;
+     - an invalid file blocks merges with its errors;
+     - `rules.yaml` cannot weaken an admin check;
+     - converter golden tests built from the documented DevSensei examples, with reports for unmapped keys.
+7. **Bitbucket REST subset (L).** Everything under [The Bitbucket DC REST API subset](#the-bitbucket-dc-rest-api-subset),
+   behind the gate.
+   - Tests: contract tests for every endpoint and error; `atlassian-python-api`, `go-bitbucket-v1` and Renovate in CI;
+     the Jenkins Branch Source plugin in `test/live`; the leak matrix (hidden project and repository give byte-identical
+     `404`s).
+8. **MCP for Git (M).** The Git and pull-request tools, on the services phases 2 to 7 built.
+   - Tests: the same permission matrix as phase 1; branch protection and the lock apply to `git_commit_files` and
+     `pr_merge`; the scripted agent run across both nodes.
+9. **Bitbucket importer, and the gates on (L).** The importer and its report, then `git.enabled` and `mcp.enabled`
+   documented as ready.
+   - Tests:
+     - a fixture Bitbucket API served by a Go test server, built from the 11.0 OpenAPI shapes with placeholder data:
+       paging, archived repositories, placeholder users, a re-run importing only changes;
+     - a `devsensei.yaml` pull request opened by the importer;
+     - commit ids, comment anchors and build statuses preserved;
+     - a manual run against a Bitbucket DC evaluation instance before the release, with only the report kept, no
+       captured data.
+
+## Consequences
+
+- Stashyard becomes a Git host. Its image gains a git binary and glibc. Its install gains a privileged mount helper on
+  every host, a second load-balancer port, and cloud permissions to create storage. Installs that do not enable Git
+  keep none of that: the helper, the port and the permissions are only needed with `git.enabled`.
+- Every repository is a separate cloud resource, with its own quota and bill, which is the owner's aim (decision 1).
+  Cost and resource quotas grow with the number of repositories, not with their size.
+- Correctness rests on three layers:
+  - NFSv4.1's atomic create and rename, with `lookupcache=positive`;
+  - Git's lockfiles and expected old values;
+  - the PostgreSQL lock with fencing.
+
+  No single layer has to be perfect, but each must be tested on each provider.
+- Two API styles exist for Git, as for artifacts: `/api/v1` and Bitbucket's `/rest/`, both on one service layer.
+- AI clients get one MCP endpoint for everything Stashyard holds, with the same keys and permissions as people.
+
+## Risks
+
+- **Cost of one share per repository on Azure (decision 1).** Standalone shares are billed at no less than 32 GiB,
+  3,000 IOPS and 100 MiB/s each. A thousand small repositories cost a thousand such minimums, which is far more than one
+  share holding them all. Classic shares avoid neither the minimum (provisioned v1: 100 GiB) nor the account limits
+  (50 shares per provisioned v2 account). The docs will give a cost example. This is recorded, not changed.
+- **No quota in EFS (decision 1).** Per-repository quota on EFS is Stashyard's own, checked between pushes, so a single
+  push can overshoot it. Billing per repository on EFS is also not native: there is one file system bill, split by
+  Stashyard's size reports. Snapshots on EFS are per file system.
+- **PVC provider limited to NFS-backed volumes (decision 2).** Pods cannot gain volumes at run time. Without calling
+  CSI drivers directly, only NFS-backed PVs can be mounted by the helper.
+- **Privileged helper and hostPath.** Clusters that enforce the Baseline or Restricted Pod Security Standard on the
+  namespace must make an exception.
+- **Git on NFS, and NFSv4.1 in particular (decisions 1 and 2).** GitLab removed NFS for Git repository storage in
+  15.6 and says Gitaly supports only local storage "for performance and consistency reasons"
+  ([Gitaly](https://docs.gitlab.com/administration/gitaly/)). Bitbucket Data Center supports NFSv3 for its shared
+  home and NFSv4 (and so EFS) only once all repositories are on Bitbucket Mesh
+  ([cluster setup](https://confluence.atlassian.com/bitbucketserver/set-up-a-bitbucket-data-center-cluster-996641208.html)).
+  Azure Files and EFS speak only NFSv4.1 (EFS has no NFSv3), so Stashyard runs Git on a protocol version neither of
+  the established servers supports for repositories. Git's own lockfile and rename guarantees hold on NFSv4.1, but
+  the evidence for the whole stack is the phase 2 and phase 4 tests, not prior art. Large repositories with many refs and loose objects do many small metadata operations, the slowest thing on
+  network file systems (Azure: up to 35,000 metadata IOPS per share). Phase 2 measures the budget on every provider
+  before Git is enabled anywhere.
+- **The lock and long operations (decision 3).** A push holds the lock only for its hook phase, but a merge on a very
+  large repository, or maintenance, holds it for seconds to minutes, and pushes wait or fail after 30 s. Maintenance
+  windows and geometric repacking keep this short.
+- **`git replay` is experimental** in Git, and its interface may change (2.53 already changed its default to update
+  refs itself). Rebase and merge has a fallback, the per-commit `merge-tree`.
+- **Building Git needs Rust from Git 3.0.** The image build grows a Rust toolchain stage, and Git's minimum supported
+  Rust version becomes a build dependency to track.
+- **Pre-1.0 Azure SDK.** `armfileshares` is v0.1.0; its API may change between minor versions, so it is pinned and
+  wrapped behind the provider interface.
+- **Bitbucket compatibility is a moving target.** Atlassian changes endpoints between major versions: `blocker-comments`
+  replaced tasks (removed in 9.0), `default-branch` replaced `branches/default`, and the build-status API moved into
+  `/rest/api` in 7.14. Clients probe `application-properties`. Stashyard reports 9.4.0 by default (a long-term
+  support release that has every endpoint above; the current release is 11.0 and the current LTS 10.2), which can be
+  configured. Bitbucket Data Center itself is exempt from Atlassian's Data Center end of life of 28 March 2029 and
+  continues under a hybrid licence ([Data Center end of life](https://www.atlassian.com/licensing/data-center-end-of-life)),
+  so the target keeps moving.
+- **MCP churn.** The 2026-07-28 revision was a breaking redesign. The SDK absorbs it, but clients in the field still
+  speak 2025-11-25, so both stay tested.
+- **Bot approvals.** Bots that approve pull requests are an obvious path around review. The defaults are strict
+  (`approvalsCount: false`, `mayApproveOwn: false`), and loosening them is audited.
+
+## Alternatives considered
+
+- **One shared volume with a directory per repository.** This is simpler, cheaper, and one mount per node. It was
+  rejected by decision 1 (per-repository quota, billing and isolation) and decision 2 (no NFS-directory provider).
+- **Mounting from inside the Stashyard process** with a userspace NFS client. Git needs a kernel file system, so only
+  go-git could use it, and go-git was rejected. A privileged Stashyard container was rejected as well: it would give the
+  whole server root-level mount rights.
+- **Attaching PVCs by rolling the pods.** Every repository creation would restart every node. Rejected.
+- **`git http-backend` as CGI.** It works, but it moves authentication and locking into environment variables and a
+  second process boundary. Gitea and GitLab's Workhorse both run `upload-pack` directly instead.
+- **go-git** for transport and merges. It lacks a three-way merge and protocol v2 serving, and adds a second Git
+  implementation on the same files.
+- **OpenSSH with `AuthorizedKeysCommand`.** It needs root, a shell and a separate host-key distribution.
+- **An MCP server as a separate process,** for example FastMCP in Python. That is a second runtime and a second auth
+  stack. Decision 13 chose native Go.
+- **Reading `rules.yaml` from the default branch,** as DevSensei does. That is simpler, but release branches could not
+  carry their own rules. The target branch, falling back to the default branch, keeps DevSensei's behaviour when only
+  one file exists.
+
+## Future work
+
+Not in version 1, and not contradicted by anything above:
+
+- **Remote Git repositories.** Pull-through caches of GitHub and GitLab repositories, so builds and submodules fetch
+  through Stashyard. Clients would use `git config url.https://<stashyard>/remote/github/.insteadOf
+  https://github.com/`. They would need a `kind` on `git_repositories` (`local` today) and an upstream fetch under the
+  same lock with single-flight (ADR 0006).
+- **Virtual Git repositories.** One URL that routes to a local or a cached repository by name, as virtual package
+  repositories do.
+- **Push mirroring** to other Git servers, and pull mirroring.
+- Forks and personal repositories, auto-merge, Code Insights, commit comments, reactions and suggestions, cross-
+  repository code search, and server-side commit signing.
+- OAuth for MCP, with Stashyard as the authorization server for its SSO users.
+
+## Open questions
+
+Facts this record relies on that could not be verified from primary sources while it was written, and choices left
+for a later phase. Each is settled in the phase named.
+
+1. **Azure `Microsoft.FileShares` RBAC action strings** (phase 4). The ARM API and its snapshot child resource are
+   verified (api-version 2026-09-01). The role's action names (presumably `Microsoft.FileShares/fileShares/read`,
+   `write` and `delete`, and the same under `fileShares/fileShareSnapshots`) are not in Azure's published
+   permissions list. They are taken from `az provider operation show --namespace Microsoft.FileShares` when phase 4
+   starts, and the custom role is tested by running with exactly it.
+2. **AWS Backup item-level restore limits** (phase 4). Item-level restore of a directory is documented, but the page
+   gives both "up to five" and "up to 10" items, and it restores into a new directory, never in place. A repository
+   restore on EFS therefore copies back from the restore directory under the repository lock, or uses the bundle
+   export.
+3. **Capacity enforcement by `nfs.csi.k8s.io`** (phase 2a). Its docs do not mention it; it is assumed not to enforce
+   capacity (Azure Files CSI does; EFS CSI documents that it does not). Also the exact PV attributes mountd reads for
+   each driver.
+4. **Hard-linked retired packs across NFS clients** (phase 2b). That a reader on another client keeps reading a pack
+   whose path was replaced, while a hard link keeps the inode alive, is this record's design assumption, not a
+   documented guarantee. Phase 2b tests it and falls back as described under Maintenance.
+5. **Reftable on NFS** (phase 2b). Git's docs say nothing about NFS for reftable; Git 3.0 plans to make it the
+   default for new repositories. Whether Stashyard switches is decided after testing.
+6. **`refs/pull-requests/<n>/from` as a documented fetch target in Bitbucket 10 and 11.** Community threads use it;
+   an Atlassian KB calls these refs internal. Stashyard advertises it because CI tools fetch it.
+7. **Bitbucket's prose paging guide** renders client-side and was not read. Paging follows the OpenAPI schemas
+   (`RestPage`), which were.
+8. **Bitbucket Data Center's exemption from end of life** was read from search excerpts of Atlassian's licensing
+   pages, whose direct fetch was truncated.
+9. **DevSensei.** The full JSON Schema (served only by a running Bitbucket at
+   `/rest/codeowners/1.0/devsensei/schema`), the required form of `shared:`, and the "labels" attribute are not
+   documented publicly. The importer reports what it does not know.
+10. **MCP.** Whether FastMCP 4 speaks 2026-07-28 (2025-11-25 is enough for the tests); that tool annotations
+    (`readOnlyHint`, `destructiveHint`) are unchanged in 2026-07-28, as its changelog lists no change; and whether the
+    go-sdk v1.9.1 tag, which pkg.go.dev flags as not the latest, is a pre-release. A static bearer API key is not
+    forbidden, because authorization is optional in the spec, but it is not explicitly sanctioned either.
+11. **Kubernetes RBAC verbs and the `volumesnapshots` resource** are the standard ones; the RBAC page's verb table
+    was not read in full.
+12. **Calling CSI `NodePublishVolume` from mountd**, to support PVCs on drivers that are not NFS-backed (after v1).
+13. **OAuth for MCP** with Stashyard's SSO as the authorization server (future work).
