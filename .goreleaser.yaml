@@ -86,7 +86,13 @@ signs:
 dockers_v2:
   - id: image
     ids: [stashyard]
-    dockerfile: deploy/release/Dockerfile
+    # The main Dockerfile, with the release binaries (GoReleaser puts each platform's at <os>/<arch>/stashyard in
+    # the build context) instead of building Stashyard again; Trivy is built from source there, by the script below.
+    dockerfile: Dockerfile
+    build_args:
+      STASHYARD_BINARY: release
+    extra_files:
+      - deploy/trivy/build.sh
     images:
       - "ghcr.io/{{ .Env.IMAGE_REPO }}"
     # The plain "{{ .Version }}" (2026.12.0) is the Helm chart's default: its appVersion, used verbatim as the image

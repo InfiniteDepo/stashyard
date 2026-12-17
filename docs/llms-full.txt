@@ -660,7 +660,8 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   files than the bound. A folder of which the caller can read none of the files the bound lets it read answers `404`,
   like one that does not exist, whatever its size. A folder
   delete is not one transaction: a file held by a legal hold stops it with `409`, after the files before it were
-  deleted. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
+  deleted. The files are read, and deleted, in byte order of their paths, by a range of an index that holds the
+  folder's files only, so a small folder in a large repository is quick. A whole repository (`DELETE /artifactory/<key>/`) is not deleted here (`400`).
 
 !!! warning "A `+` in a matrix parameter is a space"
     In a matrix parameter's key or value, `+` decodes as a space, as the JFrog CLI encodes a space:
@@ -1762,6 +1763,18 @@ million files in all. The migration has the same 10-second `lock_timeout` as mig
 lock (not for the build), and is retried at the next start if it gives up. On a large instance, upgrade at a quiet
 time; nodes of the earlier release keep working with the new indexes.
 
+### Upgrading to migration 23
+
+Migration 23 drops the index on `artifacts` by content alone, which the index by content and repository (migration
+22) replaces. It drops it `CONCURRENTLY`, outside a transaction, and so **blocks nothing**: it waits for the
+transactions that use `artifacts` to finish, while reads and writes of `artifacts` go on, on every node, and new
+ones do not queue behind it. A long-running transaction only makes it wait (the node starts once it is done); it has
+no `lock_timeout` and does not give up. If the node stops part way (in Kubernetes, the Helm chart's startup probe
+restarts a node still starting after 5 minutes), the next start runs it again, which is harmless. The node logs
+"applying migration outside a transaction" before it starts, with a query that lists the sessions it waits for
+(`pg_blocking_pids`). Nodes of the
+earlier release keep working without the index: no query names it.
+
 ## Metrics
 
 All on `/metrics` ([Observability](https://infinitedepo.github.io/stashyard/observability/)):
@@ -2468,7 +2481,8 @@ start, into `vulnerabilities.trivy.cacheDir`, with the Java index, and refreshes
 scan reads them (scans run in parallel and never download). Set `vulnerabilities.trivy.server` to use a
 [Trivy server](https://trivy.dev/latest/docs/references/modes/client-server/) that holds the database for every
 node instead. When running the binary yourself, install Trivy and set `vulnerabilities.trivy.path`; without it,
-images are served unscanned and each node logs a warning at startup.
+images are served unscanned and each node logs a warning at startup. The image's Trivy is built from source, from
+Trivy's main branch when the image is built; `trivy --version` and `/usr/local/share/trivy/COMMIT` name the commit.
 
 ## Package archives
 

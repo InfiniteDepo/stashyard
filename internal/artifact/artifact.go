@@ -656,17 +656,28 @@ func (s *Store) setHold(ctx context.Context, repoID int64, path string, update f
 	return a, err
 }
 
+// byDigestSQL is ByDigest's query (exported to tests, which check its generic plan).
+var byDigestSQL = `SELECT a.* FROM (SELECT DISTINCT unnest($2::bigint[]) AS id) r
+	CROSS JOIN LATERAL (SELECT ` + columns + ` FROM artifacts
+		WHERE blob_digest = $1 AND repository_id = r.id ORDER BY id + 0 LIMIT $3) a
+	ORDER BY a.id LIMIT $3`
+
 // ByDigest returns up to limit artifacts (at most 1000) whose content is the blob digest, in the repositories
-// repoIDs only, ordered by id. Files in other repositories do not change the answer; with the index on blob_digest
-// and repository_id (migration 22) they are skipped in the index and not read either, so they do not change the work
-// (while the older index on blob_digest alone remains, the planner may prefer it when repoIDs hold most of the
-// table's files, and then reads them).
+// repoIDs only, ordered by id. Files in other repositories do not change the answer, nor the work: each repository
+// is looked up on its own, with both the digest and the repository in the index condition of
+// artifacts_blob_digest_repository (migration 22), so copies elsewhere are never read. Written as
+// repository_id = ANY($2), the lookup would be fine with a plan made for its values; but pgx prepares its statements,
+// and after five executions PostgreSQL may switch to a generic plan, which applies ANY($2) as a filter and reads
+// every copy of the content (7.9 ms against 0.04 ms with 20,000 copies elsewhere). The lateral join has the same
+// plan either way. Within a repository the copies are sorted by id + 0, not id: ordered by id, a content with many
+// copies (or a small limit) makes the planner walk the primary key in id order, expecting an early match, and read
+// every older file of the table first. So each repository named costs reading its own copies of the content, all of
+// them, and nothing else.
 func (s *Store) ByDigest(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*Artifact, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	rows, err := s.q.Query(ctx, "SELECT "+columns+` FROM artifacts WHERE blob_digest = $1 AND repository_id = ANY($2)
-		ORDER BY id LIMIT $3`, digest, repoIDs, limit)
+	rows, err := s.q.Query(ctx, byDigestSQL, digest, repoIDs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -703,6 +714,39 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// ListByteOrder is List in byte order of the paths (COLLATE "C"), and with `after` compared in that order: the files
+// under prefix are found by a range scan of the artifacts_repository_path_c index, already in order, so a page costs
+// the files on it whatever else the repository holds. List's order is the database's collation, which a prefix need
+// not follow, so it reads the repository from `after` on and filters by prefix. For folder-wide work (deleting a
+// folder, changing the properties of every file under it) that pages through one folder.
+func (s *Store) ListByteOrder(ctx context.Context, repoID int64, prefix, after string, limit int) ([]*Artifact, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	q, args := listByteOrderQuery(repoID, prefix, after, limit)
+	rows, err := s.q.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Artifact
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// listByteOrderQuery is ListByteOrder's query and its arguments.
+func listByteOrderQuery(repoID int64, prefix, after string, limit int) (string, []any) {
+	cond, args := prefixRange("path", prefix, 4)
+	return "SELECT " + columns + ` FROM artifacts WHERE repository_id = $1 AND ` + cond + `
+		AND path COLLATE "C" > $2 ORDER BY path COLLATE "C" LIMIT $3`, append([]any{repoID, after, limit}, args...)
 }
 
 // ListAt is List restricted to paths exactly depth segments below prefix (which ends with "/"): with depth 2,
