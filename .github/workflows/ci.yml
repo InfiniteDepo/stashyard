@@ -516,6 +516,7 @@ jobs:
         run: $COMPOSE up -d --build --wait
         env:
           STASHYARD_TRIVY_PATH: ""
+          STASHYARD_ARTIFACTORY_ENABLED: "true" # TestArtifactoryPlugins: the Gradle and Maven Artifactory plugins
       - name: go test -tags live (the packages marked "pr")
         run: go test -tags live -count=1 -timeout 55m -v ./test/live/...
       - name: Compose logs
@@ -630,6 +631,80 @@ jobs:
       - name: Stop the compose stack
         if: always()
         run: $COMPOSE down -v
+
+  setup-jfrog-cli:
+    name: setup-jfrog-cli (the JFrog GitHub Action against the Artifactory-compatible API)
+    # The action installs the CLI through a Stashyard remote of JFrog's CLI releases (download-repository), configures
+    # it from JF_URL and a Stashyard key, and its post step runs jf rt ping and the job summary at the end of the job,
+    # so nothing stops the stack: the runner removes it. setup-jfrog-cli-post checks the post step from this job's log.
+    runs-on: ubuntu-latest
+    needs: trivy
+    timeout-minutes: 30
+    env:
+      TRIVY_BINARY: context # Trivy from the trivy job (Dockerfile)
+      COMPOSE: docker compose -f deploy/compose/docker-compose.yml
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Trivy, built once for this run (the trivy job)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trivy
+          path: .trivy
+      - run: chmod +x .trivy/trivy
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - name: Start the compose stack with the Artifactory-compatible API on
+        run: $COMPOSE up -d --build --wait
+        env:
+          STASHYARD_OSV_URL: ""
+          STASHYARD_ARTIFACTORY_ENABLED: "true"
+      - name: An API key, a scratch repository and a remote of JFrog's CLI releases
+        id: prepare
+        run: test/clients/setup-jfrog-cli.sh prepare
+      - uses: jfrog/setup-jfrog-cli@6675b0cafba62cbd35fa7ea400b8add57b450719 # v5.3.7
+        with:
+          version: ${{ steps.prepare.outputs.version }}
+          download-repository: ${{ steps.prepare.outputs.download-repository }}
+          disable-auto-build-publish: true # build-info publishing (api/build) is not supported yet
+      - name: The installed CLI, then jf rt ping, upload, download --spec, search, set-props and delete
+        run: test/clients/setup-jfrog-cli.sh check
+      - name: Compose logs
+        if: failure()
+        run: $COMPOSE logs --no-color
+
+  setup-jfrog-cli-post:
+    name: setup-jfrog-cli post step (jf rt ping and the job summary)
+    # The action's post step only warns when its jf rt ping fails, so the setup-jfrog-cli job passes either way. This
+    # reads that job's log and fails unless the ping worked: the job summary, which runs only after a successful ping,
+    # was generated, and the ping's warnings are absent.
+    runs-on: ubuntu-latest
+    needs: setup-jfrog-cli
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: The post step's log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_NAME: setup-jfrog-cli (the JFrog GitHub Action against the Artifactory-compatible API)
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          auth="Authorization: Bearer $GH_TOKEN"
+          id=$(curl -fsS -H "$auth" "$api/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -er --arg n "$JOB_NAME" '[.jobs[] | select(.name == $n)][0].id')
+          for _ in 1 2 3 4 5 6; do
+            curl -fsSL -H "$auth" -o log.txt "$api/jobs/$id/logs" && grep -q 'Checking connection to JFrog Artifactory' log.txt && break
+            sleep 10
+          done
+          # The post step's first group; nothing before it in the job prints this.
+          sed -n '/Checking connection to JFrog Artifactory/,$p' log.txt > post.txt
+          cat post.txt
+          [ -s post.txt ] || { echo "no post step in the job's log" >&2; exit 1; }
+          if grep -E 'Could not connect to Artifactory|An error occurred while trying to connect to Artifactory|##\[error\]' post.txt; then
+            echo "the post step's jf rt ping failed" >&2
+            exit 1
+          fi
+          grep -q 'Generating Job Summary' post.txt || { echo "the post step did not get past jf rt ping" >&2; exit 1; }
 
   portal:
     name: Portal checks

@@ -34,6 +34,7 @@ jobs:
         run: $COMPOSE up -d --build --wait
         env:
           STASHYARD_TRIVY_PATH: ""
+          STASHYARD_ARTIFACTORY_ENABLED: "true" # TestArtifactoryPlugins: the Gradle and Maven Artifactory plugins
       - name: go test -tags live (every package)
         run: go test -tags live -count=1 -timeout 80m -v ./test/live/...
         env:
