@@ -233,7 +233,7 @@ func TestBlobChecksumIndexesMigration(t *testing.T) {
 	if err := db.Migrate(ctx, pool, discard); err != nil {
 		t.Fatal(err)
 	}
-	version(ctx, t, pool, 24)
+	version(ctx, t, pool, latest(t))
 	if !indexValid(ctx, t, pool, "blobs_sha1") {
 		t.Error("migration 0024 kept the invalid blobs_sha1")
 	}
@@ -241,5 +241,27 @@ func TestBlobChecksumIndexesMigration(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('blobs_sha1'::regclass)`).Scan(&def); err != nil ||
 		strings.Contains(def, "UNIQUE") || !strings.Contains(def, "WHERE (sha1 IS NOT NULL)") {
 		t.Errorf("blobs_sha1 = %q, %v", def, err)
+	}
+}
+
+// TestArtifactsNameStatisticsMigration: migration 0025 creates statistics on a file's name, as the expression the
+// AQL compiler compares name criteria with, and its down drops them.
+func TestArtifactsNameStatisticsMigration(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	if err := db.Migrate(ctx, pool, discard); err != nil {
+		t.Fatal(err)
+	}
+	var exprs string
+	if err := pool.QueryRow(ctx, `SELECT pg_get_statisticsobjdef_expressions(oid)::text FROM pg_statistic_ext
+		WHERE stxname = 'artifacts_name'`).Scan(&exprs); err != nil || exprs != `{"split_part(path, '/'::text, '-1'::integer)"}` {
+		t.Errorf("artifacts_name statistics on %s, %v", exprs, err)
+	}
+	if err := db.MigrateDown(ctx, pool, discard, 24); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_statistic_ext WHERE stxname = 'artifacts_name'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("artifacts_name after migrating down: %d, %v", n, err)
 	}
 }

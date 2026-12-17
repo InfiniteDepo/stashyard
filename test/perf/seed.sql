@@ -29,6 +29,4 @@ INSERT INTO artifact_properties (artifact_id, key, value)
 SELECT id, 'build', 'b' || substr(path, 2, 4) || substr(path, 7, 4)
 FROM artifacts WHERE repository_id = :generic AND right(path, 5) = '0.bin';
 
-ANALYZE blobs;
-ANALYZE artifacts;
-ANALYZE artifact_properties;
+-- seedPerf (internal/app/perf_paths_test.go) then runs VACUUM (ANALYZE) on each table, outside this transaction.

@@ -315,7 +315,7 @@ func (h *Handler) quick(w http.ResponseWriter, r *http.Request, parse func(map[s
 	timeout := cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout)
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	err = h.opts.Services.Artifacts.ReadOnly(ctx, timeout, func(st *artifact.Store) error {
+	err = h.opts.Services.Artifacts.ReadOnlySearch(ctx, timeout, func(st *artifact.Store) error {
 		var err error
 		if items, more, cut, err = h.scan(ctx, st, p, q, scope, 0, limit, qs.keep); err != nil {
 			return err

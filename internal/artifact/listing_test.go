@@ -139,6 +139,44 @@ func TestReadOnly(t *testing.T) {
 	}
 }
 
+// TestSearchPlans: ReadOnlySearch plans each statement for its arguments, also in a statement prepared and run many times,
+// and keeps ReadOnly's timeout and read-only transaction; ReadOnly leaves planning to the server's setting.
+func TestSearchPlans(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	s := NewStore(pool, blob.NewStore(pool, d), slog.New(slog.DiscardHandler))
+	show := func(st *Store, name string) string {
+		var v string
+		if err := st.q.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if err := s.ReadOnlySearch(ctx, 1500*time.Millisecond, func(st *Store) error {
+		if m := show(st, "plan_cache_mode"); m != "force_custom_plan" {
+			t.Errorf("plan_cache_mode in ReadOnlySearch = %s", m)
+		}
+		if v := show(st, "statement_timeout"); v != "1500ms" {
+			t.Errorf("statement_timeout in ReadOnlySearch = %s", v)
+		}
+		if v := show(st, "transaction_read_only"); v != "on" {
+			t.Errorf("transaction_read_only in ReadOnlySearch = %s", v)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReadOnly(ctx, time.Second, func(st *Store) error {
+		if m := show(st, "plan_cache_mode"); m != "auto" {
+			t.Errorf("plan_cache_mode in ReadOnly = %s, want the default", m)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestPrefixUpper: the least string above every string starting with a prefix, in byte order, and valid UTF-8.
 func TestPrefixUpper(t *testing.T) {
 	for _, c := range []struct {

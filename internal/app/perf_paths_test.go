@@ -33,11 +33,11 @@ import (
 // 1,000,000 nightly) in folders of 1,000, every tenth with a property, and a Maven repository of a tenth as many.
 //
 //   - Uploads of 1 MiB (generic PUT, npm publish, Maven deploy, OCI blob and manifest): p99 under 100 ms, with one
-//     uploader per node CPU. Over loopback the transfer takes about a millisecond, so this is the server's overhead.
+//     uploader per node CPU and STASHYARD_PERF_UPLOADS (400) of each kind. Over loopback the transfer takes about a millisecond, so this is the server's overhead.
 //   - Folder listing and file and folder info (the portal's tree, /artifactory/api/storage) of a 1,000-file folder:
 //     p99 under 100 ms.
-//   - Searches (the portal's, and the Artifactory artifact, property, checksum and GAVC searches) over every file:
-//     p99 under 300 ms.
+//   - Searches (the portal's, and the Artifactory artifact, property, checksum and GAVC searches) over every file,
+//     and AQL and the artifact search with names matching every file (*, *.bin): p99 under 300 ms.
 //   - The Artifactory-compatible API's ping, repository list and file GET and HEAD: p99 under 50 ms, the cache-hit
 //     target of the native endpoints.
 //   - Under /artifactory, a repository the caller may not read answers in the same time as one that does not exist
@@ -77,6 +77,7 @@ func TestPerfServerPaths(t *testing.T) {
 
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	folder := func(i int) string { return fmt.Sprintf("d%04d", (i*7919)%folders) }
+	textCT := map[string]string{"Content-Type": "text/plain"}
 	file := func(i int) (dir, name string) { return folder(i), fmt.Sprintf("f%04d.bin", (i*104729)%1000) }
 
 	t.Run("uploads", func(t *testing.T) {
@@ -86,10 +87,10 @@ func TestPerfServerPaths(t *testing.T) {
 		cfgDigest := perfPushBlob(t, base, "perf-oci/app", cfg)
 		layerDigest := perfPushBlob(t, base, "perf-oci/app", layer)
 		mib := func() []byte { b := make([]byte, 1<<20); _, _ = rand.Read(b); return b }
-		// One uploader per node CPU, as many requests in all as the other checks: the overhead of an upload, not
-		// the queue of 1 MiB hashes waiting for a CPU.
+		// One uploader per node CPU: the overhead of an upload, not the queue of 1 MiB hashes waiting for a CPU.
+		// STASHYARD_PERF_UPLOADS (400) uploads of each kind, so that the p99 is not just the second-slowest.
 		uploaders := envInt("STASHYARD_PERF_NODE_CPUS", 2)
-		runPathChecks(t, uploaders, clients*rounds/uploaders, []pathCheck{
+		runPathChecks(t, uploaders, max(envInt("STASHYARD_PERF_UPLOADS", 400)/uploaders, 1), []pathCheck{
 			{"generic PUT, 1 MiB", ms(100), 201, func(i int) *http.Request {
 				return perfReq("PUT", fmt.Sprintf("%s/generic/perf-up/up/%d.bin", base, i), mib(), admin)
 			}},
@@ -153,6 +154,24 @@ func TestPerfServerPaths(t *testing.T) {
 			}},
 			{"api/search/gavc", ms(300), 200, func(i int) *http.Request {
 				return perfReq("GET", fmt.Sprintf("%s/artifactory/api/search/gavc?g=org.perf&a=lib%04d", base, (i*31)%(mavenFiles/10)), nil, admin)
+			}},
+			// Broad name patterns, as jf rt download repo/dir/* sends: matching every path, they must not be planned
+			// for the trigram index on paths, also once the statement is prepared and run many times on a connection
+			// (PostgreSQL may then switch to a generic plan, made without the pattern). The quick search answers at
+			// most artifactory.aql.maxResults files (10,000), as does AQL without .limit.
+			{"AQL name * in a folder", ms(300), 200, func(i int) *http.Request {
+				return perfReq("POST", base+"/artifactory/api/search/aql", []byte(`items.find({"repo":"perf-big","path":"`+
+					folder(i)+`","name":{"$match":"*"}})`), textCT, admin)
+			}},
+			{"AQL name *.bin, .limit(1000)", ms(300), 200, func(int) *http.Request {
+				return perfReq("POST", base+"/artifactory/api/search/aql",
+					[]byte(`items.find({"repo":"perf-big","name":{"$match":"*.bin"}}).limit(1000)`), textCT, admin)
+			}},
+			{"api/search/artifact name=*.bin", ms(300), 200, func(int) *http.Request {
+				return perfReq("GET", base+"/artifactory/api/search/artifact?name=*.bin&repos=perf-big", nil, admin)
+			}},
+			{"api/search/artifact name=*", ms(300), 200, func(int) *http.Request {
+				return perfReq("GET", base+"/artifactory/api/search/artifact?name=*&repos=perf-big", nil, admin)
 			}},
 		})
 	})
@@ -223,6 +242,14 @@ func seedPerf(t *testing.T, dbURL string, files, mavenFiles int) {
 	start := time.Now()
 	if _, err := conn.Exec(ctx, text); err != nil {
 		t.Fatalf("seed: %v", err)
+	}
+	// As a repository that has held its files a while: vacuumed (the visibility map set, the trigram index's
+	// pending entries merged) and analyzed. Otherwise autovacuum starts on the million new rows during the checks.
+	// VACUUM runs outside a transaction, so on its own.
+	for _, table := range []string{"blobs", "artifacts", "artifact_properties"} {
+		if _, err := conn.Exec(ctx, "VACUUM (ANALYZE) "+table); err != nil {
+			t.Fatalf("vacuum %s: %v", table, err)
+		}
 	}
 	t.Logf("seeded %d files in perf-big and %d in perf-mvn in %v", files, mavenFiles, time.Since(start).Round(time.Millisecond))
 }

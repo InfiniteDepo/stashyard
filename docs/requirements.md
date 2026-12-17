@@ -259,14 +259,15 @@ Configuring access:
 - Handles 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM.
 - Uploads of multi-GB layers work (chunked, resumable).
 - Upload overhead for a file up to 1 MiB: p99 < 100 ms on a 2-CPU node for a generic PUT, an npm publish, a Maven
-  deploy, an OCI blob and an OCI manifest (`TestPerfServerPaths/uploads`; measured p99 25, 51, 45, 35 and 48 ms).
+  deploy, an OCI blob and an OCI manifest (`TestPerfServerPaths/uploads`; measured p99 8, 49, 23, 7 and 40 ms).
 - Folder listing and storage info (portal tree, `/artifactory/api/storage` folder info, `?list`, file info): p99
-  < 100 ms for a 1,000-file folder in a 1M-file repository (`TestPerfServerPaths/listings`; measured p99 6.2,
-  16.8, 14.8 and 0.9 ms).
+  < 100 ms for a 1,000-file folder in a 1M-file repository (`TestPerfServerPaths/listings`; measured p99 6.3,
+  13.4, 14.6 and 0.6 ms).
 - Search (the portal search; the quick searches by name, property, checksum and GAVC): p99 < 300 ms on 1M
-  artifacts (`TestPerfServerPaths/searches`; measured p99 13.9, 89.9, 1.6, 1.7 and 1.4 ms).
+  artifacts, also for names matching every file (`*`, `*.bin`) in AQL and the artifact search
+  (`TestPerfServerPaths/searches`; measured p99 14.1, 73.8, 1.8, 1.5 and 1.5 ms; broad names 17–137 ms).
 - Artifactory-compatible ping, repository list, and file GET and HEAD: within the 50 ms cache-hit p99
-  (`TestPerfServerPaths/artifactory_cache_hits`; measured p99 0.26, 0.57, 1.0 and 0.51 ms).
+  (`TestPerfServerPaths/artifactory_cache_hits`; measured p99 0.30, 0.34, 1.5 and 0.36 ms).
 - A repository the caller may not read answers like a missing one, in the same time within noise (ADR 0020):
   the median of paired differences is at most 10 µs or a twentieth of the answer
   (`TestPerfServerPaths/hidden_equals_missing`; measured 0–2 µs).

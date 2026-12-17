@@ -20,9 +20,27 @@ var ErrTooExpensive = errors.New("query too expensive")
 // ReadOnly runs fn with a Store whose queries run in one read-only transaction, each statement of which is
 // cancelled after timeout (SET LOCAL statement_timeout); a cancelled statement is ErrTooExpensive.
 func (s *Store) ReadOnly(ctx context.Context, timeout time.Duration, fn func(*Store) error) error {
+	return s.readOnly(ctx, timeout, false, fn)
+}
+
+// ReadOnlySearch is ReadOnly for searches whose criteria are patterns (AQL, the Artifactory quick searches), and plans each
+// statement for its arguments (SET LOCAL plan_cache_mode = force_custom_plan). pgx prepares statements and reuses
+// them, and after five runs on a connection PostgreSQL may switch to a generic plan, made without the arguments:
+// for a name criterion that is the trigram index on paths, which reads every path for a pattern matching them all
+// (a name of *), where a plan for the pattern reads the paths in order and stops at the page's end.
+func (s *Store) ReadOnlySearch(ctx context.Context, timeout time.Duration, fn func(*Store) error) error {
+	return s.readOnly(ctx, timeout, true, fn)
+}
+
+func (s *Store) readOnly(ctx context.Context, timeout time.Duration, customPlans bool, fn func(*Store) error) error {
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", timeout.Milliseconds())); err != nil {
 			return err
+		}
+		if customPlans {
+			if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_custom_plan"); err != nil {
+				return err
+			}
 		}
 		return fn(s.With(tx))
 	})
