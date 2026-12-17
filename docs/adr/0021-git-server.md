@@ -1571,13 +1571,23 @@ runs only when `git.search.enabled` is on (the default when `git.enabled` is on)
 - **Reindex or purge now.** An admin action (portal and `POST .../search/reindex` or `.../search/purge` on the
   repository, `REPO_ADMIN`, audited) re-indexes a repository at once, skipping the debounce, or removes its shards
   from every set and keeps it out of the index until re-enabled.
-- **A pushed secret is not gone when the index forgets it.** Its blobs stay in the repository's objects (unreachable
-  ones until maintenance's cruft expiry), in pull-request refs that reach them, and in the bundle export chains in
-  the export repository. Removing it for real means rewriting history (for example with `git filter-repo`), force-
-  pushing, declining or removing the pull requests whose refs keep the old commits, an admin "prune now"
-  maintenance run that expires unreachable objects immediately, and purging the export chains that hold them, after
-  rotating the secret, which comes first. The operations docs give that procedure step by step, written with
-  phase 9; purging the index alone hides the secret only from search.
+- **A pushed secret is not gone when the index forgets it.** Purging the index hides it only from search. Its
+  blobs also live in the repository's objects, in every ref and reflog that still reaches them, in the packs
+  maintenance retires, in backups, and in the bundle export chains. **Rotating the secret comes first**; removing it
+  for real then takes, in order:
+  1. rewriting history (for example with `git filter-repo`) and force-pushing every affected branch and tag;
+  2. declining or deleting the pull requests whose `refs/pull-requests/<n>/*` refs reach the old commits, and
+     deleting or recomputing their trial-merge refs (`refs/stashyard/pr/<n>/merge`);
+  3. an admin **"prune now"** maintenance run, under the repository lock, that runs `git reflog expire
+     --expire-unreachable=now --all` first (with `core.logAllRefUpdates` the reflogs keep old tips reachable), then
+     `git gc --prune=now` with no cruft pack, and then deletes the hard-linked retired packs under
+     `objects/pack/.stashyard-retired/` at once instead of after `packGrace` (1 hour);
+  4. purging the export chains in the export repository that hold the objects (the next export starts a full
+     chain);
+  5. the storage snapshots, AWS Backup recovery points or Azure share snapshots taken since the push hold the secret
+     until they expire; Stashyard cannot edit them, so the operator deletes them if the secret must not survive there.
+
+  The operations docs give that procedure step by step, written with phase 9.
 
 **Indexing after a push, without waking anyone.** Indexing reads content only from projects that are already awake,
 because it starts from a push.
@@ -1631,8 +1641,11 @@ a count from a repository they cannot read.
   hidden repositories cannot crowd visible ones out of the top results or change "more results" and totals. Admins
   and callers who can read every repository send the set of all live repositories, so a deleted repository whose
   shards are still being removed never shows.
-- The main pod checks every returned repository against the set again before answering, and drops (and logs as an
-  error) anything outside it.
+- The main pod checks every returned repository against the set again before answering, and against the
+  **repository's live state in PostgreSQL at query time**: one primary-key query over the result's distinct
+  repository ids (at most 1,000), `SELECT id FROM git_repositories WHERE id = ANY($1) AND state IN ('ready', 'archived')`.
+  Anything outside the set, or no longer live, is dropped (and logged when outside the set). So a main pod that
+  missed a `NOTIFY` cannot show a deleted repository during the rest of its 30 s cache TTL.
 - Facets and counts (matches per repository, per language) are computed from the filtered results only.
 
 **Database load.** Code search adds almost none:
@@ -1641,8 +1654,8 @@ a count from a repository they cannot read.
   set (last indexed commit per branch, status, error, size, timestamps, `wanted_at`), about 60,000 small rows at the
   target. Claiming a job is one indexed `UPDATE ... SKIP LOCKED`; a push adds one row update.
 - **Results are never stored.** Each query is answered from the shards and filtered, then discarded.
-- **The caller's readable repository set is the only database read per query,** and it is cached per user on each
-  main pod for `git.search.permissionCacheTTL` (30 s). The cache is dropped on the `iam` and Git permission
+- **Two small database reads per query:** the caller's readable repository set, cached per user on each main pod
+  for `git.search.permissionCacheTTL` (30 s), and the primary-key check of the result's repositories above. The cache is dropped on the `iam` and Git permission
   `NOTIFY` topics, so a revocation applies to the next query, and the TTL bounds a missed notification. The set is a
   bitmap of repository ids (at most 60,000 bits, under 8 KiB).
 - **A search-tier outage degrades only search.** Pushes, fetches, pull requests and the database are unaffected;
@@ -2293,7 +2306,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - AI clients get one MCP endpoint for everything Stashyard holds, with the same keys and permissions as people.
 - Code search adds a third tier, the search pods, with their own block volumes holding an index about 3 to 3.5
   times the indexed text. Indexing follows pushes and never wakes a project; only rebuilds do, a few at a time. PostgreSQL
-  gains one small row per repository and no search load beyond one cached permission query per user.
+  gains one small row per repository, and each search adds a cached permission query per user and one
+  primary-key check of its results.
 
 ## Risks
 
