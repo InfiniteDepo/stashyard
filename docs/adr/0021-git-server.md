@@ -79,10 +79,10 @@ The decisions, in short:
 2. Providers at launch: Azure Files (NFS), AWS EFS and Kubernetes PVCs (a ReadWriteMany StorageClass of an isolating
    driver: Azure Files CSI or EFS CSI), all mounted by per-project Git pods on Kubernetes. No local directory or plain
    NFS-directory provider.
-3. A PostgreSQL lock per repository serializes pushes, merges and ref updates across nodes. Reads run anywhere.
+3. A PostgreSQL lock per repository serializes pushes, merges and ref updates across pods. Reads run anywhere.
 4. Backups: storage-native snapshots (per project), plus a scheduled git bundle and pull-request export (per
    repository) into an artifact repository.
-5. HTTPS and SSH in v1: an SSH port, user SSH keys, host keys shared across nodes, and TCP passthrough at the load
+5. HTTPS and SSH in v1: an SSH port, user SSH keys, host keys shared across pods, and TCP passthrough at the load
    balancer.
 6. Bitbucket-style projects with keys (`ENG/api`), with permissions at project and repository level.
 7. Stashyard's users, groups, LDAP, SSO and API keys. An API key is the HTTPS git password. SSH keys live on the user
@@ -340,8 +340,11 @@ project is created:
 - **Every mode ends in one PVC per project** in the release namespace, named `stashyard-git-p<project-id>`,
   labelled, which the project's Git pods mount.
   - **Azure and EFS modes:** Stashyard creates the share or file system as above, then a static `PersistentVolume`
-    for it (`file.csi.azure.com` with `protocol: nfs`, or `efs.csi.aws.com` with the file system and its access
-    point as the volume handle) and a PVC bound to it by name.
+    for it named `sy-<cluster>-git-p<project-id>` (`file.csi.azure.com` with `protocol: nfs`, or `efs.csi.aws.com`
+    with the file system and its access point as the volume handle), **pre-bound** to the project's PVC through
+    `spec.claimRef` (the release namespace and `stashyard-git-p<project-id>`), and then the PVC with
+    `spec.volumeName` set to that PV. It records the PV's UID; if a PV of that name already exists and is not the
+    one it recorded, provisioning fails instead of binding to it.
   - **`pvc` mode:** the PVC is dynamically provisioned by the configured StorageClass.
   - **Only isolating drivers** (decided, [answer 2](#owner-decisions)). Startup validation reads the configured
     StorageClass and refuses to start the Git service unless its provisioner is `file.csi.azure.com` with
@@ -381,7 +384,7 @@ project is created:
     project never wait for each other, and together they cannot pass the quota.
   - The push deletes its reservation when it ends, whichever way, and updates `used_bytes` from the new size. **A
     crashed pod cannot leak quota:** the sum ignores expired reservations, the hourly storage reconcile deletes them,
-    and stale-lock recovery (see [Git on NFS](#git-on-nfs)) deletes the reservations of the pod whose session died.
+    and stale-lock recovery (see [Git on NFS](#git-on-nfs)) deletes the reservations of a pod whose lock lease expired.
     Git deletes a refused push's quarantine, so nothing is kept.
   - Maintenance needs headroom: a full or geometric repack writes the new pack before it deletes the old ones, and
     retired packs are kept for an hour (below), so one repository's usage can briefly reach about twice its size.
@@ -558,10 +561,14 @@ They apply only to requests from the main pods' ServiceAccount (a `matchConditio
 `request.userInfo.username`), take the release's values from a parameter ConfigMap, and refuse, with CEL rules:
 
 - a PersistentVolume that is not `spec.csi` with driver `file.csi.azure.com` or `efs.csi.aws.com`, that lacks this
-  release's `stashyard.io/cluster` label, or whose target is not the configured provider's: an EFS volume handle of
-  the form `fs-<id>::fsap-<id>`, or an Azure share in one of the listed storage accounts;
-- a PersistentVolumeClaim that names a StorageClass other than the configured one, or a PV without this release's
-  label;
+  release's `stashyard.io/cluster` label, whose name is not `sy-<cluster>-git-p<id>`, whose `spec.claimRef` is not
+  the release namespace's `stashyard-git-p<id>` with the same id, or whose target is not the configured provider's:
+  an EFS volume handle of the form `fs-<id>::fsap-<id>`, or an Azure share in one of the listed storage accounts;
+- a PersistentVolumeClaim not named `stashyard-git-p<id>`, or that names a StorageClass other than the configured
+  one, or whose `spec.volumeName` is anything but `sy-<cluster>-git-p<id>` with the PVC's own id. In `pvc` mode
+  `spec.volumeName` must be empty. CEL in an admission policy sees only the object being admitted, not the PV a
+  PVC names, so the policy cannot check that PV's labels; the naming rule and the pre-binding stand in for that
+  (see [Risks](#risks));
 - a Deployment whose pod template uses an image other than the release image (by digest), a ServiceAccount other
   than the project pods' own, `automountServiceAccountToken` other than `false`, a volume other than its project's
   PVC and an `emptyDir`, a host namespace or port, a security context outside the Restricted standard, or a command
@@ -747,7 +754,7 @@ repositories each, 20,000 to 60,000 repositories**, with headroom to twice that.
     client that took it, which session mode keeps for the client connection's whole life; PgBouncer's
     `server_reset_query` (`DISCARD ALL`, which releases advisory locks) runs only when that client disconnects. Each
     replica allows `max_db_connections` (60) server connections for it, so at most 120 locked writes (pushes in their
-    hook phase, merges, maintenance) run at once across the cluster, and more wait within `git.lockTimeout`. If a
+    hook phase, merges, maintenance, of which maintenance at most 20) run at once across the cluster, and more wait within `git.lockTimeout`. If a
     PgBouncer replica restarts, the locks taken through it are released at once, as on a database failover, and
     fencing ([High availability](../ha.md)) covers that.
   - **The numbers at the target.** Project pods: 200 projects at one replica, 800 at `maxReplicas` (4) if every
@@ -896,23 +903,41 @@ The `fsync`, `gc.auto` and `transfer` settings above are passed the same way.
        exits while the process runs. Each child also gets its own process group (`Setpgid`), so a request's timeout
        kills the whole group.
      - The hook's callback fails once the parent is gone, so a push in its hook phase is refused.
+  9. **Losing the lock connection is fail-stop.** The lock can also be lost while Stashyard lives: a PgBouncer
+     replica restarts, the session pool drops the connection, or the network fails. The advisory lock is then free
+     for another pod, but the old holder's `receive-pack` or `update-ref` may still be running. So the holder renews
+     a **lock lease** (below) on the lock connection itself every 5 s, with a 5 s deadline. If a renewal fails or
+     does not answer, the holder kills the process groups of every Git process it runs for that repository with
+     `SIGKILL` and fails the operation, **within 10 s of its last successful renewal**. Linux's NFS client waits
+     killably, so `SIGKILL` ends a process blocked on a `hard` mount.
 - **Merges and API ref updates** run under the lock from start to end. They run `git update-ref` with the expected
   old value, so Git itself refuses a stale update.
 - **Git's lockfiles remain the last line of defence.** If a pod lost its lock (its database session ended) while
-  Git was updating refs, and another pod took the lock, the second writer fails on `<ref>.lock` or on the
-  old-value check. It cannot overwrite the first writer's work. The PostgreSQL lock adds what lockfiles cannot:
+  Git was updating refs, and another pod took the lock before the first pod's Git process was killed, the second
+  writer fails on `<ref>.lock` or on the old-value check; lockfiles are never removed while the first holder's lease
+  runs. It cannot overwrite the first writer's work. The PostgreSQL lock adds what lockfiles cannot:
   - checks evaluated against a stable state;
   - one writer across many refs;
   - maintenance excluded while a push runs.
-- **Stale lockfiles.** A pod that dies during a ref update leaves a `.lock` file behind, and every later push fails
-  on it. Each locked operation sets `git_repositories.dirty_since` before touching the repository and clears it after.
-  A lock holder that finds `dirty_since` set, from a session that no longer exists, removes **every** `*.lock` file
-  under `refs/`, plus `packed-refs.lock`, `config.lock` and `shallow.lock`, then clears the flag.
-  - It does not compare modification times: NFS timestamps come from the server and the writing client, and clock
-    skew between nodes would make an age test unreliable.
-  - Removing them all is safe because the exclusive repository lock is held, and Git processes of the previous
-    holder are dead (above).
-  - The removed files are logged, and the dead pod's quota reservations are deleted.
+- **Lock leases.** Every locked operation writes a row in `git_lock_leases` when it takes the lock: the repository,
+  the holder pod's name and UID, the operation, and `expires_at = now() + 30 s` by the database clock. It renews the
+  row every 5 s on the lock connection (so renewals stop the moment that connection is lost) and deletes it when the
+  operation ends cleanly. A row left behind means a holder stopped mid-operation.
+  - **The numbers:** renew every 5 s; kill the Git process groups within 10 s of the last successful renewal (above);
+    lease 30 s from the last successful renewal. A lease therefore expires at least 20 s after its holder's Git
+    processes were killed, or after its pod died, whichever ended them.
+  - Database time is used throughout, so clock skew between pods does not matter.
+- **Stale lockfiles.** A holder stopped mid-operation can leave a `.lock` file behind, and every later push fails on
+  it. A new lock holder that finds another holder's lease row **waits until that lease has expired** (at most 30 s;
+  if that is longer than the caller's remaining `git.lockTimeout`, the request is refused as busy and retried). Only
+  then does it remove **every** `*.lock` file under `refs/`, plus `packed-refs.lock`, `config.lock` and
+  `shallow.lock`, delete the old row and the quota reservations of that pod UID, and take its own lease.
+  - Removing a lockfile that a live Git process holds would break Git's compare-and-swap on that ref. Waiting for
+    expiry guarantees the process is dead: its holder killed it 20 s earlier, or its pod and with it the process
+    namespace are gone.
+  - It does not compare file modification times: NFS timestamps come from the server and the writing client, and
+    clock skew between nodes would make an age test unreliable.
+  - The removed files are logged.
 - **Drift.** If the database transaction in the `committed` state fails after Git has already moved the refs, the
   ref changes stay in Git, which is the truth for refs. `git.refs.reconcile` (after every locked operation that failed
   to record, and hourly) compares the repository's refs with the last recorded state. It writes the missing
@@ -930,6 +955,11 @@ The `fsync`, `gc.auto` and `transfer` settings above are passed the same way.
     rewritten each time);
   - `git commit-graph write --reachable --split`;
   - and once a week, a cruft repack that collects unreachable objects with `--cruft --cruft-expiration=2.weeks.ago`.
+- **Maintenance leaves the lock pool to pushes.** A maintenance run holds a session-mode lock connection for seconds
+  to minutes. At most `git.maintenance.maxConcurrent` (20) runs go at once across the cluster, counted in
+  PostgreSQL, so at least 100 of the lock pool's 120 server connections stay free for pushes, merges and API ref
+  updates; exports hold the lock only while they list refs. Within a project, maintenance runs one repository at a
+  time, as above. Startup validation refuses a `maxConcurrent` above half the lock pool.
 - **Readers on other nodes keep their packs.** `repack -d` deletes the packs it replaced, and a reader on another node
   that has such a pack open gets `ESTALE`. NFS "silly rename" protects only readers on the same client. So
   maintenance first hard-links each pack it is about to replace (`.pack`, `.idx`, `.rev`, `.bitmap`) into
@@ -938,7 +968,7 @@ The `fsync`, `gc.auto` and `transfer` settings above are passed the same way.
   deleted after `git.maintenance.packGrace` (1 hour), the longest expected clone. This is an implementation detail to
   verify in phase 2's NFS tests: if `ESTALE` still appears, maintenance uses `repack` without `-d` and deletes the
   replaced packs after the grace period instead.
-- `git fsck --connectivity-only` runs monthly and after a dirty-lock recovery. Failures are reported, never repaired
+- `git fsck --connectivity-only` runs monthly and after a stale-lock recovery. Failures are reported, never repaired
   automatically.
 
 **Performance budget** (targets to measure in phase 2 on each provider, not promises):
@@ -1506,7 +1536,6 @@ CREATE TABLE git_repositories (
     settings jsonb NOT NULL DEFAULT '{}',            -- merge strategies, checks, protection overrides
     size_bytes bigint NOT NULL DEFAULT 0,            -- for display and the project's used_bytes
     next_pr_number bigint NOT NULL DEFAULT 1,
-    dirty_since timestamptz,                         -- set during locked writes (stale-lock recovery)
     pushes_since_maintenance int NOT NULL DEFAULT 0, last_pushed_at timestamptz,
     last_maintained_at timestamptz, last_exported_at timestamptz,   -- skip repositories with nothing new
     deleted_at timestamptz,
@@ -1525,10 +1554,16 @@ CREATE TABLE git_shares (                            -- one per project, created
     state text NOT NULL CHECK (state IN ('provisioning', 'ready', 'failed', 'retained', 'deleting')),
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE git_lock_leases (                       -- one per locked operation in progress (stale-lock recovery)
+    repository_id bigint PRIMARY KEY REFERENCES git_repositories (id) ON DELETE CASCADE,
+    holder_pod text NOT NULL, pod_uid uuid NOT NULL, operation text NOT NULL,
+    acquired_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL                  -- now() + 30 s, renewed every 5 s on the lock connection
+);
 CREATE TABLE git_quota_reservations (                -- packs being received (see Quota); one row per push
     push_id uuid PRIMARY KEY,
     project_id bigint NOT NULL REFERENCES git_projects (id) ON DELETE CASCADE,
-    pod text NOT NULL, bytes bigint NOT NULL CHECK (bytes >= 0),
+    pod_uid uuid NOT NULL, bytes bigint NOT NULL CHECK (bytes >= 0),
     expires_at timestamptz NOT NULL                  -- ignored and deleted once passed
 );
 CREATE INDEX git_quota_reservations_project ON git_quota_reservations (project_id, expires_at);
@@ -1720,7 +1755,7 @@ git:
   maxPushDuration: 1h            # quota reservations expire after this
   maxObjectSize: 100MiB
   diff: {maxLines: 10000, maxFiles: 1000}
-  maintenance: {window: "", packGrace: 1h}
+  maintenance: {window: "", packGrace: 1h, maxConcurrent: 20}   # at most half the lock pool
   export: {repository: "", incremental: daily, full: weekly, keepChains: 4}
   import: {concurrency: 2, rate: 10, egressCIDRs: []}   # main-pod egress to the Bitbucket source
   deleteGrace: 168h
@@ -1767,7 +1802,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
        `WaitForFirstConsumer` StorageClass, of one whose `mountOptions` set `soft` or lack `lookupcache=positive`,
        and of Kubernetes below 1.30;
      - the admission policy refusing, for the main pods' ServiceAccount, a `hostPath` PV, a plain NFS PV, a CSI PV of
-       another driver, and Deployments with another image, a mounted token, a `hostPath` volume or another
+       another driver, a PV with another name or `claimRef`, a PVC whose `volumeName` names another PV (or any PV in
+       `pvc` mode), and Deployments with another image, a mounted token, a `hostPath` volume or another
        ServiceAccount, while the controller's own objects pass;
      - two repositories in one project on one share: concurrent pushes to both proceed in parallel; the project quota
        refuses a push that would cross it, including two concurrent pushes that only together would;
@@ -1778,7 +1814,10 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
      - a pod killed after reserving quota: the reservation expires and is deleted, and the quota is free again;
      - clone, push, force-push refusal on `main`, and concurrent pushes to one repository from two replicas (one wins,
        the other is refused or retried, nothing is lost);
-     - a project pod killed during a push (no corruption, the stale lock recovered);
+     - a project pod killed during a push (no corruption, the stale lock recovered after the lease expires);
+     - the lock connection dropped (a PgBouncer replica killed) while Git is mid-update: the Git process is killed
+       within 10 s, its `.lock` file stays until the lease expires, a second pod's push waits for the expiry and then
+       removes it, and every ref matches either the old or the new value, with `git fsck` clean;
      - maintenance during clones on another replica (no `ESTALE` failures), and `git fsck` clean after every test;
      - a project woken by a clone, an SSH push and a REST diff while at zero replicas, each answered after the cold
        start, and the cold start measured; a wake that passes `wakeTimeout` answering `503`;
@@ -1942,6 +1981,15 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - **The controller is a new moving part.** If it stops, running projects keep serving, but sleeping projects cannot
   wake and new projects cannot start. It runs on every main pod with one leader, so it fails over as other singleton
   jobs do.
+- **A PV with a matching name made by someone else.** The admission policy cannot read the PV that a PVC names. A
+  PersistentVolume that an admin created by hand under a name of the form `sy-<cluster>-git-p<id>`, with no
+  `spec.claimRef`, could be claimed by a PVC of that id, and a `hostPath` PV so named would then be mounted by a
+  project pod. The mitigations: the controller creates the PV before the PVC and fails if the name exists with a UID
+  it did not record; its own PVs are pre-bound with `spec.claimRef`, which Kubernetes honours by binding the PV only
+  to that claim; the policy refuses PVs of that name from the controller unless they are CSI with an allowed driver;
+  and the controller has no right to update PVs. What remains is an admin with cluster rights creating such a PV
+  first, which the install docs warn against and the reconcile job reports (a PV of the pattern without Stashyard's
+  labels).
 - **Static PVs need a ClusterRole.** The Azure and EFS modes create cluster-scoped PersistentVolumes, which a strictly
   namespaced install cannot, and which only the admission policy keeps safe. Such installs use the `pvc` mode, and
   lose the per-project EFS file system.
@@ -2134,7 +2182,11 @@ for a later phase. Each is settled in the phase named.
       pod;
     - that Git honours `uploadpack.packObjectsHook` only from protected configuration, so the `-c` override is
       belt and braces.
-17. **The admission policy** (phase 2a). `ValidatingAdmissionPolicy` being stable in `admissionregistration.k8s.io/v1`
+17. **The admission policy and pre-binding** (phase 2a). How `spec.claimRef` pre-binding behaves (a PV with a
+    `claimRef` binds only to that claim; a PVC with `volumeName` binds a PV without one if it fits) is taken from
+    Kubernetes' "Reserving a PersistentVolume" documentation as remembered; the fetched page was cut off before that
+    section. Phase 2a tests both. The admission policy itself:
+    `ValidatingAdmissionPolicy` being stable in `admissionregistration.k8s.io/v1`
     since Kubernetes 1.30, and taking parameters from a ConfigMap, were read on its Kubernetes page. That
     `matchConditions` can test `request.userInfo.username` was not read there (that part of the page was not
     reached); if it cannot, the binding matches all requests and the rules exempt everything but the main pods'
@@ -2151,6 +2203,9 @@ for a later phase. Each is settled in the phase named.
     with `protocol.allow=never` set (it uses no transport), and that `git bundle create` with `--all --not <oids>`
     succeeds or reports an empty bundle cleanly when nothing changed, are to be checked; the move job treats "no
     change" by comparing refs first.
+21. **Killing Git on a hung mount.** That `SIGKILL` ends a process blocked on a `hard` NFS mount (the kernel's NFS
+    client waiting killably) is assumed for the 10 s fail-stop deadline; phase 2a checks it against a stopped NFS
+    server.
 
 ## Appendices
 
