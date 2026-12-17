@@ -9,3 +9,4 @@ web/playwright-report
 internal/portal/dist/assets
 internal/portal/dist/index.html
 internal/portal/dist/favicon.svg
+.trivy-src
