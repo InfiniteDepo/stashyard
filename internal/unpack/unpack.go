@@ -27,40 +27,54 @@ const MaxEntries = 100_000
 // the stream). 128 MiB covers every level zstd compresses at without --long.
 const MaxZstdWindow = 128 << 20
 
-// Reader fails with an error wrapping ErrTooLarge once its source holds more than its cap. It never returns the
-// bytes past the cap, so a reader of a stream that ends within them cannot succeed with them.
-type Reader struct {
-	r     io.Reader
+// Budget is a number of bytes that several Readers draw from together, so streams nested in one another, or read
+// one after another, share one cap.
+type Budget struct {
 	left  int64 // -1 once the cap is passed
 	limit int64
 }
 
-// NewReader returns a Reader of r capped at limit bytes.
-func NewReader(r io.Reader, limit int64) *Reader {
-	return &Reader{r: r, left: max(limit, 0), limit: limit}
+// NewBudget returns a Budget of limit bytes.
+func NewBudget(limit int64) *Budget { return &Budget{left: max(limit, 0), limit: limit} }
+
+// Reader returns a Reader of r drawing on b.
+func (b *Budget) Reader(r io.Reader) *Reader { return &Reader{r: r, b: b} }
+
+// Remaining returns how many bytes may still be read before the cap.
+func (b *Budget) Remaining() int64 { return max(b.left, 0) }
+
+// Reader fails with an error wrapping ErrTooLarge once its source holds more than its cap. It never returns the
+// bytes past the cap, so a reader of a stream that ends within them cannot succeed with them.
+type Reader struct {
+	r io.Reader
+	b *Budget
 }
+
+// NewReader returns a Reader of r capped at limit bytes.
+func NewReader(r io.Reader, limit int64) *Reader { return NewBudget(limit).Reader(r) }
 
 func (c *Reader) Read(p []byte) (int, error) {
-	if c.left < 0 {
-		return 0, c.tooLarge()
+	b := c.b
+	if b.left < 0 {
+		return 0, b.tooLarge()
 	}
-	if int64(len(p)) > c.left+1 {
-		p = p[:c.left+1] // one byte past the cap tells whether there is more
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1] // one byte past the cap tells whether there is more
 	}
 	n, err := c.r.Read(p)
-	if int64(n) <= c.left {
-		c.left -= int64(n)
+	if int64(n) <= b.left {
+		b.left -= int64(n)
 		return n, err
 	}
-	n, c.left = int(c.left), -1
-	return n, c.tooLarge()
+	n, b.left = int(b.left), -1
+	return n, b.tooLarge()
 }
 
-func (c *Reader) tooLarge() error { return fmt.Errorf("%w: more than %s", ErrTooLarge, size(c.limit)) }
+func (b *Budget) tooLarge() error { return fmt.Errorf("%w: more than %s", ErrTooLarge, size(b.limit)) }
 
 // Remaining returns how many bytes may still be read before the cap: a caller reading several streams within one
 // total passes it to the next stream's Reader.
-func (c *Reader) Remaining() int64 { return max(c.left, 0) }
+func (c *Reader) Remaining() int64 { return c.b.Remaining() }
 
 // Tar reads a tar stream with its unpacked size and its number of entries capped. Entries skipped by Next are
 // read through too, so they count against the size cap.

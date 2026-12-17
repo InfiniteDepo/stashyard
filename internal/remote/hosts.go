@@ -15,9 +15,11 @@ import (
 )
 
 // refused are ranges besides loopback, private and link-local that reach no public host: shared address space
-// (carrier-grade NAT), "this network", and NAT64 (which embeds any IPv4 address).
+// (carrier-grade NAT), "this network", benchmarking, the reserved class E, and the IPv6 transition ranges that
+// embed an IPv4 address (NAT64, 6to4 and Teredo).
 var refused = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("64:ff9b::/96")}
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32")}
 
 func inRefused(a netip.Addr) bool {
 	for _, p := range refused {

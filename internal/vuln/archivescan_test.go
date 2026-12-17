@@ -248,6 +248,18 @@ func TestExtractLimits(t *testing.T) {
 	inner := gz(t, makeTar(t, tarEntry{name: "zeros", body: zeros}))
 	_, err = extract(t, makeTar(t, tarEntry{name: "data.tar.gz", body: string(inner)}), lim)
 	wantUnscannable(t, err, "extracts to more than")
+	// So does what the streams decompress to but nothing writes: each nested stream holds a file named ".",
+	// which is skipped, within what one stream may unpack, but not all of them together.
+	skipped := gz(t, makeTar(t, tarEntry{name: ".", body: zeros[:3<<19]}))
+	var nested []tarEntry
+	for i := range 3 {
+		nested = append(nested, tarEntry{name: "n" + string(rune('a'+i)) + ".tar.gz", body: string(skipped)})
+	}
+	if _, err := extract(t, makeTar(t, nested[0]), lim); err != nil {
+		t.Fatalf("one nested stream: %v", err)
+	}
+	_, err = extract(t, makeTar(t, nested...), lim)
+	wantUnscannable(t, err, "extracts to more than")
 
 	var entries []zipEntry
 	for i := range 11 {

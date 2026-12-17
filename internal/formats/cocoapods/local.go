@@ -26,12 +26,13 @@ import (
 // maxPodspec caps a podspec read from an archive.
 const maxPodspec = 1 << 20
 
-// Hardening caps on reading an uploaded pod archive: what a .tar.gz unpacks to while its podspec is looked for
-// (binary frameworks make large pods), and the entries of a .tar.gz or .zip. Variables for tests.
-var (
-	maxPodUnpacked int64 = 1 << 30
-	maxPodEntries        = 100_000
-)
+// defaultMaxPodUnpacked is what an uploaded .tar.gz may unpack to while its podspec is looked for, unless
+// formats.cocoapods.maxUnpackedSize says otherwise: binary frameworks and debug symbols make large pods, and a
+// gzip stream cannot be skipped through without decompressing it.
+const defaultMaxPodUnpacked = 4 << 30
+
+// maxPodEntries caps the entries of an uploaded .tar.gz or .zip. A variable for tests.
+var maxPodEntries = 100_000
 
 // podMeta is an uploaded archive's metadata: the podspec it carries.
 type podMeta struct {
@@ -158,12 +159,16 @@ func (h *handler) archivePodspec(ctx context.Context, upl *blob.Upload, name, fi
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }()
-	return readArchivePodspec(rc, name, file)
+	limit := h.svc.MaxPodUnpacked
+	if limit <= 0 {
+		limit = defaultMaxPodUnpacked
+	}
+	return readArchivePodspec(rc, name, file, limit)
 }
 
 // readArchivePodspec reads <name>.podspec.json from the archive file (a .zip or a .tar.gz) that rc reads, within
-// maxPodUnpacked and maxPodEntries.
-func readArchivePodspec(rc io.Reader, name, file string) (json.RawMessage, error) {
+// maxUnpacked bytes and maxPodEntries entries.
+func readArchivePodspec(rc io.Reader, name, file string, maxUnpacked int64) (json.RawMessage, error) {
 	want := name + ".podspec.json"
 	atTop := func(entry string) bool {
 		entry = strings.TrimPrefix(entry, "./")
@@ -204,7 +209,7 @@ func readArchivePodspec(rc io.Reader, name, file string) (json.RawMessage, error
 	if err != nil {
 		return nil, errors.New("not a gzip archive")
 	}
-	tr := unpack.NewTar(zr, maxPodUnpacked, maxPodEntries)
+	tr := unpack.NewTar(zr, maxUnpacked, maxPodEntries)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

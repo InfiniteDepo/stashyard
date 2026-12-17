@@ -485,6 +485,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
 		Gate: a.Vuln, Log: log, PublicURL: cfg.Server.PublicURL, TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
 		Pool: a.Pool, MaxLFSObjectSize: cfg.Remote.MaxLFSObjectSize,
+		MaxPodUnpacked: cfg.Formats.CocoaPods.MaxUnpackedSize,
 	}
 	a.Bus.Subscribe(repo.Topic, func(string) { services.ForgetRepositories() })
 	handlers := format.Mount(a.Server.Mux(), services)

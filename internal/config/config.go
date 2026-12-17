@@ -70,6 +70,8 @@ type Config struct {
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// Artifactory configures the Artifactory-compatible API under /artifactory (docs/artifactory.md, ADR 0020).
 	Artifactory Artifactory `yaml:"artifactory"`
+	// Formats holds settings of single package formats.
+	Formats Formats `yaml:"formats"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
 	// sets it when the standard OTEL_* variables configure an OTLP endpoint (docs/observability.md).
 	Tracing bool `yaml:"-"`
@@ -577,6 +579,18 @@ type Remote struct {
 	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
 }
 
+// Formats holds settings of single package formats.
+type Formats struct {
+	CocoaPods CocoaPodsFormat `yaml:"cocoapods"`
+}
+
+// CocoaPodsFormat configures CocoaPods repositories.
+type CocoaPodsFormat struct {
+	// MaxUnpackedSize caps what an uploaded .tar.gz pod decompresses to while its podspec is looked for, in bytes:
+	// a pod past it is refused with 413.
+	MaxUnpackedSize int64 `yaml:"maxUnpackedSize"`
+}
+
 // Default returns the built-in defaults. The default OSV feeds are the ecosystems the package formats register at
 // init time (vuln.DefaultFeeds), so the binary must import internal/formats/all (the app does) before calling it;
 // without the formats, only the built-in Hex feed is on.
@@ -615,6 +629,7 @@ func Default() Config {
 			TrashRetention: 30 * 24 * time.Hour, Prefetch: 4},
 		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
 			MaxLFSObjectSize: 100 << 30},
+		Formats: Formats{CocoaPods: CocoaPodsFormat{MaxUnpackedSize: 4 << 30}},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
@@ -850,9 +865,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 	sizes := map[string]*int64{
-		"REMOTE_MAX_LFS_OBJECT_SIZE":       &cfg.Remote.MaxLFSObjectSize,
-		"TRIVY_ARCHIVE_MAX_SIZE":           &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
-		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE": &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+		"REMOTE_MAX_LFS_OBJECT_SIZE":          &cfg.Remote.MaxLFSObjectSize,
+		"FORMATS_COCOAPODS_MAX_UNPACKED_SIZE": &cfg.Formats.CocoaPods.MaxUnpackedSize,
+		"TRIVY_ARCHIVE_MAX_SIZE":              &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE":    &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
 	}
 	for key, dst := range sizes {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -1116,6 +1132,9 @@ func (c Config) Validate() error {
 	}
 	if c.Remote.MaxLFSObjectSize <= 0 {
 		errs = append(errs, errors.New("remote.maxLFSObjectSize must be positive"))
+	}
+	if c.Formats.CocoaPods.MaxUnpackedSize < 1<<20 {
+		errs = append(errs, errors.New("formats.cocoapods.maxUnpackedSize must be at least 1MiB"))
 	}
 	a := c.Auth
 	if a.SessionTTL < 5*time.Minute {

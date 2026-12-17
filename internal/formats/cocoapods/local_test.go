@@ -48,10 +48,10 @@ func podTarGz(t *testing.T, entries ...podEntry) []byte {
 }
 
 func TestArchivePodspecCaps(t *testing.T) {
-	defer func(n int64, e int) { maxPodUnpacked, maxPodEntries = n, e }(maxPodUnpacked, maxPodEntries)
-	maxPodUnpacked, maxPodEntries = 1<<20, 10
+	defer func(e int) { maxPodEntries = e }(maxPodEntries)
+	maxPodEntries = 10
 	spec := podEntry{name: "Pod/Pod.podspec.json", body: `{"name":"Pod","version":"1.0"}`}
-	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, spec)), "Pod", "Pod.tar.gz"); err != nil {
+	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, spec)), "Pod", "Pod.tar.gz", 1<<20); err != nil {
 		t.Errorf("a small archive: %v", err)
 	}
 	// A small, highly compressed entry before the podspec, unpacking past the cap.
@@ -59,17 +59,17 @@ func TestArchivePodspecCaps(t *testing.T) {
 	if len(bomb) > 64<<10 {
 		t.Fatalf("the test archive is %d bytes compressed", len(bomb))
 	}
-	if _, err := readArchivePodspec(bytes.NewReader(bomb), "Pod", "Pod.tar.gz"); !errors.Is(err, unpack.ErrTooLarge) {
+	if _, err := readArchivePodspec(bytes.NewReader(bomb), "Pod", "Pod.tar.gz", 1<<20); !errors.Is(err, unpack.ErrTooLarge) {
 		t.Errorf("past the unpacked cap: %v", err)
 	}
 	var many []podEntry
 	for i := range 10 {
 		many = append(many, podEntry{name: "Pod/" + strconv.Itoa(i), body: "x"})
 	}
-	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, append(many, spec)...)), "Pod", "Pod.tar.gz"); !errors.Is(err, unpack.ErrTooLarge) {
+	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, append(many, spec)...)), "Pod", "Pod.tar.gz", 1<<20); !errors.Is(err, unpack.ErrTooLarge) {
 		t.Errorf("past the entry cap: %v", err)
 	}
-	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, append(many[1:], spec)...)), "Pod", "Pod.tar.gz"); err != nil {
+	if _, err := readArchivePodspec(bytes.NewReader(podTarGz(t, append(many[1:], spec)...)), "Pod", "Pod.tar.gz", 1<<20); err != nil {
 		t.Errorf("at the entry cap: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestArchivePodspecCaps(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readArchivePodspec(bytes.NewReader(zb.Bytes()), "Pod", "Pod.zip"); !errors.Is(err, unpack.ErrTooLarge) {
+	if _, err := readArchivePodspec(bytes.NewReader(zb.Bytes()), "Pod", "Pod.zip", 1<<20); !errors.Is(err, unpack.ErrTooLarge) {
 		t.Errorf("a zip past the entry cap: %v", err)
 	}
 }

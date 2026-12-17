@@ -13,13 +13,17 @@ import (
 )
 
 func TestCheckPublicHost(t *testing.T) {
-	for _, h := range []string{"127.0.0.1", "::1", "10.1.2.3", "192.168.0.1", "169.254.169.254", "fe80::1", "0.0.0.0", "localhost", "100.64.0.1", "0.1.2.3", "64:ff9b::a00:1"} {
+	for _, h := range []string{"127.0.0.1", "::1", "10.1.2.3", "192.168.0.1", "169.254.169.254", "fe80::1", "0.0.0.0", "localhost", "100.64.0.1", "0.1.2.3", "64:ff9b::a00:1",
+		"198.18.0.1", "198.19.255.254", "240.0.0.1", "255.255.255.254", "2002:7f00:1::1", "2001:0:4136:e378::1"} {
 		if CheckPublicHost(context.Background(), h) == nil {
 			t.Errorf("%s accepted", h)
 		}
 	}
-	if err := CheckPublicHost(context.Background(), "192.0.2.10"); err != nil {
-		t.Errorf("a public address refused: %v", err)
+	// Next to the refused ranges, not in them: 2001:4860::/32 is not Teredo's 2001::/32.
+	for _, h := range []string{"192.0.2.10", "198.20.0.1", "223.255.255.1", "2001:4860:4860::8888", "2003::1"} {
+		if err := CheckPublicHost(context.Background(), h); err != nil {
+			t.Errorf("a public address refused: %v", err)
+		}
 	}
 }
 

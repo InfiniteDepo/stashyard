@@ -111,10 +111,11 @@ func (c *Client) UpdateUser(ctx context.Context, name string, in *apimodel.Patch
 	return &out, c.Do(ctx, http.MethodPatch, pathUsers+"/"+Seg(name), nil, in, &out)
 }
 
-// SetPassword sets a local user's password.
-func (c *Client) SetPassword(ctx context.Context, name, password string) error {
+// SetPassword sets a local user's password. revokeKeys also deletes the user's API keys; it is always sent, as
+// the server's default is to delete them.
+func (c *Client) SetPassword(ctx context.Context, name, password string, revokeKeys bool) error {
 	return c.Do(ctx, http.MethodPut, pathUsers+"/"+Seg(name)+pathPassword, nil,
-		&apimodel.PutApiV1UsersNamePasswordJSONBody{Password: password}, nil)
+		&apimodel.PutApiV1UsersNamePasswordJSONBody{Password: password, RevokeKeys: &revokeKeys}, nil)
 }
 
 // DeleteUser deletes a user and their keys.

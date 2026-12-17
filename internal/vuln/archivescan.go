@@ -213,7 +213,8 @@ func extractArchive(ctx context.Context, f io.ReaderAt, name string, size int64,
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	x := &extractor{ctx: ctx, root: root, lim: lim, budget: lim.MaxExtractedSize}
+	x := &extractor{ctx: ctx, root: root, lim: lim, budget: lim.MaxExtractedSize,
+		unpacked: unpack.NewBudget(lim.MaxExtractedSize + int64(lim.MaxFiles)*tarEntryOverhead + (1 << 20))}
 	if archiveKind(name) == ZipArchive {
 		return x.zip(f, size)
 	}
@@ -243,7 +244,10 @@ type extractor struct {
 	root   *os.Root
 	lim    ArchiveLimits
 	budget int64 // bytes left to write
-	files  int
+	// unpacked is what every gzip stream of the archive may decompress to in all, nested ones included: tar
+	// headers and the data of entries skipped count, not only the files written.
+	unpacked *unpack.Budget
+	files    int
 }
 
 func isTar(head []byte) bool { return len(head) >= 262 && string(head[257:262]) == "ustar" }
@@ -328,9 +332,9 @@ func (x *extractor) stream(r *bufio.Reader, prefix string, depth int) (ok bool, 
 			return true, refuse("corrupt gzip stream: %v", err)
 		}
 		defer func() { _ = gz.Close() }()
-		// Hardening: cap what the stream unpacks to, tar headers and skipped data included, not only the files
-		// written (which the budget caps): data a tar reader skips would otherwise be decompressed unbounded.
-		br := bufio.NewReader(unpack.NewReader(gz, x.lim.MaxExtractedSize+int64(x.lim.MaxFiles)*tarEntryOverhead+(1<<20)))
+		// Every stream draws on the one budget of the scan, so nesting streams does not multiply what the
+		// archive decompresses to.
+		br := bufio.NewReader(x.unpacked.Reader(gz))
 		if head, _ = br.Peek(512); !isTar(head) {
 			if depth == 0 {
 				return true, refuse("the gzip stream is not a tar archive")
