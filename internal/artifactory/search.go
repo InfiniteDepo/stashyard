@@ -49,6 +49,9 @@ const maxWindow = 100_000
 // paths, hidden folders) before its result is trimmed: the work stays bounded whatever the repository holds.
 const scanSlack = 100_000
 
+// sortedSlack is scanSlack for a sorted query, whose whole window is held in memory at once.
+const sortedSlack = 10_000
+
 // itemPage is how many rows a query reads per statement.
 const itemPage = 1000
 
@@ -110,13 +113,15 @@ type searchScope struct {
 	// everywhere marks the repositories whose every file the caller may read and whose format hides no folder: their
 	// rows need no check.
 	everywhere map[int64]bool
-	// virtuals are the virtual repositories the caller may read, byName every repository.
-	virtuals []*repo.Repository
-	byName   map[string]*repo.Repository
+	// virtuals are the virtual repositories the caller may read, readableVirtual their IDs, byName every repository.
+	virtuals        []*repo.Repository
+	readableVirtual map[int64]bool
+	byName          map[string]*repo.Repository
 }
 
 // members are the repositories in s a virtual repository reads from: its readable local and remote members, and
-// those of its virtual members, to maxVirtualDepth levels. Members the caller may not read are left out from the
+// those of its readable virtual members, to maxVirtualDepth levels. Members the caller may not read, and what a
+// virtual member it may not read holds, are left out from the
 // definitions in memory, with no lookup, so a hidden member costs what a missing one does.
 func (s *searchScope) members(rp *repo.Repository, depth int) []int64 {
 	if rp.Virtual == nil || depth >= maxVirtualDepth {
@@ -128,7 +133,9 @@ func (s *searchScope) members(rp *repo.Repository, depth int) []int64 {
 		switch {
 		case m == nil:
 		case m.Kind == repo.Virtual:
-			out = append(out, s.members(m, depth+1)...)
+			if s.readableVirtual[m.ID] {
+				out = append(out, s.members(m, depth+1)...)
+			}
 		case s.repos[m.ID] != nil:
 			out = append(out, m.ID)
 		}
@@ -212,7 +219,10 @@ func (h *Handler) aqlSearch(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		return err
 	})
-	if errors.Is(err, artifact.ErrTooExpensive) || ctx.Err() != nil && r.Context().Err() == nil {
+	if r.Context().Err() != nil {
+		return // The client went away; there is no one to answer, and nothing failed.
+	}
+	if errors.Is(err, artifact.ErrTooExpensive) || ctx.Err() != nil {
 		h.fail(w, errAQLTooExpensive)
 		return
 	}
@@ -256,7 +266,7 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 		return nil, err
 	}
 	s := &searchScope{repos: map[int64]*repo.Repository{}, keys: map[int64]string{}, everywhere: map[int64]bool{},
-		byName: map[string]*repo.Repository{}}
+		readableVirtual: map[int64]bool{}, byName: map[string]*repo.Repository{}}
 	aliasesOf := map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(h.opts.Aliases)) {
 		name := h.opts.Aliases[key]
@@ -273,6 +283,7 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 		}
 		if rp.Kind == repo.Virtual {
 			s.virtuals = append(s.virtuals, rp)
+			s.readableVirtual[rp.ID] = true
 			continue
 		}
 		s.repos[rp.ID] = rp
@@ -342,7 +353,7 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 
 // scan reads the files the query selects that the caller may see, skipping the first offset of them, and returns
 // up to limit of them, with more reporting whether there were others past them, and cut whether the scan stopped at
-// its bound (offset+limit+scanSlack rows read) before it knew.
+// its bound (see scanWindow) before it knew.
 func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principal, q *aql.Query, s *searchScope,
 	offset, limit int) (items []artifact.Item, more, cut bool, err error) {
 	ids := s.ids()
@@ -391,14 +402,18 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 // scanWindow is how many rows scan reads per statement and in all. A caller who may see every row needs at most
 // offset+limit+1 of them; otherwise up to scanSlack more may be read past rows it may not see. Without .sort, rows
 // come in index order, cheaply, page by page. With .sort, every statement would sort every matching row again, so
-// the whole window is read in one statement and the sort runs once.
+// the whole window is read in one statement and the sort runs once; it is held in memory, so its slack is the
+// smaller sortedSlack.
 func scanWindow(sorted, allVisible bool, offset, limit int) (page, budget int) {
 	budget = offset + limit + 1
+	if sorted {
+		if !allVisible {
+			budget += sortedSlack
+		}
+		return budget, budget
+	}
 	if !allVisible {
 		budget += scanSlack
-	}
-	if sorted {
-		return budget, budget
 	}
 	return min(itemPage, budget), budget
 }

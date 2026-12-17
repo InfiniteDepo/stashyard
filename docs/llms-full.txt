@@ -813,7 +813,8 @@ AQL is bounded (`artifactory.aql`):
   folder) reads only that folder's range of the index, however many files the repository holds; a query on names
   alone, or on properties alone, reads every file of the repositories it names.
 - A query reads at most offset + limit + 100,000 files the caller cannot see (grants limited to some paths, a format's
-  folders) beyond those it returns; past that, the result is trimmed with the `notification`. That tells a caller who
+  folders) beyond those it returns, and a sorted query, which holds its window in memory, at most offset + limit +
+  10,000; past that, the result is trimmed with the `notification`. That tells a caller who
   can read part of a repository that more files matched than it can see; nothing more.
 
 ### Planned

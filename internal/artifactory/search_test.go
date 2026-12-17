@@ -5,7 +5,8 @@ package artifactory
 import "testing"
 
 // TestScanWindow: a sorted query reads its whole window in one statement, so its sort runs once; an unsorted one
-// pages through the index. Rows the caller may not see add scanSlack to the window, and only then.
+// pages through the index. Rows the caller may not see add scanSlack to the window, and only then; sortedSlack
+// to a sorted one, whose window is held in memory.
 func TestScanWindow(t *testing.T) {
 	for _, c := range []struct {
 		sorted, allVisible   bool
@@ -13,7 +14,7 @@ func TestScanWindow(t *testing.T) {
 		wantPage, wantBudget int
 	}{
 		{true, true, 90000, 10000, 100001, 100001},
-		{true, false, 90000, 10000, 100001 + scanSlack, 100001 + scanSlack},
+		{true, false, 90000, 10000, 100001 + sortedSlack, 100001 + sortedSlack},
 		{true, true, 0, 10, 11, 11},
 		{false, true, 90000, 10000, itemPage, 100001},
 		{false, false, 0, 10, itemPage, 11 + scanSlack},

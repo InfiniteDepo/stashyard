@@ -345,3 +345,49 @@ func TestArtifactoryAQLVirtual(t *testing.T) {
 		}
 	}
 }
+
+// TestArtifactoryAQLHiddenInnerVirtual: a virtual member of a virtual repository that the caller may not read adds
+// nothing, even members the caller could read on their own: vouter answers as vouter2, which never had vinner.
+func TestArtifactoryAQLHiddenInnerVirtual(t *testing.T) {
+	w := newFilesWorld(t)
+	aqlFiles(t, w)
+	mustDo(t, 201, "PUT", w.url+"/generic/pubfiles/p.bin", "public", admin)
+	createRepo(t, w.url, `{"name":"vinner","format":"generic","kind":"virtual","virtual":{"members":["pubfiles"]}}`)
+	createRepo(t, w.url, `{"name":"vouter","format":"generic","kind":"virtual","virtual":{"members":["vinner","files"]}}`)
+	createRepo(t, w.url, `{"name":"vouter2","format":"generic","kind":"virtual","virtual":{"members":["files"]}}`)
+	mustDo(t, 201, "POST", w.url+"/api/v1/permissions", `{"name":"dana-vouter","repositories":["vouter","vouter2"],
+		"grants":[{"user":"dana","actions":["read"]}]}`, admin)
+	if got := w.search(t, `items.find({"repo":"vouter","name":"p.bin"})`, w.dana).items(); got != "" {
+		t.Errorf("p.bin through a hidden inner virtual = %s", got)
+	}
+	if got := w.search(t, `items.find({"repo":"vouter","name":"p.bin"})`, admin).items(); got != "pubfiles:./p.bin" {
+		t.Errorf("p.bin through vouter as the admin = %s", got)
+	}
+	for _, q := range []string{`items.find({"repo":"%s"})`, `items.find({"repo":{"$match":"%s"}})`} {
+		h, m := w.aql(t, 200, fmt.Sprintf(q, "vouter"), w.dana), w.aql(t, 200, fmt.Sprintf(q, "vouter2"), w.dana)
+		if !bytes.Equal(h.body, m.body) {
+			t.Errorf("%s: vouter = %s; vouter2 = %s", q, h.body, m.body)
+		}
+	}
+}
+
+// TestArtifactoryAQLSortedSlack: a sorted query holds its window in memory, so it reads at most 10,000 rows the
+// caller may not see past offset+limit; past them the result is trimmed, with the notification, not scanned on.
+func TestArtifactoryAQLSortedSlack(t *testing.T) {
+	w := newFilesWorld(t)
+	aqlFiles(t, w)
+	// 10,020 files dana may not see, more than offset+limit+1+10,000, (parts/priv), named before pub/x.bin, the one dana may.
+	if _, err := w.n.app.Pool.Exec(context.Background(), `INSERT INTO artifacts (repository_id, path, blob_digest, size)
+		SELECT a.repository_id, 'priv/a-' || lpad(g::text, 6, '0'), a.blob_digest, 1
+		FROM artifacts a, generate_series(1, 10020) g WHERE a.path = 'priv/y.bin'`); err != nil {
+		t.Fatal(err)
+	}
+	sorted := w.search(t, `items.find({"repo":"parts"}).sort({"$asc":["name"]}).limit(10)`, w.dana)
+	if got := sorted.items(); got != "" || sorted.Range.Notification == "" {
+		t.Errorf("sorted past the slack = %q, notification %q", got, sorted.Range.Notification)
+	}
+	// Unsorted, the larger slack reaches it.
+	if got := w.search(t, `items.find({"repo":"parts"}).limit(10)`, w.dana).items(); got != "parts:pub/x.bin" {
+		t.Errorf("unsorted = %s", got)
+	}
+}
