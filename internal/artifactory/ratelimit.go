@@ -10,12 +10,14 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 )
 
-// Default rates (ADR 0020 "Rate limiting"): every request under the prefix, and api/search/* on top.
+// Default rate of api/search/* (ADR 0020 "Rate limiting"). It is set so that a JFrog CLI download or search spec of
+// many patterns, which sends one AQL query per pattern in quick succession, fits in the burst. The limit of every
+// request under the prefix (artifactory.rate) is off unless set: one service account of a CI system makes all its
+// downloads with one key. The node-wide limits (server.maxConnections, and the optional server.requestRate and
+// server.maxInFlight) bound what one client takes across every API.
 const (
-	defaultRate        = 200
-	defaultBurst       = 400
-	defaultSearchRate  = 10
-	defaultSearchBurst = 20
+	defaultSearchRate  = 50
+	defaultSearchBurst = 100
 )
 
 // rateKey names the caller a bucket belongs to: the API key, else the user, else the client address. A request
@@ -36,7 +38,7 @@ func (h *Handler) rateKey(r *http.Request) string {
 
 // limited applies the rate limits to r. Over a limit, it answers 429 with Retry-After and reports true.
 func (h *Handler) limited(w http.ResponseWriter, r *http.Request, search bool) bool {
-	if h.rate == nil {
+	if h.rate == nil && h.searchRate == nil {
 		return false
 	}
 	key := h.rateKey(r)

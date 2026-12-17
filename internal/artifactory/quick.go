@@ -311,12 +311,13 @@ func (h *Handler) quick(w http.ResponseWriter, r *http.Request, parse func(map[s
 	limit := cmp.Or(h.opts.AQLMaxResults, defaultAQLMaxResults)
 	var items []artifact.Item
 	var props []artifact.ItemProperty
+	var more, cut bool
 	timeout := cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout)
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	err = h.opts.Services.Artifacts.ReadOnly(ctx, timeout, func(st *artifact.Store) error {
 		var err error
-		if items, _, _, err = h.scan(ctx, st, p, q, scope, 0, limit, qs.keep); err != nil {
+		if items, more, cut, err = h.scan(ctx, st, p, q, scope, 0, limit, qs.keep); err != nil {
 			return err
 		}
 		if detail.properties && len(items) > 0 {
@@ -338,6 +339,13 @@ func (h *Handler) quick(w http.ResponseWriter, r *http.Request, parse func(map[s
 	if err != nil {
 		h.fail(w, err)
 		return
+	}
+	if more || cut {
+		// Artifactory's quick searches answer a cut-short result with no notice either; say so in the log, so an
+		// operator asked about missing results can find it. cut is a GAVC search whose folder criteria matched many
+		// files outside the coordinates: g= and a=, or repos=, narrow it.
+		h.opts.Log.Info("artifactory quick search cut short", "path", r.URL.Path, "results", len(items),
+			"limit", limit, "scanLimitReached", cut)
 	}
 	byID := map[int64]map[string][]string{}
 	for _, pr := range props {

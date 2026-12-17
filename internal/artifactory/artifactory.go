@@ -59,9 +59,9 @@ type Options struct {
 	AQLMaxQuery   int
 	AQLMaxResults int
 	AQLTimeout    time.Duration
-	// RatePerSecond and RateBurst limit each caller's requests under the prefix (artifactory.rate), and
-	// SearchRatePerSecond and SearchRateBurst its requests to api/search/* (artifactory.search.rate); zero takes
-	// the default.
+	// RatePerSecond and RateBurst limit each caller's requests under the prefix (artifactory.rate); a zero
+	// RatePerSecond limits nothing. SearchRatePerSecond and SearchRateBurst limit its requests to api/search/*
+	// (artifactory.search.rate); zero takes the default.
 	RatePerSecond, RateBurst             int
 	SearchRatePerSecond, SearchRateBurst int
 }
@@ -97,7 +97,7 @@ func New(opts Options) *Handler {
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
-		h.rate = ratelimit.New(float64(orDefault(opts.RatePerSecond, defaultRate)), orDefault(opts.RateBurst, defaultBurst))
+		h.rate = ratelimit.New(float64(opts.RatePerSecond), opts.RateBurst) // nil, limiting nothing, at 0
 		h.searchRate = ratelimit.New(float64(orDefault(opts.SearchRatePerSecond, defaultSearchRate)),
 			orDefault(opts.SearchRateBurst, defaultSearchBurst))
 	}

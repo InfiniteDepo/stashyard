@@ -58,3 +58,26 @@ func TestArtifactoryRateLimit(t *testing.T) {
 		mustDo(t, 200, "GET", n.url+"/api/v1/system/info", "", admin)
 	}
 }
+
+// TestArtifactoryRateLimitDefaults: at the default limits, one service account (one key, as a CI system uses) gets
+// through a JFrog CLI download spec of 50 patterns, which sends one AQL query per pattern back to back, and its
+// downloads and other requests under the prefix are not limited per caller at all.
+func TestArtifactoryRateLimitDefaults(t *testing.T) {
+	n := clusterWith(t, 1, func(c *config.Config) {
+		artifactoryOn(nil)(c)
+		d := config.Default()
+		c.Artifactory.Rate, c.Artifactory.Search.Rate = d.Artifactory.Rate, d.Artifactory.Search.Rate
+	})[0]
+	base := n.url + "/artifactory"
+	for i := range 50 {
+		query := `items.find({"repo":"no-such-repo","name":{"$match":"pattern-` + strconv.Itoa(i) + `-*"}})`
+		if r := do(t, "POST", base+"/api/search/aql", strings.NewReader(query), withHdr(admin, "Content-Type", "text/plain")); r.code != 200 {
+			t.Fatalf("search %d of the spec: %d %s", i+1, r.code, r.body)
+		}
+	}
+	for i := range 1000 {
+		if r := do(t, "GET", base+"/api/system/ping", nil, admin); r.code != 200 {
+			t.Fatalf("request %d under the prefix: %d %s", i+1, r.code, r.body)
+		}
+	}
+}

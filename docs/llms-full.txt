@@ -857,7 +857,10 @@ The same rules as for AQL apply: a repository the caller cannot read, named in `
 does; files outside the caller's paths and a format's own folders are never found. The bounds are AQL's
 (`artifactory.aql`): at most `maxResults` (10,000) results, past which the answer is cut short with no notice (an
 Artifactory quick search has no `range`), and `timeout` (10 seconds), past which the answer is `400` "query too
-expensive". A query string longer than 8 KiB, a name, coordinate or property value longer than 1,024 bytes, or a pattern with
+expensive". A cut-short answer is logged at info ("artifactory quick search cut short"). A GAVC search with only
+`v` or `c` can also end early with fewer than `maxResults` results: it reads files by folder, and past 100,000 files
+read beyond `maxResults` it stops, keeping what it found. Give `g` and `a`, or name the repositories in `repos`, to
+search fewer files. A query string longer than 8 KiB, a name, coordinate or property value longer than 1,024 bytes, or a pattern with
 more than 16 `*` and `?`, answers `400`. An artifact or property search reads every file of the
 repositories it searches; name them in `repos`. A checksum search reads only the files with that content.
 
@@ -865,10 +868,18 @@ repositories it searches; name them in `repos`. A checksum search reads only the
 
 Each caller has a token bucket on each node: an API key has its own, a user signed in with a password has one, and
 anonymous callers, and callers whose credentials fail, share one per client address (an IPv6 client's
-`server.clientIPv6PrefixBits` prefix, a /64 by default). Every request under
-`/artifactory/` takes a token from `artifactory.rate` (200 a second, bursts of 400), and a search
-(`/artifactory/api/search/*`: AQL and the quick searches) also takes one from `artifactory.search.rate` (10 a
-second, bursts of 20). Past either, the answer is `429` with `Retry-After` in seconds. Nodes do not share buckets,
+`server.clientIPv6PrefixBits` prefix, a /64 by default). A search (`/artifactory/api/search/*`: AQL and the quick
+searches) takes a token from `artifactory.search.rate` (50 a second, bursts of 100). That fits a JFrog CLI download
+or search spec of 100 patterns at once, which sends one AQL query per pattern, from one service account. Optionally,
+`artifactory.rate` limits every request under `/artifactory/`, downloads and uploads included; it is off by
+default, because a CI system often makes all its requests with one key. To bound what one client takes of a node
+across every API, use the [node-wide limits](https://infinitedepo.github.io/stashyard/configuration/#denial-of-service-protection) instead: `server.maxConnections` (on by default),
+and the optional `server.requestRate` per client address and `server.maxInFlight`. Past either,
+the answer is `429` with `Retry-After` in seconds.
+
+The JFrog CLI (through jfrog-client-go) retries an API request, an AQL search included, that gets `429` or a `5xx`,
+up to `--retries` times with `--retry-wait-time` between them; it does not read `Retry-After`. A file download or
+upload that gets `429` is not retried, so if you turn on `artifactory.rate`, size it for your largest builds. Nodes do not share buckets,
 so behind a load balancer a caller can make that many requests to each node. Requests outside `/artifactory/` are
 not counted.
 

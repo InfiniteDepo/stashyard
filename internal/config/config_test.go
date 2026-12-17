@@ -493,8 +493,8 @@ func TestArtifactory(t *testing.T) {
 			t.Errorf("aql %s: %v", bad, err)
 		}
 	}
-	if r := cfg.Artifactory; r.Rate != (ArtifactoryRate{PerSecond: 200, Burst: 400}) ||
-		r.Search.Rate != (ArtifactoryRate{PerSecond: 10, Burst: 20}) {
+	if r := cfg.Artifactory; r.Rate != (ArtifactoryRate{}) ||
+		r.Search.Rate != (ArtifactoryRate{PerSecond: 50, Burst: 100}) {
 		t.Errorf("default rates = %+v, %+v", r.Rate, r.Search.Rate)
 	}
 	cfg, err = Load(writeFile(t, "artifactory:\n  rate:\n    perSecond: 50\n  search:\n    rate:\n      burst: 5\n"),
@@ -503,7 +503,8 @@ func TestArtifactory(t *testing.T) {
 		r.Search.Rate != (ArtifactoryRate{PerSecond: 3, Burst: 5}) {
 		t.Errorf("rates from file and env = %+v, %+v, %v", r.Rate, r.Search.Rate, err)
 	}
-	for _, bad := range []string{"rate:\n    perSecond: 0", "rate:\n    burst: 1000001", "search:\n    rate:\n      perSecond: 0"} {
+	for _, bad := range []string{"rate:\n    perSecond: 5", "rate:\n    perSecond: 5\n    burst: 1000001",
+		"search:\n    rate:\n      perSecond: 0"} {
 		if _, err := Load(writeFile(t, "artifactory:\n  "+bad+"\n"), base(nil)); err == nil ||
 			!strings.Contains(err.Error(), "must be between 1 and 1000000") {
 			t.Errorf("rate %q: %v", bad, err)

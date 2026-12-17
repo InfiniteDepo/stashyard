@@ -248,12 +248,12 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     maxResults: 10000             # STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS: results per answer, and the default .limit
     timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: the whole request; past it, 400 "query too expensive"
   rate:                           # every request under /artifactory/, per caller and node; past it, 429
-    perSecond: 200                # STASHYARD_ARTIFACTORY_RATE_PER_SECOND
-    burst: 400                    # STASHYARD_ARTIFACTORY_RATE_BURST
+    perSecond: 0                  # STASHYARD_ARTIFACTORY_RATE_PER_SECOND: 0: off
+    burst: 0                      # STASHYARD_ARTIFACTORY_RATE_BURST
   search:
     rate:                         # api/search/* (AQL and quick searches), on top of rate
-      perSecond: 10               # STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND
-      burst: 20                   # STASHYARD_ARTIFACTORY_SEARCH_RATE_BURST
+      perSecond: 50               # STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND
+      burst: 100                  # STASHYARD_ARTIFACTORY_SEARCH_RATE_BURST
 
 formats:
   cocoapods:
@@ -1193,10 +1193,11 @@ the answer is `400` "query too expensive".
 
 `artifactory.rate` and `artifactory.search.rate` are token buckets per caller (an API key, a user, or the client
 address for anonymous callers and failed credentials), on each node ([rate limits](artifactory.md#rate-limits)).
-`perSecond` is the refill rate and `burst` the bucket's size, each 1 to 1,000,000. Every request under
-`/artifactory/` counts against `artifactory.rate` (default 200 a second, bursts of 400), and a search
-(`/artifactory/api/search/*`) also against `artifactory.search.rate` (default 10 a second, bursts of 20). Past
-either, the answer is `429` with `Retry-After`. The limit across the cluster is the node count times these. Set
+`perSecond` is the refill rate and `burst` the bucket's size, each 1 to 1,000,000. A search
+(`/artifactory/api/search/*`) counts against `artifactory.search.rate` (default 50 a second, bursts of 100, enough
+for a JFrog CLI spec of 100 patterns). `artifactory.rate`, which every request under `/artifactory/` counts against,
+downloads included, is off by default (`perSecond` 0); set both its values to turn it on. Past either, the answer
+is `429` with `Retry-After`. The limit across the cluster is the node count times these. Set
 `server.trustProxyHeaders` behind a load balancer, or every anonymous caller shares the balancer's address.
 
 ## Settings changed at run time

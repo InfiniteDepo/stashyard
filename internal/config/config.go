@@ -413,7 +413,7 @@ type Artifactory struct {
 	Listing ArtifactoryListing `yaml:"listing"`
 	// AQL bounds api/search/aql.
 	AQL ArtifactoryAQL `yaml:"aql"`
-	// Rate limits each caller's requests under the prefix, per node.
+	// Rate limits each caller's requests under the prefix, per node; off (perSecond 0) by default.
 	Rate ArtifactoryRate `yaml:"rate"`
 	// Search limits each caller's requests to api/search/*, per node, on top of Rate.
 	Search ArtifactorySearch `yaml:"search"`
@@ -455,7 +455,10 @@ type ArtifactoryFolderDelete struct {
 	MaxFiles int `yaml:"maxFiles"`
 }
 
-func (r ArtifactoryRate) validate(name string) []error {
+func (r ArtifactoryRate) validate(name string, optional bool) []error {
+	if optional && r.PerSecond == 0 {
+		return nil // off; the burst is not used
+	}
 	var errs []error
 	if r.PerSecond < 1 || r.PerSecond > 1000000 {
 		errs = append(errs, fmt.Errorf("%s.perSecond must be between 1 and 1000000, not %d", name, r.PerSecond))
@@ -489,8 +492,8 @@ func (a Artifactory) validate(publicURL string) []error {
 	if a.AQL.MaxResults < 1 || a.AQL.MaxResults > 100000 {
 		errs = append(errs, fmt.Errorf("artifactory.aql.maxResults must be between 1 and 100000, not %d", a.AQL.MaxResults))
 	}
-	errs = append(errs, a.Rate.validate("artifactory.rate")...)
-	errs = append(errs, a.Search.Rate.validate("artifactory.search.rate")...)
+	errs = append(errs, a.Rate.validate("artifactory.rate", true)...)
+	errs = append(errs, a.Search.Rate.validate("artifactory.search.rate", false)...)
 	if a.AQL.Timeout < 100*time.Millisecond || a.AQL.Timeout > 10*time.Minute {
 		errs = append(errs, fmt.Errorf("artifactory.aql.timeout must be between 100ms and 10m, not %s", a.AQL.Timeout))
 	}
@@ -694,7 +697,7 @@ func Default() Config {
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:  Cleanup{Enabled: true},
 		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second},
-			Rate: ArtifactoryRate{PerSecond: 200, Burst: 400}, Search: ArtifactorySearch{Rate: ArtifactoryRate{PerSecond: 10, Burst: 20}}},
+			Search: ArtifactorySearch{Rate: ArtifactoryRate{PerSecond: 50, Burst: 100}}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{

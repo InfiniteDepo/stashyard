@@ -311,11 +311,12 @@ handlers called through delegation get it through the response writer. `/api/v1`
   let someone who planted a colliding file have a victim's deploy record the planted content. Java clients send only
   sha1 and md5, so they always upload the content. That costs bandwidth, never correctness.
 - **Rate limiting.** A per-node token bucket per principal (key, user, or client IP for anonymous) covers
-  `/artifactory/api/search/*` (`search.rate`, 10/s, burst 20) and all requests under the prefix (`rate`, 200/s, burst
-  400). Over the limit, the answer is `429` with `Retry-After`. Nodes are stateless, so the cluster-wide limit is
+  `/artifactory/api/search/*` (`search.rate`, 50/s, burst 100, so a JFrog CLI spec of many patterns from one service
+  account fits) and, opt-in, all requests under the prefix (`rate`, off by default: one CI service account makes all
+  its downloads with one key, and the node-wide limits bound every API). Over the limit, the answer is `429` with `Retry-After`. Nodes are stateless, so the cluster-wide limit is
   that times the node count; the docs say so. Password lockout still covers Basic.
-- **Bodies and paths.** The AQL body is read through `MaxBytesReader` at the query limit. Property query strings are
-  at most 64 KiB and 64 keys. Uploads keep each repository's `maxUploadSize` and quota. Paths are taken from
+- **Bodies and paths.** The AQL body is read through `MaxBytesReader` at the query limit. Quick search query strings are
+  at most 8 KiB, with AQL's caps (16 property comparisons) and patterns of at most 1,024 bytes and 16 wildcards. Uploads keep each repository's `maxUploadSize` and quota. Paths are taken from
   `URL.EscapedPath()` and decoded once. An unescaped `;` starts matrix parameters, and a literal `;` in a name must be
   `%3B`. An encoded `/` in a segment is refused. The decoded path must pass `artifact.ValidatePath` (no empty, `.` or
   `..` segment, control characters or backslash). The repository key must match the name rule before any lookup.
