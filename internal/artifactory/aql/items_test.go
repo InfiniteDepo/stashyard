@@ -225,7 +225,8 @@ func TestItemsUseTheIndex(t *testing.T) {
 // TestItemsByChecksum: an actual_sha1 or actual_md5 $eq (the checksum search, and AQL) finds the files of the blobs
 // with that checksum through blobs_sha1 or blobs_md5 (migration 0024), then their files in the repositories searched
 // through artifacts_blob_digest_repository: with the plan made for the values and with the generic one a prepared
-// statement switches to, never a scan of blobs or of artifacts.
+// statement switches to, never a scan of blobs or of artifacts. The generic plan holds a scan of blobs for an empty
+// value (files whose checksum is not known yet) behind a one-time filter on the parameter: it must never run.
 func TestItemsByChecksum(t *testing.T) {
 	w := newItemsWorld(t)
 	ctx := context.Background()
@@ -289,7 +290,7 @@ func TestItemsByChecksum(t *testing.T) {
 			if _, err := conn.Exec(ctx, "SET plan_cache_mode = "+mode); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := conn.Query(ctx, "EXPLAIN EXECUTE "+stmt+"('{"+itoa(w.r)+","+itoa(w.rc)+"}', 1000, '"+c.value+"')")
+			rows, err := conn.Query(ctx, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE "+stmt+"('{"+itoa(w.r)+","+itoa(w.rc)+"}', 1000, '"+c.value+"')")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -303,10 +304,65 @@ func TestItemsByChecksum(t *testing.T) {
 			}
 			rows.Close()
 			text := strings.Join(lines, "\n")
-			if !strings.Contains(text, c.index) || !strings.Contains(text, "artifacts_blob_digest_repository") ||
-				strings.Contains(text, "Seq Scan") {
+			ranScan := false
+			for _, l := range lines {
+				ranScan = ranScan || strings.Contains(l, "Seq Scan") && !strings.Contains(l, "(never executed)")
+			}
+			if !strings.Contains(text, c.index) || !strings.Contains(text, "artifacts_blob_digest_repository") || ranScan {
 				t.Errorf("%s, %s: not by %s and artifacts_blob_digest_repository:\n%s", c.field, mode, c.index, text)
 			}
+		}
+	}
+}
+
+// TestItemsByEmptyOrGivenChecksum: an $eq on actual_sha1, actual_md5 or sha256 compiles to the same SQL for every
+// value (FuzzAQL), and still means what the value says: a checksum finds the files with it, and an empty sha1 or md5
+// finds the files whose checksum is not known yet (the backfill has not reached their blob), as the general form's
+// coalesce did; an empty sha256 finds nothing, since every blob has one.
+func TestItemsByEmptyOrGivenChecksum(t *testing.T) {
+	w := newItemsWorld(t)
+	ctx := context.Background()
+	known, unknown := "sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64)
+	sha1, md5 := strings.Repeat("a", 40), strings.Repeat("b", 32)
+	if _, err := w.pool.Exec(ctx, `INSERT INTO blobs (digest, size, sha1, md5) VALUES ($1, 1, $2, $3), ($4, 1, NULL, NULL)`,
+		known, sha1, md5, unknown); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.pool.Exec(ctx, `INSERT INTO artifacts (repository_id, path, blob_digest, size)
+		VALUES ($1, 'known.bin', $2, 1), ($3, 'unknown.bin', $4, 1)`, w.r, known, w.rc, unknown); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.pool.Exec(ctx, `UPDATE blobs SET sha1 = $2, md5 = $3 WHERE digest = $1`, w.digest,
+		strings.Repeat("c", 40), strings.Repeat("d", 32)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ query, want string }{
+		{`items.find({"actual_sha1":"` + sha1 + `"})`, "r:known.bin"},
+		{`items.find({"actual_sha1":""})`, "rc:unknown.bin"},
+		{`items.find({"original_sha1":""})`, "rc:unknown.bin"},
+		{`items.find({"actual_md5":"` + md5 + `"})`, "r:known.bin"},
+		{`items.find({"actual_md5":""})`, "rc:unknown.bin"},
+		{`items.find({"sha256":"` + strings.Repeat("1", 64) + `"})`, "r:known.bin"},
+		{`items.find({"sha256":""})`, ""},
+		{`items.find({"$or":[{"sha256":"` + strings.Repeat("1", 64) + `"},{"actual_sha1":""}]})`, "r:known.bin rc:unknown.bin"},
+		{`items.find({"$or":[{"sha256":"00"},{"actual_sha1":"` + sha1 + `"}]})`, "r:known.bin"},
+	} {
+		if got := w.search(t, c.query, 100); got != c.want {
+			t.Errorf("%s = %q, want %q", c.query, got, c.want)
+		}
+	}
+	// The SQL of an empty and a given checksum is the same.
+	for _, field := range []string{"actual_sha1", "actual_md5", "sha256"} {
+		sqlOf := func(v string) string {
+			q, err := aql.Parse(`items.find({"` + field + `":"` + v + `"})`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql, _ := aql.Compile(q, 3, "$1")
+			return sql
+		}
+		if a, b := sqlOf(""), sqlOf("ab"); a != b {
+			t.Errorf("%s: the SQL depends on the value:\n%s\n%s", field, a, b)
 		}
 	}
 }

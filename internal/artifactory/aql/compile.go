@@ -253,12 +253,15 @@ func (c *compiler) leaf(n *Node) {
 		c.b.WriteString(c.param(TypeHolds(n)) + "::boolean")
 	case n.Field == "sha256" && (n.Op == OpEq || n.Op == OpNe):
 		c.b.WriteString("a.blob_digest " + cmp + " " + c.param("sha256:"+n.Value.(string)))
-	case checksumColumns[n.Field] != "" && n.Op == OpEq && n.Value != "":
+	case checksumColumns[n.Field] != "" && n.Op == OpEq:
 		// The blobs with that checksum first (blobs_sha1, blobs_md5), then their files in the readable repositories
-		// (artifacts_blob_digest_repository): never every file's blob. An empty value keeps the general form, which
-		// matches the files whose checksum is not known yet.
-		c.b.WriteString("a.blob_digest IN (SELECT digest FROM blobs WHERE " + checksumColumns[n.Field] + " = " +
-			c.param(n.Value) + ")")
+		// (artifacts_blob_digest_repository): never every file's blob. An empty value matches, as the general form's
+		// coalesce does, the files whose checksum is not known yet: the second branch, which a one-time filter on the
+		// parameter skips for any other value. The SQL is the same for every value (FuzzAQL checks it), so a
+		// prepared statement's generic plan serves them all.
+		col, v := checksumColumns[n.Field], c.param(value)
+		c.b.WriteString("a.blob_digest IN (SELECT digest FROM blobs WHERE " + col + " = " + v +
+			" UNION ALL SELECT digest FROM blobs WHERE " + v + " = '' AND coalesce(" + col + ", '') = '')")
 	default:
 		c.b.WriteString(columns[n.Field] + " " + cmp + " " + c.param(value))
 	}
