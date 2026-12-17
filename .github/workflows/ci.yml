@@ -283,6 +283,8 @@ jobs:
         with:
           name: trivy
           path: .trivy/
+          # .trivy is a hidden directory, which upload-artifact leaves out unless told otherwise.
+          include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
 
