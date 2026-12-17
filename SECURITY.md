@@ -24,6 +24,12 @@ Go module (failing on vulnerabilities our code reaches) and pip-audit for the Py
 of the container image. Exceptions are reviewed and expire; see "Known vulnerabilities in our dependencies" in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Denial-of-service protection
+
+Each node limits connections, slow transfers, password sign-ins and, optionally, request rates per client address,
+as described in [Denial-of-service protection](docs/configuration.md#denial-of-service-protection). These limits are
+per node: a public deployment should also rate-limit at its load balancer or proxy.
+
 ## Supported versions
 
 Releases use calendar versions, `vYYYY.M.N` ([docs/releasing.md](docs/releasing.md)). Security fixes go into the

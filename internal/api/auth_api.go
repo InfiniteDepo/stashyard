@@ -71,7 +71,7 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	u, method, err := a.Auth.CheckPassword(r.Context(), in.Username, in.Password)
+	u, method, err := a.Auth.CheckPassword(r.Context(), a.Auth.ClientIP(r), in.Username, in.Password)
 	if err == nil && u.Disabled {
 		err = fmt.Errorf("%w: account disabled", auth.ErrUnauthenticated)
 	}

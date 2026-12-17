@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 )
 
 // Directory checks passwords against an external directory (LDAP or Active Directory).
@@ -90,7 +92,28 @@ func (s *Service) HasDirectory() bool { return s.opts.Directory != nil }
 // local users, MethodLDAP for directory users. A local user is checked against their local password only; anyone
 // else is checked against the directory, if one is configured, and created or refreshed (profile and directory
 // groups) on success. Wrong credentials return an error wrapping iam.ErrBadPassword or iam.ErrLocked.
-func (s *Service) CheckPassword(ctx context.Context, username, password string) (*iam.User, string, error) {
+//
+// Hardening: each check costs real CPU (bcrypt) or a directory bind, whether the user exists or not. A client
+// address (ip) that has failed too many recently is refused before any of it (429), and the checks running at once
+// are capped (503 past a short wait), so sign-in attempts cannot take the node's CPU from everything else.
+func (s *Service) CheckPassword(ctx context.Context, ip, username, password string) (*iam.User, string, error) {
+	if ok, wait := s.failures.Check(ip); !ok {
+		return nil, "", &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: wait,
+			Msg: "too many failed sign-ins from this address; retry later"}
+	}
+	release, err := s.checks.Acquire(ctx, "sign-ins")
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	u, method, err := s.checkPassword(ctx, username, password)
+	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
+		s.failures.Charge(ip)
+	}
+	return u, method, err
+}
+
+func (s *Service) checkPassword(ctx context.Context, username, password string) (*iam.User, string, error) {
 	if s.opts.Directory == nil {
 		u, err := s.store.CheckPassword(ctx, username, password)
 		return u, MethodPassword, err

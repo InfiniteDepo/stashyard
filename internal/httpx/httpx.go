@@ -25,6 +25,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/declarative"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/quota"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/unpack"
@@ -80,6 +81,10 @@ const RateLimited = "the upstream is rate limiting requests; retry later"
 //
 // A withheld message is logged with a request ID, which the client gets in the message and in X-Request-Id.
 func Message(w http.ResponseWriter, log *slog.Logger, status int, err error) string {
+	if rl, ok := errors.AsType[*ratelimit.Error](err); ok {
+		w.Header().Set("Retry-After", rl.RetryAfterSeconds())
+		return rl.Msg
+	}
 	switch status {
 	case http.StatusInternalServerError:
 		log.Error("request failed", "request_id", RequestID(w), "err", err)
@@ -181,6 +186,9 @@ func RequestID(w http.ResponseWriter) string {
 
 // Status returns the HTTP status for err.
 func Status(err error) int {
+	if rl, ok := errors.AsType[*ratelimit.Error](err); ok {
+		return rl.Status
+	}
 	switch {
 	case errors.Is(err, auth.ErrUnauthenticated):
 		return http.StatusUnauthorized

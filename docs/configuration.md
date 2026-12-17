@@ -20,6 +20,12 @@ server:
   listen: ":8080"                 # STASHYARD_LISTEN
   shutdownTimeout: 30s            # STASHYARD_SHUTDOWN_TIMEOUT: time to drain requests on shutdown
   readHeaderTimeout: 10s          # STASHYARD_READ_HEADER_TIMEOUT
+  idleTimeout: 120s               # STASHYARD_IDLE_TIMEOUT: close a kept-alive connection idle this long
+  stallTimeout: 60s               # STASHYARD_STALL_TIMEOUT: cut off a client moving under stallMinBytes in this long; 0s: off
+  stallMinBytes: 1024             # STASHYARD_STALL_MIN_BYTES
+  maxConnections: 10000           # STASHYARD_MAX_CONNECTIONS: connections open at once; more wait; 0: no cap
+  requestRate: {perSecond: 0, burst: 0}   # STASHYARD_REQUEST_RATE_PER_SECOND, _BURST: per client address; 0: off
+  maxInFlight: 0                  # STASHYARD_MAX_IN_FLIGHT: requests handled at once (503 past it); 0: no cap
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
   trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
 log:
@@ -81,6 +87,11 @@ auth:
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
+  passwordChecks:                 # the cost of password sign-ins, see "Denial-of-service protection" below
+    failuresPerMinute: 30         # STASHYARD_AUTH_PASSWORD_FAILURES_PER_MINUTE: per client address; 0: off
+    failureBurst: 10              # STASHYARD_AUTH_PASSWORD_FAILURE_BURST
+    maxConcurrent: 0              # STASHYARD_AUTH_PASSWORD_MAX_CONCURRENT: checks at once; 0: the number of CPUs
+    maxWait: 5s                   # STASHYARD_AUTH_PASSWORD_MAX_WAIT: wait for a free check before answering 503
   scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
     revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
     tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
@@ -175,6 +186,7 @@ replication:                      # cross-site replication (docs/replication.md)
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
+  stallMinBytes: 1024             # STASHYARD_REMOTE_STALL_MIN_BYTES: ... or delivers less than this per stallTimeout
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS: tries after failures other than rate limits
   rateLimitWait: 2m               # STASHYARD_REMOTE_RATE_LIMIT_WAIT: how long to retry an upstream answering 429/503
                                   # before the client gets a 503 with Retry-After; a remote's rateLimitWait overrides it
@@ -307,6 +319,42 @@ through without decompressing it. `formats.cocoapods.maxUnpackedSize` caps how m
 way (default 4 GiB); a pod past it is refused with `413`. Put the podspec first in the archive, or raise the cap
 for pods with large binary frameworks or debug symbols. A `.zip` pod's podspec is read directly, whatever the
 pod's size.
+
+## Denial-of-service protection
+
+Each node bounds what one client, or all of them together, can take from it. Uploads and downloads of any size
+keep working: the limits are on idle time, progress and rates, not on how long a transfer takes.
+
+- **Connections.** A client has `server.readHeaderTimeout` (10s) to send a request's headers, and a kept-alive
+  connection with no new request closes after `server.idleTimeout` (120s). At most `server.maxConnections` (10,000)
+  connections are open at once; more wait in the kernel's queue until one closes. Raise it with the node's file
+  descriptor limit (`ulimit -n`) if it serves more clients at once.
+- **Transfers.** While the server waits on a client, to read its request body or to send it the response, the
+  client must move at least `server.stallMinBytes` (1 KiB) every `server.stallTimeout` (60s), or its connection is
+  cut. Time the server spends on its own work (fetching from an upstream, writing to storage) does not count.
+  `0s` turns it off.
+- **Password sign-ins.** Checking a password costs about 80 ms of CPU (bcrypt) or an LDAP bind, for a
+  user that exists or not. Each client address may fail `auth.passwordChecks.failuresPerMinute` (30) checks a
+  minute, in bursts of `failureBurst` (10); past that, its password sign-ins, on `/api/v1/auth/login` and with
+  Basic authentication anywhere, answer `429` with `Retry-After` until the budget refills, even with the right
+  password. At most `maxConcurrent` checks (the number of CPUs) run at once; more wait up to `maxWait` (5s), then
+  answer `503`. API keys and portal sessions are never counted: use API keys for automation. Many users behind one
+  NAT share an address and its budget.
+- **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
+  path. A pattern may be at most 1,024 bytes with 64 wildcards.
+- **Upstreams.** A remote repository's upstream must deliver at least `remote.stallMinBytes` (1 KiB) every
+  `remote.stallTimeout` (30s) of waiting on it, or the download is aborted and resumed with a Range request, up to
+  `remote.attempts` tries.
+- **Optional node-wide limits**, off by default: `server.requestRate` (`perSecond`, `burst`) is a request budget
+  per client address (`429` past it), and `server.maxInFlight` caps the requests handled at once (`503` after a
+  2-second wait). Both run before authentication. `/healthz`, `/readyz` and `/metrics` are never limited. They are
+  per node: a cluster of N nodes allows N times as much. A rate limit at the load balancer, which sees every node's
+  traffic, is often the better place.
+- **Client addresses.** Every limit per address uses the connection's address, or, with
+  `server.trustProxyHeaders`, the last `X-Forwarded-For` entry. Turn that on only behind a load balancer that sets
+  it. Behind a load balancer without it, every client shares the balancer's address.
+
+Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 
 ## Remote repositories
 

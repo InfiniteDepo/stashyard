@@ -14,12 +14,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -115,7 +117,16 @@ type Options struct {
 	SSOInactivityLimit time.Duration
 	// KeyUse configures how key use is recorded and audited.
 	KeyUse KeyUseOptions
-	Logger *slog.Logger
+	// FailedPasswordsPerMinute and FailedPasswordBurst limit the failed password checks each client address may
+	// make (a token bucket); past them its password checks answer 429 until the bucket refills. Zero
+	// FailedPasswordsPerMinute turns it off. API keys and sessions are never limited by it.
+	FailedPasswordsPerMinute float64
+	FailedPasswordBurst      int
+	// PasswordChecks caps the password checks (bcrypt, directory binds) running at once on the node; more wait up
+	// to PasswordCheckWait, then answer 503. Zero is the number of CPUs.
+	PasswordChecks    int
+	PasswordCheckWait time.Duration
+	Logger            *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -131,6 +142,9 @@ type Service struct {
 	opts     Options
 	dirCache *directoryCache
 	keyUse   *keyUseTracker
+	// failures limits failed password checks per client address; checks caps those running at once.
+	failures *ratelimit.Limiter
+	checks   *ratelimit.Slots
 }
 
 // NewService returns a Service.
@@ -138,8 +152,16 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
+	if opts.PasswordChecks == 0 {
+		opts.PasswordChecks = runtime.NumCPU()
+	}
+	if opts.PasswordCheckWait <= 0 {
+		opts.PasswordCheckWait = 5 * time.Second
+	}
 	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
-		keyUse: newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
+		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
+		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
+		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 
 type memoKey struct{}
@@ -235,7 +257,7 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if username == "" {
 		return nil, unauthenticated("invalid credentials")
 	}
-	u, method, err := s.CheckPassword(ctx, username, secret)
+	u, method, err := s.CheckPassword(ctx, s.ClientIP(r), username, secret)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 		if s.opts.Audit != nil {
 			s.opts.Audit.Record(ctx, audit.Entry{Actor: username, Action: "login", Target: username, IP: s.ClientIP(r),
