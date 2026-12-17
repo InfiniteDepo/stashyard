@@ -13,7 +13,8 @@
 //   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
 //     (content.go);
 //   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
-//   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql).
+//   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql), and so do the quick searches
+//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan.
 package artifactory
 
 import (
@@ -27,6 +28,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -57,6 +59,11 @@ type Options struct {
 	AQLMaxQuery   int
 	AQLMaxResults int
 	AQLTimeout    time.Duration
+	// RatePerSecond and RateBurst limit each caller's requests under the prefix (artifactory.rate); a zero
+	// RatePerSecond limits nothing. SearchRatePerSecond and SearchRateBurst limit its requests to api/search/*
+	// (artifactory.search.rate); zero takes the default.
+	RatePerSecond, RateBurst             int
+	SearchRatePerSecond, SearchRateBurst int
 }
 
 // Handler serves the API.
@@ -71,6 +78,8 @@ type Handler struct {
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
+	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
+	rate, searchRate *ratelimit.Limiter
 }
 
 // New returns a Handler.
@@ -88,6 +97,9 @@ func New(opts Options) *Handler {
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
+		h.rate = ratelimit.New(float64(opts.RatePerSecond), opts.RateBurst) // nil, limiting nothing, at 0
+		h.searchRate = ratelimit.New(float64(orDefault(opts.SearchRatePerSecond, defaultSearchRate)),
+			orDefault(opts.SearchRateBurst, defaultSearchBurst))
 	}
 	return h
 }
@@ -116,7 +128,11 @@ var routes = map[string]endpoint{
 	"/api/repositories/":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).getRepository},
 	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
 		(*Handler).storage},
-	"/api/search/aql": {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/search/aql":      {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/search/artifact": {[]string{http.MethodGet, http.MethodHead}, (*Handler).artifactSearch},
+	"/api/search/gavc":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).gavcSearch},
+	"/api/search/prop":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).propSearch},
+	"/api/search/checksum": {[]string{http.MethodGet, http.MethodHead}, (*Handler).checksumSearch},
 }
 
 // ServeHTTP implements http.Handler.
@@ -133,14 +149,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
+	if h.limited(w, r, strings.HasPrefix(p, "/api/search/")) {
+		return
+	}
 	ep, rest, ok := lookup(p)
 	if !ok {
 		if p != "/api" && !strings.HasPrefix(p, "/api/") {
 			h.file(w, r, p) // /<key>/<path>: files
 			return
 		}
-		// Everything under api/ not served yet (the quick searches) and everything never served: the same answer
-		// whatever the path names, so it tells nothing about repositories.
+		// Everything under api/ not served: the same answer whatever the path names, so it tells nothing about
+		// repositories.
 		h.fail(w, errNotFound)
 		return
 	}

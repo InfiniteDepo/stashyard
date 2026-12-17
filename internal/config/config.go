@@ -413,6 +413,24 @@ type Artifactory struct {
 	Listing ArtifactoryListing `yaml:"listing"`
 	// AQL bounds api/search/aql.
 	AQL ArtifactoryAQL `yaml:"aql"`
+	// Rate limits each caller's requests under the prefix, per node; off (perSecond 0) by default.
+	Rate ArtifactoryRate `yaml:"rate"`
+	// Search limits each caller's requests to api/search/*, per node, on top of Rate.
+	Search ArtifactorySearch `yaml:"search"`
+}
+
+// ArtifactoryRate is a token bucket per caller (API key, user, or client address for anonymous callers), on
+// each node: a caller past it gets 429 with Retry-After.
+type ArtifactoryRate struct {
+	// PerSecond is the rate the bucket refills at, in requests a second.
+	PerSecond int `yaml:"perSecond"`
+	// Burst is the bucket's size: the most requests taken at once after a pause.
+	Burst int `yaml:"burst"`
+}
+
+// ArtifactorySearch bounds api/search/*.
+type ArtifactorySearch struct {
+	Rate ArtifactoryRate `yaml:"rate"`
 }
 
 // ArtifactoryAQL bounds AQL queries (api/search/aql, ADR 0020 "Cost limits").
@@ -435,6 +453,20 @@ type ArtifactoryListing struct {
 type ArtifactoryFolderDelete struct {
 	// MaxFiles is the most files one folder delete removes; a folder with more is refused whole (409).
 	MaxFiles int `yaml:"maxFiles"`
+}
+
+func (r ArtifactoryRate) validate(name string, optional bool) []error {
+	if optional && r.PerSecond == 0 {
+		return nil // off; the burst is not used
+	}
+	var errs []error
+	if r.PerSecond < 1 || r.PerSecond > 1000000 {
+		errs = append(errs, fmt.Errorf("%s.perSecond must be between 1 and 1000000, not %d", name, r.PerSecond))
+	}
+	if r.Burst < 1 || r.Burst > 1000000 {
+		errs = append(errs, fmt.Errorf("%s.burst must be between 1 and 1000000, not %d", name, r.Burst))
+	}
+	return errs
 }
 
 // artifactoryKeyRE matches an Artifactory repository key usable as an alias.
@@ -460,6 +492,8 @@ func (a Artifactory) validate(publicURL string) []error {
 	if a.AQL.MaxResults < 1 || a.AQL.MaxResults > 100000 {
 		errs = append(errs, fmt.Errorf("artifactory.aql.maxResults must be between 1 and 100000, not %d", a.AQL.MaxResults))
 	}
+	errs = append(errs, a.Rate.validate("artifactory.rate", true)...)
+	errs = append(errs, a.Search.Rate.validate("artifactory.search.rate", false)...)
 	if a.AQL.Timeout < 100*time.Millisecond || a.AQL.Timeout > 10*time.Minute {
 		errs = append(errs, fmt.Errorf("artifactory.aql.timeout must be between 100ms and 10m, not %s", a.AQL.Timeout))
 	}
@@ -656,13 +690,14 @@ func Default() Config {
 			MaxConnections:       10000,
 			ClientIPv6PrefixBits: 64,
 		},
-		Log:         Log{Level: "info", Format: "json"},
-		Metrics:     Metrics{Enabled: true},
-		Database:    db.Config{AutoMigrate: true, MaxConns: 32, TCPUserTimeout: db.DefaultTCPUserTimeout},
-		Storage:     Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
-		GC:          GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
-		Cleanup:     Cleanup{Enabled: true},
-		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second}},
+		Log:      Log{Level: "info", Format: "json"},
+		Metrics:  Metrics{Enabled: true},
+		Database: db.Config{AutoMigrate: true, MaxConns: 32, TCPUserTimeout: db.DefaultTCPUserTimeout},
+		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
+		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
+		Cleanup:  Cleanup{Enabled: true},
+		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second},
+			Search: ArtifactorySearch{Rate: ArtifactoryRate{PerSecond: 50, Burst: 100}}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -903,6 +938,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ARTIFACTORY_LISTING_MAX_ENTRIES":     &cfg.Artifactory.Listing.MaxEntries,
 		"ARTIFACTORY_AQL_MAX_QUERY_LENGTH":    &cfg.Artifactory.AQL.MaxQueryLength,
 		"ARTIFACTORY_AQL_MAX_RESULTS":         &cfg.Artifactory.AQL.MaxResults,
+		"ARTIFACTORY_RATE_PER_SECOND":         &cfg.Artifactory.Rate.PerSecond,
+		"ARTIFACTORY_RATE_BURST":              &cfg.Artifactory.Rate.Burst,
+		"ARTIFACTORY_SEARCH_RATE_PER_SECOND":  &cfg.Artifactory.Search.Rate.PerSecond,
+		"ARTIFACTORY_SEARCH_RATE_BURST":       &cfg.Artifactory.Search.Rate.Burst,
 		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
 		"MAX_CONNECTIONS":                     &cfg.Server.MaxConnections,
 		"MAX_IN_FLIGHT":                       &cfg.Server.MaxInFlight,

@@ -25,6 +25,9 @@ func artifactoryOn(aliases map[string]string) func(*config.Config) {
 		c.Server.PublicURL = "https://registry.example.org"
 		c.Artifactory.Enabled = true
 		c.Artifactory.Aliases = aliases
+		// Tests send requests far faster than a client would; TestArtifactoryRateLimit sets its own limits.
+		c.Artifactory.Rate = config.ArtifactoryRate{PerSecond: 1000000, Burst: 1000000}
+		c.Artifactory.Search.Rate = c.Artifactory.Rate
 	}
 }
 
@@ -130,7 +133,7 @@ func TestArtifactorySystem(t *testing.T) {
 		t.Errorf("uploads/config = %s", r.body)
 	}
 	// Not served (yet, or ever): one answer, whatever the path names.
-	for _, p := range []string{"/api/system/usage", "/api/security/token", "/api/search/artifact", "/api", "", "/"} {
+	for _, p := range []string{"/api/system/usage", "/api/security/token", "/api/search/quick", "/api/search/artifacts", "/api", "", "/"} {
 		r := mustDo(t, 404, "GET", base+p, "", admin)
 		if msg := jfrogError(t, r); msg != "not found: no such resource" {
 			t.Errorf("%s: %q", p, msg)

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -165,6 +166,28 @@ const noTxBlockers = "SELECT pid, state, xact_start, query FROM pg_stat_activity
 
 var migrateLockKey = LockKey("stashyard", "migrate")
 
+// migrateLockPoll is how often a node waiting for the migration lock tries it again.
+var migrateLockPoll = 250 * time.Millisecond
+
+// withMigrateLock runs fn holding the migration lock. A node that finds it taken tries again every migrateLockPoll
+// rather than waiting in pg_advisory_lock: CREATE INDEX CONCURRENTLY waits for every transaction whose snapshot is
+// older than its own, and a session waiting in pg_advisory_lock is one, for as long as it waits; the build would
+// wait for the waiter, which waits for the build's lock, and PostgreSQL would cancel one of them as a deadlock. Each
+// try is a statement of its own, whose snapshot ends with it.
+func withMigrateLock(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Context, conn *pgxpool.Conn) error) error {
+	for {
+		got, err := TryLock(ctx, pool, migrateLockKey, fn)
+		if err != nil || got {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(migrateLockPoll):
+		}
+	}
+}
+
 const createVersionTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
 	version    int PRIMARY KEY,
 	name       text NOT NULL,
@@ -183,7 +206,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs []Migration) error {
-	return WithLock(ctx, pool, migrateLockKey, func(ctx context.Context, conn *pgxpool.Conn) error {
+	return withMigrateLock(ctx, pool, func(ctx context.Context, conn *pgxpool.Conn) error {
 		if _, err := conn.Exec(ctx, createVersionTable); err != nil {
 			return fmt.Errorf("create schema_migrations: %w", err)
 		}
@@ -214,8 +237,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs []M
 
 // MigrateDown reverts migrations until the schema is at version target (0 reverts everything). It is for tests and
 // for operators rolling back a release by hand, with the other nodes stopped: a noTransaction file that builds an
-// index CONCURRENTLY waits for every older snapshot, including that of a node waiting for the migration lock, which
-// waits for it in turn (PostgreSQL then cancels one of the two as a deadlock).
+// index CONCURRENTLY waits for every transaction with an older snapshot, and the nodes of a release from before
+// withMigrateLock wait for the migration lock in one (PostgreSQL then cancels one of the two as a deadlock).
 func MigrateDown(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, target int) error {
 	migs, err := Migrations()
 	if err != nil {
@@ -225,7 +248,7 @@ func MigrateDown(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, targ
 }
 
 func migrateDown(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs []Migration, target int) error {
-	return WithLock(ctx, pool, migrateLockKey, func(ctx context.Context, conn *pgxpool.Conn) error {
+	return withMigrateLock(ctx, pool, func(ctx context.Context, conn *pgxpool.Conn) error {
 		if _, err := conn.Exec(ctx, createVersionTable); err != nil {
 			return err
 		}

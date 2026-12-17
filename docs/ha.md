@@ -283,6 +283,14 @@ restarts a node still starting after 5 minutes), the next start runs it again, w
 (`pg_blocking_pids`). Nodes of the
 earlier release keep working without the index: no query names it.
 
+### Upgrading to migration 24
+
+Migration 24 adds indexes on `blobs` by SHA-1 and MD5, for the checksum search under `/artifactory/`. It builds them
+`CONCURRENTLY`, outside a transaction, the same way: uploads go on while they are built, it waits for open
+transactions rather than blocking new ones, the node logs "applying migration outside a transaction" first, and a
+start that stops part way runs it again. A build reads `blobs` once per index, a few seconds per million blobs.
+Nodes of the earlier release keep working: no query of theirs needs the indexes.
+
 ## Metrics
 
 All on `/metrics` ([Observability](observability.md)):

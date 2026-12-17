@@ -39,6 +39,7 @@ type Item struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	UploadedBy   string
+	ContentType  string
 	// Digest is the content's digest (sha256:<hex>); SHA1 and MD5 are in hex, empty until known.
 	Digest string
 	SHA1   string
@@ -62,7 +63,7 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 		var it Item
 		key := make([]any, len(q.Order)+2)
 		dst := []any{&it.ID, &it.RepositoryID, &it.Path, &it.Size, &it.CreatedAt, &it.UpdatedAt, &it.UploadedBy,
-			&it.Digest, &it.SHA1, &it.MD5}
+			&it.ContentType, &it.Digest, &it.SHA1, &it.MD5}
 		for i := range key {
 			dst = append(dst, &key[i])
 		}
@@ -102,7 +103,7 @@ func (q ItemQuery) SQL() (string, []any) {
 		sorted[i] = o + dir
 	}
 	return `SELECT a.id, a.repository_id, a.path, a.size, a.created_at, a.updated_at, coalesce(a.uploaded_by, ''),
-			a.blob_digest, coalesce(b.sha1, ''), coalesce(b.md5, ''), ` + strings.Join(order, ", ") + `
+			a.content_type, a.blob_digest, coalesce(b.sha1, ''), coalesce(b.md5, ''), ` + strings.Join(order, ", ") + `
 		FROM artifacts a JOIN repositories r ON r.id = a.repository_id LEFT JOIN blobs b ON b.digest = a.blob_digest
 		WHERE ` + where + `
 		ORDER BY ` + strings.Join(sorted, ", ") + `
