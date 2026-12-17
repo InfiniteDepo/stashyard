@@ -496,9 +496,16 @@ func TestRemoteCachesAndSingleFlight(t *testing.T) {
 		strings.NewReader(fmt.Sprintf(`{"anonymousRead":true,"remote":{"url":%q,"offline":true}}`, up.URL)), admin); r.code != 200 {
 		t.Fatal(r.code)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if r := do(t, "GET", nodes[1].url+"/generic/proxy/dist/other.tgz", nil, nil); r.code != 404 {
-		t.Errorf("offline uncached = %d", r.code)
+	// The other node learns of the change by a database notification: wait for it rather than for a fixed time,
+	// which a loaded machine can outlast.
+	code := 0
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if code = do(t, "GET", nodes[1].url+"/generic/proxy/dist/other.tgz", nil, nil).code; code == 404 {
+			break
+		}
+	}
+	if code != 404 {
+		t.Errorf("offline uncached = %d", code)
 	}
 }
 
