@@ -205,11 +205,18 @@ search combines several keys.
   compiler joins them into one pattern on the stored path whenever it can, so the `(repository_id, path)` index and
   the 0005 trigram index serve the query.
 - **Refused with `400`:** other domains (`builds`, `archive.entry`, `artifact.module.*` and `release_artifact`),
-  `$msp`, `$before` and `$last`, the `@*` key, `.transitive()` and `.distinct()`.
+  `$msp`, `$before` and `$last`, key patterns other than `@*`, `.transitive()` and `.distinct()`.
 - **Output.** `repo`, `path` and `name` are always included. Remote caches are named `<remote>-cache`, and both forms
-  are accepted in criteria. Virtual repositories hold no items and match nothing. With `property` included, `.sort`
+  are accepted in criteria. A virtual repository named in `repo` (`$eq` or
+  `$match`) stands for its readable members, and results name each member's key. With `property` included, `.sort`
   still applies, because results are not joined rows.
 - **Anonymous AQL answers `401`**, as Artifactory does.
+- **Settled in rollout step 5**, from the queries `aqlquerybuilder.go` emits: the members of an object inside `$or`
+  are alternatives (one must hold), as in Artifactory; the CLI relies on it for `--exclusions` and wraps each
+  repository, path and name triple of an `$or` in an `$and`. `"@*"` is accepted after all, as "any key": the CLI
+  sends `{"@*":{"$match":"*"}}` to fetch properties after a sorted or limited search. Other key patterns stay
+  refused. A property `$ne` or `$nmatch` holds when the item has no such value, which is what `--exclude-props`
+  means.
 
 ### Authentication mapping (only under the prefix)
 

@@ -362,6 +362,18 @@ type Artifactory struct {
 	FolderDelete ArtifactoryFolderDelete `yaml:"folderDelete"`
 	// Listing bounds the storage API's listings.
 	Listing ArtifactoryListing `yaml:"listing"`
+	// AQL bounds api/search/aql.
+	AQL ArtifactoryAQL `yaml:"aql"`
+}
+
+// ArtifactoryAQL bounds AQL queries (api/search/aql, ADR 0020 "Cost limits").
+type ArtifactoryAQL struct {
+	// MaxQueryLength is the longest query accepted, in bytes; a longer one answers 400.
+	MaxQueryLength int `yaml:"maxQueryLength"`
+	// MaxResults is the most results one answer holds, and the default .limit; more are trimmed, with a notification.
+	MaxResults int `yaml:"maxResults"`
+	// Timeout bounds each statement of a query; past it the answer is 400 ("query too expensive").
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 // ArtifactoryListing bounds the storage API's listings and folder information (api/storage).
@@ -392,6 +404,15 @@ func (a Artifactory) validate(publicURL string) []error {
 	}
 	if a.Listing.MaxEntries < 1 || a.Listing.MaxEntries > 1000000 {
 		errs = append(errs, fmt.Errorf("artifactory.listing.maxEntries must be between 1 and 1000000, not %d", a.Listing.MaxEntries))
+	}
+	if a.AQL.MaxQueryLength < 100 || a.AQL.MaxQueryLength > 1<<20 {
+		errs = append(errs, fmt.Errorf("artifactory.aql.maxQueryLength must be between 100 and 1048576, not %d", a.AQL.MaxQueryLength))
+	}
+	if a.AQL.MaxResults < 1 || a.AQL.MaxResults > 100000 {
+		errs = append(errs, fmt.Errorf("artifactory.aql.maxResults must be between 1 and 100000, not %d", a.AQL.MaxResults))
+	}
+	if a.AQL.Timeout < 100*time.Millisecond || a.AQL.Timeout > 10*time.Minute {
+		errs = append(errs, fmt.Errorf("artifactory.aql.timeout must be between 100ms and 10m, not %s", a.AQL.Timeout))
 	}
 	if !artifactoryVersionRE.MatchString(a.Version) {
 		errs = append(errs, fmt.Errorf("artifactory.version %q must be a version such as 7.90.0", a.Version))
@@ -572,7 +593,7 @@ func Default() Config {
 		Storage:     Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:          GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:     Cleanup{Enabled: true},
-		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}},
+		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
 		Auth: Auth{
@@ -808,6 +829,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	ints := map[string]*int{
 		"ARTIFACTORY_FOLDER_DELETE_MAX_FILES": &cfg.Artifactory.FolderDelete.MaxFiles,
 		"ARTIFACTORY_LISTING_MAX_ENTRIES":     &cfg.Artifactory.Listing.MaxEntries,
+		"ARTIFACTORY_AQL_MAX_QUERY_LENGTH":    &cfg.Artifactory.AQL.MaxQueryLength,
+		"ARTIFACTORY_AQL_MAX_RESULTS":         &cfg.Artifactory.AQL.MaxResults,
 		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
 		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,
@@ -907,6 +930,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 
 	durations := map[string]*time.Duration{
 		"SHUTDOWN_TIMEOUT":               &cfg.Server.ShutdownTimeout,
+		"ARTIFACTORY_AQL_TIMEOUT":        &cfg.Artifactory.AQL.Timeout,
 		"DATABASE_TCP_USER_TIMEOUT":      &cfg.Database.TCPUserTimeout,
 		"READ_HEADER_TIMEOUT":            &cfg.Server.ReadHeaderTimeout,
 		"GC_INTERVAL":                    &cfg.GC.Interval,

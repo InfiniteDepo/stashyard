@@ -227,6 +227,10 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     maxFiles: 10000               # STASHYARD_ARTIFACTORY_FOLDER_DELETE_MAX_FILES: a DELETE of a folder with more files is refused (409)
   listing:
     maxEntries: 100000            # STASHYARD_ARTIFACTORY_LISTING_MAX_ENTRIES: a storage listing with more entries is refused (400)
+  aql:
+    maxQueryLength: 6000          # STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH: bytes; a longer AQL query is refused (400)
+    maxResults: 10000             # STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS: results per answer, and the default .limit
+    timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: the whole request; past it, 400 "query too expensive"
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -1047,6 +1051,14 @@ bounds the storage API (`/artifactory/api/storage/`): a listing (`?list`) or fol
 is refused with `400`, asking for a deeper path, before anything is written. Where the caller can read only some
 paths of the repository, the bound counts every file read under the folder, also those the caller cannot read
 ([storage API](artifactory.md#storage-api)).
+
+`artifactory.aql` bounds AQL (`/artifactory/api/search/aql`, [AQL](artifactory.md#aql)). `maxQueryLength`
+(`STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH`, default 6,000 bytes, as Artifactory's default; 100 to 1,048,576) is
+the longest query accepted. `maxResults` (`STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS`, default 10,000, at most 100,000)
+is the most results in one answer and the default `.limit`; a larger `.limit` is lowered to it, and a result it cuts
+short carries Artifactory's `notification`. `timeout` (`STASHYARD_ARTIFACTORY_AQL_TIMEOUT`, default `10s`, 100 ms to
+10 minutes) bounds the whole request, every statement of the read-only transaction it runs in together; past it
+the answer is `400` "query too expensive".
 
 ## Settings changed at run time
 

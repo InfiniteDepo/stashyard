@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/artifactory/aql"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -46,6 +47,8 @@ func TestContract(t *testing.T) {
 		"folderInfo":     folderInfoOfContract(),
 		"itemProperties": itemPropertiesOfContract(),
 		"fileList":       fileListOfContract(),
+		"aql":            aqlOfContract(t),
+		"aqlLimited":     aqlLimitedOfContract(t),
 	} {
 		got, err := json.Marshal(v)
 		if err != nil {
@@ -127,6 +130,33 @@ func fileListOfContract() fileList {
 				SHA1:   "0123456789abcdef0123456789abcdef01234567",
 				SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", HasProperties: true}),
 		}}
+}
+
+// aqlOfContract is the answer to items.find with Artifactory's default fields, as JFrog's AQL documentation shows
+// it.
+func aqlOfContract(t *testing.T) aqlResult {
+	q, err := aql.Parse(`items.find({"repo":"libs-release-local"})`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := artifact.Item{Path: "org/acme/lib/ver/lib-ver.jar", Size: 75500000, CreatedAt: contractCreated,
+		UpdatedAt: contractModified, UploadedBy: "owner@example.com"}
+	return aqlResult{Results: []aqlItem{resultItem(q, "libs-release-local", it, nil)},
+		Range: aqlRange{StartPos: 0, EndPos: 1, Total: 1}}
+}
+
+// aqlLimitedOfContract is the answer with included checksums and properties, a .limit and a trimmed result.
+func aqlLimitedOfContract(t *testing.T) aqlResult {
+	q, err := aql.Parse(`items.find({"repo":"libs-release-local"}).include("name","repo","path","actual_md5",` +
+		`"actual_sha1","sha256","size","type","property").limit(1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := artifact.Item{Path: "lib-ver.pom", Size: 1024, Digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SHA1: "0123456789abcdef0123456789abcdef01234567", MD5: "0123456789abcdef0123456789abcdef"}
+	limit := 1
+	return aqlResult{Results: []aqlItem{resultItem(q, "libs-release-local", it, []aqlProperty{{Key: "build.name", Value: "app"}})},
+		Range: aqlRange{StartPos: 0, EndPos: 1, Total: 1, Limit: &limit, Notification: trimmedNotice}}
 }
 
 func TestPackageTypes(t *testing.T) {

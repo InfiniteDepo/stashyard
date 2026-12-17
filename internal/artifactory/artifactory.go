@@ -12,7 +12,8 @@
 //   - a repository the caller may not read answers exactly like one that does not exist (notFound);
 //   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
 //     (content.go);
-//   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go).
+//   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
+//   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql).
 package artifactory
 
 import (
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
@@ -51,6 +53,10 @@ type Options struct {
 	FolderDeleteMax int
 	// ListingMax is the most entries a storage listing or folder info holds (artifactory.listing.maxEntries).
 	ListingMax int
+	// AQLMaxQuery, AQLMaxResults and AQLTimeout bound api/search/aql (artifactory.aql); zero takes the default.
+	AQLMaxQuery   int
+	AQLMaxResults int
+	AQLTimeout    time.Duration
 }
 
 // Handler serves the API.
@@ -110,6 +116,7 @@ var routes = map[string]endpoint{
 	"/api/repositories/":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).getRepository},
 	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
 		(*Handler).storage},
+	"/api/search/aql": {[]string{http.MethodPost}, (*Handler).aqlSearch},
 }
 
 // ServeHTTP implements http.Handler.
@@ -132,7 +139,7 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 			h.file(w, r, p) // /<key>/<path>: files
 			return
 		}
-		// Everything under api/ not served yet (search) and everything never served: the same answer
+		// Everything under api/ not served yet (the quick searches) and everything never served: the same answer
 		// whatever the path names, so it tells nothing about repositories.
 		h.fail(w, errNotFound)
 		return

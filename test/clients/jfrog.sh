@@ -10,9 +10,10 @@
 # (file and folder info, a listing, and properties read, set and deleted, through jf rt curl), and downloads and
 # deletes of what it uploaded, every content checked by SHA-256.
 #
-# jf rt download and jf rt delete always search with AQL (api/search/aql) first, whatever the flags, which comes in a
-# later step of the rollout (docs/artifactory.md); until then downloads and deletes go through jf rt curl, which
-# passes plain requests on, and curl.
+# jf rt search, download, delete, set-props and delete-props start with AQL (api/search/aql): it checks each, with
+# patterns, --props, --exclude-props, --exclusions, --sort-by and --limit; that a download skips a file it already
+# has; that a read-only key cannot delete; and that a repository the user may not read searches like one that does
+# not exist.
 #
 # The pins are the sha256 that releases.jfrog.io publishes for each binary, e.g.
 #   curl -s https://releases.jfrog.io/artifactory/api/storage/jfrog-cli/v2-jf/<v>/jfrog-cli-linux-amd64/jf
@@ -243,14 +244,104 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$ADMIN_PASSWORD" "$API/a
 upload_as_user=$(jf rt upload "$work/files/small.bin" "$REPO/user/small.bin" --server-id user --flat) ||
 	fail "jf rt upload as $JF_USER to $REPO: $upload_as_user"
 
-echo "== deletes"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/up/small.bin")
-[ "$code" = 204 ] || fail "DELETE up/small.bin answered $code"
+# AQL, through the commands that start with it. paths <file>: the sorted paths jf rt search reported in <file>.
+paths() { jq -r '[.[].path] | sort | join(" ")' "$1"; }
+# search <want> <args...>: jf rt search as token must report exactly the paths want (sorted, space-separated).
+search() {
+	want=$1
+	shift
+	jf rt search "$@" --server-id token >"$work/out" || { cat "$work/out" >&2; fail "jf rt search $*"; }
+	got=$(paths "$work/out")
+	[ "$got" = "$want" ] || fail "jf rt search $* found '$got', want '$want'"
+}
+echo "== jf rt search"
+search "$REPO/up/big.bin $REPO/up/copy/big.bin $REPO/up/curl/big.bin $REPO/up/small.bin" "$REPO/up/"
+search "$REPO/up/big.bin $REPO/up/small.bin" "$REPO/up/*.bin" --recursive=false
+search "$REPO/up/big.bin $REPO/up/copy/big.bin" "$REPO/up/*big.bin" --props "build.name=jf-test"
+search "$REPO/up/curl/big.bin" "$REPO/up/" --exclude-props "team=infra"
+search "$REPO/up/big.bin $REPO/up/curl/big.bin $REPO/up/small.bin" "$REPO/up/" --exclusions "$REPO/up/copy/*"
+search "$REPO/up/small.bin" "$REPO/up/*" --sort-by name --sort-order desc --limit 1
+search "" "$REPO/no/such/folder/"
+jf rt search "$REPO/up/small.bin" --server-id token >"$work/out" || fail "jf rt search up/small.bin"
+jq -e --arg s "$(sha "$work/files/small.bin")" '.[0] | .type == "file" and .size == 1024 and .sha256 == $s and
+	(.sha1 | test("^[0-9a-f]{40}$")) and (.md5 | test("^[0-9a-f]{32}$")) and .props.team == ["infra"]' "$work/out" \
+	>/dev/null || fail "jf rt search up/small.bin reported $(cat "$work/out")"
+
+echo "== jf rt set-props and delete-props"
+jf rt set-props "$REPO/up/*.bin" "stage=prod" --recursive=false --server-id token >"$work/out" ||
+	{ cat "$work/out" >&2; fail "jf rt set-props"; }
+search "$REPO/up/big.bin $REPO/up/small.bin" "$REPO/up/" --props "stage=prod"
+jf rt delete-props "$REPO/up/small.bin" "stage" --server-id token >"$work/out" ||
+	{ cat "$work/out" >&2; fail "jf rt delete-props"; }
+search "$REPO/up/big.bin" "$REPO/up/" --props "stage=prod"
+
+echo "== jf rt download"
+# download <args...>: jf rt download as token, which must report no failure.
+download() {
+	jf rt download "$@" --server-id token >"$work/out" || { cat "$work/out" >&2; fail "jf rt download $*"; }
+	jq -e '.status == "success" and .totals.failure == 0' "$work/out" >/dev/null ||
+		fail "jf rt download $* reported $(cat "$work/out")"
+}
+mkdir "$work/dl" "$work/flat"
+download "$REPO/up/" "$work/dl/"
+for f in up/small.bin up/big.bin up/copy/big.bin up/curl/big.bin; do
+	[ -f "$work/dl/$f" ] || fail "jf rt download did not write $f"
+done
+[ "$(sha "$work/dl/up/small.bin")" = "$(sha "$work/files/small.bin")" ] || fail "jf rt download up/small.bin differs"
+for f in up/big.bin up/copy/big.bin up/curl/big.bin; do
+	[ "$(sha "$work/dl/$f")" = "$(sha "$work/files/big.bin")" ] || fail "jf rt download $f differs"
+done
+# A file the client already has (same md5 and sha1 as AQL reports) is skipped: it is left as it was.
+touch -d @981173106 "$work/dl/up/small.bin"
+download "$REPO/up/small.bin" "$work/dl/"
+[ "$(stat -c %Y "$work/dl/up/small.bin")" = 981173106 ] ||
+	fail "jf rt download fetched up/small.bin again, which the client already had"
+download "$REPO/up/curl/*.bin" "$work/flat/" --flat
+[ "$(ls "$work/flat")" = big.bin ] && [ "$(sha "$work/flat/big.bin")" = "$(sha "$work/files/big.bin")" ] ||
+	fail "jf rt download --flat wrote $(ls "$work/flat")"
+
+echo "== a hidden repository searches like a missing one"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -u "admin:$ADMIN_PASSWORD" --data-binary @"$work/files/small.bin" \
+	"$API/artifactory/$HIDDEN/a/secret.bin")
+[ "$code" = 201 ] || fail "deploy to $HIDDEN answered $code"
+for target in $HIDDEN jf-no-such-repo; do
+	jf rt search "$target/" --server-id user >"$work/$target.search" || fail "jf rt search $target/ as $JF_USER"
+	jf rt download "$target/" "$work/dl-$target/" --server-id user >"$work/$target.dl" ||
+		fail "jf rt download $target/ as $JF_USER"
+	curl -s -o "$work/$target.aql" -H "Authorization: Bearer $USER_KEY" -H 'Content-Type: text/plain' \
+		-d 'items.find({"repo":"'"$target"'"})' "$API/artifactory/api/search/aql"
+done
+[ "$(cat "$work/$HIDDEN.search")" = "[]" ] && cmp -s "$work/$HIDDEN.search" "$work/jf-no-such-repo.search" ||
+	fail "jf rt search of $HIDDEN as $JF_USER: $(cat "$work/$HIDDEN.search"); a missing one: $(cat "$work/jf-no-such-repo.search")"
+jq -e '.totals.success == 0 and .totals.failure == 0' "$work/$HIDDEN.dl" >/dev/null && [ ! -e "$work/dl-$HIDDEN/a" ] ||
+	fail "jf rt download of $HIDDEN as $JF_USER: $(cat "$work/$HIDDEN.dl")"
+cmp -s "$work/$HIDDEN.aql" "$work/jf-no-such-repo.aql" ||
+	fail "AQL of $HIDDEN: $(cat "$work/$HIDDEN.aql"); a missing one: $(cat "$work/jf-no-such-repo.aql")"
+jf rt search "*/a/secret.bin" --server-id user >"$work/out" && [ "$(cat "$work/out")" = "[]" ] ||
+	fail "jf rt search of every repository as $JF_USER found $(cat "$work/out")"
+
+echo "== jf rt delete"
+# A read-only key deletes nothing.
+jf rt delete "$REPO/up/big.bin" --server-id read-only --quiet >"$work/out" 2>&1 || true
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/up/big.bin")
+[ "$code" = 200 ] || fail "the read-only key deleted up/big.bin: GET answered $code"
+# delete <want> <pattern>: jf rt delete as token must report want files deleted and no failure.
+delete() {
+	jf rt delete "$2" --server-id token --quiet >"$work/out" || { cat "$work/out" >&2; fail "jf rt delete $2"; }
+	jq -e --argjson n "$1" '.status == "success" and .totals.success == $n and .totals.failure == 0' "$work/out" \
+		>/dev/null || fail "jf rt delete $2 reported $(cat "$work/out")"
+}
+delete 1 "$REPO/up/small.bin"
 # A folder: every file under it.
-code=$(jf rt curl --server-id token -s -o /dev/null -w '%{http_code}' -XDELETE "/$REPO/up/")
-[ "$code" = 204 ] || fail "jf rt curl DELETE up/ answered $code"
+delete 3 "$REPO/up/"
 for p in up/small.bin up/big.bin up/copy/big.bin up/curl/big.bin; do
 	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/$p")
 	[ "$code" = 404 ] || fail "GET $p after the deletes answered $code"
 done
+search "" "$REPO/up/"
+# A folder deleted with a plain request, as scripts do.
+code=$(jf rt curl --server-id token -s -o /dev/null -w '%{http_code}' -XDELETE "/$REPO/user/")
+[ "$code" = 204 ] || fail "jf rt curl DELETE user/ answered $code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/user/small.bin")
+[ "$code" = 404 ] || fail "GET user/small.bin after the delete answered $code"
 echo "jfrog: ok"
