@@ -2396,7 +2396,8 @@ start, into `vulnerabilities.trivy.cacheDir`, with the Java index, and refreshes
 scan reads them (scans run in parallel and never download). Set `vulnerabilities.trivy.server` to use a
 [Trivy server](https://trivy.dev/latest/docs/references/modes/client-server/) that holds the database for every
 node instead. When running the binary yourself, install Trivy and set `vulnerabilities.trivy.path`; without it,
-images are served unscanned and each node logs a warning at startup.
+images are served unscanned and each node logs a warning at startup. The image's Trivy is built from source, from
+Trivy's main branch when the image is built; `trivy --version` and `/usr/local/share/trivy/COMMIT` name the commit.
 
 ## Package archives
 
