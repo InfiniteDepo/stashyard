@@ -34,8 +34,8 @@ owner's answers of 2026-12-16 merged in; the rest of the record explains them.
 - Per-project snapshots, per-repository bundle and pull-request exports, push and pull-request webhooks, and a full
   Bitbucket DC importer.
 - **Code search across repositories** with Zoekt (literal, RE2 regular expressions and symbols), filtered by the
-  caller's read permission before any limit, in the portal, MCP and Bitbucket's search endpoint; `git grep -E` stays
-  for exact search of one repository at any ref.
+  caller's read permission before any limit, in the portal, the API and MCP; `git grep -E` stays for exact search
+  of one repository at any ref.
 - Sized for 200 projects and 20,000 to 60,000 repositories.
 
 **Architecture.**
@@ -69,8 +69,8 @@ owner's answers of 2026-12-16 merged in; the rest of the record explains them.
   system.
 - **No separate EFS bill per project:** on EFS, per-project cost is Stashyard's usage report, and the quota is
   Stashyard's soft quota.
-- **A search index a minute or so behind pushes**, on its own volumes (about one to two times the indexed source),
-  with Zoekt as a new dependency.
+- **A search index a minute or so behind pushes**, on its own volumes (about 3 to 3.5 times the indexed text, per
+  copy of the index), with Zoekt as a new dependency.
 
 ## Context
 
@@ -1524,8 +1524,8 @@ runs only when `git.search.enabled` is on (the default when `git.enabled` is on)
   indexed branches' text. At the target, for example 60,000 repositories with 5 MiB of indexable text each on the
   default branch (most repositories are small; extra branches add only the files that differ) is about 300 GiB of
   text and about 1 TiB of shards per search set, spread over its pods, plus room for one repository's rebuild per
-  worker. Phase 9 measures the ratio on the sizing fixture and on an imported Bitbucket instance, and the sizing
-  guide gives the formula: `3.5 × indexed text × sets`, plus 20 %.
+  worker. Phase 9 measures the ratio on its 60,000-repository sizing fixture, phase 10 checks it again on the first
+  imported Bitbucket instance, and the sizing guide gives the formula: `3.5 × indexed text × sets`, plus 20 %.
 - **Where the index lives.** Each search pod holds its shards on **its own PVC**, a `ReadWriteOnce` block volume
   (Azure Disk or EBS gp3, `git.search.storageClass`), which Zoekt memory-maps. **The index is never in PostgreSQL and
   never on the project Git shares**, whose NFS mounts are the wrong place for memory-mapped random reads and whose
@@ -1537,7 +1537,15 @@ runs only when `git.search.enabled` is on (the default when `git.enabled` is on)
   StatefulSet of `git.search.replicas` pods. Main pods send each query to one healthy set and fail over to another.
   With one set, a lost pod or PVC makes its partition's results missing, which the answer says
   (`"partial": true`, with the missing share), until the partition is rebuilt from Git. Lost shards are never
-  restored from a backup: Git is the source, and a rebuild is a re-index.
+  restored from a backup: Git is the source, and a rebuild is a re-index. **Production installs should run
+  `sets: 2`**, so a lost volume, an upgrade or a format change costs no search at all; one set suits small or test
+  installs.
+- **Rebuild time.** A full rebuild of one set at the target, estimated before phase 9 measures it: 200 projects woken
+  4 at a time (`rebuildWakes`) at 10 to 30 s each is under half an hour of wake time, which overlaps the indexing;
+  indexing is the bound. At an assumed 1 to 2 s per repository (a shallow fetch and the index build of about 5 MiB
+  of text) and 6 workers (3 pods × 2), 60,000 repositories take about 3 to 6 hours; raising `workers` to 4 per pod
+  for the rebuild halves that, as CPU allows. A lost single pod rebuilds only its third, about 1 to 2 hours. During a
+  rebuild, `sets: 2` keeps answering from the other set.
 - **Network.** A NetworkPolicy lets only main pods reach search pods, on the internal port. Search pods reach the
   main pods' internal port (to fetch content, below), PgBouncer, and the cluster DNS, and nothing else; they never
   reach project pods directly.
@@ -1554,7 +1562,22 @@ runs only when `git.search.enabled` is on (the default when `git.enabled` is on)
   `git grep`.
 - Symbols, if `git.search.ctags` is on (off by default): Zoekt's ctags integration with universal-ctags, which the
   image then carries, run with a timeout per file. `sym:` queries need it.
-- Archived repositories are indexed; deleted ones are removed.
+- Archived repositories are indexed.
+- **Deleted repositories leave the index at once**, not after `git.deleteGrace`: the `DELETE` removes the
+  repository from every query's filter in the same transaction (deleted repositories are never in it, admins
+  included), and sets a purge on its `git_search_index` rows, which every search set's owner pod carries out within
+  seconds of the `NOTIFY` (and the hourly reconcile against `git_repositories` catches any it missed). A repository
+  restored within the grace period is re-indexed.
+- **Reindex or purge now.** An admin action (portal and `POST .../search/reindex` or `.../search/purge` on the
+  repository, `REPO_ADMIN`, audited) re-indexes a repository at once, skipping the debounce, or removes its shards
+  from every set and keeps it out of the index until re-enabled.
+- **A pushed secret is not gone when the index forgets it.** Its blobs stay in the repository's objects (unreachable
+  ones until maintenance's cruft expiry), in pull-request refs that reach them, and in the bundle export chains in
+  the export repository. Removing it for real means rewriting history (for example with `git filter-repo`), force-
+  pushing, declining or removing the pull requests whose refs keep the old commits, an admin "prune now"
+  maintenance run that expires unreachable objects immediately, and purging the export chains that hold them, after
+  rotating the secret, which comes first. The operations docs give that procedure step by step, written with
+  phase 9; purging the index alone hides the secret only from search.
 
 **Indexing after a push, without waking anyone.** Indexing reads content only from projects that are already awake,
 because it starts from a push.
@@ -1565,14 +1588,18 @@ because it starts from a push.
 2. The search pod that owns the repository claims the row with `FOR UPDATE SKIP LOCKED` under a lease (ADR 0006),
    after a debounce of `git.search.debounce` (30 s), so a burst of pushes is indexed once. `git.search.workers` (2
    per pod) run at a time.
-3. It fetches the indexed branches' tips, **shallow** (`--depth=1`, protocol v2), into a
-   temporary directory on its PVC, through a main pod's internal Git endpoint with a 60 s internal token for the
-   `search-indexer` principal: read-only, `git-upload-pack` only, for that one repository. The main pod routes it to
-   the project pod like any fetch. The project is awake, because it was pushed to seconds ago; due index jobs run
+3. It fetches the indexed branches' tips **shallow** (protocol v2 `fetch` with `deepen 1`), through a main pod's
+   internal Git endpoint with a 60 s internal token for the `search-indexer` principal: read-only, upload-pack only,
+   for that one repository. The image's git has no network transport (`NO_CURL`, `protocol.allow=never`; see
+   [How Git is run](#how-git-is-run)), so the fetch is **Stashyard's own Go smart-HTTP client**, the importer's
+   pkt-line code: it streams the pack into `git index-pack --stdin --fix-thin` in a temporary bare repository on the
+   search pod's PVC, writes the refs and the `shallow` file itself, and runs no transport. The main pod routes the
+   request to the project pod like any fetch. The project is awake, because it was pushed to seconds ago; due index jobs run
    before the controller puts a project to sleep, as maintenance and exports do.
-4. It builds the repository's new shards with Zoekt's Git indexer, swaps them in atomically (write, `fsync`, rename,
-   then delete the old ones), deletes the temporary clone, and records the indexed commit per branch, the shard size
-   and `indexed_at`.
+4. It builds the repository's new shards with Zoekt's Git indexer from that repository, swaps them in atomically
+   (write, `fsync`, rename, then delete the old ones), deletes the temporary repository, and records the indexed
+   commit per branch, the shard size and `indexed_at`. Shards hold only the indexed tips, so after a **force-push**
+   the re-index drops everything that only the old tips reached.
 
 Rebuilds are the only indexing that can find a project asleep: a lost PVC, a new set, a moved partition, a change of
 branch patterns or of Zoekt's index format. They are **background wakes**: queued behind every wake for a waiting
@@ -1592,13 +1619,18 @@ error; retries back off up to an hour.
 **Permissions: filter first, inside the engine.** A user must never see a snippet, a file name, a repository name or
 a count from a repository they cannot read.
 
-- Shards carry the repository id and project id in their metadata, and **no permission**, so a permission change
-  never needs a re-index and can never be stale in the index.
+- Shards carry only the repository id in their metadata (Zoekt's repository name field holds the id too), and
+  **no permission and no project**, so a permission change, a rename or a move between projects never needs a re-index
+  and can never be stale in the index.
+- `repo:` and `project:` filters are resolved **in the main pod**, from its in-memory cache of project keys and
+  repository slugs (kept current by `NOTIFY`), into repository ids, and intersected with the readable set. The search
+  pods see only ids, so a moved or renamed repository matches its current project and name at once.
 - For each query, the main pod takes the caller's **readable repository set** (`REPO_READ`, from project and
   repository grants, groups and the API key's repository scope) and passes it into the Zoekt query as a repository
   id filter (`query.RepoIDs`, a bitmap). Zoekt applies it while matching, **before ranking and before any limit**, so
   hidden repositories cannot crowd visible ones out of the top results or change "more results" and totals. Admins
-  and callers who can read every repository send no filter.
+  and callers who can read every repository send the set of all live repositories, so a deleted repository whose
+  shards are still being removed never shows.
 - The main pod checks every returned repository against the set again before answering, and drops (and logs as an
   error) anything outside it.
 - Facets and counts (matches per repository, per language) are computed from the filtered results only.
@@ -1627,7 +1659,15 @@ Stashyard's (`repo:` means `KEY/slug`) and Zoekt's syntax can change underneath:
   terms combined with spaces (AND), `or`, and parentheses;
 - limits, each a `400` with the reason when passed: query text 1,000 bytes; a regular expression 500 bytes and at
   most 10,000 instructions once compiled (`regexp/syntax`), with nesting depth limited by Go's parser; at most 20
-  terms. Each search runs at most `git.search.timeout` (10 s), with Zoekt's per-shard and total match limits set from
+  terms.
+- **Regular expressions need a trigram.** Zoekt narrows a search with the trigrams of its literal parts; an
+  expression with no literal run of at least 3 characters (`/./`, `/[a-z]+/`, `/\w+\d/`) would scan every file of
+  every readable repository. Such a query is refused with `400` ("add a literal of at least 3 characters, or a repo:
+  or project: filter") unless it is narrowed by `repo:` or `project:` to at most `git.search.maxUnindexedRepos` (100)
+  repositories.
+- **Each search pod runs at most `git.search.maxConcurrent` (2 × CPUs) searches at once**; more wait up to 2 s for a
+  place and then answer `503` with `Retry-After`, so one caller's broad queries cannot take the search tier.
+- Each search runs at most `git.search.timeout` (10 s), with Zoekt's per-shard and total match limits set from
   the requested limit, and answers what it found with `"timedOut": true` when the time runs out. Default 100 files
   per page, at most 1,000 files and 5,000 line matches per query. `server.requestRate` and the MCP rate limit apply.
 
@@ -1927,7 +1967,7 @@ ALTER TABLE git_projects ADD COLUMN search_branches text[] NOT NULL DEFAULT '{}'
 CREATE TABLE git_search_index (                       -- index state and job queue; the index itself is on search PVCs
     search_set smallint NOT NULL,
     repository_id bigint NOT NULL REFERENCES git_repositories (id) ON DELETE CASCADE,
-    state text NOT NULL CHECK (state IN ('pending', 'ok', 'error', 'too_large')),
+    state text NOT NULL CHECK (state IN ('pending', 'ok', 'error', 'too_large', 'excluded', 'purging')),
     indexed jsonb NOT NULL DEFAULT '{}',              -- branch -> indexed commit
     wanted_at timestamptz,                            -- set by a push; NULL when up to date
     lease_owner text, lease_until timestamptz,
@@ -2014,7 +2054,7 @@ git:
   grep: {maxMatches: 500, timeout: 10s, maxPatternLength: 500}   # git grep -E or -F, never -P
   search:                        # cross-repository code search (Zoekt), Kubernetes only like the rest of Git
     enabled: true                # with git.enabled
-    sets: 1                      # complete copies of the index; 2 for HA
+    sets: 1                      # complete copies of the index; 2 recommended for production
     replicas: 3                  # search pods per set; repositories are partitioned across them
     storageClass: ""             # ReadWriteOnce block storage (Azure Disk, EBS gp3), never the Git shares
     storageSize: 400Gi           # per pod; 3.5 x indexed text / replicas, plus 20 %
@@ -2027,6 +2067,8 @@ git:
     maxRepoSize: 2GiB            # indexable text; larger repositories are skipped (too_large)
     ctags: false                 # symbol search (sym:) with universal-ctags
     timeout: 10s                 # per query
+    maxConcurrent: 0             # searches at once per search pod (0: 2 x CPUs); more wait 2 s, then 503
+    maxUnindexedRepos: 100       # regexes with no 3-character literal need repo:/project: narrowing to at most this
     maxResults: {files: 1000, matches: 5000}
     permissionCacheTTL: 30s      # readable-repository set per user, also dropped on permission NOTIFY
 mcp:
@@ -2188,6 +2230,9 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
        still return the visible match, with totals counting only visible results;
      - revocation: a grant removed, and the next query (after the `NOTIFY`, and with the `NOTIFY` dropped, after the
        TTL) no longer shows the repository; a repository moved into a project the caller cannot read, likewise;
+     - deletion: a deleted repository absent from the very next query, for admins too, and its shards gone from every
+       set within seconds; "purge now" removing them and keeping them out; a force-push dropping content only the old
+       tip reached; a repository moved or renamed matching its new `project:` and `repo:` at once;
      - a mutation check on the filter (removing it fails the leak tests);
      - indexing: a push searchable within the debounce plus a minute; a push to a non-indexed branch not indexed; a
        `search_branches` pattern adding a branch; a deleted repository's shards removed; a too-large repository and
@@ -2195,7 +2240,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
      - **no wake:** pushes to many projects indexed with no project woken by indexing; a sleeping project not woken
        by a search; a full rebuild waking at most `rebuildWakes` projects at a time, each back asleep after its jobs;
      - ReDoS and limits: pathological regular expressions (nested quantifiers, large counted repetitions) answered
-       within the time limit or refused by the size limits; `git grep` refusing `-P` and backreferences, and killed
+       within the time limit or refused by the size limits; expressions without a 3-character literal refused unless
+       narrowed to 100 repositories; searches past `maxConcurrent` on a pod answering `503` after the wait; `git grep` refusing `-P` and backreferences, and killed
        at 10 s;
      - outage: search pods deleted while pushes, fetches and pull requests run unaffected, search answering `503`;
        a lost PVC rebuilt from Git; with two sets, queries failing over to the other set; with one, `partial`
@@ -2245,8 +2291,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
   No single layer has to be perfect, but each must be tested on each provider.
 - Two API styles exist for Git, as for artifacts: `/api/v1` and Bitbucket's `/rest/`, both on one service layer.
 - AI clients get one MCP endpoint for everything Stashyard holds, with the same keys and permissions as people.
-- Code search adds a third tier, the search pods, with their own block volumes holding an index about three times
-  the indexed text. Indexing follows pushes and never wakes a project; only rebuilds do, a few at a time. PostgreSQL
+- Code search adds a third tier, the search pods, with their own block volumes holding an index about 3 to 3.5
+  times the indexed text. Indexing follows pushes and never wakes a project; only rebuilds do, a few at a time. PostgreSQL
   gains one small row per repository and no search load beyond one cached permission query per user.
 
 ## Risks
@@ -2339,7 +2385,8 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - **MCP churn.** The 2026-07-28 revision was a breaking redesign. The SDK absorbs it, but clients in the field still
   speak 2025-11-25, so both stay tested.
 - **Index staleness.** Search answers from the last indexed commit, normally a minute behind a push, and longer if
-  the search tier is down or the queue backs up; a rebuild after a lost volume takes hours at the target. Results
+  the search tier is down or the queue backs up; a full rebuild takes about 3 to 6 hours at the target ([search pods](#code-search)), which
+  `sets: 2` hides. Results
   carry the indexed commit and the portal marks stale repositories, the lag has an alert, and `git grep` is always
   exact for one repository.
 - **Index disk.** Shards take about 3 to 3.5 times the indexed text, per search set, on block volumes the operator
@@ -2353,9 +2400,11 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - **A permission leak through search.** Search returns content from many repositories at once, so a bug in the
   filter would leak code. The filter runs inside the engine before any limit, the main pod re-checks every result,
   shards hold no permissions, and phase 9's leak table and mutation check guard it.
-- **Expensive queries.** RE2 bounds a regular expression's time by the input, but a broad expression still scans
-  much of the index. The query, regular-expression and result limits, the 10 s cap and the rate limits bound one
-  caller; search pods are separate from Git and main pods, so a search load cannot slow pushes.
+- **Expensive queries.** RE2 bounds a regular expression's time by the input, but an expression with no trigram to
+  narrow it would scan the whole index. Such expressions are refused unless a `repo:` or `project:` filter narrows
+  them to at most 100 repositories, each search pod runs at most 2 × CPUs searches at once (`503` past a short
+  wait), and the query, regular-expression and result limits, the 10 s cap and the rate limits bound one caller.
+  Search pods are separate from Git and main pods, so a search load cannot slow pushes.
 - **Bot approvals.** Bots that approve pull requests are an obvious path around review. The defaults are strict
   (`approvalsCount: false`, `mayApproveOwn: false`), and loosening them is audited.
 
