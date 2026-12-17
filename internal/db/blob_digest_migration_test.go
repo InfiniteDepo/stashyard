@@ -4,6 +4,7 @@ package db_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -69,6 +70,28 @@ func TestDropBlobDigestIndexMigration(t *testing.T) {
 			t.Fatalf("a migration ended before the drop waited for the open transaction: %v", err)
 		case <-time.After(20 * time.Millisecond):
 		}
+	}
+	// The query the migration's log suggests finds the transaction it waits for.
+	var blockerPID int32
+	if err := blocker.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&blockerPID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, db.NoTxBlockers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []int32
+	for rows.Next() {
+		var pid int32
+		var state, query *string
+		var start *time.Time
+		if err := rows.Scan(&pid, &state, &start, &query); err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, pid)
+	}
+	if err := rows.Err(); err != nil || !slices.Contains(found, blockerPID) {
+		t.Errorf("the suggested query found %v, %v; want the open transaction's session %d", found, err, blockerPID)
 	}
 	// While the drop waits, reads and writes of artifacts go on.
 	for _, q := range []string{

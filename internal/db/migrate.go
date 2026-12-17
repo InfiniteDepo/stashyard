@@ -151,6 +151,18 @@ func apply(ctx context.Context, conn *pgxpool.Conn, body string, noTx bool, reco
 	return err
 }
 
+// logNoTx says, before a noTransaction migration runs, that it may wait, and how to see for what: CREATE and DROP
+// INDEX CONCURRENTLY wait, without a timeout, for the transactions using the table, so a long one (a report, a
+// pg_dump, an idle session left in a transaction) holds up the start of the node without blocking anything else.
+func logNoTx(log *slog.Logger, doing string, m Migration) {
+	log.Info(doing+" migration outside a transaction; it waits for the transactions using its tables to finish. "+
+		"If it does not finish, find them with: "+noTxBlockers, "version", m.Version, "name", m.Name)
+}
+
+// noTxBlockers lists the sessions a waiting CONCURRENTLY statement waits for.
+const noTxBlockers = "SELECT pid, state, xact_start, query FROM pg_stat_activity WHERE pid = ANY " +
+	"(SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity WHERE query ~ 'CONCURRENTLY')"
+
 var migrateLockKey = LockKey("stashyard", "migrate")
 
 const createVersionTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -185,6 +197,9 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs []M
 			return nil
 		}
 		for _, m := range migs[current:] {
+			if m.UpNoTx {
+				logNoTx(log, "applying", m)
+			}
 			err := apply(ctx, conn, m.Up, m.UpNoTx,
 				"INSERT INTO schema_migrations (version, name) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
 				m.Version, m.Name)
@@ -223,6 +238,9 @@ func migrateDown(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, migs
 		}
 		for v := current; v > target; v-- {
 			m := migs[v-1]
+			if m.DownNoTx {
+				logNoTx(log, "reverting", m)
+			}
 			err := apply(ctx, conn, m.Down, m.DownNoTx, "DELETE FROM schema_migrations WHERE version = $1", m.Version)
 			if err != nil {
 				return fmt.Errorf("revert migration %04d_%s: %w", m.Version, m.Name, err)
