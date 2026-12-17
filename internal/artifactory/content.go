@@ -629,7 +629,8 @@ func (h *Handler) folderFiles(r *http.Request, rp *repo.Repository, folder strin
 	for {
 		// One more than the limit allows, at most: reading it is enough to refuse.
 		limit := min(1000, h.opts.FolderDeleteMax+1-scanned)
-		page, err := h.opts.Services.Artifacts.List(r.Context(), rp.ID, prefixOf(folder), after, limit)
+		// In byte order: a range of the index on the folder's files only, however large the repository.
+		page, err := h.opts.Services.Artifacts.ListByteOrder(r.Context(), rp.ID, prefixOf(folder), after, limit)
 		if err != nil {
 			return nil, err
 		}

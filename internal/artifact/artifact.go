@@ -716,6 +716,39 @@ func (s *Store) List(ctx context.Context, repoID int64, prefix, after string, li
 	return out, rows.Err()
 }
 
+// ListByteOrder is List in byte order of the paths (COLLATE "C"), and with `after` compared in that order: the files
+// under prefix are found by a range scan of the artifacts_repository_path_c index, already in order, so a page costs
+// the files on it whatever else the repository holds. List's order is the database's collation, which a prefix need
+// not follow, so it reads the repository from `after` on and filters by prefix. For folder-wide work (deleting a
+// folder, changing the properties of every file under it) that pages through one folder.
+func (s *Store) ListByteOrder(ctx context.Context, repoID int64, prefix, after string, limit int) ([]*Artifact, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	q, args := listByteOrderQuery(repoID, prefix, after, limit)
+	rows, err := s.q.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Artifact
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// listByteOrderQuery is ListByteOrder's query and its arguments.
+func listByteOrderQuery(repoID int64, prefix, after string, limit int) (string, []any) {
+	cond, args := prefixRange("path", prefix, 4)
+	return "SELECT " + columns + ` FROM artifacts WHERE repository_id = $1 AND ` + cond + `
+		AND path COLLATE "C" > $2 ORDER BY path COLLATE "C" LIMIT $3`, append([]any{repoID, after, limit}, args...)
+}
+
 // ListAt is List restricted to paths exactly depth segments below prefix (which ends with "/"): with depth 2,
 // prefix+"a/b" but not prefix+"a" or prefix+"a/b/c". The filter runs in the database, so a deep subtree under
 // prefix costs no transfer.
