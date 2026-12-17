@@ -154,6 +154,30 @@ func TestParallelBasicAuth(t *testing.T) {
 	}
 }
 
+// TestPasswordCacheAcrossNodes: a password remembered on both nodes stops working on both as soon as it is changed
+// or its user disabled on one of them.
+func TestPasswordCacheAcrossNodes(t *testing.T) {
+	nodes := clusterWith(t, 2, func(*config.Config) {})
+	a, b := nodes[0].url, nodes[1].url
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	basicAs := func(pw string) map[string]string {
+		return map[string]string{"Authorization": "Basic " + basic("erin", pw)}
+	}
+	for _, n := range []string{a, b, a, b} { // remembered on both
+		mustDo(t, 200, "GET", n+"/api/v1/auth/me", "", basicAs(userPW))
+	}
+	const newPW = "a different password 7"
+	mustDo(t, 204, "PUT", a+"/api/v1/users/erin/password", `{"password":"`+newPW+`","revokeKeys":false}`, admin)
+	for _, n := range []string{b, a} {
+		mustDo(t, 401, "GET", n+"/api/v1/auth/me", "", basicAs(userPW))
+		mustDo(t, 200, "GET", n+"/api/v1/auth/me", "", basicAs(newPW))
+	}
+	mustDo(t, 200, "PATCH", a+"/api/v1/users/erin", `{"disabled":true}`, admin)
+	for _, n := range []string{b, a} {
+		mustDo(t, 401, "GET", n+"/api/v1/auth/me", "", basicAs(newPW))
+	}
+}
+
 // TestPasswordCheckCap: password checks beyond what the node runs at once wait briefly, then answer 503.
 func TestPasswordCheckCap(t *testing.T) {
 	b := clusterWith(t, 1, func(c *config.Config) {

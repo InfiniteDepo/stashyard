@@ -4,6 +4,8 @@ package iam
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -223,6 +225,33 @@ func (s *Store) GetUser(ctx context.Context, username string) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.username = $1", strings.ToLower(username)))
 }
 
+// LoginState returns a user by id, and whether password sign-in is locked for them after failed attempts. The
+// authentication service uses it to re-check a remembered password check.
+func (s *Store) LoginState(ctx context.Context, id int64) (*User, bool, error) {
+	var locked bool
+	u, err := scanUser(extraColumns{s.pool.QueryRow(ctx, "SELECT "+userColumns+
+		", coalesce(u.locked_until > now(), false)"+userFrom+"WHERE u.id = $1", id), []any{&locked}})
+	return u, locked, err
+}
+
+// extraColumns scans the columns after a user's into extra.
+type extraColumns struct {
+	pgx.Row
+	extra []any
+}
+
+func (r extraColumns) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.extra...)...) }
+
+// CredentialVersion changes whenever the user's password does: a digest of the password hash (empty for users
+// without a local password). It reveals nothing about the password.
+func (u *User) CredentialVersion() string {
+	if u.passwordHash == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(u.passwordHash))
+	return hex.EncodeToString(sum[:8])
+}
+
 // GetUserByID returns a user by id.
 func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.id = $1", id))
@@ -435,6 +464,10 @@ func (s *Store) SetPassword(ctx context.Context, username, pw string, revokeKeys
 			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {
+			return err
+		}
+		// Every node forgets the passwords it remembered (auth's credential cache).
+		if err := notify.Publish(ctx, tx, Topic, ""); err != nil {
 			return err
 		}
 		if !revokeKeys {

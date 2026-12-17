@@ -284,6 +284,12 @@ type PasswordChecks struct {
 	// most 8), so one address cannot hold every MaxConcurrent place; more wait up to MaxWait, then answer 429. 0 is
 	// no cap. Keep it under the account lockout's 10 attempts: each check in flight counts as one until it succeeds.
 	MaxPerAddress int `yaml:"maxPerAddress"`
+	// CacheTTL remembers a successful check, as an HMAC of the credentials in memory only, so a client sending the
+	// same password on every request (package managers with Basic authentication) pays for bcrypt or a directory
+	// bind once per CacheTTL. A user disabled, locked or given a new password is refused at once; a password changed
+	// in an LDAP directory takes effect within CacheTTL. 0 turns it off. CacheSize bounds the entries kept.
+	CacheTTL  time.Duration `yaml:"cacheTTL"`
+	CacheSize int           `yaml:"cacheSize"`
 }
 
 // RequestRate is a token bucket per client address.
@@ -668,7 +674,7 @@ func Default() Config {
 				WriteInterval: time.Minute},
 			SCIM: SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
 			PasswordChecks: PasswordChecks{FailuresPerMinute: 30, FailureBurst: 10, MaxWait: 5 * time.Second,
-				MaxPerAddress: min(runtime.NumCPU(), 8)},
+				MaxPerAddress: min(runtime.NumCPU(), 8), CacheTTL: 5 * time.Minute, CacheSize: 50000},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
@@ -906,6 +912,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AUTH_PASSWORD_FAILURE_BURST":         &cfg.Auth.PasswordChecks.FailureBurst,
 		"AUTH_PASSWORD_MAX_CONCURRENT":        &cfg.Auth.PasswordChecks.MaxConcurrent,
 		"AUTH_PASSWORD_MAX_PER_ADDRESS":       &cfg.Auth.PasswordChecks.MaxPerAddress,
+		"AUTH_PASSWORD_CACHE_SIZE":            &cfg.Auth.PasswordChecks.CacheSize,
 		"CLIENT_IPV6_PREFIX_BITS":             &cfg.Server.ClientIPv6PrefixBits,
 		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,
@@ -1014,6 +1021,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"IDLE_TIMEOUT":                   &cfg.Server.IdleTimeout,
 		"STALL_TIMEOUT":                  &cfg.Server.StallTimeout,
 		"AUTH_PASSWORD_MAX_WAIT":         &cfg.Auth.PasswordChecks.MaxWait,
+		"AUTH_PASSWORD_CACHE_TTL":        &cfg.Auth.PasswordChecks.CacheTTL,
 		"GC_INTERVAL":                    &cfg.GC.Interval,
 		"BLOB_CHECKSUMS_INTERVAL":        &cfg.Blob.Checksums.Interval,
 		"BLOB_CHECKSUMS_BUDGET":          &cfg.Blob.Checksums.Budget,
@@ -1129,6 +1137,10 @@ func (c Config) Validate() error {
 	}
 	if b := c.Server.ClientIPv6PrefixBits; b < 1 || b > 128 {
 		errs = append(errs, fmt.Errorf("server.clientIPv6PrefixBits %d: must be from 1 to 128", b))
+	}
+	if p := c.Auth.PasswordChecks; p.CacheTTL < 0 || p.CacheSize < 0 || (p.CacheTTL > 0 && p.CacheSize < 1) {
+		errs = append(errs, errors.New("auth.passwordChecks: cacheTTL and cacheSize must not be negative, and cacheSize "+
+			"must be at least 1 when the cache is on"))
 	}
 	if p := c.Auth.PasswordChecks; p.FailuresPerMinute < 0 || p.MaxConcurrent < 0 || p.MaxPerAddress < 0 || p.MaxWait <= 0 ||
 		(p.FailuresPerMinute > 0 && p.FailureBurst < 1) {

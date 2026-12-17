@@ -94,6 +94,8 @@ auth:
     maxConcurrent: 0              # STASHYARD_AUTH_PASSWORD_MAX_CONCURRENT: checks at once; 0: the number of CPUs
     maxWait: 5s                   # STASHYARD_AUTH_PASSWORD_MAX_WAIT: wait for a free check before answering 503
     maxPerAddress: 8              # STASHYARD_AUTH_PASSWORD_MAX_PER_ADDRESS: checks at once per address; default CPUs, at most 8; 0: no cap
+    cacheTTL: 5m                  # STASHYARD_AUTH_PASSWORD_CACHE_TTL: remember a successful check (an HMAC, memory only); 0: off
+    cacheSize: 50000              # STASHYARD_AUTH_PASSWORD_CACHE_SIZE: checks remembered at once, least recently used out first
   scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
     revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
     tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
@@ -341,9 +343,17 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   token endpoint, password changes and Basic authentication anywhere, answer `429` with `Retry-After` until the
   budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
   `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
-  CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. Build tools sending Basic
-  authentication on every request in parallel wait their turn rather than fail. API keys and portal sessions are never counted: use API keys for automation. Many users behind one
-  NAT share an address and its budget.
+  CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
+  never counted: use API keys for automation. Many users behind one NAT share an address and its budget.
+- **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
+  successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
+  answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials
+  wait for one check. Only an HMAC of the username and password is kept, under a random key made when the process
+  starts, in memory only: never written, logged or shared between nodes. Failed checks are never remembered, and a
+  remembered check is used only within the failure budget above. Each use re-reads the user, so a user disabled,
+  locked, deleted or given a new password on any node is refused at once. A password changed in the LDAP directory
+  takes effect within `cacheTTL`, and directory group changes at the next full check or sync. `0s` turns it off, at
+  the cost of a full check on every request.
 - **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
   path. A pattern may be at most 1,024 bytes with 64 wildcards.
 - **Upstreams.** A remote repository's upstream must deliver at least `remote.stallMinBytes` (1 KiB) every

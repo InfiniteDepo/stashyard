@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/audit"
@@ -129,6 +130,10 @@ type Options struct {
 	// PasswordChecksPerAddress caps the password checks running at once for each client address, so one address
 	// cannot take every PasswordChecks place; more wait up to PasswordCheckWait, then answer 429. Zero is no cap.
 	PasswordChecksPerAddress int
+	// PasswordCacheTTL and PasswordCacheSize bound the credential cache: a successful password check is remembered,
+	// as an HMAC in memory, for PasswordCacheTTL, at most PasswordCacheSize at a time. Zero turns it off.
+	PasswordCacheTTL  time.Duration
+	PasswordCacheSize int
 	// ClientIPv6PrefixBits is the IPv6 prefix ClientKey counts as one client; zero is 64.
 	ClientIPv6PrefixBits int
 	Logger               *slog.Logger
@@ -151,6 +156,9 @@ type Service struct {
 	failures *ratelimit.Limiter
 	checks   *ratelimit.Slots
 	perIP    *ratelimit.PerKey
+	// creds remembers successful password checks; fullChecks counts those not answered from it.
+	creds      *credCache
+	fullChecks atomic.Int64
 }
 
 // NewService returns a Service.
@@ -171,6 +179,7 @@ func NewService(store *iam.Store, opts Options) *Service {
 		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
 		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
 		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),
+		creds:    newCredCache(opts.PasswordCacheTTL, opts.PasswordCacheSize),
 		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 

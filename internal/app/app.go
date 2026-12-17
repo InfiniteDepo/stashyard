@@ -302,12 +302,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		PasswordChecks:           cfg.Auth.PasswordChecks.MaxConcurrent,
 		PasswordCheckWait:        cfg.Auth.PasswordChecks.MaxWait,
 		PasswordChecksPerAddress: cfg.Auth.PasswordChecks.MaxPerAddress,
+		PasswordCacheTTL:         cfg.Auth.PasswordChecks.CacheTTL,
+		PasswordCacheSize:        cfg.Auth.PasswordChecks.CacheSize,
 		ClientIPv6PrefixBits:     cfg.Server.ClientIPv6PrefixBits,
 		Audit:                    a.Audit,
 		SessionTTL:               cfg.Auth.SessionTTL,
 		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),
 		Logger:                   log,
 	})
+	// Every node forgets the passwords it remembered when users change on any node (a hit re-checks the user too).
+	a.Bus.Subscribe(iam.Topic, func(string) { a.Auth.ForgetPasswords() })
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
 	}

@@ -30,6 +30,11 @@ Each node limits connections, slow transfers, password sign-ins and, optionally,
 as described in [Denial-of-service protection](docs/configuration.md#denial-of-service-protection). These limits are
 per node: a public deployment should also rate-limit at its load balancer or proxy.
 
+Successful password checks are remembered for a few minutes (`auth.passwordChecks.cacheTTL`), so Basic
+authentication on every request does not cost bcrypt each time. Only an HMAC of the credentials under a per-process
+random key is kept, in memory; failed checks are never kept, and every use re-reads the user, so disabling a user or
+changing their password applies at once. A password changed in an LDAP directory applies within the TTL.
+
 ## Supported versions
 
 Releases use calendar versions, `vYYYY.M.N` ([docs/releasing.md](docs/releasing.md)). Security fixes go into the

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -111,6 +112,23 @@ func (s *Service) CheckPassword(ctx context.Context, ip, username, password stri
 	if err := limited(); err != nil {
 		return nil, "", err
 	}
+	// After the failure budget, so a client past it learns nothing from the cache either.
+	if u, method, ok := s.cachedPassword(ctx, username, password); ok {
+		return u, method, nil
+	}
+	finish, running := s.creds.lead(username, password)
+	if running != nil { // the same credentials are being checked: wait for that, then use its result if it passed
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+		if u, method, ok := s.cachedPassword(ctx, username, password); ok {
+			return u, method, nil
+		}
+		finish = func() {}
+	}
+	defer finish()
 	done, err := s.perIP.Acquire(ctx, key, "too many sign-ins at once from this address; retry later")
 	if err != nil {
 		return nil, "", err
@@ -124,12 +142,37 @@ func (s *Service) CheckPassword(ctx context.Context, ip, username, password stri
 		return nil, "", err
 	}
 	defer release()
+	s.fullChecks.Add(1)
 	u, method, err := s.checkPassword(ctx, username, password)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 		s.failures.Charge(key)
 	}
+	if err == nil && !u.Disabled {
+		s.creds.put(username, password, u.ID, method, u.CredentialVersion())
+	}
 	return u, method, err
 }
+
+// cachedPassword answers a password check from the credential cache. A hit still loads the user, and counts only if
+// they still exist under that name, are not disabled or locked, and have the same password as when it was checked;
+// anything else drops the entry and checks the password in full. LDAP users' directory passwords are not visible
+// here, so a change in the directory takes effect at the latest when the entry expires.
+func (s *Service) cachedPassword(ctx context.Context, username, password string) (*iam.User, string, bool) {
+	e, ok := s.creds.get(username, password)
+	if !ok {
+		return nil, "", false
+	}
+	u, locked, err := s.store.LoginState(ctx, e.userID)
+	if err != nil || locked || u.Disabled || !strings.EqualFold(u.Username, username) ||
+		u.CredentialVersion() != e.version {
+		s.creds.remove(username, password)
+		return nil, "", false
+	}
+	return u, e.method, true
+}
+
+// ForgetPasswords drops every remembered password check; every node calls it when users change (iam.Topic).
+func (s *Service) ForgetPasswords() { s.creds.clear() }
 
 func (s *Service) checkPassword(ctx context.Context, username, password string) (*iam.User, string, error) {
 	if s.opts.Directory == nil {
