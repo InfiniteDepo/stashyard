@@ -58,9 +58,9 @@ const trimmedNotice = "AQL query reached the search hard limit, results are trim
 // errAQLAnonymous refuses AQL to anonymous callers, as Artifactory does.
 var errAQLAnonymous = httpx.Public(fmt.Errorf("%w: AQL needs a signed-in caller", auth.ErrUnauthenticated))
 
-// errAQLTooExpensive answers a query that ran past its statement timeout.
-var errAQLTooExpensive = httpx.Public(fmt.Errorf("%w: query too expensive: narrow the criteria (repo and path)",
-	httpx.ErrBadRequest))
+// errAQLTooExpensive answers a query that ran past artifactory.aql.timeout, which bounds the whole request.
+var errAQLTooExpensive = httpx.Public(fmt.Errorf("%w: query too expensive: it ran longer than artifactory.aql.timeout; "+
+	"narrow it (repo and path) or drop .sort", httpx.ErrBadRequest))
 
 // aqlResult is the answer to a query, as Artifactory gives it.
 type aqlResult struct {
@@ -110,6 +110,40 @@ type searchScope struct {
 	// everywhere marks the repositories whose every file the caller may read and whose format hides no folder: their
 	// rows need no check.
 	everywhere map[int64]bool
+	// virtuals are the virtual repositories the caller may read, byName every repository.
+	virtuals []*repo.Repository
+	byName   map[string]*repo.Repository
+}
+
+// members are the repositories in s a virtual repository reads from: its readable local and remote members, and
+// those of its virtual members, to maxVirtualDepth levels. Members the caller may not read are left out from the
+// definitions in memory, with no lookup, so a hidden member costs what a missing one does.
+func (s *searchScope) members(rp *repo.Repository, depth int) []int64 {
+	if rp.Virtual == nil || depth >= maxVirtualDepth {
+		return nil
+	}
+	var out []int64
+	for _, name := range rp.Virtual.Members {
+		m := s.byName[name]
+		switch {
+		case m == nil:
+		case m.Kind == repo.Virtual:
+			out = append(out, s.members(m, depth+1)...)
+		case s.repos[m.ID] != nil:
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
+// allVisible reports whether the caller may see every row of every repository in s, so no row needs a check.
+func (s *searchScope) allVisible() bool {
+	for id := range s.repos {
+		if !s.everywhere[id] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *searchScope) ids() []int64 { return slices.Sorted(maps.Keys(s.repos)) }
@@ -160,22 +194,25 @@ func (h *Handler) aqlSearch(w http.ResponseWriter, r *http.Request, _ string) {
 	var items []artifact.Item
 	var more, cut bool
 	var props []artifact.ItemProperty
-	err = h.opts.Services.Artifacts.ReadOnly(r.Context(), cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout),
-		func(st *artifact.Store) error {
-			var err error
-			if items, more, cut, err = h.scan(r.Context(), st, p, q, scope, q.Offset, limit); err != nil {
-				return err
-			}
-			if q.Properties && len(items) > 0 {
-				ids := make([]int64, len(items))
-				for i, it := range items {
-					ids[i] = it.ID
-				}
-				props, err = st.ItemProperties(r.Context(), ids)
-			}
+	// The timeout bounds the whole request, every statement of it together, as well as each statement.
+	timeout := cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	err = h.opts.Services.Artifacts.ReadOnly(ctx, timeout, func(st *artifact.Store) error {
+		var err error
+		if items, more, cut, err = h.scan(ctx, st, p, q, scope, q.Offset, limit); err != nil {
 			return err
-		})
-	if errors.Is(err, artifact.ErrTooExpensive) {
+		}
+		if q.Properties && len(items) > 0 {
+			ids := make([]int64, len(items))
+			for i, it := range items {
+				ids[i] = it.ID
+			}
+			props, err = st.ItemProperties(ctx, ids)
+		}
+		return err
+	})
+	if errors.Is(err, artifact.ErrTooExpensive) || ctx.Err() != nil && r.Context().Err() == nil {
 		h.fail(w, errAQLTooExpensive)
 		return
 	}
@@ -218,21 +255,24 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 	if err != nil {
 		return nil, err
 	}
-	s := &searchScope{repos: map[int64]*repo.Repository{}, keys: map[int64]string{}, everywhere: map[int64]bool{}}
+	s := &searchScope{repos: map[int64]*repo.Repository{}, keys: map[int64]string{}, everywhere: map[int64]bool{},
+		byName: map[string]*repo.Repository{}}
 	aliasesOf := map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(h.opts.Aliases)) {
 		name := h.opts.Aliases[key]
 		aliasesOf[name] = append(aliasesOf[name], key)
 	}
 	for _, rp := range all {
-		if rp.Kind == repo.Virtual {
-			continue
-		}
+		s.byName[rp.Name] = rp
 		ok, err := h.allowed(ctx, p, rp, "", auth.Read)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
+			continue
+		}
+		if rp.Kind == repo.Virtual {
+			s.virtuals = append(s.virtuals, rp)
 			continue
 		}
 		s.repos[rp.ID] = rp
@@ -253,16 +293,29 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 		}
 		value := n.Value.(string)
 		if n.Op == aql.OpMatch || n.Op == aql.OpNmatch {
-			n.Repos = []int64{}
-			for _, id := range s.ids() {
-				rp := s.repos[id]
+			matches := func(rp *repo.Repository) bool {
 				keys := append([]string{rp.Name}, aliasesOf[rp.Name]...)
 				if rp.Kind == repo.Remote {
 					keys = append(keys, rp.Name+cacheSuffix)
 				}
-				if slices.ContainsFunc(keys, func(k string) bool { return aql.Match(value, k) }) {
+				return slices.ContainsFunc(keys, func(k string) bool { return aql.Match(value, k) })
+			}
+			n.Repos = []int64{}
+			for _, id := range s.ids() {
+				if matches(s.repos[id]) {
 					n.Repos = append(n.Repos, id)
 				}
+			}
+			// A virtual repository matched selects its members ($match only: $nmatch of a virtual's name does not
+			// leave its members out).
+			if n.Op == aql.OpMatch {
+				for _, v := range s.virtuals {
+					if matches(v) {
+						n.Repos = append(n.Repos, s.members(v, 0)...)
+					}
+				}
+				slices.Sort(n.Repos)
+				n.Repos = slices.Compact(n.Repos)
 			}
 			return
 		}
@@ -272,6 +325,10 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 			return
 		}
 		n.Repos = []int64{}
+		if rp != nil && rp.Kind == repo.Virtual && n.Op == aql.OpEq {
+			n.Repos = append(n.Repos, s.members(rp, 0)...) // results name each file by its member's key
+			return
+		}
 		if rp == nil || s.repos[rp.ID] == nil {
 			return
 		}
@@ -294,9 +351,10 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 	}
 	cond, args := aql.Compile(q, 3, "$1")
 	iq := artifact.ItemQuery{Repos: ids, Cond: cond, Args: args, Order: aql.SortExprs(q), Desc: q.Desc}
-	seen, scanned, budget := 0, 0, offset+limit+1+scanSlack
+	page1, budget := scanWindow(len(iq.Order) > 0, s.allVisible(), offset, limit)
+	seen, scanned := 0, 0
 	for {
-		iq.Limit = min(itemPage, budget-scanned)
+		iq.Limit = min(page1, budget-scanned)
 		page, err := st.Items(ctx, iq)
 		if err != nil {
 			return nil, false, false, err
@@ -328,6 +386,21 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 			return items, false, true, nil
 		}
 	}
+}
+
+// scanWindow is how many rows scan reads per statement and in all. A caller who may see every row needs at most
+// offset+limit+1 of them; otherwise up to scanSlack more may be read past rows it may not see. Without .sort, rows
+// come in index order, cheaply, page by page. With .sort, every statement would sort every matching row again, so
+// the whole window is read in one statement and the sort runs once.
+func scanWindow(sorted, allVisible bool, offset, limit int) (page, budget int) {
+	budget = offset + limit + 1
+	if !allVisible {
+		budget += scanSlack
+	}
+	if sorted {
+		return budget, budget
+	}
+	return min(itemPage, budget), budget
 }
 
 // resultItem is one result, with the fields the query includes.

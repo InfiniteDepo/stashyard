@@ -207,7 +207,8 @@ search combines several keys.
 - **Refused with `400`:** other domains (`builds`, `archive.entry`, `artifact.module.*` and `release_artifact`),
   `$msp`, `$before` and `$last`, key patterns other than `@*`, `.transitive()` and `.distinct()`.
 - **Output.** `repo`, `path` and `name` are always included. Remote caches are named `<remote>-cache`, and both forms
-  are accepted in criteria. Virtual repositories hold no items and match nothing. With `property` included, `.sort`
+  are accepted in criteria. A virtual repository named in `repo` (`$eq` or
+  `$match`) stands for its readable members, and results name each member's key. With `property` included, `.sort`
   still applies, because results are not joined rows.
 - **Anonymous AQL answers `401`**, as Artifactory does.
 - **Settled in rollout step 5**, from the queries `aqlquerybuilder.go` emits: the members of an object inside `$or`

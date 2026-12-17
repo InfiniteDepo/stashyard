@@ -230,7 +230,7 @@ artifactory:                      # the Artifactory-compatible API under /artifa
   aql:
     maxQueryLength: 6000          # STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH: bytes; a longer AQL query is refused (400)
     maxResults: 10000             # STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS: results per answer, and the default .limit
-    timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: per statement; past it, 400 "query too expensive"
+    timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: the whole request; past it, 400 "query too expensive"
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -1057,8 +1057,8 @@ paths of the repository, the bound counts every file read under the folder, also
 the longest query accepted. `maxResults` (`STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS`, default 10,000, at most 100,000)
 is the most results in one answer and the default `.limit`; a larger `.limit` is lowered to it, and a result it cuts
 short carries Artifactory's `notification`. `timeout` (`STASHYARD_ARTIFACTORY_AQL_TIMEOUT`, default `10s`, 100 ms to
-10 minutes) bounds each statement of a query, which runs in a read-only transaction; past it the answer is `400`
-"query too expensive".
+10 minutes) bounds the whole request, every statement of the read-only transaction it runs in together; past it
+the answer is `400` "query too expensive".
 
 ## Settings changed at run time
 

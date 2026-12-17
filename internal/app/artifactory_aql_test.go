@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -270,5 +271,77 @@ func TestArtifactoryAQLHiddenEqualsMissing(t *testing.T) {
 	}
 	if n := repos.Loads() - before; n != 0 {
 		t.Errorf("looking up names seen before read %d definitions, want none", n)
+	}
+}
+
+// TestArtifactoryAQLDeadline: artifactory.aql.timeout bounds the whole request, not each statement only: a sorted
+// query with a deep offset over many files answers 400 "query too expensive" once it is spent, in about that time.
+func TestArtifactoryAQLDeadline(t *testing.T) {
+	w := newFilesWorld(t, func(c *config.Config) { c.Artifactory.AQL.Timeout = 100 * time.Millisecond })
+	mustDo(t, 201, "PUT", w.url+"/generic/files/seed.bin", "seed", admin)
+	if _, err := w.n.app.Pool.Exec(context.Background(), `INSERT INTO artifacts (repository_id, path, blob_digest, size)
+		SELECT a.repository_id, 'bulk/' || g || '/f-' || md5(g::text), a.blob_digest, g % 977
+		FROM artifacts a, generate_series(1, 400000) g WHERE a.path = 'seed.bin'`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r := w.aql(t, 400, `items.find({"repo":"files"}).sort({"$desc":["size","name"]}).offset(90000).limit(10000)`, w.danaRO)
+	if m := jfrogError(t, r); !strings.Contains(m, "query too expensive") || !strings.Contains(m, "artifactory.aql.timeout") {
+		t.Errorf("past the deadline = %s", m)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the request took %s, with a timeout of 100ms", d)
+	}
+	// A narrow query still answers.
+	if got := w.search(t, `items.find({"repo":"files","path":".","name":"seed.bin"})`, w.danaRO).items(); got != "files:./seed.bin" {
+		t.Errorf("a narrow query = %s", got)
+	}
+}
+
+// TestArtifactoryAQLVirtual: a virtual repository selects its members' files, those the caller may read, named by
+// each member's key; a member hidden from the caller answers as if the virtual repository did not have it.
+func TestArtifactoryAQLVirtual(t *testing.T) {
+	w := newFilesWorld(t)
+	aqlFiles(t, w)
+	// gv has files and secret, which dana may not read; gv2 has files only.
+	createRepo(t, w.url, `{"name":"gv2","format":"generic","kind":"virtual","virtual":{"members":["files"]}}`)
+	mustDo(t, 201, "POST", w.url+"/api/v1/permissions", `{"name":"dana-gv2","repositories":["gv2"],
+		"grants":[{"user":"dana","actions":["read"]}]}`, admin)
+	for query, want := range map[string]string{
+		`items.find({"repo":"gv","name":"top.txt"})`:                  "files:./top.txt",
+		`items.find({"repo":"gv","path":{"$match":"*"}})`:             "files:a/b/two.txt files:a/one.txt files:./top.txt",
+		`items.find({"repo":{"$match":"gv*"},"name":{"$match":"*"}})`: "files:a/b/two.txt files:a/one.txt files:./top.txt",
+		`items.find({"repo":"npmvirt"})`:                              "npmloc:pkg/-/pkg-1.0.0.tgz",
+		`items.find({"repo":"libs-virt"})`:                            "",
+		`items.find({"repo":{"$ne":"gv"},"name":"top.txt"})`:          "files:./top.txt",
+	} {
+		if got := w.search(t, query, w.dana).items(); got != want {
+			t.Errorf("%s = %q, want %q", query, got, want)
+		}
+	}
+	// The admin reads secret through gv.
+	if got := w.search(t, `items.find({"repo":"gv","name":"s.bin"})`, admin).items(); got != "secret:./s.bin" {
+		t.Errorf("gv as the admin = %s", got)
+	}
+	// A member hidden from dana: gv answers as gv2, which never had it, byte for byte, after the same lookups.
+	for _, q := range []string{`items.find({"repo":"%s"})`, `items.find({"repo":"%s","name":"s.bin"})`,
+		`items.find({"repo":{"$match":"%s"}}).include("*","property")`} {
+		h, m := w.aql(t, 200, fmt.Sprintf(q, "gv"), w.dana), w.aql(t, 200, fmt.Sprintf(q, "gv2"), w.dana)
+		if !bytes.Equal(h.body, m.body) {
+			t.Errorf("%s: gv = %s; gv2 = %s", q, h.body, m.body)
+		}
+	}
+	repos := w.n.app.Repos
+	defer repos.SetTTL(time.Hour)()
+	w.aql(t, 200, `items.find({"repo":"gv"})`, w.dana)
+	for range 3 {
+		p := repos.Probes()
+		w.aql(t, 200, `items.find({"repo":"gv"})`, w.dana)
+		hp := repos.Probes() - p
+		p = repos.Probes()
+		w.aql(t, 200, `items.find({"repo":"gv2"})`, w.dana)
+		if mp := repos.Probes() - p; hp != mp {
+			t.Errorf("gv took %d lookups of a name, gv2 %d", hp, mp)
+		}
 	}
 }

@@ -305,8 +305,10 @@ jf rt curl -s -XPOST /api/search/aql -H 'Content-Type: text/plain' \
   sorted or limited search); other patterns in a key are refused.
 - **Repositories.** A key is resolved as in a request: a name, an alias, or `<remote>-cache` (a remote's cached files;
   the remote's own name works too). Results name a remote's files `<remote>-cache`, and a repository named by an
-  alias in a `repo` `$eq` with the alias. `$match` matches any of a repository's keys. A virtual repository stores
-  nothing of its own and matches nothing.
+  alias in a `repo` `$eq` with the alias. `$match` matches any of a repository's keys. A virtual repository named
+  by `$eq`, or matched by `$match`, stands for the members the caller can read (members that are virtual repositories
+  themselves are expanded in turn); results name each file by its member's key. A member the caller cannot read is
+  left out as if the virtual repository did not have it. `$ne` and `$nmatch` do not expand a virtual repository.
 - **type.** Only files are stored, so `"type":"file"` and `"type":"any"` match every file and `"type":"folder"`
   nothing: `jf rt delete` of a folder deletes its files one by one.
 - **Results.** `{"results": [...], "range": {"start_pos", "end_pos", "total"}}`, plus `limit` with `.limit`. Without
@@ -332,8 +334,9 @@ AQL is bounded (`artifactory.aql`):
   lowered to it. When the bound cuts a result short, `range` has Artifactory's `notification` ("AQL query reached the
   search hard limit, results are trimmed."); results cut by the caller's own `.limit` get none. `.offset` plus the
   limit is at most 100,000 (`400` past it).
-- Each query runs in a read-only transaction whose statements time out after `timeout` (10 seconds): `400` "query too
-  expensive" past it. Name the repository and a folder: a `path` (`$eq`, or a `$match` that starts with a fixed
+- A request has `timeout` (10 seconds) in all, for every statement of the read-only transaction it runs in, and answers
+  `400` "query too expensive" past it. A sorted query reads its whole window (offset plus limit) in a single statement,
+  so its sort runs once. Name the repository and a folder: a `path` (`$eq`, or a `$match` that starts with a fixed
   folder) reads only that folder's range of the index, however many files the repository holds; a query on names
   alone, or on properties alone, reads every file of the repositories it names.
 - A query reads at most offset + limit + 100,000 files the caller cannot see (grants limited to some paths, a format's
