@@ -261,11 +261,42 @@ its derivation key, and a node whose derivation key differs refuses to start, na
 another derivation key then refuses again). A master key given as `derivationKey` is still
 accepted, with a warning.
 
+**HSTS.** When `server.publicURL` is `https://...` (a proxy or load balancer terminates TLS) or a request arrives
+over TLS, every response carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`: browsers then use
+https only, for a year, for that host and its subdomains. Set `publicURL` to `https://` only when every subdomain is
+served over https too. Every response also carries `X-Content-Type-Options: nosniff`.
+
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
 OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
 when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
 [observability](observability.md).
+
+## Request size limits
+
+**Set `local.maxUploadSize` on every local repository.** It caps a single upload, in bytes; the default, `0`,
+means no limit, so one upload can fill the storage up to the repository's [quota](#storage-quotas) (or, without
+one, the bucket or disk). Set it to the largest artifact the repository should take (`5368709120` for 5 GiB, say),
+in the repository's settings, through [config as code](config-as-code.md), `/api/v1` or the
+[Terraform provider](terraform-provider.md):
+
+```yaml
+repositories:
+  - name: libs
+    format: maven
+    kind: local
+    local:
+      maxUploadSize: 1073741824   # 1 GiB
+```
+
+The other request bodies are bounded by the server itself:
+
+- Every request under `/api/` and `/scim/` may carry at most 10 MiB; reading past that fails, and the request is
+  refused (`413`, or `400` from a JSON endpoint). Most endpoints take much less (1 MiB of JSON). Two take more,
+  each bounded by its own limit: build info (`POST /api/v1/builds`, 16 MiB) and a vulnerability feed's import
+  (`POST /api/v1/vulnerabilities/import`, 4 GiB).
+- Packages are checked as they are published, and those checks read compressed archives within fixed limits on the
+  unpacked size and the number of entries: an archive past them is refused.
 
 ## Remote repositories
 
@@ -336,6 +367,13 @@ On first start, set `STASHYARD_ADMIN_PASSWORD` to create the `admin` user. If ev
 deleted, the next start re-creates or re-enables it with that password. To recover without it, run
 `stashyard admin reset-password <user>` on a machine with the node configuration; it works directly against the
 database.
+
+**Setting a password revokes the user's API keys.** An admin's reset (`PUT /api/v1/users/{name}/password`), a
+user's own change (`POST /api/v1/auth/password`) and `stashyard admin reset-password` end the user's sessions and
+delete every API key they own, on every node at once: a password is changed when someone else may know it, and keys
+made with it would outlive it. Send `"revokeKeys": false` with either API request to keep the keys (a routine
+rotation, say); the audit entry (`user.password`) records how many keys went (`keysRevoked`). Disabling a user stops
+their keys without deleting them.
 
 Usernames are 1-256 characters of `a-z`, `0-9`, `.`, `_`, `@`, `+` and `-`, starting with a letter or digit, for
 every kind of user, so email addresses work as usernames.

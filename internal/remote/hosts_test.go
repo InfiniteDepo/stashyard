@@ -4,7 +4,12 @@ package remote
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckPublicHost(t *testing.T) {
@@ -15,5 +20,73 @@ func TestCheckPublicHost(t *testing.T) {
 	}
 	if err := CheckPublicHost(context.Background(), "192.0.2.10"); err != nil {
 		t.Errorf("a public address refused: %v", err)
+	}
+}
+
+// TestGuardedDial: a host CheckPublicHost found public is refused when the address actually dialled is not (a name
+// rebound between the check and the connection), every time it is dialled; a host the check did not see (the
+// configured upstream, which may be internal) and a request without WithDialCheck connect as before.
+func TestGuardedDial(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	// The check's resolver answers a public address for localhost; the dialer's resolves it to 127.0.0.1.
+	defer func(f func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = f }(lookupNetIP)
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host == "localhost" || host == "LocalHost" {
+			return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	dial := GuardedDial(&net.Dialer{Timeout: 5 * time.Second})
+
+	ctx := WithDialCheck(context.Background())
+	if err := CheckPublicHost(ctx, "LocalHost"); err != nil {
+		t.Fatalf("the check refused the public answer: %v", err)
+	}
+	for range 2 {
+		c, err := dial(ctx, "tcp", net.JoinHostPort("localhost", port))
+		if err == nil {
+			_ = c.Close()
+			t.Fatal("dialled localhost, rebound to 127.0.0.1, after the check found it public")
+		}
+		if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "not a public address") {
+			t.Errorf("refusal = %v", err)
+		}
+	}
+	// WithDialCheck keeps the set it already carries.
+	if c, err := dial(WithDialCheck(ctx), "tcp", net.JoinHostPort("localhost", port)); err == nil {
+		_ = c.Close()
+		t.Error("a nested WithDialCheck lost the checked hosts")
+	}
+
+	// Hosts the check did not see, and requests that carry no set, dial as before.
+	for _, c := range []struct {
+		ctx  context.Context
+		addr string
+	}{
+		{ctx, ln.Addr().String()},
+		{WithDialCheck(context.Background()), net.JoinHostPort("localhost", port)},
+		{context.Background(), net.JoinHostPort("localhost", port)},
+	} {
+		conn, err := dial(c.ctx, "tcp", c.addr)
+		if err != nil {
+			t.Errorf("%s: %v", c.addr, err)
+			continue
+		}
+		_ = conn.Close()
 	}
 }

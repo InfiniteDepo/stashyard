@@ -198,7 +198,7 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 	if opts.Transport == nil {
 		opts.Transport = &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: opts.Timeout, KeepAlive: 30 * time.Second}).DialContext,
+			DialContext:           GuardedDial(&net.Dialer{Timeout: opts.Timeout, KeepAlive: 30 * time.Second}),
 			ForceAttemptHTTP2:     true,
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
@@ -609,7 +609,7 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		timeout = f.opts.Timeout
 	}
 	reqCtx, cancel := context.WithCancelCause(ctx)
-	req, err := http.NewRequestWithContext(withRedirectHosts(reqCtx, up.RedirectHosts), method, url, nil)
+	req, err := http.NewRequestWithContext(WithDialCheck(withRedirectHosts(reqCtx, up.RedirectHosts)), method, url, nil)
 	if err != nil {
 		cancel(nil)
 		return nil, err

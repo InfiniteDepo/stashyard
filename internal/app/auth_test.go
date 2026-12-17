@@ -162,8 +162,9 @@ func TestSessionsKeysAndDisableAcrossNodes(t *testing.T) {
 	mustDo(t, 403, "POST", a+"/api/v1/auth/password", `{"current":"wrong","new":"a brand new password"}`, cookieHdr(sess, true))
 	mustDo(t, 204, "POST", a+"/api/v1/auth/password", `{"current":"`+userPW+`","new":"a brand new password"}`, cookieHdr(sess, true))
 	mustDo(t, 401, "GET", b+"/api/v1/auth/me", "", cookieHdr(sess, false)) // other sessions end
+	// The change revoked dana's keys too (TestPasswordRevokesKeys).
+	mustDo(t, 401, "PUT", a+"/api/v1/users/dana/password", `{"password":"`+userPW+`"}`, bearerOf(ro.Secret))
 	mustDo(t, 204, "PUT", a+"/api/v1/users/dana/password", `{"password":"`+userPW+`"}`, admin)
-	mustDo(t, 403, "PUT", a+"/api/v1/users/dana/password", `{"password":"`+userPW+`"}`, bearerOf(ro.Secret))
 
 	// Logout ends the session.
 	sess = login(t, b, "dana", userPW)
@@ -190,7 +191,7 @@ func TestSessionsKeysAndDisableAcrossNodes(t *testing.T) {
 	if err != nil || len(rows) < 4 || rows[0][3] != "action" {
 		t.Errorf("csv export: %v %v", err, rows)
 	}
-	mustDo(t, 403, "GET", a+"/api/v1/audit", "", bearerOf(ro.Secret))
+	mustDo(t, 403, "GET", a+"/api/v1/audit", "", cookieHdr(login(t, b, "dana", userPW), false))
 	r = mustDo(t, 200, "GET", a+"/api/v1/audit?format=jsonl&actor=dana", "", admin)
 	if lines := strings.Count(string(r.body), "\n"); lines < 3 {
 		t.Errorf("jsonl export has %d lines", lines)
@@ -474,4 +475,74 @@ func TestRestrictedKeysCannotManageOtherKeys(t *testing.T) {
 	mustDo(t, 200, "POST", rotate(scoped.ID), "", bearerOf(scoped.Secret)).json(t, &again)
 	mustDo(t, 204, "DELETE", revoke(ro.ID), "", bearerOf(ro.Secret))
 	mustDo(t, 204, "DELETE", revoke(again.ID), "", bearerOf(full.Secret))
+}
+
+// TestPasswordRevokesKeys: an admin's password reset and a user's own password change revoke the user's API keys
+// with their sessions, unless the request says revokeKeys: false; other users' keys are untouched.
+func TestPasswordRevokesKeys(t *testing.T) {
+	a := clusterWith(t, 1, nil)[0].url
+	for _, u := range []string{"dana", "erin"} {
+		mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"`+u+`","password":"`+userPW+`"}`, admin)
+	}
+	key := func(user, pw string) map[string]string {
+		t.Helper()
+		var k struct{ Secret string }
+		mustDo(t, 201, "POST", a+"/api/v1/tokens", `{"name":"k"}`, cookieHdr(login(t, a, user, pw), true)).json(t, &k)
+		return bearerOf(k.Secret)
+	}
+	erin := key("erin", userPW)
+	const other = "another long password"
+
+	// An admin's reset revokes them by default.
+	dana := key("dana", userPW)
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", dana)
+	mustDo(t, 204, "PUT", a+"/api/v1/users/dana/password", `{"password":"`+other+`"}`, admin)
+	mustDo(t, 401, "GET", a+"/api/v1/auth/me", "", dana)
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", erin)
+
+	// revokeKeys: false keeps them.
+	dana = key("dana", other)
+	mustDo(t, 204, "PUT", a+"/api/v1/users/dana/password", `{"password":"`+userPW+`","revokeKeys":false}`, admin)
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", dana)
+
+	// The user's own change revokes them by default, and keeps them on request.
+	mustDo(t, 204, "POST", a+"/api/v1/auth/password", `{"current":"`+userPW+`","new":"`+other+`","revokeKeys":false}`,
+		cookieHdr(login(t, a, "dana", userPW), true))
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", dana)
+	mustDo(t, 204, "POST", a+"/api/v1/auth/password", `{"current":"`+other+`","new":"`+userPW+`"}`,
+		cookieHdr(login(t, a, "dana", other), true))
+	mustDo(t, 401, "GET", a+"/api/v1/auth/me", "", dana)
+	mustDo(t, 200, "GET", a+"/api/v1/auth/me", "", erin)
+
+	// The audit log says how many went.
+	var log struct {
+		Entries []struct {
+			Action, Target string
+			Details        map[string]any
+		}
+	}
+	mustDo(t, 200, "GET", a+"/api/v1/audit?action=user.password", "", admin).json(t, &log)
+	var counts []string
+	for _, e := range log.Entries {
+		counts = append(counts, fmt.Sprint(e.Details["keysRevoked"]))
+	}
+	slices.Sort(counts)
+	if strings.Join(counts, ",") != "0,0,1,1" {
+		t.Errorf("keysRevoked in the audit log = %v", counts)
+	}
+}
+
+// TestSecurityHeadersServed: the API, a format's path, a probe and the portal all answer with nosniff; with an
+// https server.publicURL, with HSTS too, and with a plain http one (served over http), without it.
+func TestSecurityHeadersServed(t *testing.T) {
+	for publicURL, hsts := range map[string]string{"https://registry.example.org": "max-age=31536000; includeSubDomains",
+		"": ""} {
+		a := clusterWith(t, 1, func(c *config.Config) { c.Server.PublicURL = publicURL })[0].url
+		for _, p := range []string{"/api/v1/auth/me", "/generic/none/x", "/healthz", "/ui/"} {
+			r := do(t, "GET", a+p, nil, nil)
+			if r.hdr.Get("X-Content-Type-Options") != "nosniff" || r.hdr.Get("Strict-Transport-Security") != hsts {
+				t.Errorf("publicURL %q, %s (%d): headers %v", publicURL, p, r.code, r.hdr)
+			}
+		}
+	}
 }

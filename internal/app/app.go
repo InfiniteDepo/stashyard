@@ -513,10 +513,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	return a, nil
 }
 
-// middleware wraps every request: a trace span (when tracing is on), metrics, the caller's identity, then the
-// soft quota warning header.
+// middleware wraps every request: a trace span (when tracing is on), metrics, the security headers, the caller's
+// identity, the soft quota warning header, then the API's body limit.
 func (a *App) middleware(h http.Handler) http.Handler {
-	h = metrics.Middleware(a.Auth.Middleware(quota.Middleware(h)))
+	h = metrics.Middleware(securityHeaders(a.Auth.Middleware(quota.Middleware(limitAPIBodies(h))), a.Config.Server.PublicURL))
 	if a.Config.Tracing {
 		h = tracing.Handler(h)
 	}
@@ -576,7 +576,8 @@ func (a *App) bootstrapAdmin(ctx context.Context) error {
 			t := true
 			f := false
 			if _, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{Admin: &t, Disabled: &f}); err == nil && u.Source == iam.SourceLocal {
-				err = a.IAM.SetPassword(ctx, u.Username, ia.Password)
+				// Restoring the configured admin keeps its keys: this runs at startup, not on a suspected leak.
+				_, err = a.IAM.SetPassword(ctx, u.Username, ia.Password, false)
 			}
 		}
 		if err != nil {
