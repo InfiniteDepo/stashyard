@@ -239,7 +239,7 @@ func TestTrivyDBImport(t *testing.T) {
 
 	adv, err := st.GetAdvisory(ctx, "CVE-2026-1000")
 	if err != nil || adv.Source != vuln.SourceTrivy || adv.Severity != vuln.Critical || len(adv.Affected) != 2 ||
-		len(adv.Attributions) != 2 || adv.Published == nil || adv.Modified.Format(time.DateOnly) != "2026-11-01" {
+		len(adv.Attributions) != 2 || adv.Published == nil || adv.Modified.UTC().Format(time.DateOnly) != "2026-11-01" {
 		t.Errorf("advisory = %+v, %v", adv, err)
 	}
 	feed := trivyFeed(t, st)
