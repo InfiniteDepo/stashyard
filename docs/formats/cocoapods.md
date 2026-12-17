@@ -57,6 +57,10 @@ curl -f -u "$USER:$API_KEY" -T MyPod-1.0.0.tar.gz \
   https://registry.example.org/cocoapods/pods/pods/MyPod/1.0.0/MyPod-1.0.0.tar.gz
 ```
 
+Name the podspec first, as above: a `.tar.gz` is decompressed only until the podspec is found, and an archive that
+decompresses to more than `formats.cocoapods.maxUnpackedSize` (4 GiB by default) before its podspec is refused
+with `413` ([configuration](../configuration.md#request-size-limits)).
+
 The podspec must name the pod and version of the path. Its `source` can be anything: the server serves the podspec
 with its source pointing at the uploaded archive, with the archive's SHA-256, so CocoaPods downloads the pod from
 the server and checks it. Pod names are case-sensitive, as in CocoaPods. `DELETE` on the archive's URL removes the

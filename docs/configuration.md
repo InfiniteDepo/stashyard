@@ -231,6 +231,10 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     maxQueryLength: 6000          # STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH: bytes; a longer AQL query is refused (400)
     maxResults: 10000             # STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS: results per answer, and the default .limit
     timeout: 10s                  # STASHYARD_ARTIFACTORY_AQL_TIMEOUT: the whole request; past it, 400 "query too expensive"
+
+formats:
+  cocoapods:
+    maxUnpackedSize: 4294967296   # STASHYARD_FORMATS_COCOAPODS_MAX_UNPACKED_SIZE: bytes (4 GiB, at least 1 MiB); see below
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -261,21 +265,67 @@ its derivation key, and a node whose derivation key differs refuses to start, na
 another derivation key then refuses again). A master key given as `derivationKey` is still
 accepted, with a warning.
 
+**HSTS.** When `server.publicURL` is `https://...` (a proxy or load balancer terminates TLS) or a request arrives
+over TLS, every response carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`: browsers then use
+https only, for a year, for that host and its subdomains. Set `publicURL` to `https://` only when every subdomain is
+served over https too. Every response also carries `X-Content-Type-Options: nosniff`.
+
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
 OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
 when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
 [observability](observability.md).
 
+## Request size limits
+
+**Set `local.maxUploadSize` on every local repository.** It caps a single upload, in bytes; the default, `0`,
+means no limit, so one upload can fill the storage up to the repository's [quota](#storage-quotas) (or, without
+one, the bucket or disk). Set it to the largest artifact the repository should take (`5368709120` for 5 GiB, say),
+in the repository's settings, through [config as code](config-as-code.md), `/api/v1` or the
+[Terraform provider](terraform-provider.md):
+
+```yaml
+repositories:
+  - name: libs
+    format: maven
+    kind: local
+    local:
+      maxUploadSize: 1073741824   # 1 GiB
+```
+
+The other request bodies are bounded by the server itself:
+
+- Every request under `/api/` and `/scim/` may carry at most 10 MiB; reading past that fails, and the request is
+  refused (`413`, or `400` from a JSON endpoint). Most endpoints take much less (1 MiB of JSON). Two take more,
+  each bounded by its own limit: build info (`POST /api/v1/builds`, 16 MiB) and a vulnerability feed's import
+  (`POST /api/v1/vulnerabilities/import`, 4 GiB).
+- Packages are checked as they are published, and those checks read compressed archives within fixed limits on the
+  unpacked size and the number of entries: an archive past them is refused.
+
+An uploaded CocoaPods `.tar.gz` is decompressed until its podspec is found, and a gzip stream cannot be skipped
+through without decompressing it. `formats.cocoapods.maxUnpackedSize` caps how much it may decompress to on the
+way (default 4 GiB); a pod past it is refused with `413`. Put the podspec first in the archive, or raise the cap
+for pods with large binary frameworks or debug symbols. A `.zip` pod's podspec is read directly, whatever the
+pod's size.
+
 ## Remote repositories
 
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
 credentials to another host, and never to another host that is not a public address (loopback, private,
-link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
-at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
+link-local, shared `100.64.0.0/10`, `0.0.0.0/8`, benchmarking `198.18.0.0/15`, reserved `240.0.0.0/4`, or the IPv6
+forms that embed an IPv4 address: NAT64 `64:ff9b::/96`, 6to4 `2002::/16` and Teredo `2001::/32`): an upstream must
+not point the server at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
 (any port), to a host in the remote's `remote.fileHosts`, or when the upstream itself is on an internal address:
 an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
+
+The check runs again on the address each connection actually dials, so a name that resolves to a public address
+when it is checked and to an internal one when it is dialled is refused too. This covers remote repositories,
+Docker token realms and the Trivy database download. With an HTTP proxy (`HTTPS_PROXY`, `HTTP_PROXY`), the server
+dials only the proxy, and the proxy resolves and connects to the upstream: the server can check the names it is
+given, but not the address the proxy connects to. Behind a proxy, have the proxy refuse internal destinations
+(loopback, private, link-local such as 169.254.169.254, and your own networks). Hosts in `NO_PROXY` are dialled
+directly and checked.
 
 ### Upstream rate limits
 
@@ -336,6 +386,13 @@ On first start, set `STASHYARD_ADMIN_PASSWORD` to create the `admin` user. If ev
 deleted, the next start re-creates or re-enables it with that password. To recover without it, run
 `stashyard admin reset-password <user>` on a machine with the node configuration; it works directly against the
 database.
+
+**Setting a password revokes the user's API keys.** An admin's reset (`PUT /api/v1/users/{name}/password`), a
+user's own change (`POST /api/v1/auth/password`) and `stashyard admin reset-password` end the user's sessions and
+delete every API key they own, on every node at once: a password is changed when someone else may know it, and keys
+made with it would outlive it. Send `"revokeKeys": false` with either API request to keep the keys (a routine
+rotation, say); the audit entry (`user.password`) records how many keys went (`keysRevoked`). Disabling a user stops
+their keys without deleting them.
 
 Usernames are 1-256 characters of `a-z`, `0-9`, `.`, `_`, `@`, `+` and `-`, starting with a letter or digit, for
 every kind of user, so email addresses work as usernames.

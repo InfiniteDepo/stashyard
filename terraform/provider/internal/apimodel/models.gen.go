@@ -4597,6 +4597,9 @@ type GetApiV1AuthOidcNameLoginParams struct {
 type PostApiV1AuthPasswordJSONBody struct {
 	Current string `json:"current"`
 	New     string `json:"new"`
+
+	// RevokeKeys Revoke your API keys with the change
+	RevokeKeys *bool `json:"revokeKeys,omitempty"`
 }
 
 // GetApiV1AuthProviders200JSONResponseBodyProvidersType defines model for GetApiV1AuthProviders200JSONResponseBody.Providers.Type.
@@ -5046,6 +5049,9 @@ type PatchApiV1UsersName200JSONResponseBodyKind string
 // PutApiV1UsersNamePasswordJSONBody defines body for PutApiV1UsersNamePassword for application/json ContentType.
 type PutApiV1UsersNamePasswordJSONBody struct {
 	Password string `json:"password"`
+
+	// RevokeKeys Revoke the user's API keys with the reset
+	RevokeKeys *bool `json:"revokeKeys,omitempty"`
 }
 
 // GetApiV1VulnerabilitiesEventsParams defines parameters for GetApiV1VulnerabilitiesEvents.

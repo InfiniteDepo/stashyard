@@ -222,7 +222,7 @@ func TestPathsInSpec(t *testing.T) {
 		func() error { _, err := c.GetUser(ctx, "u"); return err },
 		func() error { _, err := c.CreateUser(ctx, &apimodel.PostApiV1UsersJSONBody{}); return err },
 		func() error { _, err := c.UpdateUser(ctx, "u", &apimodel.PatchApiV1UsersNameJSONBody{}); return err },
-		func() error { return c.SetPassword(ctx, "u", "p") },
+		func() error { return c.SetPassword(ctx, "u", "p", false) },
 		func() error { return c.DeleteUser(ctx, "u") },
 		func() error { _, err := c.GetGroup(ctx, "g"); return err },
 		func() error { _, err := c.CreateGroup(ctx, &apimodel.Group{}); return err },
@@ -279,5 +279,27 @@ func TestPathsInSpec(t *testing.T) {
 		if !found {
 			t.Errorf("%s %s is not an operation of api/openapi.yaml", o.method, o.path)
 		}
+	}
+}
+
+// TestSetPasswordSendsRevokeKeys: the server deletes a user's keys with a new password unless told not to, so the
+// client always says which it wants.
+func TestSetPasswordSendsRevokeKeys(t *testing.T) {
+	var bodies []map[string]any
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, b)
+		w.WriteHeader(http.StatusNoContent)
+	}, Options{})
+	for _, revoke := range []bool{false, true} {
+		if err := c.SetPassword(context.Background(), "u", "a-new-password", revoke); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(bodies) != 2 || bodies[0]["revokeKeys"] != false || bodies[1]["revokeKeys"] != true {
+		t.Fatalf("bodies = %v", bodies)
 	}
 }

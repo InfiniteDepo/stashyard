@@ -20,6 +20,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/notify"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // Topic is the notify topic published when advisories or exceptions change.
@@ -240,6 +241,14 @@ func (s *Store) feedChecked(ctx context.Context, feed string, checkErr error) er
 	})
 }
 
+// Hardening caps for an OSV export zip: its entries, and what all of them unpack to together (each record is read
+// within 64 MiB too). Entries of a zip can share their compressed data, so the total is capped, not only each one.
+// The largest exports hold a few hundred thousand records, a few GiB unpacked.
+var (
+	maxOSVEntries        = 1_000_000
+	maxOSVUnpacked int64 = 16 << 30
+)
+
 // ErrInvalidFeed means an import file is not an OSV export.
 var ErrInvalidFeed = fmt.Errorf("invalid OSV export: %w", httpx.ErrBadRequest)
 
@@ -247,14 +256,14 @@ var ErrInvalidFeed = fmt.Errorf("invalid OSV export: %w", httpx.ErrBadRequest)
 // in one transaction, and returns the number of advisories. Only entries of the feed's ecosystem are kept.
 // Readers see the old or the new data, never a mix.
 func (s *Store) ImportZip(ctx context.Context, feed string, r io.ReaderAt, size int64, etag string) (int, error) {
-	zr, err := zip.NewReader(r, size)
+	zr, err := unpack.OpenZip(r, size, maxOSVEntries)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrInvalidFeed, err)
 	}
 	// db.Tx: fenced under the feeds' lock, and run again if a failover interrupts it before its commit.
 	var src *osvSource
 	err = db.Tx(ctx, s.pool, func(tx pgx.Tx) error {
-		src = &osvSource{feed: feed, files: zr.File}
+		src = &osvSource{feed: feed, files: zr.File, left: maxOSVUnpacked}
 		if _, err := tx.Exec(ctx, `CREATE TEMP TABLE osv_in (id text, aliases text[], summary text, severity text,
 			score real, published timestamptz, modified timestamptz, refs text[], ecosystem text, name text,
 			data jsonb) ON COMMIT DROP`); err != nil {
@@ -262,6 +271,9 @@ func (s *Store) ImportZip(ctx context.Context, feed string, r io.ReaderAt, size 
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"osv_in"}, []string{"id", "aliases", "summary", "severity",
 			"score", "published", "modified", "refs", "ecosystem", "name", "data"}, src); err != nil {
+			if src.err != nil {
+				return src.err // the export's fault, which COPY reports only as text
+			}
 			return err
 		}
 		if src.parsed == 0 && len(zr.File) > 0 {
@@ -323,6 +335,7 @@ type osvSource struct {
 	err    error
 	parsed int
 	ids    map[string]bool
+	left   int64 // bytes the remaining records may unpack to
 }
 
 func (o *osvSource) Next() bool {
@@ -351,7 +364,10 @@ func (o *osvSource) rows(f *zip.File) ([][]any, error) {
 	}
 	defer func() { _ = rc.Close() }()
 	var rec osvRecord
-	if err := json.NewDecoder(io.LimitReader(rc, 64<<20)).Decode(&rec); err != nil {
+	cr := unpack.NewReader(rc, o.left)
+	err = json.NewDecoder(io.LimitReader(cr, 64<<20)).Decode(&rec)
+	o.left = cr.Remaining()
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidFeed, f.Name, err)
 	}
 	if rec.ID == "" || strings.HasPrefix(rec.ID, trivyIDPrefix) {

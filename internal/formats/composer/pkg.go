@@ -11,6 +11,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 const (
@@ -123,7 +125,10 @@ func isDev(v string) bool {
 // readComposerJSON reads the composer.json at the root of an archive, or in its single top-level directory (as
 // GitHub archives lay it out).
 func readComposerJSON(r io.ReaderAt, size int64) (map[string]json.RawMessage, error) {
-	zr, err := zip.NewReader(r, size)
+	zr, err := unpack.OpenZip(r, size, unpack.MaxEntries)
+	if errors.Is(err, unpack.ErrTooLarge) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("not a zip archive: %w", err)
 	}
