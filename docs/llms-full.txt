@@ -1762,6 +1762,16 @@ million files in all. The migration has the same 10-second `lock_timeout` as mig
 lock (not for the build), and is retried at the next start if it gives up. On a large instance, upgrade at a quiet
 time; nodes of the earlier release keep working with the new indexes.
 
+### Upgrading to migration 23
+
+Migration 23 drops the index on `artifacts` by content alone, which the index by content and repository (migration
+22) replaces. It drops it `CONCURRENTLY`, outside a transaction, and so **blocks nothing**: it waits for the
+transactions that use `artifacts` to finish, while reads and writes of `artifacts` go on, on every node, and new
+ones do not queue behind it. A long-running transaction only makes it wait (the node starts once it is done); it has
+no `lock_timeout` and does not give up. If the node stops part way (in Kubernetes, the Helm chart's startup probe
+restarts a node still starting after 5 minutes), the next start runs it again, which is harmless. Nodes of the
+earlier release keep working without the index: no query names it.
+
 ## Metrics
 
 All on `/metrics` ([Observability](https://infinitedepo.github.io/stashyard/observability/)):
