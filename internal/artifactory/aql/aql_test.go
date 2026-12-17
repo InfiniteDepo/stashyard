@@ -173,15 +173,20 @@ func TestCompile(t *testing.T) {
 	})
 	sql, args := Compile(q, 3, "$1")
 	want := `(` + folderSQL + ` <> $3 AND (a.repository_id = ANY($1) AND a.path COLLATE "C" >= $4 AND a.path COLLATE "C" < $5 AND ` +
-		`(a.repository_id = ANY($6::bigint[])) AND ` + folderSQL + ` LIKE $7 AND ` + nameSQL + ` LIKE $8) AND ` +
-		`NOT EXISTS (SELECT 1 FROM artifact_properties p WHERE p.artifact_id = a.id AND p.key = $9 AND p.value LIKE $10) AND ` +
-		`$11::boolean AND a.blob_digest = $12 AND a.size >= $13)`
+		`(a.repository_id = ANY($6::bigint[])) AND ` + folderSQL + ` LIKE $7 AND (` + nameSQL + ` LIKE $8 AND a.path LIKE $9)) AND ` +
+		`NOT EXISTS (SELECT 1 FROM artifact_properties p WHERE p.artifact_id = a.id AND p.key = $10 AND p.value LIKE $11) AND ` +
+		`$12::boolean AND a.blob_digest = $13 AND a.size >= $14)`
 	if sql != want {
 		t.Errorf("sql =\n%s\nwant\n%s", sql, want)
 	}
-	wantArgs := []any{".", "a/", "a0", []int64{7}, "a/%", "%.bin", "k", `x\%`, true, "sha256:ab", int64(3)}
+	wantArgs := []any{".", "a/", "a0", []int64{7}, "a/%", "%.bin", "%%.bin", "k", `x\%`, true, "sha256:ab", int64(3)}
 	if !reflect.DeepEqual(args, wantArgs) {
 		t.Errorf("args = %#v", args)
+	}
+	// A name criterion also bounds the path's end, with the name's LIKE characters escaped when it is exact.
+	_, args = Compile(mustParse(t, `items.find({"name":"a_b%\\.txt"})`), 3, "$1")
+	if want := []any{`a_b%\.txt`, `%a\_b\%\\.txt`}; !reflect.DeepEqual(args, want) {
+		t.Errorf("an exact name: args = %#v, want %#v", args, want)
 	}
 	if sql, args := Compile(mustParse(t, `items.find()`), 3, "$1"); sql != "TRUE" || len(args) != 0 {
 		t.Errorf("empty = %s %v", sql, args)

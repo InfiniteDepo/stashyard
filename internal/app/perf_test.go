@@ -288,12 +288,19 @@ const perfNodeURL = "STASHYARD_PERF_NODE_URL="
 // STASHYARD_PERF_NODE_CPUS (default 2), and returns its base URL and process ID. It stops when the test ends.
 func perfNode(t *testing.T) (string, int) {
 	t.Helper()
+	return perfNodeWith(t, dbtest.URL(t))
+}
+
+// perfNodeWith is perfNode on the database at dbURL, with extra environment variables for the node process
+// (STASHYARD_PERF_NODE_ARTIFACTORY=1 turns the Artifactory-compatible API on).
+func perfNodeWith(t *testing.T, dbURL string, env ...string) (string, int) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPerfNodeProcess$", "-test.count=1") //nolint:gosec // G204: this test binary
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(append(os.Environ(),
 		"STASHYARD_PERF_NODE=1",
-		"STASHYARD_PERF_NODE_DB="+dbtest.URL(t),
+		"STASHYARD_PERF_NODE_DB="+dbURL,
 		"STASHYARD_PERF_NODE_DATA="+t.TempDir(),
-		"GOMAXPROCS="+strconv.Itoa(envInt("STASHYARD_PERF_NODE_CPUS", 2)))
+		"GOMAXPROCS="+strconv.Itoa(envInt("STASHYARD_PERF_NODE_CPUS", 2))), env...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -350,6 +357,12 @@ func TestPerfNodeProcess(t *testing.T) {
 	cfg.Secrets.Key = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	cfg.Server.ShutdownTimeout = 5 * time.Second
 	cfg.Vulnerabilities.OSV.URL = ""
+	if os.Getenv("STASHYARD_PERF_NODE_ARTIFACTORY") == "1" {
+		cfg.Server.PublicURL = "http://perf.example.org"
+		cfg.Artifactory.Enabled = true
+		// The tests send searches far faster than one client would: the per-caller search limit is not measured.
+		cfg.Artifactory.Search.Rate = config.ArtifactoryRate{PerSecond: 1000000, Burst: 1000000}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	a, err := app.New(ctx, cfg, slog.New(slog.DiscardHandler))

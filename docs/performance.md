@@ -16,6 +16,11 @@ machine's other CPUs.
 | 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM | `TestPerfConcurrentPulls`, both phases, node with `GOMAXPROCS=2` (`STASHYARD_PERF_NODE_CPUS`) | 100 clients (`STASHYARD_PERF_CLIENTS`), no failed request, node peak RSS < 4 GiB; saturated metadata p99 < `STASHYARD_PERF_SATURATED_P99_MS` (100) |
 | Blobs stream with constant memory; multi-GB chunked uploads work | `TestPerfLargeBlobMemory` | heap growth < `STASHYARD_PERF_MEM_MB` (64 MiB) during upload and download, digest verified |
 | A cache hit for a blob streams at network speed with constant memory | `TestPerfCacheHitNetworkSpeed` | cache-hit download ≥ `STASHYARD_PERF_NET_PERCENT` (70) % of the machine's network speed, measured in the same test; heap growth < 64 MiB |
+| Upload overhead for a file up to 1 MiB: p99 < 100 ms | `TestPerfServerPaths/uploads`, one uploader per node CPU | p99 < 100 ms for a generic PUT, an npm publish, a Maven deploy, an OCI blob and an OCI manifest |
+| Folder listing and storage info: p99 < 100 ms for a 1,000-file folder in a 1M-file repository | `TestPerfServerPaths/listings` | p99 < 100 ms for the portal tree, `api/storage` folder info, `api/storage?list&deep=1` and `api/storage` file info |
+| Search: p99 < 300 ms on 1M artifacts | `TestPerfServerPaths/searches` | p99 < 300 ms for the portal search and the quick searches (artifact, property, checksum, GAVC) |
+| Artifactory-compatible cache hits within the 50 ms p99 | `TestPerfServerPaths/artifactory_cache_hits` | p99 < 50 ms for `api/system/ping`, `api/repositories`, and a file GET and HEAD |
+| A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
 
 ## Running
@@ -84,6 +89,47 @@ than 64 MiB while it streams. Locally the median cache hit reaches 81–87% of t
 2 GiB/s), with or without a 2-CPU quota (eight runs). Copying the body in 4 KiB writes with a flush after each,
 for comparison, drops it to 47–52%, which fails (five runs out of five).
 
+**Server paths** (`TestPerfServerPaths`). A node limited to 2 CPUs, as for the load test, with the
+Artifactory-compatible API on, gets a generic repository of `STASHYARD_PERF_FILES` files (100,000 on PRs, 1,000,000
+nightly) in folders of 1,000, and a Maven repository with a tenth as many. They are loaded straight into the
+database from the SQL fixture `test/perf/seed.sql` (`generate_series`, with blobs, checksums and a property on
+every tenth file): 100,000 files take about 5 s, 1M 80–90 s. `STASHYARD_PERF_PATH_CLIENTS` (8) clients then send
+`STASHYARD_PERF_PATH_REQUESTS` (25 on PRs, 50 nightly) requests each per check, measured as in the load test, and
+each check's p99 must stay under its bound. Uploads use one client per node CPU instead: with more, they queue for
+the CPU and measure the queue, not the server's overhead. The hidden-repository check times at least 1,000 pairs
+of requests as a user with no grants, one for a repository that exists and one for a name that does not, back to
+back and in alternating order, and compares the median of the pairwise differences: locally it is 0–2 µs, also
+with every CPU of the machine busy, while one extra database query for the hidden repository adds 27–78 µs and
+fails the check. The native `/api/v1` is not compared there: it answers 403 for a repository that exists, by design.
+
+Measured locally (32-CPU machine, node limited to 2 CPUs, PostgreSQL on the same machine), p99 in milliseconds
+except where marked:
+
+| Check | Bound | 100,000 files | 1M files |
+|---|---|---|---|
+| generic PUT, 1 MiB | 100 | 8.0 | 25.1 |
+| npm publish, 1 MiB | 100 | 22.3 | 51.1 |
+| Maven deploy, 1 MiB | 100 | 15.5 | 45.3 |
+| OCI blob, 1 MiB | 100 | 5.8 | 35.3 |
+| OCI manifest | 100 | 6.7 | 48.3 |
+| portal tree (`/api/v1/.../tree`) of a 1,000-file folder | 100 | 5.6 | 6.2 |
+| `api/storage` folder info, 1,000 files | 100 | 10.7 | 16.8 |
+| `api/storage?list&deep=1` of a 1,000-file folder | 100 | 11.9 | 14.8 |
+| `api/storage` file info | 100 | 0.67 | 0.88 |
+| portal search (`/api/v1/search`) | 300 | 4.0 | 13.9 |
+| `api/search/artifact` | 300 | 4.3 | 89.9 |
+| `api/search/prop` | 300 | 1.9 | 1.6 |
+| `api/search/checksum` (SHA-1) | 300 | 1.3 | 1.7 |
+| `api/search/gavc` | 300 | 1.4 | 1.4 |
+| `api/system/ping` | 50 | 0.10 | 0.26 |
+| `api/repositories` | 50 | 0.22 | 0.57 |
+| `/artifactory/<repo>/<path>` GET | 50 | 0.85 | 1.0 |
+| `/artifactory/<repo>/<path>` HEAD | 50 | 0.55 | 0.51 |
+| hidden vs missing, file GET: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
+| hidden vs missing, file info: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 1 µs |
+| hidden vs missing, folder info: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
+| hidden vs missing, artifact search: median of paired differences | ≤ max(0.01, p50/20) | −1 µs | −2 µs |
+
 **Benchmarks** (`BenchmarkHotPaths`), with parallel clients on one node:
 
 | Sub-benchmark | Path |
@@ -102,8 +148,8 @@ use adds in memory to each request authenticated by a key, and reports the share
 ## In CI
 
 - **Pull requests** (`Performance smoke` in `ci.yml`, a few minutes): the load test with 20 pulls per client, the
-  512 MiB blob test, the cache-hit network speed test, then the benchmarks (`-count 5`, 0.5 s each) of the PR and of its target branch, run one
-  after the other on the same runner. `test/perf/benchcmp` compares the medians and fails when a benchmark takes
+  512 MiB blob test, the cache-hit network speed test, the server paths on 100,000 files, then the benchmarks
+  (`-count 5`, 0.5 s each) of the PR and of its target branch, run one after the other on the same runner. `test/perf/benchcmp` compares the medians and fails when a benchmark takes
   more than 2x the time per op or 1.5x the allocations per op. Both runs share the runner, so the comparison does
   not depend on which machine GitHub assigns, and no baseline file has to be kept up to date; the limits are wide
   because shared runners are noisy, so only large regressions fail. Allocation counts barely vary between runs,
@@ -111,5 +157,5 @@ use adds in memory to each request authenticated by a key, and reports the share
   skipped only when the target branch has no `BenchmarkHotPaths` (`git grep`); then there is no baseline and the
   comparison passes. Otherwise a failed base run fails the job, and `benchcmp` rejects a base file that has
   output but no benchmark results. The table is in the job summary.
-- **Nightly** (`Performance, full run` in `nightly.yml`): 300 pulls per client, the 4 GiB blob, and the
-  benchmarks with `-count 10` at 2 s each. Results are in the job summary and the `perf-results` artifact.
+- **Nightly** (`Performance, full run` in `nightly.yml`): 300 pulls per client, the 4 GiB blob, the server paths
+  on 1M files with 50 requests per client, and the benchmarks with `-count 10` at 2 s each. Results are in the job summary and the `perf-results` artifact.

@@ -262,6 +262,15 @@ func (c *compiler) leaf(n *Node) {
 		col, v := checksumColumns[n.Field], c.param(value)
 		c.b.WriteString("a.blob_digest IN (SELECT digest FROM blobs WHERE " + col + " = " + v +
 			" UNION ALL SELECT digest FROM blobs WHERE " + v + " = '' AND coalesce(" + col + ", '') = '')")
+	case n.Field == "name" && (n.Op == OpEq || n.Op == OpMatch):
+		// A file's name ends its path, so a path ending with the name is implied: said in SQL, the trigram index on
+		// paths (artifacts_path_trgm, where pg_trgm is available) can find the few files with that name among many,
+		// where the name alone is computed from every path read. Always both, so the SQL depends only on the query.
+		suffix := value.(string)
+		if n.Op == OpEq {
+			suffix = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(n.Value.(string))
+		}
+		c.b.WriteString("(" + nameSQL + " " + cmp + " " + c.param(value) + " AND a.path LIKE " + c.param("%"+suffix) + ")")
 	default:
 		c.b.WriteString(columns[n.Field] + " " + cmp + " " + c.param(value))
 	}

@@ -471,6 +471,8 @@ jobs:
           # Node with GOMAXPROCS=2 (requirements §12). Saturated-phase bound: docs/performance.md, "Targets".
           STASHYARD_PERF_NODE_CPUS: "2"
           STASHYARD_PERF_SATURATED_P99_MS: "100"
+          # TestPerfServerPaths on a 100,000-artifact fixture (test/perf/seed.sql); the nightly run seeds 1M.
+          STASHYARD_PERF_FILES: "100000"
       - name: Benchmarks (this commit)
         run: $BENCH | tee head-bench.txt
         shell: bash # -o pipefail, so the command and not tee decides
