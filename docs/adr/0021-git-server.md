@@ -334,8 +334,8 @@ still has a bound volume to snapshot or resize; `allowVolumeExpansion: true`; an
     provisioningMode: efs-ap
     fileSystemId: fs-0123456789abcdef0
     directoryPerms: "700"
-    uid: "65532"                             # with uid and gid set, gidRangeStart/End are not used
-    gid: "65532"
+    gidRangeStart: "100000"                  # one POSIX identity per access point, so per project
+    gidRangeEnd: "199999"                    # 100,000 ids, more than the 10,000 access points
     basePath: /stashyard                     # where access-point directories go; not an isolation boundary
     subPathPattern: ${.PVC.namespace}/${.PVC.name}
     ensureUniqueDirectory: "true"            # the default; keeps two access points off one directory
@@ -343,12 +343,20 @@ still has a bound volume to snapshot or resize; `allowVolumeExpansion: true`; an
   mountOptions: [tls, nfsvers=4.1, hard, lookupcache=positive]
   ```
 
-  Each PVC gets an access point whose root is its own directory under `basePath`, created with mode `700` and owned
-  by 65532, and which presents every client request as uid and gid 65532
+  Each PVC gets an access point whose root is its own directory under `basePath`, created with mode `700`
   ([driver parameters](https://github.com/kubernetes-sigs/aws-efs-csi-driver/blob/master/docs/parameters.md)). A
-  project pod therefore sees only its own project's directory. `gidRangeStart` and `gidRangeEnd` (50,000 to
-  7,000,000 by default) would give each access point its own POSIX identity instead; they are not used, because one
-  identity matches the uid the pods run as, and the access point's root directory already separates projects.
+  project pod therefore sees only its own project's directory.
+  - **A distinct identity per project, as defence in depth.** With `gidRangeStart` and `gidRangeEnd` set (and no
+    fixed `uid` or `gid`), the driver gives each access point its own id from the range, and the access point
+    enforces it: EFS "replaces the NFS client's user and group IDs with the identity configured on the access point
+    for all file system operations", and new files are owned by it
+    ([enforcing a user identity](https://docs.aws.amazon.com/efs/latest/ug/enforce-identity-access-points.html)). So
+    even a mount that reached another project's directory would act as the wrong owner against a mode-`700` root.
+    The project pods still run as uid 65532 with `fsGroup: 65532` (the Restricted standard requires a non-root uid); on EFS that
+    uid never reaches the server, because the access point substitutes its own, and the files therefore show another
+    owner inside the pod, which the `-c safe.directory` setting (below) already allows. The fixed `uid`/`gid` of
+    65532 was the simpler choice and is rejected for this reason; the range must not include 0, which would need
+    `ClientRootAccess`.
   - **How many projects per file system.** EFS allows 10,000 access points per file system by default (raisable
     through AWS Support), so the 200-project target fits in one file system 50 times over. Add a second file system,
     as a second StorageClass, when the first nears its access points, when its Elastic throughput or IOPS limits
@@ -364,17 +372,46 @@ still has a bound volume to snapshot or resize; `allowVolumeExpansion: true`; an
     from the repositories' bundle exports ([answer 14](#owner-decisions)); an AWS Backup restore is for losing the
     whole file system.
   - **The file system is the operator's:** created encrypted, with a mount target in each Availability Zone the nodes
-    run in, a security group allowing TCP 2049 only from the nodes, and a file system policy that denies connections
-    without TLS (`aws:SecureTransport` false) and grants `ClientMount` and `ClientWrite` only to the EFS CSI driver's
-    node role, with no `ClientRootAccess`; without a policy, EFS grants full access to any client that can reach a
-    mount target ([IAM for NFS clients](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html)).
-    The install docs give the policy. Mount targets no longer grow with projects: the 1,400 per VPC no longer bound
+    run in, a security group allowing TCP 2049 only from the nodes, and a file system policy that:
+    - denies every action on connections without TLS (`aws:SecureTransport` false);
+    - **denies `elasticfilesystem:ClientMount` to every principal when `elasticfilesystem:AccessPointArn` is
+      absent** (a `Null` condition on that key set to `"true"`), so every mount must go through an access point.
+      The CSI node role can mount the whole file system, so without this an EFS volume mounted without an access
+      point (an administrator's static PV, or an inline CSI volume in another namespace) could read every project,
+      and running as any one uid is easy
+      ([access points in IAM policies](https://docs.aws.amazon.com/efs/latest/ug/access-points-iam-policy.html));
+    - grants `ClientMount` and `ClientWrite` only to the EFS CSI driver's node role, with no `ClientRootAccess`.
+
+    Without a policy, EFS grants full access to any client that can reach a mount target
+    ([IAM for NFS clients](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html)). The install
+    docs give the policy. Mount targets no longer grow with projects: the 1,400 per VPC no longer bound
     the design.
+
+**Only Stashyard may use its classes.** A StorageClass can be used from any namespace, so other workloads could
+otherwise take an account's shares or a file system's access points. The chart therefore installs a second,
+cluster-wide `ValidatingAdmissionPolicy` and binding that refuses the creation of a PersistentVolumeClaim naming one
+of Stashyard's classes in any namespace but the release namespace, and it never marks those classes as the default
+(the default class is filled in by a mutating admission step that runs before validation, so a claim with no class
+would be checked too). The chart's installer applies it; Stashyard itself still has no cluster-scoped right. A
+`ResourceQuota` with `<class>.storageclass.storage.k8s.io/persistentvolumeclaims: 0` would do the same, but it is
+namespaced: it needs one quota in every other namespace, including namespaces created after the install, which
+nothing would add. The install docs describe the policy.
 
 **Placement.** A new project's PVC goes to the configured class with the most headroom: projects per class below its
 `maxProjects` (34 for a provisioned v2 account, 50 for v1, 1,000 for an EFS file system by default), counted from
-Stashyard's own PVCs. A full set of classes refuses new projects with "no storage class has room; add a storage
-account (or file system) and its class". A volume never moves between classes by itself.
+Stashyard's own PVCs. Counting can be wrong (a share created by hand in the account, a raised or lowered limit), so
+**a failure to create the share or access point counts as "class full"**: when the PVC's events show the driver's
+provisioning failure for lack of room (the account's share, capacity or IOPS limits, or the file system's access
+points), the job deletes the PVC, marks the class full until an admin clears it or its count drops, and tries the
+next class. A full set of classes refuses new projects with "no storage class has room; add a storage account (or
+file system) and its class". A volume never moves between classes by itself.
+
+**Install requirements for Git storage.** Kubernetes 1.30 or later; the Azure Files or EFS CSI driver, with its
+identity granted as under Credentials (below); the pre-created storage accounts (with their network rules and
+encryption in transit) or EFS file systems (with mount targets, security group and the policy above); and, for Azure
+snapshots, the `snapshot.storage.k8s.io/v1` CRDs, the external snapshot controller and a `VolumeSnapshotClass` for
+`file.csi.azure.com` (the chart renders the class when asked; the CRDs and the controller are the cluster's). The
+chart installs the StorageClasses and both admission policies.
 
 **Mount options.** The CSI driver mounts the volume on the node, so the options that [Git on NFS](#git-on-nfs) relies
 on are in the StorageClass: `nfsvers=4.1`, `hard` and `lookupcache=positive` on both drivers, `nconnect=4` on Azure
@@ -468,8 +505,8 @@ reaching project pods.
 
    **Ownership of the volume root.** No Stashyard process runs as root, so the volume must already be writable by
    uid 65532 when a project pod mounts it:
-   - **EFS:** the access point creates its root directory owned by 65532 with mode `700` (the class's `uid`, `gid`
-     and `directoryPerms`), and presents every request as 65532.
+   - **EFS:** the access point creates its root directory with mode `700`, owned by the project's id from the class's
+     range, and presents every request as that id, so the pod's own uid does not matter for writes.
    - **Azure:** shares keep `NoRootSquash`. The pod runs with `fsGroup: 65532`, and the class sets
      `fsGroupChangePolicy: OnRootMismatch` and `mountPermissions: "0770"`, so the driver, which mounts as root on the
      node, gives the root to group 65532 with group write.
@@ -1663,7 +1700,10 @@ a half times the indexed text.
 
 - **Storage-native snapshots, on Azure.** A `git.snapshot` job per project, on its schedule (default daily, keep 7),
   creates a `VolumeSnapshot` of the project's PVC from a main pod, with the chart's `VolumeSnapshotClass` for
-  `file.csi.azure.com`, which snapshots the project's share. It **does not wake the project and takes no repository
+  `file.csi.azure.com`, which snapshots the project's share. **Prerequisites**, which the cluster must have: the
+  `snapshot.storage.k8s.io/v1` CustomResourceDefinitions, the external snapshot controller, and a
+  `VolumeSnapshotClass` for `file.csi.azure.com`. Without them the snapshot job reports itself disabled, and the
+  bundle exports remain. It **does not wake the project and takes no repository
   locks**: a snapshot is crash-consistent, like the state after a power cut. Git writes and fsyncs objects before the
   refs that name them (`core.fsync`, above) and moves every file into place by rename, so a snapshot holds at worst
   stale `.lock` files and unreferenced objects, which stale-lock recovery and maintenance clean up after a restore.
@@ -2084,10 +2124,18 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
      - Azure: a share per PVC in the class's pre-created account, writable as uid 65532 through `fsGroup` and
        `mountPermissions`, mounted with `nconnect` and encryption in transit; placement across two accounts, and an
        account full by IOPS (provisioned v2) refusing a new share with the driver's message shown;
-     - EFS: an access point per PVC under `basePath`, owned by 65532 with mode `700`, mounted from pods in two zones;
+     - EFS: an access point per PVC under `basePath`, owned by its id from the range with mode `700`, mounted from
+       pods in two zones and writable by project pods running as 65532;
        one project's pod unable to reach another project's directory; a PVC deleted with the project leaving no access
        point and, after the purge, an empty directory;
      - EFS: a whole project restored from its repositories' bundles, and `git fsck` clean;
+     - EFS: a mount of the file system without an access point (a static PV and an inline CSI volume in another
+       namespace) refused by the file system policy; two projects' access points getting distinct ids from the
+       range, and one project's files not writable through the other's identity;
+     - a PVC naming a Stashyard class in another namespace refused by the cluster-wide policy;
+     - placement: a class whose account the test fills by hand marked full after the driver's refusal, and the
+       project placed in the next class;
+     - Azure snapshots refused cleanly, and reported, on a cluster without the snapshot CRDs;
      - a CSI driver node pod killed and restarted while clones run over TLS mounts (EFS and AZNFS), and how long the
        mounts stall recorded;
      - a reconcile test with an orphan PVC;
@@ -2406,14 +2454,20 @@ for a later phase. Each is settled in the phase named.
    page recommends driver v1.33.4 or later "for NFS snapshot restore support").
 2. **EFS CSI parameters and limits** (phase 2a and 4). `provisioningMode: efs-ap`, `fileSystemId`, `directoryPerms`,
    `uid`, `gid`, `gidRangeStart` and `gidRangeEnd` (50,000 to 7,000,000 by default, unused when `uid` and `gid` are
-   set), `basePath`, `subPathPattern` (default `/${.PV.name}`), `ensureUniqueDirectory` (default true),
+   set; this record sets a range of its own), `basePath`, `subPathPattern` (default `/${.PV.name}`), `ensureUniqueDirectory` (default true),
    `reuseAccessPoint` (default false) and the controller flag `--delete-access-point-root-dir` were read in the
    driver's parameter documentation. The access-point limit is **10,000 per file system** by default, raisable,
    on AWS's EFS quotas page; the driver's docs state no limit, and the 1,000 sometimes quoted is not on either page.
    Not confirmed:
    - that `${.PVC.namespace}/${.PVC.name}` in `subPathPattern` makes nested directories as written;
    - that the access point presents every request as the class's `uid` and `gid`, as EFS access points do in general;
-   - the exact IAM actions the driver's controller role needs, taken from its example policy as remembered.
+   - the exact IAM actions the driver's controller role needs, taken from its example policy as remembered;
+   - that with `gidRangeStart`/`gidRangeEnd` the driver sets the access point's **uid** as well as its gid from the
+     range (if it sets only the gid, a shared uid with mode `700` gives no separation, and the classes use
+     `directoryPerms: "770"` with the distinct gid instead), and that the kubelet's `fsGroup` handling leaves EFS
+     volumes alone;
+   - the `Null` condition form on `elasticfilesystem:AccessPointArn` in a `Deny` statement: the key name was read
+     on AWS's page, which shows it only in `StringEquals`; the `Null` operator is IAM's general one.
 3. **Mount options and the mount check** (phase 2a and 4). AWS says EFS does not support `nconnect`, so EFS classes
    leave it out. Whether the Azure driver passes `nconnect` through with AZNFS encryption in transit, whether either
    driver adds `lookupcache` itself, and that `/proc/self/mountinfo` inside the pod shows the NFS options the node
