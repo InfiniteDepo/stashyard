@@ -14,12 +14,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -115,7 +118,25 @@ type Options struct {
 	SSOInactivityLimit time.Duration
 	// KeyUse configures how key use is recorded and audited.
 	KeyUse KeyUseOptions
-	Logger *slog.Logger
+	// FailedPasswordsPerMinute and FailedPasswordBurst limit the failed password checks each client address may
+	// make (a token bucket); past them its password checks answer 429 until the bucket refills. Zero
+	// FailedPasswordsPerMinute turns it off. API keys and sessions are never limited by it.
+	FailedPasswordsPerMinute float64
+	FailedPasswordBurst      int
+	// PasswordChecks caps the password checks (bcrypt, directory binds) running at once on the node; more wait up
+	// to PasswordCheckWait, then answer 503. Zero is the number of CPUs.
+	PasswordChecks    int
+	PasswordCheckWait time.Duration
+	// PasswordChecksPerAddress caps the password checks running at once for each client address, so one address
+	// cannot take every PasswordChecks place; more wait up to PasswordCheckWait, then answer 429. Zero is no cap.
+	PasswordChecksPerAddress int
+	// PasswordCacheTTL and PasswordCacheSize bound the credential cache: a successful password check is remembered,
+	// as an HMAC in memory, for PasswordCacheTTL, at most PasswordCacheSize at a time. Zero turns it off.
+	PasswordCacheTTL  time.Duration
+	PasswordCacheSize int
+	// ClientIPv6PrefixBits is the IPv6 prefix ClientKey counts as one client; zero is 64.
+	ClientIPv6PrefixBits int
+	Logger               *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -131,6 +152,14 @@ type Service struct {
 	opts     Options
 	dirCache *directoryCache
 	keyUse   *keyUseTracker
+	// failures limits failed password checks per client address; checks caps those running at once.
+	failures *ratelimit.Limiter
+	checks   *ratelimit.Slots
+	perIP    *ratelimit.PerKey
+	// creds remembers successful password checks; fullChecks counts those not answered from it.
+	creds      *credCache
+	fullChecks atomic.Int64
+	now        func() time.Time
 }
 
 // NewService returns a Service.
@@ -138,8 +167,21 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
-		keyUse: newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
+	if opts.PasswordChecks == 0 {
+		opts.PasswordChecks = runtime.NumCPU()
+	}
+	if opts.ClientIPv6PrefixBits <= 0 {
+		opts.ClientIPv6PrefixBits = 64
+	}
+	if opts.PasswordCheckWait <= 0 {
+		opts.PasswordCheckWait = 5 * time.Second
+	}
+	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(), now: time.Now,
+		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
+		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
+		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),
+		creds:    newCredCache(opts.PasswordCacheTTL, opts.PasswordCacheSize),
+		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 
 type memoKey struct{}
@@ -235,7 +277,7 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if username == "" {
 		return nil, unauthenticated("invalid credentials")
 	}
-	u, method, err := s.CheckPassword(ctx, username, secret)
+	u, method, err := s.CheckPassword(ctx, s.ClientIP(r), username, secret)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 		if s.opts.Audit != nil {
 			s.opts.Audit.Record(ctx, audit.Entry{Actor: username, Action: "login", Target: username, IP: s.ClientIP(r),
@@ -406,8 +448,10 @@ func (s *Service) decide(ctx context.Context, p *Principal, rp *repo.Repository,
 func (s *Service) ClientIP(r *http.Request) string {
 	if s.opts.TrustProxyHeaders {
 		// The rightmost entry is the one the trusted load balancer appended; anything left of it came from the
-		// client and can be forged.
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		// client and can be forged. A client can send the header too, so the entries span every line of it: the
+		// balancer's is on the last.
+		if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+			xff := lines[len(lines)-1]
 			last := xff[strings.LastIndex(xff, ",")+1:]
 			if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
 				return ip.String()
@@ -419,6 +463,12 @@ func (s *Service) ClientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// ClientKey returns the key the per-address limits count r's client under: its address, or for IPv6 the address's
+// ClientIPv6PrefixBits prefix.
+func (s *Service) ClientKey(r *http.Request) string {
+	return ratelimit.Key(s.ClientIP(r), s.opts.ClientIPv6PrefixBits)
 }
 
 // Auditor records actions in the audit log on behalf of a request's caller.

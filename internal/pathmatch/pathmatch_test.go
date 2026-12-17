@@ -2,7 +2,10 @@
 
 package pathmatch
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMatch(t *testing.T) {
 	cases := []struct {
@@ -83,7 +86,15 @@ func TestValidate(t *testing.T) {
 			t.Errorf("Validate(%q) = %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"releases/**.jar", "releases/**-final.zip", "**.pom", "a/b**"} {
+	long := strings.Repeat("a", MaxPatternLength)
+	if err := Validate(long); err != nil {
+		t.Errorf("Validate of %d bytes = %v", len(long), err)
+	}
+	if err := Validate(strings.Repeat("*a", MaxWildcards)); err != nil {
+		t.Errorf("Validate of %d wildcards = %v", MaxWildcards, err)
+	}
+	for _, bad := range []string{"releases/**.jar", "releases/**-final.zip", "**.pom", "a/b**", long + "a",
+		strings.Repeat("*a", MaxWildcards) + "?", strings.Repeat("**/", MaxWildcards+1)} {
 		if err := Validate(bad); err == nil {
 			t.Errorf("Validate(%q) = nil", bad)
 		}

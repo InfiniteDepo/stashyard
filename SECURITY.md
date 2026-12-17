@@ -24,6 +24,18 @@ Go module (failing on vulnerabilities our code reaches) and pip-audit for the Py
 of the container image. Exceptions are reviewed and expire; see "Known vulnerabilities in our dependencies" in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Denial-of-service protection
+
+Each node limits connections, slow transfers, password sign-ins and, optionally, request rates per client address,
+as described in [Denial-of-service protection](docs/configuration.md#denial-of-service-protection). These limits are
+per node: a public deployment should also rate-limit at its load balancer or proxy.
+
+Successful password checks are remembered for a few minutes (`auth.passwordChecks.cacheTTL`), so Basic
+authentication on every request does not cost bcrypt each time. Only an HMAC of the credentials under a per-process
+random key is kept, in memory; failed checks are never kept, and every use re-reads the user, so disabling a user or
+changing their password applies at once. For LDAP users an entry lasts at most a minute, so a change in the
+directory applies within a minute.
+
 ## Supported versions
 
 Releases use calendar versions, `vYYYY.M.N` ([docs/releasing.md](docs/releasing.md)). Security fixes go into the

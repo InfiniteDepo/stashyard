@@ -16,6 +16,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 )
 
 // Docker clients only pull anonymously from registries that answer with a Bearer challenge: a Basic challenge makes
@@ -102,6 +103,18 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request) {
 	}
 	header := r.Header.Get("Authorization")
 	if header != "" && h.svc.Auth.Actor(r) == "anonymous" {
+		// A sign-in refused for now (too many failures, or too many at once) says so, with Retry-After, rather
+		// than calling the credentials invalid.
+		if pr, ok := h.svc.Auth.(interface {
+			Principal(*http.Request) (*auth.Principal, error)
+		}); ok {
+			if _, err := pr.Principal(r); err != nil {
+				if _, limited := errors.AsType[*ratelimit.Error](err); limited {
+					h.fail(w, r, err)
+					return
+				}
+			}
+		}
 		h.fail(w, r, fmt.Errorf("%w: invalid credentials", auth.ErrUnauthenticated))
 		return
 	}

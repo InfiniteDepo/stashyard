@@ -217,6 +217,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Repos.OnChange(a.Replication.RepositoryChanged)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout,
+		StallMinBytes: cfg.Remote.StallMinBytes,
 		RateLimitWait: cfg.Remote.RateLimitWait, Logger: log, Trace: cfg.Tracing,
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
@@ -294,12 +295,20 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		SSOInactivityLimit: cfg.Auth.Tokens.SSOInactivityLimit,
 		KeyUse: auth.KeyUseOptions{Interval: cfg.Auth.KeyUse.WriteInterval, IdleAfter: time.Duration(cfg.Auth.KeyUse.IdleAfter),
 			NewNetwork: cfg.Auth.KeyUse.NewNetwork, IPv4Prefix: cfg.Auth.KeyUse.IPv4Prefix, IPv6Prefix: cfg.Auth.KeyUse.IPv6Prefix},
-		BootstrapToken:    cfg.Auth.BootstrapToken,
-		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
-		Audit:             a.Audit,
-		SessionTTL:        cfg.Auth.SessionTTL,
-		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
-		Logger:            log,
+		BootstrapToken:           cfg.Auth.BootstrapToken,
+		TrustProxyHeaders:        cfg.Server.TrustProxyHeaders,
+		FailedPasswordsPerMinute: float64(cfg.Auth.PasswordChecks.FailuresPerMinute),
+		FailedPasswordBurst:      cfg.Auth.PasswordChecks.FailureBurst,
+		PasswordChecks:           cfg.Auth.PasswordChecks.MaxConcurrent,
+		PasswordCheckWait:        cfg.Auth.PasswordChecks.MaxWait,
+		PasswordChecksPerAddress: cfg.Auth.PasswordChecks.MaxPerAddress,
+		PasswordCacheTTL:         cfg.Auth.PasswordChecks.CacheTTL,
+		PasswordCacheSize:        cfg.Auth.PasswordChecks.CacheSize,
+		ClientIPv6PrefixBits:     cfg.Server.ClientIPv6PrefixBits,
+		Audit:                    a.Audit,
+		SessionTTL:               cfg.Auth.SessionTTL,
+		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:                   log,
 	})
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
@@ -413,6 +422,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Logger:            log,
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
+		StallTimeout:      cfg.Server.StallTimeout,
+		StallMinBytes:     cfg.Server.StallMinBytes,
+		MaxConnections:    cfg.Server.MaxConnections,
 		Checkers:          []server.Checker{db.Checker{Pool: pool}, storageChecker{driver}},
 		Middleware:        a.middleware,
 	})
@@ -517,7 +530,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 // middleware wraps every request: a trace span (when tracing is on), metrics, the security headers, the caller's
 // identity, the soft quota warning header, then the API's body limit.
 func (a *App) middleware(h http.Handler) http.Handler {
-	h = metrics.Middleware(securityHeaders(a.Auth.Middleware(quota.Middleware(limitAPIBodies(h))), a.Config.Server.PublicURL))
+	h = metrics.Middleware(securityHeaders(a.limitInbound(a.Auth.Middleware(quota.Middleware(limitAPIBodies(h)))),
+		a.Config.Server.PublicURL))
 	if a.Config.Tracing {
 		h = tracing.Handler(h)
 	}

@@ -4,6 +4,7 @@ package iam
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
@@ -221,6 +222,30 @@ func scanUser(row pgx.Row) (*User, error) {
 // GetUser returns a user by username.
 func (s *Store) GetUser(ctx context.Context, username string) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.username = $1", strings.ToLower(username)))
+}
+
+// LoginState returns a user by id, and whether password sign-in is locked for them after failed attempts. The
+// authentication service uses it to re-check a remembered password check.
+func (s *Store) LoginState(ctx context.Context, id int64) (*User, bool, error) {
+	var locked bool
+	u, err := scanUser(extraColumns{s.pool.QueryRow(ctx, "SELECT "+userColumns+
+		", coalesce(u.locked_until > now(), false)"+userFrom+"WHERE u.id = $1", id), []any{&locked}})
+	return u, locked, err
+}
+
+// extraColumns scans the columns after a user's into extra.
+type extraColumns struct {
+	pgx.Row
+	extra []any
+}
+
+func (r extraColumns) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.extra...)...) }
+
+// SamePassword reports whether u has the same local password as before (u as read earlier), comparing the stored password
+// hashes in constant time; users without a local password compare equal. Nothing derived from a password is hashed
+// again for it.
+func (u *User) SamePassword(before *User) bool {
+	return subtle.ConstantTimeCompare([]byte(u.passwordHash), []byte(before.passwordHash)) == 1
 }
 
 // GetUserByID returns a user by id.

@@ -20,8 +20,15 @@ server:
   listen: ":8080"                 # STASHYARD_LISTEN
   shutdownTimeout: 30s            # STASHYARD_SHUTDOWN_TIMEOUT: time to drain requests on shutdown
   readHeaderTimeout: 10s          # STASHYARD_READ_HEADER_TIMEOUT
+  idleTimeout: 120s               # STASHYARD_IDLE_TIMEOUT: close a kept-alive connection idle this long
+  stallTimeout: 60s               # STASHYARD_STALL_TIMEOUT: cut off a client moving under stallMinBytes in this long; 0s: off
+  stallMinBytes: 1024             # STASHYARD_STALL_MIN_BYTES
+  maxConnections: 10000           # STASHYARD_MAX_CONNECTIONS: connections open at once; more wait; 0: no cap
+  requestRate: {perSecond: 0, burst: 0}   # STASHYARD_REQUEST_RATE_PER_SECOND, _BURST: per client address; 0: off
+  maxInFlight: 0                  # STASHYARD_MAX_IN_FLIGHT: requests handled at once (503 past it); 0: no cap
+  clientIPv6PrefixBits: 64        # STASHYARD_CLIENT_IPV6_PREFIX_BITS: IPv6 prefix the per-address limits count as one client
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
-  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
+  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry; turn on behind a LB
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
@@ -81,6 +88,14 @@ auth:
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
+  passwordChecks:                 # the cost of password sign-ins, see "Denial-of-service protection" below
+    failuresPerMinute: 30         # STASHYARD_AUTH_PASSWORD_FAILURES_PER_MINUTE: per client address; 0: off
+    failureBurst: 10              # STASHYARD_AUTH_PASSWORD_FAILURE_BURST
+    maxConcurrent: 0              # STASHYARD_AUTH_PASSWORD_MAX_CONCURRENT: checks at once; 0: the number of CPUs
+    maxWait: 5s                   # STASHYARD_AUTH_PASSWORD_MAX_WAIT: wait for a free check before answering 503
+    maxPerAddress: 8              # STASHYARD_AUTH_PASSWORD_MAX_PER_ADDRESS: checks at once per address; default CPUs, at most 8; 0: no cap
+    cacheTTL: 5m                  # STASHYARD_AUTH_PASSWORD_CACHE_TTL: remember a successful check (an HMAC, memory only); 0: off
+    cacheSize: 50000              # STASHYARD_AUTH_PASSWORD_CACHE_SIZE: checks remembered at once, least recently used out first
   scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
     revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
     tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
@@ -175,6 +190,7 @@ replication:                      # cross-site replication (docs/replication.md)
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
+  stallMinBytes: 1024             # STASHYARD_REMOTE_STALL_MIN_BYTES: ... or delivers less than this per stallTimeout
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS: tries after failures other than rate limits
   rateLimitWait: 2m               # STASHYARD_REMOTE_RATE_LIMIT_WAIT: how long to retry an upstream answering 429/503
                                   # before the client gets a 503 with Retry-After; a remote's rateLimitWait overrides it
@@ -307,6 +323,57 @@ through without decompressing it. `formats.cocoapods.maxUnpackedSize` caps how m
 way (default 4 GiB); a pod past it is refused with `413`. Put the podspec first in the archive, or raise the cap
 for pods with large binary frameworks or debug symbols. A `.zip` pod's podspec is read directly, whatever the
 pod's size.
+
+## Denial-of-service protection
+
+Each node bounds what one client, or all of them together, can take from it. Uploads and downloads of any size
+keep working: the limits are on idle time, progress and rates, not on how long a transfer takes.
+
+- **Connections.** A client has `server.readHeaderTimeout` (10s) to send a request's headers, and a kept-alive
+  connection with no new request closes after `server.idleTimeout` (120s). At most `server.maxConnections` (10,000)
+  connections are open at once; more wait in the kernel's queue until one closes. Raise it with the node's file
+  descriptor limit (`ulimit -n`) if it serves more clients at once.
+- **Transfers.** While the server waits on a client, to read its request body or to send it the response, the
+  client must move at least `server.stallMinBytes` (1 KiB) every `server.stallTimeout` (60s), or its connection is
+  cut. Time the server spends on its own work (fetching from an upstream, writing to storage) does not count.
+  `0s` turns it off.
+- **Password sign-ins.** Checking a password costs about 80 ms of CPU (bcrypt) or an LDAP bind, for a
+  user that exists or not. Each client address may fail `auth.passwordChecks.failuresPerMinute` (30) checks a
+  minute, in bursts of `failureBurst` (10); past that, its password sign-ins, on `/api/v1/auth/login`, the Docker
+  token endpoint, password changes and Basic authentication anywhere, answer `429` with `Retry-After` until the
+  budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
+  `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
+  CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
+  never counted: use API keys for automation. Many users behind one NAT share an address and its budget.
+- **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
+  successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
+  answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials
+  wait for one check. Of the credentials, only an HMAC of the username and password is kept, under a random key made
+  when the process starts, in memory only: never written, logged or shared between nodes. Failed checks are never remembered, and a
+  remembered check is used only within the failure budget above. Each use re-reads the user and compares their stored password
+  hash with the one checked, so a user disabled, locked, deleted or given a new password on any node is refused at
+  once. For directory (LDAP) users an entry lasts at most a minute, as the directory's own answers do, so a password
+  change, disable or group change in the directory takes effect within a minute. `0s` turns it off, at
+  the cost of a full check on every request.
+- **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
+  path. A pattern may be at most 1,024 bytes with 64 wildcards.
+- **Upstreams.** A remote repository's upstream must deliver at least `remote.stallMinBytes` (1 KiB) every
+  `remote.stallTimeout` (30s) of waiting on it, or the download is aborted and resumed with a Range request, up to
+  `remote.attempts` tries.
+- **Optional node-wide limits**, off by default: `server.requestRate` (`perSecond`, `burst`) is a request budget
+  per client address (`429` past it), and `server.maxInFlight` caps the requests handled at once (`503` after a
+  2-second wait). Both run before authentication. `/healthz`, `/readyz` and `/metrics` are never limited. They are
+  per node: a cluster of N nodes allows N times as much. A rate limit at the load balancer, which sees every node's
+  traffic, is often the better place.
+- **Client addresses.** Every limit per address uses the connection's address, or, with
+  `server.trustProxyHeaders`, the last entry of the last `X-Forwarded-For` header line. Turn that on only behind a
+  load balancer that appends it. **Behind a load balancer, turn it on**: without it, every client shares the
+  balancer's address, and so one budget and one cap on checks at once.
+  IPv6 addresses count by their `server.clientIPv6PrefixBits` prefix (`/64`), since one client usually holds a
+  whole one; IPv4 addresses count one by one. Each node tracks at most 100,000 addresses per limit; past that, it
+  forgets an arbitrary one.
+
+Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 
 ## Remote repositories
 

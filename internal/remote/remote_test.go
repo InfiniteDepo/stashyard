@@ -202,6 +202,39 @@ func TestResumeAfterStall(t *testing.T) {
 	}
 }
 
+// TestResumeAfterDrip: an upstream that keeps sending, but far below remote.stallMinBytes per stallTimeout, is
+// treated as stalled: the download is resumed instead of waiting on it.
+func TestResumeAfterDrip(t *testing.T) {
+	data := payload(200000)
+	done := make(chan struct{})
+	srv, ranged := rangeServer(t, data, func(w http.ResponseWriter, half []byte) {
+		_, _ = w.Write(half)
+		w.(http.Flusher).Flush()
+		for _, c := range data[len(half):] {
+			select {
+			case <-done:
+				return
+			case <-time.After(50 * time.Millisecond): // 20 bytes/s, never 1 KiB in 300 ms
+			}
+			if _, err := w.Write([]byte{c}); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	})
+	t.Cleanup(func() { close(done) })
+	f, _ := setup(t, remote.Options{StallTimeout: 300 * time.Millisecond, StallMinBytes: 1 << 10})
+	start := time.Now()
+	u, _, err := f.Download(context.Background(), remote.Upstream{}, srv.URL+"/drip", blob.Expect{Digest: sha(data), Size: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Discard(context.Background())
+	if ranged.Load() != 1 || time.Since(start) > 10*time.Second {
+		t.Errorf("ranged=%d after %s", ranged.Load(), time.Since(start))
+	}
+}
+
 func TestHeaderTimeoutAndDigestMismatch(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
