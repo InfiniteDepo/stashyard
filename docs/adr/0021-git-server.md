@@ -95,6 +95,34 @@ Package repositories (`repositories`, names `^[a-z0-9][a-z0-9._-]{0,63}$`, globa
   nothing below is routed and the SSH listener is not opened. It is node configuration, because it changes routing
   and opens a port.
 
+### Owner decisions pending
+
+The owner has not yet answered these. Each is written as a proposal, not a settled fact, and the text that depends on
+it links here. Phases that need an answer do not start without it.
+
+1. **The EFS model.** (a) one EFS file system with an access point per repository: cheap and quick to create, but no
+   quota, no separate bill and no isolation beyond a directory; or (b) one EFS file system per repository: its own
+   bill and backup, still no quota, and 1,000 file systems per account by default. Neither gives the per-repository
+   quota decision 1 asks for. Needed before phase 4.
+2. **nfs-subdir PVCs.** Whether StorageClasses that hand out subdirectories of one export (`nfs.csi.k8s.io`,
+   nfs-subdir-external-provisioner) are allowed, given that they give no isolation or capacity enforcement. Needed
+   before phase 2a ships its documentation.
+3. **Azure cost.** A standalone share has a 32 GiB, 3,000 IOPS and 100 MiB/s minimum, billed per repository whatever
+   its size. Whether that floor is accepted, or small repositories share classic shares instead. Needed before
+   phase 4.
+4. **The privileged DaemonSet.** Whether `stashyard-mountd`, privileged with hostPath and mount propagation, is
+   acceptable on the target clusters. The alternatives are under [Alternatives considered](#alternatives-considered).
+   Needed before phase 2a.
+5. **The base image.** `gcr.io/distroless/base-nossl-debian13:nonroot` (glibc, proposed), a static musl-linked git on
+   the current `distroless/static`, or Debian slim. Needed before phase 2b.
+6. **MCP authentication.** Stashyard API keys as bearer tokens (proposed for v1), or OAuth with Stashyard's SSO as the
+   authorization server from the start. Needed before phase 1.
+7. **Which branch the rules file is read from.** The pull request's target branch (proposed) or the repository's
+   default branch. Never the source branch: that part is settled. Needed before phase 6.
+8. **The Bitbucket version Stashyard emulates.** 9.4 (an LTS with every v1 endpoint), 10.2 (the current LTS) or 11.0
+   (the current release). One setting, `git.bitbucket.version`, sets both what `application-properties` reports and
+   which OpenAPI description the contract tests are written from. Needed before phase 7.
+
 ### Projects, repositories and permissions
 
 - **Projects.** A project has a key that matches `^[A-Z][A-Z0-9_]{0,127}$`, as Bitbucket's does, plus a name and a
@@ -121,14 +149,30 @@ Package repositories (`repositories`, names `^[a-z0-9][a-z0-9._-]{0,63}$`, globa
 
 ### Storage: one share per repository
 
-Each repository lives on its own share. A provider interface (`gitstore.Provider`: `Create`, `Resize`, `Snapshot`,
-`DeleteSnapshot`, `Delete`, `Describe`, `MountSource`) hides the three providers. One provider is configured per
-cluster (`git.storage.provider`). Every share is tagged or labelled with the cluster id and the repository id, so
-orphans can be found.
+Each repository gets its own share object: an Azure file share, an EFS file system or access point, or a PVC. A
+provider interface (`gitstore.Provider`: `Create`, `Resize`, `Snapshot`, `DeleteSnapshot`, `Delete`, `Describe`,
+`MountSource`) hides the three providers. One provider is configured per cluster (`git.storage.provider`). Every
+share object is tagged or labelled with the cluster id and the repository id, so orphans can be found.
+
+**How much isolation that object gives depends on the provider.**
+
+- **Azure file share.** Each is a separate cloud resource, with its own enforced quota, its own bill and its own
+  snapshots. This is decision 1 in full.
+- **EFS access point.** It is a root directory and a POSIX identity on one shared file system. It has no quota, bill
+  or snapshot of its own: those belong to the file system.
+- **EFS file system per repository.** It gives a separate bill and backups, but still no quota (EFS has none).
+- **PVC.** It is only as isolated as its driver makes it.
+  - `file.csi.azure.com` creates a share per PVC, with Azure's quota.
+  - `efs.csi.aws.com` creates an access point per PVC.
+  - `nfs.csi.k8s.io` creates a subdirectory on one NFS server, with no quota, bill, snapshot or access isolation of
+    its own.
+
+Which of these satisfy decision 1 is for the owner ([Owner decisions pending](#owner-decisions-pending), items 1 and
+2).
 
 | | Azure Files (NFS) | AWS EFS | Kubernetes PVC |
 | --- | --- | --- | --- |
-| Per-repository object | A file share. The default is `Microsoft.FileShares/fileShares` (standalone). Classic `Microsoft.Storage/storageAccounts/fileServices/shares` is an option. | An access point on one EFS file system, whose root directory is `/stashyard/<repo-id>` | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass |
+| Per-repository object | A file share. The default is `Microsoft.FileShares/fileShares` (standalone). Classic `Microsoft.Storage/storageAccounts/fileServices/shares` is an option. | Pending (below): an access point on one EFS file system, whose root directory is `/stashyard/<repo-id>`, or one file system per repository | A `PersistentVolumeClaim`, ReadWriteMany, of the configured StorageClass, with `volumeBindingMode: Immediate` |
 | API | ARM `PUT/PATCH/DELETE .../providers/Microsoft.FileShares/fileShares/{name}?api-version=2026-09-01`, body `protocol: NFS`, `provisionedStorageGiB`, `provisionedIOPerSec`, `provisionedThroughputMiBPerSec`, `nfsProtocolProperties.rootSquash`, `.encryptionInTransitRequired`, `publicNetworkAccess`, `publicAccessProperties.allowedSubnets` ([create or update](https://learn.microsoft.com/en-us/rest/api/fileshares/file-shares/create-or-update)). Classic: `PUT .../storageAccounts/{account}/fileServices/default/shares/{share}?api-version=2026-09-01`, with `enabledProtocols: NFS`, `shareQuota` (GiB), `rootSquash`; `$expand=snapshots` lists snapshots ([create](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/create)) | `CreateAccessPoint` (`FileSystemId`, `PosixUser`, `RootDirectory.Path` and `CreationInfo`, `Tags`, `ClientToken`), `DescribeAccessPoints`, `DeleteAccessPoint` (`aws-sdk-go-v2/service/efs`) | `create`, `get`, `watch` and `delete` of `persistentvolumeclaims`. `get` of the bound `persistentvolumes`. `create`, `get` and `delete` of `volumesnapshots` (`snapshot.storage.k8s.io/v1`) |
 | Least privilege | A custom role scoped to the resource group, with `Microsoft.FileShares/fileShares/read`, `write` and `delete` and the snapshot actions (exact strings unverified; see [Open questions](#open-questions)). For classic shares, scoped to one storage account: `Microsoft.Storage/storageAccounts/fileServices/shares/read`, `.../write` and `.../delete`, plus `Microsoft.Storage/storageAccounts/fileServices/read` ([permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/storage)). Workload identity, as for Blob and Key Vault today | `elasticfilesystem:CreateAccessPoint` on the one file-system ARN, with `aws:RequestTag/stashyard-cluster` required; `elasticfilesystem:TagResource` (needed when tagging on create), conditioned on `elasticfilesystem:CreateAction=CreateAccessPoint`; `elasticfilesystem:DeleteAccessPoint` with `aws:ResourceTag/stashyard-cluster`; `DescribeAccessPoints`, `DescribeFileSystems` and `DescribeMountTargets`. For mounting (the mount helper's role): `elasticfilesystem:ClientMount` and `ClientWrite`, conditioned on `elasticfilesystem:AccessPointArn` ([actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticfilesystem.html)). No `ClientRootAccess` | A namespaced Role: `persistentvolumeclaims` create, get, list, watch and delete; `volumesnapshots` create, get, list and delete. A ClusterRole: `persistentvolumes` get. Nothing else |
 | Quota | Provisioned size (`provisionedStorageGiB`, or `shareQuota` for classic), enforced by Azure. Growing it is a `PATCH` | **None in EFS.** Stashyard enforces the quota itself (below) | `resources.requests.storage`, enforced only if the CSI driver enforces it (Azure Files CSI does; `nfs.csi.k8s.io` and EFS CSI do not, as far as their docs say). Growing it needs `allowVolumeExpansion` |
@@ -143,25 +187,51 @@ orphans can be found.
   only 50 shares, so classic shares would need Stashyard to create storage accounts too, which needs a much wider role.
   Standalone shares need no storage account and allow 10,000 shares per subscription and region.
   - **Cost is the price.** Every share is provisioned and billed at 32 GiB, 3,000 IOPS and 100 MiB/s at least,
-    whether it is used or not (see [Risks](#risks)).
+    whether it is used or not (see [Risks](#risks)). Whether that cost is acceptable is an owner decision pending
+    ([item 3](#owner-decisions-pending)).
   - `git.storage.azure.defaults` sets the provisioned values for new repositories, and an admin can change them per
     repository. Encryption in transit is required (`encryptionInTransitRequired: Enabled`), which needs the AZNFS mount
     helper (below).
-- **AWS uses access points on one file system** that the operator creates, with its mount targets, backups and
-  throughput mode. An access point per repository gives a separate root directory and a fixed POSIX identity
-  (uid/gid 65532, the image's `nonroot`). A file system per repository would hit the 1,000 file-system quota and need
-  `CreateFileSystem`, `CreateMountTarget` and EC2 network permissions. Mounting an access point needs the EFS mount
-  helper with `tls` ([access points](https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html)).
+- **AWS: two models, owner decision pending** ([item 1](#owner-decisions-pending)). Neither model gives a
+  per-repository quota, because EFS has none.
+  - **(a) An access point per repository on one file system** that the operator creates, with its mount targets,
+    backups and throughput mode.
+    - What it gives: a separate root directory and a fixed POSIX identity (uid/gid 65532, the image's `nonroot`,
+      created through `CreationInfo`).
+    - Permissions: only the access-point actions in the table.
+    - Limits: 10,000 repositories per file system.
+    - Shared with every other repository: quota (enforced by Stashyard), bill and backups.
+  - **(b) A file system per repository.** It has its own bill, its own AWS Backup plan and its own throughput.
+    - Permissions: `CreateFileSystem`, `CreateMountTarget` in every Availability Zone, `DeleteFileSystem` and
+      `DeleteMountTarget`, plus EC2 permissions on the mount targets' network interfaces and security groups.
+    - Limits: 1,000 repositories per account and region unless the quota is raised.
+    - Cost: each file system and its mount targets are separate resources to create and to clean up.
+  - Either way, mounting through an access point needs the EFS mount helper with `tls`
+    ([access points](https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html)).
 - **Kubernetes creates one PVC per repository** in the release namespace, named `stashyard-git-<repo-id>`, labelled,
   with an owner annotation. See below for how a node reaches its data.
+  - **Binding must be `Immediate`.** A PVC of a StorageClass with `volumeBindingMode: WaitForFirstConsumer` is never
+    bound, because no pod ever uses it. Startup validation reads the configured StorageClass and refuses to start the
+    Git service (`git.enabled` with a clear error) unless it is `Immediate`. Provisioning fails a repository whose PVC
+    is not bound after 10 minutes.
+  - **nfs-subdir PVCs are an owner decision pending** ([item 2](#owner-decisions-pending)). A StorageClass of
+    `nfs.csi.k8s.io` (or the older nfs-subdir provisioner) gives each repository only a directory on one server. This
+    record proposes accepting it as a "shared server" mode, labelled as such in the portal, with Stashyard's own quota.
 - **Quota.** Every repository has `quota_bytes`. Where the provider does not enforce it (EFS, and PVCs on drivers that
   do not), Stashyard does:
   - The size is the sum of pack and loose object sizes, read after every push and maintenance run
     (`git count-objects -v`).
-  - The `pre-receive` step refuses a push once the repository is over its quota, with a message naming the quota.
-  - A push that would cross the quota is not refused, because its size is not known until it is received.
+  - The `pre-receive` step measures the received pack in the quarantine directory (`GIT_QUARANTINE_PATH`, where
+    receive-pack has already written it). It refuses a push whose current size plus that pack would cross the quota,
+    with a message naming the quota and both sizes. The quarantine is then deleted by Git, so nothing is kept.
+  - Maintenance needs headroom: a full or geometric repack writes the new pack before it deletes the old ones, and
+    retired packs are kept for an hour (below), so usage can briefly reach about twice the repository's size.
+    Maintenance is skipped, with a warning, when the free space reported by the share (`statfs`) is below the
+    repository's size. Where the provider enforces quota, a provisioned size at least twice the repository's size is
+    recommended, and the portal warns above 50 %.
   - Where the provider enforces quota, a write that hits it fails in Git with `ENOSPC`, and Stashyard reports
-    "repository storage is full" rather than Git's error.
+    "repository storage is full" rather than Git's error. A repack that hits `ENOSPC` leaves the old packs in place
+    and is retried after the quota is raised.
 - **Credentials** are ambient: workload identity on AKS, IRSA or EKS Pod Identity on EKS, the pod's service account on
   Kubernetes, and the instance or managed identity on VMs. No long-lived key is stored. Startup validation checks the
   permissions once, with a describe call, and logs what is missing.
@@ -178,6 +248,25 @@ orphans can be found.
 
    It waits for the share to be ready, mounts it, and runs `git init --bare` with the repository's configuration.
    The repository then becomes `ready`.
+
+   **Ownership of the share root.** A new Azure Files NFS share, and the export or subdirectory a PVC driver
+   creates, has a root owned by `root:root` with mode `0755`, so Stashyard (uid 65532) cannot write in it. The share
+   root is therefore made Stashyard's before `git init`:
+   - **Azure:** shares are created with `rootSquash: NoRootSquash`, because with root squash root cannot `chown`.
+     After the first mount, mountd (running as root) runs `chown 65532:65532` and `chmod 0750` on the root of a share
+     whose root is still `root:root` and empty, then writes the `.stashyard-repo` marker file.
+   - **PVCs:** the same, where the export allows it. Drivers that set ownership at creation (`mountPermissions`,
+     `uid`/`gid` parameters) are configured to do so, and mountd only checks.
+   - **EFS access points:** already owned by 65532 through `RootDirectory.CreationInfo` (`OwnerUid`, `OwnerGid`,
+     `Permissions: 0750`) and `PosixUser`, so mountd only checks.
+
+   A root that is neither empty nor marked with the expected repository id is never changed, and provisioning fails.
+
+   **`safe.directory`.** Git refuses to work in a repository whose owner differs from the current user unless it is
+   listed in `safe.directory`. Stashyard runs Git with `GIT_CONFIG_NOSYSTEM=1` and `HOME=/nonexistent`, so neither a
+   system nor a global config file exists to list it. So every invocation passes `-c safe.directory=<repository path>`.
+   With the ownership above this is normally unneeded, but it keeps Git working on a share whose owner is mapped
+   differently (`AllSquash`, a driver's own uid).
 3. Failures:
    - A quota error, a permission error, or an invalid configuration (`4xx` from the cloud) fails the job at once. The
      repository becomes `failed`, with the provider's message (secrets removed), shown in the portal and the API.
@@ -204,6 +293,10 @@ sees them through a shared directory.
   - On Kubernetes, a DaemonSet in the release's namespace, with `privileged: true`.
   - On VMs, a root systemd unit.
 
+  A privileged DaemonSet is an owner decision pending ([item 4](#owner-decisions-pending)). This record proposes it
+  because no unprivileged way to mount at run time exists. The alternative, rolling the pods, is under
+  [Alternatives considered](#alternatives-considered).
+
   It ships in its own image (`stashyard-mountd`), based on Debian slim, with `nfs-common`, the AZNFS helper (Azure
   encryption in transit) and `amazon-efs-utils` (EFS TLS and access points). It is not distroless, because these
   helpers need a shell and stunnel or efs-proxy. It is built from this repository, with the same Go code for its
@@ -214,14 +307,26 @@ sees them through a shared directory.
   the host, and nothing extra is needed.
 - **Mounts are made on demand and kept warm.**
   1. When a node first needs a repository, Stashyard asks mountd over a Unix socket in the shared directory:
-     `Mount(repo-id, source, options)`. The source comes from the database: the share's host and export, the EFS
-     file system and access point, or the PV's NFS source.
+     `Mount(repo-id)`.
+     - The request carries only the repository id, never a source, a path or mount options. A caller that reached
+       the socket (it is mode `0660`, group 65532) can therefore only ask for a configured repository's share,
+       mounted the configured way.
+     - mountd resolves the source itself, by repository id, from the provider:
+       - Azure: the ARM `GET` of the share named `sy-<cluster>-<repo-id>`, whose `hostName` and `mountName` must
+         belong to the configured subscription and resource group, or the configured storage account for classic
+         shares;
+       - EFS: `DescribeAccessPoints` on the configured file system, matching the tags;
+       - Kubernetes: the PVC `stashyard-git-<repo-id>` in the configured namespace, its bound PV, and the PV's
+         StorageClass, which must be the configured one.
+     - mountd has its own read-only credentials for these calls and caches the answer per repository.
+     - Mount options are fixed per provider (below) and are not configurable per request.
   2. mountd mounts it, checks that the mount point holds the repository's marker file (`.stashyard-repo`, containing
-     the repository id), and answers.
+     the repository id), and answers. Before the first `git init`, it sets the owner as described above.
   3. Mounts unused for `git.mount.idle` (30 minutes) are unmounted.
-  4. At most `git.mount.max` (2,000) are kept per node; beyond that, the least recently used idle mount goes first.
+  4. At most `git.mount.max` (2,000) are kept per node (lower for Azure, see [Risks](#risks)); beyond that, the least recently used idle mount goes first.
   5. When a repository is deleted, a `NOTIFY` tells every node to unmount it.
-  6. A mountd restart re-reads `/proc/self/mountinfo` and keeps existing mounts.
+  6. A mountd restart re-reads `/proc/self/mountinfo` and adopts existing mounts. For plain NFS mounts this is
+     enough. For TLS mounts it is not, as described under failure modes below.
 - **The PVC provider resolves the PV's NFS source.** Kubernetes has no API to mount a PVC into a running pod.
   mountd reads the bound PV and mounts its backend directly:
   - in-tree `nfs`;
@@ -242,8 +347,16 @@ sees them through a shared directory.
     `rsize=1048576`, `wsize=1048576`, `hard`, `timeo=600`, `retrans=2` and `noresvport`.
   - PVC sources: `vers=4.1,hard,timeo=600,retrans=2,noresvport`.
 
-  Every mount adds `lookupcache=positive` (see below). `hard` is required: `soft` mounts can turn a slow server into a
-  silently short write.
+  Every mount adds `lookupcache=positive` (see below) and `nosuid,nodev,noexec`: nothing on a share is ever run or
+  treated as a device. `hard` is required: `soft` mounts can turn a slow server into a silently short write.
+- **NFS has no user authentication.** Azure Files NFS shares authenticate no user. Network rules (private endpoint,
+  or `allowedSubnets`) are the only access control
+  ([NFS shares](https://learn.microsoft.com/en-us/azure/storage/files/files-nfs-protocol)), and the same holds for
+  NFS PVC sources. Any host on an allowed subnet can mount any share and write as any uid. The install docs therefore
+  require:
+  - a dedicated subnet for Stashyard nodes;
+  - shares reachable only from it;
+  - EFS access restricted by IAM (`iam` mount option) and security groups.
 - **Failure modes.**
   - **A mount fails** (network, permission, server). The request answers `503 Service Unavailable` with
     `Retry-After: 10` over HTTPS, or the SSH session exits with "repository temporarily unavailable on this node".
@@ -251,12 +364,32 @@ sees them through a shared directory.
     node's health. `stashyard_git_mount_failures_total{reason}` counts failures. An alert rule in the Helm chart fires
     when the same repository fails on every node for 5 minutes.
   - **A mount hangs** (a `hard` mount to a server that stopped answering). Processes touching it block in the kernel,
-    and no timeout frees them. So every Git process for a repository first does a `stat` of the marker file on a
-    separate goroutine with a 5-second deadline. If that fails, the repository is marked unavailable on the node for
-    60 seconds, and requests fail fast instead of piling up. Git processes already blocked stay blocked until the
-    server answers. The concurrency limit below bounds how many there can be.
-  - **mountd is down.** Existing mounts keep working, because mounts belong to the host kernel, not to mountd. New
-    mounts fail as above until it restarts.
+    and no timeout frees them.
+    - Before a request starts a Git process for a repository, the marker file is checked with a `stat`, on a
+      separate goroutine with a 5-second deadline.
+    - At most one such probe is in flight per repository. Concurrent requests wait for its result rather than
+      starting their own. A blocked `stat` holds an OS thread, and Go stops the process at 10,000 threads by default
+      (`debug.SetMaxThreads`).
+    - A probe still blocked after its deadline keeps its thread, but no second one is started for that repository
+      until it returns.
+    - If the probe fails or times out, the repository is marked unavailable on the node for 60 seconds, and requests
+      fail fast instead of piling up.
+    - Git processes already blocked stay blocked until the server answers. The concurrency limit below bounds how many
+      there can be.
+  - **mountd is down, plain NFS.** Existing plain NFS mounts keep working, because they belong to the host kernel,
+    not to mountd. New mounts fail as above until it restarts.
+  - **mountd is down, TLS mounts.** For a TLS mount, the kernel's NFS client talks to a local tunnel: efs-proxy or
+    stunnel for EFS, and AZNFS's stunnel with its `aznfswatchdogv4` for Azure. If those processes run inside the
+    mountd container and die with it, every TLS mount on the host hangs (`hard`) until a tunnel listens again.
+    Therefore:
+    - Tunnel state (configuration, ports and pid files) lives on a hostPath (`/var/run/stashyard-mountd/tunnels`), as
+      the EFS CSI driver keeps its state under `/var/run/efs`.
+    - On start, mountd's watchdog re-creates the tunnel for every TLS mount listed in `/proc/self/mountinfo`, on the
+      same local port, before it accepts requests. Mounts stall for the length of the restart, not longer.
+    - mountd's pod has a `PodDisruptionBudget`. Its update strategy is `OnDelete`, so a Helm upgrade does not restart
+      it on every node at once.
+    - Phases 2 and 4 test a mountd restart, and a mountd kill, with clones running on TLS and plain mounts (see
+      [Risks](#risks)).
   - **Pod Security.** The DaemonSet needs a namespace that allows `privileged`, and Stashyard pods need hostPath, which
     the Baseline Pod Security Standard forbids. The Helm chart labels its namespace for that and documents it (see
     [Risks](#risks)).
@@ -286,10 +419,53 @@ sees them through a shared directory.
 - `receive.fsckObjects=true`, `transfer.unpackLimit=1` (every push is kept as a pack, never exploded into many small
   NFS files), `core.logAllRefUpdates=true`, `gc.auto=0` (maintenance is scheduled, below) and
   `repack.writeBitmaps=true`.
-- `core.hooksPath` points at the hooks directory below. `receive.denyDeletes` and `receive.denyNonFastForwards` are
-  not set: branch protection is decided in the hooks, per branch.
+- `receive.denyDeletes` and `receive.denyNonFastForwards` are not set: branch protection is decided in the hooks, per
+  branch.
 - The ref backend stays `files`. Reftable (Git 2.45) would make updates to many refs atomic and cheaper, but it is
   newer on NFS. `git refs migrate` can switch later (see [Open questions](#open-questions)).
+
+**The repository's own config file is never trusted.** Anyone who can write to a share (an operator, a restored
+snapshot, another host on the subnet) can edit `<repo>/config`, and several Git settings run programs. So every Git
+invocation passes the security-relevant settings on the command line (`-c`), which overrides the file:
+
+- `core.hooksPath=<Stashyard's hooks directory>`;
+- `core.fsmonitor=false`, `core.sshCommand=` and `core.pager=cat`;
+- `uploadpack.packObjectsHook=` (Git honours this one only from protected config, but it is set anyway);
+- `uploadpack.allowAnySHA1InWant=false` and `uploadpack.allowFilter=true`;
+- `receive.procReceiveRefs=`, `credential.helper=`, `protocol.allow=never` and `protocol.file.allow=never`;
+- `safe.directory=<path>`;
+- `uploadpack.hideRefs=refs/stashyard`, `receive.hideRefs=refs/stashyard` and `receive.hideRefs=refs/pull-requests`
+  (below).
+
+The `fsync`, `gc.auto` and `transfer` settings above are passed the same way.
+
+- **The list is kept in one place** (`gitexec.SafeConfig`). A test asserts that a repository whose `config` sets
+  `core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `uploadpack.packObjectsHook`, `core.alternateRefsCommand`,
+  `diff.external` and a `filter.<driver>` runs none of them.
+- **Commands that could run a driver get extra flags.** Stashyard never runs diff or merge drivers, textconv or
+  filters: diffs and merges pass `--no-ext-diff` and `--no-textconv`.
+- **`.gitattributes` from repository content is ignored** for these. Phase 2b checks each Git command Stashyard runs
+  against this list.
+
+`GIT_CONFIG_PARAMETERS` would work too, but `-c` is visible in the process list and the audit of each invocation.
+
+**Reserved refs.**
+
+- `refs/pull-requests/*` is written only by Stashyard: the PR's source head. `refs/stashyard/*` is internal, holding
+  trial merges.
+- The `reference-transaction` hook, in its `prepared` state, refuses any client update to either namespace, whether
+  pushed over HTTPS or SSH or sent through the API.
+- `receive.hideRefs` hides both from pushes, so clients cannot see or update them. `uploadpack.hideRefs` hides
+  `refs/stashyard`, so fetches cannot see it, while `refs/pull-requests/<n>/from` stays fetchable for CI.
+
+**Tag protection.**
+
+- Tags cannot be moved (force-updated) by anyone, including admins over git. A tag is changed only by deleting and
+  recreating it, which needs `REPO_ADMIN` and is audited.
+- Deleting a tag needs `REPO_ADMIN`, or a branch-permission-style restriction exemption on `refs/tags/<pattern>`.
+- Creating tags needs `REPO_WRITE`.
+- `rules.yaml` can add `tags: [{match: "v*", protect: {delete: false}}]` entries to forbid even admin deletion of
+  release tags. Such an admin deletion then needs `rules.yaml` to change first.
 
 **The per-repository PostgreSQL lock.**
 
@@ -297,6 +473,16 @@ sees them through a shared directory.
   repo_id, 0)`. It is taken only on a writable server, with fencing, as described in [High availability](../ha.md).
   Pushes, merges, ref updates through the API, branch and tag deletion, and maintenance take it. Fetches, clones,
   diffs and reads never do.
+- **A separate connection pool for locks.** Each held lock occupies one database connection for as long as it is
+  held, so these connections come from their own pool, `git.lockPool.maxConns` (default 32 per node), not the request
+  pool.
+  - A push needs a lock connection only during its hook phase, not while its pack uploads, so 500 SSH sessions do not
+    need 500 connections.
+  - When the pool is exhausted, a push waits for a connection within the same `git.lockTimeout`, then is refused as
+    busy.
+  - Startup validation checks that nodes × (`database.maxConns` + `git.lockPool.maxConns` + the listener) stays under
+    the server's `max_connections`, using the node count from the `nodes` table, and warns when it does not. The HA
+    docs give the sizing rule.
 - **Pushes** take it at the start of the hook phase, not for the whole push:
   1. `git receive-pack` receives the pack into its quarantine directory (`GIT_QUARANTINE_PATH`) without the lock.
      A slow upload never blocks others.
@@ -310,6 +496,12 @@ sees them through a shared directory.
   6. In its `committed` state it records the ref changes in PostgreSQL (`git_ref_changes`), together with the
      webhook outbox rows and the audit entry, in one transaction.
   7. The lock is released when `receive-pack` exits.
+  8. **receive-pack cannot outlive Stashyard.** If the Stashyard process crashes, its database session ends and the
+     lock is freed. A `receive-pack` left running could then update refs with no lock held.
+     - Every Git child is started with `SysProcAttr.Pdeathsig = SIGKILL` (Linux), so it dies with its parent. The
+       hook's callback fails once the parent is gone, so a push in its hook phase is refused.
+     - On VMs, the systemd unit uses `KillMode=control-group`, so a restart kills every child.
+     - In containers, the pod's death kills them anyway.
 - **Merges and API ref updates** run under the lock from start to end. They run `git update-ref` with the expected
   old value, so Git itself refuses a stale update.
 - **Git's lockfiles remain the last line of defence.** If a node lost its lock (its database session ended) while
@@ -320,9 +512,13 @@ sees them through a shared directory.
   - maintenance excluded while a push runs.
 - **Stale lockfiles.** A node that dies during a ref update leaves a `.lock` file behind, and every later push fails
   on it. Each locked operation sets `git_repositories.dirty_since` before touching the repository and clears it after.
-  A lock holder that finds `dirty_since` set, from a session that no longer exists, removes `*.lock` files under
-  `refs/`, `packed-refs.lock` and `config.lock` that are older than the previous holder's start, then clears the flag.
-  This is safe because no one else may write while the lock is held.
+  A lock holder that finds `dirty_since` set, from a session that no longer exists, removes **every** `*.lock` file
+  under `refs/`, plus `packed-refs.lock`, `config.lock` and `shallow.lock`, then clears the flag.
+  - It does not compare modification times: NFS timestamps come from the server and the writing client, and clock
+    skew between nodes would make an age test unreliable.
+  - Removing them all is safe because the exclusive repository lock is held, and Git processes of the previous
+    holder are dead (`Pdeathsig`, above).
+  - The removed files are logged.
 - **Drift.** If the database transaction in the `committed` state fails after Git has already moved the refs, the
   ref changes stay in Git, which is the truth for refs. `git.refs.reconcile` (after every locked operation that failed
   to record, and hourly) compares the repository's refs with the last recorded state. It writes the missing
@@ -375,8 +571,8 @@ sees them through a shared directory.
   the network. zlib is linked statically. Since Git 2.55 the build uses Rust by default; the build stage installs a
   pinned Rust toolchain rather than setting `NO_RUST`, because Git 3.0 makes Rust mandatory
   ([INSTALL](https://github.com/git/git/blob/master/INSTALL)).
-- **The base image changes** from `distroless/static-debian12` to `gcr.io/distroless/base-nossl-debian13:nonroot`,
-  which adds glibc; distroless now publishes only Debian 13 variants
+- **The base image is an owner decision pending** ([item 5](#owner-decisions-pending)). This record proposes changing
+  from `distroless/static-debian12` to `gcr.io/distroless/base-nossl-debian13:nonroot`, which adds glibc; distroless now publishes only Debian 13 variants
   ([distroless](https://github.com/GoogleContainerTools/distroless/blob/main/README.md)). Stashyard itself stays a static `CGO_ENABLED=0` binary. Only `git` (with its builtins `upload-pack`,
   `receive-pack`, `pack-objects`, `merge-tree`, `replay` and so on) is copied. Its `libexec/git-core` is reduced to the
   builtins it needs, without any shell scripts. Git invokes a shell only for aliases, shell-style hooks and configured
@@ -415,8 +611,14 @@ sees them through a shared directory.
     `ssh_keys`.
   - Only `exec` requests for `git-upload-pack '<path>'`, `git-receive-pack '<path>'` and `git-upload-archive` are
     accepted. No shell, no port forwarding, no agent forwarding.
-  - Accepted key types: Ed25519, ECDSA (P-256, P-384, P-521) and RSA of at least 3072 bits, signed with `rsa-sha2-256`
-    or `rsa-sha2-512` (not `ssh-rsa`/SHA-1). `x/crypto/ssh` supports all of these as host key algorithms too.
+  - Accepted key types: Ed25519, ECDSA (P-256, P-384, P-521) and RSA of at least 2048 bits, signed with
+    `rsa-sha2-256` or `rsa-sha2-512` (never `ssh-rsa`/SHA-1). `x/crypto/ssh` supports all of these as host key
+    algorithms too.
+    - **2048-bit RSA is allowed**, so that the many 2048-bit keys a Bitbucket import brings keep working. The
+      signature algorithm, not the key size, was the broken part of `ssh-rsa`.
+    - New 2048-bit RSA keys added through the portal or the API get a warning recommending Ed25519.
+    - `git.ssh.minRSABits` (default 2048) can raise the floor. Keys below it are refused at upload, and the importer
+      lists the ones it skipped in its report.
 - **OpenSSH is rejected.** It would need `sshd`, root for privilege separation, an `AuthorizedKeysCommand` helper and
   a shell. None of these fits the image, and each would duplicate authentication.
 - **Host keys are shared by every node.** At first start, under an advisory lock, one node generates an Ed25519 key, an
@@ -502,10 +704,25 @@ sees them through a shared directory.
 
   `GET .../merge` returns every vetoing check with a message, Bitbucket's `vetoes`.
 - **Merge strategies.** Each repository has an allowed set and a default among `merge-commit` (`--no-ff`), `squash`,
-  `ff-only` and `rebase-merge`. Bitbucket's strategy ids (`no-ff`, `squash`, `ff-only`, `rebase-no-ff`, `rebase-ff-only`,
-  `squash-ff-only`, `ff`) map onto them, and the unmapped ones answer `400` naming the supported set. The merge commit
-  message has a Bitbucket-like default template and can be overridden per merge. The merge is done as described under
-  [How Git is run](#how-git-is-run), then the target ref is updated with its expected old value under the lock.
+  `ff-only` and `rebase-merge` (rebase onto the target, then fast-forward). Bitbucket's strategy ids map as follows,
+  in the REST API (`settings/pull-requests`, and `strategyId` on merge) and in the importer:
+
+  | Bitbucket id | Bitbucket meaning | REST API | Importer |
+  | --- | --- | --- | --- |
+  | `no-ff` | always a merge commit | `merge-commit` | `merge-commit` |
+  | `ff` | fast-forward if possible, otherwise a merge commit | `400` | `merge-commit`, reported |
+  | `ff-only` | fast-forward only | `ff-only` | `ff-only` |
+  | `squash` | one squashed commit | `squash` | `squash` |
+  | `squash-ff-only` | squash, only if the target has not moved | `400` | `squash`, reported |
+  | `rebase-ff-only` | rebase, then fast-forward | `rebase-merge` | `rebase-merge` |
+  | `rebase-no-ff` | rebase, then a merge commit | `400` | `rebase-merge`, reported |
+
+  - A `400` names the supported ids. The importer never fails a repository on an unmapped id: it uses the mapping
+    above and lists each repository and id in its report. If the repository's default was unmapped, the mapped
+    strategy becomes its default.
+  - The merge commit message has a Bitbucket-like default template and can be overridden per merge.
+  - The merge is done as described under [How Git is run](#how-git-is-run), then the target ref is updated with its
+    expected old value under the lock.
 - **Branch protection.**
   - The default branch (`main` unless set otherwise) is protected from creation:
     - no force-push;
@@ -524,10 +741,13 @@ sees them through a shared directory.
 
 **Where and when it applies.**
 
-- The file is read from the **target branch's** head at evaluation time, never from the pull request's source. A
-  pull request cannot loosen the rules it is checked against.
-- DevSensei reads its file from the default branch. Stashyard reads the target branch, so a release branch can carry
-  its own rules. When the target branch has no file, the default branch's file applies.
+- **The file is never read from the pull request's source branch**, so a pull request cannot loosen the rules it is
+  checked against. That part is settled.
+- **Which branch it is read from is an owner decision pending** ([item 7](#owner-decisions-pending)):
+  - DevSensei reads its file from the default branch. That is simpler, and imported `devsensei.yaml` setups keep
+    their behaviour.
+  - This record proposes the **target branch's** head at evaluation time, falling back to the default branch's file
+    when the target has none, so a release branch can carry its own rules.
 - Parsed results are cached per blob id (`git_rules_cache`).
 - A file that does not parse or validate blocks merges into that branch, with the validation errors as the veto
   message, as DevSensei does for an invalid file. The push that introduces it is not refused, because refusing would
@@ -579,6 +799,10 @@ defaultReviewers:
     pick: {random: 1}            # optional: all (default), random: n
   - target: "*"
     reviewers: codeOwners        # add the owners of the changed paths
+
+tags:
+  - match: "v*"
+    protect: {delete: false}    # not even admins delete release tags; tags never move (above)
 
 bots:
   approvalsCount: false          # bot approvals never count toward minApprovals
@@ -651,15 +875,17 @@ The importer maps:
 - Served at the server root under `/rest/`, so clients configured with `https://<host>` work unchanged.
 - `1.0` and `latest` are both accepted, as Bitbucket accepts both.
 - JSON shapes, paging (`start`, `limit` up to 1,000, `size`, `isLastPage`, `nextPageStart`, `values`) and the error
-  shape (`{"errors":[{"context","message","exceptionName"}]}`) follow Bitbucket 11.0's OpenAPI description,
-  `https://dac-static.atlassian.com/server/bitbucket/11.0.swagger.v3.json`, read for this record.
+  shape (`{"errors":[{"context","message","exceptionName"}]}`) follow the OpenAPI description of the emulated
+  Bitbucket version, which is an owner decision pending ([item 8](#owner-decisions-pending)). This record was checked
+  against 11.0's, `https://dac-static.atlassian.com/server/bitbucket/11.0.swagger.v3.json`; whether 9.4's or 10.2's
+  differ for these endpoints is checked once the version is chosen.
 
 **The v1 endpoint list.** In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is
 `{P}/repos/{repositorySlug}`.
 
 | Area | Endpoints |
 | --- | --- |
-| System | `GET /rest/api/1.0/application-properties` (reports `version` from `git.bitbucket.version`, default `9.4.0`, and `displayName: "Stashyard"`) |
+| System | `GET /rest/api/1.0/application-properties` (reports `version` from `git.bitbucket.version`, whose default waits on [item 8](#owner-decisions-pending), and `displayName: "Stashyard"`) |
 | Projects | `GET`/`POST /rest/api/1.0/projects`; `GET`/`PUT`/`DELETE {P}` |
 | Project permissions | `GET`/`PUT`/`DELETE {P}/permissions/users` and `{P}/permissions/groups` (`?name=&permission=`) |
 | Repositories | `GET /rest/api/1.0/repos` (search); `GET`/`POST {P}/repos`; `GET`/`PUT`/`DELETE {R}` |
@@ -699,8 +925,8 @@ applies, as above.
 
 **Compatibility test plan.**
 
-- **Contract tests.** Golden JSON for every v1 endpoint and its errors, written by hand from the 11.0 OpenAPI
-  description with placeholder data only (`example.org`, `ENG/example-repo`, `owner@example.com`), as ADR 0020 did.
+- **Contract tests.** Golden JSON for every v1 endpoint and its errors, written by hand from the OpenAPI
+  description of the version `git.bitbucket.version` names, with placeholder data only (`example.org`, `ENG/example-repo`, `owner@example.com`), as ADR 0020 did.
   No captures from a real Bitbucket are used.
 - **Real clients in CI**, against the two-node compose stack, at pinned versions with recorded checksums:
   - `atlassian-python-api` (its `Bitbucket` class): projects, repositories, branches, pull requests, comments, tasks,
@@ -749,7 +975,7 @@ applies, as above.
   - The SDK does not check `Origin` by default. Stashyard wraps the handler with `net/http`'s cross-origin protection
     and refuses browser origins other than `server.publicURL`.
   - Request bodies are capped at 4 MiB. A per-principal rate limit (`mcp.rate`, 20/s, burst 40) answers `429`.
-- **Authentication.** An API key as `Authorization: Bearer sy_...`, checked by a custom `auth.TokenVerifier`.
+- **Authentication is an owner decision pending** ([item 6](#owner-decisions-pending)). Proposed: an API key as `Authorization: Bearer sy_...`, checked by a custom `auth.TokenVerifier`.
   Authorization is optional in the spec, and every client named below sends a static bearer header. Stashyard also
   serves RFC 9728 protected-resource metadata, pointing at no authorization server, so clients that look for OAuth
   get a clear answer. OAuth, with Stashyard's SSO as the authorization server, is an [open question](#open-questions).
@@ -861,24 +1087,32 @@ CREATE TABLE git_shares (
     repository_id bigint PRIMARY KEY REFERENCES git_repositories (id) ON DELETE RESTRICT,
     provider text NOT NULL CHECK (provider IN ('azure', 'efs', 'pvc')),
     external_id text NOT NULL UNIQUE,                -- ARM id, access point ARN, namespace/PVC name
-    mount_source jsonb NOT NULL,                     -- host, export, options; resolved PV source
+    resolved_source jsonb NOT NULL DEFAULT '{}',     -- for display and diagnostics only; mountd resolves its own
     provisioned_bytes bigint, state text NOT NULL, last_error text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE git_permissions (                       -- project and repository grants, Bitbucket levels
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id bigint REFERENCES git_projects (id) ON DELETE CASCADE,
     repository_id bigint REFERENCES git_repositories (id) ON DELETE CASCADE,
     user_id bigint REFERENCES users (id) ON DELETE CASCADE,
     group_id bigint REFERENCES groups (id) ON DELETE CASCADE,
     level text NOT NULL CHECK (level IN ('PROJECT_READ', 'PROJECT_WRITE', 'PROJECT_ADMIN',
                                          'REPO_READ', 'REPO_WRITE', 'REPO_ADMIN', 'PROJECT_CREATE')),
-    CHECK ((user_id IS NULL) <> (group_id IS NULL))  -- plus: exactly one scope, level matching the scope
+    CHECK ((user_id IS NULL) <> (group_id IS NULL)),
+    CHECK (CASE WHEN level = 'PROJECT_CREATE' THEN project_id IS NULL AND repository_id IS NULL
+                WHEN level LIKE 'PROJECT_%' THEN project_id IS NOT NULL AND repository_id IS NULL
+                ELSE repository_id IS NOT NULL AND project_id IS NULL END)
 );
+-- One grant per principal and object: granting again replaces the level (Bitbucket's PUT semantics).
+CREATE UNIQUE INDEX git_permissions_unique ON git_permissions (
+    COALESCE(project_id, 0), COALESCE(repository_id, 0), COALESCE(user_id, 0), COALESCE(group_id, 0),
+    (level = 'PROJECT_CREATE'));
 CREATE TABLE ssh_keys (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     label text NOT NULL DEFAULT '', public_key text NOT NULL,
-    fingerprint text NOT NULL UNIQUE,                -- SHA256:...
+    fingerprint text NOT NULL UNIQUE,                -- SHA256:...; one key identifies exactly one principal
     created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz
 );
 CREATE TABLE ssh_host_keys (algorithm text PRIMARY KEY, public_key text NOT NULL,
@@ -923,7 +1157,9 @@ CREATE TABLE pull_request_comments (                 -- comments, replies and ta
     parent_id bigint REFERENCES pull_request_comments (id) ON DELETE CASCADE,
     author_id bigint NOT NULL REFERENCES users (id), text text NOT NULL CHECK (length(text) <= 32768),
     severity text NOT NULL DEFAULT 'NORMAL' CHECK (severity IN ('NORMAL', 'BLOCKER')),
-    state text NOT NULL DEFAULT 'OPEN' CHECK (state IN ('OPEN', 'RESOLVED', 'PENDING')),  -- PENDING: draft review
+    task_state text CHECK (task_state IN ('OPEN', 'RESOLVED')),      -- tasks only: BLOCKER comments
+    published boolean NOT NULL DEFAULT true,         -- false while part of the author's unsubmitted draft review
+    CHECK ((severity = 'BLOCKER') = (task_state IS NOT NULL)),
     anchor jsonb,                                    -- path, srcPath, line, lineType, fileType, fromHash, toHash, diffType
     thread_resolved boolean NOT NULL DEFAULT false, version int NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, deleted_at timestamptz
@@ -980,12 +1216,30 @@ Bitbucket's paging until `isLastPage`.
 | Users and groups | `GET /rest/api/1.0/admin/users`, `/admin/groups`, `/admin/groups/more-members` (system admin), or `/rest/api/1.0/users` | By username, then by e-mail, onto existing Stashyard users, which come from SSO, LDAP or SCIM. Unmatched users become disabled placeholder users (`source = 'import:bitbucket'`, external id = Bitbucket user id), so authorship is kept. An admin can merge a placeholder into a real user later. Groups map by name onto Stashyard groups, created if missing, with members only where users matched |
 | Projects | `GET /rest/api/1.0/projects`; `{P}/permissions/users` and `/groups` | Same key, name and description; grants as is |
 | Repositories | `GET {P}/repos`; `{R}`; `{R}/permissions/users` and `/groups`; `{R}/settings/pull-requests`; `/rest/default-reviewers/1.0/.../conditions`; `/rest/branch-permissions/2.0/.../restrictions`; `/rest/required-builds/1.0/.../conditions`; `{R}/webhooks` | Same slug; settings, restrictions, conditions and webhooks to their tables. Webhook secrets cannot be read and must be re-entered; the report lists them |
-| Content | `git clone --mirror` over HTTPS with the token (`refs/heads/*`, `refs/tags/*`, `refs/pull-requests/*`), then a push into the new repository through Stashyard's internal path, with no hooks and no checks | Objects and refs byte for byte. Commit ids do not change, so comment anchors and build statuses stay valid |
+| Content | `git clone --mirror` over HTTPS with the token (`refs/heads/*`, `refs/tags/*`, `refs/pull-requests/*`), then a push into the new repository through Stashyard's internal path, with no hooks and no checks | Objects and refs byte for byte; commit ids do not change. Bitbucket keeps `refs/pull-requests/<n>/from` only while a pull request is open, so the commits of declined pull requests whose branch was deleted, and the earlier commits of rebased or force-pushed pull requests, may be missing. Comments anchored to missing commits are imported with their anchor kept but shown as outdated without a diff, and the report lists every pull request and comment affected |
 | Pull requests | `GET {R}/pull-requests?state=ALL&order=OLDEST`; per pull request `/activities`, `/blocker-comments`, `/participants` | Same numbers, states, refs, authors, timestamps (Bitbucket's millisecond epochs), reviewers and statuses with reviewed commit, comments with threads and anchors, tasks, and merge and decline activities. `next_pr_number` continues after the highest |
 | Build statuses | `GET /rest/build-status/1.0/commits/{id}` for the heads of open pull requests and each branch head | Copied |
-| Keys | `GET /rest/ssh/1.0/keys?user=` (admin); `/rest/keys/1.0/projects/{p}/repos/{r}/ssh` | User keys onto the matched users. Repository access keys onto a read-only or write service account per repository, with the key |
+| Keys | `GET /rest/ssh/1.0/keys?user=` (admin); `/rest/keys/1.0/projects/{p}[/repos/{r}]/ssh` | See the key rules below |
 | Rules | `GET {R}/raw/devsensei.yaml?at=<default branch>` | Converted as above, proposed as a pull request |
 
+- **SSH keys.** `ssh_keys.fingerprint` is unique, because a key must identify exactly one principal. So:
+  - **User keys** go onto the matched user. A user key of a placeholder user is imported, disabled, with that user.
+  - **An access key** (a key granted on projects or repositories, not owned by a user) becomes one service account per
+    distinct key, named `bb-key-<fingerprint prefix>`, not one per repository. That account gets every grant the key
+    had: `REPO_READ` or `REPO_WRITE` per repository, `PROJECT_READ` or `PROJECT_WRITE` per project. A key used on 40
+    repositories is one account with 40 grants.
+  - **A key that is both a user's key and an access key** stays the user's key. The access grants are not given to
+    the user, because that would widen a person's rights. They are listed in the report, so an admin can create a new
+    deploy key.
+  - **A key below `git.ssh.minRSABits`**, or of a type not accepted, is skipped and reported.
+- **Talking to the source safely.**
+  - The source URL is the admin's, so a private address is allowed for it. Every request, redirect and link the
+    importer follows must stay on that scheme, host and port. Anything else, such as a redirect or a clone link
+    pointing elsewhere, is refused through the existing SSRF guard (`remote.CheckRedirectHop` and
+    `remote.CheckPublicHost`, `internal/remote/hosts.go`), so a Bitbucket answer cannot point the importer at
+    another internal service.
+  - `429` and `503` answers are honoured: the importer waits for `Retry-After` (capped at 5 minutes), or backs off
+    exponentially from 1 s, and limits itself to `git.import.rate` (default 10 requests/s) per run.
 - **Cutover.** A run can be repeated. Later runs import only what changed since the cursor: pull requests by
   `updatedDate`, refs by comparing them. The documented cutover is:
   1. run once;
@@ -1018,7 +1272,7 @@ git:
   maintenance: {window: "", packGrace: 1h}
   export: {repository: "", schedule: weekly}
   deleteGrace: 168h
-  bitbucket: {version: "9.4.0"}  # reported by application-properties
+  bitbucket: {version: ""}      # owner decision pending; reported by application-properties
 mcp:
   enabled: false                 # STASHYARD_MCP_ENABLED
   rate: {perSecond: 20, burst: 40}
@@ -1050,18 +1304,21 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
      - a node killed during a push (no corruption, the stale lock recovered);
      - maintenance during clones on the other node (no `ESTALE` failures), and `git fsck` clean after every test;
      - a mount failure (`503`) and a hung NFS server (fast failure);
+     - a mountd restart and a mountd kill with clones running, which resume once mountd is back;
      - quota refusal;
      - the performance budget measured and recorded;
      - an `ls -l` of the image proving no shell.
 3. **SSH (M).** The server, host keys, user keys, the PROXY protocol, and the Helm Service.
-   - Tests: OpenSSH clients clone and push through both nodes and see one host key; key types refused (RSA 2048,
-     `ssh-rsa`); `exec` requests other than git refused; a disabled user's key refused at once; graceful drain.
+   - Tests: OpenSSH clients clone and push through both nodes and see one host key; key types refused (RSA below
+     `git.ssh.minRSABits`, `ssh-rsa` signatures), and 2048-bit RSA accepted with `rsa-sha2-256`; `exec` requests other than git refused; a disabled user's key refused at once; graceful drain.
 4. **Azure Files and EFS providers, and backups (L).** Both cloud providers, snapshots, bundle exports, and
    `admin git restore`.
    - Tests:
      - `test/live` jobs gated on credentials, like `internal/azuretest`: create, resize, snapshot and delete; least
        privilege checked by running with exactly the documented role and policy;
      - mounts on two VMs or nodes;
+     - a mountd restart and a mountd kill on a node with clones running over TLS mounts (EFS and AZNFS), which resume
+       without errors;
      - a reconcile test with an orphan share;
      - in CI with PVCs: a bundle exported and restored, and the restored repository's refs and pull requests compared.
 5. **Pull requests (XL, split into 5a API and 5b portal).**
@@ -1098,10 +1355,12 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 9. **Bitbucket importer, and the gates on (L).** The importer and its report, then `git.enabled` and `mcp.enabled`
    documented as ready.
    - Tests:
-     - a fixture Bitbucket API served by a Go test server, built from the 11.0 OpenAPI shapes with placeholder data:
+     - a fixture Bitbucket API served by a Go test server, built from the same OpenAPI shapes with placeholder data:
        paging, archived repositories, placeholder users, a re-run importing only changes;
      - a `devsensei.yaml` pull request opened by the importer;
-     - commit ids, comment anchors and build statuses preserved;
+     - commit ids and build statuses preserved, and comments on commits that Bitbucket no longer holds reported;
+     - access keys shared across repositories, and a key that is also a user key, imported as described;
+     - redirects off the source host refused, and `429` with `Retry-After` honoured;
      - a manual run against a Bitbucket DC evaluation instance before the release, with only the report kept, no
        captured data.
 
@@ -1110,8 +1369,10 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
 - Stashyard becomes a Git host. Its image gains a git binary and glibc. Its install gains a privileged mount helper on
   every host, a second load-balancer port, and cloud permissions to create storage. Installs that do not enable Git
   keep none of that: the helper, the port and the permissions are only needed with `git.enabled`.
-- Every repository is a separate cloud resource, with its own quota and bill, which is the owner's aim (decision 1).
-  Cost and resource quotas grow with the number of repositories, not with their size.
+- With Azure standalone shares, every repository is a separate cloud resource with its own quota and bill, which is
+  the owner's aim (decision 1); cost and resource quotas grow with the number of repositories, not with their size.
+  That does not hold for EFS access points or nfs.csi PVCs, which are directories of a shared volume with no quota of
+  their own (see [Owner decisions pending](#owner-decisions-pending), items 1 and 2).
 - Correctness rests on three layers:
   - NFSv4.1's atomic create and rename, with `lookupcache=positive`;
   - Git's lockfiles and expected old values;
@@ -1155,11 +1416,20 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
   wrapped behind the provider interface.
 - **Bitbucket compatibility is a moving target.** Atlassian changes endpoints between major versions: `blocker-comments`
   replaced tasks (removed in 9.0), `default-branch` replaced `branches/default`, and the build-status API moved into
-  `/rest/api` in 7.14. Clients probe `application-properties`. Stashyard reports 9.4.0 by default (a long-term
-  support release that has every endpoint above; the current release is 11.0 and the current LTS 10.2), which can be
-  configured. Bitbucket Data Center itself is exempt from Atlassian's Data Center end of life of 28 March 2029 and
+  `/rest/api` in 7.14. Clients probe `application-properties`. Which version Stashyard reports is an owner decision
+  pending ([item 8](#owner-decisions-pending)): 9.4 has every endpoint above, the current LTS is 10.2 and the current
+  release 11.0. Bitbucket Data Center itself is exempt from Atlassian's Data Center end of life of 28 March 2029 and
   continues under a hybrid licence ([Data Center end of life](https://www.atlassian.com/licensing/data-center-end-of-life)),
   so the target keeps moving.
+- **mountd restarts and TLS tunnel death.** NFS mounts are `hard`. If mountd, or a TLS tunnel it runs (efs-proxy,
+  stunnel for AZNFS), dies, every git process on those mounts blocks until the tunnel is back. The watchdog, the
+  hostPath tunnel state and the `OnDelete` update strategy under [Mounting on every node](#mounting-on-every-node)
+  limit this to the length of a restart; phases 2 and 4 test a restart and a kill.
+- **Azure scale per node.** Up to `git.mount.max` (2,000) mounts per node, each with `nconnect=4` and a stunnel process
+  for TLS, may exceed what a node can hold in connections and processes. The Azure provider therefore has a lower
+  default `git.mount.max`, set from measurements in phase 4.
+- **Repack doubles usage.** A full repack briefly needs about twice the repository's size. Maintenance is skipped
+  when free space is short (see Quota), so a repository near its quota may go unrepacked until it is resized.
 - **MCP churn.** The 2026-07-28 revision was a breaking redesign. The SDK absorbs it, but clients in the field still
   speak 2025-11-25, so both stay tested.
 - **Bot approvals.** Bots that approve pull requests are an obvious path around review. The defaults are strict
@@ -1238,3 +1508,17 @@ for a later phase. Each is settled in the phase named.
     was not read in full.
 12. **Calling CSI `NodePublishVolume` from mountd**, to support PVCs on drivers that are not NFS-backed (after v1).
 13. **OAuth for MCP** with Stashyard's SSO as the authorization server (future work).
+14. **Version facts not re-checked at the latest review** (before the phase that needs each). The design does not
+    depend on any of them being exact:
+    - MCP 2026-07-28 being stateless with `server/discover`, and go-sdk v1.9.1's `Stateless: true` option. If either is
+      wrong, the server runs the SDK in its stateless mode on 2025-11-25, which the tools already support (phase 1).
+    - The `Microsoft.FileShares` api-version 2026-09-01 (phase 4).
+    - Git 2.56.1 as the current release, and Rust being on by default since 2.55 (phase 2b).
+    - `git replay --ref-action` for rebase-and-merge; if absent, `git replay` output is applied with
+      `git update-ref --stdin` (phase 5).
+    - distroless publishing only Debian 13 variants (phase 2b).
+15. **Facts introduced in review and not verified** (phase 2a):
+    - that the EFS CSI driver keeps its tunnel state under `/var/run/efs`, which mountd's hostPath copies;
+    - Go's default limit of 10,000 OS threads (`debug.SetMaxThreads`), which bounds hung-mount probes;
+    - that Git honours `uploadpack.packObjectsHook` only from protected configuration, so the `-c` override is
+      belt and braces.
