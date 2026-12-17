@@ -207,7 +207,7 @@ func (h *Handler) aqlSearch(w http.ResponseWriter, r *http.Request, _ string) {
 	defer cancel()
 	err = h.opts.Services.Artifacts.ReadOnly(ctx, timeout, func(st *artifact.Store) error {
 		var err error
-		if items, more, cut, err = h.scan(ctx, st, p, q, scope, q.Offset, limit); err != nil {
+		if items, more, cut, err = h.scan(ctx, st, p, q, scope, q.Offset, limit, nil); err != nil {
 			return err
 		}
 		if q.Properties && len(items) > 0 {
@@ -353,16 +353,17 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 
 // scan reads the files the query selects that the caller may see, skipping the first offset of them, and returns
 // up to limit of them, with more reporting whether there were others past them, and cut whether the scan stopped at
-// its bound (see scanWindow) before it knew.
+// its bound (see scanWindow) before it knew. keep, if not nil, drops the rows whose path it rejects, as rows the caller
+// may not see are dropped.
 func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principal, q *aql.Query, s *searchScope,
-	offset, limit int) (items []artifact.Item, more, cut bool, err error) {
+	offset, limit int, keep func(path string) bool) (items []artifact.Item, more, cut bool, err error) {
 	ids := s.ids()
 	if len(ids) == 0 {
 		return nil, false, false, nil
 	}
 	cond, args := aql.Compile(q, 3, "$1")
 	iq := artifact.ItemQuery{Repos: ids, Cond: cond, Args: args, Order: aql.SortExprs(q), Desc: q.Desc}
-	page1, budget := scanWindow(len(iq.Order) > 0, s.allVisible(), offset, limit)
+	page1, budget := scanWindow(len(iq.Order) > 0, s.allVisible() && keep == nil, offset, limit)
 	seen, scanned := 0, 0
 	for {
 		iq.Limit = min(page1, budget-scanned)
@@ -373,6 +374,9 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 		for _, it := range page {
 			scanned++
 			iq.After = it.Key
+			if keep != nil && !keep(it.Path) {
+				continue
+			}
 			if !s.everywhere[it.RepositoryID] {
 				ok, err := h.visible(ctx, p, s.repos[it.RepositoryID], it.Path)
 				if err != nil {

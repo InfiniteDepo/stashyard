@@ -13,7 +13,8 @@
 //   - files (/artifactory/<key>/<path>) are served, deployed and deleted through the formats' own handlers
 //     (content.go);
 //   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
-//   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql).
+//   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql), and so do the quick searches
+//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan.
 package artifactory
 
 import (
@@ -116,7 +117,11 @@ var routes = map[string]endpoint{
 	"/api/repositories/":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).getRepository},
 	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
 		(*Handler).storage},
-	"/api/search/aql": {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/search/aql":      {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/search/artifact": {[]string{http.MethodGet, http.MethodHead}, (*Handler).artifactSearch},
+	"/api/search/gavc":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).gavcSearch},
+	"/api/search/prop":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).propSearch},
+	"/api/search/checksum": {[]string{http.MethodGet, http.MethodHead}, (*Handler).checksumSearch},
 }
 
 // ServeHTTP implements http.Handler.
@@ -139,8 +144,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 			h.file(w, r, p) // /<key>/<path>: files
 			return
 		}
-		// Everything under api/ not served yet (the quick searches) and everything never served: the same answer
-		// whatever the path names, so it tells nothing about repositories.
+		// Everything under api/ not served: the same answer whatever the path names, so it tells nothing about
+		// repositories.
 		h.fail(w, errNotFound)
 		return
 	}

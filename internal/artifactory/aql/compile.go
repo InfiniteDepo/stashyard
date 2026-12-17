@@ -38,6 +38,10 @@ var columns = map[string]string{
 	"original_md5":  "coalesce(b.md5, '')",
 }
 
+// checksumColumns are the blobs columns of the checksum fields, which an $eq looks up by index.
+var checksumColumns = map[string]string{"actual_sha1": "sha1", "original_sha1": "sha1", "actual_md5": "md5",
+	"original_md5": "md5"}
+
 // sortColumns are the SQL expressions .sort orders by. Text sorts in byte order (COLLATE "C"), as paths are kept.
 var sortColumns = map[string]string{
 	"repo":        repoKeySQL + ` COLLATE "C"`,
@@ -249,6 +253,12 @@ func (c *compiler) leaf(n *Node) {
 		c.b.WriteString(c.param(TypeHolds(n)) + "::boolean")
 	case n.Field == "sha256" && (n.Op == OpEq || n.Op == OpNe):
 		c.b.WriteString("a.blob_digest " + cmp + " " + c.param("sha256:"+n.Value.(string)))
+	case checksumColumns[n.Field] != "" && n.Op == OpEq && n.Value != "":
+		// The blobs with that checksum first (blobs_sha1, blobs_md5), then their files in the readable repositories
+		// (artifacts_blob_digest_repository): never every file's blob. An empty value keeps the general form, which
+		// matches the files whose checksum is not known yet.
+		c.b.WriteString("a.blob_digest IN (SELECT digest FROM blobs WHERE " + checksumColumns[n.Field] + " = " +
+			c.param(n.Value) + ")")
 	default:
 		c.b.WriteString(columns[n.Field] + " " + cmp + " " + c.param(value))
 	}

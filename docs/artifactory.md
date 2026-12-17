@@ -10,8 +10,8 @@ Stashyard can answer part of JFrog Artifactory's REST API under `/artifactory/`,
 The subset is being rolled out in steps ([ADR 0020](adr/0020-artifactory-api.md)). **Today it covers connecting
 (`jf c add`, `jf rt ping`), listing repositories, deploying, downloading and deleting files (`jf rt upload`, and
 plain `GET`, `PUT` and `DELETE` from scripts), the storage API (file and folder info, listings, and reading,
-setting and deleting properties), and AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
-and `jf rt delete-props` work. The quick searches (artifact, GAVC, property and checksum) are planned.**
+setting and deleting properties), AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
+and `jf rt delete-props` work, and the artifact, GAVC, property and checksum searches.**
 This page lists exactly what answers now and keeps that list current as each step ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
@@ -123,6 +123,10 @@ repository it may not read, or outside the paths it may) answer exactly as for a
 | `GET /artifactory/api/storage/<key>/<path>?properties[=k1,k2]` | A file's properties, each value as a one-element array; `404` when it has none of them. |
 | `PUT /artifactory/api/storage/<key>/<path>?properties=k=v;k2=v2[&recursive=0\|1]`, `DELETE ...?properties=k1,k2` | Sets or deletes properties of a file, or of every file under a folder; one value per key; `204`. |
 | `POST /artifactory/api/search/aql` | `items.find(...)` over the files the caller can read, with `.include`, `.sort`, `.offset` and `.limit`. Signed-in callers only. See [AQL](#aql). |
+| `GET`/`HEAD /artifactory/api/search/artifact?name=[&repos=]` | Files by name. See [Quick searches](#quick-searches). |
+| `GET`/`HEAD /artifactory/api/search/gavc?g=&a=&v=&c=[&repos=]` | Maven files by coordinates. |
+| `GET`/`HEAD /artifactory/api/search/prop?k=v1,v2&k2[&repos=]` | Files by property. |
+| `GET`/`HEAD /artifactory/api/search/checksum?sha256=\|sha1=\|md5=[&repos=]` | Files by content. |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -345,13 +349,49 @@ AQL is bounded (`artifactory.aql`):
   10,000; past that, the result is trimmed with the `notification`. That tells a caller who
   can read part of a repository that more files matched than it can see; nothing more.
 
+### Quick searches
+
+The four quick searches answer `{"results":[{"uri":"<url>/artifactory/api/storage/<key>/<path>"}]}`, the storage
+URI of each file found, with Artifactory's media type for each search
+(`application/vnd.org.jfrog.artifactory.search.ArtifactSearchResult+json`, `GavcSearchResult`,
+`MetadataSearchResult` and `ChecksumSearchResult`). They take anonymous callers, who find what anonymous read allows.
+
+```sh
+curl -H "Authorization: Bearer $KEY" "$URL/artifactory/api/search/gavc?g=org.acme&a=lib&repos=libs-release"
+curl -H "Authorization: Bearer $KEY" -H 'X-Result-Detail: info, properties' \
+  "$URL/artifactory/api/search/checksum?sha1=8f7dfb90f519f645d7870cc3b4e7e48ee9fcdad1"
+```
+
+- **artifact.** `name` is required. Without `*` or `?` it matches file names that contain it; with them, it is a
+  pattern of the whole file name. Case-sensitive.
+- **gavc.** At least one of `g`, `a`, `v` and `c` (classifier), each exact or a `*` and `?` pattern. Maven
+  repositories only, by the Maven layout: `<g as folders>/<a>/<v>/<a>-<v>[-<c>].<ext>`, where a unique snapshot's
+  file (`<a>-1.0-20261216.101500-3.jar`) belongs to version `1.0-SNAPSHOT`. Files outside the layout, such as
+  `maven-metadata.xml`, are not found. `specific` answers `400`: name a virtual repository's members in `repos`.
+- **prop.** Every other parameter is a property key. Keys combine with AND; a comma list of values within a key is OR
+  (`\,` for a comma in a value); a key with no value matches any value of it. At most 64 keys and 256 values.
+- **checksum.** Exactly one of `sha256`, `sha1` and `md5`, in hex, either case. Files whose SHA-1 and MD5 the
+  background job has not recorded yet are found by `sha256` only.
+- **repos.** A comma list of keys, resolved as in a request (names, aliases, `<remote>-cache`; a virtual repository
+  stands for the members the caller can read). Without it, every local repository and remote cache the caller can
+  read is searched.
+- **X-Result-Detail.** `info` adds each file's information as [file info](#storage-api) gives it (`downloadUri`,
+  `repo`, `path`, times, `size`, `mimeType`, `checksums`, ...); `properties` adds `properties`, each value as a
+  one-element array, to files that have any. Anything else answers `400`.
+
+The same rules as for AQL apply: a repository the caller cannot read, named in `repos`, answers what a missing one
+does; files outside the caller's paths and a format's own folders are never found. The bounds are AQL's
+(`artifactory.aql`): at most `maxResults` (10,000) results, past which the answer is cut short with no notice (an
+Artifactory quick search has no `range`), and `timeout` (10 seconds), past which the answer is `400` "query too
+expensive". A query string longer than 64 KiB answers `400`. An artifact or property search reads every file of the
+repositories it searches; name them in `repos`. A checksum search reads only the files with that content.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):
 
-1. Artifact, GAVC, property and checksum searches.
-2. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
-3. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
+2. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
@@ -378,6 +418,10 @@ such resource"}]}` today.
 | AQL property `$ne`, `$nmatch` | Not documented precisely | Hold when the file has no such value, as `--exclude-props` needs |
 | AQL `@*` | Any key | Any key; no other key patterns |
 | AQL `--transitive`, `--build`, `--bundle`, `--archive-entries` | Yes | `400`: not supported yet |
+| Quick searches | A result limit of its own (`artifactory.search.userQueryLimit`) | At most `artifactory.aql.maxResults` (10,000) for every caller, cut short silently |
+| Artifact search `name` | Wildcards | A plain name matches as a substring; with `*` or `?`, the whole name |
+| GAVC search | Any Maven-layout repository; `specific` for virtual repositories | `maven` repositories, files in the Maven layout only; `specific` answers `400` |
+| Property search across several keys | Not documented | All keys must hold (AND); values within a key are alternatives (OR) (not verified against a live Artifactory) |
 | Storage API | Files, folders and repositories of every kind; folders are stored items | Files and folders of local repositories and `<remote>-cache`; folders exist only as prefixes of readable files; a virtual or remote key answers `400` |
 | Listings | Unbounded; anonymous callers refused | At most `artifactory.listing.maxEntries` entries and, without `depth`, 32 levels; anonymous callers refused |
 | `?lastModified`, `?stats`, `?permissions` | Yes | `400`: not supported |

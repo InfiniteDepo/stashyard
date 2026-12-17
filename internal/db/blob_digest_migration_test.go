@@ -5,6 +5,7 @@ package db_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,7 +118,7 @@ func TestDropBlobDigestIndexMigration(t *testing.T) {
 			t.Fatalf("migrating: %v", err)
 		}
 	}
-	version(ctx, t, pool, 23)
+	version(ctx, t, pool, latest(t))
 	if indexExists(ctx, t, pool, "artifacts_blob_digest") {
 		t.Error("artifacts_blob_digest still exists after 0023")
 	}
@@ -149,7 +150,7 @@ func TestDropBlobDigestIndexMigration(t *testing.T) {
 	if err := db.Migrate(ctx, pool, discard); err != nil {
 		t.Fatal(err)
 	}
-	version(ctx, t, pool, 23)
+	version(ctx, t, pool, latest(t))
 	if indexExists(ctx, t, pool, "artifacts_blob_digest") {
 		t.Error("an invalid artifacts_blob_digest survived 0023")
 	}
@@ -164,7 +165,7 @@ func TestDropBlobDigestIndexMigration(t *testing.T) {
 	if err := db.Migrate(ctx, pool, discard); err != nil {
 		t.Fatal(err)
 	}
-	version(ctx, t, pool, 23)
+	version(ctx, t, pool, latest(t))
 }
 
 func indexExists(ctx context.Context, t *testing.T, pool *pgxpool.Pool, name string) bool {
@@ -185,4 +186,60 @@ func indexValid(ctx context.Context, t *testing.T, pool *pgxpool.Pool, name stri
 		t.Fatal(err)
 	}
 	return ok
+}
+
+// latest is the newest migration's version.
+func latest(t *testing.T) int {
+	t.Helper()
+	migs, err := db.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(migs)
+}
+
+// TestBlobChecksumIndexesMigration: migration 0024 builds valid indexes on blobs by SHA-1 and MD5, over an invalid
+// one a failed build left, and its down drops them.
+func TestBlobChecksumIndexesMigration(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	if err := db.Migrate(ctx, pool, discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"blobs_sha1", "blobs_md5"} {
+		if !indexValid(ctx, t, pool, name) {
+			t.Errorf("%s is not a valid index", name)
+		}
+	}
+	if err := db.MigrateDown(ctx, pool, discard, 23); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"blobs_sha1", "blobs_md5"} {
+		if indexExists(ctx, t, pool, name) {
+			t.Errorf("%s survived migrating down", name)
+		}
+	}
+	// An invalid blobs_sha1, as a build that failed part way leaves: two blobs with one SHA-1 fail a unique build.
+	if _, err := pool.Exec(ctx, `INSERT INTO blobs (digest, size, sha1) VALUES ($1, 1, $3), ($2, 1, $3)`,
+		"sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64), strings.Repeat("a", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "CREATE UNIQUE INDEX CONCURRENTLY blobs_sha1 ON blobs (sha1)"); err == nil {
+		t.Fatal("a unique index on duplicate checksums was built")
+	}
+	if !indexExists(ctx, t, pool, "blobs_sha1") || indexValid(ctx, t, pool, "blobs_sha1") {
+		t.Fatal("the failed build left no invalid index")
+	}
+	if err := db.Migrate(ctx, pool, discard); err != nil {
+		t.Fatal(err)
+	}
+	version(ctx, t, pool, 24)
+	if !indexValid(ctx, t, pool, "blobs_sha1") {
+		t.Error("migration 0024 kept the invalid blobs_sha1")
+	}
+	var def string
+	if err := pool.QueryRow(ctx, `SELECT pg_get_indexdef('blobs_sha1'::regclass)`).Scan(&def); err != nil ||
+		strings.Contains(def, "UNIQUE") || !strings.Contains(def, "WHERE (sha1 IS NOT NULL)") {
+		t.Errorf("blobs_sha1 = %q, %v", def, err)
+	}
 }
