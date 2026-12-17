@@ -28,6 +28,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
@@ -78,7 +79,7 @@ type Handler struct {
 	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
-	rate, searchRate *limiter
+	rate, searchRate *ratelimit.Limiter
 }
 
 // New returns a Handler.
@@ -96,8 +97,8 @@ func New(opts Options) *Handler {
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
-		h.rate = newLimiter(orDefault(opts.RatePerSecond, defaultRate), orDefault(opts.RateBurst, defaultBurst))
-		h.searchRate = newLimiter(orDefault(opts.SearchRatePerSecond, defaultSearchRate),
+		h.rate = ratelimit.New(float64(orDefault(opts.RatePerSecond, defaultRate)), orDefault(opts.RateBurst, defaultBurst))
+		h.searchRate = ratelimit.New(float64(orDefault(opts.SearchRatePerSecond, defaultSearchRate)),
 			orDefault(opts.SearchRateBurst, defaultSearchBurst))
 	}
 	return h

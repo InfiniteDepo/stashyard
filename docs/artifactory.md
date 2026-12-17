@@ -369,7 +369,8 @@ curl -H "Authorization: Bearer $KEY" -H 'X-Result-Detail: info, properties' \
   file (`<a>-1.0-20261216.101500-3.jar`) belongs to version `1.0-SNAPSHOT`. Files outside the layout, such as
   `maven-metadata.xml`, are not found. `specific` answers `400`: name a virtual repository's members in `repos`.
 - **prop.** Every other parameter is a property key. Keys combine with AND; a comma list of values within a key is OR
-  (`\,` for a comma in a value); a key with no value matches any value of it. At most 64 keys and 256 values.
+  (`\,` for a comma in a value); a key with no value matches any value of it. At most 16 values in all (a key with no value counts as one), as
+  in AQL, and keys of at most 128 bytes.
 - **checksum.** Exactly one of `sha256`, `sha1` and `md5`, in hex, either case. Files whose SHA-1 and MD5 the
   background job has not recorded yet are found by `sha256` only.
 - **repos.** A comma list of keys, resolved as in a request (names, aliases, `<remote>-cache`; a virtual repository
@@ -383,13 +384,15 @@ The same rules as for AQL apply: a repository the caller cannot read, named in `
 does; files outside the caller's paths and a format's own folders are never found. The bounds are AQL's
 (`artifactory.aql`): at most `maxResults` (10,000) results, past which the answer is cut short with no notice (an
 Artifactory quick search has no `range`), and `timeout` (10 seconds), past which the answer is `400` "query too
-expensive". A query string longer than 64 KiB answers `400`. An artifact or property search reads every file of the
+expensive". A query string longer than 8 KiB, a name, coordinate or property value longer than 1,024 bytes, or a pattern with
+more than 16 `*` and `?`, answers `400`. An artifact or property search reads every file of the
 repositories it searches; name them in `repos`. A checksum search reads only the files with that content.
 
 ### Rate limits
 
 Each caller has a token bucket on each node: an API key has its own, a user signed in with a password has one, and
-anonymous callers, and callers whose credentials fail, share one per client address. Every request under
+anonymous callers, and callers whose credentials fail, share one per client address (an IPv6 client's
+`server.clientIPv6PrefixBits` prefix, a /64 by default). Every request under
 `/artifactory/` takes a token from `artifactory.rate` (200 a second, bursts of 400), and a search
 (`/artifactory/api/search/*`: AQL and the quick searches) also takes one from `artifactory.search.rate` (10 a
 second, bursts of 20). Past either, the answer is `429` with `Retry-After` in seconds. Nodes do not share buckets,

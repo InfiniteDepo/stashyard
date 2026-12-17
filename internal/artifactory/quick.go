@@ -24,13 +24,28 @@ import (
 // fill no result, and the read is bounded by artifactory.aql.maxResults and artifactory.aql.timeout. Unlike AQL, they
 // take anonymous callers, who see what anonymous read allows, as Artifactory does.
 
-// Limits of a quick search's query string.
+// Limits of a quick search, which builds its criteria without the AQL parser and so applies the parser's caps itself:
+// at most aql.MaxPropertyCriteria property comparisons (each value of api/search/prop is one), and a bounded length
+// and number of wildcards in each pattern, so a search costs no more than an AQL query of the same shape.
 const (
-	maxQuickQuery = 64 << 10
-	maxQuickKeys  = 64 // property keys of api/search/prop
-	maxQuickTerms = 256
-	maxQuickRepos = aql.MaxCriteria
+	maxQuickQuery     = 8 << 10
+	maxQuickTerms     = aql.MaxPropertyCriteria // property comparisons of api/search/prop
+	maxQuickRepos     = aql.MaxCriteria
+	maxQuickValue     = 1024 // bytes of one name, coordinate or property value
+	maxQuickWildcards = 16   // '*' and '?' in one pattern
+	maxQuickKey       = 128  // bytes of a property key, as stored (artifact_properties.key)
 )
+
+// checkValue refuses a value too long, or a pattern with too many wildcards, for what (a parameter's name).
+func checkValue(what, value string) error {
+	if len(value) > maxQuickValue {
+		return badQuery("%s is longer than %d bytes", what, maxQuickValue)
+	}
+	if strings.Count(value, "*")+strings.Count(value, "?") > maxQuickWildcards {
+		return badQuery("%s has more than %d wildcards", what, maxQuickWildcards)
+	}
+	return nil
+}
 
 // Media types of the answers, as Artifactory sends them.
 const (
@@ -70,6 +85,9 @@ func (h *Handler) artifactSearch(w http.ResponseWriter, r *http.Request, _ strin
 		if name == "" {
 			return nil, badQuery("name is required")
 		}
+		if err := checkValue("name", name); err != nil {
+			return nil, err
+		}
 		if !strings.ContainsAny(name, "*?") {
 			name = "*" + name + "*" // a name without wildcards is a substring
 		}
@@ -82,6 +100,11 @@ func (h *Handler) gavcSearch(w http.ResponseWriter, r *http.Request, _ string) {
 		g, a, v, c := first(q, "g"), first(q, "a"), first(q, "v"), first(q, "c")
 		if g == "" && a == "" && v == "" && c == "" {
 			return nil, badQuery("at least one of g, a, v and c is required")
+		}
+		for _, c := range []struct{ name, value string }{{"g", g}, {"a", a}, {"v", v}, {"c", c}} {
+			if err := checkValue(c.name, c.value); err != nil {
+				return nil, err
+			}
 		}
 		if first(q, "specific") != "" {
 			return nil, badQuery("specific is not supported: search the virtual repository's members with repos=")
@@ -150,7 +173,7 @@ func gavcMatch(path, g, a, v, c string) bool {
 func (h *Handler) propSearch(w http.ResponseWriter, r *http.Request, _ string) {
 	h.quick(w, r, func(q map[string][]string) (*quickSearch, error) {
 		criteria := &aql.Node{Kind: aql.And}
-		keys, terms := 0, 0
+		keys, terms := 0, 0 // a key with no value is one comparison
 		for key, values := range q {
 			if key == "repos" {
 				continue
@@ -158,9 +181,10 @@ func (h *Handler) propSearch(w http.ResponseWriter, r *http.Request, _ string) {
 			if key == "" {
 				return nil, badQuery("a property key is empty")
 			}
-			if keys++; keys > maxQuickKeys {
-				return nil, badQuery("at most %d property keys", maxQuickKeys)
+			if len(key) > maxQuickKey {
+				return nil, badQuery("a property key is longer than %d bytes", maxQuickKey)
 			}
+			keys++
 			// A key given twice is one key whose values are the union (OR) of both lists.
 			var anyValue bool
 			or := &aql.Node{Kind: aql.Or}
@@ -173,11 +197,19 @@ func (h *Handler) propSearch(w http.ResponseWriter, r *http.Request, _ string) {
 					if terms++; terms > maxQuickTerms {
 						return nil, badQuery("at most %d property values", maxQuickTerms)
 					}
+					if err := checkValue("a property value", value); err != nil {
+						return nil, err
+					}
 					or.Children = append(or.Children, &aql.Node{Kind: aql.Leaf, Property: key, Op: aql.OpEq,
 						Value: unescape(value)})
 				}
 			}
 			if anyValue {
+				if len(or.Children) == 0 {
+					if terms++; terms > maxQuickTerms {
+						return nil, badQuery("at most %d property values", maxQuickTerms)
+					}
+				}
 				// A key with no value matches any value of it.
 				or.Children = []*aql.Node{{Kind: aql.Leaf, Property: key, Op: aql.OpMatch, Value: "*"}}
 			}

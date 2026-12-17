@@ -166,14 +166,37 @@ func TestArtifactoryQuickSearch(t *testing.T) {
 	if r.hdr.Get("Allow") != "GET, HEAD" {
 		t.Errorf("POST: Allow = %q", r.hdr.Get("Allow"))
 	}
+
+	// Bounds, as AQL's parser sets them: at most 16 property comparisons (a value, or a key with none), patterns of
+	// at most 1024 bytes and 16 wildcards, keys of at most 128 bytes, and a query string of at most 8 KiB.
 	var keys []string
-	for i := range 65 {
+	for i := range 17 {
 		keys = append(keys, "k"+strings.Repeat("x", i)+"=v")
 	}
-	r = mustDo(t, 400, "GET", w.url+"/artifactory/api/search/prop?"+strings.Join(keys, "&"), "", w.dana)
-	if m := jfrogError(t, r); !strings.Contains(m, "at most 64 property keys") {
-		t.Errorf("65 keys = %s", m)
+	values := make([]string, 17)
+	for i := range values {
+		values[i] = "v" + strings.Repeat("x", i)
 	}
+	for query, msg := range map[string]string{
+		"prop?" + strings.Join(keys, "&"):                               "at most 16 property values",
+		"prop?" + strings.ReplaceAll(strings.Join(keys, "&"), "=v", ""): "at most 16 property values",
+		"prop?team=" + strings.Join(values, ","):                        "at most 16 property values",
+		"prop?" + strings.Repeat("k", 129) + "=v":                       "longer than 128 bytes",
+		"prop?team=" + strings.Repeat("v", 1025):                        "longer than 1024 bytes",
+		"artifact?name=" + strings.Repeat("n", 1025):                    "name is longer than 1024 bytes",
+		"artifact?name=" + strings.Repeat("a*", 17):                     "name has more than 16 wildcards",
+		"gavc?g=" + strings.Repeat("?", 17):                             "g has more than 16 wildcards",
+		"gavc?a=lib&c=" + strings.Repeat("c", 1025):                     "c is longer than 1024 bytes",
+		"artifact?name=x&repos=" + strings.Repeat("r", 8<<10):           "longer than 8192 bytes",
+	} {
+		r := mustDo(t, 400, "GET", w.url+"/artifactory/api/search/"+query, "", w.dana)
+		if m := jfrogError(t, r); !strings.Contains(m, msg) {
+			t.Errorf("%.60s… = %s, want %q", query, m, msg)
+		}
+	}
+	// Right at the bounds, a search runs.
+	w.quickSearch(t, "prop", strings.Join(keys[:16], "&"), w.dana)
+	w.quickSearch(t, "artifact", "name="+strings.Repeat("a*", 16), w.dana)
 }
 
 // TestArtifactoryQuickSearchHiddenEqualsMissing: naming in repos= a repository the caller may not read answers byte
