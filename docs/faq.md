@@ -99,9 +99,9 @@ Artifactory repository's URL, group them with the public upstreams in virtual re
 one team at a time; artifacts are cached as they are used. Publish new builds to Stashyard local repositories, and
 copy the artifacts you must keep with each format's own client. An Artifactory-compatible API subset for the JFrog
 CLI and existing scripts is being rolled out, off by default: today `jf c add` and `jf rt ping` connect,
-repositories can be listed, files can be deployed (`jf rt upload`), downloaded and deleted, and scripts can read
-file and folder info, list folders and read and change properties through the storage API; `jf rt download`,
-`jf rt delete`, `jf rt set-props` and searches are planned ([Artifactory API](artifactory.md)). See
+repositories can be listed, `jf rt upload`, `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props` and
+`jf rt delete-props` work, and scripts can use the storage API (file and folder info, listings, properties) and AQL;
+the quick searches are planned ([Artifactory API](artifactory.md)). See
 [Stashyard vs Artifactory](compare/artifactory.md).
 
 ### How do I migrate from Sonatype Nexus Repository?

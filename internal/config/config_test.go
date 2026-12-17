@@ -474,6 +474,24 @@ func TestArtifactory(t *testing.T) {
 	if err != nil || cfg.Artifactory.Listing.MaxEntries != 8 {
 		t.Errorf("listing.maxEntries from env = %+v, %v", cfg.Artifactory.Listing, err)
 	}
+	if a := cfg.Artifactory.AQL; a.MaxQueryLength != 6000 || a.MaxResults != 10000 || a.Timeout != 10*time.Second {
+		t.Errorf("aql defaults = %+v", a)
+	}
+	cfg, err = Load(writeFile(t, "artifactory:\n  aql:\n    maxQueryLength: 9000\n    maxResults: 500\n    timeout: 3s\n"), base(nil))
+	if a := cfg.Artifactory.AQL; err != nil || a.MaxQueryLength != 9000 || a.MaxResults != 500 || a.Timeout != 3*time.Second {
+		t.Errorf("aql from file = %+v, %v", a, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_ARTIFACTORY_AQL_MAX_QUERY_LENGTH": "7000",
+		"STASHYARD_ARTIFACTORY_AQL_MAX_RESULTS": "20", "STASHYARD_ARTIFACTORY_AQL_TIMEOUT": "2s"}))
+	if a := cfg.Artifactory.AQL; err != nil || a.MaxQueryLength != 7000 || a.MaxResults != 20 || a.Timeout != 2*time.Second {
+		t.Errorf("aql from env = %+v, %v", a, err)
+	}
+	for _, bad := range []string{"maxQueryLength: 10", "maxResults: 0", "maxResults: 100001", "timeout: 1ms"} {
+		if _, err := Load(writeFile(t, "artifactory:\n  aql:\n    "+bad+"\n"), base(nil)); err == nil ||
+			!strings.Contains(err.Error(), "artifactory.aql.") {
+			t.Errorf("aql %s: %v", bad, err)
+		}
+	}
 	cfg, err = Load(writeFile(t, "artifactory:\n  folderDelete:\n    maxFiles: 50\n"), base(nil))
 	if err != nil || cfg.Artifactory.FolderDelete.MaxFiles != 50 {
 		t.Errorf("folderDelete.maxFiles from file = %+v, %v", cfg.Artifactory.FolderDelete, err)

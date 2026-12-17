@@ -493,7 +493,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		art := artifactory.New(artifactory.Options{Repos: a.Repos, Auth: a.Auth, PublicURL: cfg.Server.PublicURL,
 			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log, Services: services,
 			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles,
-			ListingMax: cfg.Artifactory.Listing.MaxEntries})
+			ListingMax: cfg.Artifactory.Listing.MaxEntries, AQLMaxQuery: cfg.Artifactory.AQL.MaxQueryLength,
+			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}

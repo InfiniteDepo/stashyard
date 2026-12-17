@@ -9,9 +9,9 @@ Stashyard can answer part of JFrog Artifactory's REST API under `/artifactory/`,
 `setup-jfrog-cli` GitHub Action and scripts written for Artifactory can move to Stashyard with a new URL and key.
 The subset is being rolled out in steps ([ADR 0020](adr/0020-artifactory-api.md)). **Today it covers connecting
 (`jf c add`, `jf rt ping`), listing repositories, deploying, downloading and deleting files (`jf rt upload`, and
-plain `GET`, `PUT` and `DELETE` from scripts), and the storage API: file and folder info, listings, and reading,
-setting and deleting properties (from scripts and `jf rt curl`). `jf rt download`, `jf rt delete`, `jf rt search`,
-`jf rt set-props` and `jf rt delete-props` (which all search with AQL first) and the quick searches are planned.**
+plain `GET`, `PUT` and `DELETE` from scripts), the storage API (file and folder info, listings, and reading,
+setting and deleting properties), and AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
+and `jf rt delete-props` work. The quick searches (artifact, GAVC, property and checksum) are planned.**
 This page lists exactly what answers now and keeps that list current as each step ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
@@ -122,6 +122,7 @@ repository it may not read, or outside the paths it may) answer exactly as for a
 | `GET /artifactory/api/storage/<key>/<path>?list[&deep=1&depth=N&listFolders=1&mdTimestamps=1&includeRootPath=1]` | A listing of the files the caller can read (at most `artifactory.listing.maxEntries`, 100,000). Signed-in callers only. |
 | `GET /artifactory/api/storage/<key>/<path>?properties[=k1,k2]` | A file's properties, each value as a one-element array; `404` when it has none of them. |
 | `PUT /artifactory/api/storage/<key>/<path>?properties=k=v;k2=v2[&recursive=0\|1]`, `DELETE ...?properties=k1,k2` | Sets or deletes properties of a file, or of every file under a folder; one value per key; `204`. |
+| `POST /artifactory/api/search/aql` | `items.find(...)` over the files the caller can read, with `.include`, `.sort`, `.offset` and `.limit`. Signed-in callers only. See [AQL](#aql). |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -197,15 +198,16 @@ With the JFrog CLI:
 
 ```sh
 jf rt upload "build/*.tar.gz" files-local/app/1.0/ --target-props "build.name=app;build.number=42"
-# Downloads and deletes: jf rt download and jf rt delete search with AQL first, which is planned; meanwhile
-jf rt curl -XGET /files-local/app/1.0/app-1.0.tar.gz -o app-1.0.tar.gz
-jf rt curl -XDELETE /files-local/app/1.0/
+jf rt download "files-local/app/1.0/*.tar.gz" dist/ --flat
+jf rt delete files-local/app/1.0/ --quiet
 ```
 
 `jf rt upload` sends a checksum deploy first for files of 10 KiB or more, then the content when that fails;
-`--target-props` (and the CI's `vcs.*` properties `jf` adds by itself) become matrix properties; a property with several values is refused. `jf rt download` and `jf rt delete` cannot be used yet: they always search
-with `api/search/aql` first, whatever the flags. `jf rt curl` passes the request on to `curl` with the server's URL
-and credentials, so it works for single files and folders.
+`--target-props` (and the CI's `vcs.*` properties `jf` adds by itself) become matrix properties; a property with
+several values is refused. `jf rt download` and `jf rt delete` find their files with [AQL](#aql) first, then send a
+`GET` or `DELETE` for each file. A download checks each file's SHA-1 from AQL (and skips the check for older content
+whose SHA-1 is not recorded yet), and skips a file the client already has with the same MD5 and SHA-1. `jf rt delete`
+deletes the files one by one: folders are only paths here, so nothing else remains.
 
 ### Storage API
 
@@ -272,17 +274,79 @@ jf rt curl -s -XPUT "/api/storage/files-local/app/1.0/app.jar?properties=release
 jf rt curl -s "/api/storage/files-local/app/1.0/app.jar?properties"
 ```
 
-`jf rt set-props` and `jf rt delete-props` find their files with AQL first, which is planned, so they cannot be used
-yet; `jf rt curl` sends these requests with the server's URL and credentials.
+`jf rt set-props` and `jf rt delete-props` find their files with [AQL](#aql), then send these requests for each.
+
+### AQL
+
+`POST /artifactory/api/search/aql` takes the part of Artifactory's query language that the JFrog CLI sends for
+`jf rt download`, `search`, `delete`, `set-props` and `delete-props`, and that scripts use to find files. The body is
+the query, as text. Anonymous callers get `401`, as in Artifactory; a read-only key may search.
+
+```sh
+jf rt curl -s -XPOST /api/search/aql -H 'Content-Type: text/plain' \
+  -d 'items.find({"repo":"files-local","path":{"$match":"app/*"},"name":{"$match":"*.tar.gz"}}).include("name","repo","path","sha256","size").sort({"$desc":["created"]}).limit(10)'
+```
+
+- **Query.** `items.find(<criteria>)`, then at most one each of `.include(...)`, `.sort({"$asc"|"$desc": [...]})`,
+  `.offset(n)` and `.limit(n)`, in any order. Only the `items` domain is served.
+- **Criteria.** A JSON object. Its members must all hold at the top and inside `$and`; inside `$or`, one of them must
+  (as in Artifactory: the JFrog CLI wraps each repository, path and name in an `$and` for that reason). A key may
+  appear more than once, as the JFrog CLI sends it. `"field": "value"` is `$eq`; `"field": {"$op": value, ...}` needs
+  every operator to hold.
+- **Fields.** `repo`, `path`, `name`, `type`, `size`, `created`, `modified`, `updated`, `created_by`, `modified_by`,
+  `sha256`, `actual_sha1`, `actual_md5`, and `original_sha1` and `original_md5` (equal to the `actual_` ones: content
+  is stored once). `path` is the folder (`.` at the root) and `name` the file name. Text fields take `$eq`, `$ne`,
+  `$match` and `$nmatch`; `size` and the times take `$eq`, `$ne`, `$gt`, `$gte`, `$lt` and `$lte` (times as
+  `2026-01-02T15:04:05.000Z` or `2026-01-02`). `$match` takes `*` (any characters, `/` included) and `?` (one
+  character); everything else matches itself, `%` and `_` included. Matching is case-sensitive.
+- **Properties.** `"@key"` with `$eq`, `$ne`, `$match` or `$nmatch`: `$eq` and `$match` hold when the file has the
+  property with such a value; `$ne` and `$nmatch` hold when it has no such value (what `jf rt search --exclude-props`
+  means). `"@*"` is any key (`{"@*":{"$match":"*"}}`: files with any property, which the JFrog CLI asks for after a
+  sorted or limited search); other patterns in a key are refused.
+- **Repositories.** A key is resolved as in a request: a name, an alias, or `<remote>-cache` (a remote's cached files;
+  the remote's own name works too). Results name a remote's files `<remote>-cache`, and a repository named by an
+  alias in a `repo` `$eq` with the alias. `$match` matches any of a repository's keys. A virtual repository stores
+  nothing of its own and matches nothing.
+- **type.** Only files are stored, so `"type":"file"` and `"type":"any"` match every file and `"type":"folder"`
+  nothing: `jf rt delete` of a folder deletes its files one by one.
+- **Results.** `{"results": [...], "range": {"start_pos", "end_pos", "total"}}`, plus `limit` with `.limit`. Without
+  `.include`, each result has `repo`, `path`, `name`, `type`, `size`, `created`, `created_by`, `modified`,
+  `modified_by` and `updated`, as in Artifactory; with it, `repo`, `path` and `name` and the fields named (`"*"` for
+  every field). `property` (or `property.*`) adds `properties`, `[{"key", "value"}]`, to files that have any; sorting
+  still applies. `actual_sha1` and `actual_md5` are empty for older content until the background job has recorded
+  them. `total` counts the results returned. Without `.sort`, results come by repository, then by path in byte order.
+- **Not supported** (`400`, naming what): other domains (`builds`, `archive.entries`, `artifact.module.*`,
+  `release_artifact`, ...), `.transitive()`, `.distinct()`, `$msp`, `$before`, `$last`, `depth`, a key pattern other
+  than `@*`, and unknown fields and operators.
+
+Only what the caller can read takes part. The repositories it can read are found first, and the query reads only
+those: naming a repository it cannot read gives the same empty answer as naming one that does not exist, byte for
+byte, after the same lookups. Files outside the paths its grants cover and the folders a format keeps for itself
+(npm's `_npm`, for example) are left out as the files are read, so they fill no page and count in no total.
+
+AQL is bounded (`artifactory.aql`):
+
+- A query longer than `maxQueryLength` (6,000 bytes) is refused with `400`, as are more than 64 criteria, more than
+  16 property criteria, `$and` and `$or` nested more than 8 deep, and more than 8 sort fields.
+- An answer holds at most `maxResults` (10,000) results, which is also the default `.limit`. A larger `.limit` is
+  lowered to it. When the bound cuts a result short, `range` has Artifactory's `notification` ("AQL query reached the
+  search hard limit, results are trimmed."); results cut by the caller's own `.limit` get none. `.offset` plus the
+  limit is at most 100,000 (`400` past it).
+- Each query runs in a read-only transaction whose statements time out after `timeout` (10 seconds): `400` "query too
+  expensive" past it. Name the repository and a folder: a `path` (`$eq`, or a `$match` that starts with a fixed
+  folder) reads only that folder's range of the index, however many files the repository holds; a query on names
+  alone, or on properties alone, reads every file of the repositories it names.
+- A query reads at most offset + limit + 100,000 files the caller cannot see (grants limited to some paths, a format's
+  folders) beyond those it returns; past that, the result is trimmed with the `notification`. That tells a caller who
+  can read part of a repository that more files matched than it can see; nothing more.
 
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):
 
-1. AQL (`jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`, `jf rt delete-props`).
-2. Artifact, GAVC, property and checksum searches.
-3. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
-4. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. Artifact, GAVC, property and checksum searches.
+2. The `setup-jfrog-cli` workflow and Gradle and Maven plugin tests in CI.
+3. Then build-info publishing, `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
@@ -304,7 +368,11 @@ such resource"}]}` today.
 | Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
 | Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only |
 | Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
-| `jf rt download`, `jf rt delete`, `jf rt set-props`, `jf rt delete-props` | Yes | Not yet (they need AQL): use `jf rt curl` or `curl` |
+| AQL | Every domain; admins any query | `items` only, for every caller: the subset under [AQL](#aql), bounded by `artifactory.aql` |
+| AQL `type` | Files and folders | Files only: `"type":"folder"` matches nothing, and `jf rt delete` of a folder deletes its files |
+| AQL property `$ne`, `$nmatch` | Not documented precisely | Hold when the file has no such value, as `--exclude-props` needs |
+| AQL `@*` | Any key | Any key; no other key patterns |
+| AQL `--transitive`, `--build`, `--bundle`, `--archive-entries` | Yes | `400`: not supported yet |
 | Storage API | Files, folders and repositories of every kind; folders are stored items | Files and folders of local repositories and `<remote>-cache`; folders exist only as prefixes of readable files; a virtual or remote key answers `400` |
 | Listings | Unbounded; anonymous callers refused | At most `artifactory.listing.maxEntries` entries and, without `depth`, 32 levels; anonymous callers refused |
 | `?lastModified`, `?stats`, `?permissions` | Yes | `400`: not supported |

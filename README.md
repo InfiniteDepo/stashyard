@@ -51,8 +51,8 @@ tier: high availability, SSO, SCIM, replication and vulnerability blocking are a
   minimum-age rules, exceptions and SBOMs.
 - **Honest about the gaps.** Artifactory supports many more formats, and Nexus has a few Stashyard lacks (p2,
   Bower); both offer SaaS and commercial support, and the Artifactory-compatible API so far covers connecting, listing
-  repositories, file deploy, download and delete (`jf rt upload`) and the storage API, not yet searches or
-  `jf rt download`: see
+  repositories, files (`jf rt upload`, `download`, `delete`), the storage API and AQL (`jf rt search`), not yet the
+  quick searches: see
   "Where they are stronger" on each comparison page.
 
 _JFrog and Artifactory are trademarks of JFrog Ltd.; Sonatype and Nexus are trademarks of Sonatype, Inc.; Harbor is
@@ -153,9 +153,9 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 Also available: a [Terraform and OpenTofu provider](docs/terraform-provider.md). Being rolled out: an
 Artifactory-compatible API subset, so the JFrog CLI and existing scripts work against Stashyard
 ([Artifactory API](docs/artifactory.md)). Today, off by default, it connects the CLI (`jf c add`, `jf rt ping`),
-lists repositories, deploys, downloads and deletes files (`jf rt upload`, curl scripts), and serves the storage
-API (file and folder info, listings, properties) to scripts; `jf rt download`, `jf rt delete`, `jf rt set-props` and
-searches are planned.
+lists repositories, uploads, downloads, searches and deletes files (`jf rt upload`, `download`, `search`, `delete`,
+curl scripts), sets properties (`jf rt set-props`, `delete-props`), and serves the storage API (file and folder info,
+listings, properties) and AQL to scripts; the quick searches are planned.
 
 ## Feature matrix
 
