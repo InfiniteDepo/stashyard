@@ -53,8 +53,9 @@ run_tests() {
 }
 
 echo "== $DEV from this checkout"
+# TRIVY_BINARY=context: Trivy built beforehand in .trivy/ (CI, Dockerfile).
 docker build -q --build-arg VERSION=dev-twosite --build-arg COMMIT="$(git -C "$ROOT" rev-parse --short HEAD)" \
-	-t "$DEV" "$ROOT" >/dev/null
+	--build-arg TRIVY_BINARY="${TRIVY_BINARY:-source}" -t "$DEV" "$ROOT" >/dev/null
 
 for phase in $PHASES; do
 	case $phase in

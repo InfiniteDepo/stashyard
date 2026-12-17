@@ -60,3 +60,7 @@ go.work.sum
 
 # Python bytecode (mkdocs imports hooks/seo.py)
 __pycache__/
+
+# Trivy built for the image (deploy/trivy/build.sh, TRIVY_BINARY=context)
+/.trivy/
+/.trivy-src/

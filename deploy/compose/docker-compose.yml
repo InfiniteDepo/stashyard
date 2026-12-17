@@ -13,6 +13,9 @@ name: stashyard
 x-node: &node
   build:
     context: ../..
+    # CI sets TRIVY_BINARY=context, with Trivy built once per run in .trivy/ (Dockerfile).
+    args:
+      TRIVY_BINARY: ${TRIVY_BINARY:-source}
   # The HA rolling-upgrade test starts the nodes from another image (STASHYARD_IMAGE=stashyard:prev, without
   # --build) and replaces them one at a time.
   image: ${STASHYARD_IMAGE:-stashyard:dev}
