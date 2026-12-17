@@ -159,6 +159,7 @@ type Service struct {
 	// creds remembers successful password checks; fullChecks counts those not answered from it.
 	creds      *credCache
 	fullChecks atomic.Int64
+	now        func() time.Time
 }
 
 // NewService returns a Service.
@@ -175,7 +176,7 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.PasswordCheckWait <= 0 {
 		opts.PasswordCheckWait = 5 * time.Second
 	}
-	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
+	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(), now: time.Now,
 		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
 		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
 		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),

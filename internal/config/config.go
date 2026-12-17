@@ -286,8 +286,8 @@ type PasswordChecks struct {
 	MaxPerAddress int `yaml:"maxPerAddress"`
 	// CacheTTL remembers a successful check, as an HMAC of the credentials in memory only, so a client sending the
 	// same password on every request (package managers with Basic authentication) pays for bcrypt or a directory
-	// bind once per CacheTTL. A user disabled, locked or given a new password is refused at once; a password changed
-	// in an LDAP directory takes effect within CacheTTL. 0 turns it off. CacheSize bounds the entries kept.
+	// bind once per CacheTTL. A user disabled, locked or given a new password is refused at once; for LDAP users an
+	// entry lasts at most a minute, as the directory cache's do. 0 turns it off. CacheSize bounds the entries kept.
 	CacheTTL  time.Duration `yaml:"cacheTTL"`
 	CacheSize int           `yaml:"cacheSize"`
 }

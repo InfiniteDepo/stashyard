@@ -4,8 +4,7 @@ package iam
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
@@ -242,14 +241,11 @@ type extraColumns struct {
 
 func (r extraColumns) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.extra...)...) }
 
-// CredentialVersion changes whenever the user's password does: a digest of the password hash (empty for users
-// without a local password). It reveals nothing about the password.
-func (u *User) CredentialVersion() string {
-	if u.passwordHash == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(u.passwordHash))
-	return hex.EncodeToString(sum[:8])
+// SamePassword reports whether u has the same local password as before (u as read earlier), comparing the stored password
+// hashes in constant time; users without a local password compare equal. Nothing derived from a password is hashed
+// again for it.
+func (u *User) SamePassword(before *User) bool {
+	return subtle.ConstantTimeCompare([]byte(u.passwordHash), []byte(before.passwordHash)) == 1
 }
 
 // GetUserByID returns a user by id.
@@ -464,10 +460,6 @@ func (s *Store) SetPassword(ctx context.Context, username, pw string, revokeKeys
 			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {
-			return err
-		}
-		// Every node forgets the passwords it remembered (auth's credential cache).
-		if err := notify.Publish(ctx, tx, Topic, ""); err != nil {
 			return err
 		}
 		if !revokeKeys {

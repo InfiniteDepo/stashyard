@@ -41,8 +41,8 @@ func TestPasswordCache(t *testing.T) {
 	if full() != 1 {
 		t.Fatalf("%d full checks for 6 sign-ins, want 1: the cache was not used", full())
 	}
-	if err := check("ANN", pw); err != nil {
-		t.Fatal("the username in another case:", err)
+	if err := check("ANN", pw); err != nil || full() != 1 {
+		t.Fatalf("the username in another case: %v, %d full checks, want the same entry", err, full())
 	}
 
 	for range 2 { // a wrong password is checked in full each time
@@ -50,8 +50,8 @@ func TestPasswordCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := full(); n != 4 {
-		t.Fatalf("%d full checks, want 4: a failed check was answered from the cache", n)
+	if n := full(); n != 3 {
+		t.Fatalf("%d full checks, want 3: a failed check was answered from the cache", n)
 	}
 
 	const newPW = "a new password 9"
@@ -157,5 +157,66 @@ func TestPasswordCacheConcurrent(t *testing.T) {
 	}
 	if n := svc.FullPasswordChecks(); n != 1 {
 		t.Fatalf("%d full checks for 32 sign-ins at once, want 1", n)
+	}
+}
+
+// fakeDirectory signs in the users it holds.
+type fakeDirectory struct {
+	mu    sync.Mutex
+	users map[string]string // username: password
+}
+
+func (d *fakeDirectory) Authenticate(_ context.Context, username, password string) (iam.ExternalIdentity, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if pw, ok := d.users[username]; !ok || pw != password {
+		return iam.ExternalIdentity{}, iam.ErrBadPassword
+	}
+	return iam.ExternalIdentity{Source: "ldap", ExternalID: "uid=" + username, Username: username}, nil
+}
+
+// TestPasswordCacheDirectory: a directory user's check is remembered only for the directory cache's minute, so a
+// disable in the directory takes effect then; directory sign-ins and other user changes leave local users' entries.
+func TestPasswordCacheDirectory(t *testing.T) {
+	pool := dbtest.New(t)
+	store := iam.NewStore(pool, nil)
+	dir := &fakeDirectory{users: map[string]string{"dora": pw}}
+	svc := auth.NewService(store, auth.Options{Directory: dir, PasswordCacheTTL: 5 * time.Minute,
+		PasswordCacheSize: 100})
+	now := time.Now()
+	svc.SetNow(func() time.Time { return now })
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, iam.NewUser{Username: "ann", Password: pw}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(user string) error {
+		_, _, err := svc.CheckPassword(ctx, "192.0.2.1", user, pw)
+		return err
+	}
+	for _, u := range []string{"ann", "dora", "ann", "dora"} {
+		if err := check(u); err != nil {
+			t.Fatal(u, err)
+		}
+	}
+	if n := svc.FullPasswordChecks(); n != 2 {
+		t.Fatalf("%d full checks, want 2", n)
+	}
+	// Changes elsewhere in the store (a group, another directory user's sign-in) keep ann's entry.
+	if _, err := store.CreateGroup(ctx, &iam.Group{Name: "builders"}); err != nil {
+		t.Fatal(err)
+	}
+	dir.mu.Lock()
+	dir.users["dora"] = "changed in the directory"
+	dir.mu.Unlock()
+	if err := check("dora"); err != nil { // within the minute: still remembered
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute + time.Second)
+	if err := check("dora"); !errors.Is(err, iam.ErrBadPassword) {
+		t.Fatalf("a directory password change after a minute: %v", err)
+	}
+	before := svc.FullPasswordChecks()
+	if err := check("ann"); err != nil || svc.FullPasswordChecks() != before {
+		t.Fatalf("ann's entry was dropped: %v, %d full checks", err, svc.FullPasswordChecks()-before)
 	}
 }

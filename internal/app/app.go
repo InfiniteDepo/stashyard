@@ -310,8 +310,6 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),
 		Logger:                   log,
 	})
-	// Every node forgets the passwords it remembered when users change on any node (a hit re-checks the user too).
-	a.Bus.Subscribe(iam.Topic, func(string) { a.Auth.ForgetPasswords() })
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
 	}

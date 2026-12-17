@@ -33,7 +33,8 @@ per node: a public deployment should also rate-limit at its load balancer or pro
 Successful password checks are remembered for a few minutes (`auth.passwordChecks.cacheTTL`), so Basic
 authentication on every request does not cost bcrypt each time. Only an HMAC of the credentials under a per-process
 random key is kept, in memory; failed checks are never kept, and every use re-reads the user, so disabling a user or
-changing their password applies at once. A password changed in an LDAP directory applies within the TTL.
+changing their password applies at once. For LDAP users an entry lasts at most a minute, so a change in the
+directory applies within a minute.
 
 ## Supported versions
 

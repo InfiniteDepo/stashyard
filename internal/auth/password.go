@@ -148,7 +148,7 @@ func (s *Service) CheckPassword(ctx context.Context, ip, username, password stri
 		s.failures.Charge(key)
 	}
 	if err == nil && !u.Disabled {
-		s.creds.put(username, password, u.ID, method, u.CredentialVersion())
+		s.creds.put(username, password, u, method)
 	}
 	return u, method, err
 }
@@ -164,14 +164,14 @@ func (s *Service) cachedPassword(ctx context.Context, username, password string)
 	}
 	u, locked, err := s.store.LoginState(ctx, e.userID)
 	if err != nil || locked || u.Disabled || !strings.EqualFold(u.Username, username) ||
-		u.CredentialVersion() != e.version {
+		!u.SamePassword(e.user) {
 		s.creds.remove(username, password)
 		return nil, "", false
 	}
 	return u, e.method, true
 }
 
-// ForgetPasswords drops every remembered password check; every node calls it when users change (iam.Topic).
+// ForgetPasswords drops every remembered password check on this node.
 func (s *Service) ForgetPasswords() { s.creds.clear() }
 
 func (s *Service) checkPassword(ctx context.Context, username, password string) (*iam.User, string, error) {
@@ -191,7 +191,7 @@ func (s *Service) checkPassword(ctx context.Context, username, password string) 
 		return nil, "", err
 	}
 	k := s.dirCache.id(username, password)
-	if id, ok := s.dirCache.get(k, time.Now()); ok {
+	if id, ok := s.dirCache.get(k, s.now()); ok {
 		if u, err := s.store.GetUserByID(ctx, id); err == nil {
 			return u, MethodLDAP, nil
 		}
@@ -207,6 +207,6 @@ func (s *Service) checkPassword(ctx context.Context, username, password string) 
 	if err != nil {
 		return nil, "", err
 	}
-	s.dirCache.put(k, u.ID, time.Now())
+	s.dirCache.put(k, u.ID, s.now())
 	return u, MethodLDAP, nil
 }

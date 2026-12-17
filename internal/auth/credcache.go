@@ -7,8 +7,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
 // credCache remembers password checks that succeeded, so a client sending the same Basic credentials on every
@@ -33,7 +36,7 @@ type credEntry struct {
 	key     [32]byte
 	userID  int64
 	method  string
-	version string // the user's credential version when checked
+	user    *iam.User // as checked: a hit needs the same password (iam.User.SamePassword)
 	expires time.Time
 }
 
@@ -51,9 +54,10 @@ func newCredCache(ttl time.Duration, max int) *credCache {
 	return c
 }
 
+// hash keys an entry by the username as the store finds it (lowercased), so case variants share one entry.
 func (c *credCache) hash(username, password string) [32]byte {
 	m := hmac.New(sha256.New, c.key[:])
-	m.Write([]byte(username))
+	m.Write([]byte(strings.ToLower(username)))
 	m.Write([]byte{0})
 	m.Write([]byte(password))
 	var k [32]byte
@@ -82,14 +86,20 @@ func (c *credCache) get(username, password string) (credEntry, bool) {
 	return *e, true
 }
 
-func (c *credCache) put(username, password string, userID int64, method, version string) {
+func (c *credCache) put(username, password string, user *iam.User, method string) {
 	if c == nil {
 		return
 	}
 	k := c.hash(username, password)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e := &credEntry{key: k, userID: userID, method: method, version: version, expires: c.now().Add(c.ttl)}
+	ttl := c.ttl
+	if method == MethodLDAP {
+		// The directory's own answers are reused for directoryCacheTTL; a directory-side disable or password
+		// change keeps that latency here too.
+		ttl = min(ttl, directoryCacheTTL)
+	}
+	e := &credEntry{key: k, userID: user.ID, method: method, user: user, expires: c.now().Add(ttl)}
 	if el, ok := c.items[k]; ok {
 		el.Value = e
 		c.lru.MoveToFront(el)

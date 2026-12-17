@@ -348,11 +348,12 @@ keep working: the limits are on idle time, progress and rates, not on how long a
 - **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
   successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
   answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials
-  wait for one check. Only an HMAC of the username and password is kept, under a random key made when the process
-  starts, in memory only: never written, logged or shared between nodes. Failed checks are never remembered, and a
-  remembered check is used only within the failure budget above. Each use re-reads the user, so a user disabled,
-  locked, deleted or given a new password on any node is refused at once. A password changed in the LDAP directory
-  takes effect within `cacheTTL`, and directory group changes at the next full check or sync. `0s` turns it off, at
+  wait for one check. Of the credentials, only an HMAC of the username and password is kept, under a random key made
+  when the process starts, in memory only: never written, logged or shared between nodes. Failed checks are never remembered, and a
+  remembered check is used only within the failure budget above. Each use re-reads the user and compares their stored password
+  hash with the one checked, so a user disabled, locked, deleted or given a new password on any node is refused at
+  once. For directory (LDAP) users an entry lasts at most a minute, as the directory's own answers do, so a password
+  change, disable or group change in the directory takes effect within a minute. `0s` turns it off, at
   the cost of a full check on every request.
 - **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
   path. A pattern may be at most 1,024 bytes with 64 wildcards.

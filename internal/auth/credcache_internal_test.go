@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
 func TestCredCache(t *testing.T) {
 	now := time.Unix(1000, 0)
 	c := newCredCache(time.Minute, 3)
 	c.now = func() time.Time { return now }
-	c.put("ann", "pw", 1, MethodPassword, "v1")
-	if e, ok := c.get("ann", "pw"); !ok || e.userID != 1 || e.version != "v1" {
+	c.put("ann", "pw", &iam.User{ID: 1}, MethodPassword)
+	if e, ok := c.get("ann", "pw"); !ok || e.userID != 1 || e.method != MethodPassword {
 		t.Fatalf("hit: %+v %v", e, ok)
 	}
 	for _, miss := range [][2]string{{"ann", "pw2"}, {"ann2", "pw"}, {"annp", "w"}, {"", "annpw"}} {
@@ -26,7 +28,7 @@ func TestCredCache(t *testing.T) {
 		t.Fatal("an expired entry was used or kept")
 	}
 	for i := range 5 { // bounded, least recently used out first
-		c.put(fmt.Sprint("u", i), "pw", int64(i), MethodPassword, "")
+		c.put(fmt.Sprint("u", i), "pw", &iam.User{ID: int64(i)}, MethodPassword)
 		if i == 2 {
 			c.get("u0", "pw")
 		}
@@ -48,7 +50,7 @@ func TestCredCache(t *testing.T) {
 		t.Fatal("a cache with no TTL or size")
 	}
 	var off *credCache
-	off.put("a", "b", 1, "", "")
+	off.put("a", "b", &iam.User{ID: 1}, "")
 	if _, ok := off.get("a", "b"); ok {
 		t.Fatal("a nil cache remembered")
 	}
@@ -88,5 +90,32 @@ func TestCredCacheLead(t *testing.T) {
 		t.Fatal("a finished check still running")
 	} else {
 		again()
+	}
+}
+
+func TestCredCacheCase(t *testing.T) {
+	c := newCredCache(time.Minute, 10)
+	c.put("Ann", "pw", &iam.User{ID: 1}, MethodPassword)
+	c.put("ANN", "pw", &iam.User{ID: 1}, MethodPassword)
+	if _, ok := c.get("ann", "pw"); !ok || c.len() != 1 {
+		t.Fatalf("case variants: %d entries, want one shared", c.len())
+	}
+	if _, ok := c.get("ann", "PW"); ok {
+		t.Fatal("the password matched in another case")
+	}
+}
+
+func TestCredCacheDirectoryTTL(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := newCredCache(5*time.Minute, 10)
+	c.now = func() time.Time { return now }
+	c.put("dir", "pw", &iam.User{ID: 1}, MethodLDAP)
+	c.put("local", "pw", &iam.User{ID: 2}, MethodPassword)
+	now = now.Add(directoryCacheTTL)
+	if _, ok := c.get("dir", "pw"); ok {
+		t.Error("a directory user's entry outlived the directory cache's TTL")
+	}
+	if _, ok := c.get("local", "pw"); !ok {
+		t.Error("a local user's entry expired with the directory's TTL")
 	}
 }
