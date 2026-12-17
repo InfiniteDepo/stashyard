@@ -659,7 +659,7 @@ func (s *Store) setHold(ctx context.Context, repoID int64, path string, update f
 // byDigestSQL is ByDigest's query (exported to tests, which check its generic plan).
 var byDigestSQL = `SELECT a.* FROM (SELECT DISTINCT unnest($2::bigint[]) AS id) r
 	CROSS JOIN LATERAL (SELECT ` + columns + ` FROM artifacts
-		WHERE blob_digest = $1 AND repository_id = r.id ORDER BY id LIMIT $3) a
+		WHERE blob_digest = $1 AND repository_id = r.id ORDER BY id + 0 LIMIT $3) a
 	ORDER BY a.id LIMIT $3`
 
 // ByDigest returns up to limit artifacts (at most 1000) whose content is the blob digest, in the repositories
@@ -669,7 +669,10 @@ var byDigestSQL = `SELECT a.* FROM (SELECT DISTINCT unnest($2::bigint[]) AS id) 
 // repository_id = ANY($2), the lookup would be fine with a plan made for its values; but pgx prepares its statements,
 // and after five executions PostgreSQL may switch to a generic plan, which applies ANY($2) as a filter and reads
 // every copy of the content (7.9 ms against 0.04 ms with 20,000 copies elsewhere). The lateral join has the same
-// plan either way.
+// plan either way. Within a repository the copies are sorted by id + 0, not id: ordered by id, a content with many
+// copies (or a small limit) makes the planner walk the primary key in id order, expecting an early match, and read
+// every older file of the table first. So each repository named costs reading its own copies of the content, all of
+// them, and nothing else.
 func (s *Store) ByDigest(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*Artifact, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000

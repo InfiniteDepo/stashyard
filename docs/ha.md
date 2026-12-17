@@ -278,7 +278,9 @@ Migration 23 drops the index on `artifacts` by content alone, which the index by
 transactions that use `artifacts` to finish, while reads and writes of `artifacts` go on, on every node, and new
 ones do not queue behind it. A long-running transaction only makes it wait (the node starts once it is done); it has
 no `lock_timeout` and does not give up. If the node stops part way (in Kubernetes, the Helm chart's startup probe
-restarts a node still starting after 5 minutes), the next start runs it again, which is harmless. Nodes of the
+restarts a node still starting after 5 minutes), the next start runs it again, which is harmless. The node logs
+"applying migration outside a transaction" before it starts, with a query that lists the sessions it waits for
+(`pg_blocking_pids`). Nodes of the
 earlier release keep working without the index: no query names it.
 
 ## Metrics
