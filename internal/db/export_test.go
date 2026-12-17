@@ -7,6 +7,12 @@ import "time"
 // LoadMigrationsForTest exposes loadMigrations to the external test package.
 var LoadMigrationsForTest = loadMigrations
 
+// MigrateForTest and MigrateDownForTest apply and revert the given migrations instead of the embedded ones.
+var (
+	MigrateForTest     = migrate
+	MigrateDownForTest = migrateDown
+)
+
 // Retryable and CommitRetryable expose the failover classification to the external test package.
 var (
 	Retryable       = retryable

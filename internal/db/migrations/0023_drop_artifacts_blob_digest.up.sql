@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- stashyard:no-transaction
+--
+-- Drop the index on artifacts (blob_digest) alone, which migration 0022 left in place. Its work is done by
+-- artifacts_blob_digest_repository (blob_digest, repository_id), whose leading column serves every lookup by content
+-- alone (garbage collection's "is this blob still referenced", the foreign key to blobs) as well as by content within
+-- given repositories. While both exist, the planner may pick the narrower one for a lookup within repositories when
+-- it estimates that those repositories hold most of the table's files, and read every copy of the content. Every
+-- write to artifacts also stops maintaining it.
+--
+-- CONCURRENTLY, outside a transaction: a plain DROP INDEX takes an ACCESS EXCLUSIVE lock, which queues every read and
+-- write of artifacts, on every node, behind any open transaction that has touched it. This one waits for those
+-- transactions while reads and writes go on, and blocks nothing. IF EXISTS makes it safe to run again: after a crash
+-- part way (which can leave the index invalid, still there) or before it was recorded.
+DROP INDEX CONCURRENTLY IF EXISTS artifacts_blob_digest;
