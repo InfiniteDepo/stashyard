@@ -144,6 +144,13 @@ failure modes and database failover are in [High availability](ha.md#how-nodes-c
   stored (apt and rpm signing keys, sign-in state, short-lived tokens) come from a separate derivation key, so they
   survive a rotation ([Rotating the master key](how-to/rotate-master-key.md)). Configuration secrets can come from
   files, the environment or Azure Key Vault ([Secrets in Azure Key Vault](configuration.md#secrets-in-azure-key-vault)).
+- **Denial-of-service protection** ([configuration](configuration.md#denial-of-service-protection)): each node
+  bounds what clients can take from it without bounding how large a transfer may be. Connections have header and
+  idle timeouts and a cap on how many are open; a client must keep its upload or download moving at a minimum rate
+  while the server waits on it; failed password sign-ins are limited per client address, and the password checks
+  running at once (bcrypt, LDAP binds) are capped, while API keys stay unaffected; path patterns match in linear
+  time; an upstream that sends too slowly is abandoned and resumed; request bodies and archives are size-capped. A
+  request rate per address and a cap on requests in flight are available, off by default.
 
 ## Format registration
 

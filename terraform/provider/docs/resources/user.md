@@ -51,6 +51,7 @@ variable "alice_password" {
 - `kind` (String) `user` (default) or `service` (a service account, which needs `owner_group`). Changing it replaces the user.
 - `owner_group` (String) The group that owns a service account. Changing it replaces the user.
 - `password` (String, Sensitive) Password of a local user, at least 12 characters. Sensitive, and stored in the Terraform state. The server never returns it: a change made elsewhere is not detected, but a password removed elsewhere is set again. Changing it sets the new password and unlocks the account; removing it leaves the current one.
+- `revoke_api_keys` (Boolean) Whether changing `password` also deletes the user's API keys, as a password reset in the portal or API does. Default `false`, so rotating a password keeps the keys, including one this provider may be using. A setting of the provider only: changing it changes nothing on the server.
 
 ### Read-Only
 

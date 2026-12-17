@@ -812,8 +812,13 @@ func resetPassword(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	if err := store.SetPassword(ctx, u.Username, pw); err != nil {
+	// A reset from the command line recovers an account: the keys made with the old password go with it.
+	revoked, err := store.SetPassword(ctx, u.Username, pw, true)
+	if err != nil {
 		return err
+	}
+	if revoked > 0 {
+		_, _ = fmt.Fprintf(stdout, "revoked %d API keys of %s\n", revoked, u.Username)
 	}
 	t, f := true, false
 	if _, err := store.UpdateUser(ctx, u.Username, iam.UserPatch{Admin: &t, Disabled: &f}); err != nil {

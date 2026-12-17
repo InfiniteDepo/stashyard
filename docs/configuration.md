@@ -20,8 +20,15 @@ server:
   listen: ":8080"                 # STASHYARD_LISTEN
   shutdownTimeout: 30s            # STASHYARD_SHUTDOWN_TIMEOUT: time to drain requests on shutdown
   readHeaderTimeout: 10s          # STASHYARD_READ_HEADER_TIMEOUT
+  idleTimeout: 120s               # STASHYARD_IDLE_TIMEOUT: close a kept-alive connection idle this long
+  stallTimeout: 60s               # STASHYARD_STALL_TIMEOUT: cut off a client moving under stallMinBytes in this long; 0s: off
+  stallMinBytes: 1024             # STASHYARD_STALL_MIN_BYTES
+  maxConnections: 10000           # STASHYARD_MAX_CONNECTIONS: connections open at once; more wait; 0: no cap
+  requestRate: {perSecond: 0, burst: 0}   # STASHYARD_REQUEST_RATE_PER_SECOND, _BURST: per client address; 0: off
+  maxInFlight: 0                  # STASHYARD_MAX_IN_FLIGHT: requests handled at once (503 past it); 0: no cap
+  clientIPv6PrefixBits: 64        # STASHYARD_CLIENT_IPV6_PREFIX_BITS: IPv6 prefix the per-address limits count as one client
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
-  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
+  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry; turn on behind a LB
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
@@ -81,6 +88,14 @@ auth:
   oidc: []                        # OpenID Connect providers, see "Single sign-on" below
   saml: []                        # SAML 2.0 providers
   github: []                      # GitHub OAuth apps, see "Sign in with GitHub" below
+  passwordChecks:                 # the cost of password sign-ins, see "Denial-of-service protection" below
+    failuresPerMinute: 30         # STASHYARD_AUTH_PASSWORD_FAILURES_PER_MINUTE: per client address; 0: off
+    failureBurst: 10              # STASHYARD_AUTH_PASSWORD_FAILURE_BURST
+    maxConcurrent: 0              # STASHYARD_AUTH_PASSWORD_MAX_CONCURRENT: checks at once; 0: the number of CPUs
+    maxWait: 5s                   # STASHYARD_AUTH_PASSWORD_MAX_WAIT: wait for a free check before answering 503
+    maxPerAddress: 8              # STASHYARD_AUTH_PASSWORD_MAX_PER_ADDRESS: checks at once per address; default CPUs, at most 8; 0: no cap
+    cacheTTL: 5m                  # STASHYARD_AUTH_PASSWORD_CACHE_TTL: remember a successful check (an HMAC, memory only); 0: off
+    cacheSize: 50000              # STASHYARD_AUTH_PASSWORD_CACHE_SIZE: checks remembered at once, least recently used out first
   scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
     revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
     tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
@@ -175,6 +190,7 @@ replication:                      # cross-site replication (docs/replication.md)
 remote:
   timeout: 30s                    # STASHYARD_REMOTE_TIMEOUT: connect + response headers
   stallTimeout: 30s               # STASHYARD_REMOTE_STALL_TIMEOUT: resume a body that stops flowing
+  stallMinBytes: 1024             # STASHYARD_REMOTE_STALL_MIN_BYTES: ... or delivers less than this per stallTimeout
   attempts: 4                     # STASHYARD_REMOTE_ATTEMPTS: tries after failures other than rate limits
   rateLimitWait: 2m               # STASHYARD_REMOTE_RATE_LIMIT_WAIT: how long to retry an upstream answering 429/503
                                   # before the client gets a 503 with Retry-After; a remote's rateLimitWait overrides it
@@ -238,6 +254,10 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     rate:                         # api/search/* (AQL and quick searches), on top of rate
       perSecond: 10               # STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND
       burst: 20                   # STASHYARD_ARTIFACTORY_SEARCH_RATE_BURST
+
+formats:
+  cocoapods:
+    maxUnpackedSize: 4294967296   # STASHYARD_FORMATS_COCOAPODS_MAX_UNPACKED_SIZE: bytes (4 GiB, at least 1 MiB); see below
 ```
 
 With S3, add a lifecycle rule to the bucket that aborts incomplete multipart uploads after a day
@@ -268,21 +288,118 @@ its derivation key, and a node whose derivation key differs refuses to start, na
 another derivation key then refuses again). A master key given as `derivationKey` is still
 accepted, with a warning.
 
+**HSTS.** When `server.publicURL` is `https://...` (a proxy or load balancer terminates TLS) or a request arrives
+over TLS, every response carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`: browsers then use
+https only, for a year, for that host and its subdomains. Set `publicURL` to `https://` only when every subdomain is
+served over https too. Every response also carries `X-Content-Type-Options: nosniff`.
+
 Durations use Go syntax (`90m`, `12h`); API key lifetimes also accept days (`30d`, `365d`).
 
 OpenTelemetry tracing is configured with the standard `OTEL_*` environment variables, not in this file: it is on
 when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. See
 [observability](observability.md).
 
+## Request size limits
+
+**Set `local.maxUploadSize` on every local repository.** It caps a single upload, in bytes; the default, `0`,
+means no limit, so one upload can fill the storage up to the repository's [quota](#storage-quotas) (or, without
+one, the bucket or disk). Set it to the largest artifact the repository should take (`5368709120` for 5 GiB, say),
+in the repository's settings, through [config as code](config-as-code.md), `/api/v1` or the
+[Terraform provider](terraform-provider.md):
+
+```yaml
+repositories:
+  - name: libs
+    format: maven
+    kind: local
+    local:
+      maxUploadSize: 1073741824   # 1 GiB
+```
+
+The other request bodies are bounded by the server itself:
+
+- Every request under `/api/` and `/scim/` may carry at most 10 MiB; reading past that fails, and the request is
+  refused (`413`, or `400` from a JSON endpoint). Most endpoints take much less (1 MiB of JSON). Two take more,
+  each bounded by its own limit: build info (`POST /api/v1/builds`, 16 MiB) and a vulnerability feed's import
+  (`POST /api/v1/vulnerabilities/import`, 4 GiB).
+- Packages are checked as they are published, and those checks read compressed archives within fixed limits on the
+  unpacked size and the number of entries: an archive past them is refused.
+
+An uploaded CocoaPods `.tar.gz` is decompressed until its podspec is found, and a gzip stream cannot be skipped
+through without decompressing it. `formats.cocoapods.maxUnpackedSize` caps how much it may decompress to on the
+way (default 4 GiB); a pod past it is refused with `413`. Put the podspec first in the archive, or raise the cap
+for pods with large binary frameworks or debug symbols. A `.zip` pod's podspec is read directly, whatever the
+pod's size.
+
+## Denial-of-service protection
+
+Each node bounds what one client, or all of them together, can take from it. Uploads and downloads of any size
+keep working: the limits are on idle time, progress and rates, not on how long a transfer takes.
+
+- **Connections.** A client has `server.readHeaderTimeout` (10s) to send a request's headers, and a kept-alive
+  connection with no new request closes after `server.idleTimeout` (120s). At most `server.maxConnections` (10,000)
+  connections are open at once; more wait in the kernel's queue until one closes. Raise it with the node's file
+  descriptor limit (`ulimit -n`) if it serves more clients at once.
+- **Transfers.** While the server waits on a client, to read its request body or to send it the response, the
+  client must move at least `server.stallMinBytes` (1 KiB) every `server.stallTimeout` (60s), or its connection is
+  cut. Time the server spends on its own work (fetching from an upstream, writing to storage) does not count.
+  `0s` turns it off.
+- **Password sign-ins.** Checking a password costs about 80 ms of CPU (bcrypt) or an LDAP bind, for a
+  user that exists or not. Each client address may fail `auth.passwordChecks.failuresPerMinute` (30) checks a
+  minute, in bursts of `failureBurst` (10); past that, its password sign-ins, on `/api/v1/auth/login`, the Docker
+  token endpoint, password changes and Basic authentication anywhere, answer `429` with `Retry-After` until the
+  budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
+  `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
+  CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
+  never counted: use API keys for automation. Many users behind one NAT share an address and its budget.
+- **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
+  successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
+  answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials
+  wait for one check. Of the credentials, only an HMAC of the username and password is kept, under a random key made
+  when the process starts, in memory only: never written, logged or shared between nodes. Failed checks are never remembered, and a
+  remembered check is used only within the failure budget above. Each use re-reads the user and compares their stored password
+  hash with the one checked, so a user disabled, locked, deleted or given a new password on any node is refused at
+  once. For directory (LDAP) users an entry lasts at most a minute, as the directory's own answers do, so a password
+  change, disable or group change in the directory takes effect within a minute. `0s` turns it off, at
+  the cost of a full check on every request.
+- **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
+  path. A pattern may be at most 1,024 bytes with 64 wildcards.
+- **Upstreams.** A remote repository's upstream must deliver at least `remote.stallMinBytes` (1 KiB) every
+  `remote.stallTimeout` (30s) of waiting on it, or the download is aborted and resumed with a Range request, up to
+  `remote.attempts` tries.
+- **Optional node-wide limits**, off by default: `server.requestRate` (`perSecond`, `burst`) is a request budget
+  per client address (`429` past it), and `server.maxInFlight` caps the requests handled at once (`503` after a
+  2-second wait). Both run before authentication. `/healthz`, `/readyz` and `/metrics` are never limited. They are
+  per node: a cluster of N nodes allows N times as much. A rate limit at the load balancer, which sees every node's
+  traffic, is often the better place.
+- **Client addresses.** Every limit per address uses the connection's address, or, with
+  `server.trustProxyHeaders`, the last entry of the last `X-Forwarded-For` header line. Turn that on only behind a
+  load balancer that appends it. **Behind a load balancer, turn it on**: without it, every client shares the
+  balancer's address, and so one budget and one cap on checks at once.
+  IPv6 addresses count by their `server.clientIPv6PrefixBits` prefix (`/64`), since one client usually holds a
+  whole one; IPv4 addresses count one by one. Each node tracks at most 100,000 addresses per limit; past that, it
+  forgets an arbitrary one.
+
+Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
+
 ## Remote repositories
 
 Remote repositories follow an upstream's redirects, but never from https to plain http, never with the upstream's
 credentials to another host, and never to another host that is not a public address (loopback, private,
-link-local, shared `100.64.0.0/10`, `0.0.0.0/8` or NAT64 `64:ff9b::/96`): an upstream must not point the server
-at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
+link-local, shared `100.64.0.0/10`, `0.0.0.0/8`, benchmarking `198.18.0.0/15`, reserved `240.0.0.0/4`, or the IPv6
+forms that embed an IPv4 address: NAT64 `64:ff9b::/96`, 6to4 `2002::/16` and Teredo `2001::/32`): an upstream must
+not point the server at its own network. A redirect to an internal address is still followed when it goes to the upstream's own host
 (any port), to a host in the remote's `remote.fileHosts`, or when the upstream itself is on an internal address:
 an internal Nexus, Harbor or Artifactory may redirect downloads to internal object storage (MinIO, an S3 VPC
 endpoint). For a public upstream that redirects to an internal host, list that host in `remote.fileHosts`.
+
+The check runs again on the address each connection actually dials, so a name that resolves to a public address
+when it is checked and to an internal one when it is dialled is refused too. This covers remote repositories,
+Docker token realms and the Trivy database download. With an HTTP proxy (`HTTPS_PROXY`, `HTTP_PROXY`), the server
+dials only the proxy, and the proxy resolves and connects to the upstream: the server can check the names it is
+given, but not the address the proxy connects to. Behind a proxy, have the proxy refuse internal destinations
+(loopback, private, link-local such as 169.254.169.254, and your own networks). Hosts in `NO_PROXY` are dialled
+directly and checked.
 
 ### Upstream rate limits
 
@@ -343,6 +460,13 @@ On first start, set `STASHYARD_ADMIN_PASSWORD` to create the `admin` user. If ev
 deleted, the next start re-creates or re-enables it with that password. To recover without it, run
 `stashyard admin reset-password <user>` on a machine with the node configuration; it works directly against the
 database.
+
+**Setting a password revokes the user's API keys.** An admin's reset (`PUT /api/v1/users/{name}/password`), a
+user's own change (`POST /api/v1/auth/password`) and `stashyard admin reset-password` end the user's sessions and
+delete every API key they own, on every node at once: a password is changed when someone else may know it, and keys
+made with it would outlive it. Send `"revokeKeys": false` with either API request to keep the keys (a routine
+rotation, say); the audit entry (`user.password`) records how many keys went (`keysRevoked`). Disabling a user stops
+their keys without deleting them.
 
 Usernames are 1-256 characters of `a-z`, `0-9`, `.`, `_`, `@`, `+` and `-`, starting with a letter or digit, for
 every kind of user, so email addresses work as usernames.

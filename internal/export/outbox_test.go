@@ -201,6 +201,20 @@ func (e *env) waitDrained() {
 	}
 }
 
+// exportsRise waits up to 5s for stashyard_exports_total{result} to rise by want from before, and returns how much
+// it rose. A worker counts an export just after it records the outcome, so the counter can trail waitDrained (or any
+// wait on the outbox's rows) by a moment; callers still assert the exact rise.
+func exportsRise(result string, before float64, want int) float64 {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := testutil.ToFloat64(metrics.Exports.WithLabelValues(result)) - before
+		if got >= float64(want) || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestOutboxRowsCommitWithTheChange(t *testing.T) {
 	e := newEnv(t, fakeS3("all", false), fakeS3("mirror", true))
 	ctx := context.Background()
@@ -312,7 +326,7 @@ func TestExactlyOnceAcrossNodes(t *testing.T) {
 	if len(f.puts) != files {
 		t.Errorf("%d files exported, want %d", len(f.puts), files)
 	}
-	if got := testutil.ToFloat64(metrics.Exports.WithLabelValues("succeeded")) - before; got != files {
+	if got := exportsRise("succeeded", before, files); got != files {
 		t.Errorf("stashyard_exports_total{result=\"succeeded\"} rose by %v, want %d", got, files)
 	}
 }
@@ -386,10 +400,10 @@ func TestRetriesThenFailsAndRetryAPI(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := testutil.ToFloat64(metrics.Exports.WithLabelValues("retry")) - retries; got != float64(e.options.MaxAttempts-1) {
+	if got := exportsRise("retry", retries, e.options.MaxAttempts-1); got != float64(e.options.MaxAttempts-1) {
 		t.Errorf("%v retries, want %d", got, e.options.MaxAttempts-1)
 	}
-	if got := testutil.ToFloat64(metrics.Exports.WithLabelValues("failed")) - failed; got != 1 {
+	if got := exportsRise("failed", failed, 1); got != 1 {
 		t.Errorf("failed counter rose by %v, want 1", got)
 	}
 	st, err := s.Status(context.Background(), e.rp.ID, 10)

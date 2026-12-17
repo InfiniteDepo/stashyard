@@ -12,6 +12,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/sso"
 )
 
@@ -71,7 +72,7 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	u, method, err := a.Auth.CheckPassword(r.Context(), in.Username, in.Password)
+	u, method, err := a.Auth.CheckPassword(r.Context(), a.Auth.ClientIP(r), in.Username, in.Password)
 	if err == nil && u.Disabled {
 		err = fmt.Errorf("%w: account disabled", auth.ErrUnauthenticated)
 	}
@@ -157,6 +158,8 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 type passwordChange struct {
 	Current string `json:"current"`
 	New     string `json:"new"`
+	// RevokeKeys revokes the user's API keys with the change; true when left out.
+	RevokeKeys *bool `json:"revokeKeys,omitempty"`
 }
 
 // changePassword lets a local user change their own password; it requires the current one and a session or the
@@ -176,15 +179,21 @@ func (a *api) changePassword(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	if _, err := a.IAM.CheckPassword(r.Context(), p.User.Username, in.Current); err != nil {
+	// Through the sign-in limits, like any other password check.
+	if _, _, err := a.Auth.CheckPassword(r.Context(), a.Auth.ClientIP(r), p.User.Username, in.Current); err != nil {
+		if _, limited := errors.AsType[*ratelimit.Error](err); limited {
+			a.fail(w, err)
+			return
+		}
 		a.fail(w, fmt.Errorf("%w: current password is wrong", auth.ErrForbidden))
 		return
 	}
-	if err := a.IAM.SetPassword(r.Context(), p.User.Username, in.New); err != nil {
+	revoked, err := a.IAM.SetPassword(r.Context(), p.User.Username, in.New, in.RevokeKeys == nil || *in.RevokeKeys)
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "user.password", p.User.Username, nil)
+	a.audit(r, "user.password", p.User.Username, map[string]any{"keysRevoked": revoked})
 	w.WriteHeader(http.StatusNoContent)
 }
 

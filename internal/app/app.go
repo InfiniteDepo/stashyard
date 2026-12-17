@@ -217,6 +217,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	a.Repos.OnChange(a.Replication.RepositoryChanged)
 	a.Fetcher = remote.NewFetcher(pool, a.Blobs, remote.Options{
 		Attempts: cfg.Remote.Attempts, Timeout: cfg.Remote.Timeout, StallTimeout: cfg.Remote.StallTimeout,
+		StallMinBytes: cfg.Remote.StallMinBytes,
 		RateLimitWait: cfg.Remote.RateLimitWait, Logger: log, Trace: cfg.Tracing,
 	})
 	a.Queue = jobs.New(pool, jobs.Options{NodeID: cfg.Node.ID, Workers: cfg.Jobs.Workers, Logger: log})
@@ -294,12 +295,20 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		SSOInactivityLimit: cfg.Auth.Tokens.SSOInactivityLimit,
 		KeyUse: auth.KeyUseOptions{Interval: cfg.Auth.KeyUse.WriteInterval, IdleAfter: time.Duration(cfg.Auth.KeyUse.IdleAfter),
 			NewNetwork: cfg.Auth.KeyUse.NewNetwork, IPv4Prefix: cfg.Auth.KeyUse.IPv4Prefix, IPv6Prefix: cfg.Auth.KeyUse.IPv6Prefix},
-		BootstrapToken:    cfg.Auth.BootstrapToken,
-		TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
-		Audit:             a.Audit,
-		SessionTTL:        cfg.Auth.SessionTTL,
-		SecureCookies:     strings.HasPrefix(cfg.Server.PublicURL, "https://"),
-		Logger:            log,
+		BootstrapToken:           cfg.Auth.BootstrapToken,
+		TrustProxyHeaders:        cfg.Server.TrustProxyHeaders,
+		FailedPasswordsPerMinute: float64(cfg.Auth.PasswordChecks.FailuresPerMinute),
+		FailedPasswordBurst:      cfg.Auth.PasswordChecks.FailureBurst,
+		PasswordChecks:           cfg.Auth.PasswordChecks.MaxConcurrent,
+		PasswordCheckWait:        cfg.Auth.PasswordChecks.MaxWait,
+		PasswordChecksPerAddress: cfg.Auth.PasswordChecks.MaxPerAddress,
+		PasswordCacheTTL:         cfg.Auth.PasswordChecks.CacheTTL,
+		PasswordCacheSize:        cfg.Auth.PasswordChecks.CacheSize,
+		ClientIPv6PrefixBits:     cfg.Server.ClientIPv6PrefixBits,
+		Audit:                    a.Audit,
+		SessionTTL:               cfg.Auth.SessionTTL,
+		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		Logger:                   log,
 	})
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
@@ -413,6 +422,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Logger:            log,
 		ShutdownTimeout:   cfg.Server.ShutdownTimeout,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
+		StallTimeout:      cfg.Server.StallTimeout,
+		StallMinBytes:     cfg.Server.StallMinBytes,
+		MaxConnections:    cfg.Server.MaxConnections,
 		Checkers:          []server.Checker{db.Checker{Pool: pool}, storageChecker{driver}},
 		Middleware:        a.middleware,
 	})
@@ -485,6 +498,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		Repos: a.Repos, Artifacts: a.Artifacts, Blobs: a.Blobs, Fetcher: a.Fetcher, Auth: a.Auth, Audit: a.Auth,
 		Gate: a.Vuln, Log: log, PublicURL: cfg.Server.PublicURL, TrustProxyHeaders: cfg.Server.TrustProxyHeaders,
 		Pool: a.Pool, MaxLFSObjectSize: cfg.Remote.MaxLFSObjectSize,
+		MaxPodUnpacked: cfg.Formats.CocoaPods.MaxUnpackedSize,
 	}
 	a.Bus.Subscribe(repo.Topic, func(string) { services.ForgetRepositories() })
 	handlers := format.Mount(a.Server.Mux(), services)
@@ -515,10 +529,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	return a, nil
 }
 
-// middleware wraps every request: a trace span (when tracing is on), metrics, the caller's identity, then the
-// soft quota warning header.
+// middleware wraps every request: a trace span (when tracing is on), metrics, the security headers, the caller's
+// identity, the soft quota warning header, then the API's body limit.
 func (a *App) middleware(h http.Handler) http.Handler {
-	h = metrics.Middleware(a.Auth.Middleware(quota.Middleware(h)))
+	h = metrics.Middleware(securityHeaders(a.limitInbound(a.Auth.Middleware(quota.Middleware(limitAPIBodies(h)))),
+		a.Config.Server.PublicURL))
 	if a.Config.Tracing {
 		h = tracing.Handler(h)
 	}
@@ -578,7 +593,8 @@ func (a *App) bootstrapAdmin(ctx context.Context) error {
 			t := true
 			f := false
 			if _, err = a.IAM.UpdateUser(ctx, u.Username, iam.UserPatch{Admin: &t, Disabled: &f}); err == nil && u.Source == iam.SourceLocal {
-				err = a.IAM.SetPassword(ctx, u.Username, ia.Password)
+				// Restoring the configured admin keeps its keys: this runs at startup, not on a suspected leak.
+				_, err = a.IAM.SetPassword(ctx, u.Username, ia.Password, false)
 			}
 		}
 		if err != nil {

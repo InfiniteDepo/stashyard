@@ -6,11 +6,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 func TestArchiveSource(t *testing.T) {
@@ -87,6 +89,18 @@ func TestTopDir(t *testing.T) {
 	}
 	if _, err := topDir(bytes.NewReader([]byte("not gzip"))); err == nil {
 		t.Error("topDir of garbage succeeded")
+	}
+	// Global headers before the first entry are capped in number.
+	var many []*tar.Header
+	for range maxTopDirEntries {
+		many = append(many, &tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "abc"}})
+	}
+	many = append(many, &tar.Header{Typeflag: tar.TypeDir, Name: "repo-abc/", Mode: 0o755})
+	if _, err := topDir(bytes.NewReader(tgz(many...))); !errors.Is(err, unpack.ErrTooLarge) {
+		t.Errorf("topDir after %d global headers: %v", maxTopDirEntries, err)
+	}
+	if top, err := topDir(bytes.NewReader(tgz(many[1:]...))); err != nil || top != "repo-abc" {
+		t.Errorf("topDir after %d global headers = %q, %v", maxTopDirEntries-1, top, err)
 	}
 }
 

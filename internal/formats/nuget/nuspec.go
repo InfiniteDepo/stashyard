@@ -3,12 +3,13 @@
 package nuget
 
 import (
-	"archive/zip"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // maxNuspec caps a package's manifest.
@@ -115,7 +116,10 @@ func parseNuspec(b []byte) (*manifest, error) {
 
 // readNupkg reads a package's manifest: the .nuspec at the root of the zip.
 func readNupkg(r io.ReaderAt, size int64) (*manifest, []byte, error) {
-	zr, err := zip.NewReader(r, size)
+	zr, err := unpack.OpenZip(r, size, unpack.MaxEntries)
+	if errors.Is(err, unpack.ErrTooLarge) {
+		return nil, nil, err
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a package: %w", err)
 	}

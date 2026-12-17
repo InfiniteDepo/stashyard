@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -453,21 +452,18 @@ func TestRemoteCachesAndSingleFlight(t *testing.T) {
 		"remote":{"url":%q,"username":"reader","password":"upstream-pw","exclude":["**/*.exe"]}}`, up.URL))
 
 	var wg sync.WaitGroup
-	var failures atomic.Int32
 	for i := range 10 {
 		wg.Go(func() {
 			r := do(t, "GET", nodes[i%2].url+"/generic/proxy/dist/pkg-1.0.tgz", nil, nil)
 			if r.code != 200 || !bytes.Equal(r.body, payload) {
-				failures.Add(1)
 				t.Errorf("client %d: %d (%d bytes)", i, r.code, len(r.body))
 			}
 		})
 	}
 	wg.Wait()
-	if failures.Load() == 0 {
-		if n := up.count("/dist/pkg-1.0.tgz"); n != 1 {
-			t.Errorf("upstream contacted %d times by 10 clients on 2 nodes, want 1", n)
-		}
+	// Checked whatever the clients got: a failed client must not hide a second fetch.
+	if n := up.count("/dist/pkg-1.0.tgz"); n != 1 {
+		t.Errorf("upstream contacted %d times by 10 clients on 2 nodes, want 1", n)
 	}
 
 	if r := do(t, "GET", nodes[0].url+"/generic/proxy/dist/missing.tgz", nil, nil); r.code != 404 {
@@ -496,9 +492,16 @@ func TestRemoteCachesAndSingleFlight(t *testing.T) {
 		strings.NewReader(fmt.Sprintf(`{"anonymousRead":true,"remote":{"url":%q,"offline":true}}`, up.URL)), admin); r.code != 200 {
 		t.Fatal(r.code)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if r := do(t, "GET", nodes[1].url+"/generic/proxy/dist/other.tgz", nil, nil); r.code != 404 {
-		t.Errorf("offline uncached = %d", r.code)
+	// The other node learns of the change by a database notification: wait for it rather than for a fixed time,
+	// which a loaded machine can outlast.
+	code := 0
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if code = do(t, "GET", nodes[1].url+"/generic/proxy/dist/other.tgz", nil, nil).code; code == 404 {
+			break
+		}
+	}
+	if code != 404 {
+		t.Errorf("offline uncached = %d", code)
 	}
 }
 

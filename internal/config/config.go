@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -70,6 +71,8 @@ type Config struct {
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// Artifactory configures the Artifactory-compatible API under /artifactory (docs/artifactory.md, ADR 0020).
 	Artifactory Artifactory `yaml:"artifactory"`
+	// Formats holds settings of single package formats.
+	Formats Formats `yaml:"formats"`
 	// Tracing turns on OpenTelemetry spans for requests and upstream calls. It is not read from the file: serve
 	// sets it when the standard OTEL_* variables configure an OTLP endpoint (docs/observability.md).
 	Tracing bool `yaml:"-"`
@@ -176,6 +179,21 @@ type Server struct {
 	ShutdownTimeout time.Duration `yaml:"shutdownTimeout"`
 	// ReadHeaderTimeout bounds how long a client may take to send request headers.
 	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout"`
+	// IdleTimeout closes a kept-alive connection that sends no new request for this long.
+	IdleTimeout time.Duration `yaml:"idleTimeout"`
+	// StallTimeout and StallMinBytes bound a request's transfer without bounding its length: a client that, while
+	// the server waits on it, moves fewer than StallMinBytes in StallTimeout is cut off. 0s turns it off.
+	StallTimeout  time.Duration `yaml:"stallTimeout"`
+	StallMinBytes int64         `yaml:"stallMinBytes"`
+	// MaxConnections caps the connections open at once on this node; more wait to be accepted. 0 is no cap.
+	MaxConnections int `yaml:"maxConnections"`
+	// RequestRate limits each client address's requests on this node (429 past it); off by default.
+	RequestRate RequestRate `yaml:"requestRate"`
+	// MaxInFlight caps the requests handled at once on this node (503 past it); 0, the default, is no cap.
+	MaxInFlight int `yaml:"maxInFlight"`
+	// ClientIPv6PrefixBits is the IPv6 prefix the per-address limits (requestRate, auth.passwordChecks) count as one
+	// client, since one client usually holds a whole /64. IPv4 addresses count one by one.
+	ClientIPv6PrefixBits int `yaml:"clientIPv6PrefixBits"`
 	// PublicURL is the externally visible base URL, e.g. "https://registry.example.org". Single sign-on needs it.
 	PublicURL string `yaml:"publicURL"`
 	// TrustProxyHeaders takes the client address from the last X-Forwarded-For entry. Enable only behind a load
@@ -248,6 +266,37 @@ type Auth struct {
 	LDAP ldapauth.Config `yaml:"ldap"`
 	// SCIM configures SCIM 2.0 provisioning by identity providers (docs/how-to/scim.md).
 	SCIM SCIM `yaml:"scim"`
+	// PasswordChecks bounds the cost of password sign-ins (docs/configuration.md, denial-of-service protection).
+	PasswordChecks PasswordChecks `yaml:"passwordChecks"`
+}
+
+// PasswordChecks bounds password sign-ins: each costs CPU (bcrypt) or a directory bind.
+type PasswordChecks struct {
+	// FailuresPerMinute and FailureBurst are each client address's budget of failed checks; past it, its checks
+	// answer 429 until the budget refills. 0 FailuresPerMinute turns it off.
+	FailuresPerMinute int `yaml:"failuresPerMinute"`
+	FailureBurst      int `yaml:"failureBurst"`
+	// MaxConcurrent caps the checks running at once on the node (0: the number of CPUs); more wait up to MaxWait,
+	// then answer 503.
+	MaxConcurrent int           `yaml:"maxConcurrent"`
+	MaxWait       time.Duration `yaml:"maxWait"`
+	// MaxPerAddress caps the checks running at once for each client address (default: the number of CPUs, at
+	// most 8), so one address cannot hold every MaxConcurrent place; more wait up to MaxWait, then answer 429. 0 is
+	// no cap. Keep it under the account lockout's 10 attempts: each check in flight counts as one until it succeeds.
+	MaxPerAddress int `yaml:"maxPerAddress"`
+	// CacheTTL remembers a successful check, as an HMAC of the credentials in memory only, so a client sending the
+	// same password on every request (package managers with Basic authentication) pays for bcrypt or a directory
+	// bind once per CacheTTL. A user disabled, locked or given a new password is refused at once; for LDAP users an
+	// entry lasts at most a minute, as the directory cache's do. 0 turns it off. CacheSize bounds the entries kept.
+	CacheTTL  time.Duration `yaml:"cacheTTL"`
+	CacheSize int           `yaml:"cacheSize"`
+}
+
+// RequestRate is a token bucket per client address.
+type RequestRate struct {
+	// PerSecond is the refill rate; 0 turns the limit off.
+	PerSecond int `yaml:"perSecond"`
+	Burst     int `yaml:"burst"`
 }
 
 // SCIM configures SCIM 2.0 provisioning. SCIM tokens are made by admins (API, CLI or portal) and kept hashed in the
@@ -599,7 +648,10 @@ func parseNetworks(key string, nets []string) ([]netip.Prefix, error) {
 type Remote struct {
 	Timeout      time.Duration `yaml:"timeout"`
 	StallTimeout time.Duration `yaml:"stallTimeout"`
-	Attempts     int           `yaml:"attempts"`
+	// StallMinBytes is what an upstream body must deliver in StallTimeout of waiting for it, or the download is
+	// aborted and resumed.
+	StallMinBytes int64 `yaml:"stallMinBytes"`
+	Attempts      int   `yaml:"attempts"`
 	// RateLimitWait is how long a fetch keeps retrying an upstream that rate limits it (429 or 503) before the
 	// client gets a 503 with Retry-After; a remote's rateLimitWait overrides it.
 	RateLimitWait time.Duration `yaml:"rateLimitWait"`
@@ -608,15 +660,32 @@ type Remote struct {
 	MaxLFSObjectSize int64 `yaml:"maxLFSObjectSize"`
 }
 
+// Formats holds settings of single package formats.
+type Formats struct {
+	CocoaPods CocoaPodsFormat `yaml:"cocoapods"`
+}
+
+// CocoaPodsFormat configures CocoaPods repositories.
+type CocoaPodsFormat struct {
+	// MaxUnpackedSize caps what an uploaded .tar.gz pod decompresses to while its podspec is looked for, in bytes:
+	// a pod past it is refused with 413.
+	MaxUnpackedSize int64 `yaml:"maxUnpackedSize"`
+}
+
 // Default returns the built-in defaults. The default OSV feeds are the ecosystems the package formats register at
 // init time (vuln.DefaultFeeds), so the binary must import internal/formats/all (the app does) before calling it;
 // without the formats, only the built-in Hex feed is on.
 func Default() Config {
 	return Config{
 		Server: Server{
-			Listen:            ":8080",
-			ShutdownTimeout:   30 * time.Second,
-			ReadHeaderTimeout: 10 * time.Second,
+			Listen:               ":8080",
+			ShutdownTimeout:      30 * time.Second,
+			ReadHeaderTimeout:    10 * time.Second,
+			IdleTimeout:          120 * time.Second,
+			StallTimeout:         60 * time.Second,
+			StallMinBytes:        1 << 10,
+			MaxConnections:       10000,
+			ClientIPv6PrefixBits: 64,
 		},
 		Log:      Log{Level: "info", Format: "json"},
 		Metrics:  Metrics{Enabled: true},
@@ -636,6 +705,8 @@ func Default() Config {
 			KeyUse: KeyUse{NewNetwork: true, IdleAfter: iam.Duration(30 * 24 * time.Hour), IPv4Prefix: 24, IPv6Prefix: 64,
 				WriteInterval: time.Minute},
 			SCIM: SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
+			PasswordChecks: PasswordChecks{FailuresPerMinute: 30, FailureBurst: 10, MaxWait: 5 * time.Second,
+				MaxPerAddress: min(runtime.NumCPU(), 8), CacheTTL: 5 * time.Minute, CacheSize: 50000},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
@@ -645,8 +716,9 @@ func Default() Config {
 		Replication: Replication{FeedRetention: 7 * 24 * time.Hour, PullInterval: 2 * time.Second,
 			MaxBackoff: 5 * time.Minute, StallAfter: 6, PeerTimeout: 30 * time.Second, ReconcileInterval: 6 * time.Hour, AutoResync: true,
 			TrashRetention: 30 * 24 * time.Hour, Prefetch: 4},
-		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, Attempts: 4, RateLimitWait: 2 * time.Minute,
+		Remote: Remote{Timeout: 30 * time.Second, StallTimeout: 30 * time.Second, StallMinBytes: 1 << 10, Attempts: 4, RateLimitWait: 2 * time.Minute,
 			MaxLFSObjectSize: 100 << 30},
+		Formats: Formats{CocoaPods: CocoaPodsFormat{MaxUnpackedSize: 4 << 30}},
 		Vulnerabilities: Vulnerabilities{
 			Policy:               vuln.DefaultPolicy(),
 			ExceptionMaxLifetime: iam.Duration(365 * 24 * time.Hour),
@@ -868,6 +940,16 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ARTIFACTORY_SEARCH_RATE_PER_SECOND":  &cfg.Artifactory.Search.Rate.PerSecond,
 		"ARTIFACTORY_SEARCH_RATE_BURST":       &cfg.Artifactory.Search.Rate.Burst,
 		"JOBS_WORKERS":                        &cfg.Jobs.Workers,
+		"MAX_CONNECTIONS":                     &cfg.Server.MaxConnections,
+		"MAX_IN_FLIGHT":                       &cfg.Server.MaxInFlight,
+		"REQUEST_RATE_PER_SECOND":             &cfg.Server.RequestRate.PerSecond,
+		"REQUEST_RATE_BURST":                  &cfg.Server.RequestRate.Burst,
+		"AUTH_PASSWORD_FAILURES_PER_MINUTE":   &cfg.Auth.PasswordChecks.FailuresPerMinute,
+		"AUTH_PASSWORD_FAILURE_BURST":         &cfg.Auth.PasswordChecks.FailureBurst,
+		"AUTH_PASSWORD_MAX_CONCURRENT":        &cfg.Auth.PasswordChecks.MaxConcurrent,
+		"AUTH_PASSWORD_MAX_PER_ADDRESS":       &cfg.Auth.PasswordChecks.MaxPerAddress,
+		"AUTH_PASSWORD_CACHE_SIZE":            &cfg.Auth.PasswordChecks.CacheSize,
+		"CLIENT_IPV6_PREFIX_BITS":             &cfg.Server.ClientIPv6PrefixBits,
 		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,
 		"WEBHOOK_WORKERS":                     &cfg.Webhooks.Workers,
@@ -886,9 +968,12 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		}
 	}
 	sizes := map[string]*int64{
-		"REMOTE_MAX_LFS_OBJECT_SIZE":       &cfg.Remote.MaxLFSObjectSize,
-		"TRIVY_ARCHIVE_MAX_SIZE":           &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
-		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE": &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
+		"REMOTE_MAX_LFS_OBJECT_SIZE":          &cfg.Remote.MaxLFSObjectSize,
+		"FORMATS_COCOAPODS_MAX_UNPACKED_SIZE": &cfg.Formats.CocoaPods.MaxUnpackedSize,
+		"TRIVY_ARCHIVE_MAX_SIZE":              &cfg.Vulnerabilities.Trivy.Archives.MaxSize,
+		"STALL_MIN_BYTES":                     &cfg.Server.StallMinBytes,
+		"REMOTE_STALL_MIN_BYTES":              &cfg.Remote.StallMinBytes,
+		"TRIVY_ARCHIVE_MAX_EXTRACTED_SIZE":    &cfg.Vulnerabilities.Trivy.Archives.MaxExtractedSize,
 	}
 	for key, dst := range sizes {
 		if v, ok := lookup(EnvPrefix + key); ok {
@@ -969,6 +1054,10 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"ARTIFACTORY_AQL_TIMEOUT":        &cfg.Artifactory.AQL.Timeout,
 		"DATABASE_TCP_USER_TIMEOUT":      &cfg.Database.TCPUserTimeout,
 		"READ_HEADER_TIMEOUT":            &cfg.Server.ReadHeaderTimeout,
+		"IDLE_TIMEOUT":                   &cfg.Server.IdleTimeout,
+		"STALL_TIMEOUT":                  &cfg.Server.StallTimeout,
+		"AUTH_PASSWORD_MAX_WAIT":         &cfg.Auth.PasswordChecks.MaxWait,
+		"AUTH_PASSWORD_CACHE_TTL":        &cfg.Auth.PasswordChecks.CacheTTL,
 		"GC_INTERVAL":                    &cfg.GC.Interval,
 		"BLOB_CHECKSUMS_INTERVAL":        &cfg.Blob.Checksums.Interval,
 		"BLOB_CHECKSUMS_BUDGET":          &cfg.Blob.Checksums.Budget,
@@ -1064,6 +1153,36 @@ func (c Config) Validate() error {
 	if c.Server.ReadHeaderTimeout <= 0 {
 		errs = append(errs, errors.New("server.readHeaderTimeout must be positive"))
 	}
+	if c.Server.IdleTimeout <= 0 {
+		errs = append(errs, errors.New("server.idleTimeout must be positive"))
+	}
+	if c.Server.StallTimeout < 0 || (c.Server.StallTimeout > 0 && c.Server.StallTimeout < time.Second) {
+		errs = append(errs, errors.New("server.stallTimeout must be at least 1s, or 0s to turn it off"))
+	}
+	if c.Server.StallMinBytes < 1 {
+		errs = append(errs, errors.New("server.stallMinBytes must be at least 1"))
+	}
+	if c.Server.MaxConnections < 0 {
+		errs = append(errs, errors.New("server.maxConnections must not be negative (0 is no cap)"))
+	}
+	if c.Server.MaxInFlight < 0 || c.Server.RequestRate.PerSecond < 0 || c.Server.RequestRate.Burst < 0 {
+		errs = append(errs, errors.New("server.maxInFlight and server.requestRate must not be negative (0 is off)"))
+	}
+	if c.Server.RequestRate.PerSecond > 0 && c.Server.RequestRate.Burst < 1 {
+		errs = append(errs, errors.New("server.requestRate.burst must be at least 1 when the rate is on"))
+	}
+	if b := c.Server.ClientIPv6PrefixBits; b < 1 || b > 128 {
+		errs = append(errs, fmt.Errorf("server.clientIPv6PrefixBits %d: must be from 1 to 128", b))
+	}
+	if p := c.Auth.PasswordChecks; p.CacheTTL < 0 || p.CacheSize < 0 || (p.CacheTTL > 0 && p.CacheSize < 1) {
+		errs = append(errs, errors.New("auth.passwordChecks: cacheTTL and cacheSize must not be negative, and cacheSize "+
+			"must be at least 1 when the cache is on"))
+	}
+	if p := c.Auth.PasswordChecks; p.FailuresPerMinute < 0 || p.MaxConcurrent < 0 || p.MaxPerAddress < 0 || p.MaxWait <= 0 ||
+		(p.FailuresPerMinute > 0 && p.FailureBurst < 1) {
+		errs = append(errs, errors.New("auth.passwordChecks: failuresPerMinute, maxConcurrent and maxPerAddress must not be negative, "+
+			"failureBurst must be at least 1 when failures are limited, and maxWait must be positive"))
+	}
 	if t := c.Database.TCPUserTimeout; t < 0 || (t > 0 && t < time.Second) {
 		errs = append(errs, fmt.Errorf("database.tcpUserTimeout %v: must be at least 1s (or 0 for the default, %v)", t, db.DefaultTCPUserTimeout))
 	}
@@ -1150,8 +1269,14 @@ func (c Config) Validate() error {
 	if c.Remote.Timeout <= 0 || c.Remote.StallTimeout <= 0 || c.Remote.RateLimitWait <= 0 || c.Remote.Attempts < 1 {
 		errs = append(errs, errors.New("remote.timeout, remote.stallTimeout and remote.rateLimitWait must be positive and remote.attempts at least 1"))
 	}
+	if c.Remote.StallMinBytes < 1 {
+		errs = append(errs, errors.New("remote.stallMinBytes must be at least 1"))
+	}
 	if c.Remote.MaxLFSObjectSize <= 0 {
 		errs = append(errs, errors.New("remote.maxLFSObjectSize must be positive"))
+	}
+	if c.Formats.CocoaPods.MaxUnpackedSize < 1<<20 {
+		errs = append(errs, errors.New("formats.cocoapods.maxUnpackedSize must be at least 1MiB"))
 	}
 	a := c.Auth
 	if a.SessionTTL < 5*time.Minute {

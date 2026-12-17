@@ -46,6 +46,9 @@ type Services struct {
 	Pool *pgxpool.Pool
 	// MaxLFSObjectSize caps one Git LFS object fetched from an upstream; 0 means no cap (tests).
 	MaxLFSObjectSize int64
+	// MaxPodUnpacked caps what an uploaded CocoaPods .tar.gz decompresses to while its podspec is looked for
+	// (formats.cocoapods.maxUnpackedSize); 0 takes the default.
+	MaxPodUnpacked int64
 
 	// memo remembers, for a while, which repositories are replicas and the package URLs derived for a replica's
 	// artifacts, which are not recorded (Recordable): without it, every download of such an artifact would look its

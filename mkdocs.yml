@@ -128,6 +128,7 @@ nav:
       - High availability: ha.md
       - Replication: replication.md
       - Replication runbook: replication-runbook.md
+      - Run Stashyard as your cluster's registry: operations/cluster-registry.md
       - Performance: performance.md
   - Formats:
       - Generic files: formats/generic.md

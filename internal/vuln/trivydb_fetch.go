@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/metrics"
 	"github.com/infinitedepo/stashyard/internal/remote"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // DefaultTrivyDBRepository is the Trivy DB's home: an OCI artifact on GitHub's container registry, rebuilt by Aqua
@@ -81,7 +83,11 @@ func (s *Store) trivyOptions() TrivyDBOptions {
 		o.MaxSize = 8 << 30
 	}
 	if o.HTTPClient == nil {
-		o.HTTPClient = &http.Client{Timeout: 30 * time.Minute}
+		// Hosts the registry's answers name (a token realm, a redirect's target) are checked on the address
+		// connected to (remote.GuardedDial).
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = remote.GuardedDial(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second})
+		o.HTTPClient = &http.Client{Timeout: 30 * time.Minute, Transport: tr}
 	}
 	return o
 }
@@ -248,13 +254,22 @@ func (t *trivyFile) fetch(_ context.Context, dir string, maxSize int64) (string,
 	return path, meta, copyLimited(path, f, maxSize)
 }
 
+// trivyArchiveSlack is what a db.tar.gz may unpack to beyond trivy.db's size cap (metadata.json, headers, and
+// whatever else an archive holds), and maxTrivyEntries caps its entries: the archive holds two files.
+const (
+	trivyArchiveSlack = 64 << 20
+	maxTrivyEntries   = 1000
+)
+
 // extractTrivyArchive extracts trivy.db and metadata.json from a db.tar.gz into dir.
 func extractTrivyArchive(r io.Reader, dir string, maxSize int64) (string, trivyMeta, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return "", trivyMeta{}, fmt.Errorf("%w: %w", ErrInvalidTrivyDB, err)
 	}
-	tr := tar.NewReader(zr)
+	// Hardening: trivy.db is capped by copyLimited, but entries skipped here are decompressed too, so the whole
+	// stream and its entry count are capped as well.
+	tr := unpack.NewTar(zr, maxSize+trivyArchiveSlack, maxTrivyEntries)
 	var meta *trivyMeta
 	path := ""
 	for {
@@ -366,7 +381,8 @@ func newTrivyRegistry(o TrivyDBOptions) (*trivyRegistry, error) {
 	if o.PlainHTTP {
 		scheme = "http"
 	}
-	// Redirects (a registry's blobs on a CDN) are followed, but never from https to http.
+	// Redirects (a registry's blobs on a CDN) are followed, but never from https to http, and to another host only
+	// if it is public (unless the registry itself is internal), as the remote fetcher's (remote.CheckRedirectHop).
 	client := *o.HTTPClient
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -375,7 +391,7 @@ func newTrivyRegistry(o TrivyDBOptions) (*trivyRegistry, error) {
 		if req.URL.Scheme != "https" && via[0].URL.Scheme == "https" {
 			return fmt.Errorf("refused a redirect from https to %s", req.URL.Redacted())
 		}
-		return nil
+		return remote.CheckRedirectHop(req, via)
 	}
 	return &trivyRegistry{o: o, base: scheme + "://" + host, host: host, repo: repo, ref: ref, client: &client}, nil
 }
@@ -383,7 +399,7 @@ func newTrivyRegistry(o TrivyDBOptions) (*trivyRegistry, error) {
 // get requests a registry path, answering a token challenge once.
 func (t *trivyRegistry) get(ctx context.Context, path, accept string) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+path, nil)
+		req, err := http.NewRequestWithContext(remote.WithDialCheck(ctx), http.MethodGet, t.base+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -429,6 +445,7 @@ func (t *trivyRegistry) authorize(ctx context.Context, challenge string) error {
 		return fmt.Errorf("registry %s: invalid token realm %q", t.host, params["realm"])
 	}
 	trusted := realm.Host == t.host
+	ctx = remote.WithDialCheck(ctx)
 	if !trusted {
 		if err := remote.CheckPublicHost(ctx, realm.Hostname()); err != nil {
 			return err

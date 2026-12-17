@@ -4,6 +4,7 @@ package iam
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
@@ -223,6 +224,30 @@ func (s *Store) GetUser(ctx context.Context, username string) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.username = $1", strings.ToLower(username)))
 }
 
+// LoginState returns a user by id, and whether password sign-in is locked for them after failed attempts. The
+// authentication service uses it to re-check a remembered password check.
+func (s *Store) LoginState(ctx context.Context, id int64) (*User, bool, error) {
+	var locked bool
+	u, err := scanUser(extraColumns{s.pool.QueryRow(ctx, "SELECT "+userColumns+
+		", coalesce(u.locked_until > now(), false)"+userFrom+"WHERE u.id = $1", id), []any{&locked}})
+	return u, locked, err
+}
+
+// extraColumns scans the columns after a user's into extra.
+type extraColumns struct {
+	pgx.Row
+	extra []any
+}
+
+func (r extraColumns) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.extra...)...) }
+
+// SamePassword reports whether u has the same local password as before (u as read earlier), comparing the stored password
+// hashes in constant time; users without a local password compare equal. Nothing derived from a password is hashed
+// again for it.
+func (u *User) SamePassword(before *User) bool {
+	return subtle.ConstantTimeCompare([]byte(u.passwordHash), []byte(before.passwordHash)) == 1
+}
+
 // GetUserByID returns a user by id.
 func (s *Store) GetUserByID(ctx context.Context, id int64) (*User, error) {
 	return scanUser(s.pool.QueryRow(ctx, "SELECT "+userColumns+userFrom+"WHERE u.id = $1", id))
@@ -413,27 +438,38 @@ func (s *Store) UpdateUserWithWarnings(ctx context.Context, username string, p U
 	return u, warnings, err
 }
 
-// SetPassword sets a local user's password and ends their other sessions.
-func (s *Store) SetPassword(ctx context.Context, username, pw string) error {
+// SetPassword sets a local user's password and ends their sessions. With revokeKeys it also revokes every API key
+// they own, in the same transaction, and returns how many: a password is reset or changed when it may be known to
+// someone else, who may have made keys with it, and those would outlive the old password. The keys stop working on
+// every node at once.
+func (s *Store) SetPassword(ctx context.Context, username, pw string, revokeKeys bool) (keysRevoked int64, err error) {
 	u, err := s.GetUser(ctx, username)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if u.Source != SourceLocal || u.Kind != KindUser {
-		return invalid("only local users have passwords")
+		return 0, invalid("only local users have passwords")
 	}
 	h, err := hashPassword(pw)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, failed_logins = 0, locked_until = NULL,
 			updated_at = now() WHERE id = $1`, u.ID, h); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID)
+		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {
+			return err
+		}
+		if !revokeKeys {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, "DELETE FROM tokens WHERE user_id = $1", u.ID)
+		keysRevoked = tag.RowsAffected()
 		return err
 	})
+	return keysRevoked, err
 }
 
 // DeleteUser removes a user with their tokens, sessions, memberships and grants.

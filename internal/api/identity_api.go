@@ -164,6 +164,8 @@ func (a *api) deleteUser(w http.ResponseWriter, r *http.Request) {
 
 type setPasswordRequest struct {
 	Password string `json:"password"`
+	// RevokeKeys revokes the user's API keys with the reset; true when left out.
+	RevokeKeys *bool `json:"revokeKeys,omitempty"`
 }
 
 func (a *api) setPassword(w http.ResponseWriter, r *http.Request) {
@@ -175,11 +177,12 @@ func (a *api) setPassword(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	if err := a.IAM.SetPassword(r.Context(), r.PathValue("name"), in.Password); err != nil {
+	revoked, err := a.IAM.SetPassword(r.Context(), r.PathValue("name"), in.Password, in.RevokeKeys == nil || *in.RevokeKeys)
+	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "user.password", r.PathValue("name"), map[string]any{"reset": true})
+	a.audit(r, "user.password", r.PathValue("name"), map[string]any{"reset": true, "keysRevoked": revoked})
 	w.WriteHeader(http.StatusNoContent)
 }
 

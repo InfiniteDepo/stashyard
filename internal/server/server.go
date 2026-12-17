@@ -31,6 +31,14 @@ type Options struct {
 	Logger            *slog.Logger
 	ShutdownTimeout   time.Duration
 	ReadHeaderTimeout time.Duration
+	// IdleTimeout closes a kept-alive connection that sends no new request for this long; zero keeps them open.
+	IdleTimeout time.Duration
+	// StallTimeout and StallMinBytes bound a request's transfer: a client that, while the server waits on it,
+	// moves fewer than StallMinBytes in StallTimeout is cut off. Zero StallTimeout turns it off.
+	StallTimeout  time.Duration
+	StallMinBytes int64
+	// MaxConnections caps the connections open at once; more wait to be accepted. Zero is no cap.
+	MaxConnections int
 	// Checkers are run by /readyz. Every one must pass for the node to be ready.
 	Checkers []Checker
 	// Middleware wraps every request, e.g. to resolve the caller once per request.
@@ -57,10 +65,11 @@ func New(opts Options) *Server {
 
 // Handler returns the root HTTP handler.
 func (s *Server) Handler() http.Handler {
+	var h http.Handler = s.mux
 	if s.opts.Middleware != nil {
-		return s.opts.Middleware(s.mux)
+		h = s.opts.Middleware(h)
 	}
-	return s.mux
+	return watchdog(h, s.opts.StallTimeout, s.opts.StallMinBytes)
 }
 
 // Mux returns the router so the API and formats can register routes.
@@ -75,9 +84,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: s.opts.ReadHeaderTimeout,
+		IdleTimeout:       s.opts.IdleTimeout,
 		ErrorLog:          slog.NewLogLogger(s.opts.Logger.Handler(), slog.LevelWarn),
 	}
 
+	if s.opts.MaxConnections > 0 {
+		ln = limitListener(ln, s.opts.MaxConnections)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	s.opts.Logger.Info("listening", "addr", ln.Addr().String(), "version", buildinfo.Version)

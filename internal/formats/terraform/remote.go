@@ -24,6 +24,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 const (
@@ -354,13 +355,20 @@ func (h *handler) remoteModuleLocation(ctx context.Context, rp *repo.Repository,
 	return ext, top + strings.TrimPrefix(subdir, "*"), nil
 }
 
+// Hardening caps on what topDir unpacks and the entries it reads: it needs the first entry, after pax global
+// headers.
+const (
+	maxTopDirUnpacked = 16 << 20
+	maxTopDirEntries  = 64
+)
+
 // topDir returns the single top-level directory of a tar.gz archive, from its first entry.
 func topDir(r io.Reader) (string, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return "", err
 	}
-	tr := tar.NewReader(zr)
+	tr := unpack.NewTar(zr, maxTopDirUnpacked, maxTopDirEntries)
 	for {
 		hdr, err := tr.Next()
 		if err != nil {

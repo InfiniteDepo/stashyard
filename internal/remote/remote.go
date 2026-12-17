@@ -80,8 +80,11 @@ type Options struct {
 	RateLimitWait time.Duration
 	// Timeout is the default connect and response-header timeout. Default 30s.
 	Timeout time.Duration
-	// StallTimeout aborts and resumes a body download that delivers no bytes for this long. Default 30s.
-	StallTimeout time.Duration
+	// StallTimeout and StallMinBytes abort and resume a body download that delivers fewer than StallMinBytes in
+	// StallTimeout of waiting for it (time spent waiting on the reader, not the upstream, does not count).
+	// Defaults 30s and 1 KiB.
+	StallTimeout  time.Duration
+	StallMinBytes int64
 	// MaxDownload bounds one shared download from start to finish. Default 1h.
 	MaxDownload time.Duration
 	// Transport overrides the HTTP transport (tests). The default honours HTTP(S)_PROXY.
@@ -189,6 +192,9 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 	if opts.StallTimeout <= 0 {
 		opts.StallTimeout = 30 * time.Second
 	}
+	if opts.StallMinBytes <= 0 {
+		opts.StallMinBytes = 1 << 10
+	}
 	if opts.MaxDownload <= 0 {
 		opts.MaxDownload = time.Hour
 	}
@@ -198,7 +204,7 @@ func NewFetcher(pool *pgxpool.Pool, blobs *blob.Store, opts Options) *Fetcher {
 	if opts.Transport == nil {
 		opts.Transport = &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: opts.Timeout, KeepAlive: 30 * time.Second}).DialContext,
+			DialContext:           GuardedDial(&net.Dialer{Timeout: opts.Timeout, KeepAlive: 30 * time.Second}),
 			ForceAttemptHTTP2:     true,
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
@@ -609,7 +615,7 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		timeout = f.opts.Timeout
 	}
 	reqCtx, cancel := context.WithCancelCause(ctx)
-	req, err := http.NewRequestWithContext(withRedirectHosts(reqCtx, up.RedirectHosts), method, url, nil)
+	req, err := http.NewRequestWithContext(WithDialCheck(withRedirectHosts(reqCtx, up.RedirectHosts)), method, url, nil)
 	if err != nil {
 		cancel(nil)
 		return nil, err
@@ -677,7 +683,8 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 		se.retryAfter, _ = parseRetryAfter(resp.Header.Get("Retry-After"), f.clock.Now())
 		return nil, se
 	}
-	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, received: metrics.UpstreamBytes.WithLabelValues(up.Label)}
+	resp.Body = &stallReader{rc: resp.Body, cancel: cancel, timeout: f.opts.StallTimeout, minBytes: f.opts.StallMinBytes,
+		received: metrics.UpstreamBytes.WithLabelValues(up.Label)}
 	if method == http.MethodGet && resp.StatusCode == http.StatusOK {
 		if why := errorPage(url, resp); why != "" {
 			_ = resp.Body.Close()
@@ -698,21 +705,33 @@ func (f *Fetcher) send(ctx context.Context, method string, up Upstream, url stri
 	return resp, nil
 }
 
-// stallReader cancels the request if a single Read waits longer than timeout for data.
+// stallReader cancels the request once the upstream, in timeout of time spent waiting on it in Read, delivers
+// fewer than minBytes. Hardening: an upstream that sends a few bytes now and then would otherwise hold the fetch,
+// and the clients waiting on it, for as long as it likes. Time between Reads, while the reader is busy elsewhere
+// (a slow client downstream, say), is not the upstream's and does not count.
 type stallReader struct {
 	rc       io.ReadCloser
 	cancel   context.CancelCauseFunc
 	timeout  time.Duration
+	minBytes int64
 	received prometheus.Counter
+	// waited and moved are the time spent in Read and the bytes delivered since the window last started.
+	waited time.Duration
+	moved  int64
 }
 
 var errStalled = errors.New("upstream download stalled")
 
 func (s *stallReader) Read(p []byte) (int, error) {
-	t := time.AfterFunc(s.timeout, func() { s.cancel(errStalled) })
+	start := time.Now()
+	t := time.AfterFunc(s.timeout-s.waited, func() { s.cancel(errStalled) })
 	n, err := s.rc.Read(p)
 	t.Stop()
 	s.received.Add(float64(n))
+	s.waited += time.Since(start)
+	if s.moved += int64(n); s.moved >= s.minBytes {
+		s.waited, s.moved = 0, 0
+	}
 	return n, err
 }
 

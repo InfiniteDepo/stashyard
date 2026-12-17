@@ -26,6 +26,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 // info is a version's .info document.
@@ -466,7 +467,12 @@ func (h *handler) checkZip(ctx context.Context, upl *blob.Upload, m mod, version
 		return nil, err
 	}
 	defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
-	if _, err := io.Copy(tmp, rc); err != nil {
+	n, err := io.Copy(tmp, rc)
+	if err != nil {
+		return nil, err
+	}
+	// Hardening: count the entries before CheckZip loads the central directory (it caps sizes, not entries).
+	if err := unpack.ZipEntries(tmp, n, unpack.MaxEntries); errors.Is(err, unpack.ErrTooLarge) {
 		return nil, err
 	}
 	mv := module.Version{Path: m.path, Version: version}

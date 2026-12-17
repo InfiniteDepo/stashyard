@@ -25,14 +25,17 @@ import (
 	"github.com/infinitedepo/stashyard/internal/declarative"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/quota"
+	"github.com/infinitedepo/stashyard/internal/ratelimit"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // JSON writes v as JSON with the given status.
 func JSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -78,6 +81,10 @@ const RateLimited = "the upstream is rate limiting requests; retry later"
 //
 // A withheld message is logged with a request ID, which the client gets in the message and in X-Request-Id.
 func Message(w http.ResponseWriter, log *slog.Logger, status int, err error) string {
+	if rl, ok := errors.AsType[*ratelimit.Error](err); ok {
+		w.Header().Set("Retry-After", rl.RetryAfterSeconds())
+		return rl.Msg
+	}
 	switch status {
 	case http.StatusInternalServerError:
 		log.Error("request failed", "request_id", RequestID(w), "err", err)
@@ -179,6 +186,9 @@ func RequestID(w http.ResponseWriter) string {
 
 // Status returns the HTTP status for err.
 func Status(err error) int {
+	if rl, ok := errors.AsType[*ratelimit.Error](err); ok {
+		return rl.Status
+	}
 	switch {
 	case errors.Is(err, auth.ErrUnauthenticated):
 		return http.StatusUnauthorized
@@ -194,11 +204,13 @@ func Status(err error) int {
 		errors.Is(err, artifact.ErrInRelease), errors.Is(err, repo.ErrInRelease),
 		errors.Is(err, ErrConflict):
 		return http.StatusConflict
+	case errors.Is(err, unpack.ErrTooLarge): // before ErrBadRequest, which formats often wrap around it
+		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, repo.ErrInvalid), errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, artifact.ErrInvalidProperty), errors.Is(err, blob.ErrDigestMismatch),
 		errors.Is(err, blob.ErrSizeMismatch), errors.Is(err, ErrBadRequest), errors.Is(err, iam.ErrInvalid),
 		errors.Is(err, declarative.ErrInvalid):
 		return http.StatusBadRequest
-	case errors.Is(err, blob.ErrTooLarge), errors.Is(err, quota.ErrExceeded):
+	case errors.Is(err, blob.ErrTooLarge), errors.Is(err, quota.ErrExceeded), errors.As(err, new(*http.MaxBytesError)):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, ErrMethod):
 		return http.StatusMethodNotAllowed
