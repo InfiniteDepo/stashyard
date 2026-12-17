@@ -5,6 +5,9 @@ package ratelimit
 import (
 	"context"
 	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -35,28 +38,106 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
-func TestCheckAndCharge(t *testing.T) {
+func TestRefund(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := New(1, 2)
 	l.now = func() time.Time { return now }
-	for range 5 {
-		if ok, _ := l.Check("ip"); !ok {
-			t.Fatal("Check took a token")
+	for range 5 { // requests that do not count leave nothing behind
+		if ok, _ := l.Allow("ip"); !ok {
+			t.Fatal("refunded tokens not given back")
+		}
+		l.Refund("ip")
+	}
+	if n := l.Len(); n != 0 {
+		t.Fatalf("%d buckets held for refunded requests", n)
+	}
+	l.Allow("ip")
+	l.Allow("ip")
+	if ok, wait := l.Allow("ip"); ok || wait != time.Second {
+		t.Fatalf("after 2 counted: %v, %s", ok, wait)
+	}
+	l.Refund("never-seen") // no bucket: nothing to give back, nothing made
+	if n := l.Len(); n != 1 {
+		t.Fatalf("%d buckets, want 1", n)
+	}
+	now = now.Add(time.Second)
+	if ok, _ := l.Allow("ip"); !ok {
+		t.Fatal("not refilled")
+	}
+}
+
+// Requests sent at once each take a token before any of them is done, so no more than the burst get through.
+func TestConcurrentBurst(t *testing.T) {
+	l := New(0.001, 3)
+	var passed atomic.Int32
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() {
+			if ok, _ := l.Allow("ip"); ok {
+				passed.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := passed.Load(); n != 3 {
+		t.Fatalf("%d of 100 concurrent requests passed, want the burst of 3", n)
+	}
+}
+
+func TestMaxKeys(t *testing.T) {
+	l := New(0.001, 1) // buckets take ~17 minutes to refill: the sweep drops none
+	l.MaxKeys = 1000
+	for i := range 100_000 {
+		l.Allow(Key(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}).String(), 64))
+		if n := l.Len(); n > 1000 {
+			t.Fatalf("%d buckets held after %d addresses", n, i+1)
 		}
 	}
-	l.Charge("ip")
-	l.Charge("ip")
-	if ok, wait := l.Check("ip"); ok || wait != time.Second {
-		t.Fatalf("after 2 charges: %v, %s", ok, wait)
+}
+
+func TestKey(t *testing.T) {
+	for _, c := range []struct {
+		addr string
+		bits int
+		want string
+	}{
+		{"192.0.2.7", 64, "192.0.2.7"},
+		{"::ffff:192.0.2.7", 64, "192.0.2.7"},
+		{"2001:db8:1:2:3:4:5:6", 64, "2001:db8:1:2::/64"},
+		{"2001:db8:1:2:ffff::1", 64, "2001:db8:1:2::/64"},
+		{"2001:db8:1:2:3:4:5:6", 48, "2001:db8:1::/48"},
+		{"2001:db8::1", 128, "2001:db8::1/128"},
+		{"not-an-ip", 64, "not-an-ip"},
+	} {
+		if got := Key(c.addr, c.bits); got != c.want {
+			t.Errorf("Key(%q, %d) = %q, want %q", c.addr, c.bits, got, c.want)
+		}
 	}
-	l.Charge("ip") // into debt: one token short at most
-	l.Charge("ip")
-	if _, wait := l.Check("ip"); wait != 2*time.Second {
-		t.Fatalf("in debt: wait %s, want 2s", wait)
+}
+
+func TestPerKey(t *testing.T) {
+	p := NewPerKey(2)
+	r1, ok1 := p.Acquire("a")
+	r2, ok2 := p.Acquire("a")
+	if _, ok3 := p.Acquire("a"); !ok1 || !ok2 || ok3 {
+		t.Fatalf("places for a: %v %v %v, want true true false", ok1, ok2, ok3)
 	}
-	now = now.Add(2 * time.Second)
-	if ok, _ := l.Check("ip"); !ok {
-		t.Fatal("not refilled")
+	if _, ok := p.Acquire("b"); !ok {
+		t.Fatal("b refused while a is at its cap")
+	}
+	r1()
+	r1() // twice gives back one place only
+	if _, ok := p.Acquire("a"); !ok {
+		t.Fatal("a's released place not given back")
+	}
+	if _, ok := p.Acquire("a"); ok {
+		t.Fatal("a released twice got two places back")
+	}
+	r2()
+	if release, ok := NewPerKey(0).Acquire("x"); !ok {
+		t.Fatal("nil PerKey refused")
+	} else {
+		release()
 	}
 }
 
@@ -68,7 +149,7 @@ func TestNilLimitsNothing(t *testing.T) {
 	if ok, _ := l.Allow("x"); !ok {
 		t.Fatal("nil Limiter refused")
 	}
-	l.Charge("x")
+	l.Refund("x")
 	s := NewSlots(0, time.Second)
 	release, err := s.Acquire(context.Background(), "x")
 	if s != nil || err != nil {

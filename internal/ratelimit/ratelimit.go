@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -29,11 +30,17 @@ func (e *Error) RetryAfterSeconds() string {
 	return strconv.Itoa(max(1, int(math.Ceil(e.RetryAfter.Seconds()))))
 }
 
+// DefaultMaxKeys bounds how many keys a Limiter tracks at once.
+const DefaultMaxKeys = 100_000
+
 // Limiter is a token bucket per key, filled at a rate up to a burst. Buckets idle long enough to be full again are
-// dropped, so it holds only keys seen lately. A nil Limiter limits nothing.
+// dropped, and at most MaxKeys are kept: past that, an arbitrary one is evicted (which only ever gives a client a
+// full bucket early). A nil Limiter limits nothing.
 type Limiter struct {
 	rate, burst float64
 	now         func() time.Time
+	// MaxKeys caps the buckets held; set it before use.
+	MaxKeys int
 
 	mu        sync.Mutex
 	buckets   map[string]*bucket
@@ -51,70 +58,143 @@ func New(perSecond float64, burst int) *Limiter {
 	if perSecond <= 0 {
 		return nil
 	}
-	return &Limiter{rate: perSecond, burst: float64(max(burst, 1)), now: time.Now, buckets: map[string]*bucket{}}
+	return &Limiter{rate: perSecond, burst: float64(max(burst, 1)), now: time.Now, MaxKeys: DefaultMaxKeys,
+		buckets: map[string]*bucket{}}
 }
 
-// Allow takes a token from key's bucket. When there is none, it reports how long until there is.
-func (l *Limiter) Allow(key string) (bool, time.Duration) { return l.take(key, true) }
-
-// Check reports whether key's bucket has a token, without taking it; Charge takes one. Together they limit what
-// only some requests cost (failed sign-ins), checked before the request and charged after.
-func (l *Limiter) Check(key string) (bool, time.Duration) { return l.take(key, false) }
-
-// Charge takes a token from key's bucket, which may go into debt down to one token short.
-func (l *Limiter) Charge(key string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b := l.bucket(key, l.now())
-	b.tokens = max(b.tokens-1, -1)
-}
-
-func (l *Limiter) take(key string, take bool) (bool, time.Duration) {
+// Allow takes a token from key's bucket. When there is none, it reports how long until there is. To limit only
+// what some requests cost (failed sign-ins), take a token before the request with Allow and give it back with
+// Refund when it turns out not to count: concurrent requests cannot all pass a check made before any is charged.
+func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	if l == nil {
 		return true, 0
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b := l.bucket(key, l.now())
-	if b.tokens >= 1 {
-		if take {
-			b.tokens--
+	now := l.now()
+	b, ok := l.buckets[key]
+	if !ok {
+		l.sweep(now)
+		if len(l.buckets) >= max(l.MaxKeys, 1) {
+			for k := range l.buckets { // an arbitrary one
+				delete(l.buckets, k)
+				break
+			}
 		}
+		b = &bucket{tokens: l.burst, at: now}
+		l.buckets[key] = b
+	}
+	l.refill(b, now)
+	if b.tokens >= 1 {
+		b.tokens--
 		return true, 0
 	}
 	return false, time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
 }
 
-// bucket returns key's bucket, refilled up to now. Call with mu held.
-func (l *Limiter) bucket(key string, now time.Time) *bucket {
-	l.sweep(now)
+// Refund gives back a token Allow took. A bucket full again is dropped: a client whose requests all turn out not
+// to count leaves nothing behind.
+func (l *Limiter) Refund(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	b, ok := l.buckets[key]
 	if !ok {
-		b = &bucket{tokens: l.burst, at: now}
-		l.buckets[key] = b
-	} else if elapsed := now.Sub(b.at).Seconds(); elapsed > 0 {
+		return
+	}
+	l.refill(b, l.now())
+	if b.tokens = min(b.tokens+1, l.burst); b.tokens >= l.burst {
+		delete(l.buckets, key)
+	}
+}
+
+// Len returns the number of buckets held.
+func (l *Limiter) Len() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.buckets)
+}
+
+func (l *Limiter) refill(b *bucket, now time.Time) {
+	if elapsed := now.Sub(b.at).Seconds(); elapsed > 0 {
 		b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
 		b.at = now
 	}
-	return b
 }
 
-// sweep drops the buckets that have refilled, at most once per refill time: a full bucket and a missing one behave
-// the same.
+// sweep drops the buckets that have refilled, at most once a second: a full bucket and a missing one behave the
+// same. Call with mu held.
 func (l *Limiter) sweep(now time.Time) {
-	full := time.Duration((l.burst + 1) / l.rate * float64(time.Second))
-	if now.Sub(l.lastSweep) < full {
+	full := time.Duration(l.burst / l.rate * float64(time.Second))
+	if now.Sub(l.lastSweep) < min(full, time.Second) {
 		return
 	}
 	l.lastSweep = now
 	for k, b := range l.buckets {
-		if now.Sub(b.at) >= full {
+		if now.Sub(b.at) >= full || b.tokens+now.Sub(b.at).Seconds()*l.rate >= l.burst {
 			delete(l.buckets, k)
 		}
 	}
+}
+
+// Key is the key of a client address: the address itself for IPv4, and its prefix of v6Bits for IPv6, where one
+// client usually holds a whole /64. An address that does not parse is its own key.
+func Key(addr string, v6Bits int) string {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return addr
+	}
+	if a = a.Unmap(); a.Is4() {
+		return a.String()
+	}
+	if p, err := a.Prefix(min(max(v6Bits, 0), 128)); err == nil {
+		return p.String()
+	}
+	return a.String()
+}
+
+// PerKey caps the work running at once for each key; past the cap, Acquire refuses at once. A nil PerKey caps
+// nothing.
+type PerKey struct {
+	max int
+	mu  sync.Mutex
+	n   map[string]int
+}
+
+// NewPerKey returns a PerKey allowing n at once per key; n <= 0 returns nil.
+func NewPerKey(n int) *PerKey {
+	if n <= 0 {
+		return nil
+	}
+	return &PerKey{max: n, n: map[string]int{}}
+}
+
+// Acquire takes one of key's places and returns its release, or reports none free.
+func (p *PerKey) Acquire(key string) (func(), bool) {
+	if p == nil {
+		return func() {}, true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n[key] >= p.max {
+		return nil, false
+	}
+	p.n[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.n[key]--; p.n[key] <= 0 {
+				delete(p.n, key)
+			}
+		})
+	}, true
 }
 
 // Slots caps work running at once. A nil Slots caps nothing.

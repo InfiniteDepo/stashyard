@@ -5,7 +5,6 @@ package pathmatch
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 // backtrack is the recursive matcher Match replaced, kept as the reference for its meaning. It takes time
@@ -102,24 +101,41 @@ var (
 	slowPath    = strings.Repeat("a", 40) + "b"
 )
 
+// TestMatchLinear bounds the steps the matcher takes, not its time, so a slow machine cannot fail it: at most a
+// few per pair of pattern position and path character, and doubling the path about doubles them.
 func TestMatchLinear(t *testing.T) {
-	start := time.Now()
-	for range 100 {
-		if Match(slowPattern, slowPath) {
-			t.Fatal("matched")
+	long := strings.Repeat("*a", MaxWildcards/2)
+	for _, c := range []struct{ pattern, path string }{
+		{slowPattern, slowPath},
+		{long, strings.Repeat("a", 2048) + "b"},
+		{long, strings.Repeat("a/", 1024) + "b"},
+		{strings.Repeat("**/a/", MaxWildcards), strings.Repeat("a/", 1024) + "b"},
+		{strings.Repeat("?*", MaxWildcards/2), strings.Repeat("a", 2048) + "/"},
+	} {
+		ok, steps := match(c.pattern, c.path)
+		if ok {
+			t.Fatalf("%.20q matched %.20q", c.pattern, c.path)
 		}
-		long := strings.Repeat("*a", MaxWildcards/2)
-		if Match(long, strings.Repeat("a", 4096)+"b") {
-			t.Fatal("matched")
+		if bound := 2 * (len(c.pattern) + 1) * (len(c.path) + 1); steps > bound {
+			t.Errorf("%.20q on %d bytes: %d steps, over %d", c.pattern, len(c.path), steps, bound)
 		}
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("200 matches took %s", d)
+		// Twice as many, give or take the steps filling the set of positions at the start.
+		_, twice := match(c.pattern, c.path+c.path)
+		if twice > 2*steps+2*(len(c.pattern)+1)*(len(c.pattern)+1) {
+			t.Errorf("%.20q: %d steps on %d bytes, %d on twice as many", c.pattern, steps, len(c.path), twice)
+		}
 	}
 }
 
 func BenchmarkMatchWorstCase(b *testing.B) {
 	for b.Loop() {
 		Match(slowPattern, slowPath)
+	}
+}
+
+func BenchmarkMatchLongest(b *testing.B) {
+	long, path := strings.Repeat("*a", MaxWildcards/2), strings.Repeat("a", 4096)+"b"
+	for b.Loop() {
+		Match(long, path)
 	}
 }

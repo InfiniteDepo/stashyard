@@ -28,7 +28,7 @@ func (a *App) limitInbound(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		if ok, wait := rate.Allow(a.Auth.ClientIP(r)); !ok {
+		if ok, wait := rate.Allow(a.Auth.ClientKey(r)); !ok {
 			httpx.Error(w, a.Log, &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: wait,
 				Msg: "too many requests from this address; retry later"})
 			return

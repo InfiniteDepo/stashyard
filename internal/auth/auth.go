@@ -126,7 +126,12 @@ type Options struct {
 	// to PasswordCheckWait, then answer 503. Zero is the number of CPUs.
 	PasswordChecks    int
 	PasswordCheckWait time.Duration
-	Logger            *slog.Logger
+	// PasswordChecksPerAddress caps the password checks running at once for each client address (429 past it), so
+	// one address cannot take every PasswordChecks place. Zero is no cap.
+	PasswordChecksPerAddress int
+	// ClientIPv6PrefixBits is the IPv6 prefix ClientKey counts as one client; zero is 64.
+	ClientIPv6PrefixBits int
+	Logger               *slog.Logger
 }
 
 // SessionCookie is the name of the portal session cookie.
@@ -145,6 +150,7 @@ type Service struct {
 	// failures limits failed password checks per client address; checks caps those running at once.
 	failures *ratelimit.Limiter
 	checks   *ratelimit.Slots
+	perIP    *ratelimit.PerKey
 }
 
 // NewService returns a Service.
@@ -155,12 +161,16 @@ func NewService(store *iam.Store, opts Options) *Service {
 	if opts.PasswordChecks == 0 {
 		opts.PasswordChecks = runtime.NumCPU()
 	}
+	if opts.ClientIPv6PrefixBits <= 0 {
+		opts.ClientIPv6PrefixBits = 64
+	}
 	if opts.PasswordCheckWait <= 0 {
 		opts.PasswordCheckWait = 5 * time.Second
 	}
 	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
 		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
 		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
+		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress),
 		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 
@@ -428,8 +438,10 @@ func (s *Service) decide(ctx context.Context, p *Principal, rp *repo.Repository,
 func (s *Service) ClientIP(r *http.Request) string {
 	if s.opts.TrustProxyHeaders {
 		// The rightmost entry is the one the trusted load balancer appended; anything left of it came from the
-		// client and can be forged.
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		// client and can be forged. A client can send the header too, so the entries span every line of it: the
+		// balancer's is on the last.
+		if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+			xff := lines[len(lines)-1]
 			last := xff[strings.LastIndex(xff, ",")+1:]
 			if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
 				return ip.String()
@@ -441,6 +453,12 @@ func (s *Service) ClientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// ClientKey returns the key the per-address limits count r's client under: its address, or for IPv6 the address's
+// ClientIPv6PrefixBits prefix.
+func (s *Service) ClientKey(r *http.Request) string {
+	return ratelimit.Key(s.ClientIP(r), s.opts.ClientIPv6PrefixBits)
 }
 
 // Auditor records actions in the audit log on behalf of a request's caller.

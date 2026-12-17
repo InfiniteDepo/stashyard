@@ -190,6 +190,9 @@ type Server struct {
 	RequestRate RequestRate `yaml:"requestRate"`
 	// MaxInFlight caps the requests handled at once on this node (503 past it); 0, the default, is no cap.
 	MaxInFlight int `yaml:"maxInFlight"`
+	// ClientIPv6PrefixBits is the IPv6 prefix the per-address limits (requestRate, auth.passwordChecks) count as one
+	// client, since one client usually holds a whole /64. IPv4 addresses count one by one.
+	ClientIPv6PrefixBits int `yaml:"clientIPv6PrefixBits"`
 	// PublicURL is the externally visible base URL, e.g. "https://registry.example.org". Single sign-on needs it.
 	PublicURL string `yaml:"publicURL"`
 	// TrustProxyHeaders takes the client address from the last X-Forwarded-For entry. Enable only behind a load
@@ -276,6 +279,9 @@ type PasswordChecks struct {
 	// then answer 503.
 	MaxConcurrent int           `yaml:"maxConcurrent"`
 	MaxWait       time.Duration `yaml:"maxWait"`
+	// MaxPerAddress caps the checks running at once for each client address (answering 429 past it), so one
+	// address cannot hold every MaxConcurrent place. 0 is no cap.
+	MaxPerAddress int `yaml:"maxPerAddress"`
 }
 
 // RequestRate is a token bucket per client address.
@@ -633,13 +639,14 @@ type CocoaPodsFormat struct {
 func Default() Config {
 	return Config{
 		Server: Server{
-			Listen:            ":8080",
-			ShutdownTimeout:   30 * time.Second,
-			ReadHeaderTimeout: 10 * time.Second,
-			IdleTimeout:       120 * time.Second,
-			StallTimeout:      60 * time.Second,
-			StallMinBytes:     1 << 10,
-			MaxConnections:    10000,
+			Listen:               ":8080",
+			ShutdownTimeout:      30 * time.Second,
+			ReadHeaderTimeout:    10 * time.Second,
+			IdleTimeout:          120 * time.Second,
+			StallTimeout:         60 * time.Second,
+			StallMinBytes:        1 << 10,
+			MaxConnections:       10000,
+			ClientIPv6PrefixBits: 64,
 		},
 		Log:         Log{Level: "info", Format: "json"},
 		Metrics:     Metrics{Enabled: true},
@@ -657,8 +664,9 @@ func Default() Config {
 				SSOInactivityLimit: 90 * 24 * time.Hour},
 			KeyUse: KeyUse{NewNetwork: true, IdleAfter: iam.Duration(30 * 24 * time.Hour), IPv4Prefix: 24, IPv6Prefix: 64,
 				WriteInterval: time.Minute},
-			SCIM:           SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
-			PasswordChecks: PasswordChecks{FailuresPerMinute: 30, FailureBurst: 10, MaxWait: 5 * time.Second},
+			SCIM: SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
+			PasswordChecks: PasswordChecks{FailuresPerMinute: 30, FailureBurst: 10, MaxWait: 5 * time.Second,
+				MaxPerAddress: 2},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,
@@ -895,6 +903,8 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"AUTH_PASSWORD_FAILURES_PER_MINUTE":   &cfg.Auth.PasswordChecks.FailuresPerMinute,
 		"AUTH_PASSWORD_FAILURE_BURST":         &cfg.Auth.PasswordChecks.FailureBurst,
 		"AUTH_PASSWORD_MAX_CONCURRENT":        &cfg.Auth.PasswordChecks.MaxConcurrent,
+		"AUTH_PASSWORD_MAX_PER_ADDRESS":       &cfg.Auth.PasswordChecks.MaxPerAddress,
+		"CLIENT_IPV6_PREFIX_BITS":             &cfg.Server.ClientIPv6PrefixBits,
 		"EXPORT_WORKERS":                      &cfg.Exports.Workers,
 		"EXPORT_MAX_ATTEMPTS":                 &cfg.Exports.MaxAttempts,
 		"WEBHOOK_WORKERS":                     &cfg.Webhooks.Workers,
@@ -1115,9 +1125,12 @@ func (c Config) Validate() error {
 	if c.Server.RequestRate.PerSecond > 0 && c.Server.RequestRate.Burst < 1 {
 		errs = append(errs, errors.New("server.requestRate.burst must be at least 1 when the rate is on"))
 	}
-	if p := c.Auth.PasswordChecks; p.FailuresPerMinute < 0 || p.MaxConcurrent < 0 || p.MaxWait <= 0 ||
+	if b := c.Server.ClientIPv6PrefixBits; b < 1 || b > 128 {
+		errs = append(errs, fmt.Errorf("server.clientIPv6PrefixBits %d: must be from 1 to 128", b))
+	}
+	if p := c.Auth.PasswordChecks; p.FailuresPerMinute < 0 || p.MaxConcurrent < 0 || p.MaxPerAddress < 0 || p.MaxWait <= 0 ||
 		(p.FailuresPerMinute > 0 && p.FailureBurst < 1) {
-		errs = append(errs, errors.New("auth.passwordChecks: failuresPerMinute and maxConcurrent must not be negative, "+
+		errs = append(errs, errors.New("auth.passwordChecks: failuresPerMinute, maxConcurrent and maxPerAddress must not be negative, "+
 			"failureBurst must be at least 1 when failures are limited, and maxWait must be positive"))
 	}
 	if t := c.Database.TCPUserTimeout; t < 0 || (t > 0 && t < time.Second) {

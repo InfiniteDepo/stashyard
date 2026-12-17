@@ -13,6 +13,14 @@ import (
 	"github.com/infinitedepo/stashyard/internal/config"
 )
 
+func withJSON(hdr map[string]string) map[string]string {
+	out := map[string]string{"Content-Type": "application/json"}
+	for k, v := range hdr {
+		out[k] = v
+	}
+	return out
+}
+
 func retryAfter(t *testing.T, r resp) {
 	t.Helper()
 	if s, err := strconv.Atoi(r.hdr.Get("Retry-After")); err != nil || s < 1 {
@@ -27,8 +35,9 @@ func TestFailedPasswordLimit(t *testing.T) {
 		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
 	})[0].url
 	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	session := cookieHdr(login(t, b, "erin", userPW), true)
 	var key struct{ Secret string }
-	mustDo(t, 201, "POST", b+"/api/v1/tokens", `{"name":"ci"}`, cookieHdr(login(t, b, "erin", userPW), true)).json(t, &key)
+	mustDo(t, 201, "POST", b+"/api/v1/tokens", `{"name":"ci"}`, session).json(t, &key)
 
 	loginAs := func(user, pw string, extra map[string]string) resp {
 		hdr := map[string]string{"Content-Type": "application/json"}
@@ -49,14 +58,76 @@ func TestFailedPasswordLimit(t *testing.T) {
 		"forwarded for": loginAs("erin", userPW, map[string]string{"X-Forwarded-For": "203.0.113.9"}),
 		"basic auth": do(t, "GET", b+"/api/v1/auth/me", nil,
 			map[string]string{"Authorization": "Basic " + basic("erin", userPW)}),
+		"docker token": do(t, "GET", b+"/v2/token?service=stashyard", nil,
+			map[string]string{"Authorization": "Basic " + basic("erin", userPW)}),
+		"own password": do(t, "POST", b+"/api/v1/auth/password",
+			strings.NewReader(`{"current":"`+userPW+`","new":"another password 2"}`), withJSON(session)),
 	} {
 		if r.code != 429 {
 			t.Errorf("%s: %d %s, want 429", name, r.code, r.body)
 			continue
 		}
 		retryAfter(t, r)
+		if name == "docker token" && !strings.Contains(string(r.body), `"TOOMANYREQUESTS"`) {
+			t.Errorf("docker token: %s, want the registry error code TOOMANYREQUESTS", r.body)
+		}
 	}
 	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", bearerOf(key.Secret))
+}
+
+// TestFailedPasswordBurst: failed sign-ins sent at once each take from the address's budget before any of them is
+// checked, so no more than the burst are checked; sign-ins that succeed take nothing from it.
+func TestFailedPasswordBurst(t *testing.T) {
+	b := clusterWith(t, 1, func(c *config.Config) {
+		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
+	})[0].url
+	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	for range 5 {
+		mustDo(t, 200, "POST", b+"/api/v1/auth/login", `{"username":"erin","password":"`+userPW+`"}`, jsonCT)
+	}
+	var mu sync.Mutex
+	codes := map[int]int{}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			r := do(t, "POST", b+"/api/v1/auth/login", strings.NewReader(`{"username":"erin","password":"wrong password!"}`), jsonCT)
+			mu.Lock()
+			codes[r.code]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if codes[401] != 3 || codes[429] != 17 {
+		t.Fatalf("20 failed sign-ins at once with a burst of 3: %v", codes)
+	}
+}
+
+// TestPasswordChecksPerAddress: one address cannot run more than its own cap of password checks at once.
+func TestPasswordChecksPerAddress(t *testing.T) {
+	b := clusterWith(t, 1, func(c *config.Config) {
+		c.Auth.PasswordChecks = config.PasswordChecks{MaxConcurrent: 16, MaxPerAddress: 1, MaxWait: 5 * time.Second}
+	})[0].url
+	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	codes := map[int]int{}
+	for round := 0; round < 5 && codes[429] == 0; round++ { // bcrypt is slow enough for 8 at once to overlap
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				r := do(t, "POST", b+"/api/v1/auth/login", strings.NewReader(`{"username":"erin","password":"`+userPW+`"}`), jsonCT)
+				if r.code == 429 {
+					retryAfter(t, r)
+				}
+				mu.Lock()
+				codes[r.code]++
+				mu.Unlock()
+			})
+		}
+		wg.Wait()
+	}
+	if codes[429] == 0 || codes[200] == 0 || len(codes) != 2 {
+		t.Fatalf("sign-ins at once from one address capped at 1: %v", codes)
+	}
 }
 
 // TestPasswordCheckCap: password checks beyond what the node runs at once wait briefly, then answer 503.

@@ -95,11 +95,9 @@ func watchdog(h http.Handler, stall time.Duration, minBytes int64) http.Handler 
 			r.Body = &watchedBody{ReadCloser: r.Body, win: rd}
 		}
 		h.ServeHTTP(w, r)
-		// What the server still sends and reads after the handler (the rest of a buffered response, a body left
-		// unread) gets a window of its own.
-		now := time.Now()
-		_ = rc.SetWriteDeadline(now.Add(stall))
-		_ = rc.SetReadDeadline(now.Add(stall))
+		// The rest of a buffered response, sent after the handler, gets a window of its own. Read deadlines are
+		// left alone from here: net/http reads the connection on its own then, to see a client go away.
+		_ = rc.SetWriteDeadline(time.Now().Add(stall))
 	})
 }
 
@@ -110,11 +108,22 @@ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 type watchedBody struct {
 	io.ReadCloser
 	win *window
+	// done is set once the body has returned an error or io.EOF. No deadline is set after that: net/http then reads
+	// the connection in the background to notice a client going away, and a deadline left to pass there would
+	// cancel the request while the handler still works.
+	done bool
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
+	if b.done {
+		return b.ReadCloser.Read(p)
+	}
 	start := b.win.begin()
 	n, err := b.ReadCloser.Read(p)
 	b.win.end(start, int64(n))
+	if err != nil {
+		b.done = true
+		_ = b.win.set(time.Time{}) // the body is read: no deadline on the connection's reads any more
+	}
 	return n, err
 }

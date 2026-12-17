@@ -301,6 +301,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		FailedPasswordBurst:      cfg.Auth.PasswordChecks.FailureBurst,
 		PasswordChecks:           cfg.Auth.PasswordChecks.MaxConcurrent,
 		PasswordCheckWait:        cfg.Auth.PasswordChecks.MaxWait,
+		PasswordChecksPerAddress: cfg.Auth.PasswordChecks.MaxPerAddress,
+		ClientIPv6PrefixBits:     cfg.Server.ClientIPv6PrefixBits,
 		Audit:                    a.Audit,
 		SessionTTL:               cfg.Auth.SessionTTL,
 		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),

@@ -93,23 +93,37 @@ func (s *Service) HasDirectory() bool { return s.opts.Directory != nil }
 // else is checked against the directory, if one is configured, and created or refreshed (profile and directory
 // groups) on success. Wrong credentials return an error wrapping iam.ErrBadPassword or iam.ErrLocked.
 //
-// Hardening: each check costs real CPU (bcrypt) or a directory bind, whether the user exists or not. A client
-// address (ip) that has failed too many recently is refused before any of it (429), and the checks running at once
-// are capped (503 past a short wait), so sign-in attempts cannot take the node's CPU from everything else.
+// Hardening: each check costs real CPU (bcrypt) or a directory bind, whether the user exists or not. Each client
+// (ip, keyed by ClientIPv6PrefixBits for IPv6) has a budget of failed checks: a check takes one before it starts,
+// and gets it back unless it fails, so checks sent at once cannot all start on a budget none of them has charged
+// yet. Past the budget, a client is refused before any work (429), as it is past its own cap on checks at once; and
+// the checks running at once on the node are capped (503 past a short wait), so sign-in attempts cannot take the
+// node's CPU from everything else.
 func (s *Service) CheckPassword(ctx context.Context, ip, username, password string) (*iam.User, string, error) {
-	if ok, wait := s.failures.Check(ip); !ok {
+	key := ratelimit.Key(ip, s.opts.ClientIPv6PrefixBits)
+	if ok, wait := s.failures.Allow(key); !ok {
 		return nil, "", &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: wait,
 			Msg: "too many failed sign-ins from this address; retry later"}
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			s.failures.Refund(key)
+		}
+	}()
+	done, ok := s.perIP.Acquire(key)
+	if !ok {
+		return nil, "", &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second,
+			Msg: "too many sign-ins at once from this address; retry later"}
+	}
+	defer done()
 	release, err := s.checks.Acquire(ctx, "sign-ins")
 	if err != nil {
 		return nil, "", err
 	}
 	defer release()
 	u, method, err := s.checkPassword(ctx, username, password)
-	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
-		s.failures.Charge(ip)
-	}
+	failed = errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked)
 	return u, method, err
 }
 

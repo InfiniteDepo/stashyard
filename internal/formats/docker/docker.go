@@ -306,6 +306,8 @@ func writeError(w http.ResponseWriter, svc *format.Services, err error, challeng
 		switch {
 		case status == http.StatusServiceUnavailable:
 			ec.code = "UNAVAILABLE"
+		case status == http.StatusTooManyRequests: // docker and containerd back off on it
+			ec.code = "TOOMANYREQUESTS"
 		case status == http.StatusUnauthorized:
 			ec.code = "UNAUTHORIZED"
 		case status == http.StatusForbidden:

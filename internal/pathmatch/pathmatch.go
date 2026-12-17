@@ -17,7 +17,8 @@ import (
 
 // Match reports whether path matches pattern.
 func Match(pattern, path string) bool {
-	return match(pattern, path)
+	ok, _ := match(pattern, path)
+	return ok
 }
 
 // Any reports whether path matches any of the patterns.
@@ -64,10 +65,11 @@ func Validate(pattern string) error {
 // match runs the pattern as a set of positions in it, advanced one character of the path at a time, so its cost
 // is at most the product of their lengths, whatever the pattern. A position is where the pattern goes on next: at
 // a "**" or a "*" it is that wildcard, still taking characters; elsewhere it is the character (or "?") to match.
-func match(p, s string) bool {
+// It also returns the steps it took (positions advanced or entered), which tests bound.
+func match(p, s string) (bool, int) {
 	m := &matcher{p: p, cur: make([]bool, len(p)+1), next: make([]bool, len(p)+1)}
 	if m.enter(m.cur, 0) {
-		return true
+		return true, m.steps
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -76,6 +78,7 @@ func match(p, s string) bool {
 			if !on || j == len(p) {
 				continue
 			}
+			m.steps++
 			var all bool
 			switch {
 			case strings.HasPrefix(p[j:], "**"):
@@ -96,26 +99,27 @@ func match(p, s string) bool {
 				all = m.enter(m.next, j+1)
 			}
 			if all {
-				return true
+				return true, m.steps
 			}
 		}
 		m.cur, m.next = m.next, m.cur
 		if !anyTrue(m.cur) {
-			return false
+			return false, m.steps
 		}
 	}
 	for j, on := range m.cur {
 		// At the end of the path the pattern must be done, or have only "/**" left: "x/**" matches "x".
 		if on && (j == len(p) || p[j:] == "/**") {
-			return true
+			return true, m.steps
 		}
 	}
-	return false
+	return false, m.steps
 }
 
 type matcher struct {
 	p         string
 	cur, next []bool
+	steps     int
 }
 
 // afterDoubleStar is where the pattern goes on after the "**" at j: past it and one '/' after it.
@@ -136,6 +140,7 @@ func (m *matcher) enter(set []bool, j int) bool {
 			return false
 		}
 		set[j] = true
+		m.steps++
 		switch {
 		case strings.HasPrefix(m.p[j:], "**"):
 			r := m.afterDoubleStar(j)

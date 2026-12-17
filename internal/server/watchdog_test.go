@@ -128,6 +128,32 @@ func TestWatchdogIgnoresServerWork(t *testing.T) {
 	}
 }
 
+// TestWatchdogAfterBodyEOF: once the body is read to the end, reading it again and then working longer than the
+// stall timeout must not cancel the request.
+func TestWatchdogAfterBodyEOF(t *testing.T) {
+	addr := serve(t, stallOpts(), func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = r.Body.Read(make([]byte, 1)) // io.EOF again
+		time.Sleep(10 * testStall)
+		if err := r.Context().Err(); err != nil {
+			http.Error(w, "canceled: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, "done")
+	})
+	resp, err := http.Post("http://"+addr+"/", "text/plain", strings.NewReader("body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if b, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK || string(b) != "done" {
+		t.Fatalf("%d %s", resp.StatusCode, b)
+	}
+}
+
 // TestWatchdogLargeTransfers: a large upload and download at full speed pass, however long they take in all.
 func TestWatchdogLargeTransfers(t *testing.T) {
 	size := int64(1 << 30)

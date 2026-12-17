@@ -173,6 +173,24 @@ func TestSessionsAndCSRF(t *testing.T) {
 	if ip := f.svc.ClientIP(login); ip != "192.0.2.7" {
 		t.Errorf("client ip = %q", ip)
 	}
+	// A client can send its own X-Forwarded-For line: the balancer's entry is the last of the last line.
+	for _, lines := range [][]string{
+		{"203.0.113.66", "198.51.100.1, 192.0.2.7"},
+		{"203.0.113.66, 203.0.113.67", "192.0.2.7"},
+		{"", "192.0.2.7"},
+	} {
+		r := req("GET")
+		for _, l := range lines {
+			r.Header.Add("X-Forwarded-For", l)
+		}
+		if ip := f.svc.ClientIP(r); ip != "192.0.2.7" {
+			t.Errorf("X-Forwarded-For lines %q: client ip = %q", lines, ip)
+		}
+	}
+	junk := req("GET", "X-Forwarded-For", "192.0.2.7, junk")
+	if ip := f.svc.ClientIP(junk); ip != "192.0.2.1" { // httptest's remote address: a forged left entry is never used
+		t.Errorf("unparsable last entry: client ip = %q", ip)
+	}
 
 	// The middleware resolves once per request even with many checks.
 	var calls int
