@@ -356,6 +356,8 @@ func (a *tokenAuth) Challenge(ctx context.Context, header string) (bool, error) 
 	// The remote's credentials go only to a realm on a host it trusts; a realm elsewhere gets an anonymous token
 	// request, and only if it is a public address.
 	trusted := realm.Host == a.host || slices.Contains(a.fileHosts, realm.Host) || tokenHosts[a.host] == realm.Host
+	// The hosts checked below are checked again on the address connected to (remote.GuardedDial).
+	ctx = remote.WithDialCheck(ctx)
 	if !trusted {
 		if err := remote.CheckPublicHost(ctx, realm.Hostname()); err != nil {
 			return false, err

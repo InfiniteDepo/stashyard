@@ -147,6 +147,7 @@ func TestLoadErrors(t *testing.T) {
 		{name: "remote", env: map[string]string{"STASHYARD_REMOTE_ATTEMPTS": "0"}, wantErr: "remote.attempts"},
 		{name: "zero LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "0"}, wantErr: "remote.maxLFSObjectSize"},
 		{name: "bad LFS object size", env: map[string]string{"STASHYARD_REMOTE_MAX_LFS_OBJECT_SIZE": "big"}, wantErr: "REMOTE_MAX_LFS_OBJECT_SIZE"},
+		{name: "small pod unpack cap", env: map[string]string{"STASHYARD_FORMATS_COCOAPODS_MAX_UNPACKED_SIZE": "1KiB"}, wantErr: "formats.cocoapods.maxUnpackedSize"},
 		{name: "archive scans without trivy", env: map[string]string{"STASHYARD_TRIVY_SCAN_ARCHIVES": "true"}, wantErr: "archives.enabled needs vulnerabilities.trivy.path"},
 		{name: "bad archive size", env: map[string]string{"STASHYARD_TRIVY_ARCHIVE_MAX_SIZE": "huge"}, wantErr: "TRIVY_ARCHIVE_MAX_SIZE"},
 		{name: "zero archive files", env: map[string]string{"STASHYARD_TRIVY_PATH": "/usr/local/bin/trivy", "STASHYARD_TRIVY_SCAN_ARCHIVES": "1", "STASHYARD_TRIVY_ARCHIVE_MAX_FILES": "0"}, wantErr: "archives: maxSize, maxExtractedSize and maxFiles"},

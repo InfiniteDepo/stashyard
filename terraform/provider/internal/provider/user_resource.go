@@ -41,6 +41,7 @@ type userModel struct {
 	Source      types.String `tfsdk:"source"`
 	Groups      types.Set    `tfsdk:"groups"`
 	PasswordSet types.Bool   `tfsdk:"password_set"`
+	RevokeKeys  types.Bool   `tfsdk:"revoke_api_keys"`
 }
 
 func (r *userResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -79,6 +80,10 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"groups": schema.SetAttribute{MarkdownDescription: "Groups the user is a member of (managed on `stashyard_group`).",
 				Computed: true, ElementType: types.StringType},
 			"password_set": schema.BoolAttribute{MarkdownDescription: "Whether the user has a local password.", Computed: true},
+			"revoke_api_keys": schema.BoolAttribute{MarkdownDescription: "Whether changing `password` also deletes the " +
+				"user's API keys, as a password reset in the portal or API does. Default `false`, so rotating a password " +
+				"keeps the keys, including one this provider may be using. A setting of the provider only: changing it " +
+				"changes nothing on the server.", Optional: true, Computed: true, Default: booldefault.StaticBool(false)},
 		},
 	}
 }
@@ -108,6 +113,7 @@ func userFromAPI(u *apimodel.User, prior *userModel) userModel {
 		Source:      types.StringValue(deref(u.Source)),
 		Groups:      setOrEmpty(u.Groups),
 		PasswordSet: types.BoolValue(deref(u.PasswordSet)),
+		RevokeKeys:  types.BoolValue(prior.RevokeKeys.ValueBool()), // not on the server; false when imported
 	}
 	if u.Kind != nil {
 		m.Kind = types.StringValue(string(*u.Kind))
@@ -188,7 +194,7 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	name := plan.Username.ValueString()
 	if !plan.Password.IsNull() && !plan.Password.Equal(prior.Password) {
-		if err := r.client.SetPassword(ctx, name, plan.Password.ValueString()); err != nil {
+		if err := r.client.SetPassword(ctx, name, plan.Password.ValueString(), plan.RevokeKeys.ValueBool()); err != nil {
 			apiError(&resp.Diagnostics, "Setting the password", err)
 			return
 		}

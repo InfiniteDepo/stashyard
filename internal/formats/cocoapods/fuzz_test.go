@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
@@ -61,7 +62,7 @@ func fuzzZip(f *testing.F, files map[string]string) []byte {
 func FuzzArchivePodspec(f *testing.F) {
 	ctx := context.Background()
 	store := blob.NewStore(nil, &fuzzDriver{m: map[string][]byte{}})
-	h := &handler{}
+	h := &handler{svc: &format.Services{}}
 	read := func(b []byte, isZip bool) error {
 		u, err := store.Ingest(ctx, bytes.NewReader(b), blob.Expect{Size: -1})
 		if err != nil {

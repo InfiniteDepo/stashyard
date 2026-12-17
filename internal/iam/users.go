@@ -413,27 +413,38 @@ func (s *Store) UpdateUserWithWarnings(ctx context.Context, username string, p U
 	return u, warnings, err
 }
 
-// SetPassword sets a local user's password and ends their other sessions.
-func (s *Store) SetPassword(ctx context.Context, username, pw string) error {
+// SetPassword sets a local user's password and ends their sessions. With revokeKeys it also revokes every API key
+// they own, in the same transaction, and returns how many: a password is reset or changed when it may be known to
+// someone else, who may have made keys with it, and those would outlive the old password. The keys stop working on
+// every node at once.
+func (s *Store) SetPassword(ctx context.Context, username, pw string, revokeKeys bool) (keysRevoked int64, err error) {
 	u, err := s.GetUser(ctx, username)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if u.Source != SourceLocal || u.Kind != KindUser {
-		return invalid("only local users have passwords")
+		return 0, invalid("only local users have passwords")
 	}
 	h, err := hashPassword(pw)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, failed_logins = 0, locked_until = NULL,
 			updated_at = now() WHERE id = $1`, u.ID, h); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID)
+		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.ID); err != nil {
+			return err
+		}
+		if !revokeKeys {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, "DELETE FROM tokens WHERE user_id = $1", u.ID)
+		keysRevoked = tag.RowsAffected()
 		return err
 	})
+	return keysRevoked, err
 }
 
 // DeleteUser removes a user with their tokens, sessions, memberships and grants.

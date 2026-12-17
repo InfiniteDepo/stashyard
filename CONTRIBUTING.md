@@ -108,6 +108,9 @@ expired exception fails the scan even when it no longer matches anything, so it 
 extended, or removed. Remove an exception as soon as the scan says it matched nothing. Never dismiss or silence a
 scan any other way.
 
+Before each release and after a large new feature, maintainers red-team a local instance with the project skill in
+`.claude/skills/red-team/SKILL.md`. Its findings stay private until fixed, as [SECURITY.md](SECURITY.md) describes.
+
 ## Adding a package format
 
 Each format is a package under `internal/formats/<name>` that implements `format.Format`

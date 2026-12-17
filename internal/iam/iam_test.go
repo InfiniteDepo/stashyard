@@ -96,7 +96,7 @@ func TestUsersAndPasswords(t *testing.T) {
 		t.Errorf("after 10 failures the account must lock: %v", err)
 	}
 	// An admin reset unlocks.
-	if err := s.SetPassword(ctx, "alice", pw+"!"); err != nil {
+	if _, err := s.SetPassword(ctx, "alice", pw+"!", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CheckPassword(ctx, "alice", pw+"!"); err != nil {
@@ -406,7 +406,7 @@ func TestSessions(t *testing.T) {
 	no := false
 	_, _ = s.UpdateUser(ctx, "gina", iam.UserPatch{Disabled: &no})
 	secret, _, _ = s.CreateSession(ctx, u.ID, time.Hour, "", "")
-	if err := s.SetPassword(ctx, "gina", pw+"2"); err != nil {
+	if _, err := s.SetPassword(ctx, "gina", pw+"2", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ResolveSession(ctx, secret); !errors.Is(err, iam.ErrNotFound) {

@@ -3,7 +3,6 @@
 package swift
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/unpack"
 )
 
 const (
@@ -177,7 +177,10 @@ const (
 // entry must be in one (as swift package archive-source and GitHub's archives make them), with Package.swift
 // directly in it. The manifests are capped in number and size together, and a name given twice is refused.
 func readManifests(r io.ReaderAt, size int64) (map[string]string, error) {
-	zr, err := zip.NewReader(r, size)
+	zr, err := unpack.OpenZip(r, size, unpack.MaxEntries)
+	if errors.Is(err, unpack.ErrTooLarge) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("the source archive is not a zip")
 	}
