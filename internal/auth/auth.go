@@ -126,8 +126,8 @@ type Options struct {
 	// to PasswordCheckWait, then answer 503. Zero is the number of CPUs.
 	PasswordChecks    int
 	PasswordCheckWait time.Duration
-	// PasswordChecksPerAddress caps the password checks running at once for each client address (429 past it), so
-	// one address cannot take every PasswordChecks place. Zero is no cap.
+	// PasswordChecksPerAddress caps the password checks running at once for each client address, so one address
+	// cannot take every PasswordChecks place; more wait up to PasswordCheckWait, then answer 429. Zero is no cap.
 	PasswordChecksPerAddress int
 	// ClientIPv6PrefixBits is the IPv6 prefix ClientKey counts as one client; zero is 64.
 	ClientIPv6PrefixBits int
@@ -170,7 +170,7 @@ func NewService(store *iam.Store, opts Options) *Service {
 	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(),
 		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
 		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
-		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress),
+		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),
 		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 

@@ -28,7 +28,7 @@ server:
   maxInFlight: 0                  # STASHYARD_MAX_IN_FLIGHT: requests handled at once (503 past it); 0: no cap
   clientIPv6PrefixBits: 64        # STASHYARD_CLIENT_IPV6_PREFIX_BITS: IPv6 prefix the per-address limits count as one client
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
-  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry (set by the LB)
+  trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry; turn on behind a LB
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
@@ -93,7 +93,7 @@ auth:
     failureBurst: 10              # STASHYARD_AUTH_PASSWORD_FAILURE_BURST
     maxConcurrent: 0              # STASHYARD_AUTH_PASSWORD_MAX_CONCURRENT: checks at once; 0: the number of CPUs
     maxWait: 5s                   # STASHYARD_AUTH_PASSWORD_MAX_WAIT: wait for a free check before answering 503
-    maxPerAddress: 2              # STASHYARD_AUTH_PASSWORD_MAX_PER_ADDRESS: checks at once per client address; 0: no cap
+    maxPerAddress: 8              # STASHYARD_AUTH_PASSWORD_MAX_PER_ADDRESS: checks at once per address; default CPUs, at most 8; 0: no cap
   scim:                           # SCIM 2.0 provisioning by OIDC and SAML providers (docs/how-to/scim.md)
     revokeDisabledAfter: 30d      # revoke API keys SCIM disabled with their owner after this long
     tokens: []                    # SCIM tokens from the node configuration: {provider, token or tokenFile}
@@ -339,10 +339,10 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   user that exists or not. Each client address may fail `auth.passwordChecks.failuresPerMinute` (30) checks a
   minute, in bursts of `failureBurst` (10); past that, its password sign-ins, on `/api/v1/auth/login`, the Docker
   token endpoint, password changes and Basic authentication anywhere, answer `429` with `Retry-After` until the
-  budget refills, even with the right password. Each check takes from the budget when it starts and gives it back
-  if it succeeds, so checks sent at once count too. One address runs at most `maxPerAddress` (2) checks at once
-  (`429` past it), and the node at most `maxConcurrent` (the number of CPUs); more wait up to `maxWait` (5s), then
-  answer `503`. API keys and portal sessions are never counted: use API keys for automation. Many users behind one
+  budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
+  `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
+  CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. Build tools sending Basic
+  authentication on every request in parallel wait their turn rather than fail. API keys and portal sessions are never counted: use API keys for automation. Many users behind one
   NAT share an address and its budget.
 - **Path patterns.** Include, exclude, overwrite and cleanup rules are matched in time linear in the pattern and the
   path. A pattern may be at most 1,024 bytes with 64 wildcards.
@@ -356,7 +356,8 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   traffic, is often the better place.
 - **Client addresses.** Every limit per address uses the connection's address, or, with
   `server.trustProxyHeaders`, the last entry of the last `X-Forwarded-For` header line. Turn that on only behind a
-  load balancer that appends it. Behind a load balancer without it, every client shares the balancer's address.
+  load balancer that appends it. **Behind a load balancer, turn it on**: without it, every client shares the
+  balancer's address, and so one budget and one cap on checks at once.
   IPv6 addresses count by their `server.clientIPv6PrefixBits` prefix (`/64`), since one client usually holds a
   whole one; IPv4 addresses count one by one. Each node tracks at most 100,000 addresses per limit; past that, it
   forgets an arbitrary one.

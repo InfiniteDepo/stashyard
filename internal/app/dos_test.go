@@ -75,11 +75,12 @@ func TestFailedPasswordLimit(t *testing.T) {
 	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", bearerOf(key.Secret))
 }
 
-// TestFailedPasswordBurst: failed sign-ins sent at once each take from the address's budget before any of them is
-// checked, so no more than the burst are checked; sign-ins that succeed take nothing from it.
+// TestFailedPasswordBurst: failed sign-ins sent at once overshoot the address's budget by less than its cap on
+// checks at once; sign-ins that succeed take nothing from it.
 func TestFailedPasswordBurst(t *testing.T) {
 	b := clusterWith(t, 1, func(c *config.Config) {
-		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
+		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxPerAddress: 2,
+			MaxWait: 5 * time.Second}
 	})[0].url
 	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
 	for range 5 {
@@ -97,15 +98,16 @@ func TestFailedPasswordBurst(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if codes[401] != 3 || codes[429] != 17 {
-		t.Fatalf("20 failed sign-ins at once with a burst of 3: %v", codes)
+	if codes[401] < 3 || codes[401] > 4 || codes[401]+codes[429] != 20 {
+		t.Fatalf("20 failed sign-ins at once with a burst of 3, 2 at a time: %v", codes)
 	}
 }
 
-// TestPasswordChecksPerAddress: one address cannot run more than its own cap of password checks at once.
+// TestPasswordChecksPerAddress: one address cannot run more than its own cap of password checks at once; past a
+// short wait for a place, it is answered 429.
 func TestPasswordChecksPerAddress(t *testing.T) {
 	b := clusterWith(t, 1, func(c *config.Config) {
-		c.Auth.PasswordChecks = config.PasswordChecks{MaxConcurrent: 16, MaxPerAddress: 1, MaxWait: 5 * time.Second}
+		c.Auth.PasswordChecks = config.PasswordChecks{MaxConcurrent: 16, MaxPerAddress: 1, MaxWait: time.Millisecond}
 	})[0].url
 	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
 	codes := map[int]int{}
@@ -127,6 +129,28 @@ func TestPasswordChecksPerAddress(t *testing.T) {
 	}
 	if codes[429] == 0 || codes[200] == 0 || len(codes) != 2 {
 		t.Fatalf("sign-ins at once from one address capped at 1: %v", codes)
+	}
+}
+
+// TestParallelBasicAuth: with the default limits, a build tool's parallel downloads, each sending the right
+// password with Basic authentication, all succeed from one address: past the per-address cap they wait their turn.
+func TestParallelBasicAuth(t *testing.T) {
+	b := clusterWith(t, 1, func(*config.Config) {})[0].url
+	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	var mu sync.Mutex
+	codes := map[int]int{}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			r := do(t, "GET", b+"/api/v1/auth/me", nil, map[string]string{"Authorization": "Basic " + basic("erin", userPW)})
+			mu.Lock()
+			codes[r.code]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if codes[200] != 16 {
+		t.Fatalf("16 Basic-auth requests at once from one address: %v, want all 200", codes)
 	}
 }
 

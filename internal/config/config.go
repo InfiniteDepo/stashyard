@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -279,8 +280,9 @@ type PasswordChecks struct {
 	// then answer 503.
 	MaxConcurrent int           `yaml:"maxConcurrent"`
 	MaxWait       time.Duration `yaml:"maxWait"`
-	// MaxPerAddress caps the checks running at once for each client address (answering 429 past it), so one
-	// address cannot hold every MaxConcurrent place. 0 is no cap.
+	// MaxPerAddress caps the checks running at once for each client address (default: the number of CPUs, at
+	// most 8), so one address cannot hold every MaxConcurrent place; more wait up to MaxWait, then answer 429. 0 is
+	// no cap. Keep it under the account lockout's 10 attempts: each check in flight counts as one until it succeeds.
 	MaxPerAddress int `yaml:"maxPerAddress"`
 }
 
@@ -666,7 +668,7 @@ func Default() Config {
 				WriteInterval: time.Minute},
 			SCIM: SCIM{RevokeDisabledAfter: iam.Duration(30 * 24 * time.Hour)},
 			PasswordChecks: PasswordChecks{FailuresPerMinute: 30, FailureBurst: 10, MaxWait: 5 * time.Second,
-				MaxPerAddress: 2},
+				MaxPerAddress: min(runtime.NumCPU(), 8)},
 		},
 		Jobs: Jobs{Workers: 4},
 		Exports: Exports{Workers: 2, MaxAttempts: 10, Backoff: 5 * time.Second, MaxBackoff: time.Hour,

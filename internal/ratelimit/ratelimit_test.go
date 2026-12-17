@@ -38,30 +38,30 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
-func TestRefund(t *testing.T) {
+func TestCheckAndCharge(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := New(1, 2)
 	l.now = func() time.Time { return now }
-	for range 5 { // requests that do not count leave nothing behind
-		if ok, _ := l.Allow("ip"); !ok {
-			t.Fatal("refunded tokens not given back")
+	for range 5 {
+		if ok, _ := l.Check("ip"); !ok {
+			t.Fatal("Check took a token")
 		}
-		l.Refund("ip")
 	}
 	if n := l.Len(); n != 0 {
-		t.Fatalf("%d buckets held for refunded requests", n)
+		t.Fatalf("%d buckets held for checks alone", n)
 	}
-	l.Allow("ip")
-	l.Allow("ip")
-	if ok, wait := l.Allow("ip"); ok || wait != time.Second {
-		t.Fatalf("after 2 counted: %v, %s", ok, wait)
+	l.Charge("ip")
+	l.Charge("ip")
+	if ok, wait := l.Check("ip"); ok || wait != time.Second {
+		t.Fatalf("after 2 charges: %v, %s", ok, wait)
 	}
-	l.Refund("never-seen") // no bucket: nothing to give back, nothing made
-	if n := l.Len(); n != 1 {
-		t.Fatalf("%d buckets, want 1", n)
+	l.Charge("ip") // into debt: one token short at most
+	l.Charge("ip")
+	if _, wait := l.Check("ip"); wait != 2*time.Second {
+		t.Fatalf("in debt: wait %s, want 2s", wait)
 	}
-	now = now.Add(time.Second)
-	if ok, _ := l.Allow("ip"); !ok {
+	now = now.Add(2 * time.Second)
+	if ok, _ := l.Check("ip"); !ok {
 		t.Fatal("not refilled")
 	}
 }
@@ -116,28 +116,62 @@ func TestKey(t *testing.T) {
 }
 
 func TestPerKey(t *testing.T) {
-	p := NewPerKey(2)
-	r1, ok1 := p.Acquire("a")
-	r2, ok2 := p.Acquire("a")
-	if _, ok3 := p.Acquire("a"); !ok1 || !ok2 || ok3 {
-		t.Fatalf("places for a: %v %v %v, want true true false", ok1, ok2, ok3)
+	ctx := context.Background()
+	p := NewPerKey(2, 20*time.Millisecond)
+	r1, err1 := p.Acquire(ctx, "a", "busy")
+	_, err2 := p.Acquire(ctx, "a", "busy")
+	if err1 != nil || err2 != nil {
+		t.Fatal(err1, err2)
 	}
-	if _, ok := p.Acquire("b"); !ok {
-		t.Fatal("b refused while a is at its cap")
+	_, err := p.Acquire(ctx, "a", "busy")
+	if rl, ok := errors.AsType[*Error](err); !ok || rl.Status != 429 || rl.Msg != "busy" {
+		t.Fatalf("third place for a after the wait: %v", err)
 	}
-	r1()
-	r1() // twice gives back one place only
-	if _, ok := p.Acquire("a"); !ok {
-		t.Fatal("a's released place not given back")
+	rb, err := p.Acquire(ctx, "b", "busy")
+	if err != nil {
+		t.Fatal("b refused while a is at its cap:", err)
 	}
-	if _, ok := p.Acquire("a"); ok {
+	rb()
+	p.wait = 5 * time.Second
+	go func() { time.Sleep(10 * time.Millisecond); r1(); r1() }() // twice gives back one place only
+	r3, err := p.Acquire(ctx, "a", "busy")
+	if err != nil {
+		t.Fatal("not given a's released place while waiting:", err)
+	}
+	p.wait = 20 * time.Millisecond
+	if _, err := p.Acquire(ctx, "a", "busy"); err == nil {
 		t.Fatal("a released twice got two places back")
 	}
-	r2()
-	if release, ok := NewPerKey(0).Acquire("x"); !ok {
+	r3()
+	if release, err := NewPerKey(0, time.Second).Acquire(ctx, "x", "busy"); err != nil {
 		t.Fatal("nil PerKey refused")
 	} else {
 		release()
+	}
+}
+
+// Waiting callers beyond the cap all get through in turn when each holds its place briefly, and no state is left.
+func TestPerKeyWaits(t *testing.T) {
+	p := NewPerKey(2, 5*time.Second)
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	for range 16 {
+		wg.Go(func() {
+			release, err := p.Acquire(context.Background(), "a", "busy")
+			if err != nil {
+				failed.Add(1)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+			release()
+		})
+	}
+	wg.Wait()
+	if failed.Load() != 0 {
+		t.Fatalf("%d of 16 refused", failed.Load())
+	}
+	if len(p.keys) != 0 {
+		t.Fatalf("%d keys left", len(p.keys))
 	}
 }
 
@@ -149,7 +183,7 @@ func TestNilLimitsNothing(t *testing.T) {
 	if ok, _ := l.Allow("x"); !ok {
 		t.Fatal("nil Limiter refused")
 	}
-	l.Refund("x")
+	l.Charge("x")
 	s := NewSlots(0, time.Second)
 	release, err := s.Acquire(context.Background(), "x")
 	if s != nil || err != nil {

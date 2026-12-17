@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -62,9 +63,7 @@ func New(perSecond float64, burst int) *Limiter {
 		buckets: map[string]*bucket{}}
 }
 
-// Allow takes a token from key's bucket. When there is none, it reports how long until there is. To limit only
-// what some requests cost (failed sign-ins), take a token before the request with Allow and give it back with
-// Refund when it turns out not to count: concurrent requests cannot all pass a check made before any is charged.
+// Allow takes a token from key's bucket. When there is none, it reports how long until there is.
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	if l == nil {
 		return true, 0
@@ -72,18 +71,7 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	b, ok := l.buckets[key]
-	if !ok {
-		l.sweep(now)
-		if len(l.buckets) >= max(l.MaxKeys, 1) {
-			for k := range l.buckets { // an arbitrary one
-				delete(l.buckets, k)
-				break
-			}
-		}
-		b = &bucket{tokens: l.burst, at: now}
-		l.buckets[key] = b
-	}
+	b := l.bucket(key, now)
 	l.refill(b, now)
 	if b.tokens >= 1 {
 		b.tokens--
@@ -92,22 +80,54 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return false, time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
 }
 
-// Refund gives back a token Allow took. A bucket full again is dropped: a client whose requests all turn out not
-// to count leaves nothing behind.
-func (l *Limiter) Refund(key string) {
+// Check reports whether key's bucket has a token, without taking one or keeping any state for key: with Charge, it
+// limits only what some requests cost (failed sign-ins). Requests checked at once may all pass before any is
+// charged, so cap those running at once per key too (PerKey).
+func (l *Limiter) Check(key string) (bool, time.Duration) {
 	if l == nil {
-		return
+		return true, 0
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b, ok := l.buckets[key]
 	if !ok {
-		return
+		return true, 0
 	}
 	l.refill(b, l.now())
-	if b.tokens = min(b.tokens+1, l.burst); b.tokens >= l.burst {
-		delete(l.buckets, key)
+	if b.tokens >= 1 {
+		return true, 0
 	}
+	return false, time.Duration((1 - b.tokens) / l.rate * float64(time.Second))
+}
+
+// Charge takes a token from key's bucket, into debt of one token at most.
+func (l *Limiter) Charge(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	b := l.bucket(key, now)
+	l.refill(b, now)
+	b.tokens = max(b.tokens-1, -1)
+}
+
+// bucket returns key's bucket, making a full one if there is none. Call with mu held.
+func (l *Limiter) bucket(key string, now time.Time) *bucket {
+	if b, ok := l.buckets[key]; ok {
+		return b
+	}
+	l.sweep(now)
+	if len(l.buckets) >= max(l.MaxKeys, 1) {
+		for k := range l.buckets { // an arbitrary one
+			delete(l.buckets, k)
+			break
+		}
+	}
+	b := &bucket{tokens: l.burst, at: now}
+	l.buckets[key] = b
+	return b
 }
 
 // Len returns the number of buckets held.
@@ -158,43 +178,70 @@ func Key(addr string, v6Bits int) string {
 	return a.String()
 }
 
-// PerKey caps the work running at once for each key; past the cap, Acquire refuses at once. A nil PerKey caps
-// nothing.
+// PerKey caps the work running at once for each key; past the cap, Acquire waits up to its wait for a place, then
+// refuses. A nil PerKey caps nothing.
 type PerKey struct {
-	max int
-	mu  sync.Mutex
-	n   map[string]int
+	max  int
+	wait time.Duration
+	mu   sync.Mutex
+	keys map[string]*keySlots
 }
 
-// NewPerKey returns a PerKey allowing n at once per key; n <= 0 returns nil.
-func NewPerKey(n int) *PerKey {
+type keySlots struct {
+	sem   chan struct{}
+	users int // holding or waiting for a place; the entry goes with the last
+}
+
+// NewPerKey returns a PerKey allowing n at once per key, waiting up to wait for a place; n <= 0 returns nil.
+func NewPerKey(n int, wait time.Duration) *PerKey {
 	if n <= 0 {
 		return nil
 	}
-	return &PerKey{max: n, n: map[string]int{}}
+	return &PerKey{max: n, wait: wait, keys: map[string]*keySlots{}}
 }
 
-// Acquire takes one of key's places and returns its release, or reports none free.
-func (p *PerKey) Acquire(key string) (func(), bool) {
+// Acquire takes one of key's places, waiting up to the PerKey's wait, and returns its release. Past the wait, it
+// returns a 429 *Error with msg.
+func (p *PerKey) Acquire(ctx context.Context, key, msg string) (func(), error) {
 	if p == nil {
-		return func() {}, true
+		return func() {}, nil
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.n[key] >= p.max {
-		return nil, false
+	ks, ok := p.keys[key]
+	if !ok {
+		ks = &keySlots{sem: make(chan struct{}, p.max)}
+		p.keys[key] = ks
 	}
-	p.n[key]++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			if p.n[key]--; p.n[key] <= 0 {
-				delete(p.n, key)
-			}
-		})
-	}, true
+	ks.users++
+	p.mu.Unlock()
+	leave := func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if ks.users--; ks.users == 0 {
+			delete(p.keys, key)
+		}
+	}
+	release := func() {
+		<-ks.sem
+		leave()
+	}
+	select {
+	case ks.sem <- struct{}{}:
+		return sync.OnceFunc(release), nil
+	default:
+	}
+	t := time.NewTimer(p.wait)
+	defer t.Stop()
+	select {
+	case ks.sem <- struct{}{}:
+		return sync.OnceFunc(release), nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	case <-t.C:
+		leave()
+		return nil, &Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second, Msg: msg}
+	}
 }
 
 // Slots caps work running at once. A nil Slots caps nothing.
