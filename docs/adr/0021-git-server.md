@@ -558,12 +558,16 @@ the Restricted Pod Security Standard does not look at PersistentVolumes. So the 
 `ValidatingAdmissionPolicy` and its binding (`admissionregistration.k8s.io/v1`, stable since Kubernetes 1.30;
 [ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)).
 They apply only to requests from the main pods' ServiceAccount (a `matchConditions` expression on
-`request.userInfo.username`), take the release's values from a parameter ConfigMap, and refuse, with CEL rules:
+`request.userInfo.username`), take the release's values from a parameter ConfigMap, and match `CREATE` on all three
+kinds below and `DELETE` on `persistentvolumes`. With CEL rules they refuse:
 
 - a PersistentVolume that is not `spec.csi` with driver `file.csi.azure.com` or `efs.csi.aws.com`, that lacks this
   release's `stashyard.io/cluster` label, whose name is not `sy-<cluster>-git-p<id>`, whose `spec.claimRef` is not
   the release namespace's `stashyard-git-p<id>` with the same id, or whose target is not the configured provider's:
   an EFS volume handle of the form `fs-<id>::fsap-<id>`, or an Azure share in one of the listed storage accounts;
+- the deletion of a PersistentVolume whose `oldObject` lacks this release's `stashyard.io/cluster` label or is not
+  named `sy-<cluster>-git-p<id>`. The ClusterRole's `delete` right is cluster-wide, so without this rule a compromised
+  main pod could delete other applications' PVs, and under a `Delete` reclaim policy that destroys their storage;
 - a PersistentVolumeClaim not named `stashyard-git-p<id>`, or that names a StorageClass other than the configured
   one, or whose `spec.volumeName` is anything but `sy-<cluster>-git-p<id>` with the PVC's own id. In `pvc` mode
   `spec.volumeName` must be empty. CEL in an admission policy sees only the object being admitted, not the PV a
@@ -575,8 +579,8 @@ They apply only to requests from the main pods' ServiceAccount (a `matchConditio
   other than `stashyard git-project`.
 
 **This is the default, not yet confirmed by the owner:** the controller's only cluster-scoped right is a minimal
-ClusterRole on PersistentVolumes, for the static Azure Files and EFS PVs; the admission policy restricts it to PVs
-that carry the controller's own labels and an allowed CSI driver; everything else stays namespaced. See
+ClusterRole on PersistentVolumes, for the static Azure Files and EFS PVs; the admission policy restricts its creates
+and deletes to PVs that carry the controller's own labels and name, and its creates to an allowed CSI driver; everything else stays namespaced. See
 [Risks](#risks) and [Open questions](#open-questions).
 
 Because of the policy, the Git server needs **Kubernetes 1.30 or later**, checked at startup. The project pods' ServiceAccount has no
@@ -921,8 +925,9 @@ The `fsync`, `gc.auto` and `transfer` settings above are passed the same way.
   - maintenance excluded while a push runs.
 - **Lock leases.** Every locked operation writes a row in `git_lock_leases` when it takes the lock: the repository,
   the holder pod's name and UID, the operation, and `expires_at = now() + 30 s` by the database clock. It renews the
-  row every 5 s on the lock connection (so renewals stop the moment that connection is lost) and deletes it when the
-  operation ends cleanly. A row left behind means a holder stopped mid-operation.
+  row every 5 s on the lock connection (so renewals stop the moment that connection is lost). When the operation ends
+  cleanly it deletes the row **before** it releases the advisory lock, so the next holder finds no lease and does not
+  wait up to 30 s for nothing. A row left behind means a holder stopped mid-operation.
   - **The numbers:** renew every 5 s; kill the Git process groups within 10 s of the last successful renewal (above);
     lease 30 s from the last successful renewal. A lease therefore expires at least 20 s after its holder's Git
     processes were killed, or after its pod died, whichever ended them.
@@ -1802,8 +1807,9 @@ Sizes: S is under 1,500 changed lines, M is under 4,000, L is under 8,000, and X
        `WaitForFirstConsumer` StorageClass, of one whose `mountOptions` set `soft` or lack `lookupcache=positive`,
        and of Kubernetes below 1.30;
      - the admission policy refusing, for the main pods' ServiceAccount, a `hostPath` PV, a plain NFS PV, a CSI PV of
-       another driver, a PV with another name or `claimRef`, a PVC whose `volumeName` names another PV (or any PV in
-       `pvc` mode), and Deployments with another image, a mounted token, a `hostPath` volume or another
+       another driver, a PV with another name or `claimRef`, the deletion of a PV without this release's label or
+       name (another application's PV, unbound, with a `Delete` reclaim policy, survives), a PVC whose `volumeName`
+       names another PV (or any PV in `pvc` mode), and Deployments with another image, a mounted token, a `hostPath` volume or another
        ServiceAccount, while the controller's own objects pass;
      - two repositories in one project on one share: concurrent pushes to both proceed in parallel; the project quota
        refuses a push that would cross it, including two concurrent pushes that only together would;
@@ -2193,7 +2199,8 @@ for a later phase. Each is settled in the phase named.
     ServiceAccount inside the expressions.
 18. **The controller's ClusterRole, awaiting the owner.** The default in this record is a minimal ClusterRole on
     PersistentVolumes only (create, get, list and delete), for the static Azure Files and EFS PVs, with the admission
-    policy limiting it to PVs that carry the controller's labels and use `file.csi.azure.com` or `efs.csi.aws.com`;
+    policy limiting creates and deletes to PVs that carry the controller's labels and name, and creates to
+    `file.csi.azure.com` or `efs.csi.aws.com`;
     all other rights stay namespaced (see [Project Git pods](#project-git-pods)). The owner has not been asked
     whether a cluster-scoped right is acceptable; if not, installs use the `pvc` mode only.
 19. **pgx through PgBouncer** (phase 2a). That `QueryExecModeExec` handles every query the project pods run (it takes
