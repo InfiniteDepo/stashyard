@@ -34,6 +34,7 @@ Stashyard runs as one static Go binary (or a multi-arch container image for linu
 - [Vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/): OSV and Trivy, policies, exceptions, SBOMs
 - [High availability](https://infinitedepo.github.io/stashyard/ha/): stateless nodes, database failover, rolling upgrades
 - [Replication](https://infinitedepo.github.io/stashyard/replication/): cross-site replicas and promotion
+- [Run Stashyard as your cluster's registry](https://infinitedepo.github.io/stashyard/operations/cluster-registry/): external bootstrap images, safe node upgrades, recovery
 - [Provision users with SCIM](https://infinitedepo.github.io/stashyard/how-to/scim/): Entra ID, Okta and other identity providers
 - [Cleanup and retention](https://infinitedepo.github.io/stashyard/cleanup/): rules, previews, trash and legal holds
 - [Observability](https://infinitedepo.github.io/stashyard/observability/): metrics, health checks, logs and traces

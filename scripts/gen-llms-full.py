@@ -33,6 +33,7 @@ PAGES = [
     "architecture.md",
     "ha.md",
     "replication.md",
+    "operations/cluster-registry.md",
     "vulnerabilities.md",
     "install/vm.md",
     "install/kubernetes-aks.md",

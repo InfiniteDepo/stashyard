@@ -777,6 +777,8 @@ jobs:
         run: scripts/check-helm-defaults.sh
       - name: A release's chart (version and appVersion from the tag) pulls an image tag the release publishes
         run: scripts/check-helm-release.sh
+      - name: NOTES warn when the chart's image is pulled through Stashyard itself (docs/operations/cluster-registry.md)
+        run: scripts/check-helm-notes.sh
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
       - name: ct lint (Chart.yaml schema, YAML lint, helm lint with each ci/*-values.yaml)
         run: ct lint --config deploy/helm/ct.yaml
@@ -791,6 +793,8 @@ jobs:
         run: ct install --config deploy/helm/ct.yaml
       - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
         run: test/k8s/smoke.sh
+      - name: The example no-self-pull admission policy loads and refuses pulls through Stashyard (dry-run pods)
+        run: scripts/check-admission-example.sh
       - name: Cluster state
         if: failure()
         run: |
