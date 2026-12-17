@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/config"
 )
 
 // zeroTarGz builds a .tar.gz whose first entry, name, holds size zero bytes, compressed to a small fraction of that:
@@ -53,9 +55,9 @@ func manyTarGz(t *testing.T, dir string, n int) []byte {
 
 // TestUploadUnpackCaps checks that uploads of archives that unpack to more than a format allows, or hold too many
 // entries, are refused with 413 and leave nothing stored: a Cargo crate (512 MiB, 50,000 entries) and a CocoaPods
-// archive (1 GiB).
+// archive (formats.cocoapods.maxUnpackedSize, set to 64 MiB here).
 func TestUploadUnpackCaps(t *testing.T) {
-	a := cluster(t, 1)[0].url
+	a := clusterWith(t, 1, func(c *config.Config) { c.Formats.CocoaPods.MaxUnpackedSize = 64 << 20 })[0].url
 	createRepo(t, a, `{"name":"caps-crates","format":"cargo","kind":"local"}`)
 	createRepo(t, a, `{"name":"caps-pods","format":"cocoapods","kind":"local"}`)
 	key := map[string]string{"Authorization": strings.TrimPrefix(admin["Authorization"], "Bearer ")}
@@ -75,7 +77,7 @@ func TestUploadUnpackCaps(t *testing.T) {
 	mustDo(t, 200, "PUT", pub, cargoPublish(strings.Replace(meta, "1.0.0", "1.0.1", 1), makeCrate(t, "bomb", "1.0.1", "")), key)
 
 	put := a + "/cocoapods/caps-pods/pods/Bomb/1.0.0/Bomb-1.0.0.tar.gz"
-	mustDo(t, 413, "PUT", put, string(zeroTarGz(t, "pod/zeros", 1<<30+1)), admin)
+	mustDo(t, 413, "PUT", put, string(zeroTarGz(t, "pod/zeros", 64<<20+1)), admin)
 	mustDo(t, 400, "PUT", put, string(podTarGz(t, map[string]string{"x": "y"})), admin) // still a 400 when no podspec
 
 	for repo, want := range map[string]int{"caps-crates": 1, "caps-pods": 0} {
