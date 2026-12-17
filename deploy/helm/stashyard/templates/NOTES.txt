@@ -26,3 +26,24 @@ Back up the secrets key: stored upstream credentials cannot be read without it.
 
 The bundled {{ join " and " $bundled }} {{ if gt (len $bundled) 1 }}are{{ else }}is{{ end }} for evaluation only.
 {{- end }}
+{{- /* Warn when the cluster would pull Stashyard's own image through Stashyard (docs/operations/cluster-registry.md).
+Hosts are compared lowercased with any port stripped on both sides, so a different port on the same host still warns:
+an image from localhost:5000 with a publicURL of http://localhost:8080 gives a warning that may be false, on
+purpose, since telling them apart would need knowing what serves each port. */}}
+{{- $imageHost := "" }}
+{{- $first := index (splitList "/" .Values.image.repository) 0 }}
+{{- if and (contains "/" .Values.image.repository) (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) }}
+{{- $imageHost = regexReplaceAll ":[0-9]+$" (lower $first) "" }}
+{{- end }}
+{{- $publicHosts := list }}
+{{- with .Values.publicURL }}{{ $publicHosts = append $publicHosts (regexReplaceAll ":[0-9]+$" (lower (urlParse .).host) "") }}{{ end }}
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}{{ $publicHosts = append $publicHosts (lower .host) }}{{ end }}
+{{- end }}
+{{- if and $imageHost (has $imageHost $publicHosts) }}
+
+WARNING: image.repository ({{ .Values.image.repository }}) is served by this Stashyard ({{ $imageHost }}).
+If every replica is lost (a node upgrade, a zone outage), none can start again: their image is only reachable
+through themselves. Pull Stashyard's image from an external registry (GHCR, ACR, ECR), pinned by digest; see
+https://infinitedepo.github.io/stashyard/operations/cluster-registry/
+{{- end }}

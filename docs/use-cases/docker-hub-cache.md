@@ -72,6 +72,13 @@ containers:
     image: registry.example.org/hub/nginx:1.27
 ```
 
+!!! warning "If Stashyard runs in the same cluster"
+    Never pull Stashyard's own image, or the images of what it needs (its database, the ingress controller,
+    cert-manager, CSI and CNI drivers), through Stashyard. During a node upgrade every pod pulls its image again; if
+    all Stashyard replicas are rescheduled at once, none can start, and the cluster stays stuck. Follow
+    [Run Stashyard as your cluster's registry](../operations/cluster-registry.md): external bootstrap images pinned
+    by digest, spread replicas, surge upgrades, and a recovery procedure.
+
 Run the registry behind HTTPS: Docker accepts plain HTTP only for `localhost` or addresses listed in
 `insecure-registries`. More on authentication, cloud registries and storage is in
 [Docker and OCI images](../formats/docker.md).

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Keeps the cluster's bootstrap namespaces from pulling images through the Stashyard that runs in the cluster
+# (docs/operations/cluster-registry.md, rule 1): a pod in one of the listed namespaces whose containers, init
+# containers or ephemeral containers use an image under one of Stashyard's hostnames is refused. The API server
+# evaluates it, so it works while Stashyard is down. Kubernetes 1.30 or later.
+#
+# Edit the ConfigMap at the end: registryHosts are Stashyard's hostnames (with the port, if images name one), and
+# namespaces the bootstrap namespaces. Without the ConfigMap the policy allows everything.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: stashyard-no-self-pull
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  variables:
+    - name: namespaces
+      expression: >-
+        has(params.data) && 'namespaces' in params.data
+          ? params.data['namespaces'].split(',').map(n, n.trim()).filter(n, n != '')
+          : []
+    - name: hosts
+      expression: >-
+        has(params.data) && 'registryHosts' in params.data
+          ? params.data['registryHosts'].lowerAscii().split(',').map(h, h.trim()).filter(h, h != '')
+          : []
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image)
+        + (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+        + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : [])
+    - name: selfPulled
+      expression: >-
+        variables.images.filter(i, variables.hosts.exists(h, i.lowerAscii().startsWith(h + '/')))
+  validations:
+    - expression: "!(request.namespace in variables.namespaces) || size(variables.selfPulled) == 0"
+      messageExpression: >-
+        'pods in namespace ' + request.namespace + ' must not pull through Stashyard (' +
+        variables.selfPulled.join(', ') + '): use an external registry, see docs/operations/cluster-registry.md'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: stashyard-no-self-pull
+spec:
+  policyName: stashyard-no-self-pull
+  validationActions: [Deny]
+  # Only the bootstrap namespaces: with failurePolicy: Fail, an error in the policy must never block other pods.
+  # Keep this list and the ConfigMap's namespaces alike.
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [kube-system, stashyard, ingress-nginx, cert-manager]
+  paramRef:
+    name: stashyard-no-self-pull
+    namespace: stashyard
+    parameterNotFoundAction: Allow
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: stashyard-no-self-pull
+  namespace: stashyard
+data:
+  registryHosts: "registry.example.org"
+  namespaces: "kube-system,stashyard,ingress-nginx,cert-manager"

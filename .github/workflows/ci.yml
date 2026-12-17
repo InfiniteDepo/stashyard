@@ -791,6 +791,11 @@ jobs:
         run: ct install --config deploy/helm/ct.yaml
       - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
         run: test/k8s/smoke.sh
+      - name: The example no-self-pull admission policy loads and refuses pulls through Stashyard (dry-run pods)
+        run: scripts/check-admission-example.sh
+      # helm install --dry-run=client still asks the cluster for its version, so this runs once kind is up.
+      - name: NOTES warn when the chart's image is pulled through Stashyard itself (docs/operations/cluster-registry.md)
+        run: scripts/check-helm-notes.sh
       - name: Cluster state
         if: failure()
         run: |
