@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# promtool test rules stashyard-slo-rules.test.yaml (CI's static checks). Series values are per minute.
+rule_files:
+  - stashyard-slo-rules.yaml
+evaluation_interval: 1m
+
+tests:
+  # 5% of requests fail for an hour: both availability alerts fire; health and metrics requests are not counted.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="200"}'
+        values: '0+95x120'
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="503"}'
+        values: '0+5x120'
+      - series: 'stashyard_http_requests_total{handler="health",method="GET",code="200"}'
+        values: '0+1000x120'
+    promql_expr_test:
+      - expr: stashyard:slo_availability_errors:ratio_rate1h
+        eval_time: 1h
+        exp_samples:
+          - labels: 'stashyard:slo_availability_errors:ratio_rate1h'
+            value: 0.05
+    alert_rule_test:
+      - eval_time: 1m # pending for 2m first
+        alertname: StashyardAvailabilityBurnRateFast
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: StashyardAvailabilityBurnRateFast
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: Stashyard is burning its availability error budget 14.4x too fast
+              description: "5% of requests answered with a 5xx over the last 5m (budget 0.001)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+      - eval_time: 1h
+        alertname: StashyardAvailabilityBurnRateSlow
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: availability}
+            exp_annotations:
+              summary: Stashyard is burning its availability error budget 6x too fast
+              description: "5% of requests answered with a 5xx over the last 30m (budget 0.001)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+
+  # A sharp spike: 5% of requests fail for 55 minutes, then 20% for 5. The description shows the short (5m) window.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="200"}'
+        values: '0+95x55 5305+80x5'
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="503"}'
+        values: '0+5x55 295+20x5'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: StashyardAvailabilityBurnRateFast
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: Stashyard is burning its availability error budget 14.4x too fast
+              description: "20% of requests answered with a 5xx over the last 5m (budget 0.001)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+
+  # 0.05% of requests fail: within the 99.9% objective, so nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="200"}'
+        values: '0+1999x400'
+      - series: 'stashyard_http_requests_total{handler="api",method="GET",code="500"}'
+        values: '0+1x400'
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: StashyardAvailabilityBurnRateFast
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: StashyardAvailabilityBurnRateSlow
+        exp_alerts: []
+
+  # 25% of reads take longer than 1 s (le written as Prometheus 3 normalizes it), uploads are fast: the read
+  # latency alerts fire, the upload ones do not.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_request_duration_seconds_bucket{handler="format",format="npm",kind="remote",method="GET",le="1.0"}'
+        values: '0+75x120'
+      - series: 'stashyard_http_request_duration_seconds_count{handler="format",format="npm",kind="remote",method="GET"}'
+        values: '0+100x120'
+      - series: 'stashyard_http_request_duration_seconds_bucket{handler="format",format="npm",kind="local",method="PUT",le="5"}'
+        values: '0+10x120'
+      - series: 'stashyard_http_request_duration_seconds_count{handler="format",format="npm",kind="local",method="PUT"}'
+        values: '0+10x120'
+    promql_expr_test:
+      - expr: stashyard:slo_read_latency_errors:ratio_rate1h
+        eval_time: 1h
+        exp_samples:
+          - labels: 'stashyard:slo_read_latency_errors:ratio_rate1h'
+            value: 0.25
+      - expr: stashyard:slo_upload_latency_errors:ratio_rate1h
+        eval_time: 1h
+        exp_samples:
+          - labels: 'stashyard:slo_upload_latency_errors:ratio_rate1h'
+            value: 0
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: StashyardReadLatencyBurnRateFast
+        exp_alerts:
+          - exp_labels: {severity: page, slo: read-latency}
+            exp_annotations:
+              summary: Stashyard is burning its read latency error budget 14.4x too fast
+              description: "25% of package reads (GET and HEAD) slower than 1 s over the last 5m (budget 0.01)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreadlatencyburnrate
+      - eval_time: 1h
+        alertname: StashyardUploadLatencyBurnRateFast
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: StashyardUploadLatencyBurnRateSlow
+        exp_alerts: []
+
+  # 8% of uploads take longer than 5 s: above the slow (6x) threshold, below the fast (14.4x) one.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_request_duration_seconds_bucket{handler="format",format="maven",kind="local",method="PUT",le="5"}'
+        values: '0+92x120'
+      - series: 'stashyard_http_request_duration_seconds_count{handler="format",format="maven",kind="local",method="PUT"}'
+        values: '0+100x120'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: StashyardUploadLatencyBurnRateFast
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: StashyardUploadLatencyBurnRateSlow
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: upload-latency}
+            exp_annotations:
+              summary: Stashyard is burning its upload latency error budget 6x too fast
+              description: "8% of package uploads (PUT, POST and PATCH) slower than 5 s over the last 30m (budget 0.01)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarduploadlatencyburnrate
+
+  # Replication: a replica falls two minutes behind and stalls, its home stops answering; the database turns
+  # read-only on one node.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_replication_lag_seconds{instance="a",peer="east",repository="npm-local"}'
+        values: '0 0 0 0 0 120x30'
+      - series: 'stashyard_replication_lag_seconds{instance="a",peer="east",repository="maven-local"}'
+        values: '0x35'
+      - series: 'stashyard_replication_replica_state{instance="a",peer="east",repository="npm-local",state="live"}'
+        values: '1 1 1 1 1 0x30'
+      - series: 'stashyard_replication_replica_state{instance="a",peer="east",repository="npm-local",state="stalled"}'
+        values: '0 0 0 0 0 1x30'
+      - series: 'stashyard_replication_peer_last_contact_seconds{instance="a",peer="east"}'
+        values: '5 5 5 5 5 400x30'
+      - series: 'stashyard_db_waiting_for_writable{instance="a"}'
+        values: '0 0 0 0 0 1x30'
+      - series: 'stashyard_db_waiting_for_writable{instance="b"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: StashyardReplicationLagHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: StashyardReplicationLagHigh
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: replication-lag, peer: east, repository: npm-local}
+            exp_annotations:
+              summary: Replica npm-local is more than a minute behind east
+              description: "The oldest change of the home not applied is 2m 0s old."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicationlaghigh
+      - eval_time: 11m
+        alertname: StashyardReplicaStalled
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: replication-lag, peer: east, repository: npm-local}
+            exp_annotations:
+              summary: Replica npm-local of east is stalled or diverged
+              description: "The puller has stopped applying the home's changes to this replica."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicastalled
+      - eval_time: 11m
+        alertname: StashyardReplicationPeerUnreachable
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: replication-lag, peer: east}
+            exp_annotations:
+              summary: The home site east has not answered for more than 5 minutes
+              description: "Last answer 6m 40s ago; its replicas fall behind."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicationpeerunreachable
+      - eval_time: 6m
+        alertname: StashyardDatabaseNotWritable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: StashyardDatabaseNotWritable
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability, instance: a}
+            exp_annotations:
+              summary: a has had no writable database server for 2 minutes
+              description: "Reads continue; uploads and other writes wait. A failover normally completes within 30 s."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarddatabasenotwritable

@@ -105,7 +105,7 @@ func Middleware(next http.Handler) http.Handler {
 			handler, format, repository, kind, upstream := req.handler, req.format, req.repository, req.kind, req.upstream
 			req.mu.Unlock()
 			HTTPRequests.WithLabelValues(handler, format, repository, kind, method(r.Method), strconv.Itoa(code)).Inc()
-			HTTPDuration.WithLabelValues(handler, format, kind).Observe(time.Since(start).Seconds())
+			HTTPDuration.WithLabelValues(handler, format, kind, method(r.Method)).Observe(time.Since(start).Seconds())
 			HTTPResponseBytes.WithLabelValues(handler, format, kind).Add(float64(rw.bytes))
 			if (kind == "remote" || kind == "virtual") && (code < 300 || code == http.StatusNotModified) {
 				result := "hit"
