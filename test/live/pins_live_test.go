@@ -49,6 +49,7 @@ func TestPins(t *testing.T) {
 				continue
 			}
 			t.Run(name+"/"+p.Name+"@"+p.Version, func(t *testing.T) {
+				watchdog(t, stepTimeout)
 				sum := e.f.upstreamSum(t, p)
 				if old := p.sum(e.f.pin); old != "" && old != sum {
 					t.Logf("%s %s@%s: the upstream's %s changed from %s to %s: was the release re-published?", name, p.Name, p.Version, e.f.pin, old, sum)

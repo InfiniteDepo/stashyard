@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
+	"github.com/infinitedepo/stashyard/internal/servertiming"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
 
@@ -151,6 +152,7 @@ func wrap(key string, err error) error {
 // Put uploads small objects with one request and larger ones with a multipart upload, holding at most one part
 // in memory. S3 makes an object visible only when the upload completes.
 func (d *Driver) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	defer servertiming.Start(ctx, "storage-put")() // reading, hashing and sending the body, to its acknowledgement
 	name, err := d.name(key)
 	if err != nil {
 		return 0, err
@@ -256,6 +258,7 @@ func (d *Driver) Stat(ctx context.Context, key string) (storage.Info, error) {
 
 // Move copies server-side, then deletes the source.
 func (d *Driver) Move(ctx context.Context, src, dst string) error {
+	defer servertiming.Start(ctx, "storage-move")()
 	info, err := d.Stat(ctx, src)
 	if err != nil {
 		return err

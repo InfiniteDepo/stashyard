@@ -31,6 +31,9 @@
 - name: release
   color: 0e8a16
   description: Release pipeline, signing and provenance
+- name: ci-failure
+  color: b60205
+  description: A scheduled CI run failed (opened and updated by the Nightly workflow)
 - name: "format:ansible"
   color: c5def5
   description: The ansible package format

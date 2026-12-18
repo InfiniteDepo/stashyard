@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/infinitedepo/stashyard/internal/servertiming"
 )
 
 // Retries counts database work run again after a failover or a lost connection. The metrics package registers it
@@ -305,16 +307,24 @@ func Tx(ctx context.Context, q Conn, fn func(tx pgx.Tx) error) error {
 		return lostConn(ctx, q, pgx.BeginFunc(ctx, q, fn))
 	}
 	return retry(ctx, "tx", func() (bool, error) {
+		end := servertiming.Start(ctx, "db-begin") // a pool connection, and BEGIN
 		tx, err := q.Begin(ctx)
+		end()
 		if err != nil {
 			return retryable(err), err
 		}
-		if err := fn(tx); err != nil {
+		end = servertiming.Start(ctx, "db-work")
+		err = fn(tx)
+		end()
+		if err != nil {
 			err = lostConn(ctx, tx, err)
 			_ = tx.Rollback(ctx)
 			return retryable(err), err
 		}
-		if err := tx.Commit(ctx); err != nil {
+		end = servertiming.Start(ctx, "db-commit")
+		err = tx.Commit(ctx)
+		end()
+		if err != nil {
 			err = lostConn(ctx, tx, err)
 			return commitRetryable(err), err // a COMMIT lost on the way may have committed: never retried
 		}

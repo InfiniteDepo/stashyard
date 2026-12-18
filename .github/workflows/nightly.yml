@@ -35,11 +35,22 @@ jobs:
         env:
           STASHYARD_TRIVY_PATH: ""
           STASHYARD_ARTIFACTORY_ENABLED: "true" # TestArtifactoryPlugins: the Gradle and Maven Artifactory plugins
+      # Gradle's and Maven's local repositories for TestArtifactoryPlugins, kept between runs and keyed on the file
+      # that pins the plugins: the Plugin Portal and Maven Central are asked only when a pin changes.
+      - name: Gradle and Maven repositories of the plugin tests
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/live-clients
+          key: live-clients-${{ hashFiles('test/live/artifactory_plugins_test.go') }}
       - name: go test -tags live (every package)
         run: go test -tags live -count=1 -timeout 80m -v ./test/live/...
         env:
+          STASHYARD_LIVE_CLIENT_CACHE: ${{ runner.temp }}/live-clients
           STASHYARD_LIVE_SET: full
           STASHYARD_LIVE_FORMATS: ${{ matrix.format }}
+      - name: Give the plugin tests' repositories back to the runner's user, for the cache to save them
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/live-clients" 2>/dev/null || true
       - name: Compose logs
         if: failure() || cancelled()
         run: $COMPOSE logs --no-color
@@ -134,6 +145,9 @@ jobs:
   perf:
     # The full performance run (docs/performance.md): 100 clients for longer, a 4 GiB blob through the chunked
     # registry upload, and the benchmarks with more runs. Results go to the job summary and an artifact.
+    # PostgreSQL's data, and the node's blobs for the server paths (whose bounds include uploads), are on a RAM disk
+    # as in Performance smoke (ci.yml): the bounds measure Stashyard's work, not the runner's disk syncs. Upload
+    # timings on the real disk are the perf-disk job's.
     name: Performance, full run
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -149,15 +163,26 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Start PostgreSQL
+      - name: Start PostgreSQL, its data on a RAM disk
         run: test/perf/postgres.sh
+        env:
+          PERF_PG_TMPFS: "1"
       - name: Load test (100 clients) and large-blob memory test (4 GiB)
-        run: go test -count=1 -timeout 40m -run '^TestPerf' -v ./internal/app/ | tee perf.txt
+        run: go test -count=1 -timeout 40m -run '^TestPerf' -skip '^TestPerfServerPaths$' -v ./internal/app/ | tee perf.txt
         env:
           STASHYARD_PERF: "1"
           STASHYARD_PERF_REQUESTS: "300"
           STASHYARD_PERF_BLOB_MB: "4096"
-          # TestPerfServerPaths: listings and searches on the full 1M-artifact fixture (test/perf/seed.sql).
+      - name: RAM disk for the server paths' node
+        run: |
+          mkdir -p "$RUNNER_TEMP/ramdisk"
+          sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs "$RUNNER_TEMP/ramdisk"
+          [ "$(stat -f -c %T "$RUNNER_TEMP/ramdisk")" = tmpfs ]
+      - name: Server paths (uploads, listings and searches on the full 1M-artifact fixture, test/perf/seed.sql)
+        run: go test -count=1 -timeout 40m -run '^TestPerfServerPaths$' -v ./internal/app/ | tee -a perf.txt
+        env:
+          TMPDIR: ${{ runner.temp }}/ramdisk
+          STASHYARD_PERF: "1"
           STASHYARD_PERF_FILES: "1000000"
           STASHYARD_PERF_PATH_REQUESTS: "50"
       - name: Benchmarks
@@ -173,3 +198,98 @@ jobs:
           path: |
             perf.txt
             bench.txt
+
+  perf-disk:
+    # Upload timings on the runner's real disk (docs/performance.md, "Uploads on a real disk"): the uploads of
+    # TestPerfServerPaths with PostgreSQL and the node's blobs on disk, so an upload's syncs cost what the disk makes
+    # them cost. Tracked, not gated: the bounds do not fail this job (STASHYARD_PERF_TRACK), a failed upload or one
+    # whose bytes come back different does. Each run's p50, p95, p99 and the phases of the slowest samples go to the
+    # job summary and an artifact, and its line is added to a history carried from run to run, for the trend.
+    name: Upload timings on a real disk (tracked)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the previous runs' history artifact
+    defaults:
+      run:
+        shell: bash
+    env:
+      STASHYARD_TEST_DATABASE_URL: postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL (on the runner's disk)
+        run: test/perf/postgres.sh
+      - name: Uploads of 1 MiB, one uploader per node CPU (tracked)
+        run: go test -count=1 -timeout 20m -run '^TestPerfServerPaths$/^uploads$' -v ./internal/app/ | tee uploads.txt
+        env:
+          STASHYARD_PERF: "1"
+          STASHYARD_PERF_FILES: "1000" # the uploads do not depend on the fixture's size
+          STASHYARD_PERF_TRACK: ${{ github.workspace }}/uploads.jsonl
+      - name: History of earlier runs (the latest run that has one)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p history
+          for id in $(gh run list --workflow nightly.yml --limit 20 --json databaseId --jq '.[].databaseId'); do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            if gh run download "$id" --name perf-disk-history --dir history 2>/dev/null; then
+              echo "History from run $id: $(wc -l < history/history.jsonl) earlier runs"
+              exit 0
+            fi
+          done
+          echo "No earlier history: this run starts it"
+      - name: Summary and history
+        if: always()
+        run: test/perf/disk-report.sh uploads.jsonl history/history.jsonl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: perf-disk-results
+          path: |
+            uploads.txt
+            uploads.jsonl
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: perf-disk-history
+          path: history/history.jsonl
+          if-no-files-found: ignore
+
+  report:
+    # A failed scheduled run opens one tracking issue, or comments on it while it is open, with a link to the run,
+    # so that a regression the nightly jobs catch is not missed. Closing the issue starts a new one next time.
+    name: Report a failed nightly run
+    needs: [live, live-export, clients-live, fuzz, perf, perf-disk]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Nightly CI run failed
+        run: |
+          body="The scheduled Nightly run failed: $RUN_URL (commit ${GITHUB_SHA::12}). The run lists the failed jobs and their logs."
+          number=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq "map(select(.title == env.TITLE)) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+            echo "Commented on #$number" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # The label exists once labels.yml is synced; without it the issue is opened unlabelled.
+            gh issue create --title "$TITLE" --body "$body" --label ci-failure ||
+              gh issue create --title "$TITLE" --body "$body"
+            echo "Opened a tracking issue" >> "$GITHUB_STEP_SUMMARY"
+          fi

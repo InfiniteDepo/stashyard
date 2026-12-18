@@ -29,6 +29,7 @@ server:
   clientIPv6PrefixBits: 64        # STASHYARD_CLIENT_IPV6_PREFIX_BITS: IPv6 prefix the per-address limits count as one client
   publicURL: https://registry.example.org   # STASHYARD_PUBLIC_URL: external base URL; needed for single sign-on
   trustProxyHeaders: false        # STASHYARD_TRUST_PROXY_HEADERS: client IP = last X-Forwarded-For entry; turn on behind a LB
+  serverTiming: false             # STASHYARD_SERVER_TIMING: a Server-Timing header with each answer's phases (for diagnosis)
 log:
   level: info                     # STASHYARD_LOG_LEVEL: debug, info, warn, error
   format: json                    # STASHYARD_LOG_FORMAT: json, text
@@ -380,6 +381,14 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   IPv6 addresses count by their `server.clientIPv6PrefixBits` prefix (`/64`), since one client usually holds a
   whole one; IPv4 addresses count one by one. Each node tracks at most 100,000 addresses per limit; past that, it
   forgets an arbitrary one.
+- **Phase timings.** `server.serverTiming` (`STASHYARD_SERVER_TIMING`, off by default) adds a `Server-Timing`
+  header to answers: how long their phases took, such as an upload's `body` (read, hashed and written), `fsync`,
+  `dirsync`, `db-begin` (a pool connection), `db-work` and `db-commit`, and `total`. Phases can nest: the
+  `dirsync` of moving an upload into place happens inside the transaction, so it is counted in `db-work` too. The
+  header holds the phases that ended before the answer's status was sent (all of an upload's do), and `total` is
+  the time from the start of the request to the end of the last of them, not to the end of the answer; an answer
+  sent before any phase ended has no header. It is for finding where a slow request spends its time; leave it off
+  otherwise, since it tells any caller how long the server's work takes.
 
 Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 

@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -19,11 +21,25 @@ import (
 // SHA-256 pinned here (for the Gradle plugin, the jar the Plugin Portal serves for its implementation module).
 //
 // It needs the stack started with STASHYARD_ARTIFACTORY_ENABLED=true; STASHYARD_LIVE_ARTIFACTORY=off skips it.
+//
+// The plugins and what Gradle and Maven need to build (their own plugins, the JDK's tools) come from the Gradle Plugin
+// Portal and Maven Central directly, not through Stashyard, so their rate limits on a CI runner's address are not
+// what is tested. STASHYARD_LIVE_CLIENT_CACHE names a directory that keeps Gradle's and Maven's local repositories
+// between runs (CI restores and saves it with actions/cache, keyed on this file, which pins the plugins), so a run
+// asks them only when a pin changes; the jars are still checked against the pins. Maven's resolver retries a 429 or
+// 503 after the Retry-After it gives, Gradle's with a growing backoff, more times than by default.
 const (
 	gradleArtifactoryPlugin = "6.0.6" // com.jfrog.artifactory, implemented by org.jfrog.buildinfo:build-info-extractor-gradle
 	gradlePluginJarSHA256   = "56fc8764af400a3173a435323258a70e75e9a81d0be2721f85840c0a6c725650"
 	mavenArtifactoryPlugin  = "3.7.1" // org.jfrog.buildinfo:artifactory-maven-plugin
 	mavenPluginJarSHA256    = "b6d29b0d49dc1e02fd519838cd7e0b22ad8c2605ffbece946370ac6f575c06fd"
+)
+
+// Retries of the requests Gradle and Maven send the Plugin Portal and Maven Central: Maven's resolver retries a 429
+// or 503 after the Retry-After it gives (or 5 s, growing), Gradle's retries with a backoff from 1 s, doubling.
+const (
+	mavenRetries  = "-Daether.connector.http.retryHandler.count=8"
+	gradleRetries = "-Dorg.gradle.internal.repository.max.retries=8 -Dorg.gradle.internal.repository.initial.backoff=1000"
 )
 
 func TestArtifactoryPlugins(t *testing.T) {
@@ -40,15 +56,41 @@ func TestArtifactoryPlugins(t *testing.T) {
 	envs := []string{"SY=" + lb, "KEY=" + key, "MAVEN_REPO=" + mavenRepo, "GENERIC_REPO=" + genericRepo, "RUN=" + run}
 
 	t.Run("gradle", func(t *testing.T) {
-		out := runClient(t, gradleImage, append(envs, "PLUGIN="+gradleArtifactoryPlugin), gradlePluginScript)
+		watchdog(t, stepTimeout)
+		out := runCachedClient(t, gradleImage, append(envs, "PLUGIN="+gradleArtifactoryPlugin, "GRADLE_RETRIES="+gradleRetries), gradlePluginScript,
+			"gradle", "/cache/gradle", "GRADLE_USER_HOME=/cache/gradle")
 		checkPluginRun(t, out, gradlePluginJarSHA256, "org/example/af/glib/1.0."+run+"/glib-1.0."+run+".jar",
 			[]string{mavenRepo, genericRepo}, key)
 	})
 	t.Run("maven", func(t *testing.T) {
-		out := runClient(t, mavenImage, append(envs, "PLUGIN="+mavenArtifactoryPlugin), mavenPluginScript)
+		watchdog(t, stepTimeout)
+		out := runCachedClient(t, mavenImage, append(envs, "PLUGIN="+mavenArtifactoryPlugin, "MAVEN_ARGS="+mavenRetries), mavenPluginScript,
+			"m2", "/root/.m2/repository", "")
 		checkPluginRun(t, out, mavenPluginJarSHA256, "org/example/af/mlib/1.0."+run+"/mlib-1.0."+run+".jar",
 			[]string{mavenRepo, genericRepo}, key)
 	})
+}
+
+// runCachedClient is runClient with dir, a directory under STASHYARD_LIVE_CLIENT_CACHE (when set), mounted at target
+// in the container, and cacheEnv ("NAME=value", if not "") set when it is.
+func runCachedClient(t *testing.T, image string, envs []string, script, dir, target, cacheEnv string) string {
+	t.Helper()
+	root := os.Getenv("STASHYARD_LIVE_CLIENT_CACHE")
+	if root == "" {
+		return runClient(t, image, envs, script)
+	}
+	host := filepath.Join(root, dir)
+	if err := os.MkdirAll(host, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"run", "--rm", "--network", "host", "--entrypoint", "sh", "-v", host + ":" + target}
+	if cacheEnv != "" {
+		envs = append(envs, cacheEnv)
+	}
+	for _, e := range envs {
+		args = append(args, "-e", e)
+	}
+	return docker(t, append(args, image, "-euc", sums+script)...)
 }
 
 // apiKey mints an API key for the admin, which the plugins send as a password (Basic), as they send an
@@ -140,7 +182,7 @@ artifactory {
 }
 EOF
 for repo in "$MAVEN_REPO" "$GENERIC_REPO"; do
-	gradle -q --no-daemon -PafRepo="$repo" artifactoryPublish >&2
+	gradle -q --no-daemon $GRADLE_RETRIES -PafRepo="$repo" artifactoryPublish >&2
 done
 echo "BUILT $(sha256sum build/libs/glib-1.0.$RUN.jar | cut -d' ' -f1)"
 echo "PLUGIN $(sha256sum "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/files-2.1/org.jfrog.buildinfo/build-info-extractor-gradle/$PLUGIN/*/build-info-extractor-gradle-$PLUGIN.jar | cut -d' ' -f1)"
@@ -163,7 +205,7 @@ plugins { java }
 dependencies { implementation("org.example.af:glib:1.0.$RUN") }
 tasks.register("fetch") { val cp = configurations.runtimeClasspath; doLast { cp.get().files.forEach { println(it) } } }
 EOF
-	jar=$(gradle -q --no-daemon --refresh-dependencies fetch | grep "glib-1.0.$RUN.jar")
+	jar=$(gradle -q --no-daemon $GRADLE_RETRIES --refresh-dependencies fetch | grep "glib-1.0.$RUN.jar")
 	echo "RESOLVED $repo $(sha256sum "$jar" | cut -d' ' -f1)"
 done
 `

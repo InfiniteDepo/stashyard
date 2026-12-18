@@ -199,6 +199,9 @@ type Server struct {
 	// TrustProxyHeaders takes the client address from the last X-Forwarded-For entry. Enable only behind a load
 	// balancer that appends it.
 	TrustProxyHeaders bool `yaml:"trustProxyHeaders"`
+	// ServerTiming sends a Server-Timing header with each response: how long its phases took (an upload's body,
+	// fsync, the database transaction). Off by default: it tells any caller how long the server's work takes.
+	ServerTiming bool `yaml:"serverTiming"`
 }
 
 // Log configures structured logging.
@@ -911,6 +914,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 		"TRIVY_DB_PLAIN_HTTP":             &cfg.Vulnerabilities.TrivyDB.PlainHTTP,
 		"AZURE_CREATE_CONTAINER":          &cfg.Storage.Azure.CreateContainer,
 		"TRUST_PROXY_HEADERS":             &cfg.Server.TrustProxyHeaders,
+		"SERVER_TIMING":                   &cfg.Server.ServerTiming,
 		"TOKEN_ALLOW_NON_EXPIRING":        &cfg.Auth.Tokens.AllowNonExpiring,
 		"KEY_USE_NEW_NETWORK":             &cfg.Auth.KeyUse.NewNetwork,
 		"CLEANUP_ENABLED":                 &cfg.Cleanup.Enabled,

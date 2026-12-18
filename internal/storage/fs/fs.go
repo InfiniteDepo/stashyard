@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/infinitedepo/stashyard/internal/servertiming"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
 
@@ -54,7 +55,8 @@ func notFound(key string, err error) error {
 	return err
 }
 
-// Put writes to a temporary file, syncs it, then renames it into place so readers never see a partial object.
+// Put writes to a temporary file, syncs it, then renames it into place so readers never see a partial object, and
+// syncs the directory, unless the object is temporary (storage.Temporary).
 func (d *Driver) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
 	p, err := d.path(key)
 	if err != nil {
@@ -73,11 +75,16 @@ func (d *Driver) Put(ctx context.Context, key string, r io.Reader) (int64, error
 		}
 	}()
 
+	end := servertiming.Start(ctx, "body") // reading the body, hashing it as it streams, and writing it
 	n, err := io.Copy(f, ctxReader{ctx, r})
+	end()
 	if err != nil {
 		return n, err
 	}
-	if err := f.Sync(); err != nil {
+	end = servertiming.Start(ctx, "fsync")
+	err = f.Sync()
+	end()
+	if err != nil {
 		return n, err
 	}
 	if err := f.Close(); err != nil {
@@ -90,6 +97,12 @@ func (d *Driver) Put(ctx context.Context, key string, r io.Reader) (int64, error
 		return n, err
 	}
 	ok = true
+	// The file's content is synced above; the directory entry is synced only for an object that is to stay under
+	// this name. A temporary one (an upload) is moved into place, and Move syncs the directory it lands in.
+	if storage.IsTemporary(ctx) {
+		return n, nil
+	}
+	defer servertiming.Start(ctx, "dirsync")()
 	return n, syncDir(filepath.Dir(p))
 }
 
@@ -135,7 +148,7 @@ func (d *Driver) Stat(_ context.Context, key string) (storage.Info, error) {
 }
 
 // Move renames the file, creating the destination directory.
-func (d *Driver) Move(_ context.Context, src, dst string) error {
+func (d *Driver) Move(ctx context.Context, src, dst string) error {
 	ps, err := d.path(src)
 	if err != nil {
 		return err
@@ -153,6 +166,7 @@ func (d *Driver) Move(_ context.Context, src, dst string) error {
 	if err := os.Rename(ps, pd); err != nil {
 		return notFound(src, err)
 	}
+	defer servertiming.Start(ctx, "dirsync")()
 	return syncDir(filepath.Dir(pd))
 }
 

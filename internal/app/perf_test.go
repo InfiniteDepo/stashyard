@@ -357,6 +357,8 @@ func TestPerfNodeProcess(t *testing.T) {
 	cfg.Secrets.Key = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
 	cfg.Server.ShutdownTimeout = 5 * time.Second
 	cfg.Vulnerabilities.OSV.URL = ""
+	// Each answer's phases, which TestPerfServerPaths logs for a sample over its bound.
+	cfg.Server.ServerTiming = true
 	if os.Getenv("STASHYARD_PERF_NODE_ARTIFACTORY") == "1" {
 		cfg.Server.PublicURL = "http://perf.example.org"
 		cfg.Artifactory.Enabled = true

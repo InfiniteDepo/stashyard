@@ -22,6 +22,9 @@ services:
   stashyard:
     build:
       context: ../../..
+      # CI sets TRIVY_BINARY=context, with Trivy built once per run in .trivy/ (Dockerfile).
+      args:
+        TRIVY_BINARY: ${TRIVY_BINARY:-source}
     image: stashyard:tfacc
     depends_on:
       postgres:

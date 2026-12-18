@@ -10,6 +10,12 @@
 //	GET  /log?since=N           requests forwarded after sequence number N, as JSON: when each started and ended,
 //	                            its status, the error that ended it and how much of the body reached the client
 //	POST /cut?hosts=a,b         refuse requests to these hosts and their subdomains with 502 ("" restores)
+//	POST /shield?on=1           while on, a GET or HEAD the upstream answers with 429 or 503 is retried here,
+//	                            after its Retry-After (or a backoff), for up to shieldWait, before it is answered:
+//	                            the nodes see an upstream that does not rate limit (on=0 turns it off). Each wait
+//	                            is at most shieldMaxDelay (a minute), even when Retry-After asks for longer: the
+//	                            request is then tried early, and if still limited, waited for again
+
 //	GET  /healthz
 //
 // "proxy health" exits 0 when the control API answers (the compose health check).
@@ -59,7 +65,18 @@ type entry struct {
 	Length   int64     `json:"length"`
 	Bytes    int64     `json:"bytes"`
 	Complete bool      `json:"complete"`
+	// Shielded is how many 429 or 503 answers the proxy retried itself for this request (POST /shield).
+	Shielded int `json:"shielded,omitempty"`
 }
+
+// shieldWait bounds how long the shield retries one request, and shieldMaxDelay one wait between its attempts.
+const (
+	shieldWait     = 5 * time.Minute
+	shieldMaxDelay = time.Minute
+)
+
+// shieldedKey is the request context key of the *int counting the attempts the shield retried.
+type shieldedKey struct{}
 
 // startKey is the request context key of the time the proxy received the request.
 type startKey struct{}
@@ -70,12 +87,14 @@ type proxy struct {
 	leafMu sync.Mutex
 	leaves map[string]*tls.Certificate
 
-	mu   sync.Mutex
-	seq  int64
-	log  []entry
-	cut  []string
-	fwd  *httputil.ReverseProxy
-	tlsc *tls.Config
+	mu  sync.Mutex
+	seq int64
+	log []entry
+	cut []string
+	// shield is whether upstream rate limits are retried here (POST /shield).
+	shield bool
+	fwd    *httputil.ReverseProxy
+	tlsc   *tls.Config
 }
 
 func main() {
@@ -141,24 +160,32 @@ func newProxy() (*proxy, error) {
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return p.leaf(hello.ServerName) }}
 	p.fwd = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {},
-		Transport: &http.Transport{
+		Transport: &shieldTransport{p: p, rt: &http.Transport{
 			Proxy:               nil,
 			ForceAttemptHTTP2:   true,
 			DisableCompression:  true,
 			MaxIdleConnsPerHost: 32,
 			TLSHandshakeTimeout: 30 * time.Second,
-		},
+		}},
 		FlushInterval: 100 * time.Millisecond,
 		ModifyResponse: func(res *http.Response) error {
 			i := p.record(res.Request, res.StatusCode, false, "")
 			p.mu.Lock()
 			p.log[i].Length = res.ContentLength
+			if n, ok := res.Request.Context().Value(shieldedKey{}).(*int); ok {
+				p.log[i].Shielded = *n
+			}
 			p.mu.Unlock()
 			res.Body = &countingBody{rc: res.Body, p: p, i: i}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.record(r, http.StatusBadGateway, false, err.Error())
+			i := p.record(r, http.StatusBadGateway, false, err.Error())
+			if n, ok := r.Context().Value(shieldedKey{}).(*int); ok && *n > 0 {
+				p.mu.Lock()
+				p.log[i].Shielded = *n // the attempts retried before the one that failed
+				p.mu.Unlock()
+			}
 			log.Printf("%s %q: %v", r.Method, r.URL.Host+r.URL.Path, err) //nolint:gosec // G706: quoted, test-only log
 			w.WriteHeader(http.StatusBadGateway)
 		},
@@ -281,7 +308,8 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request) {
-	r = r.WithContext(context.WithValue(r.Context(), startKey{}, time.Now()))
+	ctx := context.WithValue(r.Context(), startKey{}, time.Now())
+	r = r.WithContext(context.WithValue(ctx, shieldedKey{}, new(int)))
 	if p.isCut(r.URL.Hostname()) {
 		p.record(r, http.StatusBadGateway, true, "")
 		http.Error(w, "upstream cut off by the live test proxy", http.StatusBadGateway)
@@ -365,6 +393,73 @@ func (l *oneConn) Accept() (net.Conn, error) {
 func (l *oneConn) Close() error   { return nil }
 func (l *oneConn) Addr() net.Addr { return l.conn.LocalAddr() }
 
+func (p *proxy) shielded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.shield
+}
+
+// shieldTransport is the upstream transport. While the shield is on (POST /shield), it retries a GET or HEAD that
+// the upstream answers with 429 or 503 (rate limiting the runner's address, which every request of a CI run shares)
+// after the upstream's Retry-After, or a growing backoff without one, for up to shieldWait; the request is logged
+// once, with its final answer and how many attempts were retried. The nodes then see an upstream that does not rate
+// limit, so a test of what they send it (single-flight) does not depend on the upstream's limits; how the nodes
+// handle a rate limit is tested in internal/remote (ratelimit_test.go).
+type shieldTransport struct {
+	p  *proxy
+	rt http.RoundTripper
+}
+
+func (s *shieldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := s.rt.RoundTrip(r)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return res, err
+	}
+	deadline := time.Now().Add(shieldWait)
+	for n := 1; err == nil && (res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable); n++ {
+		if !s.p.shielded() {
+			return res, nil
+		}
+		wait := retryAfter(res.Header.Get("Retry-After"), time.Now())
+		if wait <= 0 {
+			wait = time.Second << min(n-1, 5)
+		}
+		wait = min(wait, shieldMaxDelay)
+		if time.Now().Add(wait).After(deadline) {
+			return res, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+		_ = res.Body.Close()
+		log.Printf("shield: %s %q answered %d; retrying in %v", r.Method, r.URL.Host+r.URL.Path, res.StatusCode, wait) //nolint:gosec // G706: quoted, test-only log
+		if c, ok := r.Context().Value(shieldedKey{}).(*int); ok {
+			*c = n
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-r.Context().Done():
+			t.Stop()
+			return nil, r.Context().Err()
+		case <-t.C:
+		}
+		res, err = s.rt.RoundTrip(r)
+	}
+	return res, err
+}
+
+// retryAfter parses a Retry-After header, in seconds or as an HTTP date, as a wait from now; 0 if absent or past.
+func retryAfter(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+		return max(time.Duration(secs)*time.Second, 0)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0)
+	}
+	return 0
+}
+
 func (p *proxy) control() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -380,6 +475,14 @@ func (p *proxy) control() http.Handler {
 		p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("POST /shield", func(w http.ResponseWriter, r *http.Request) {
+		on := r.URL.Query().Get("on") == "1"
+		p.mu.Lock()
+		p.shield = on
+		p.mu.Unlock()
+		log.Printf("shield: %v", on) //nolint:gosec // G706: a bool, test-only log
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /cut", func(w http.ResponseWriter, r *http.Request) {
 		var hosts []string

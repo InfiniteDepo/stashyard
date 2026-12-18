@@ -40,6 +40,10 @@ go test -run '^$' -bench BenchmarkHotPaths -count 5 ./internal/app/ > new.txt
 go run ./test/perf/benchcmp old.txt new.txt
 ```
 
+To measure as CI does, with PostgreSQL's data and the node's blobs on a RAM disk ([In CI](#in-ci)), start
+PostgreSQL with `PERF_PG_TMPFS=1 test/perf/postgres.sh` and point `TMPDIR` at a tmpfs (`/dev/shm`, or `/tmp` where
+it is one).
+
 The performance tests skip unless `STASHYARD_PERF=1`, so `go test ./...` and the race-detector runs leave them
 out. Do not run them with `-race`: it slows everything down several times.
 
@@ -98,7 +102,15 @@ every tenth file), then vacuumed, analyzed and checkpointed, as a repository tha
 `STASHYARD_PERF_PATH_REQUESTS` (25 on PRs, 50 nightly) requests each per check, measured as in the load test, and
 each check's p99 must stay under its bound. Uploads use one client per node CPU instead, `STASHYARD_PERF_UPLOADS`
 (400) of each kind in all: with more clients they queue for the CPU and measure the queue, not the server's
-overhead. The searches include names matching every file (`*`, `*.bin`, as `jf rt download repo/dir/*` sends),
+overhead. The node runs with `server.serverTiming` on, and for each sample over its bound (the ten slowest) the
+test logs the node's phases: on a real disk an upload's time is its syncs, the file's `fsync`, the directory's
+`dirsync` once it is in place (inside the transaction, so also counted in `db-work`) and PostgreSQL's commit, not
+its CPU (reading and hashing 1 MiB takes 2–6 ms). In CI the uploads are therefore measured on a RAM disk
+([In CI](#in-ci)), and on the runner's real disk nightly without a bound
+([Uploads on a real disk](#uploads-on-a-real-disk)). The uploaded generic and Maven files are then downloaded and
+compared with what was sent (SHA-256), outside the timing. An
+upload's temporary object is not made durable under its temporary name (`storage.Temporary`): it is moved into
+place, and that move is synced, so each upload syncs a directory once, not twice. The searches include names matching every file (`*`, `*.bin`, as `jf rt download repo/dir/*` sends),
 each run hundreds of times on the node's few database connections: past five runs of a prepared statement,
 PostgreSQL may switch to a generic plan made without the pattern, and for a name criterion that was the trigram
 index on paths, which reads every path (3 s per query at 1M). AQL and the quick searches therefore plan each
@@ -174,6 +186,19 @@ use adds in memory to each request authenticated by a key, and reports the share
 
 ## In CI
 
+What the bounds measure in CI is Stashyard's own work, its server overhead: PostgreSQL's data directory
+(`PERF_PG_TMPFS=1 test/perf/postgres.sh`) and the directory where the tests' nodes keep their blobs (`TMPDIR`) are
+on a RAM disk (tmpfs). Nothing is turned off: PostgreSQL keeps `fsync` on and Stashyard still syncs each upload's
+file and directory, but on tmpfs a sync costs no disk time. On the shared runners' disks the same syncs took up to
+240 ms (an upload's `fsync`), 180 ms (`dirsync`) and 255 ms (PostgreSQL's WAL at commit) in single samples, and
+varied by that much between runs with no change in the code, so a bound on them would measure the runner. The
+bounds and percentiles are the same as on a developer's machine. They still catch a slower upload path: with a
+150 ms sleep added to the filesystem store's upload, every upload check failed (p99 159–333 ms against 100 ms),
+and without it the p99s on tmpfs were 3–15 ms. That data reaches the disk and survives a crash is not what these
+tests check: the HA tests do, on the runner's disk as before (`test/ha`: a node killed mid-upload and
+mid-download, PostgreSQL restarted cleanly or after a crash, and a database failover, each checking the content
+afterwards).
+
 - **Pull requests** (`Performance smoke` in `ci.yml`, a few minutes): the load test with 20 pulls per client, the
   512 MiB blob test, the cache-hit network speed test, the server paths on 100,000 files, then the benchmarks
   (`-count 5`, 0.5 s each) of the PR and of its target branch, run one after the other on the same runner. `test/perf/benchcmp` compares the medians and fails when a benchmark takes
@@ -185,4 +210,30 @@ use adds in memory to each request authenticated by a key, and reports the share
   comparison passes. Otherwise a failed base run fails the job, and `benchcmp` rejects a base file that has
   output but no benchmark results. The table is in the job summary.
 - **Nightly** (`Performance, full run` in `nightly.yml`): 300 pulls per client, the 4 GiB blob, the server paths
-  on 1M files with 50 requests per client, and the benchmarks with `-count 10` at 2 s each. Results are in the job summary and the `perf-results` artifact.
+  on 1M files with 50 requests per client, and the benchmarks with `-count 10` at 2 s each. Results are in the job
+  summary and the `perf-results` artifact. PostgreSQL's data and the server paths' node are on a RAM disk, as on
+  pull requests; the load and large-blob tests keep their blobs on the runner's disk.
+- **Nightly, real disk** (`Upload timings on a real disk (tracked)` in `nightly.yml`): see below.
+
+### Uploads on a real disk
+
+Every night the upload checks of `TestPerfServerPaths` (400 of each kind, one uploader per node CPU) run with
+PostgreSQL and the node's blobs on the runner's disk, so each upload pays for its syncs. They are tracked, not
+gated: `STASHYARD_PERF_TRACK` makes the test write each check's results to a file instead of failing on its bound.
+The job still fails when an upload fails or its downloaded bytes differ from what was sent, and a failed nightly
+job opens or updates the "Nightly CI run failed" issue.
+
+The job summary has this run's p50, p95, p99 and max per check (the 100 ms bound is shown for scale only), the p99
+of the last 14 runs, and the node's phases for the five slowest samples of each check. The `perf-disk-results`
+artifact holds the log and the results (`uploads.jsonl`: one JSON line per check, with the ten slowest samples'
+`Server-Timing`). `perf-disk-history` holds `history.jsonl`, one line per run (date, commit, run ID and each check's
+percentiles), carried forward from the latest earlier nightly run that has one and capped at 400 runs. Locally:
+`test/perf/disk-report.sh uploads.jsonl history.jsonl` prints the same summary.
+
+Reading the trend: single runs vary a lot, because the runner's disk is shared, so look at the p99 over a week or
+more, and at p50, which varies much less. A step up that persists from one commit onwards, in p50 as well as p99,
+points at that commit; check the slowest samples' phases. If `body` or `db-work` grew (without `dirsync`, which
+`db-work` contains), the change is in Stashyard's work and should also show in Performance smoke on the RAM disk. If
+`fsync`, `dirsync` or `db-commit` grew, the time is the disk's: either more syncs per upload (count the phases,
+`desc="2x"` means a phase ran twice) or a slower runner disk, which shows in every check at once and does not
+follow a commit.

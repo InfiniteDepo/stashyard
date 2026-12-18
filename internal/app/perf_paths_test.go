@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -89,12 +90,20 @@ func TestPerfServerPaths(t *testing.T) {
 		cfgDigest := perfPushBlob(t, base, "perf-oci/app", cfg)
 		layerDigest := perfPushBlob(t, base, "perf-oci/app", layer)
 		mib := func() []byte { b := make([]byte, 1<<20); _, _ = rand.Read(b); return b }
+		// The SHA-256 of each generic and Maven upload by URL, to download and compare once the timing is done.
+		var sent sync.Map
+		upload := func(url string) *http.Request {
+			b := mib()
+			sent.Store(url, sha256.Sum256(b))
+			return perfReq("PUT", url, b, admin)
+		}
 		// One uploader per node CPU: the overhead of an upload, not the queue of 1 MiB hashes waiting for a CPU.
 		// STASHYARD_PERF_UPLOADS (400) uploads of each kind, so that the p99 is not just the second-slowest.
 		uploaders := envInt("STASHYARD_PERF_NODE_CPUS", 2)
+		defer verifyUploads(t, &sent)
 		runPathChecks(t, uploaders, max(envInt("STASHYARD_PERF_UPLOADS", 400)/uploaders, 1), []pathCheck{
 			{"generic PUT, 1 MiB", ms(100), 201, func(i int) *http.Request {
-				return perfReq("PUT", fmt.Sprintf("%s/generic/perf-up/up/%d.bin", base, i), mib(), admin)
+				return upload(fmt.Sprintf("%s/generic/perf-up/up/%d.bin", base, i))
 			}},
 			{"npm publish, 1 MiB", ms(100), 201, func(i int) *http.Request {
 				name := fmt.Sprintf("perf-up-%d", i)
@@ -102,7 +111,7 @@ func TestPerfServerPaths(t *testing.T) {
 					[]byte(npmPublish(name, "1.0.0", mib(), map[string]string{"latest": "1.0.0"})), jsonCT, admin)
 			}},
 			{"Maven deploy, 1 MiB", ms(100), 201, func(i int) *http.Request {
-				return perfReq("PUT", fmt.Sprintf("%s/maven/perf-mvn-up/org/perf/up/1.%d/up-1.%d.jar", base, i, i), mib(), admin)
+				return upload(fmt.Sprintf("%s/maven/perf-mvn-up/org/perf/up/1.%d/up-1.%d.jar", base, i, i))
 			}},
 			{"OCI blob, 1 MiB", ms(100), 201, func(int) *http.Request {
 				b := mib()
@@ -333,40 +342,62 @@ func perfReq(method, url string, body []byte, hdrs ...map[string]string) *http.R
 
 // perfDo sends req, reads the whole answer, and returns how long that took and the status.
 func perfDo(req *http.Request) (time.Duration, int, error) {
+	d, code, _, err := perfTimed(req)
+	return d, code, err
+}
+
+// perfTimed is perfDo that also returns the answer's Server-Timing header: the node's phases (server.serverTiming).
+func perfTimed(req *http.Request) (time.Duration, int, string, error) {
 	t0 := time.Now()
 	res, err := perfClient.Do(req)
 	if err != nil {
-		return time.Since(t0), 0, err
+		return time.Since(t0), 0, "", err
 	}
 	_, err = io.Copy(io.Discard, res.Body)
 	_ = res.Body.Close()
-	return time.Since(t0), res.StatusCode, err
+	return time.Since(t0), res.StatusCode, res.Header.Get("Server-Timing"), err
+}
+
+// slowSample is a sample over its check's bound, with the node's Server-Timing for it.
+type slowSample struct {
+	d      time.Duration
+	timing string
 }
 
 // runPathChecks runs each check with clients concurrent clients making rounds requests each (the request is built
 // before its clock starts), logs p50, p95 and p99, and fails a check whose p99 is over its bound or whose requests
 // fail.
+//
+// With STASHYARD_PERF_TRACK set to a file, the bounds are tracked and not checked: each check's results are appended
+// to the file as a JSON line instead (the nightly real-disk upload timings). Failed requests still fail.
 func runPathChecks(t *testing.T, clients, rounds int, checks []pathCheck) {
 	t.Helper()
+	track := os.Getenv("STASHYARD_PERF_TRACK")
 	for _, c := range checks {
 		var next atomic.Int64
 		var mu sync.Mutex
 		var lat []time.Duration
+		var slow []slowSample
 		var failures atomic.Int64
 		var wg sync.WaitGroup
 		for range clients {
 			wg.Go(func() {
 				own := make([]time.Duration, 0, rounds)
+				var ownSlow []slowSample
 				for range rounds {
 					req := c.req(int(next.Add(1)))
-					d, code, err := perfDo(req)
+					d, code, timing, err := perfTimed(req)
 					own = append(own, d)
+					if d > c.limit || track != "" { // tracked: the slowest samples, over the bound or not
+						ownSlow = append(ownSlow, slowSample{d, timing})
+					}
 					if (err != nil || code != c.want) && failures.Add(1) <= 3 {
 						t.Errorf("%s: %s %s: %d %v, want %d", c.name, req.Method, req.URL, code, err, c.want)
 					}
 				}
 				mu.Lock()
 				lat = append(lat, own...)
+				slow = append(slow, ownSlow...)
 				mu.Unlock()
 			})
 		}
@@ -375,10 +406,93 @@ func runPathChecks(t *testing.T, clients, rounds int, checks []pathCheck) {
 		p99 := percentile(lat, .99)
 		t.Logf("%-42s n=%d p50=%v p95=%v p99=%v max=%v (bound %v)", c.name, len(lat), percentile(lat, .5).Round(time.Microsecond),
 			percentile(lat, .95).Round(time.Microsecond), p99.Round(time.Microsecond), lat[len(lat)-1].Round(time.Microsecond), c.limit)
+		// Where the samples over the bound spent their time, by the node's account (server.serverTiming): the
+		// client's time less the node's total is the network, the client and the queue for the node's CPUs.
+		slices.SortFunc(slow, func(a, b slowSample) int { return cmp.Compare(b.d, a.d) })
+		label := "over the bound"
+		if track != "" {
+			label = "slowest"
+		}
+		for _, s := range slow[:min(len(slow), 10)] {
+			t.Logf("  %s: %v; node: %s", label, s.d.Round(time.Microsecond), s.timing)
+		}
+		if track != "" {
+			perfTrack(t, track, c, lat, slow)
+			continue
+		}
 		if p99 > c.limit {
 			t.Errorf("%s: p99 %v over the %v bound", c.name, p99, c.limit)
 		}
 	}
+}
+
+// trackedCheck is one line of the STASHYARD_PERF_TRACK file: a check's percentiles in milliseconds and the node's
+// phases (Server-Timing) for its ten slowest samples.
+type trackedCheck struct {
+	Check   string        `json:"check"`
+	N       int           `json:"n"`
+	BoundMS float64       `json:"bound_ms"`
+	P50MS   float64       `json:"p50_ms"`
+	P95MS   float64       `json:"p95_ms"`
+	P99MS   float64       `json:"p99_ms"`
+	MaxMS   float64       `json:"max_ms"`
+	Slowest []trackedSlow `json:"slowest"`
+}
+
+type trackedSlow struct {
+	MS     float64 `json:"ms"`
+	Timing string  `json:"timing"`
+}
+
+// perfTrack appends c's results to the file path as one JSON line. lat is sorted; slow, slowest first.
+func perfTrack(t *testing.T, path string, c pathCheck, lat []time.Duration, slow []slowSample) {
+	t.Helper()
+	msOf := func(d time.Duration) float64 { return float64(d.Microseconds()/10) / 100 }
+	line := trackedCheck{Check: c.name, N: len(lat), BoundMS: msOf(c.limit), P50MS: msOf(percentile(lat, .5)),
+		P95MS: msOf(percentile(lat, .95)), P99MS: msOf(percentile(lat, .99)), MaxMS: msOf(lat[len(lat)-1]),
+		Slowest: []trackedSlow{}}
+	for _, s := range slow[:min(len(slow), 10)] {
+		line.Slowest = append(line.Slowest, trackedSlow{msOf(s.d), s.timing})
+	}
+	b, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // G302,G304: the test's own output file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// verifyUploads downloads every upload in sent (URL to SHA-256) and fails on one whose bytes differ.
+func verifyUploads(t *testing.T, sent *sync.Map) {
+	t.Helper()
+	n, bad := 0, 0
+	sent.Range(func(k, v any) bool {
+		n++
+		url, want := k.(string), v.([sha256.Size]byte)
+		res, err := perfClient.Do(perfReq("GET", url, nil, admin))
+		if err != nil {
+			t.Errorf("GET %s: %v", url, err)
+			bad++
+			return bad < 3
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, res.Body)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || !bytes.Equal(h.Sum(nil), want[:]) {
+			t.Errorf("GET %s: %d %v, or its bytes differ from the upload's", url, res.StatusCode, err)
+			bad++
+		}
+		return bad < 3
+	})
+	t.Logf("downloaded %d uploads and compared their SHA-256", n)
 }
 
 // hiddenOrMissing times n requests for a hidden path and n for a missing one, in pairs, and returns both sorted and
