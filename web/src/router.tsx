@@ -22,6 +22,30 @@ export function navigate(to: string, opts: { replace?: boolean } = {}) {
   if (!opts.replace) window.scrollTo(0, 0);
 }
 
+/**
+ * The portal path a "next" parameter names, for going back where a person was after signing in; "/" when it names
+ * none safely. Only a path on this origin counts, given as a portal path ("/repositories/libs?tab=browse") or with
+ * the base ("/ui/repositories/libs"): never another site ("https://evil.example", "//evil.example",
+ * "/\evil.example", which browsers read as "//"), another scheme ("javascript:..."), or the sign-in page itself.
+ */
+export function safeNext(next: string | null | undefined, origin = window.location.origin): string {
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
+  // Control characters (a tab or newline inside "//") are dropped by URL parsers: refuse rather than reason.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(next)) return "/";
+  let url: URL;
+  try {
+    url = new URL(next, origin);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== origin) return "/";
+  let path = url.pathname;
+  if (path === base || path.startsWith(base + "/")) path = path.slice(base.length) || "/";
+  if (path === "/login") return "/";
+  return path + url.search + url.hash;
+}
+
 export interface Location {
   path: string;
   query: URLSearchParams;

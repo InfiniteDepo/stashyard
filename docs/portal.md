@@ -14,6 +14,11 @@ The sign-in page lists the enabled methods: a local username and password, and a
 provider (see [configuration](configuration.md)). A sign-in creates a session cookie; every request that changes
 something also sends the header `X-Stashyard-Request: 1`, which a cross-site page cannot set.
 
+Any portal page asks a signed-out visitor to sign in, then shows that page. `/ui/login` is the sign-in page
+itself: after signing in, or straight away when already signed in, it goes to the portal path in its `next`
+parameter (`/ui/login?next=/repositories/libs`), or to the home page. `next` must be a path in the portal on the
+same server; an address on another site (`https://…`, `//host`) is ignored and the home page shown instead.
+
 ## Pages
 
 | Page | What it does | Who sees it |
