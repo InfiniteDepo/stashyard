@@ -98,6 +98,36 @@ storage:
       storageClass: ""
       accessModes: [ReadWriteMany]
       existingClaim: ""
+  # A disk cache of hot blobs in each pod, in front of the object store (docs/configuration.md#blob-disk-cache).
+  # Off by default. Each pod has its own: the volume is never shared between pods.
+  cache:
+    enabled: false
+    # Where the cache volume is mounted (STASHYARD_BLOB_CACHE_PATH).
+    path: /var/cache/stashyard
+    # The space the cache may use (STASHYARD_BLOB_CACHE_MAX_SIZE), e.g. 20GiB; least recently used blobs are evicted
+    # to stay under it. Keep it about a tenth under the volume's size: files being deleted, and fills that start
+    # while the index is rebuilt after a restart, can briefly use more.
+    maxSize: 10GiB
+    volume:
+      # emptyDir: on the node's disk (or in memory), kept while the pod runs, across container restarts.
+      # ephemeral: a volume from a StorageClass (e.g. a managed SSD), created with the pod and deleted with it.
+      # hostPath: a directory on the node, kept when the pod is replaced; see the caveats in the chart's README.
+      type: emptyDir
+      emptyDir:
+        # "Memory" puts the cache on tmpfs, counted against the container's memory limit. Empty: the node's disk.
+        medium: ""
+        # The pod is evicted if the volume grows past this (e.g. 11Gi). Empty: no limit but the node's disk.
+        sizeLimit: ""
+      ephemeral:
+        # Empty: the cluster's default StorageClass. On AKS, e.g. managed-csi-premium (Premium SSD).
+        storageClassName: ""
+        # Required, e.g. 11Gi.
+        size: ""
+        accessModes: [ReadWriteOnce]
+      hostPath:
+        # Required: a directory on the node that the pod's user (podSecurityContext.runAsUser, 65532) can write.
+        path: ""
+        type: DirectoryOrCreate
 
 # A bundled Azurite (the Azure Blob emulator), for evaluation and CI. Sets storage to it.
 azurite:

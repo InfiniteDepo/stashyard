@@ -106,9 +106,10 @@ type App struct {
 	// secretsMetrics reports the secrets still sealed with previous master keys; nil with metrics off.
 	secretsMetrics *rewrap.Collector
 
-	trivy     *vuln.Trivy  // this node's scanner, whose databases it refreshes
-	metricsLn net.Listener // metrics.listen, when /metrics has its own port
-	metricsH  http.Handler // what metricsLn serves
+	trivy     *vuln.Trivy      // this node's scanner, whose databases it refreshes
+	metricsLn net.Listener     // metrics.listen, when /metrics has its own port
+	blobCache *blobcache.Cache // storage.cache, closed by Close
+	metricsH  http.Handler     // what metricsLn serves
 }
 
 // New connects to the database and storage, runs migrations if enabled, and wires every component.
@@ -147,7 +148,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			log.Warn("blob disk cache disabled: its directory is not usable", "path", bc.Path, "err", err)
 		} else {
 			a.Blobs.SetCache(c)
-			log.Info("blob disk cache enabled", "path", bc.Path, "maxSize", bc.MaxSize.String())
+			a.blobCache = c
+			log.Info("blob disk cache enabled; its index is rebuilt from disk in the background", "path", bc.Path,
+				"maxSize", bc.MaxSize.String())
 		}
 	}
 	a.Artifacts = artifact.NewStore(pool, a.Blobs, log)
@@ -773,6 +776,9 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 func (a *App) Close() {
 	if a.metricsLn != nil {
 		_ = a.metricsLn.Close()
+	}
+	if a.blobCache != nil {
+		_ = a.blobCache.Close() // releases its lock file
 	}
 	a.Pool.Close()
 }

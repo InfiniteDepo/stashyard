@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Values for the CI install on kind (.github/workflows/ci.yml): the locally built image, the bundled PostgreSQL
-# and Azurite, and no network access for advisories or Trivy.
+# and Azurite, the blob disk cache in an emptyDir, and no network access for advisories or Trivy.
 image:
   repository: stashyard
   tag: ci
@@ -16,6 +16,13 @@ azurite:
   enabled: true
   persistence:
     size: 1Gi
+storage:
+  cache:
+    enabled: true
+    maxSize: 256MiB
+    volume:
+      emptyDir:
+        sizeLimit: 512Mi
 secrets:
   bootstrapToken: ci-token
 tests:

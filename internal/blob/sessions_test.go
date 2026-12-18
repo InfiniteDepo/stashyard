@@ -72,6 +72,7 @@ func TestUploadSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = cache.Close() })
 	s.SetCache(cache)
 	defer func() {
 		for _, p := range sess.Parts {

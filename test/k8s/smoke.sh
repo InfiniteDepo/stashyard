@@ -3,7 +3,8 @@
 #
 # Installs the Helm chart on a kind cluster and smoke-tests it: two replicas with the bundled PostgreSQL and
 # Azurite become ready, /readyz answers through the service, and the docker CLI pushes and pulls an image and curl
-# uploads and downloads a generic file. Needs docker, kind, kubectl and helm; port 8080 must be free.
+# uploads and downloads a generic file, and downloading it twice from one pod is a hit in that pod's blob disk cache
+# (an emptyDir, ci/kind-values.yaml). Needs docker, kind, kubectl and helm; ports 8080, 8081 and 9091 must be free.
 #
 #   test/k8s/smoke.sh          # creates the cluster "stashyard" unless it exists, and builds the image
 set -eu
@@ -62,5 +63,24 @@ echo "== generic upload and download"
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @"$ctx/stamp.txt" "$API/generic/files/smoke/stamp.txt" >/dev/null ||
 	fail "upload"
 curl -fsS -H "Authorization: Bearer $TOKEN" "$API/generic/files/smoke/stamp.txt" | cmp -s - "$ctx/stamp.txt" || fail "download differs"
+
+echo "== blob disk cache: a second download from one pod is a hit"
+pod=$(kubectl get pods -l app.kubernetes.io/component=server -o jsonpath='{.items[0].metadata.name}')
+kubectl port-forward "pod/$pod" 8081:8080 9091:9090 >/tmp/port-forward-pod.log 2>&1 &
+pfpod=$!
+trap 'kill $pf $pfpod 2>/dev/null || true' EXIT
+for _ in $(seq 30); do curl -fsS http://localhost:9091/metrics >/dev/null 2>&1 && break; sleep 1; done
+metric() { # the value of a metric line of the pod, 0 if it has none yet
+	curl -fsS http://localhost:9091/metrics | awk -v m="$1" '$1 == m {print $2; found = 1} END {if (!found) print 0}'
+}
+hit='stashyard_blob_cache_requests_total{result="hit"}'
+before=$(metric "$hit")
+for _ in 1 2; do
+	curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8081/generic/files/smoke/stamp.txt | cmp -s - "$ctx/stamp.txt" ||
+		fail "download from $pod differs"
+done
+after=$(metric "$hit")
+echo "cache hits on $pod: $before before, $after after two downloads; entries: $(metric stashyard_blob_cache_entries)"
+awk -v a="$after" -v b="$before" 'BEGIN {exit !(a > b)}' || fail "no blob cache hit on $pod"
 rm -rf "$ctx"
 echo "kubernetes smoke test passed"

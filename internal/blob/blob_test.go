@@ -400,6 +400,7 @@ func TestOpenThroughDiskCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = c.Close() })
 	s.SetCache(c)
 	ctx := context.Background()
 	content := []byte("cached content")

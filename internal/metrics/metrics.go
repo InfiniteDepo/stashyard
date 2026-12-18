@@ -136,6 +136,13 @@ var (
 		Namespace: namespace, Name: "blob_cache_entries",
 		Help: "Blobs in this node's disk cache.",
 	})
+	// BlobCacheDiscarded counts cached files removed because they could not be trusted, by reason: size (not the
+	// blob's size, such as a file cut short by a crash), digest (content that does not match on its first read after
+	// a restart) or unreadable.
+	BlobCacheDiscarded = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "blob_cache_discarded_total",
+		Help: "Cached files this node removed because they could not be trusted, by reason (size, digest, unreadable).",
+	}, []string{"reason"})
 
 	// JobRuns counts background job runs on this node.
 	JobRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -307,7 +314,7 @@ var all = []prometheus.Collector{
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	UpstreamErrorPages, UpstreamRateLimited, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
-	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, BlobCacheDiscarded, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures,
 	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned,
 	ReplicationFeedRestarts, ReplicationIdentityUnverified, ReplicationApplied, ReplicationReceivedBytes,
