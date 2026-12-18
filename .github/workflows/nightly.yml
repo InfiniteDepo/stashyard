@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Nightly: the live upstream tests with the full package list (requirements §13, layer 6), split by format so each
-# runs on its own stack and a slow registry fails only its own job. Also the full performance run (docs/performance.md).
+# runs on its own stack and a slow registry fails only its own job. Also the full performance run and the portal's
+# performance budget on desktop and mobile profiles (docs/performance.md).
 name: Nightly
 
 on:
@@ -263,11 +264,75 @@ jobs:
           path: history/history.jsonl
           if-no-files-found: ignore
 
+  portal-perf:
+    # The portal's performance budget (docs/performance.md, "Portal"), as in Portal performance (ci.yml) but for
+    # every change of the day, and also on a throttled mobile profile (a 4x slower CPU on a slow 4G network) whose
+    # Largest Contentful Paint must stay within 2.5 s.
+    name: Portal performance (desktop and mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLAYWRIGHT: >-
+        docker run --rm --network host --ipc host -e CI -e STASHYARD_PERF_URL -e STASHYARD_PERF_USER
+        -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT
+        -v ${{ github.workspace }}:/src -w /src/web
+        mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+        npx playwright
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Pull Docker Hub images through a mirror
+        run: scripts/ci-docker-mirror.sh
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build (the portal, then bin/stashyard with it embedded)
+        run: make build
+      - name: RAM disk for the node's data (TMPDIR)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ramdisk"
+          sudo mount -t tmpfs -o size=2g,mode=1777 tmpfs "$RUNNER_TEMP/ramdisk"
+          [ "$(stat -f -c %T "$RUNNER_TEMP/ramdisk")" = tmpfs ]
+          echo "TMPDIR=$RUNNER_TEMP/ramdisk" >> "$GITHUB_ENV"
+      - name: Desktop profile
+        run: test/perf/portal.sh | tee portal-desktop.txt
+        env:
+          PORTAL_PERF_OUT: perf-results/portal-desktop.json
+      - name: Throttled mobile profile
+        if: ${{ !cancelled() }}
+        run: test/perf/portal.sh | tee portal-throttled.txt
+        env:
+          PORTAL_PERF_PROFILE: throttled
+          PORTAL_PERF_OUT: perf-results/portal-throttled.json
+      - name: Summary
+        if: always()
+        run: |
+          for f in portal-desktop.txt portal-throttled.txt; do
+            [ -f "$f" ] && { echo '```'; grep '^portal p95' "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          true
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-perf
+          path: |
+            portal-*.txt
+            web/perf-results/portal-*.json
+          if-no-files-found: ignore
+
   report:
     # A failed scheduled run opens one tracking issue, or comments on it while it is open, with a link to the run,
     # so that a regression the nightly jobs catch is not missed. Closing the issue starts a new one next time.
     name: Report a failed nightly run
-    needs: [live, live-export, clients-live, fuzz, perf, perf-disk]
+    needs: [live, live-export, clients-live, fuzz, perf, perf-disk, portal-perf]
     if: ${{ failure() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

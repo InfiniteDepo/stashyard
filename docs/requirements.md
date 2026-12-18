@@ -271,6 +271,11 @@ Configuring access:
 - A repository the caller may not read answers like a missing one, in the same time within noise (ADR 0020):
   the median of paired differences is at most 10 µs or a twentieth of the answer
   (`TestPerfServerPaths/hidden_equals_missing`; measured 0 µs).
+- Portal pages (sign-in, repositories, a 1,000-file folder, an artifact, a search) on 100,000 files: p95 of 20
+  cold loads within `web/perf/budget.json`, on desktop content visible and LCP 150–250 ms, blocking time 50 ms, and
+  at most 140,000 bytes of script and 8,000 of style sheets transferred; on a throttled phone (4x CPU, slow 4G),
+  LCP ≤ 2.5 s and blocking time ≤ 200 ms (`test/perf/portal.sh`; measured on desktop p95 54–111 ms, on the phone
+  LCP 1.24–1.49 s).
 - Measured values are from the 1M-file run; pull requests run the same checks on 100,000 files, the nightly run on
   1M. How each target is measured: docs/performance.md.
 - Known gap: an npm remote's cached packument is re-parsed per request (docs/formats/npm.md).

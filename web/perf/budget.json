@@ -1,0 +1,77 @@
+{
+  "desktop": {
+    "note": "Gated on pull requests. visible and lcp: twice the worst p95 of three runs on 4 CPUs, rounded up to 50 ms; tbt: 50 ms (measured 0); js 140000 B (measured 125879, +11%), css 8000 B (measured 6383). docs/performance.md, Portal.",
+    "pages": {
+      "sign-in": {
+        "visible": 150,
+        "lcp": 150,
+        "tbt": 50,
+        "js": 140000,
+        "css": 8000
+      },
+      "repositories": {
+        "visible": 200,
+        "lcp": 200,
+        "tbt": 50,
+        "js": 140000,
+        "css": 8000
+      },
+      "tree": {
+        "visible": 250,
+        "lcp": 250,
+        "tbt": 50,
+        "js": 140000,
+        "css": 8000
+      },
+      "artifact": {
+        "visible": 200,
+        "lcp": 200,
+        "tbt": 50,
+        "js": 140000,
+        "css": 8000
+      },
+      "search": {
+        "visible": 200,
+        "lcp": 200,
+        "tbt": 50,
+        "js": 140000,
+        "css": 8000
+      }
+    }
+  },
+  "throttled": {
+    "note": "Nightly, a 4x slower CPU on slow 4G. lcp: the 2.5 s Core Web Vitals target (measured p95 1244-1488 ms); tbt: 200 ms, Lighthouse's good mobile threshold (measured at most 47 ms); js and css as on desktop. docs/performance.md, Portal.",
+    "pages": {
+      "sign-in": {
+        "lcp": 2500,
+        "tbt": 200,
+        "js": 140000,
+        "css": 8000
+      },
+      "repositories": {
+        "lcp": 2500,
+        "tbt": 200,
+        "js": 140000,
+        "css": 8000
+      },
+      "tree": {
+        "lcp": 2500,
+        "tbt": 200,
+        "js": 140000,
+        "css": 8000
+      },
+      "artifact": {
+        "lcp": 2500,
+        "tbt": 200,
+        "js": 140000,
+        "css": 8000
+      },
+      "search": {
+        "lcp": 2500,
+        "tbt": 200,
+        "js": 140000,
+        "css": 8000
+      }
+    }
+  }
+}
