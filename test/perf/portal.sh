@@ -31,6 +31,10 @@
 #                       measured with its own web/perf/pages.json, so a change to the schema, a page or a marker
 #                       is measured on each side as that side has it (default: this checkout's)
 #   PORTAL_PERF_SUMMARY where the Markdown summary goes (default web/perf-results/portal-summary.md)
+#   PORTAL_PERF_REPEAT  runs of the whole measurement on the same node (default 1; 3 nightly). Without
+#                       PORTAL_PERF_BASE_BIN only: each run but the last records to PORTAL_PERF_OUT and
+#                       PORTAL_PERF_SUMMARY with -run<N> before the extension and reports only; the last checks
+#                       the bounds on the median of every run's p95, per page and metric (web/perf/compare.ts)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -47,6 +51,15 @@ fi
 base_bin=${PORTAL_PERF_BASE_BIN:-}
 if [ -n "$base_bin" ] && [ ! -x "$base_bin" ]; then
 	echo "PORTAL_PERF_BASE_BIN=$base_bin is not an executable" >&2
+	exit 1
+fi
+repeat=${PORTAL_PERF_REPEAT:-1}
+if ! [[ $repeat =~ ^[1-9][0-9]*$ ]]; then
+	echo "PORTAL_PERF_REPEAT must be a positive integer, not $repeat" >&2
+	exit 1
+fi
+if [ -n "$base_bin" ] && [ "$repeat" != 1 ]; then
+	echo "PORTAL_PERF_REPEAT is for the bounds alone (nightly), not with PORTAL_PERF_BASE_BIN" >&2
 	exit 1
 fi
 
@@ -141,13 +154,26 @@ export PORTAL_PERF_RUNS=${PORTAL_PERF_RUNS:-20} PORTAL_PERF_PROFILE=${PORTAL_PER
 export PORTAL_PERF_OUT=${PORTAL_PERF_OUT:-perf-results/portal.json}
 export PORTAL_PERF_SUMMARY=${PORTAL_PERF_SUMMARY:-perf-results/portal-summary.md}
 cd web
-rm -f "$PORTAL_PERF_OUT" "$PORTAL_PERF_SUMMARY" # each page adds its results to them
 if [ -n "$base_pages" ]; then
 	mkdir -p perf-results
 	cp "$base_pages" perf-results/main-pages.json
 fi
+# Each run but the last writes its own results and summary (-run<N>) and reports only; the last writes
+# PORTAL_PERF_OUT and PORTAL_PERF_SUMMARY and checks the median of every run's p95 (PORTAL_PERF_PREVIOUS lists
+# the earlier runs' results).
+export PORTAL_PERF_REPEAT=$repeat PORTAL_PERF_PREVIOUS=
+final_out=$PORTAL_PERF_OUT final_summary=$PORTAL_PERF_SUMMARY
 status=0
-${PLAYWRIGHT:-npx playwright} test -c playwright.perf.config.ts || status=$?
+for round in $(seq "$repeat"); do
+	export PORTAL_PERF_ROUND=$round PORTAL_PERF_OUT=$final_out PORTAL_PERF_SUMMARY=$final_summary
+	if [ "$round" -lt "$repeat" ]; then
+		PORTAL_PERF_OUT=${final_out%.json}-run$round.json PORTAL_PERF_SUMMARY=${final_summary%.md}-run$round.md
+	fi
+	rm -f "$PORTAL_PERF_OUT" "$PORTAL_PERF_SUMMARY" # each page adds its results to them
+	[ "$repeat" = 1 ] || echo "portal performance: run $round of $repeat"
+	${PLAYWRIGHT:-npx playwright} test -c playwright.perf.config.ts || status=$?
+	PORTAL_PERF_PREVIOUS=${PORTAL_PERF_PREVIOUS:+$PORTAL_PERF_PREVIOUS:}$PORTAL_PERF_OUT
+done
 if [ "$status" != 0 ]; then
 	for log in "$data"/*.log; do
 		echo "$(basename "$log") (last 50 lines):" >&2

@@ -23,6 +23,7 @@
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
+"$(dirname "$0")/wait-ready.sh" "$API" # the API answers through the load balancer before the first request
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 # Terraform before 1.17 sends no credentials when it downloads a provider archive from a network mirror.
 TERRAFORM=hashicorp/terraform:1.17@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f

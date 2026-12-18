@@ -801,7 +801,9 @@ jobs:
           go-version-file: go.mod
       - name: Start the compose stack with the recording proxy
         # Advisory feeds on (those test/live/docker-compose.live.yml lists), for the vulnerable fixtures; image scans off.
-        run: $COMPOSE up -d --build --wait
+        run: |
+          $COMPOSE up -d --build --wait
+          test/clients/wait-ready.sh # the API answers through the load balancer
         env:
           STASHYARD_TRIVY_PATH: ""
           STASHYARD_ARTIFACTORY_ENABLED: "true" # TestArtifactoryPlugins: the Gradle and Maven Artifactory plugins
@@ -854,7 +856,9 @@ jobs:
       - name: Pull Docker Hub images through a mirror
         run: scripts/ci-docker-mirror.sh
       - name: Start the compose stack
-        run: $COMPOSE up -d --build --wait
+        run: |
+          $COMPOSE up -d --build --wait
+          test/clients/wait-ready.sh # the API answers through the load balancer
         env:
           STASHYARD_OSV_URL: ""
           STASHYARD_ARTIFACTORY_ENABLED: "true"
@@ -968,7 +972,9 @@ jobs:
       - name: Pull Docker Hub images through a mirror
         run: scripts/ci-docker-mirror.sh
       - name: Start the compose stack with the Artifactory-compatible API on
-        run: $COMPOSE up -d --build --wait
+        run: |
+          $COMPOSE up -d --build --wait
+          test/clients/wait-ready.sh # the API answers through the load balancer
         env:
           STASHYARD_OSV_URL: ""
           STASHYARD_ARTIFACTORY_ENABLED: "true"

@@ -98,6 +98,23 @@ export function check(page: string, pr: Sample, bounds: Bounds): Finding[] {
   });
 }
 
+/** The median of several runs' p95 values, per metric: the nightly run measures every page PORTAL_PERF_REPEAT
+ * times and checks the bounds on this, so one run on a slow stretch of the runner does not fail it. With an even
+ * count, the mean of the two middle values. A metric any run did not measure (not a finite number) has no median
+ * (NaN), so check fails it as not measured. */
+export function medianOf(runs: Sample[]): Sample {
+  return Object.fromEntries(
+    metrics.map((m) => {
+      const values = runs.map((r) => r[m]);
+      if (values.length === 0 || !values.every(Number.isFinite)) return [m, NaN];
+      const sorted = [...values].sort((x, y) => x - y);
+      const mid = Math.floor(sorted.length / 2);
+      const upper = sorted[mid] ?? NaN;
+      return [m, sorted.length % 2 ? upper : ((sorted[mid - 1] ?? NaN) + upper) / 2];
+    }),
+  ) as Sample;
+}
+
 /** Which pages to measure on each side, by name: in both (compared), only in the change (new), only in main
  * (removed, reported). */
 export function plan<P extends { name: string }>(

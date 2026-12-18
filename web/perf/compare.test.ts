@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { allowed, check, compare, compareNew, failed, plan, table, type Sample } from "./compare";
+import { allowed, check, compare, compareNew, failed, medianOf, plan, table, type Sample } from "./compare";
 
 const base: Sample = { visible: 100, lcp: 100, tbt: 0, js: 126000, css: 6400 };
 const bounds = { visible: 250, lcp: 250, tbt: 50, js: 140000, css: 8000 };
@@ -154,5 +154,48 @@ describe("table", () => {
     const md = table(check("tree", base, bounds));
     expect(md).toContain("| Page | Metric | p95 | Bound | Result |");
     expect(md).toContain("| tree | visible | 100 ms | 250 ms | ok |");
+  });
+});
+
+describe("medianOf (the nightly run's repeats)", () => {
+  const run = (visible: number, lcp = visible): Sample => ({ visible, lcp, tbt: 0, js: 126000, css: 6400 });
+
+  it("takes the middle of three p95 values, per metric", () => {
+    const m = medianOf([run(300, 120), run(180, 400), run(200, 150)]);
+    expect(m).toEqual({ visible: 200, lcp: 150, tbt: 0, js: 126000, css: 6400 });
+  });
+
+  it("passes a page that one slow run put over its bound", () => {
+    const slow = run(400);
+    const runs = [run(210), slow, run(220)];
+    expect(
+      check("tree", slow, bounds)
+        .filter(failed)
+        .map((f) => f.metric),
+    ).toEqual(["visible", "lcp"]);
+    expect(check("tree", medianOf(runs), bounds).filter(failed)).toEqual([]);
+  });
+
+  it("fails a page that two of three runs put over its bound", () => {
+    const runs = [run(260), run(270), run(200)];
+    expect(medianOf(runs).visible).toBe(260);
+    expect(
+      check("tree", medianOf(runs), bounds)
+        .filter(failed)
+        .map((f) => f.metric),
+    ).toEqual(["visible", "lcp"]);
+  });
+
+  it("takes the mean of the two middle values for an even count, and the value itself for one", () => {
+    expect(medianOf([run(100), run(300), run(200), run(400)]).visible).toBe(250);
+    expect(medianOf([run(123)]).visible).toBe(123);
+  });
+
+  it("has no median for a metric a run did not measure, or for no runs", () => {
+    const m = medianOf([run(100), { ...run(100), lcp: NaN }, run(100)]);
+    expect(m.visible).toBe(100);
+    expect(m.lcp).toBeNaN();
+    expect(check("tree", m, bounds).find((f) => f.metric === "lcp")?.verdict).toBe("not measured");
+    expect(medianOf([]).visible).toBeNaN();
   });
 });

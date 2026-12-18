@@ -108,6 +108,13 @@ services:
         condition: service_healthy
       stashyard-2:
         condition: service_healthy
+    # Healthy once a request goes through to a ready node, not when nginx alone is up: docker compose up --wait
+    # waits for this, so the stack's first request through port 8080 reaches a node.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     ports:
       - "127.0.0.1:8080:80"
 
