@@ -48,18 +48,17 @@ func TestOff(t *testing.T) {
 	Start(ctx, "y")()
 }
 
-// TestWriterKeepsInterfaces: the wrapper keeps io.ReaderFrom and http.Flusher, and writes the header before either.
+// TestWriterKeepsInterfaces: the wrapper keeps http.Flusher (not io.ReaderFrom) and writes the header first.
 func TestWriterKeepsInterfaces(t *testing.T) {
 	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if _, ok := w.(http.Flusher); !ok {
 			t.Error("no http.Flusher")
 		}
-		rf, ok := w.(io.ReaderFrom)
-		if !ok {
-			t.Fatal("no io.ReaderFrom")
+		if _, ok := w.(io.ReaderFrom); ok {
+			t.Error("io.ReaderFrom: the wrapper should not offer it")
 		}
-		if n, err := rf.ReadFrom(strings.NewReader("body")); n != 4 || err != nil {
-			t.Errorf("ReadFrom: %d, %v", n, err)
+		if n, err := io.Copy(w, strings.NewReader("body")); n != 4 || err != nil {
+			t.Errorf("io.Copy: %d, %v", n, err)
 		}
 		w.(http.Flusher).Flush()
 	}))

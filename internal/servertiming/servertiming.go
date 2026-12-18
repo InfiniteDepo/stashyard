@@ -5,12 +5,15 @@
 // server.serverTiming turns it on. The performance tests use it to show where a slow sample spent its time.
 //
 // Recording is free when the request carries no Timings: Add and Start do nothing then.
+//
+// The response writer it wraps keeps http.Flusher and Unwrap but deliberately not io.ReaderFrom, so a file
+// download through it is copied in user space rather than with sendfile. That costs a little CPU on the nodes that
+// turn the header on (by default none; in CI only the performance node).
 package servertiming
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -103,17 +106,6 @@ func (w *writer) Write(b []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(b)
-}
-
-// ReadFrom keeps the underlying writer's io.ReaderFrom (sendfile for a file body), which io.Copy looks for.
-func (w *writer) ReadFrom(r io.Reader) (int64, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
-		return rf.ReadFrom(r)
-	}
-	return io.Copy(w.ResponseWriter, r)
 }
 
 // Flush keeps the underlying writer's http.Flusher, for handlers that check for it with a type assertion.

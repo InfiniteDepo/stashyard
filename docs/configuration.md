@@ -386,7 +386,7 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   `dirsync`, `db-begin` (a pool connection), `db-work` and `db-commit`, and `total`. Phases can nest: the
   `dirsync` of moving an upload into place happens inside the transaction, so it is counted in `db-work` too. It is
   for finding where a slow request spends its time; leave it off otherwise, since it tells any caller how long the
-  server's work takes.
+  server's work takes, and with it on, downloads are copied without `sendfile`, which costs some CPU.
 
 Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 
