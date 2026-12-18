@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The one way the portal's forms validate and report errors (docs/contributing.md, "Forms"). Every <form> is a
+// The one way the portal's forms validate and report errors (CONTRIBUTING.md, "Portal forms"). Every <form> is a
 // <Form>, and every submit button a <Submit>; a test (form.test.tsx) fails on a form or submit button anywhere else.
 //
 // On submit, <Form> checks every control in JavaScript, never with the browser's own bubbles (noValidate), whose
@@ -43,8 +43,8 @@ export class FormError extends Error {
   }
 }
 
-/** A Go duration (time.ParseDuration): 30s, 1.5h, 1h30m. */
-const goDuration = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
+/** A Go duration (time.ParseDuration): 30s, 1.5h, 1h30m, and a bare 0. */
+const goDuration = /^(0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+)$/;
 
 /** Checks for data-validate="…", on a control's non-empty value; each returns a problem or undefined. */
 export const validators: Record<string, (value: string, label: string) => string | undefined> = {
@@ -185,11 +185,17 @@ export function checkControls(form: HTMLFormElement): FormErrors {
   return out;
 }
 
+/** fetch() rejects with a TypeError when the request never reached the server: "Failed to fetch" (Chrome),
+ * "NetworkError when attempting to fetch resource." (Firefox), "Load failed" (Safari). */
+function isNetworkFailure(err: unknown): boolean {
+  return err instanceof TypeError && /failed to fetch|networkerror|load failed/i.test(err.message);
+}
+
 /** A failed submit's errors: a FormError's, the field the server names (ApiError.field), else a general one. The
  * server's message is shown as it is. */
 function errorsOfRequest(err: unknown): FormErrors {
   if (err instanceof FormError) return err.errors;
-  if (err instanceof ApiError && err.status === 0)
+  if ((err instanceof ApiError && err.status === 0) || isNetworkFailure(err))
     return { "": "Cannot reach the server. Check the connection and try again." };
   const msg = (err instanceof Error ? err.message : String(err)) || "The request failed.";
   if (err instanceof ApiError && err.field) return { [err.field]: msg };
@@ -326,20 +332,20 @@ export function Form({ onSubmit, validate, errorsOf, summary = true, children, .
     }
   };
 
-  // When a field in error changes, check it again once the parent has its new value: the error clears when the
-  // field is fixed. A server's error on a field clears when the field changes. Problems not yet submitted are not
-  // shown early.
+  // After a submit with errors, any edit checks the form again once the parent has its new value, and keeps only the
+  // problems still true: an error clears as soon as it is fixed, also by another field (a password typed again, an
+  // action ticked). A server's error on a field clears when that field changes; its general error stays until the
+  // next submit. Problems not yet submitted are not shown early.
   const onEdit = (e: FormEvent<HTMLFormElement>) => {
     const el = e.target as Element;
     if (!isControl(el)) return;
     const key = keyOf(el);
     window.setTimeout(() => {
       setEntries((list) => {
-        if (!list.some((x) => x.key === key)) return list;
+        if (!list.length) return list;
         const now = checkAll();
         const next = list.flatMap((x): Entry[] => {
-          if (!x.key) return [x];
-          if (x.source === "server") return x.key === key ? [] : [x];
+          if (x.source === "server") return x.key && x.key === key ? [] : [x];
           const msg = now[x.key];
           return msg ? [{ ...x, msg }] : [];
         });

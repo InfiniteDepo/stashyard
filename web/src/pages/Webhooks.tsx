@@ -72,12 +72,12 @@ export function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 
-/** The checks the portal can make before sending; the server checks the rest (addresses, allowed networks). */
 /** WebhookErrors as a Form's errors: "form" is the general one. */
 function formErrorsOf({ form, ...fields }: WebhookErrors): FormErrors {
   return { ...fields, "": form };
 }
 
+/** The checks the portal can make before sending; the server checks the rest (addresses, allowed networks). */
 export function validateWebhook(d: WebhookDraft, existing?: Webhook): WebhookErrors {
   const errors: WebhookErrors = {};
   const url = d.url.trim();

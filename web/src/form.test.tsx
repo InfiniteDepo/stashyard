@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { TextField } from "./components";
 import { Form, FormError, Submit, problemOf, validators } from "./form";
+import { SessionContext } from "./auth";
+import { Account } from "./pages/Account";
+import { PermissionPage } from "./pages/Permissions";
 import { RepositoryForm } from "./pages/RepositoryForm";
+import type { Me } from "./types";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -58,9 +62,9 @@ describe("problemOf", () => {
 
   it("checks durations, ages and sizes as the server parses them", () => {
     const ok = (kind: string, v: string) => validators[kind]?.(v, "X") === undefined;
-    expect(["10m", "1h30m", "1.5h", "30s"].every((v) => ok("duration", v))).toBe(true);
+    expect(["10m", "1h30m", "1.5h", "30s", "0"].every((v) => ok("duration", v))).toBe(true);
     expect(["10", "1d", "ten minutes"].some((v) => ok("duration", v))).toBe(false);
-    expect(["30d", "12h", "90d"].every((v) => ok("age", v))).toBe(true);
+    expect(["30d", "12h", "90d", "0", "0d"].every((v) => ok("age", v))).toBe(true);
     expect(["1.5d", "d", "1w"].some((v) => ok("age", v))).toBe(false);
     expect(["500MB", "10GiB", "1024"].every((v) => ok("size", v))).toBe(true);
     expect(["10 gigs", "-1"].some((v) => ok("size", v))).toBe(false);
@@ -168,9 +172,11 @@ describe("Form", () => {
       "permission denied",
     );
 
-    // Never silent: a request that does not reach the server shows too.
+    // Never silent: a request that does not reach the server (fetch's TypeError) says so, as status 0 does.
     await user.click(button);
-    expect(await screen.findAllByText(/Failed to fetch/)).toHaveLength(2);
+    expect(
+      await screen.findAllByText("Cannot reach the server. Check the connection and try again."),
+    ).toHaveLength(2);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
@@ -189,6 +195,57 @@ describe("Form", () => {
       await screen.findByRole("link", { name: "There is a repository libs already." }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveFocus();
+  });
+});
+
+describe("errors fixed by another field", () => {
+  it("clears the mismatch on Account when New password is changed to match", async () => {
+    const me = {
+      username: "dana",
+      displayName: "",
+      admin: false,
+      groups: [],
+      source: "local",
+    } as unknown as Me;
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={{ me, refresh: () => {}, signOut: async () => {} }}>
+        <Account />
+      </SessionContext.Provider>,
+    );
+    await user.type(screen.getByLabelText("Current password"), "old-password-1");
+    await user.type(screen.getByLabelText("New password"), "correct-horse-battery");
+    await user.type(screen.getByLabelText("New password again"), "correct-horse-batterz");
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+    const again = screen.getByLabelText("New password again");
+    expect(again).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent("The new passwords do not match.");
+
+    // Fix it in the other field: the error on "again" goes.
+    const next = screen.getByLabelText("New password");
+    await user.clear(next);
+    await user.type(next, "correct-horse-batterz");
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-invalid"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears a grant's no-actions error when any of its actions is ticked", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const user = userEvent.setup();
+    render(<PermissionPage name="new" />);
+    await user.type(await screen.findByLabelText("Name"), "team-a");
+    await user.type(screen.getByLabelText("Repositories"), "libs-*");
+    await user.click(screen.getByRole("button", { name: "Add grant" }));
+    await user.type(screen.getByLabelText("Username"), "dana");
+    await user.click(screen.getByRole("checkbox", { name: "read" }));
+    await user.click(screen.getByRole("button", { name: "Add permission target" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Grant 1 has no actions");
+
+    // Not the first checkbox, which carries the error's name: any action fixes it.
+    await user.click(screen.getByRole("checkbox", { name: "deploy (upload)" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByText(/has no actions/)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -216,29 +273,70 @@ describe("Create repository form", () => {
   });
 });
 
-/** Every .tsx under src except the tests and form.tsx itself. */
+/** Every .ts and .tsx under src except the tests and form.tsx itself. */
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) return sources(path);
-    return name.endsWith(".tsx") && !name.endsWith(".test.tsx") && name !== "form.tsx" ? [path] : [];
+    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== "form.tsx" ? [path] : [];
   });
+}
+
+/** Each <button …> opening tag in text, up to its closing ">" outside {…} (an onClick's "=>" is not the end). */
+function buttonTags(text: string): string[] {
+  const tags: string[] = [];
+  for (let i = text.indexOf("<button"); i >= 0; i = text.indexOf("<button", i + 1)) {
+    if (!/[\s>/]/.test(text[i + 7] ?? "")) continue;
+    let depth = 0;
+    let j = i + 7;
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth === 0) break;
+    }
+    tags.push(text.slice(i, j + 1));
+  }
+  return tags;
+}
+
+/** What bypasses Form and Submit in one file's text. */
+function bypasses(text: string): string[] {
+  const found: string[] = [];
+  if (/<form[\s>]/.test(text)) found.push("<form> (use <Form>)");
+  if (/createElement\(\s*["'`]form["'`]/.test(text)) found.push('createElement("form") (use <Form>)');
+  if (/type=\{?\s*["'`]submit["'`]/.test(text)) found.push("a submit button (use <Submit>)");
+  // A <button> without a type submits its form, skipping Submit's busy state.
+  if (buttonTags(text).some((tag) => !/\stype=/.test(tag)))
+    found.push('a <button> without type= (add type="button", or use <Submit>)');
+  if (/noValidate/.test(text)) found.push("noValidate (Form sets it)");
+  return found;
 }
 
 describe("every form", () => {
   it("is a Form with Submit buttons (form.tsx), so it validates and reports errors the same way", () => {
     const src = join(__dirname);
-    const offenders = sources(src).flatMap((path) => {
-      const text = readFileSync(path, "utf8");
-      const found: string[] = [];
-      if (/<form[\s>]/.test(text)) found.push(`${relative(src, path)}: <form> (use <Form>)`);
-      if (/type=["']submit["']/.test(text))
-        found.push(`${relative(src, path)}: a submit button (use <Submit>)`);
-      if (/noValidate/.test(text)) found.push(`${relative(src, path)}: noValidate (Form sets it)`);
-      return found;
-    });
+    const offenders = sources(src).flatMap((path) =>
+      bypasses(readFileSync(path, "utf8")).map((what) => `${relative(src, path)}: ${what}`),
+    );
     expect(offenders).toEqual([]);
     // The check reads the real tree: a moved src would pass it silently.
     expect(sources(src).length).toBeGreaterThan(20);
+    expect(sources(src).some((p) => p.endsWith(".ts"))).toBe(true);
+  });
+
+  it("catches each way around them", () => {
+    const bad = [
+      "<form onSubmit={x}>",
+      'createElement("form", null)',
+      '<button type={"submit"}>Go</button>',
+      "<button type='submit'>Go</button>",
+      "<button onClick={() => go()}>Go</button>",
+      "<button\n  className={x > 1 ? 'a' : 'b'}\n>Go</button>",
+      "<form noValidate>",
+    ];
+    for (const text of bad) expect(bypasses(text), text).not.toEqual([]);
+    expect(bypasses('<button type="button" onClick={() => go()}>Go</button>')).toEqual([]);
+    expect(bypasses("<Form onSubmit={x}><Submit>Go</Submit></Form>")).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Forms report every problem where the person is looking, on a phone as on a desktop (web/src/form.tsx,
-// docs/contributing.md "Forms"): a field's error under it and in a summary, focus on the field, and nothing sent;
+// CONTRIBUTING.md "Portal forms"): a field's error under it and in a summary, focus on the field, and nothing sent;
 // a failed request next to its field or its submit button. And the navigation is never cut off.
 
 import { devices, expect, test, type Page } from "@playwright/test";

@@ -190,7 +190,7 @@ fails when one is missing. Nothing outside the package lists formats. It ships:
 
 Every form in the portal is a `<Form>` and every submit button a `<Submit>`, from
 [`web/src/form.tsx`](web/src/form.tsx); a unit test (`web/src/form.test.tsx`) fails on a `<form>`, a
-`type="submit"` button or `noValidate` anywhere else. That way a missing or invalid field never fails silently, on a
+`type="submit"` button, a `<button>` without a `type`, or `noValidate` anywhere else. That way a missing or invalid field never fails silently, on a
 phone or a desktop:
 
 - **Checked in JavaScript on submit**, never by the browser's own bubbles, which phones show unreliably. Put the
@@ -201,7 +201,8 @@ phone or a desktop:
 - **Shown where the person is looking**: under the field (red border, `aria-invalid`, the message linked with
   `aria-describedby`; use `Field`, `TextField`, `SelectField` or `Check`, which do it), and in a summary at the top
   that links to each field. The first field in error gets focus and scrolls into view; each error clears as soon as
-  its field is fixed.
+  it is fixed, also from another field (typing the new password again, ticking an action), so a rule in
+  `validate()` must hold whichever field changes.
 - **Server errors**: the API names the field a client error is about in its error body (`"field": "remote.url"`;
   `httpx.WithField` in Go, or an `ErrorField` method). Give the control that `name` and the message shows under it.
   Otherwise the message shows in the summary and next to the submit button. Throw a `FormError` from `onSubmit`
