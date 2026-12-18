@@ -22,6 +22,7 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -36,6 +37,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -325,16 +327,68 @@ func createRepo(t *testing.T, body string) {
 	}
 }
 
-// docker runs a container (or the docker CLI) and returns its standard output.
+// dockerTimeout bounds one docker command (a client container's whole run, an image pull): past it the command is
+// killed, its container removed, and the test fails with what it printed, rather than the run hanging until go
+// test's own timeout.
+const dockerTimeout = 12 * time.Minute
+
+// docker runs a container (or the docker CLI) and returns its standard output, within dockerTimeout. A container
+// it runs gets a name, so that a run past the timeout is removed with it: killing the docker CLI alone leaves the
+// container running.
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
+	name := ""
+	if len(args) > 0 && args[0] == "run" {
+		if i := slices.Index(args, "--name"); i >= 0 && i+1 < len(args) {
+			name = args[i+1]
+		} else {
+			b := make([]byte, 4)
+			_, _ = rand.Read(b)
+			name = "stashyard-live-" + run + "-" + hex.EncodeToString(b)
+			args = append([]string{"run", "--name", name}, args[1:]...)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+	defer cancel()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("docker", args...)
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("docker %s: %v\n%s\n%s", strings.Join(args[:min(len(args), 6)], " "), err, stdout.String(), stderr.String())
+	// Output is copied from pipes: without WaitDelay, a process that inherited them would hold Wait after the kill.
+	cmd.WaitDelay = 10 * time.Second
+	err := cmd.Run()
+	if ctx.Err() != nil && name != "" {
+		_ = exec.Command("docker", "rm", "-f", name).Run() //nolint:gosec // G204: a name this test made
+	}
+	if err != nil {
+		why := err.Error()
+		if ctx.Err() != nil {
+			why = fmt.Sprintf("no result within %v (%v)", dockerTimeout, err)
+		}
+		t.Fatalf("docker %s: %s\n%s\n%s", strings.Join(args[:min(len(args), 6)], " "), why, stdout.String(), stderr.String())
 	}
 	return stdout.String()
+}
+
+// Watchdog bounds: how long one live test or subtest may run before the run fails with every goroutine's stack.
+// Each is several times what the step takes on a CI runner, and well under go test's -timeout for the whole run.
+const (
+	stepTimeout = 15 * time.Minute // a package's install, single-flight, metadata refresh, a plugin build
+	// vulnerableTimeout allows for advisoryWait, the wait for the advisory feeds' first import.
+	vulnerableTimeout = advisoryWait + 10*time.Minute
+)
+
+// watchdog fails the run if t is still running after d: it prints every goroutine's stack and panics, as go test's
+// -timeout does, but within minutes of the step that hung rather than at the end of the whole run's budget.
+func watchdog(t *testing.T, d time.Duration) {
+	t.Helper()
+	name := t.Name()
+	timer := time.AfterFunc(d, func() {
+		buf := make([]byte, 16<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		fmt.Fprintf(os.Stderr, "\n%s is still running after %v; every goroutine:\n\n%s\n", name, d, buf)
+		panic(fmt.Sprintf("%s is still running after %v", name, d))
+	})
+	t.Cleanup(func() { timer.Stop() })
 }
 
 // sums is the shell snippet that prints "FILE <sha1> <sha256> <sha512> <name>" for each path given.
@@ -371,6 +425,7 @@ type logEntry struct {
 	Length   int64     `json:"length"`
 	Bytes    int64     `json:"bytes"`
 	Complete bool      `json:"complete"`
+	Shielded int       `json:"shielded"`
 }
 
 // failed reports why a forwarded request did not deliver a whole response, or "": an error (such as Stashyard
@@ -391,8 +446,9 @@ func (e logEntry) failed() string {
 }
 
 func (e logEntry) String() string {
-	return fmt.Sprintf("#%d %s %s%s %d, %s to %s, %d/%d bytes, complete=%t, error=%q", e.Seq, e.Method, e.Host, e.Path,
-		e.Status, e.Start.Format(time.RFC3339Nano), e.End.Format(time.RFC3339Nano), e.Bytes, e.Length, e.Complete, e.Error)
+	return fmt.Sprintf("#%d %s %s%s %d, %s to %s, %d/%d bytes, complete=%t, error=%q, shielded=%d", e.Seq, e.Method, e.Host,
+		e.Path, e.Status, e.Start.Format(time.RFC3339Nano), e.End.Format(time.RFC3339Nano), e.Bytes, e.Length, e.Complete,
+		e.Error, e.Shielded)
 }
 
 func proxyLog(t *testing.T, since int64) []logEntry {
@@ -485,6 +541,18 @@ func singleFetch(reqs []logEntry) (retries []string, err error) {
 	return retries, nil
 }
 
+// shield turns the proxy's shield against upstream rate limits on or off (POST /shield).
+func shield(t *testing.T, on bool) {
+	t.Helper()
+	v := "0"
+	if on {
+		v = "1"
+	}
+	if code, _, b := stashyardDo(t, "POST", proxy+"/shield?on="+v, nil, nil); code != 204 {
+		t.Fatalf("shield: %d %s", code, b)
+	}
+}
+
 func cut(t *testing.T, hosts []string) {
 	t.Helper()
 	if code, _, b := stashyardDo(t, "POST", proxy+"/cut?hosts="+url.QueryEscape(strings.Join(hosts, ",")), nil, nil); code != 204 {
@@ -510,15 +578,15 @@ func TestLive(t *testing.T) {
 				t.Skip("no packages in this set")
 			}
 			// Single-flight first, while the first package is in no cache.
-			t.Run("single-flight", func(t *testing.T) { singleFlight(t, e.f, pkgs[0]) })
+			t.Run("single-flight", func(t *testing.T) { watchdog(t, stepTimeout); singleFlight(t, e.f, pkgs[0]) })
 			for _, p := range pkgs {
-				t.Run(p.Name+"@"+p.Version, func(t *testing.T) { installAndCache(t, e.f, p) })
+				t.Run(p.Name+"@"+p.Version, func(t *testing.T) { watchdog(t, stepTimeout); installAndCache(t, e.f, p) })
 			}
 			if e.f.metadataURL != nil {
-				t.Run("metadata-refresh", func(t *testing.T) { metadataRefresh(t, e.f, pkgs[0]) })
+				t.Run("metadata-refresh", func(t *testing.T) { watchdog(t, stepTimeout); metadataRefresh(t, e.f, pkgs[0]) })
 			}
 			if v, ok := l.Vulnerable[name]; ok {
-				t.Run("vulnerable", func(t *testing.T) { vulnerableBlocked(t, e.f, v) })
+				t.Run("vulnerable", func(t *testing.T) { watchdog(t, vulnerableTimeout); vulnerableBlocked(t, e.f, v) })
 			}
 		})
 	}
@@ -659,6 +727,11 @@ func singleFlight(t *testing.T, f *format, p pkg) {
 	createRepo(t, fmt.Sprintf(`{"name":%q,"format":%q,"kind":"remote","anonymousRead":true,"remote":%s,
 		"vulnerabilities":{"mode":"report-only"}}`, repo, f.kind(), f.remoteJSON(p)))
 	u, suffix := f.fileURL(t, repo, p)
+	// What is checked is what the nodes send the upstream, not the upstream's rate limits: while the clients run,
+	// the proxy retries an upstream's 429 or 503 itself, after its Retry-After (see test/live/proxy), so the nodes
+	// see an upstream that does not rate limit. internal/remote's ratelimit_test.go covers their handling of one.
+	shield(t, true)
+	defer shield(t, false)
 	since := proxySeq(t)
 	var wg sync.WaitGroup
 	sums := make([][32]byte, 10)

@@ -52,6 +52,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/scim"
 	"github.com/infinitedepo/stashyard/internal/secret"
 	"github.com/infinitedepo/stashyard/internal/server"
+	"github.com/infinitedepo/stashyard/internal/servertiming"
 	"github.com/infinitedepo/stashyard/internal/settings"
 	"github.com/infinitedepo/stashyard/internal/sso"
 	"github.com/infinitedepo/stashyard/internal/storage"
@@ -529,13 +530,17 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	return a, nil
 }
 
-// middleware wraps every request: a trace span (when tracing is on), metrics, the security headers, the caller's
+// middleware wraps every request: its Server-Timing header (when server.serverTiming is on), a trace span (when
+// tracing is on), metrics, the security headers, the caller's
 // identity, the soft quota warning header, then the API's body limit.
 func (a *App) middleware(h http.Handler) http.Handler {
 	h = metrics.Middleware(securityHeaders(a.limitInbound(a.Auth.Middleware(quota.Middleware(limitAPIBodies(h)))),
 		a.Config.Server.PublicURL))
 	if a.Config.Tracing {
 		h = tracing.Handler(h)
+	}
+	if a.Config.Server.ServerTiming {
+		h = servertiming.Middleware(h)
 	}
 	return h
 }

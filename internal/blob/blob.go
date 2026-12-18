@@ -118,7 +118,8 @@ func (s *Store) Ingest(ctx context.Context, r io.Reader, exp Expect) (*Upload, e
 	if exp.MaxSize > 0 {
 		src = &limitReader{r: src, n: exp.MaxSize}
 	}
-	n, err := s.storage.Put(ctx, tmp, src)
+	// Temporary: Commit moves it to its content address, and that move makes the name durable.
+	n, err := s.storage.Put(storage.Temporary(ctx), tmp, src)
 	if err != nil {
 		_ = s.storage.Delete(context.WithoutCancel(ctx), tmp)
 		return nil, err

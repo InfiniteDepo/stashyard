@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -333,14 +334,26 @@ func perfReq(method, url string, body []byte, hdrs ...map[string]string) *http.R
 
 // perfDo sends req, reads the whole answer, and returns how long that took and the status.
 func perfDo(req *http.Request) (time.Duration, int, error) {
+	d, code, _, err := perfTimed(req)
+	return d, code, err
+}
+
+// perfTimed is perfDo that also returns the answer's Server-Timing header: the node's phases (server.serverTiming).
+func perfTimed(req *http.Request) (time.Duration, int, string, error) {
 	t0 := time.Now()
 	res, err := perfClient.Do(req)
 	if err != nil {
-		return time.Since(t0), 0, err
+		return time.Since(t0), 0, "", err
 	}
 	_, err = io.Copy(io.Discard, res.Body)
 	_ = res.Body.Close()
-	return time.Since(t0), res.StatusCode, err
+	return time.Since(t0), res.StatusCode, res.Header.Get("Server-Timing"), err
+}
+
+// slowSample is a sample over its check's bound, with the node's Server-Timing for it.
+type slowSample struct {
+	d      time.Duration
+	timing string
 }
 
 // runPathChecks runs each check with clients concurrent clients making rounds requests each (the request is built
@@ -352,21 +365,27 @@ func runPathChecks(t *testing.T, clients, rounds int, checks []pathCheck) {
 		var next atomic.Int64
 		var mu sync.Mutex
 		var lat []time.Duration
+		var slow []slowSample
 		var failures atomic.Int64
 		var wg sync.WaitGroup
 		for range clients {
 			wg.Go(func() {
 				own := make([]time.Duration, 0, rounds)
+				var ownSlow []slowSample
 				for range rounds {
 					req := c.req(int(next.Add(1)))
-					d, code, err := perfDo(req)
+					d, code, timing, err := perfTimed(req)
 					own = append(own, d)
+					if d > c.limit {
+						ownSlow = append(ownSlow, slowSample{d, timing})
+					}
 					if (err != nil || code != c.want) && failures.Add(1) <= 3 {
 						t.Errorf("%s: %s %s: %d %v, want %d", c.name, req.Method, req.URL, code, err, c.want)
 					}
 				}
 				mu.Lock()
 				lat = append(lat, own...)
+				slow = append(slow, ownSlow...)
 				mu.Unlock()
 			})
 		}
@@ -375,6 +394,12 @@ func runPathChecks(t *testing.T, clients, rounds int, checks []pathCheck) {
 		p99 := percentile(lat, .99)
 		t.Logf("%-42s n=%d p50=%v p95=%v p99=%v max=%v (bound %v)", c.name, len(lat), percentile(lat, .5).Round(time.Microsecond),
 			percentile(lat, .95).Round(time.Microsecond), p99.Round(time.Microsecond), lat[len(lat)-1].Round(time.Microsecond), c.limit)
+		// Where the samples over the bound spent their time, by the node's account (server.serverTiming): the
+		// client's time less the node's total is the network, the client and the queue for the node's CPUs.
+		slices.SortFunc(slow, func(a, b slowSample) int { return cmp.Compare(b.d, a.d) })
+		for _, s := range slow[:min(len(slow), 10)] {
+			t.Logf("  over the bound: %v; node: %s", s.d.Round(time.Microsecond), s.timing)
+		}
 		if p99 > c.limit {
 			t.Errorf("%s: p99 %v over the %v bound", c.name, p99, c.limit)
 		}

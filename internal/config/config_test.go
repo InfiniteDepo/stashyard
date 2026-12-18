@@ -343,6 +343,22 @@ func TestTrivyDB(t *testing.T) {
 	}
 }
 
+// TestServerTiming: server.serverTiming is off by default, and on from the file or STASHYARD_SERVER_TIMING.
+func TestServerTiming(t *testing.T) {
+	cfg, err := Load("", base(nil))
+	if err != nil || cfg.Server.ServerTiming {
+		t.Fatalf("default: %v, %v", cfg.Server.ServerTiming, err)
+	}
+	cfg, err = Load(writeFile(t, "server:\n  serverTiming: true\n"), base(nil))
+	if err != nil || !cfg.Server.ServerTiming {
+		t.Errorf("from the file: %v, %v", cfg.Server.ServerTiming, err)
+	}
+	cfg, err = Load("", base(map[string]string{"STASHYARD_SERVER_TIMING": "true"}))
+	if err != nil || !cfg.Server.ServerTiming {
+		t.Errorf("from the environment: %v, %v", cfg.Server.ServerTiming, err)
+	}
+}
+
 func TestBlobCache(t *testing.T) {
 	cfg, err := Load("", base(nil))
 	if err != nil {

@@ -49,7 +49,34 @@ Every behavior change comes with tests in the layer that matches it (requirement
 | Performance | load, memory and benchmarks | `make perf`, `make bench` |
 
 Integration tests skip when their service is not configured, so `make test` works without Docker. CI runs all of
-these on every pull request; the integration job also requires 80% total coverage.
+these on every pull request that changes code, except the live upstream tests (below); the integration job also
+requires 80% total coverage.
+
+### Which CI jobs a pull request runs
+
+The `Changes` job of `.github/workflows/ci.yml` decides, with `scripts/ci-changes.sh` (tested by
+`scripts/ci-changes_test.sh`), from the files the pull request changes:
+
+- **Documentation only** (`docs/**`, any `*.md`, `mkdocs.yml`, `docs/llms.txt` and `docs/llms-full.txt`): only the
+  docs site, DCO and dependency review run; the code jobs report as skipped (the matrix jobs run with their steps
+  skipped), so no required check stays pending. `docs/cli.md` and `docs/observability.md` count as code: Go tests
+  read them.
+- **Live upstreams** runs only on a pull request that changes code the live tests exercise, nightly with the full
+  package list (`.github/workflows/nightly.yml`), and when CI is started by hand (workflow_dispatch). The paths:
+
+  | Path | Why |
+  | --- | --- |
+  | `internal/remote/` | fetching from upstreams: single-flight, retries, rate limits, caching |
+  | `internal/formats/**/*.go`, not `_test.go` | each format's handler serves its remotes and proxies and rewrites their metadata |
+  | `internal/artifactory/` | the Artifactory-compatible API, used by the Gradle and Maven plugin tests |
+  | `internal/vuln/` | the advisory feeds, fetched from their real sources for the vulnerable-package checks |
+  | `test/live/` | the live tests and the recording proxy |
+  | `deploy/compose/`, `Dockerfile` | the stack the job starts |
+  | `.github/workflows/ci.yml` | the job itself |
+  | `go.mod`, `go.sum` | the dependencies, the HTTP clients among them |
+
+A failed scheduled Nightly run opens an issue titled "Nightly CI run failed" (label `ci-failure`), or comments on
+it while it is open, with a link to the run.
 
 ### Container images in tests and CI
 

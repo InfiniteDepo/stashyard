@@ -15,6 +15,20 @@ import (
 	"time"
 )
 
+// temporaryKey marks a context whose Put writes a temporary object.
+type temporaryKey struct{}
+
+// Temporary returns ctx for a Put of a temporary object: one that is moved into place before anything refers to it
+// (an upload, which blob.Store.Commit moves to its content address), or deleted. Its content must still be durable
+// once Put returns, since Move keeps it, but its name need not: after a crash it is abandoned anyway. A driver may
+// skip what only makes the name durable (the filesystem driver's directory fsync).
+func Temporary(ctx context.Context) context.Context {
+	return context.WithValue(ctx, temporaryKey{}, true)
+}
+
+// IsTemporary reports whether ctx is for a Put of a temporary object (Temporary).
+func IsTemporary(ctx context.Context) bool { v, _ := ctx.Value(temporaryKey{}).(bool); return v }
+
 // ErrNotFound is returned (wrapped) when a key does not exist.
 var ErrNotFound = errors.New("storage: not found")
 

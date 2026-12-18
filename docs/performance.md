@@ -98,7 +98,11 @@ every tenth file), then vacuumed, analyzed and checkpointed, as a repository tha
 `STASHYARD_PERF_PATH_REQUESTS` (25 on PRs, 50 nightly) requests each per check, measured as in the load test, and
 each check's p99 must stay under its bound. Uploads use one client per node CPU instead, `STASHYARD_PERF_UPLOADS`
 (400) of each kind in all: with more clients they queue for the CPU and measure the queue, not the server's
-overhead. The searches include names matching every file (`*`, `*.bin`, as `jf rt download repo/dir/*` sends),
+overhead. The node runs with `server.serverTiming` on, and for each sample over its bound (the ten slowest) the
+test logs the node's phases: on a real disk an upload's time is its syncs, the file's `fsync`, the directory's
+`dirsync` once it is in place and PostgreSQL's commit, not its CPU (reading and hashing 1 MiB takes 2–6 ms). An
+upload's temporary object is not made durable under its temporary name (`storage.Temporary`): it is moved into
+place, and that move is synced, so each upload syncs a directory once, not twice. The searches include names matching every file (`*`, `*.bin`, as `jf rt download repo/dir/*` sends),
 each run hundreds of times on the node's few database connections: past five runs of a prepared statement,
 PostgreSQL may switch to a generic plan made without the pattern, and for a name criterion that was the trigram
 index on paths, which reads every path (3 s per query at 1M). AQL and the quick searches therefore plan each

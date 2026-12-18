@@ -19,6 +19,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 
+	"github.com/infinitedepo/stashyard/internal/servertiming"
 	"github.com/infinitedepo/stashyard/internal/storage"
 )
 
@@ -125,6 +126,7 @@ func wrap(key string, err error) error {
 
 // Put uploads blocks and commits the block list at the end, so the blob appears only when complete.
 func (d *Driver) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	defer servertiming.Start(ctx, "storage-put")() // reading, hashing and sending the body, to its acknowledgement
 	b, err := d.blob(key)
 	if err != nil {
 		return 0, err
@@ -172,6 +174,7 @@ func (d *Driver) Stat(ctx context.Context, key string) (storage.Info, error) {
 
 // Move starts a server-side copy, waits for it to finish, then deletes the source.
 func (d *Driver) Move(ctx context.Context, src, dst string) error {
+	defer servertiming.Start(ctx, "storage-move")()
 	sb, err := d.blob(src)
 	if err != nil {
 		return err

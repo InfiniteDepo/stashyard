@@ -29,6 +29,21 @@ if [ "$(printf '%s\n%s\n' "$have" "$min" | sort -V | head -n1)" != "$min" ]; the
 	exit 1
 fi
 
+# retry runs a command up to four times, 10, 20 and 30 s apart: a download from the module proxy can fail midway
+# (an HTTP/2 stream error from proxy.golang.org), and one such failure should not fail the build.
+retry() {
+	n=1
+	until "$@"; do
+		if [ "$n" -ge 4 ]; then
+			echo "build.sh: $* failed $n times" >&2
+			return 1
+		fi
+		echo "build.sh: $* failed; retrying in $((n * 10)) s" >&2
+		sleep $((n * 10))
+		n=$((n + 1))
+	done
+}
+
 cd "$src"
 # A shallow checkout (BuildKit's git source) has no tags; fetch every commit and tag, without trees or files.
 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
@@ -37,10 +52,12 @@ fi
 # --match: BuildKit's git source adds a local tag named after the ref it checked out (main).
 version=$(git describe --tags --match 'v[0-9]*' --always)
 
+# Every module first, retried, so that the steps below and go build find them in the module cache.
+retry go mod download
 xnet=$(go list -m -f '{{.Version}}' golang.org/x/net)
 if [ "$(printf '%s\nv0.64.0\n' "$xnet" | sort -V | head -n1)" != v0.64.0 ]; then
-	go get golang.org/x/net@latest
-	go mod tidy
+	retry go get golang.org/x/net@latest
+	retry go mod tidy
 fi
 
 git rev-parse HEAD >"$out/COMMIT"
