@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -53,6 +54,9 @@ type Config struct {
 	TCPUserTimeout time.Duration `yaml:"tcpUserTimeout"`
 	// Credential gets the Entra tokens; nil uses azidentity.DefaultAzureCredential. Tests set it.
 	Credential azcore.TokenCredential `yaml:"-"`
+	// Log receives what the pool does on its own, such as waiting for a writable server in a failover; nil uses
+	// slog.Default.
+	Log *slog.Logger `yaml:"-"`
 }
 
 // EntraScope is the token scope of Azure Database for PostgreSQL (and the other Azure open-source databases).
@@ -145,7 +149,7 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		pc.ConnConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
 	}
 	// When a write is refused because the server turned read-only (demoted by a failover, or fenced while a standby
-	// is promoted), the pool's connections are dropped: they all talk to that server.
+	// is promoted), the pool's connections are dropped once a writable server takes a connection (DropReadOnly).
 	var self atomic.Pointer[pgxpool.Pool]
 	pc.ConnConfig.Tracer = readOnlyTracer{pool: &self}
 
@@ -154,10 +158,11 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
 	self.Store(pool)
+	stateOf(pool, cfg.Log)
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
+		Close(pool)
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return pool, nil

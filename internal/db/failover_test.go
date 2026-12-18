@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
@@ -87,7 +88,7 @@ func lazyPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { db.Close(pool) })
 	return pool
 }
 
@@ -208,6 +209,137 @@ func TestReadOnlyErrorDropsConnections(t *testing.T) {
 		t.Errorf("a new connection: %v", err)
 	}
 
+}
+
+// readOnlyDatabase makes every new session of u's database read-only, as when no server takes writes (a fenced
+// primary, a standby not yet promoted), until the returned function is called. Sessions already open are not
+// affected. It also returns an admin session on the database, opened before.
+func readOnlyDatabase(t *testing.T, u string) (*pgx.Conn, func()) {
+	t.Helper()
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	var name string
+	if err := admin.QueryRow(ctx, "SELECT current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "ALTER DATABASE "+name+" SET default_transaction_read_only = on"); err != nil {
+		t.Fatal(err)
+	}
+	writable := func() {
+		if _, err := admin.Exec(context.Background(), "ALTER DATABASE "+name+" RESET default_transaction_read_only"); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(writable)
+	return admin, writable
+}
+
+// refuseWrite turns one of pool's sessions read-only and has it refuse a write, as a fenced server does, and returns
+// that session's backend pid.
+func refuseWrite(t *testing.T, pool *pgxpool.Pool) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	c, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	if _, err := c.Exec(ctx, "SET default_transaction_read_only = on"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "CREATE TABLE refused (n int)"); !db.ReadOnly(err) {
+		t.Fatalf("write on a read-only session: %v", err)
+	}
+	return c.Conn().PgConn().PID()
+}
+
+// backendAlive reports whether the session with pid is still connected, as the server sees it.
+func backendAlive(t *testing.T, admin *pgx.Conn, pid uint32) bool {
+	t.Helper()
+	var n int
+	if err := admin.QueryRow(context.Background(), "SELECT count(*) FROM pg_stat_activity WHERE pid = $1", int64(pid)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
+}
+
+// TestReadOnlyServerKeepsConnectionsForReads: while no server takes writes (a fenced primary, a standby not yet
+// promoted), a pool that found its server read-only keeps its connections, and reads keep working on them. Once a
+// writable server accepts a connection, they are dropped.
+func TestReadOnlyServerKeepsConnectionsForReads(t *testing.T) {
+	ctx := context.Background()
+	u := dbtest.URL(t)
+	pool, err := db.Open(ctx, db.Config{URL: u, MaxConns: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(pool) })
+	admin, writable := readOnlyDatabase(t, u)
+	failures := testutil.ToFloat64(db.WritableProbeFailures)
+
+	pid := refuseWrite(t, pool)
+	time.Sleep(2 * time.Second)
+	if !backendAlive(t, admin, pid) {
+		t.Fatal("the pool dropped its connections while no server took writes")
+	}
+	if got := testutil.ToFloat64(db.WaitingForWritable); got != 1 {
+		t.Errorf("waiting for a writable server: gauge %v, want 1", got)
+	}
+	if testutil.ToFloat64(db.WritableProbeFailures) <= failures {
+		t.Error("no failed attempt to reach a writable server counted")
+	}
+	var one int
+	if err := pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
+		t.Fatalf("a read while no server takes writes: %v", err)
+	}
+
+	// A writable server again: the connections go.
+	writable()
+	deadline := time.Now().Add(5 * time.Second)
+	for backendAlive(t, admin, pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("the connection to the read-only server is left after a writable one came back")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitGauge(t, 0)
+}
+
+// waitGauge waits for db.WaitingForWritable to read want.
+func waitGauge(t *testing.T, want float64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for testutil.ToFloat64(db.WaitingForWritable) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for a writable server: gauge %v, want %v", testutil.ToFloat64(db.WaitingForWritable), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestCloseStopsWaitingForWritable: closing a pool that waits for a writable server ends the wait.
+func TestCloseStopsWaitingForWritable(t *testing.T) {
+	ctx := context.Background()
+	u := dbtest.URL(t)
+	pool, err := db.Open(ctx, db.Config{URL: u, MaxConns: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnlyDatabase(t, u)
+	refuseWrite(t, pool)
+	waitGauge(t, 1)
+	db.Close(pool)
+	waitGauge(t, 0)
+	// No attempt after the wait ended.
+	failures := testutil.ToFloat64(db.WritableProbeFailures)
+	time.Sleep(time.Second)
+	if got := testutil.ToFloat64(db.WritableProbeFailures); got != failures {
+		t.Errorf("%v attempts to reach a writable server after the pool was closed", got-failures)
+	}
 }
 
 // TestTxRetriesWhatNeverCommitted: a transaction refused by a read-only server runs again on a new connection and
@@ -350,7 +482,7 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 	}
 	_ = admin.Close(ctx)
 	if pool, err := db.Open(ctx, db.Config{URL: u}); err == nil {
-		pool.Close()
+		db.Close(pool)
 		t.Error("connected to a read-only server")
 	}
 	sep := "?"
@@ -360,13 +492,13 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 	if pool, err := db.Open(ctx, db.Config{URL: u + sep + "target_session_attrs=any"}); err != nil {
 		t.Errorf("target_session_attrs=any: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
 	}
 	t.Setenv("PGTARGETSESSIONATTRS", "any")
 	if pool, err := db.Open(ctx, db.Config{URL: u}); err != nil {
 		t.Errorf("PGTARGETSESSIONATTRS=any: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
 	}
 }
 

@@ -799,7 +799,7 @@ func resetPassword(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer db.Close(pool)
 	store := iam.NewStore(pool, nil)
 	u, err := store.GetUser(ctx, rest[0])
 	if errors.Is(err, iam.ErrNotFound) {

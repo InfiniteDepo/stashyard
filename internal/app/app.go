@@ -120,14 +120,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %w", err)
 	}
-	pool, err := db.Open(ctx, cfg.Database)
+	dbc := cfg.Database
+	dbc.Log = log
+	pool, err := db.Open(ctx, dbc)
 	if err != nil {
 		return nil, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			pool.Close()
+			db.Close(pool)
 		}
 	}()
 	if cfg.Database.AutoMigrate {
@@ -772,7 +774,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 		// After serving ends: stops its background work and releases its lock file, for the next process.
 		_ = a.blobCache.Close()
 	}
-	a.Pool.Close()
+	db.Close(a.Pool)
 	return err
 }
 
@@ -784,7 +786,7 @@ func (a *App) Close() {
 	if a.blobCache != nil {
 		_ = a.blobCache.Close() // releases its lock file
 	}
-	a.Pool.Close()
+	db.Close(a.Pool)
 }
 
 // MetricsAddr is the address /metrics is served on when it has its own port (metrics.listen), else "".

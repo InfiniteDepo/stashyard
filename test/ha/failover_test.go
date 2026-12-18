@@ -335,6 +335,159 @@ func postgresRestart(t *testing.T, restart func()) {
 	}
 }
 
+// TestNodeKilledUnderLoad (docs/ha.md, "Recovery targets"): clients read and write through the load balancer while
+// node 1 is killed. Fewer than 1% of the requests fail, and the service is back to normal within 5 seconds of the
+// kill: every request that ends later succeeds, in under a second. The load balancer (deploy/compose/nginx.conf)
+// retries a request on the other node when its connection fails and then skips the dead node for fail_timeout (5s).
+// After that one request tries the dead node again and waits proxy_connect_timeout (500ms) before its retry, so the
+// connect timeout must stay under the one-second limit below: at 2s, those retries were slow every 5s for as long
+// as the node was down. What can fail is a write that was in flight on the killed node.
+func TestNodeKilledUnderLoad(t *testing.T) {
+	const (
+		failBound     = 0.01
+		recoveryBound = 5 * time.Second
+		// A request slower than this is not normal service: a second is the limit for a person's flow of thought
+		// (Nielsen), and a cache-hit read takes milliseconds.
+		slow = time.Second
+	)
+	repo := unique("killload")
+	createRepo(t, fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local"}`, repo))
+	const seeded = 20
+	for i := range seeded {
+		p := fmt.Sprintf("/generic/%s/seed-%d.txt", repo, i)
+		if code, b := do(t, "PUT", lb+p, strings.NewReader(fmt.Sprint("seed ", i)), admin); code != http.StatusCreated {
+			t.Fatalf("seed %s: %d %s", p, code, b)
+		}
+	}
+	t.Cleanup(func() {
+		restartNode1(t)
+		lbSettled(t)
+	})
+
+	type op struct {
+		start time.Time
+		took  time.Duration
+		err   string
+	}
+	var (
+		stop atomic.Bool
+		mu   sync.Mutex
+		ops  []op
+		wg   sync.WaitGroup
+	)
+	client := &http.Client{Timeout: 30 * time.Second}
+	request := func(method, url, body string) (int, string, error) {
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, url, r)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = res.Body.Close() }()
+		b, err := io.ReadAll(res.Body)
+		return res.StatusCode, string(b), err
+	}
+	record := func(start time.Time, err string) {
+		mu.Lock()
+		ops = append(ops, op{start, time.Since(start), err})
+		mu.Unlock()
+	}
+	// Four readers of the seeded files and four writers of new ones, all through the load balancer.
+	for c := range 8 {
+		wg.Go(func() {
+			for i := 0; !stop.Load(); i++ {
+				start := time.Now()
+				if c%2 == 0 {
+					n := (c + i) % seeded
+					p := fmt.Sprintf("/generic/%s/seed-%d.txt", repo, n)
+					code, b, err := request("GET", lb+p, "")
+					if err != nil || code != http.StatusOK || b != fmt.Sprint("seed ", n) {
+						record(start, fmt.Sprintf("GET %s: %d %v %.100q", p, code, err, b))
+					} else {
+						record(start, "")
+					}
+				} else {
+					p := fmt.Sprintf("/generic/%s/c%d/%d.txt", repo, c, i)
+					code, b, err := request("PUT", lb+p, fmt.Sprint("client ", c, " file ", i))
+					if err != nil || code != http.StatusCreated {
+						record(start, fmt.Sprintf("PUT %s: %d %v %.100q", p, code, err, b))
+					} else {
+						record(start, "")
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+
+	time.Sleep(3 * time.Second)
+	compose(t, "kill", "stashyard-1")
+	killed := time.Now()
+	time.Sleep(15 * time.Second)
+	stop.Store(true)
+	wg.Wait()
+
+	// The service is back to normal when the last request that failed or was slow has ended.
+	var failed, before, after int
+	var back time.Duration
+	var errs []string
+	var normalBefore, normalAfter []time.Duration
+	var slowest time.Duration
+	// The failed share counts the requests the kill could affect: those in flight at the kill or begun after it.
+	for _, o := range ops {
+		affected := o.start.Add(o.took).After(killed)
+		if affected {
+			after++
+			slowest = max(slowest, o.took)
+		}
+		abnormal := o.err != "" || o.took > slow
+		if o.err != "" && affected {
+			failed++
+			if len(errs) < 10 {
+				errs = append(errs, fmt.Sprintf("%v after the kill: %s", o.start.Sub(killed).Round(time.Millisecond), o.err))
+			}
+		}
+		switch {
+		case o.start.Before(killed) && o.start.Add(o.took).Before(killed):
+			if abnormal {
+				before++
+			}
+			normalBefore = append(normalBefore, o.took)
+		case abnormal:
+			back = max(back, o.start.Add(o.took).Sub(killed))
+		}
+	}
+	for _, o := range ops {
+		if o.start.After(killed.Add(back)) {
+			normalAfter = append(normalAfter, o.took)
+		}
+	}
+	share := float64(failed) / float64(max(after, 1))
+	report(t, "%d requests in flight at the kill or after it, %d failed (%.2f%%; target < 1%%); normal again %v after the kill (target 5s); "+
+		"p99 %v before the kill, %v once back to normal; slowest request after the kill %v",
+		after, failed, 100*share, back.Round(time.Millisecond), percentile(normalBefore, 99).Round(time.Millisecond),
+		percentile(normalAfter, 99).Round(time.Millisecond), slowest.Round(time.Millisecond))
+	for _, e := range errs {
+		t.Log(e)
+	}
+	if after < 500 {
+		t.Errorf("only %d requests in flight at the kill or after it: too few to measure", after)
+	}
+	if before > 0 {
+		t.Errorf("%d requests failed or were slow before the kill", before)
+	}
+	if share >= failBound {
+		t.Errorf("%.2f%% of the requests failed, want < %.0f%%", 100*share, 100*failBound)
+	}
+	if back > recoveryBound {
+		t.Errorf("the service was back to normal %v after the kill, want within %v", back.Round(time.Millisecond), recoveryBound)
+	}
+}
+
 // TestRollingUpgrade: with the stack started from the previous image, each node in turn is replaced by the image in
 // STASHYARD_HA_UPGRADE_IMAGE while clients keep writing and reading through the load balancer. No request fails,
 // and everything written before and during the upgrade is readable from both nodes afterwards. Skipped unless the
@@ -415,7 +568,7 @@ func TestRollingUpgrade(t *testing.T) {
 	stop.Store(true)
 	wg.Wait()
 
-	t.Logf("%d requests during the upgrade, %d failed", requests.Load(), failed.Load())
+	report(t, "%d requests during the upgrade, %d failed (target 0)", requests.Load(), failed.Load())
 	for _, f := range failures {
 		t.Error(f)
 	}

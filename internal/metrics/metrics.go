@@ -320,5 +320,5 @@ var all = []prometheus.Collector{
 	ReplicationFeedRestarts, ReplicationIdentityUnverified, ReplicationApplied, ReplicationReceivedBytes,
 	ReplicationDigestMismatch, ReplicationResyncs, ReplicationLinkKeyFailures, QuotaRefusals, QuotaWarnings,
 	BlobChecksumsFilled, BlobChecksumsFailed,
-	db.Retries, db.PoolResets,
+	db.Retries, db.PoolResets, db.WaitingForWritable, db.WritableProbeFailures,
 }

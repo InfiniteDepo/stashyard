@@ -8,7 +8,8 @@ Requirements §12 sets the phase 1 targets; this page says how they are measured
 `go test` in `internal/app` against a real PostgreSQL and filesystem storage, so no compose stack is needed. The
 load test runs its node as a separate process limited to 2 CPUs (`GOMAXPROCS=2`), the node size of §12 ("100+
 concurrent clients pulling images per node with 2 vCPU / 4 GB RAM"); the clients run in the test process on the
-machine's other CPUs.
+machine's other CPUs. The portal budget runs in a browser, and the high-availability recovery targets on the
+compose stacks of docs/ha.md (its CI jobs `ha`, `ha-failover`, `ha-upgrade` and `ha-twosite`).
 
 | Target (§12) | Check | Threshold |
 |---|---|---|
@@ -23,6 +24,10 @@ machine's other CPUs.
 | A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
 | Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests and pushes to main interleaved with main's on the same runner | pull requests and pushes: p95 times at most 15% + 10 ms slower than main's, bytes within their bounds; nightly, every p95 within its bound in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
+| A node killed behind the load balancer: < 1% of requests fail, back to normal within 5 s | `TestNodeKilledUnderLoad`, CI job `ha` ([HA recovery targets](ha.md#recovery-targets)) | failed share < 1% of the requests in flight at the kill or begun after it (at least 500 of them); every request ending more than 5 s after the kill succeeds in under a second |
+| Database failover: writes resume within 30 s of the promotion; reads keep working while the old primary is fenced | `TestDatabaseFailover`, CI job `ha-failover` (fence and crash) | first successful write ≤ 30 s after the promotion; with a fence, no failed read |
+| Rolling upgrade: no failed request | `TestRollingUpgrade`, CI job `ha-upgrade` | 0 failed requests |
+| Two sites: an upload appears at the other site within the replication lag bound | `TestTwoSiteReplicationLag`, CI job `ha-twosite` | p99 of 100 uploads ≤ 4 × `replication.peerTimeout` + `replication.pullInterval` (20.2 s in the test stack), none missing |
 
 ## Running
 

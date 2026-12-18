@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/infinitedepo/stashyard/internal/azuretest"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
@@ -67,7 +69,7 @@ func TestEntraAuth(t *testing.T) {
 	for _, c := range conns {
 		c.Release()
 	}
-	pool.Close()
+	db.Close(pool)
 	if !slices.ContainsFunc(auth.Scopes(), func(s string) bool { return strings.HasPrefix(s, db.EntraScope) }) {
 		t.Errorf("token scopes = %v, want %s", auth.Scopes(), db.EntraScope)
 	}
@@ -75,7 +77,7 @@ func TestEntraAuth(t *testing.T) {
 	// A token the server does not accept fails the connection.
 	auth.Token = "not-the-password"
 	if pool, err := db.Open(ctx, db.Config{URL: u.String(), EntraAuth: true, Credential: auth.Credential(t)}); err == nil {
-		pool.Close()
+		db.Close(pool)
 		t.Error("connected with a wrong token")
 	}
 }
@@ -91,7 +93,7 @@ func TestEntraAuthNeedsVerifiedTLS(t *testing.T) {
 		}
 		pool, err := db.Open(ctx, db.Config{URL: dsn, EntraAuth: true, Credential: auth.Credential(t)})
 		if err == nil {
-			pool.Close()
+			db.Close(pool)
 			t.Errorf("sslmode %q: opened", mode)
 		} else if !strings.Contains(err.Error(), "sslmode=verify-full") {
 			t.Errorf("sslmode %q: err = %v", mode, err)
@@ -111,7 +113,47 @@ func TestEntraAuthNeedsVerifiedTLS(t *testing.T) {
 	if pool, err := db.Open(ctx, db.Config{URL: dbtest.URL(t)}); err != nil {
 		t.Errorf("without entraAuth: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
+	}
+}
+
+// TestEntraAuthReconnectsAfterReadOnly: a pool signing in with Entra tokens that found its server read-only gets a
+// token for its attempts to reach a writable server too, so it reconnects.
+func TestEntraAuthReconnectsAfterReadOnly(t *testing.T) {
+	plain := dbtest.URL(t)
+	u, err := url.Parse(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, _ := u.User.Password()
+	u.User = url.User(u.User.Username())
+	addr, caFile := tlsProxy(t, u.Host)
+	u.Host = addr
+	q := u.Query()
+	q.Set("sslmode", "verify-full")
+	q.Set("sslrootcert", caFile)
+	u.RawQuery = q.Encode()
+	auth := azuretest.NewAuthority(t)
+	auth.Token = password
+	ctx := context.Background()
+	pool, err := db.Open(ctx, db.Config{URL: u.String(), EntraAuth: true, Credential: auth.Credential(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(pool) })
+	admin, err := pgx.Connect(ctx, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+
+	pid := refuseWrite(t, pool)
+	deadline := time.Now().Add(5 * time.Second)
+	for backendAlive(t, admin, pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("the pool kept its connection to the read-only server: no attempt to reach a writable one succeeded")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

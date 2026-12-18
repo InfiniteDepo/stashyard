@@ -29,7 +29,7 @@ func TestTCPUserTimeout(t *testing.T) {
 		tcp, ok := c.Conn().PgConn().Conn().(*net.TCPConn)
 		if !ok {
 			c.Release()
-			pool.Close()
+			db.Close(pool)
 			t.Skip("the test database is not reached over TCP")
 		}
 		raw, err := tcp.SyscallConn()
@@ -40,7 +40,7 @@ func TestTCPUserTimeout(t *testing.T) {
 		var gerr error
 		_ = raw.Control(func(fd uintptr) { got, gerr = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT) })
 		c.Release()
-		pool.Close()
+		db.Close(pool)
 		if gerr != nil || time.Duration(got)*time.Millisecond != want {
 			t.Errorf("TCPUserTimeout %v: the socket has %dms (%v), want %v", set, got, gerr, want)
 		}

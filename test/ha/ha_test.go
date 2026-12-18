@@ -15,9 +15,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -335,4 +337,34 @@ func TestBlobDiskCacheAcrossNodes(t *testing.T) {
 	if code, _ := do(t, "GET", node2+path, nil, nil); code != 404 {
 		t.Fatalf("read on node-2 after delete: %d, want 404", code)
 	}
+}
+
+// report records a recovery-time result (docs/ha.md, "Recovery targets"): in the test's log, and as a line of the
+// CI job's summary when GITHUB_STEP_SUMMARY names one, so each run shows the measured value next to its target.
+func report(t *testing.T, format string, args ...any) {
+	t.Helper()
+	line := fmt.Sprintf(format, args...)
+	t.Log(line)
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Logf("job summary: %v", err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = fmt.Fprintf(f, "- %s: %s\n", t.Name(), line)
+}
+
+// percentile is the nearest-rank percentile p (0-100) of ds; 0 without samples.
+func percentile(ds []time.Duration, p float64) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	s := append([]time.Duration(nil), ds...)
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	i := int(math.Ceil(p/100*float64(len(s)))) - 1
+	return s[max(0, min(i, len(s)-1))]
 }

@@ -288,6 +288,8 @@ needs that key. Remove a previous key only while both read 0. Each node reads th
 | `stashyard_db_pool_acquire_seconds_total` | counter | |
 | `stashyard_db_retries_total` | counter | `op` (`read`, `tx`: a transaction that never committed, `lock`: taking an advisory lock): database work run again after a failover, a restart or a lost connection |
 | `stashyard_db_pool_resets_total` | counter | `reason` (`read_only`): times the node dropped all its database connections because their server turned read-only ([High availability](ha.md#database-failover)) |
+| `stashyard_db_waiting_for_writable` | gauge | 1 while the node's database server is read-only and the node waits for a writable server before reconnecting; reads continue on its open connections ([High availability](ha.md#database-failover)) |
+| `stashyard_db_writable_probe_failures_total` | counter | attempts to reach a writable database server that failed during such a wait |
 | `stashyard_cluster_stats_refreshed_timestamp_seconds` | gauge | when the job and storage gauges were last read |
 | `go_*`, `process_*` | | the Go runtime and process metrics of the standard Prometheus client |
 
