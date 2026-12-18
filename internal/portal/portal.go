@@ -149,6 +149,10 @@ func serve(w http.ResponseWriter, r *http.Request, name string, f *file) {
 		}
 	}
 	w.Header().Set("ETag", tag)
+	// ServeContent leaves Content-Length out when Content-Encoding is set (it allows for a writer that compresses
+	// as it writes), but these bytes are compressed already and their length is known. A range or a 304 answer
+	// still sets its own (or none).
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }
 

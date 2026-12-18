@@ -15,7 +15,7 @@
 #   PORTAL_PERF_FILES   files in the generic repository (default 100000, in folders of 1,000)
 #   PORTAL_PERF_RUNS    loads of each page (default 20, after one warm-up load that is not counted)
 #   PORTAL_PERF_PROFILE desktop (default: no throttling, the bounds CI gates on) or throttled (a mid-range phone
-#                       on a fast 4G network, checked against LCP 2.5 s)
+#                       on a slow 4G network, checked against LCP 2.5 s)
 #   PLAYWRIGHT          how to run Playwright from web/ (default "npx playwright"), such as a container with
 #                       --network host where Node is not installed
 #   PORTAL_PERF_OUT     where the measurements go as JSON (default web/perf-results/portal.json)

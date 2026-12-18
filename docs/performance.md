@@ -290,8 +290,9 @@ afterwards).
   pull requests; the load and large-blob tests keep their blobs on the runner's disk.
 - **Nightly, real disk** (`Upload timings on a real disk (tracked)` in `nightly.yml`): see below.
 - **Portal** (`Portal performance` in `ci.yml`, a few minutes): the [portal's budget](#portal) on the desktop profile,
-  for pull requests that change portal or API code (`web/`, `internal/portal/`, `internal/api/`, `api/`, the
-  script and its fixture; `scripts/ci-changes.sh`), and on every push to main. PostgreSQL and the node's blobs are
+  for pull requests that change portal or API code (`web/`, `internal/portal/`, `internal/api/`, `api/`), the
+  queries and schema behind its pages (`internal/artifact/`, `internal/db/` with its migrations), the `Makefile`
+  that builds it, or the script and its fixture (`scripts/ci-changes.sh`), and on every push to main. PostgreSQL and the node's blobs are
   on a RAM disk; Playwright runs in its own image, as the browser tests do. The table is in the job summary and
   the measurements in the `portal-perf` artifact. Nightly (`Portal performance (desktop and mobile)` in
   `nightly.yml`) runs it for every change, on both profiles, so a slower query outside those paths shows within a

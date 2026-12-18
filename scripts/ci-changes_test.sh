@@ -55,6 +55,9 @@ expect true false true api/openapi.yaml
 expect true false true test/perf/portal.sh
 expect true false true test/perf/seed.sql
 expect true false true test/perf/postgres.sh
+expect true false true internal/artifact/search.go
+expect true false true internal/db/migrations/0026_example.sql
+expect true false true Makefile
 expect true false false internal/repo/repo.go
 expect false false false web/README.md
 # The provider's docs and README are generated and checked by its job: code.
@@ -72,23 +75,30 @@ git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
 mkdir -p "$repo/internal/remote" "$repo/docs"
 echo 'package remote' >"$repo/internal/remote/x.go"
 git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m add
-# expect_diff code remote: the outputs for the last commit of the repository.
+# expect_diff code remote portal what: the outputs for the last commit of the repository.
 expect_diff() {
-	local want="code=$1 remote=$2 portal=false" got
+	local want="code=$1 remote=$2 portal=$3" got
 	got=$(cd "$repo" && "$changes" HEAD^1 HEAD | tr '\n' ' ' | sed 's/ $//')
 	if [ "$got" != "$want" ]; then
-		echo "FAIL: $3: $got, want $want" >&2
+		echo "FAIL: $4: $got, want $want" >&2
 		fail=1
 	fi
 }
 git -C "$repo" mv internal/remote/x.go docs/x.md
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m 'to docs'
-expect_diff true true "internal/remote/x.go renamed to docs/x.md"
+expect_diff true true false "internal/remote/x.go renamed to docs/x.md"
 git -C "$repo" mv docs/x.md internal/remote/x.go
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m back
 git -C "$repo" mv internal/remote/x.go internal/foo.go
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m 'to internal'
-expect_diff true true "internal/remote/x.go renamed to internal/foo.go"
+expect_diff true true false "internal/remote/x.go renamed to internal/foo.go"
+# A portal file moved out of the portal's paths still runs its budget: the old path counts.
+mkdir -p "$repo/web/src"
+echo 'export {}' >"$repo/web/src/page.ts"
+git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m 'portal file'
+git -C "$repo" mv web/src/page.ts docs/page.md
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m 'portal file to docs'
+expect_diff true false true "web/src/page.ts renamed to docs/page.md"
 # A diff that fails (an unknown commit) fails the script, rather than reading as documentation only.
 if (cd "$repo" && "$changes" no-such-commit HEAD >/dev/null 2>&1); then
 	echo "FAIL: a failed git diff gave outputs" >&2

@@ -36,6 +36,9 @@
 #   web/                              the portal itself, and its budget (web/perf/)
 #   internal/portal/                  how the node serves the portal's files (caching, compression)
 #   internal/api/, api/               the REST API the portal's pages call, and its OpenAPI description
+#   internal/artifact/                the queries behind those pages: a folder's tree, an artifact, a search
+#   internal/db/                      the schema and its migrations, the indexes those queries use
+#   Makefile                          how the job builds the portal and the node (make build)
 #   test/perf/portal.sh, postgres.sh and seed.sql   the budget's node, its database and its data
 #   .github/workflows/ci.yml          the job itself
 # The nightly run measures the portal whatever changed, so a slower query elsewhere still shows within a day.
@@ -48,7 +51,7 @@ set -euo pipefail
 
 docs='^(docs/.*|.*\.md|mkdocs\.yml)$'
 docs_code='^(docs/(cli|observability)\.md|terraform/.*)$'
-portal='^(web/.*|internal/portal/.*|internal/api/.*|api/.*|test/perf/(portal|postgres)\.sh|test/perf/seed\.sql|\.github/workflows/ci\.yml)$'
+portal='^(web/.*|internal/portal/.*|internal/api/.*|api/.*|internal/artifact/.*|internal/db/.*|Makefile|test/perf/(portal|postgres)\.sh|test/perf/seed\.sql|\.github/workflows/ci\.yml)$'
 remote='^(internal/remote/.*|internal/formats/.*\.go|internal/format/.*|internal/httpx/.*|internal/app/app\.go|internal/config/.*|internal/artifactory/.*|internal/vuln/.*|test/live/.*|deploy/compose/.*|Dockerfile|scripts/ci-docker-mirror\.sh|\.github/workflows/(ci|nightly)\.yml|go\.(mod|sum))$'
 
 if [ $# -eq 2 ]; then

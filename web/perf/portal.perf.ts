@@ -18,6 +18,9 @@ import { test, expect, type Browser, type BrowserContext } from "@playwright/tes
 
 const base = process.env.STASHYARD_PERF_URL ?? "http://127.0.0.1:18090";
 const runs = Number(process.env.PORTAL_PERF_RUNS ?? "20");
+// No loads would give no p95 (NaN), which no bound catches: a run that measures nothing must fail, not pass.
+if (!Number.isInteger(runs) || runs < 1)
+  throw new Error(`PORTAL_PERF_RUNS must be a positive integer, not ${process.env.PORTAL_PERF_RUNS}`);
 const profile = (process.env.PORTAL_PERF_PROFILE ?? "desktop") as Profile;
 const out = process.env.PORTAL_PERF_OUT ?? "perf-results/portal.json";
 
@@ -206,6 +209,8 @@ for (const spec of pages) {
     console.log(row(spec.name, summary));
     const over = metrics.flatMap((m) => {
       const bound = budget.pages[spec.name]?.[m];
+      // A value that is not a number (no samples, a missing entry) fails too: it would pass any comparison.
+      if (!Number.isFinite(summary[m])) return [`${m} p95 is ${summary[m]}: nothing was measured`];
       return bound !== undefined && summary[m] > bound
         ? [`${m} p95 ${Math.round(summary[m])} > ${bound}`]
         : [];

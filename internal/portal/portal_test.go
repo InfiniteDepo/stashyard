@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -87,7 +88,7 @@ func TestPortalGzip(t *testing.T) {
 		gz.Header().Get("Vary") != "Accept-Encoding" || gz.Body.Len() >= len(script)/2 {
 		t.Fatalf("gzip = %d %v, %d bytes", gz.Code, gz.Header(), gz.Body.Len())
 	}
-	zr, err := gzip.NewReader(gz.Body)
+	zr, err := gzip.NewReader(bytes.NewReader(gz.Body.Bytes()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +107,37 @@ func TestPortalGzip(t *testing.T) {
 	// Two representations, two validators: a cache never serves one for the other.
 	if gz.Header().Get("ETag") == plain.Header().Get("ETag") {
 		t.Errorf("gzip and identity share ETag %s", gz.Header().Get("ETag"))
+	}
+	// The gzip copy's length is known, so it is sent (ServeContent leaves it out once Content-Encoding is set).
+	if cl := gz.Header().Get("Content-Length"); cl != strconv.Itoa(gz.Body.Len()) {
+		t.Errorf("gzip Content-Length = %q, body %d bytes", cl, gz.Body.Len())
+	}
+	head := httptest.NewRequest(http.MethodHead, "/ui/assets/index-abc.js", nil)
+	head.Header.Set("Accept-Encoding", "gzip")
+	hw := httptest.NewRecorder()
+	mux.ServeHTTP(hw, head)
+	if hw.Code != http.StatusOK || hw.Header().Get("Content-Encoding") != "gzip" ||
+		hw.Header().Get("Content-Length") != strconv.Itoa(gz.Body.Len()) || hw.Body.Len() != 0 {
+		t.Errorf("HEAD = %d %v, %d bytes", hw.Code, hw.Header(), hw.Body.Len())
+	}
+	// A range of the gzip copy is a range of its bytes, with its own length.
+	rr := httptest.NewRequest(http.MethodGet, "/ui/assets/index-abc.js", nil)
+	rr.Header.Set("Accept-Encoding", "gzip")
+	rr.Header.Set("Range", "bytes=0-9")
+	rw := httptest.NewRecorder()
+	mux.ServeHTTP(rw, rr)
+	if rw.Code != http.StatusPartialContent || rw.Header().Get("Content-Length") != "10" ||
+		!bytes.Equal(rw.Body.Bytes(), gz.Body.Bytes()[:10]) {
+		t.Errorf("range = %d %v, %d bytes", rw.Code, rw.Header(), rw.Body.Len())
+	}
+	// A revalidation of the gzip copy is a 304 without a length.
+	nm := httptest.NewRequest(http.MethodGet, "/ui/assets/index-abc.js", nil)
+	nm.Header.Set("Accept-Encoding", "gzip")
+	nm.Header.Set("If-None-Match", gz.Header().Get("ETag"))
+	nw := httptest.NewRecorder()
+	mux.ServeHTTP(nw, nm)
+	if nw.Code != http.StatusNotModified || nw.Header().Get("Content-Length") != "" {
+		t.Errorf("revalidation = %d %v", nw.Code, nw.Header())
 	}
 	if w := get("/ui/assets/index-abc.js", "gzip;q=0, *"); w.Header().Get("Content-Encoding") != "" {
 		t.Errorf("gzip;q=0 was gzipped")
