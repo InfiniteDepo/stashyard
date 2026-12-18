@@ -74,7 +74,7 @@ upstream stashyard {
     keepalive 32;
 }
 # in the server block: proxy_pass http://stashyard;
-#                      proxy_connect_timeout 2s;
+#                      proxy_connect_timeout 500ms;  # one request per fail_timeout waits this for a dead node
 #                      proxy_next_upstream error timeout;   # not http_502: an upstream registry error is not a dead node
 ```
 

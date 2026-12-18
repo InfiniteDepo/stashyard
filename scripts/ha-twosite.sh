@@ -4,9 +4,10 @@
 # Two-site replication HA tests (docs/replication.md): runs test/ha/twosite_test.go against the stack in
 # test/ha/twosite, two Stashyard sites with their own databases, storage and secrets keys.
 #
-#   1. Every node on stashyard-twosite:dev, built from this checkout: backfill and live replication, a forced
-#      promotion after the home dies and the old home's demotion with its divergence listed, a network partition
-#      between the sites, and a feed retention overrun that makes the replica resync.
+#   1. Every node on stashyard-twosite:dev, built from this checkout: backfill and live replication, the p99
+#      replication lag of 100 uploads, a forced promotion after the home dies and the old home's demotion with its
+#      divergence listed, a network partition between the sites, and a feed retention overrun that makes the
+#      replica resync.
 #   2. A mixed-version rolling upgrade: site A starts on stashyard-twosite:prev, an earlier build that replicates but
 #      has no fence, and its nodes are replaced with stashyard-twosite:dev one at a time while site B replicates.
 #
@@ -63,7 +64,7 @@ for phase in $PHASES; do
 		echo "== phase 1: both sites on $DEV"
 		compose down -v --remove-orphans >/dev/null 2>&1 || true
 		STASHYARD_TWOSITE_IMAGE=$DEV compose up -d --no-build --wait
-		run_tests 'TestTwoSite(BackfillLive|Promotion|Partition|RetentionOverrun)$' STASHYARD_TWOSITE_IMAGE="$DEV"
+		run_tests 'TestTwoSite(BackfillLive|ReplicationLag|Promotion|Partition|RetentionOverrun)$' STASHYARD_TWOSITE_IMAGE="$DEV"
 		;;
 	2)
 		prev=${1:-${HA_TWOSITE_PREV:-}}

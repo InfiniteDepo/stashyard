@@ -20,8 +20,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -273,6 +276,99 @@ func TestTwoSiteBackfillLive(t *testing.T) {
 	// The replica is read-only.
 	if code, b := do(t, "PUT", fmt.Sprintf("%s/generic/%s/local.txt", siteB, repo), strings.NewReader("x"), admin); code == 201 {
 		t.Errorf("a write to the replica was accepted: %s", b)
+	}
+}
+
+// TestTwoSiteReplicationLag (docs/ha.md, "Recovery targets"): uploads at site A appear at site B within the
+// replication lag bound, 4 x peerTimeout + pullInterval (the time within which a cut link shows, docs/replication.md),
+// as a p99 over 100 uploads made through both of A's nodes. Each upload's lag is the time from its acknowledgement
+// at A to the first listing at B that shows it, polled every 50 ms.
+func TestTwoSiteReplicationLag(t *testing.T) {
+	const uploads = 100
+	bound := 4*twoSitePeerTimeout + twoSitePullInterval
+	repo := unique("lag")
+	call(t, 201, "POST", siteA+"/api/v1/repositories", fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local",
+		"local":{"replication":{"enabled":true,"peers":[%q]}}}`, repo, peerB))
+	pairTwoSites(t)
+	call(t, 201, "POST", siteB+"/api/v1/repositories", fmt.Sprintf(`{"name":%q,"format":"generic","kind":"local",
+		"local":{"replica":{"peer":%q}}}`, repo, peerA))
+	waitReplicaState(t, siteB, repo, "the replica goes live", time.Minute, func(s twoSiteReplica) bool { return s.State == "live" })
+
+	var (
+		mu      sync.Mutex
+		acked   = map[string]time.Time{} // file name -> when site A acknowledged its upload
+		seen    = map[string]time.Time{} // file name -> when site B first listed it
+		lastAck time.Time
+		done    atomic.Bool
+	)
+	// The poller lists the folder at site B until it has seen every upload, or twice the bound has passed since
+	// the last one.
+	poller := make(chan struct{})
+	go func() {
+		defer close(poller)
+		for {
+			finished := done.Load()
+			// Not do(): it fails the test with t.Fatal, which only the test's own goroutine may call. A failed
+			// listing is retried.
+			code, b := 0, []byte(nil)
+			req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/repositories/%s/tree?path=lag/", siteB, repo), nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			if res, err := http.DefaultClient.Do(req); err == nil {
+				code = res.StatusCode
+				b, _ = io.ReadAll(res.Body)
+				_ = res.Body.Close()
+			}
+			at := time.Now()
+			mu.Lock()
+			if code == 200 {
+				var tree struct{ Entries []struct{ Name string } }
+				if err := json.Unmarshal(b, &tree); err == nil {
+					for _, e := range tree.Entries {
+						if _, ok := seen[e.Name]; !ok {
+							seen[e.Name] = at
+						}
+					}
+				}
+			}
+			stop := finished && (len(seen) >= uploads || at.Sub(lastAck) > 2*bound)
+			mu.Unlock()
+			if stop {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	for i := range uploads {
+		name := fmt.Sprintf("%03d.txt", i)
+		put(t, []string{siteA1, siteA2}[i%2], repo, "lag/"+name, fmt.Sprint("lag ", i))
+		mu.Lock()
+		acked[name] = time.Now()
+		lastAck = acked[name]
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+	done.Store(true)
+	<-poller
+
+	var lags []time.Duration
+	var missing []string
+	for name, at := range acked {
+		if s, ok := seen[name]; ok {
+			lags = append(lags, max(0, s.Sub(at)))
+		} else {
+			missing = append(missing, name)
+		}
+	}
+	p99 := percentile(lags, 99)
+	report(t, "%d uploads: lag to the other site p50 %v, p99 %v, max %v (target p99 within %v, 4 x peerTimeout + "+
+		"pullInterval); %d never arrived", uploads, percentile(lags, 50).Round(time.Millisecond),
+		p99.Round(time.Millisecond), percentile(lags, 100).Round(time.Millisecond), bound, len(missing))
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Errorf("%d uploads never reached site B within %v of the last: %v", len(missing), 2*bound, missing)
+	}
+	if p99 > bound {
+		t.Errorf("p99 replication lag %v, want within %v", p99.Round(time.Millisecond), bound)
 	}
 }
 

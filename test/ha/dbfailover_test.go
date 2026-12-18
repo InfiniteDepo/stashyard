@@ -62,6 +62,9 @@ type failoverOp struct {
 //
 // Checked:
 //
+//   - fence: reads of files stored before the failover never fail, through either node: the nodes' sessions on
+//     the old primary stay open and serve them while no server takes writes (docs/ha.md, "Recovery targets"). In
+//     a crash no node is connected to any server until the promotion, so reads are only reported;
 //   - the service resumes within 30 seconds of the promotion, and after that no request fails; a client retries
 //     a failed upload at the same path, so an upload whose commit went through unacknowledged must not then be
 //     refused as a conflict;
@@ -192,6 +195,33 @@ func TestDatabaseFailover(t *testing.T) {
 			}
 		})
 	}
+	// Readers: files written before the failover, read through each node in turn, recorded on their own, so the
+	// report says whether reads kept working while writes could not.
+	const readable = 10
+	for i := range readable {
+		p := fmt.Sprintf("/generic/%s/read/%d.txt", repo, i)
+		if code, b := do(t, "PUT", node1+p, strings.NewReader(fmt.Sprint("read ", i)), admin); code != http.StatusCreated {
+			t.Fatalf("seed %s: %d %s", p, code, b)
+		}
+	}
+	var reads []failoverOp
+	for c := range 2 {
+		node := []string{node1, node2}[c]
+		wg.Go(func() {
+			for i := 0; !stop.Load(); i++ {
+				p := fmt.Sprintf("/generic/%s/read/%d.txt", repo, i%readable)
+				code, b, err := call("GET", node+p, "")
+				op := failoverOp{at: time.Now()}
+				if err != nil || code != http.StatusOK || b != fmt.Sprint("read ", i%readable) {
+					op.err = fmt.Sprintf("GET %s%s: %d %v %.100q", node, p, code, err, b)
+				}
+				mu.Lock()
+				reads = append(reads, op)
+				mu.Unlock()
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
 	defer func() {
 		stop.Store(true)
 		wg.Wait()
@@ -309,6 +339,32 @@ func TestDatabaseFailover(t *testing.T) {
 	t.Logf("%s: failure to promotion %v; promotion to the first success %v; old primary killed %v after the promotion",
 		mode, promoted.Sub(began).Round(time.Millisecond), resumed.Sub(promoted).Round(time.Millisecond),
 		killed.Sub(promoted).Round(time.Millisecond))
+	var readsDuring, readsFailed int
+	var firstReadErr string
+	var firstReadFail, lastReadFail time.Time
+	for _, op := range reads {
+		if op.at.Before(began) || op.at.After(settled) {
+			continue
+		}
+		readsDuring++
+		if op.err != "" {
+			readsFailed++
+			if firstReadErr == "" {
+				firstReadErr, firstReadFail = op.err, op.at
+			}
+			lastReadFail = op.at
+		}
+	}
+	report(t, "%s: writes resumed %v after the promotion (target 30s); reads of earlier files during the failover: "+
+		"%d of %d failed", mode, resumed.Sub(promoted).Round(time.Millisecond), readsFailed, readsDuring)
+	if firstReadErr != "" {
+		t.Logf("reads failed from %v to %v after the failure (promotion at %v); the first: %s",
+			firstReadFail.Sub(began).Round(time.Millisecond), lastReadFail.Sub(began).Round(time.Millisecond),
+			promoted.Sub(began).Round(time.Millisecond), firstReadErr)
+	}
+	if mode == "fence" && readsFailed > 0 {
+		t.Errorf("%d reads of earlier files failed while the old primary was fenced, want none", readsFailed)
+	}
 	for _, e := range duringErrs {
 		t.Logf("during the failover (expected): %s", e)
 	}

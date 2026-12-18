@@ -210,6 +210,69 @@ func TestReadOnlyErrorDropsConnections(t *testing.T) {
 
 }
 
+// TestReadOnlyServerKeepsConnectionsForReads: while no server takes writes (a fenced primary, a standby not yet
+// promoted), a pool that found its server read-only keeps its connections, and reads keep working on them. Once a
+// writable server accepts a connection, they are dropped.
+func TestReadOnlyServerKeepsConnectionsForReads(t *testing.T) {
+	ctx := context.Background()
+	u := dbtest.URL(t)
+	pool, err := db.Open(ctx, db.Config{URL: u, MaxConns: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	admin, err := pgx.Connect(ctx, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	var name string
+	if err := admin.QueryRow(ctx, "SELECT current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	// Every new session of the database is read-only: no server takes writes. The admin session is not affected.
+	if _, err := admin.Exec(ctx, "ALTER DATABASE "+name+" SET default_transaction_read_only = on"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "ALTER DATABASE "+name+" RESET default_transaction_read_only")
+	})
+
+	// The pool's sessions were opened before: they are writable but for the one turned read-only below.
+	c, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "SET default_transaction_read_only = on"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "CREATE TABLE refused (n int)"); !db.ReadOnly(err) {
+		t.Fatalf("write on a read-only session: %v", err)
+	}
+	raw := c.Conn()
+	c.Release()
+	time.Sleep(2 * time.Second)
+	if raw.IsClosed() {
+		t.Fatal("the pool dropped its connections while no server took writes")
+	}
+	var one int
+	if err := pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
+		t.Fatalf("a read while no server takes writes: %v", err)
+	}
+
+	// A writable server again: the connections go.
+	if _, err := admin.Exec(ctx, "ALTER DATABASE "+name+" RESET default_transaction_read_only"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !raw.IsClosed() {
+		if time.Now().After(deadline) {
+			t.Fatal("the connection to the read-only server is left after a writable one came back")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestTxRetriesWhatNeverCommitted: a transaction refused by a read-only server runs again on a new connection and
 // commits once; one whose COMMIT may have been applied (the connection lost at COMMIT) is not run again.
 func TestTxRetriesWhatNeverCommitted(t *testing.T) {

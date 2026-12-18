@@ -347,28 +347,69 @@ func CheckWritable(ctx context.Context, q interface {
 	return nil
 }
 
-// lastReset holds, for each pool DropReadOnly reset, when it last did (*atomic.Int64, unix nanoseconds), so a
-// burst of read-only errors resets a pool once. It is keyed by a weak pointer, and an entry goes when its pool is
-// collected after Close, so the map does not keep closed pools alive (tests open many).
-var lastReset sync.Map
+// readOnlyPools holds a *readOnlyState for each pool DropReadOnly was called for. It is keyed by a weak pointer, and
+// an entry goes when its pool is collected after Close, so the map does not keep closed pools alive (tests open
+// many).
+var readOnlyPools sync.Map
 
-// DropReadOnly drops every connection of pool after one of them found its server read-only: a failover demoted the
-// server they all talk to. Idle connections close now, those in use when they are released, and new ones are made
-// only to a writable server (target_session_attrs=read-write). It is called when a write is refused by a read-only
-// server, and by the notification listener and the lock helpers when they find their server read-only.
+type readOnlyState struct {
+	waiting   atomic.Bool  // a goroutine is waiting for a writable server
+	lastReset atomic.Int64 // unix nanoseconds, so a burst of read-only errors resets the pool once
+}
+
+// writableWaits are the waits between attempts to reach a writable server after a pool found its server read-only.
+var writableWaits = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
+
+// DropReadOnly drops every connection of pool after one of them found its server read-only (a failover demoted or
+// fenced the server they all talk to), once a writable server accepts a connection: idle connections close then,
+// those in use when they are released, and new ones are made only to a writable server
+// (target_session_attrs=read-write). Until then the connections stay, and reads keep working on them while no
+// server takes writes (a fenced primary refuses new sessions, the standby is not yet promoted). It is called when
+// a write is refused by a read-only server, and by the notification listener and the lock helpers when they find
+// their server read-only.
 func DropReadOnly(pool *pgxpool.Pool) {
 	key := weak.Make(pool)
-	v, loaded := lastReset.LoadOrStore(key, new(atomic.Int64))
+	v, loaded := readOnlyPools.LoadOrStore(key, new(readOnlyState))
 	if !loaded {
-		runtime.AddCleanup(pool, func(k weak.Pointer[pgxpool.Pool]) { lastReset.Delete(k) }, key)
+		runtime.AddCleanup(pool, func(k weak.Pointer[pgxpool.Pool]) { readOnlyPools.Delete(k) }, key)
 	}
-	last := v.(*atomic.Int64)
-	now := time.Now().UnixNano()
-	if prev := last.Load(); now-prev < int64(time.Second) || !last.CompareAndSwap(prev, now) {
+	st := v.(*readOnlyState)
+	if time.Now().UnixNano()-st.lastReset.Load() < int64(time.Second) || !st.waiting.CompareAndSwap(false, true) {
 		return
 	}
-	PoolResets.WithLabelValues("read_only").Inc()
-	pool.Reset()
+	cfg := pool.Config().ConnConfig
+	go func() {
+		defer st.waiting.Store(false)
+		for i := 0; ; i++ {
+			if !writableServer(cfg) {
+				time.Sleep(writableWaits[min(i, len(writableWaits)-1)])
+				if key.Value() == nil {
+					return // the pool was closed and collected
+				}
+				continue
+			}
+			p := key.Value()
+			if p == nil {
+				return
+			}
+			st.lastReset.Store(time.Now().UnixNano())
+			PoolResets.WithLabelValues("read_only").Inc()
+			p.Reset()
+			return
+		}
+	}()
+}
+
+// writableServer reports whether a connection made with cfg reaches a server that takes writes.
+func writableServer(cfg *pgx.ConnConfig) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return !serverReadOnly(conn.PgConn()) && CheckWritable(ctx, conn) == nil
 }
 
 // readOnlyTracer watches statements for writes refused because the server is read-only (SQLSTATE 25006). When
