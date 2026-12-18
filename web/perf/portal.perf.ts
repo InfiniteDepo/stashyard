@@ -9,10 +9,10 @@
 //   tbt      Total Blocking Time until content is visible: the part over 50 ms of each long task, summed
 //   js, css  bytes transferred for the page's scripts and style sheets (compressed, as served)
 //
-// With PORTAL_PERF_BASE_URL (a pull request in CI), a node of the target branch is measured too, on the same
-// runner, its loads interleaved with the pull request's: main, pull request, main, ... The pull request's p95 is
-// compared with main's, and the bounds in budget.json stay the outer cap (perf/compare.ts). Without it (nightly),
-// each p95 is checked against its bound.
+// With PORTAL_PERF_BASE_URL (pull requests and pushes to main in CI), a node of the target branch is measured too,
+// on the same runner, its loads interleaved with the change's in alternating order. The change's p95 times fail
+// only when slower than main's beyond the margin, its bytes over their bound; the time bounds are reported
+// (perf/compare.ts). Without it (nightly), each p95, times included, is checked against its bound.
 //
 // A bound comes from measurements with its headroom stated (budget.json, docs/performance.md); a page without a
 // bound is measured and reported only. Bounds are never loosened to pass: a page over its bound is a regression
@@ -20,7 +20,18 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, type Browser, type BrowserContext } from "@playwright/test";
-import { check, compare, failed, metrics, table, type Finding, type Metric, type Sample } from "./compare";
+import {
+  check,
+  compare,
+  compareNew,
+  failed,
+  metrics,
+  plan,
+  table,
+  type Finding,
+  type Metric,
+  type Sample,
+} from "./compare";
 
 const base = process.env.STASHYARD_PERF_URL ?? "http://127.0.0.1:18090";
 /** The target branch's node, to compare with; unset, the bounds alone are checked. */
@@ -70,29 +81,21 @@ interface PageSpec {
   selector: string;
   text: string;
 }
+const readPages = (file: string | URL) =>
+  (JSON.parse(readFileSync(file, "utf8")) as { pages: PageSpec[] }).pages;
 
-// The fixture (test/perf/seed.sql): perf-big holds 100 folders of 1,000 files, d0000/f0000.bin ... d0099/f0999.bin.
-const pages: PageSpec[] = [
-  { name: "sign-in", path: "/ui/login", signedIn: false, selector: "button", text: "Sign in" },
-  { name: "repositories", path: "/ui/repositories", signedIn: true, selector: "a", text: "perf-big" },
-  {
-    // A folder of 1,000 files, every row rendered: visible when the last one is.
-    name: "tree",
-    path: "/ui/repositories/perf-big?path=d0050/",
-    signedIn: true,
-    selector: "a",
-    text: "f0999.bin",
-  },
-  {
-    name: "artifact",
-    path: "/ui/repositories/perf-big/artifact?path=d0050/f0500.bin",
-    signedIn: true,
-    selector: "dd code",
-    text: "sha256:",
-  },
-  // A substring match over the whole repository: 100 hits, one in each folder.
-  { name: "search", path: "/ui/search?q=f0500", signedIn: true, selector: "main a", text: "f0500.bin" },
-];
+// This change's pages (perf/pages.json), and main's from main's own copy (PORTAL_PERF_BASE_PAGES, which
+// test/perf/portal.sh copies from main's checkout): each build is measured with its own page list and markers, and
+// pages are paired by name. A main from before pages.json has none to give, and is measured with this change's.
+const pages = readPages(new URL("pages.json", import.meta.url));
+const mainPagesFile = process.env.PORTAL_PERF_BASE_PAGES || undefined;
+const mainPages = mainUrl
+  ? mainPagesFile && existsSync(mainPagesFile)
+    ? readPages(mainPagesFile)
+    : pages
+  : [];
+const planned = plan(pages, mainPages);
+const mainPageOf = new Map(planned.both.map((p) => [p.pr.name, p.main]));
 
 /** The Lighthouse mobile profile: a mid-range phone's CPU (4x slower) on a slow 4G network. */
 const throttle = { cpu: 4, latency: 150, download: (1.6 * 1024 * 1024) / 8, upload: (750 * 1024) / 8 };
@@ -253,26 +256,40 @@ test.afterAll(() => {
   const title = mainUrl
     ? `Portal performance (${profile}): this pull request against main, on the same runner`
     : `Portal performance (${profile})`;
-  writeFileSync(summaryOut, `### ${title}\n\n${table(findings)}`);
+  const removed = planned.removed.map((p) => p.name);
+  writeFileSync(summaryOut, `### ${title}\n\n${table(findings, undefined, removed)}`);
 });
 
 for (const spec of pages) {
   test(`${spec.name}: ${spec.path}`, async ({ browser }) => {
-    test.setTimeout(30_000 + targets.length * runs * (profile === "throttled" ? 20_000 : 5_000));
-    const state = (t: Target) => (spec.signedIn ? states.get(t.name) : undefined);
-    // Warm-up: the server's caches and the browser's process, not counted.
-    for (const t of targets) await load(browser, t, spec, state(t));
+    // Main's own page of the same name (its path and marker), if main has it.
+    const mainSpec = mainPageOf.get(spec.name);
+    const sides = targets.filter((t) => t.name === "pr" || mainSpec);
+    const specOf = (t: Target) => (t.name === "main" && mainSpec ? mainSpec : spec);
+    const state = (t: Target) => (specOf(t).signedIn ? states.get(t.name) : undefined);
+    const measure = (t: Target) => load(browser, t, specOf(t), state(t));
+    test.setTimeout(30_000 + sides.length * runs * (profile === "throttled" ? 20_000 : 5_000));
+    // Warm-up of each build: the server's caches and the browser's process, not counted.
+    for (const t of sides) await measure(t);
     const samples: Record<Target["name"], Sample[]> = { main: [], pr: [] };
-    // Interleaved, so what slows the runner for a while slows both builds alike.
-    for (let i = 0; i < runs; i++)
-      for (const t of targets) samples[t.name].push(await load(browser, t, spec, state(t)));
+    // Interleaved, so what slows the runner for a while slows both builds alike, and in alternating order (main,
+    // change, change, main, ...), so neither build always loads first.
+    for (let i = 0; i < runs; i++) {
+      const order = i % 2 === 0 ? sides : [...sides].reverse();
+      for (const t of order) samples[t.name].push(await measure(t));
+    }
     const pr = summarize(samples.pr);
-    const main = mainUrl ? summarize(samples.main) : undefined;
+    const main = mainSpec ? summarize(samples.main) : undefined;
     const bounds = budget.pages[spec.name] ?? {};
-    const findings = main ? compare(spec.name, main.p95, pr.p95, bounds) : check(spec.name, pr.p95, bounds);
+    const findings = main
+      ? compare(spec.name, main.p95, pr.p95, bounds)
+      : mainUrl
+        ? compareNew(spec.name, pr.p95, bounds)
+        : check(spec.name, pr.p95, bounds);
     record(spec.name, { ...pr, main, findings });
     if (main) console.log(row(spec.name, "main", main.p95));
     console.log(row(spec.name, "pr", pr.p95));
+    if (mainUrl && !main) console.log(`portal ${spec.name}: new, not in main: no baseline`);
     const over = findings.filter(failed).map((f) => {
       const vs = Number.isFinite(f.base) ? ` (main ${Math.round(f.base)})` : "";
       return (

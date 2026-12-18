@@ -277,7 +277,7 @@ jobs:
     env:
       PLAYWRIGHT: >-
         docker run --rm --network host --ipc host -e CI -e STASHYARD_PERF_URL -e STASHYARD_PERF_USER
-        -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT
+        -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT -e PORTAL_PERF_SUMMARY
         -v ${{ github.workspace }}:/src -w /src/web
         mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
         npx playwright
@@ -305,17 +305,19 @@ jobs:
         run: test/perf/portal.sh | tee portal-desktop.txt
         env:
           PORTAL_PERF_OUT: perf-results/portal-desktop.json
+          PORTAL_PERF_SUMMARY: perf-results/portal-desktop.md
       - name: Throttled mobile profile
         if: ${{ !cancelled() }}
         run: test/perf/portal.sh | tee portal-throttled.txt
         env:
           PORTAL_PERF_PROFILE: throttled
           PORTAL_PERF_OUT: perf-results/portal-throttled.json
+          PORTAL_PERF_SUMMARY: perf-results/portal-throttled.md
       - name: Summary
         if: always()
         run: |
-          for f in portal-desktop.txt portal-throttled.txt; do
-            [ -f "$f" ] && { echo '```'; grep '^portal p95' "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in web/perf-results/portal-desktop.md web/perf-results/portal-throttled.md; do
+            [ -f "$f" ] && { cat "$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
           done
           true
       - name: Keep the measurements
@@ -326,6 +328,7 @@ jobs:
           path: |
             portal-*.txt
             web/perf-results/portal-*.json
+            web/perf-results/portal-*.md
           if-no-files-found: ignore
 
   report:

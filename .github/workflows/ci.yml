@@ -687,10 +687,11 @@ jobs:
     # 100,000-file fixture, each loaded cold 20 times in Playwright's Chromium, the p95 of each page's load time, LCP,
     # blocking time and script and style bytes. A runner's speed varies 20-40% between jobs, so the target branch
     # (the merge commit's first parent; on a push, the previous commit) is built and measured on the same runner,
-    # page loads interleaved, and the change's p95 compared with it (web/perf/compare.ts); web/perf/budget.json
-    # stays the outer cap. PostgreSQL and the nodes' blobs are on a RAM disk, as in Performance smoke. Runs for
-    # changes to portal or API code (scripts/ci-changes.sh); nightly.yml runs the bounds alone for every change, on
-    # a throttled mobile profile too.
+    # with its own seed and page list, page loads interleaved: a time fails only when over 15% + 10 ms slower than
+    # the target's, bytes over their bound in web/perf/budget.json; the time bounds are shown, and enforced by
+    # nightly.yml, which runs the bounds alone for every change, on a throttled mobile profile too
+    # (web/perf/compare.ts). PostgreSQL and the nodes' blobs are on a RAM disk, as in Performance smoke. Runs for
+    # changes to portal or API code (scripts/ci-changes.sh).
     name: Portal performance
     runs-on: ubuntu-latest
     needs: changes
@@ -738,10 +739,11 @@ jobs:
         run: test/perf/portal.sh | tee portal-perf.txt
         env:
           PORTAL_PERF_BASE_BIN: ${{ runner.temp }}/stashyard-base
+          PORTAL_PERF_BASE_DIR: ${{ runner.temp }}/base
           PLAYWRIGHT: >-
             docker run --rm --network host --ipc host -e CI -e STASHYARD_PERF_URL -e STASHYARD_PERF_USER
             -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT
-            -e PORTAL_PERF_BASE_URL -e PORTAL_PERF_SUMMARY
+            -e PORTAL_PERF_BASE_URL -e PORTAL_PERF_BASE_PAGES -e PORTAL_PERF_SUMMARY
             -v ${{ github.workspace }}:/src -w /src/web
             mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
             npx playwright

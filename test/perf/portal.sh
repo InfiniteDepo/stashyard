@@ -22,9 +22,14 @@
 #   PORTAL_PERF_OUT     where the measurements go as JSON (default web/perf-results/portal.json)
 #   PORTAL_PERF_BIN     the node's binary (default bin/stashyard), such as another release's to compare with
 #   PORTAL_PERF_BASE_BIN
-#                       the target branch's binary, to compare with (pull requests in CI): a second node on its
-#                       own database in the same PostgreSQL, seeded the same, is measured too, its page loads
-#                       interleaved with the first's, and the first's p95 is compared with its (web/perf/compare.ts)
+#                       the target branch's binary, to compare with (pull requests and pushes to main in CI): a
+#                       second node on its own database in the same PostgreSQL is measured too, its page loads
+#                       interleaved with the first's, and the first's p95 times are compared with its
+#                       (web/perf/compare.ts)
+#   PORTAL_PERF_BASE_DIR
+#                       the target branch's checkout: its node is seeded with its own test/perf/seed.sql and
+#                       measured with its own web/perf/pages.json, so a change to the schema, a page or a marker
+#                       is measured on each side as that side has it (default: this checkout's)
 #   PORTAL_PERF_SUMMARY where the Markdown summary goes (default web/perf-results/portal-summary.md)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -67,10 +72,10 @@ cleanup() {
 trap cleanup EXIT
 psql() { docker exec -i "$pg" psql -U stashyard -h 127.0.0.1 -v ON_ERROR_STOP=1 -Atq "$@"; }
 
-# start_node <name> <binary> <port> <database>: a node on its own database and blob directory, seeded with the
-# fixture; its log is $data/<name>.log.
+# start_node <name> <binary> <port> <database> <seed.sql>: a node on its own database and blob directory, seeded
+# with the fixture; its log is $data/<name>.log.
 start_node() {
-	local name=$1 bin=$2 port=$3 database=$4
+	local name=$1 bin=$2 port=$3 database=$4 seed=$5
 	local url=http://127.0.0.1:$port log=$data/$name.log
 	if [ "$database" != stashyard ]; then
 		psql -d stashyard -c "CREATE DATABASE $database"
@@ -104,7 +109,7 @@ start_node() {
 	maven=$(psql -d "$database" -c "SELECT id FROM repositories WHERE name = 'perf-mvn'")
 	start=$(date +%s)
 	psql -d "$database" -1 -v generic="$generic" -v maven="$maven" -v files="$files" -v maven_files=10000 \
-		<test/perf/seed.sql
+		<"$seed"
 	# As TestPerfServerPaths does: vacuumed, analyzed and checkpointed, so autovacuum and a checkpoint do not run
 	# during the measurements.
 	for table in blobs artifacts artifact_properties; do
@@ -114,11 +119,21 @@ start_node() {
 	echo "$name: seeded $files files in perf-big in $(($(date +%s) - start))s"
 }
 
-start_node pr "$bin" 18090 stashyard
+start_node pr "$bin" 18090 stashyard test/perf/seed.sql
 url=http://127.0.0.1:18090
+base_pages=
 if [ -n "$base_bin" ]; then
-	start_node main "$base_bin" 18091 stashyard_base
+	base_dir=$(cd "${PORTAL_PERF_BASE_DIR:-.}" && pwd)
+	base_seed=$base_dir/test/perf/seed.sql
+	[ -f "$base_seed" ] || base_seed=test/perf/seed.sql
+	start_node main "$base_bin" 18091 stashyard_base "$base_seed"
 	export PORTAL_PERF_BASE_URL=http://127.0.0.1:18091
+	# Main's page list, where Playwright (run from web/, perhaps in a container that sees only this checkout)
+	# reads it. A main from before pages.json has none: it is measured with this change's.
+	if [ -f "$base_dir/web/perf/pages.json" ]; then
+		base_pages=$base_dir/web/perf/pages.json
+		export PORTAL_PERF_BASE_PAGES=perf-results/main-pages.json
+	fi
 fi
 
 export STASHYARD_PERF_URL=$url STASHYARD_PERF_USER=$admin STASHYARD_PERF_PASSWORD=$password
@@ -127,6 +142,10 @@ export PORTAL_PERF_OUT=${PORTAL_PERF_OUT:-perf-results/portal.json}
 export PORTAL_PERF_SUMMARY=${PORTAL_PERF_SUMMARY:-perf-results/portal-summary.md}
 cd web
 rm -f "$PORTAL_PERF_OUT" "$PORTAL_PERF_SUMMARY" # each page adds its results to them
+if [ -n "$base_pages" ]; then
+	mkdir -p perf-results
+	cp "$base_pages" perf-results/main-pages.json
+fi
 status=0
 ${PLAYWRIGHT:-npx playwright} test -c playwright.perf.config.ts || status=$?
 if [ "$status" != 0 ]; then
