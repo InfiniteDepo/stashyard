@@ -23,7 +23,7 @@ compose stacks of docs/ha.md (its CI jobs `ha`, `ha-failover`, `ha-upgrade` and 
 | Artifactory-compatible cache hits within the 50 ms p99 | `TestPerfServerPaths/artifactory_cache_hits` | p99 < 50 ms for `api/system/ping`, `api/repositories`, and a file GET and HEAD |
 | A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
-| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests and pushes to main interleaved with main's on the same runner | pull requests and pushes: p95 times at most 15% + 10 ms slower than main's, bytes within their bounds; nightly, the median of three runs' p95 within its bound in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
+| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests and pushes to main interleaved with main's on the same runner | pull requests and pushes: p95 times at most 15% + 10 ms slower than main's (blocking time 15% + 50 ms), bytes within their bounds; nightly, the median of three runs' p95 within its bound in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
 | A node killed behind the load balancer: < 1% of requests fail, back to normal within 5 s | `TestNodeKilledUnderLoad`, CI job `ha` ([HA recovery targets](ha.md#recovery-targets)) | failed share < 1% of the requests in flight at the kill or begun after it (at least 500 of them); every request ending more than 5 s after the kill succeeds in under a second |
 | Database failover: writes resume within 30 s of the promotion; reads keep working while the old primary is fenced | `TestDatabaseFailover`, CI job `ha-failover` (fence and crash) | first successful write ≤ 30 s after the promotion; with a fence, no failed read |
 | Rolling upgrade: no failed request | `TestRollingUpgrade`, CI job `ha-upgrade` | 0 failed requests |
@@ -242,8 +242,12 @@ where they cannot be confused with the runner, and pull requests are compared wi
   has it. Each page's loads alternate between the two builds in alternating order (main, change, change, main,
   ...), after a warm-up load of each, so whatever slows the runner for a while slows both alike and neither always
   loads first. Then (`web/perf/compare.ts`):
-  - a time (content visible, LCP, blocking time) fails only when the change's p95 is more than 15% plus 10 ms
-    slower than main's (the 10 ms keep a page that takes 5 ms from failing on noise);
+  - content visible and LCP fail only when the change's p95 is more than 15% plus 10 ms slower than main's (the
+    10 ms keep a page that takes 5 ms from failing on noise);
+  - blocking time fails only when it is more than 15% plus 50 ms over main's. It counts only the part of each long
+    task beyond 50 ms, so one task more or less moves it between 0 and tens of ms: on a change that did not touch
+    the portal, two pages measured 27 and 20 ms against main's 8 and 6, which a 10 ms slack failed. 50 ms is one
+    long task's worth, the threshold blocking time itself uses. Its nightly bound (50 ms on desktop) is unchanged;
   - bytes fail over their bound in `budget.json`, as they depend on the build alone;
   - the time bounds in `budget.json` are shown in the job summary, and do not fail this gate;
   - a page only the change has is measured on it alone: its times are shown as "new, no baseline", its bytes

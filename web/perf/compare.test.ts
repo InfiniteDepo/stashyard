@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { allowed, check, compare, compareNew, failed, medianOf, plan, table, type Sample } from "./compare";
+import {
+  allowed,
+  check,
+  compare,
+  compareNew,
+  failed,
+  medianOf,
+  plan,
+  table,
+  tbtMargin,
+  type Sample,
+} from "./compare";
 
 const base: Sample = { visible: 100, lcp: 100, tbt: 0, js: 126000, css: 6400 };
 const bounds = { visible: 250, lcp: 250, tbt: 50, js: 140000, css: 8000 };
@@ -29,6 +40,20 @@ describe("compare (pull requests and pushes to main)", () => {
     // Well within the bound of 250, and still a regression.
     const fast: Sample = { ...base, visible: 60 };
     expect(verdicts({ visible: 80 }, fast).visible).toBe("slower than main");
+  });
+
+  it("gives blocking time 15% + 50 ms, one long task's worth", () => {
+    const main: Sample = { ...base, tbt: 8 };
+    expect(allowed(8, tbtMargin)).toBe(59.2);
+    // Noise seen on a change that did not touch the portal: passes.
+    expect(verdicts({ tbt: 27 }, main).tbt).toBe("ok");
+    expect(verdicts({ tbt: 70 }, main).tbt).toBe("slower than main");
+    // Visible and LCP keep 15% + 10 ms.
+    expect(verdicts({ visible: 126, lcp: 126, tbt: 27 }, main)).toMatchObject({
+      visible: "slower than main",
+      lcp: "slower than main",
+      tbt: "ok",
+    });
   });
 
   it("does not fail a fast page on a few ms of noise", () => {

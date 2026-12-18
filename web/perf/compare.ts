@@ -21,6 +21,11 @@ export interface Margin {
   slackMs: number;
 }
 export const margin: Margin = { ratio: 0.15, slackMs: 10 };
+/** Total Blocking Time's margin: the same share, plus 50 ms. TBT counts only the part of each long task beyond 50 ms,
+ * so it jumps between 0 and tens of ms with one task more or less (a page measured 27 ms against main's 8 on a change
+ * that did not touch the portal), which 10 ms cannot hold. 50 ms is one long task's worth, the threshold TBT itself
+ * uses. The nightly bound (budget.json, 50 ms on desktop) still applies to it. */
+export const tbtMargin: Margin = { ratio: 0.15, slackMs: 50 };
 
 export type Verdict =
   | "ok"
@@ -60,6 +65,7 @@ export function compare(
   pr: Sample,
   bounds: Bounds,
   m: Margin = margin,
+  tbt: Margin = tbtMargin,
 ): Finding[] {
   return metrics.map((metric) => {
     const b = base[metric];
@@ -68,7 +74,7 @@ export function compare(
     const f = (verdict: Verdict): Finding => ({ page, metric, base: b, pr: p, bound, verdict });
     if (!Number.isFinite(b) || !Number.isFinite(p)) return f("not measured");
     if (sizes.includes(metric)) return bound !== undefined && p > bound ? f("over budget") : f("ok");
-    if (p > allowed(b, m)) return f("slower than main");
+    if (p > allowed(b, metric === "tbt" ? tbt : m)) return f("slower than main");
     return bound !== undefined && p > bound ? f("over its time bound (enforced nightly)") : f("ok");
   });
 }
@@ -137,7 +143,12 @@ const unit = (metric: Metric) => (sizes.includes(metric) ? " B" : " ms");
 const num = (v: number, u: string) => (Number.isFinite(v) ? `${Math.round(v)}${u}` : "—");
 
 /** A Markdown table of the findings, for the job summary. */
-export function table(findings: Finding[], m: Margin = margin, removed: string[] = []): string {
+export function table(
+  findings: Finding[],
+  m: Margin = margin,
+  removed: string[] = [],
+  tbt: Margin = tbtMargin,
+): string {
   const compared =
     findings.some((f) => Number.isFinite(f.base)) || findings.some((f) => f.verdict === "new, no baseline");
   const head = compared
@@ -157,6 +168,7 @@ export function table(findings: Finding[], m: Margin = margin, removed: string[]
   const gone = removed.length ? `\nRemoved (in main, not in this change): ${removed.join(", ")}.\n` : "";
   const note = compared
     ? `\nA time fails when this change's p95 is more than ${Math.round(100 * m.ratio)}% + ${m.slackMs} ms slower ` +
+      `(blocking time: ${Math.round(100 * tbt.ratio)}% + ${tbt.slackMs} ms, one long task's worth) ` +
       `than main's, measured on the same runner with page loads interleaved; its bound in web/perf/budget.json is ` +
       `shown for information, and enforced by the nightly run. Bytes fail over their bound.\n`
     : "";
