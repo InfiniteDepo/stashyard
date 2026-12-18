@@ -2947,6 +2947,12 @@ components:
         with the request ID that the X-Request-Id response header also carries and the server log records.
       properties:
         error: {type: string}
+        field:
+          type: string
+          description: >-
+            For a client error about one field of the request, that field as a JSON path, such as remote.url; absent
+            when the error is about no single field. Clients can show the message next to the field.
+          example: remote.url
     Repository:
       type: object
       required: [name, format, kind]

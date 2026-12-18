@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiPath, api, qs } from "../api";
 import { useSession } from "../auth";
 import { Badge } from "../chips";
 import { Await, Check, Notice, Page, SelectField, TextField, confirmed } from "../components";
 import { DataTable, type Column } from "../DataTable";
 import { date, list, relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Token } from "../types";
@@ -136,7 +137,7 @@ function TokensPage({ account }: { account: string }) {
     mine.reload();
     all.reload();
   };
-  const create = useAction(async () => {
+  const create = async () => {
     const body: Record<string, unknown> = { name, repositories: list(repos), readOnly };
     if (account) body.serviceAccount = account;
     if (expiry === "never") body.neverExpires = true;
@@ -145,7 +146,12 @@ function TokensPage({ account }: { account: string }) {
     setSecret({ name: t.name, secret: t.secret ?? "" });
     setName("");
     reload();
-  });
+  };
+  // A new secret shows at the top of the page: bring it into view, from the form or a row's Rotate button.
+  const secretBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (secret) secretBox.current?.scrollIntoView?.({ block: "start" });
+  }, [secret]);
   const revoke = useAction(async (t: Token) => {
     if (!confirmed(`Revoke API key ${t.name}? Clients using it stop working.`)) return;
     await api.del(apiPath`/tokens/${t.id}`);
@@ -157,10 +163,6 @@ function TokensPage({ account }: { account: string }) {
     setSecret({ name: n.name, secret: n.secret ?? "" });
     reload();
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void create.run();
-  };
   return (
     <Page title={account ? `API keys of ${account}` : "API keys"}>
       {account ? (
@@ -175,20 +177,22 @@ function TokensPage({ account }: { account: string }) {
           Use an API key as the password with your username, or as a bearer token, in build tools and scripts.
         </p>
       )}
-      <Notice kind="error">{create.error || revoke.error || rotate.error}</Notice>
-      {secret && (
-        <Notice kind="success">
-          <p>
-            Copy the secret of <strong>{secret.name}</strong> now: it is not shown again.
-          </p>
-          <pre>
-            <code>{secret.secret}</code>
-          </pre>
-          <button type="button" onClick={() => void navigator.clipboard?.writeText(secret.secret)}>
-            Copy secret
-          </button>
-        </Notice>
-      )}
+      <Notice kind="error">{revoke.error || rotate.error}</Notice>
+      <div ref={secretBox}>
+        {secret && (
+          <Notice kind="success">
+            <p>
+              Copy the secret of <strong>{secret.name}</strong> now: it is not shown again.
+            </p>
+            <pre>
+              <code>{secret.secret}</code>
+            </pre>
+            <button type="button" onClick={() => void navigator.clipboard?.writeText(secret.secret)}>
+              Copy secret
+            </button>
+          </Notice>
+        )}
+      </div>
       <h2>{account ? "Keys" : "Your keys"}</h2>
       <Await state={mine}>
         {(d) => (
@@ -204,11 +208,13 @@ function TokensPage({ account }: { account: string }) {
       {!(account && mine.error) && (
         <>
           <h2>{account ? `Create a key for ${account}` : "Create a key"}</h2>
-          <form onSubmit={submit}>
+          <Form onSubmit={create} aria-label="Create a key">
             <div className="grid">
               <TextField
                 label="Name"
+                name="name"
                 required
+                autoComplete="off"
                 hint="What uses it, e.g. ci-builds."
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -239,11 +245,9 @@ function TokensPage({ account }: { account: string }) {
             </div>
             <Check label="Read-only" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
             <div className="actions">
-              <button type="submit" className="primary" disabled={create.busy}>
-                Create key
-              </button>
+              <Submit busyLabel="Creating…">Create key</Submit>
             </div>
-          </form>
+          </Form>
         </>
       )}
       {!account && accounts.length > 0 && (

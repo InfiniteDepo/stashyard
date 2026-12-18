@@ -67,8 +67,12 @@ describe("Properties", () => {
     await user.click(screen.getByRole("button", { name: "Remove build.number" }));
     await user.click(screen.getByRole("button", { name: "Add property" }));
     await user.type(screen.getByLabelText("Key 2"), "bad key");
-    expect(screen.getByText(/letters, digits/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    // Checked on submit: the error shows under the key and in the summary, the key gets focus, nothing is sent.
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/letters, digits/);
+    expect(screen.getByLabelText("Key 2")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Key 2")).toHaveFocus();
+    expect(calls).toEqual([]);
     await user.clear(screen.getByLabelText("Key 2"));
     await user.type(screen.getByLabelText("Key 2"), "env");
     await user.type(screen.getByLabelText("Value 2"), "prod");
@@ -91,6 +95,8 @@ describe("Properties", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Edit properties" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("permission denied: annotate on libs")).toBeTruthy();
+    // In the summary at the top, and next to the Save button.
+    expect(await screen.findByRole("alert")).toHaveTextContent("permission denied: annotate on libs");
+    expect(screen.getAllByText("permission denied: annotate on libs")).toHaveLength(2);
   });
 });

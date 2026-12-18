@@ -225,23 +225,23 @@ func validateOverwriteRules(rules []OverwriteRule) error {
 	for i, r := range rules {
 		where := fmt.Sprintf("local.overwriteRules[%d]", i)
 		if r.Pattern == "" || strings.HasPrefix(r.Pattern, "/") {
-			return invalid("%s: pattern %q must be non-empty and relative (e.g. \"nightly/**\")", where, r.Pattern)
+			return invalidField(where+".pattern", "%s: pattern %q must be non-empty and relative (e.g. \"nightly/**\")", where, r.Pattern)
 		}
 		// Stored paths are clean and slash-separated, so these patterns could never match.
 		switch {
 		case strings.Contains(r.Pattern, "\\"):
-			return invalid("%s: pattern %q must use / to separate folders, not \\", where, r.Pattern)
+			return invalidField(where+".pattern", "%s: pattern %q must use / to separate folders, not \\", where, r.Pattern)
 		case strings.HasSuffix(r.Pattern, "/"):
-			return invalid("%s: pattern %q must not end with / (write %q for a folder and everything in it)", where,
+			return invalidField(where+".pattern", "%s: pattern %q must not end with / (write %q for a folder and everything in it)", where,
 				r.Pattern, r.Pattern+"**")
 		}
 		for _, seg := range strings.Split(r.Pattern, "/") {
 			if seg == "" || seg == "." || seg == ".." {
-				return invalid("%s: pattern %q must not have empty, \".\" or \"..\" segments", where, r.Pattern)
+				return invalidField(where+".pattern", "%s: pattern %q must not have empty, \".\" or \"..\" segments", where, r.Pattern)
 			}
 		}
 		if err := pathmatch.Validate(r.Pattern); err != nil {
-			return invalid("%s: %v", where, err)
+			return invalidField(where+".pattern", "%s: %v", where, err)
 		}
 	}
 	return nil
@@ -359,15 +359,15 @@ func (p *VulnPolicy) Validate() error {
 	switch p.Mode {
 	case "", VulnBlock, VulnReportOnly, VulnOff:
 	default:
-		return invalid("vulnerabilities.mode %q must be block, report-only or off", p.Mode)
+		return invalidField("vulnerabilities.mode", "vulnerabilities.mode %q must be block, report-only or off", p.Mode)
 	}
 	for _, s := range p.Severities {
 		if !vulnSeverities[s] {
-			return invalid("vulnerabilities.severities: %q must be critical, high, medium, low or unknown", s)
+			return invalidField("vulnerabilities.severities", "vulnerabilities.severities: %q must be critical, high, medium, low or unknown", s)
 		}
 	}
 	if p.MinAge != nil && *p.MinAge < 0 {
-		return invalid("vulnerabilities.minAge must not be negative")
+		return invalidField("vulnerabilities.minAge", "vulnerabilities.minAge must not be negative")
 	}
 	return nil
 }
@@ -409,19 +409,37 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
+// fieldError is an invalid repository whose problem is one field of the request; the API names the field in its
+// error body (internal/httpx, FieldOf), and the portal shows the message next to it.
+type fieldError struct {
+	field string
+	err   error
+}
+
+func (e *fieldError) Error() string { return e.err.Error() }
+func (e *fieldError) Unwrap() error { return e.err }
+
+// ErrorField returns the field, as a JSON path such as "remote.url".
+func (e *fieldError) ErrorField() string { return e.field }
+
+// invalidField is invalid, about the request field field.
+func invalidField(field, format string, args ...any) error {
+	return &fieldError{field: field, err: invalid(format, args...)}
+}
+
 // ReservedName cannot name a repository or permission target: the portal uses it for the page that creates one.
 const ReservedName = "new"
 
 // validate checks everything that does not need the database.
 func (r *Repository) validate(formatKnown func(string) bool) error {
 	if !nameRE.MatchString(r.Name) {
-		return invalid("name %q must be 1-64 characters of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", r.Name)
+		return invalidField("name", "name %q must be 1-64 characters of a-z, 0-9, '.', '_' and '-', starting with a letter or digit", r.Name)
 	}
 	if r.Name == ReservedName {
-		return invalid("name %q is reserved (the portal's page for a new repository)", r.Name)
+		return invalidField("name", "name %q is reserved (the portal's page for a new repository)", r.Name)
 	}
 	if formatKnown != nil && !formatKnown(r.Format) {
-		return invalid("unknown format %q", r.Format)
+		return invalidField("format", "unknown format %q", r.Format)
 	}
 	if r.Vulnerabilities != nil {
 		if err := r.Vulnerabilities.Validate(); err != nil {
@@ -451,16 +469,16 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 			r.Local = &LocalConfig{}
 		}
 		if r.Local.MaxUploadSize < 0 {
-			return invalid("local.maxUploadSize must not be negative")
+			return invalidField("local.maxUploadSize", "local.maxUploadSize must not be negative")
 		}
 		switch r.Local.VersionPolicy {
 		case "":
 		case "releases", "snapshots":
 			if !HasFeature(r.Format, FeatureVersionPolicy) {
-				return invalid("local.versionPolicy applies to %s repositories only", FormatsWithText(FeatureVersionPolicy))
+				return invalidField("local.versionPolicy", "local.versionPolicy applies to %s repositories only", FormatsWithText(FeatureVersionPolicy))
 			}
 		default:
-			return invalid("local.versionPolicy must be \"releases\", \"snapshots\" or empty")
+			return invalidField("local.versionPolicy", "local.versionPolicy must be \"releases\", \"snapshots\" or empty")
 		}
 		if _, msg := parseDistribution(r.Format, r.Local.Distribution); msg != "" {
 			return invalid("local.%s", msg)
@@ -492,26 +510,26 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		}
 	case Remote:
 		if r.Remote == nil {
-			return invalid("remote repositories need a remote block with a url")
+			return invalidField("remote.url", "remote repositories need a remote block with a url")
 		}
 		u, err := url.Parse(r.Remote.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return invalid("remote.url %q must be an absolute http or https URL", r.Remote.URL)
+			return invalidField("remote.url", "remote.url %q must be an absolute http or https URL", r.Remote.URL)
 		}
 		if u.User != nil {
-			return invalid("put upstream credentials in remote.username and remote.password, not in the URL")
+			return invalidField("remote.url", "put upstream credentials in remote.username and remote.password, not in the URL")
 		}
 		if r.Remote.MetadataTTL < 0 || r.Remote.Timeout < 0 || r.Remote.RateLimitWait < 0 {
 			return invalid("remote durations must not be negative")
 		}
 		for _, h := range r.Remote.FileHosts {
 			if h == "" || len(h) > 253 || strings.ContainsAny(h, "/@?#* \t") {
-				return invalid("remote.fileHosts entry %q must be a host name, optionally with a port", h)
+				return invalidField("remote.fileHosts", "remote.fileHosts entry %q must be a host name, optionally with a port", h)
 			}
 		}
 		for _, k := range r.Remote.SumdbKeys {
 			if _, err := note.NewVerifier(k); err != nil {
-				return invalid("remote.sumdbKeys entry %q is not a checksum database verifier key (<name>+<hash>+<key>)", k)
+				return invalidField("remote.sumdbKeys", "remote.sumdbKeys entry %q is not a checksum database verifier key (<name>+<hash>+<key>)", k)
 			}
 		}
 		if _, msg := parseDistribution(r.Format, r.Remote.Distribution); msg != "" {
@@ -537,23 +555,23 @@ func (r *Repository) validate(formatKnown func(string) bool) error {
 		}
 	case Virtual:
 		if r.Virtual == nil {
-			return invalid("virtual repositories need a virtual block with members")
+			return invalidField("virtual.members", "virtual repositories need a virtual block with members")
 		}
 		seen := map[string]bool{}
 		for _, m := range r.Virtual.Members {
 			if m == r.Name {
-				return invalid("a virtual repository cannot contain itself")
+				return invalidField("virtual.members", "a virtual repository cannot contain itself")
 			}
 			if seen[m] {
-				return invalid("member %q listed twice", m)
+				return invalidField("virtual.members", "member %q listed twice", m)
 			}
 			seen[m] = true
 		}
 		if r.Virtual.DefaultDeploy != "" && !seen[r.Virtual.DefaultDeploy] {
-			return invalid("virtual.defaultDeploy %q must be one of the members", r.Virtual.DefaultDeploy)
+			return invalidField("virtual.defaultDeploy", "virtual.defaultDeploy %q must be one of the members", r.Virtual.DefaultDeploy)
 		}
 	default:
-		return invalid("kind must be local, remote or virtual")
+		return invalidField("kind", "kind must be local, remote or virtual")
 	}
 	return nil
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api } from "../api";
-import { Notice, TextField } from "../components";
-import { useAction, useAsync, useTitle } from "../hooks";
+import { TextField } from "../components";
+import { Form, Submit } from "../form";
+import { useAsync, useTitle } from "../hooks";
 import type { Provider } from "../types";
 
 export function Login({ onSignedIn }: { onSignedIn: () => void }) {
@@ -14,22 +15,17 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
   );
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const login = useAction(async () => {
+  const login = async () => {
     await api.post("/auth/login", { username, password });
     onSignedIn();
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void login.run();
   };
   const local = providers.data?.local ?? true;
   const sso = providers.data?.providers ?? [];
   return (
     <main className="centered" id="main">
       <h1>Sign in to Stashyard</h1>
-      <Notice kind="error">{login.error}</Notice>
       {local && (
-        <form onSubmit={submit}>
+        <Form onSubmit={login} aria-label="Sign in">
           {providers.data?.ldap && (
             <p className="muted">Use your directory (LDAP) account or a local account.</p>
           )}
@@ -49,11 +45,9 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
             onChange={(e) => setPassword(e.target.value)}
           />
           <div className="actions">
-            <button type="submit" className="primary" disabled={login.busy}>
-              {login.busy ? "Signing in…" : "Sign in"}
-            </button>
+            <Submit busyLabel="Signing in…">Sign in</Submit>
           </div>
-        </form>
+        </Form>
       )}
       {sso.length > 0 && (
         <>

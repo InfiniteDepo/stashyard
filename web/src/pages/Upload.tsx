@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState } from "react";
 import { upload } from "../api";
 import { Await, Field, Notice, Table, TextField } from "../components";
 import { bytes } from "../format";
+import { Form, Submit, type FormErrors } from "../form";
 import { useAsync } from "../hooks";
 import { Link } from "../router";
 import type { Repository } from "../types";
@@ -33,21 +34,24 @@ function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {
   const [folder, setFolder] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
   const update = (i: number, patch: Partial<Item>) =>
     setItems((xs) => xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  // The plan's rules for the folder and the file names (the controls' own checks come first).
+  const validate = (): FormErrors => {
     const files = Array.from(input.current?.files ?? []);
-    if (files.length === 0) return;
-    const bad = [checkFolder(plan, folder), ...files.map((f) => checkFile(plan, f.name))].filter(
-      (m) => m !== null,
-    );
-    setProblem(bad.join(". "));
-    if (bad.length > 0) return;
+    const bad = files.map((f) => checkFile(plan, f.name)).filter((m) => m !== null);
+    const f = checkFolder(plan, folder);
+    return {
+      folder: f ? f + "." : undefined,
+      files: bad.length ? bad.join(". ") + "." : undefined,
+    };
+  };
+
+  const submit = async () => {
+    const files = Array.from(input.current?.files ?? []);
     const queue: Item[] = files.map((file) => ({
       file,
       path: uploadRequest(plan, rp.format, rp.name, folder, file.name).path,
@@ -84,11 +88,11 @@ function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {
     <>
       {rp.kind === "virtual" && <p>Uploads go to {rp.virtual?.defaultDeploy}.</p>}
       {plan.note && <p>{plan.note}</p>}
-      <Notice kind="error">{problem}</Notice>
-      <form onSubmit={(e) => void submit(e)}>
+      <Form onSubmit={submit} validate={validate} aria-label="Upload">
         {plan.kind === "path" && plan.folder && (
           <TextField
             label={plan.folder.label}
+            name="folder"
             hint={plan.folder.hint}
             placeholder={plan.folder.placeholder}
             required={plan.folder.required}
@@ -96,7 +100,7 @@ function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {
             onChange={(e) => setFolder(e.target.value)}
           />
         )}
-        <Field label="Files">
+        <Field label="Files" name="files">
           {(p) => (
             <input
               {...p}
@@ -104,16 +108,15 @@ function UploadForm({ rp, plan }: { rp: Repository; plan: UploadPlan }) {
               type="file"
               multiple
               required
+              data-required-message="Choose at least one file to upload."
               accept={plan.accept.length > 0 ? plan.accept.join(",") : undefined}
             />
           )}
         </Field>
         <div className="actions">
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? "Uploading…" : "Upload"}
-          </button>
+          <Submit busyLabel="Uploading…">Upload</Submit>
         </div>
-      </form>
+      </Form>
       {!busy && items.length > 0 && (
         <Notice kind={failed ? "error" : "success"}>
           {done} of {items.length} uploaded{failed ? `, ${failed} failed` : ""}.

@@ -3,11 +3,12 @@
 // create, disable and delete the users and groups of one OIDC or SAML provider at /scim/v2. Lists the tokens;
 // creates, rotates and deletes them. A new token's secret is shown once.
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, apiPath } from "../api";
 import { Notice, Page, SelectField, TextField, confirmed } from "../components";
 import { DataTable, type Column } from "../DataTable";
 import { relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import type { Provider, SCIMToken } from "../types";
 
@@ -35,11 +36,16 @@ export function SCIM() {
 
   const show = (t: SCIMToken & { secret: string }) =>
     setSecret({ label: `${t.name} (${t.provider})`, secret: t.secret });
-  const create = useAction(async () => {
+  const create = async () => {
     show(await api.post<SCIMToken & { secret: string }>("/scim/tokens", { provider: chosen, name }));
     setName("");
     tokens.reload();
-  });
+  };
+  // A new secret shows at the top of the page: bring it into view, from the form or a row's Rotate button.
+  const secretBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (secret) secretBox.current?.scrollIntoView?.({ block: "start" });
+  }, [secret]);
   const rotate = useAction(async (t: SCIMToken) => {
     show(await api.post<SCIMToken & { secret: string }>(apiPath`/scim/tokens/${t.id}/rotate`));
     tokens.reload();
@@ -49,10 +55,6 @@ export function SCIM() {
     await api.del(apiPath`/scim/tokens/${t.id}`);
     tokens.reload();
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void create.run();
-  };
 
   const columns: Column<SCIMToken>[] = [
     { key: "name", header: "Name", sort: (t) => t.name, cell: (t) => t.name },
@@ -108,20 +110,22 @@ export function SCIM() {
         at <span className="mono">{scimURL(window.location.origin)}</span>, with a token bound to one OIDC or
         SAML provider. Rotating a token creates a new one and keeps the old one working until you delete it.
       </p>
-      <Notice kind="error">{create.error || rotate.error || remove.error}</Notice>
-      {secret && (
-        <Notice kind="success">
-          <p>
-            Copy the secret of <strong>{secret.label}</strong> now: it is not shown again.
-          </p>
-          <pre>
-            <code>{secret.secret}</code>
-          </pre>
-          <button type="button" onClick={() => void navigator.clipboard?.writeText(secret.secret)}>
-            Copy secret
-          </button>
-        </Notice>
-      )}
+      <Notice kind="error">{rotate.error || remove.error}</Notice>
+      <div ref={secretBox}>
+        {secret && (
+          <Notice kind="success">
+            <p>
+              Copy the secret of <strong>{secret.label}</strong> now: it is not shown again.
+            </p>
+            <pre>
+              <code>{secret.secret}</code>
+            </pre>
+            <button type="button" onClick={() => void navigator.clipboard?.writeText(secret.secret)}>
+              Copy secret
+            </button>
+          </Notice>
+        )}
+      </div>
       <DataTable
         caption="SCIM tokens"
         rows={tokens.data}
@@ -139,10 +143,12 @@ export function SCIM() {
           Configure an OIDC or SAML provider (auth.oidc, auth.saml) first: a SCIM token provisions its users.
         </Notice>
       ) : (
-        <form onSubmit={submit}>
+        <Form onSubmit={create} aria-label="Create a SCIM token">
           <div className="grid">
             <SelectField
               label="Provider"
+              name="provider"
+              required
               value={chosen}
               onChange={(e) => setProvider(e.target.value)}
               options={(providers.data ?? []).map((p): [string, string] => [
@@ -158,11 +164,9 @@ export function SCIM() {
             />
           </div>
           <div className="actions">
-            <button type="submit" className="primary" disabled={create.busy || !chosen}>
-              Create token
-            </button>
+            <Submit busyLabel="Creating…">Create token</Submit>
           </div>
-        </form>
+        </Form>
       )}
     </Page>
   );

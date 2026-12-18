@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cleanup rules for a repository: edit, preview (dry run), save, run now, and the run history.
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { StateChip } from "../chips";
 import { Await, Check, Empty, Field, Notice, SelectField, Stat, Table, TextField } from "../components";
 import { bytes, date, list, plural } from "../format";
+import { ActionError, Form, Submit, SubmitStatus } from "../form";
 import { useAction, useAsync } from "../hooks";
 import { Link } from "../router";
 import type { CleanupPolicy, CleanupPreview, CleanupRule, CleanupRun, Repository } from "../types";
@@ -121,6 +122,7 @@ function Criteria({ r, set }: { r: RuleDraft; set: (r: RuleDraft) => void }) {
       <div className="grid">
         <TextField
           label="Uploaded more than"
+          validate="age"
           placeholder="30d"
           hint="Days (30d) or a duration (12h)."
           value={r.olderThan}
@@ -128,6 +130,7 @@ function Criteria({ r, set }: { r: RuleDraft; set: (r: RuleDraft) => void }) {
         />
         <TextField
           label="Not downloaded for"
+          validate="age"
           placeholder="90d"
           value={r.notDownloadedFor}
           onChange={(e) => f("notDownloadedFor", e.target.value)}
@@ -136,12 +139,14 @@ function Criteria({ r, set }: { r: RuleDraft; set: (r: RuleDraft) => void }) {
           label="Keep the newest versions"
           type="number"
           min={0}
+          step={1}
           hint="Per package; files without package coordinates count per folder."
           value={r.keepLatest}
           onChange={(e) => f("keepLatest", e.target.value)}
         />
         <TextField
           label="Keep the total under"
+          validate="size"
           placeholder="10GiB"
           hint="Deletes the least recently used first."
           value={r.maxSize}
@@ -181,20 +186,23 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
   const setRule = (i: number, r: RuleDraft) =>
     edit({ ...d, rules: d.rules.map((x, j) => (j === i ? r : x)) });
 
-  const doPreview = useAction(async () => {
+  // The form's two actions: Preview (a dry run of the policy as edited) and Save policy.
+  const submit = async (action?: string) => {
+    setMessage(undefined);
+    if (action === "save") {
+      await api.put(apiPath`/repositories/${rp.name}`, { ...rp, cleanup: policyOf(d) });
+      setDirty(false);
+      setMessage("Cleanup policy saved.");
+      onSaved();
+      return;
+    }
     setPreview(
       await api.post<CleanupPreview>(
         apiPath`/repositories/${rp.name}/cleanup/preview` + "?limit=500",
         policyOf(d),
       ),
     );
-  });
-  const save = useAction(async () => {
-    await api.put(apiPath`/repositories/${rp.name}`, { ...rp, cleanup: policyOf(d) });
-    setDirty(false);
-    setMessage("Cleanup policy saved.");
-    onSaved();
-  });
+  };
   const run = useAction(async () => {
     const r = await api.post<{ queued: boolean }>(apiPath`/repositories/${rp.name}/cleanup/run`);
     setMessage(
@@ -205,11 +213,6 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
     setPreview(undefined);
     window.setTimeout(runs.reload, 1500);
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void doPreview.run();
-  };
-  const error = doPreview.error || save.error || run.error;
 
   return (
     <>
@@ -218,9 +221,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
         follow the default. Preview shows exactly what a run would delete now.{" "}
         {!me.admin && "Only administrators can change the policy."}
       </p>
-      <Notice kind="error">{error}</Notice>
-      {message && <Notice kind="success">{message}</Notice>}
-      <form onSubmit={submit} aria-label="Cleanup policy">
+      <Form onSubmit={submit} aria-label="Cleanup policy">
         <fieldset>
           <legend>Schedule and trash</legend>
           <Check
@@ -233,12 +234,14 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
             <TextField
               label="At (UTC)"
               placeholder="02:00"
-              pattern="[0-2][0-9]:[0-5][0-9]"
+              pattern="([01][0-9]|2[0-3]):[0-5][0-9]"
+              invalidMessage="At (UTC) must be a time of day such as 02:00."
               value={d.at}
               onChange={(e) => edit({ ...d, at: e.target.value })}
             />
             <TextField
               label="Every"
+              validate="age"
               placeholder="1d"
               hint="At least 1h."
               value={d.every}
@@ -260,6 +263,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
             {d.trash === "on" && (
               <TextField
                 label="Trash retention"
+                validate="age"
                 placeholder="14d"
                 value={d.retention}
                 onChange={(e) => edit({ ...d, retention: e.target.value })}
@@ -356,18 +360,18 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
         </section>
 
         <div className="actions">
-          <button type="submit" disabled={doPreview.busy}>
-            {doPreview.busy ? "Previewing…" : "Preview"}
-          </button>
+          <Submit value="preview" className="" busyLabel="Previewing…">
+            Preview
+          </Submit>
           {me.admin && (
-            <button
-              type="button"
-              className="primary"
-              disabled={save.busy || !dirty}
-              onClick={() => void save.run()}
+            <Submit
+              value="save"
+              showError={false}
+              disabled={!dirty}
+              title={dirty ? undefined : "No changes to save"}
             >
               Save policy
-            </button>
+            </Submit>
           )}
           <button
             type="button"
@@ -378,9 +382,11 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
           >
             Run now
           </button>
+          <SubmitStatus>{message}</SubmitStatus>
         </div>
+        <ActionError>{run.error}</ActionError>
         {dirty && <p className="hint">Unsaved changes: Run now uses the saved policy, so save first.</p>}
-      </form>
+      </Form>
 
       {preview && <PreviewView p={preview} repo={rp.name} />}
 

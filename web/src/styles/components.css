@@ -288,6 +288,59 @@ textarea {
 
 .field-error {
   color: var(--danger);
+  font-weight: var(--fw-medium);
+}
+
+.field-invalid > label {
+  color: var(--danger);
+}
+
+[aria-invalid="true"]:not(:focus-visible) {
+  box-shadow: 0 0 0 1px var(--danger);
+}
+
+/* A form's list of problems after a submit (form.tsx): each links to its field. */
+.error-summary {
+  margin: var(--sp-2) 0 var(--sp-4);
+  padding: 0.6rem 0.9rem;
+  border: 2px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-tint);
+}
+
+/* In a one-line form (.toolbar), the summary takes a line of its own above the fields. */
+.toolbar > .error-summary {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.error-summary-title {
+  margin: 0 0 var(--sp-1);
+  font-weight: var(--fw-semibold);
+}
+
+.error-summary ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.error-summary a {
+  color: var(--danger);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+/* What a submit did, next to its button (form.tsx, SubmitStatus). */
+.submit-status {
+  align-self: center;
+  margin: 0;
+  font-weight: var(--fw-medium);
+}
+
+/* A failed request's message, next to the submit button that sent it. */
+.submit-error {
+  flex-basis: 100%;
+  margin: 0 0 var(--sp-1);
 }
 
 .check {

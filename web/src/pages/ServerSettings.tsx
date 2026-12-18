@@ -2,11 +2,12 @@
 
 // Server-wide settings an admin can change at run time: the global vulnerability policy and the API key policy.
 // Each shows where its value comes from and can be reset to the configuration.
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api, apiPath } from "../api";
 import { Badge, SeverityChip, severities } from "../chips";
 import { Await, Check, Notice, SelectField, TextField, confirmed } from "../components";
 import { date } from "../format";
+import { Form, Submit, SubmitStatus } from "../form";
 import { useAction, useAsync } from "../hooks";
 import type { VulnPolicy } from "../types";
 
@@ -66,12 +67,13 @@ const version = <T,>(s: Setting<T>) => s.updatedAt ?? "config";
 function useSetting<K extends keyof Settings>(key: K, onChange?: () => void) {
   const settings = useAsync(() => api.get<Settings>("/system/settings"), []);
   const [msg, setMsg] = useState<string>();
-  const save = useAction(async (value: Settings[K]["value"]) => {
+  const save = async (value: Settings[K]["value"]) => {
+    setMsg(undefined);
     await api.put(apiPath`/system/settings/${key}`, value);
     setMsg("Saved. Every node applies the new value within moments.");
     settings.reload();
     onChange?.();
-  });
+  };
   const reset = useAction(async () => {
     if (!confirmed("Reset to the value in the configuration file?")) return;
     await api.del(apiPath`/system/settings/${key}`);
@@ -91,9 +93,9 @@ export function TokenPolicyEditor() {
           key={version(d.tokenPolicy)}
           s={d.tokenPolicy}
           msg={msg}
-          error={save.error ?? reset.error}
-          busy={save.busy || reset.busy}
-          onSave={(v) => void save.run(v)}
+          error={reset.error}
+          busy={reset.busy}
+          onSave={save}
           onReset={() => void reset.run()}
         />
       )}
@@ -113,7 +115,7 @@ function TokenPolicyForm({
   msg?: string;
   error?: string;
   busy: boolean;
-  onSave: (v: TokenPolicy) => void;
+  onSave: (v: TokenPolicy) => Promise<void>;
   onReset: () => void;
 }) {
   const fromValue = (v: TokenPolicy) => ({
@@ -122,19 +124,15 @@ function TokenPolicyForm({
     defaultLifetime: days(v.defaultLifetime),
   });
   const [d, setD] = useState(fromValue(s.value));
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    onSave(d);
-  };
   return (
-    <form onSubmit={submit} aria-label="API key policy">
+    <Form onSubmit={() => onSave(d)} aria-label="API key policy">
       <h2>API key policy</h2>
       <Source s={s} onReset={onReset} busy={busy} />
       <Notice kind="error">{error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
       <div className="grid">
         <TextField
           label="Maximum lifetime"
+          validate="age"
           hint={`Durations like 365d or 720h. Groups can raise or lower it for their members. Configured: ${days(s.config.maxLifetime)}.`}
           required
           value={d.maxLifetime}
@@ -142,6 +140,7 @@ function TokenPolicyForm({
         />
         <TextField
           label="Default lifetime"
+          validate="age"
           hint={`When the user does not choose; capped at the maximum. Configured: ${days(s.config.defaultLifetime)}.`}
           required
           value={d.defaultLifetime}
@@ -157,11 +156,10 @@ function TokenPolicyForm({
         Changes apply to keys created or rotated from now on; existing keys keep their expiry.
       </p>
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
-          Save API key policy
-        </button>
+        <Submit disabled={busy}>Save API key policy</Submit>
+        <SubmitStatus>{msg}</SubmitStatus>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -174,9 +172,9 @@ export function VulnPolicyEditor({ onChange }: { onChange?: () => void }) {
           key={version(d.vulnerabilityPolicy)}
           s={d.vulnerabilityPolicy}
           msg={msg}
-          error={save.error ?? reset.error}
-          busy={save.busy || reset.busy}
-          onSave={(v) => void save.run(v)}
+          error={reset.error}
+          busy={reset.busy}
+          onSave={save}
           onReset={() => void reset.run()}
         />
       )}
@@ -232,20 +230,15 @@ function VulnPolicyForm({
   msg?: string;
   error?: string;
   busy: boolean;
-  onSave: (v: VulnPolicy) => void;
+  onSave: (v: VulnPolicy) => Promise<void>;
   onReset: () => void;
 }) {
   const [d, setD] = useState(vulnDraft(s.value));
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    onSave(vulnPolicy(d));
-  };
   return (
-    <form onSubmit={submit} aria-label="Server-wide vulnerability policy">
+    <Form onSubmit={() => onSave(vulnPolicy(d))} aria-label="Server-wide vulnerability policy">
       <h3>Change the server-wide policy</h3>
       <Source s={s} onReset={onReset} busy={busy} />
       <Notice kind="error">{error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
       <div className="grid">
         <SelectField
           label="Mode"
@@ -269,6 +262,7 @@ function VulnPolicyForm({
         />
         <TextField
           label="Minimum package age"
+          validate="duration"
           placeholder="72h"
           hint="Block versions published more recently than this; empty turns the rule off."
           value={d.minAge}
@@ -305,10 +299,9 @@ function VulnPolicyForm({
         />
       </div>
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
-          Save policy
-        </button>
+        <Submit disabled={busy}>Save policy</Submit>
+        <SubmitStatus>{msg}</SubmitStatus>
       </div>
-    </form>
+    </Form>
   );
 }

@@ -385,7 +385,9 @@ test("uploads follow each format: a Helm chart is published, npm points to its c
     .getByLabel("Files")
     .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
   await page.getByRole("button", { name: "Upload", exact: true }).click();
-  await expect(page.getByText("notes.txt is not a .tgz file")).toBeVisible();
+  // Checked before sending: under the file field, which gets focus.
+  await expect(page.getByLabel("Files")).toHaveAccessibleDescription(/notes\.txt is not a \.tgz file/);
+  await expect(page.getByLabel("Files")).toBeFocused();
 
   await page.goto(`/ui/repositories/${npm}/upload`);
   await expect(page.getByText("published with npm publish")).toBeVisible();

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api } from "../api";
 import { useSession } from "../auth";
 import { Await, Stat, TextField } from "../components";
+import { Form, Submit } from "../form";
 import { useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
 import type { Repository, SystemInfo } from "../types";
@@ -14,26 +15,25 @@ export function Home() {
   const repos = useAsync(() => api.get<{ repositories: Repository[] }>("/repositories"), []);
   const info = useAsync(() => api.get<SystemInfo>("/system/info"), []);
   const [q, setQ] = useState("");
-  const search = (e: FormEvent) => {
-    e.preventDefault();
+  const search = () => {
     navigate("/search?q=" + encodeURIComponent(q));
   };
   return (
     <>
       <h1>Welcome, {me.displayName || me.username}</h1>
-      <form role="search" className="toolbar" onSubmit={search}>
+      <Form role="search" className="toolbar" onSubmit={search} summary={false}>
         <TextField
           label="Search artifacts"
           type="search"
           value={q}
           minLength={2}
+          required
+          requiredMessage="Enter at least 2 characters to search for."
           onChange={(e) => setQ(e.target.value)}
           placeholder="name, path or package URL"
         />
-        <button type="submit" className="primary">
-          Search
-        </button>
-      </form>
+        <Submit>Search</Submit>
+      </Form>
       <Await state={repos}>
         {(d) => {
           const by = (k: string) => d.repositories.filter((r) => r.kind === k).length;

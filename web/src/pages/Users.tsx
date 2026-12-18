@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiPath, api } from "../api";
 import { Badge } from "../chips";
 import { Await, Check, Empty, Notice, Page, SelectField, Table, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { date, relative } from "../format";
+import { ActionError, Form, Submit, SubmitStatus } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
 import type { Group, User } from "../types";
@@ -23,16 +24,12 @@ export function Users() {
     kind: "user",
     ownerGroup: "",
   });
-  const create = useAction(async () => {
+  const create = async () => {
     const body: Record<string, unknown> = { ...n };
     if (n.kind === "service") delete body.password;
     else delete body.ownerGroup;
     await api.post("/users", body);
     navigate(`/users/${n.username}`);
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void create.run();
   };
   return (
     <Page title="Users">
@@ -90,8 +87,7 @@ export function Users() {
         ]}
       />
       <h2>Add a user</h2>
-      <form onSubmit={submit}>
-        <Notice kind="error">{create.error}</Notice>
+      <Form onSubmit={create} aria-label="Add a user">
         <div className="grid">
           <SelectField
             label="Account type"
@@ -104,8 +100,10 @@ export function Users() {
           />
           <TextField
             label="Username"
+            name="username"
             required
             autoComplete="off"
+            spellCheck={false}
             value={n.username}
             onChange={(e) => setN({ ...n, username: e.target.value })}
           />
@@ -123,18 +121,22 @@ export function Users() {
           {n.kind === "user" ? (
             <TextField
               label="Initial password"
+              name="password"
               type="password"
               autoComplete="new-password"
-              hint="Leave empty for single sign-on only."
+              minLength={12}
+              hint="At least 12 characters. Leave empty for single sign-on only."
               value={n.password}
               onChange={(e) => setN({ ...n, password: e.target.value })}
             />
           ) : (
             <SelectField
               label="Owner group"
+              name="ownerGroup"
               hint="Members of this group manage the account's API keys."
               value={n.ownerGroup}
               required
+              requiredMessage="Owner group is required for a service account: its members manage the account's API keys."
               onChange={(e) => setN({ ...n, ownerGroup: e.target.value })}
               options={[["", "Choose a group…"], ...(groups.data?.groups ?? []).map((g) => g.name)]}
             />
@@ -148,11 +150,9 @@ export function Users() {
           />
         )}
         <div className="actions">
-          <button type="submit" className="primary" disabled={create.busy}>
-            Add user
-          </button>
+          <Submit busyLabel="Adding…">Add user</Submit>
         </div>
-      </form>
+      </Form>
     </Page>
   );
 }
@@ -178,9 +178,11 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
   const [admin, setAdmin] = useState(u.admin);
   const [disabled, setDisabled] = useState(u.disabled);
   const [password, setPassword] = useState("");
-  const [msg, setMsg] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  const [pwSet, setPwSet] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const save = useAction(async () => {
+  const save = async () => {
+    setSaved(false);
     const r = await api.patch<User & { warnings?: string[] }>(apiPath`/users/${u.username}`, {
       displayName,
       email,
@@ -189,22 +191,21 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
     });
     setWarnings(r.warnings ?? []);
     setDisabled(r.disabled);
-    setMsg("Saved.");
+    setSaved(true);
     reload();
-  });
-  const setPw = useAction(async () => {
+  };
+  const setPw = async () => {
+    setPwSet(false);
     await api.put(apiPath`/users/${u.username}/password`, { password });
     setPassword("");
-    setMsg("Password set.");
-  });
+    setPwSet(true);
+  };
   const remove = useAction(async () => {
     await api.del(apiPath`/users/${u.username}`);
     navigate("/users");
   });
   return (
     <Page title={u.username}>
-      <Notice kind="error">{save.error || setPw.error || remove.error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
       {warnings.map((w) => (
         <Notice key={w}>{w}</Notice>
       ))}
@@ -231,12 +232,7 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
           : "none"}
         .
       </p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save.run();
-        }}
-      >
+      <Form onSubmit={save} aria-label={`Edit ${u.username}`}>
         <div className="grid">
           <TextField
             label="Display name"
@@ -253,33 +249,31 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
           onChange={(e) => setDisabled(e.target.checked)}
         />
         <div className="actions">
-          <button type="submit" className="primary" disabled={save.busy}>
-            Save
-          </button>
+          <Submit>Save</Submit>
+          <SubmitStatus>{saved && "Saved."}</SubmitStatus>
         </div>
-      </form>
+      </Form>
       {u.source === "local" && u.kind !== "service" && (
         <>
           <h2>Set password</h2>
-          <form
-            className="toolbar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void setPw.run();
-            }}
-          >
+          <Form className="toolbar" onSubmit={setPw} aria-label="Set password">
             <TextField
               label="New password"
               type="password"
               autoComplete="new-password"
               required
+              minLength={12}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPwSet(false);
+                setPassword(e.target.value);
+              }}
             />
-            <button type="submit" disabled={setPw.busy}>
+            <Submit className="" busyLabel="Setting…">
               Set password
-            </button>
-          </form>
+            </Submit>
+            <SubmitStatus>{pwSet && "Password set."}</SubmitStatus>
+          </Form>
         </>
       )}
       <h2>Effective permissions</h2>
@@ -318,6 +312,7 @@ function UserView({ u, perms, reload }: { u: User; perms?: PermissionView; reloa
       >
         Delete {u.username}
       </button>
+      <ActionError>{remove.error}</ActionError>
     </Page>
   );
 }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Create a repository, or edit one (the repository's Settings tab). Cleanup has its own tab.
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiPath, api } from "../api";
-import { Await, Check, Field, Notice, Page, SelectField, TextField } from "../components";
+import { Await, Check, Field, Page, SelectField, TextField } from "../components";
 import { list } from "../format";
 import { distributionOf, hasFeature } from "../formatFeatures";
-import { useAction, useAsync, useTitle } from "../hooks";
+import { Form, Submit, SubmitStatus } from "../form";
+import { useAsync, useTitle } from "../hooks";
 import { navigate } from "../router";
 import type {
   CloudAuth,
@@ -285,7 +286,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
     setSaved(false);
     setD((x) => ({ ...x, [k]: v }));
   };
-  const save = useAction(async () => {
+  const save = async () => {
     const body = repositoryOf(d, existing);
     if (existing) {
       await api.put(apiPath`/repositories/${existing.name}`, body);
@@ -295,10 +296,6 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
       await api.post("/repositories", body);
       navigate(`/repositories/${body.name}`);
     }
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void save.run();
   };
   const setTarget = (i: number, patch: Partial<ExportDraft>) =>
     set(
@@ -311,16 +308,18 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
   );
 
   const form = (
-    <form onSubmit={submit} noValidate={false}>
-      <Notice kind="error">{save.error}</Notice>
-      {saved && <Notice kind="success">Saved.</Notice>}
+    <Form onSubmit={save} aria-label={existing ? "Repository settings" : "Create repository"}>
       <fieldset>
         <legend>Repository</legend>
         <div className="grid">
           <TextField
             label="Name"
+            name="name"
             required
+            autoComplete="off"
+            spellCheck={false}
             pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+            invalidMessage="Name must start with a lower-case letter or digit and have only lower-case letters, digits, '.', '_' and '-', up to 64."
             hint="Lower-case letters, digits, '.', '_' and '-'. Cannot be changed later."
             value={d.name}
             disabled={!!existing}
@@ -377,8 +376,10 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           />
           <TextField
             label="Maximum upload size in bytes"
+            name="local.maxUploadSize"
             type="number"
             min={0}
+            step={1}
             hint="Empty means no limit."
             value={d.maxUploadSize}
             onChange={(e) => set("maxUploadSize", e.target.value)}
@@ -447,8 +448,13 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           <legend>Upstream</legend>
           <TextField
             label="Upstream URL"
+            name="remote.url"
             type="url"
             required
+            requiredMessage="Upstream URL is required for a remote repository."
+            validate="http-url"
+            autoComplete="off"
+            spellCheck={false}
             placeholder="https://registry.example.org/files/"
             value={d.url}
             onChange={(e) => set("url", e.target.value)}
@@ -488,6 +494,8 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           <div className="grid">
             <TextField
               label="Metadata cache time"
+              name="remote.metadataTTL"
+              validate="duration"
               placeholder="10m0s"
               hint="A duration such as 10m or 1h."
               value={d.metadataTTL}
@@ -495,12 +503,16 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
             />
             <TextField
               label="Upstream timeout"
+              name="remote.timeout"
+              validate="duration"
               placeholder="30s"
               value={d.timeout}
               onChange={(e) => set("timeout", e.target.value)}
             />
             <TextField
               label="Rate-limit wait"
+              name="remote.rateLimitWait"
+              validate="duration"
               placeholder="2m0s"
               hint="How long to keep retrying an upstream that answers 429 or 503 before clients get a 503 with Retry-After. Empty: the server's default."
               value={d.rateLimitWait}
@@ -626,6 +638,7 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           {candidates.some((c) => !d.members.includes(c.name)) && (
             <SelectField
               label="Add a member"
+              name="virtual.members"
               value=""
               onChange={(e) => e.target.value && set("members", [...d.members, e.target.value])}
               options={[
@@ -686,6 +699,8 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
           />
           <TextField
             label="Minimum package age"
+            name="vulnerabilities.minAge"
+            validate="duration"
             placeholder="72h"
             hint="Block versions published more recently than this."
             value={d.vulnMinAge}
@@ -732,11 +747,12 @@ export function RepositoryForm({ existing, onSaved }: { existing?: Repository; o
         </div>
       </fieldset>
       <div className="actions">
-        <button type="submit" className="primary" disabled={save.busy}>
+        <Submit busyLabel={existing ? "Saving…" : "Creating…"}>
           {existing ? "Save settings" : "Create repository"}
-        </button>
+        </Submit>
+        <SubmitStatus>{saved && "Saved."}</SubmitStatus>
       </div>
-    </form>
+    </Form>
   );
   return existing ? form : <Page title="Create repository">{form}</Page>;
 }
@@ -781,6 +797,7 @@ function OverwriteRules({
             <li key={i} className="toolbar">
               <TextField
                 label={`Pattern of ${label}`}
+                name={`local.overwriteRules[${i}].pattern`}
                 required
                 placeholder={example}
                 value={r.pattern}
