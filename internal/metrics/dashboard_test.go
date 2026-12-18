@@ -45,3 +45,29 @@ func TestDashboardUsesExportedMetrics(t *testing.T) {
 		}
 	}
 }
+
+// TestDashboardUsesRecordedRules: every recording rule (stashyard:...) the dashboard queries is recorded in the SLO
+// rule file.
+func TestDashboardUsesRecordedRules(t *testing.T) {
+	dash, err := os.ReadFile("../../deploy/grafana/stashyard-dashboard.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := os.ReadFile("../../deploy/helm/stashyard/files/stashyard-slo-rules.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*- record: (\S+)$`).FindAllStringSubmatch(string(rules), -1) {
+		recorded[m[1]] = true
+	}
+	used := regexp.MustCompile(`stashyard:[a-z_]+:[a-z_0-9]+`).FindAllString(string(dash), -1)
+	if len(used) == 0 {
+		t.Fatal("the dashboard queries no recording rules")
+	}
+	for _, name := range used {
+		if !recorded[name] {
+			t.Errorf("dashboard queries %s, which the SLO rules do not record", name)
+		}
+	}
+}

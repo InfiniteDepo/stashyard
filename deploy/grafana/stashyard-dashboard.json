@@ -2,7 +2,7 @@
   "__inputs": [],
   "title": "Stashyard",
   "uid": "stashyard",
-  "description": "Requests, cache, upstreams, vulnerability gate, storage, jobs and runtime of a Stashyard cluster.",
+  "description": "SLOs, requests, cache, upstreams, vulnerability gate, storage, jobs and runtime of a Stashyard cluster.",
   "tags": [
     "stashyard"
   ],
@@ -550,6 +550,244 @@
     },
     {
       "type": "row",
+      "title": "SLOs",
+      "id": 45,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Availability error budget left (30 d)",
+      "id": 46,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Share of the 30-day error budget (99.9% of requests without a 5xx) not yet spent: 1 - the average hourly error ratio over 30 days / 0.001. Averaged over time rather than requests, so quiet hours count as much as busy ones. Below 0 the SLO is missed. From the SLO recording rules (deploy/helm/stashyard/files/stashyard-slo-rules.yaml), which cover the whole install: the node and format filters do not apply.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "1 - avg_over_time(stashyard:slo_availability_errors:ratio_rate1h[30d]) / 0.001",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0
+              },
+              {
+                "color": "green",
+                "value": 0.25
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Read latency error budget left (30 d)",
+      "id": 47,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Share of the 30-day error budget (99% of package reads within 1 s) not yet spent: 1 - the average hourly error ratio over 30 days / 0.01. Averaged over time rather than requests, so quiet hours count as much as busy ones. Below 0 the SLO is missed. From the SLO recording rules (deploy/helm/stashyard/files/stashyard-slo-rules.yaml), which cover the whole install: the node and format filters do not apply.",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "1 - avg_over_time(stashyard:slo_read_latency_errors:ratio_rate1h[30d]) / 0.01",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0
+              },
+              {
+                "color": "green",
+                "value": 0.25
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "SLO burn rate (1h, 6h)",
+      "id": 48,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "How fast each SLO spends its error budget: the error ratio / the budget. 1 spends it in exactly 30 days. The page alerts fire above 14.4 (1h and 5m), the ticket alerts above 6 (6h and 30m). From the SLO recording rules (deploy/helm/stashyard/files/stashyard-slo-rules.yaml), which cover the whole install: the node and format filters do not apply.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "stashyard:slo_availability_errors:ratio_rate1h / 0.001",
+          "legendFormat": "availability 1h",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "stashyard:slo_availability_errors:ratio_rate6h / 0.001",
+          "legendFormat": "availability 6h",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "stashyard:slo_read_latency_errors:ratio_rate1h / 0.01",
+          "legendFormat": "read latency 1h",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "stashyard:slo_read_latency_errors:ratio_rate6h / 0.01",
+          "legendFormat": "read latency 6h",
+          "refId": "D"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 6
+              },
+              {
+                "color": "red",
+                "value": 14.4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
       "title": "Requests",
       "id": 10,
       "collapsed": false,
@@ -557,7 +795,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 9
+        "y": 18
       },
       "panels": []
     },
@@ -574,7 +812,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 10
+        "y": 19
       },
       "targets": [
         {
@@ -625,7 +863,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 10
+        "y": 19
       },
       "targets": [
         {
@@ -676,7 +914,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 10
+        "y": 19
       },
       "targets": [
         {
@@ -727,7 +965,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 18
+        "y": 27
       },
       "targets": [
         {
@@ -778,7 +1016,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 18
+        "y": 27
       },
       "targets": [
         {
@@ -838,7 +1076,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 18
+        "y": 27
       },
       "targets": [
         {
@@ -889,7 +1127,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 26
+        "y": 35
       },
       "targets": [
         {
@@ -940,7 +1178,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 26
+        "y": 35
       },
       "targets": [
         {
@@ -991,7 +1229,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 26
+        "y": 35
       },
       "targets": [
         {
@@ -1038,7 +1276,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 43
       },
       "panels": []
     },
@@ -1055,7 +1293,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 35
+        "y": 44
       },
       "targets": [
         {
@@ -1106,7 +1344,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 35
+        "y": 44
       },
       "targets": [
         {
@@ -1157,7 +1395,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 35
+        "y": 44
       },
       "targets": [
         {
@@ -1208,7 +1446,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 43
+        "y": 52
       },
       "targets": [
         {
@@ -1259,7 +1497,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 43
+        "y": 52
       },
       "targets": [
         {
@@ -1310,7 +1548,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 43
+        "y": 52
       },
       "targets": [
         {
@@ -1357,7 +1595,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 51
+        "y": 60
       },
       "panels": []
     },
@@ -1374,7 +1612,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 52
+        "y": 61
       },
       "targets": [
         {
@@ -1425,7 +1663,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 52
+        "y": 61
       },
       "targets": [
         {
@@ -1476,7 +1714,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 52
+        "y": 61
       },
       "targets": [
         {
@@ -1532,7 +1770,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 69
       },
       "panels": []
     },
@@ -1549,7 +1787,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1618,7 +1856,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1669,7 +1907,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 61
+        "y": 70
       },
       "targets": [
         {
@@ -1720,7 +1958,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 69
+        "y": 78
       },
       "targets": [
         {
@@ -1771,7 +2009,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 69
+        "y": 78
       },
       "targets": [
         {
@@ -1822,7 +2060,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 69
+        "y": 78
       },
       "targets": [
         {
@@ -1869,7 +2107,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 77
+        "y": 86
       },
       "panels": []
     },
@@ -1886,7 +2124,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 78
+        "y": 87
       },
       "targets": [
         {
@@ -1946,7 +2184,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 78
+        "y": 87
       },
       "targets": [
         {
@@ -1997,7 +2235,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 78
+        "y": 87
       },
       "targets": [
         {
@@ -2048,7 +2286,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 86
+        "y": 95
       },
       "targets": [
         {
@@ -2108,7 +2346,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 86
+        "y": 95
       },
       "targets": [
         {
@@ -2159,7 +2397,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 86
+        "y": 95
       },
       "targets": [
         {
