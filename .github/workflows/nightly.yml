@@ -157,12 +157,15 @@ jobs:
           STASHYARD_PERF: "1"
           STASHYARD_PERF_REQUESTS: "300"
           STASHYARD_PERF_BLOB_MB: "4096"
+          # TestPerfServerPaths: listings and searches on the full 1M-artifact fixture (test/perf/seed.sql).
+          STASHYARD_PERF_FILES: "1000000"
+          STASHYARD_PERF_PATH_REQUESTS: "50"
       - name: Benchmarks
         run: go test -run '^$' -bench BenchmarkHotPaths -benchtime 2s -count 10 ./internal/app/ | tee bench.txt
       - name: Summary
         if: always()
         run: |
-          { echo '```'; grep -h 'perf_test.go' perf.txt || true; echo; grep -h '^Benchmark' bench.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; grep -hE 'perf(_paths)?_test.go' perf.txt || true; echo; grep -h '^Benchmark' bench.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()
         with:

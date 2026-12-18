@@ -441,12 +441,26 @@ func (h *Handler) checksums(ctx context.Context, digest string) (checksums, erro
 }
 
 // fileURL is the absolute URL of a file under the prefix, below api (e.g. "api/storage/") or not.
+// Each segment of path is escaped on its own, into one buffer: a search answers with up to 10,000 of these.
 func (h *Handler) fileURL(api, key, path string) string {
-	segs := strings.Split(path, "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
+	var b strings.Builder
+	k := url.PathEscape(key)
+	b.Grow(len(h.opts.PublicURL) + len(Prefix) + len(api) + len(k) + len(path) + 2)
+	b.WriteString(h.opts.PublicURL)
+	b.WriteString(Prefix)
+	b.WriteByte('/')
+	b.WriteString(api)
+	b.WriteString(k)
+	b.WriteByte('/')
+	for {
+		seg, rest, more := strings.Cut(path, "/")
+		b.WriteString(url.PathEscape(seg))
+		if !more {
+			return b.String()
+		}
+		b.WriteByte('/')
+		path = rest
 	}
-	return h.opts.PublicURL + Prefix + "/" + api + url.PathEscape(key) + "/" + strings.Join(segs, "/")
 }
 
 // checksumHeaders reads the checksums a deploy supplies: X-Checksum-Sha1, -Md5 and -Sha256, and X-Checksum, whose

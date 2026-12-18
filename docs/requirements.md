@@ -258,6 +258,21 @@ Configuring access:
 - p99 metadata request on a cache hit < 50 ms on a small node.
 - Handles 100+ concurrent clients pulling images per node with 2 vCPU / 4 GB RAM.
 - Uploads of multi-GB layers work (chunked, resumable).
+- Upload overhead for a file up to 1 MiB: p99 < 100 ms on a 2-CPU node for a generic PUT, an npm publish, a Maven
+  deploy, an OCI blob and an OCI manifest (`TestPerfServerPaths/uploads`; measured p99 35, 57, 37, 13 and 36 ms).
+- Folder listing and storage info (portal tree, `/artifactory/api/storage` folder info, `?list`, file info): p99
+  < 100 ms for a 1,000-file folder in a 1M-file repository (`TestPerfServerPaths/listings`; measured p99 6.8,
+  6.3, 14.0 and 0.6 ms).
+- Search (the portal search; the quick searches by name, property, checksum and GAVC): p99 < 300 ms on 1M
+  artifacts, also for names matching every file (`*`, `*.bin`) in AQL and the artifact search
+  (`TestPerfServerPaths/searches`; measured p99 13.7, 25.6, 3.9, 4.1 and 4.5 ms; broad names 13–39 ms).
+- Artifactory-compatible ping, repository list, and file GET and HEAD: within the 50 ms cache-hit p99
+  (`TestPerfServerPaths/artifactory_cache_hits`; measured p99 0.34, 0.28, 0.88 and 0.29 ms).
+- A repository the caller may not read answers like a missing one, in the same time within noise (ADR 0020):
+  the median of paired differences is at most 10 µs or a twentieth of the answer
+  (`TestPerfServerPaths/hidden_equals_missing`; measured 0 µs).
+- Measured values are from the 1M-file run; pull requests run the same checks on 100,000 files, the nightly run on
+  1M. How each target is measured: docs/performance.md.
 - Known gap: an npm remote's cached packument is re-parsed per request (docs/formats/npm.md).
 
 ## 13. Testing and CI (GitHub Actions)

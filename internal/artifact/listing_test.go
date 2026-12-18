@@ -56,7 +56,7 @@ func TestFilesAndChildren(t *testing.T) {
 	}
 	hidden := []string{"_m", "x%"}
 
-	files, err := s.Files(ctx, repoID, "", hidden, "", 100)
+	files, err := s.Files(ctx, repoID, "", hidden, "", 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +73,12 @@ func TestFilesAndChildren(t *testing.T) {
 	if f := files[1]; len(f.SHA1) != 40 || f.HasProperties {
 		t.Errorf("a/one.txt = %+v", f)
 	}
-	page, err := s.Files(ctx, repoID, "a/", hidden, "a/b/two.txt", 1)
+	page, err := s.Files(ctx, repoID, "a/", hidden, "a/b/two.txt", 1, true)
 	if err != nil || len(page) != 1 || page[0].Path != "a/one.txt" {
 		t.Errorf("Files after a/b/two.txt = %+v, %v", page, err)
 	}
 
-	children, err := s.Children(ctx, repoID, "", hidden, 100)
+	children, err := s.Children(ctx, repoID, "", hidden, 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,15 +98,15 @@ func TestFilesAndChildren(t *testing.T) {
 	if c := children[0]; c.Size != 0 || c.SHA1 != "" || c.HasProperties || c.CreatedAt.After(c.UpdatedAt) {
 		t.Errorf("a = %+v", c)
 	}
-	children, err = s.Children(ctx, repoID, "a/", hidden, 100)
+	children, err = s.Children(ctx, repoID, "a/", hidden, 100, true)
 	if err != nil || len(children) != 2 || children[0].Name != "b" || children[1].Name != "one.txt" ||
 		len(children[1].SHA1) != 40 {
 		t.Errorf("Children of a/ = %+v, %v", children, err)
 	}
-	if children, err := s.Children(ctx, repoID, "_m/", hidden, 100); err != nil || len(children) != 0 {
+	if children, err := s.Children(ctx, repoID, "_m/", hidden, 100, true); err != nil || len(children) != 0 {
 		t.Errorf("a hidden folder's children = %+v, %v", children, err)
 	}
-	if children, err := s.Children(ctx, repoID, "", hidden, 1); err != nil || len(children) != 1 {
+	if children, err := s.Children(ctx, repoID, "", hidden, 1, true); err != nil || len(children) != 1 {
 		t.Errorf("limit 1 = %+v, %v", children, err)
 	}
 }
@@ -132,10 +132,48 @@ func TestReadOnly(t *testing.T) {
 		t.Errorf("a slow statement: %v, want ErrTooExpensive", err)
 	}
 	if err := s.ReadOnly(ctx, time.Second, func(st *Store) error {
-		_, err := st.Files(ctx, 1, "", nil, "", 10)
+		_, err := st.Files(ctx, 1, "", nil, "", 10, true)
 		return err
 	}); err != nil {
 		t.Errorf("a quick query: %v", err)
+	}
+}
+
+// TestSearchPlans: ReadOnlySearch plans each statement for its arguments, also in a statement prepared and run many times,
+// and keeps ReadOnly's timeout and read-only transaction; ReadOnly leaves planning to the server's setting.
+func TestSearchPlans(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	d, _ := fs.New(t.TempDir())
+	s := NewStore(pool, blob.NewStore(pool, d), slog.New(slog.DiscardHandler))
+	show := func(st *Store, name string) string {
+		var v string
+		if err := st.q.QueryRow(ctx, "SELECT current_setting($1)", name).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if err := s.ReadOnlySearch(ctx, 1500*time.Millisecond, func(st *Store) error {
+		if m := show(st, "plan_cache_mode"); m != "force_custom_plan" {
+			t.Errorf("plan_cache_mode in ReadOnlySearch = %s", m)
+		}
+		if v := show(st, "statement_timeout"); v != "1500ms" {
+			t.Errorf("statement_timeout in ReadOnlySearch = %s", v)
+		}
+		if v := show(st, "transaction_read_only"); v != "on" {
+			t.Errorf("transaction_read_only in ReadOnlySearch = %s", v)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReadOnly(ctx, time.Second, func(st *Store) error {
+		if m := show(st, "plan_cache_mode"); m != "auto" {
+			t.Errorf("plan_cache_mode in ReadOnly = %s, want the default", m)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -216,7 +254,7 @@ func TestFilesRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := func(prefix string) string {
-		files, err := s.Files(ctx, repoID, prefix, nil, "", 100)
+		files, err := s.Files(ctx, repoID, prefix, nil, "", 100, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,17 +270,41 @@ func TestFilesRange(t *testing.T) {
 	if got := paths("é/"); got != "é/yes" {
 		t.Errorf("files under é/ = %q", got)
 	}
-	children, err := s.Children(ctx, repoID, "a/", nil, 100)
+	children, err := s.Children(ctx, repoID, "a/", nil, 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(children) != 3 || children[0].Name != "b" || children[1].Name != "one" || children[2].Name != "é" {
 		t.Errorf("children of a/ = %+v", children)
 	}
+	// Without detail, the same names and times, with no checksum or properties: no lookup per file.
+	brief, err := s.Children(ctx, repoID, "a/", nil, 100, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range brief {
+		d := children[i]
+		if c.Name != d.Name || c.Folder != d.Folder || !c.CreatedAt.Equal(d.CreatedAt) || !c.UpdatedAt.Equal(d.UpdatedAt) ||
+			c.Size != d.Size || c.SHA1 != "" || c.SHA256 != "" || c.HasProperties {
+			t.Errorf("brief child %d = %+v, with detail %+v", i, c, d)
+		}
+	}
+	if len(brief) != len(children) || children[1].SHA256 == "" {
+		t.Errorf("children of a/: %+v brief, %+v with detail", brief, children)
+	}
+	for name, q := range map[string]func() (string, []any){
+		"Files without properties": func() (string, []any) { return filesQuery(repoID, "a/", nil, "", 1000, false) },
+		"Children without detail":  func() (string, []any) { return childrenQuery(repoID, "a/", nil, 1000, false) },
+	} {
+		sql, _ := q()
+		if strings.Contains(sql, "artifact_properties") || name == "Children without detail" && strings.Contains(sql, "blobs") {
+			t.Errorf("%s reads more than it needs: %s", name, sql)
+		}
+	}
 
 	for name, q := range map[string]func() (string, []any){
-		"Files":    func() (string, []any) { return filesQuery(repoID, "a/", []string{"_m"}, "", 1000) },
-		"Children": func() (string, []any) { return childrenQuery(repoID, "a/", []string{"_m"}, 1000) },
+		"Files":    func() (string, []any) { return filesQuery(repoID, "a/", []string{"_m"}, "", 1000, true) },
+		"Children": func() (string, []any) { return childrenQuery(repoID, "a/", []string{"_m"}, 1000, true) },
 	} {
 		sql, args := q()
 		rows, err := pool.Query(ctx, "EXPLAIN "+sql, args...)

@@ -43,9 +43,6 @@ const maxListDepth = 32
 // listingTimeout bounds each statement of a listing or folder info.
 const listingTimeout = 10 * time.Second
 
-// listPage is how many files a listing reads per query.
-const listPage = 1000
-
 // Bounds of a properties query string (ADR 0020, "Bodies and paths").
 const (
 	maxPropertyQuery = 64 << 10
@@ -459,7 +456,7 @@ func (h *Handler) info(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	var children []artifact.ChildEntry
 	err = h.opts.Services.Artifacts.ReadOnly(ctx, listingTimeout, func(st *artifact.Store) error {
 		var err error
-		children, err = h.children(ctx, st, p, rp, prefixOf(s.path))
+		children, err = h.children(ctx, st, p, rp, prefixOf(s.path), false)
 		return err
 	})
 	if err != nil {
@@ -515,15 +512,17 @@ func (h *Handler) tooMany() error {
 // tooMany). A caller who may read the whole repository gets them from one grouping query; one whose grants are
 // limited to some paths gets them from the files under prefix, read and checked one by one: at most ListingMax+1
 // files are read, whether the caller may read them or not, so the work and the refusal are bounded alike.
+// Without detail a file's checksums and properties are left out (artifact.Store.Children), as folder info shows only
+// names.
 func (h *Handler) children(ctx context.Context, st *artifact.Store, p *auth.Principal, rp *repo.Repository,
-	prefix string) ([]artifact.ChildEntry, error) {
+	prefix string, detail bool) ([]artifact.ChildEntry, error) {
 	hidden := format.HiddenFolders(rp.Format)
 	everywhere, err := h.everywhere(ctx, p, rp)
 	if err != nil {
 		return nil, err
 	}
 	if everywhere {
-		out, err := st.Children(ctx, rp.ID, prefix, hidden, h.opts.ListingMax+1)
+		out, err := st.Children(ctx, rp.ID, prefix, hidden, h.opts.ListingMax+1, detail)
 		if err != nil {
 			return nil, err
 		}
@@ -532,7 +531,7 @@ func (h *Handler) children(ctx context.Context, st *artifact.Store, p *auth.Prin
 		}
 		return out, nil
 	}
-	files, err := h.files(ctx, st, p, rp, prefix)
+	files, err := h.files(ctx, st, p, rp, prefix, detail)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +596,7 @@ func (h *Handler) everywhere(ctx context.Context, p *auth.Principal, rp *repo.Re
 // hidden from the caller must not show that it exists by being too large to list). The root of a repository the
 // caller may read always exists, so there it stays tooMany.
 func (h *Handler) files(ctx context.Context, st *artifact.Store, p *auth.Principal, rp *repo.Repository,
-	prefix string) ([]artifact.FileEntry, error) {
+	prefix string, props bool) ([]artifact.FileEntry, error) {
 	hidden := format.HiddenFolders(rp.Format)
 	everywhere, err := h.everywhere(ctx, p, rp)
 	if err != nil {
@@ -606,8 +605,10 @@ func (h *Handler) files(ctx context.Context, st *artifact.Store, p *auth.Princip
 	var out []artifact.FileEntry
 	after, scanned := "", 0
 	for {
-		limit := min(listPage, h.opts.ListingMax+1-scanned)
-		page, err := st.Files(ctx, rp.ID, prefix, hidden, after, limit)
+		// One statement: the files read are bounded by ListingMax+1 in any case, and those kept are held until the
+		// answer, so smaller pages would only add statements (and one more, empty, for a folder of a page's size).
+		limit := h.opts.ListingMax + 1 - scanned
+		page, err := st.Files(ctx, rp.ID, prefix, hidden, after, limit, props)
 		if err != nil {
 			return nil, err
 		}
@@ -676,11 +677,11 @@ func (h *Handler) listing(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	err = h.opts.Services.Artifacts.ReadOnly(ctx, listingTimeout, func(st *artifact.Store) error {
 		var err error
 		if !s.deep {
-			children, err = h.children(ctx, st, p, rp, prefix)
+			children, err = h.children(ctx, st, p, rp, prefix, true)
 			found = len(children) > 0
 			return err
 		}
-		files, err := h.files(ctx, st, p, rp, prefix)
+		files, err := h.files(ctx, st, p, rp, prefix, s.mdTimestamps)
 		if err != nil {
 			return err
 		}
@@ -739,8 +740,8 @@ func (h *Handler) deepEntries(s *storageRequest, prefix string, files []artifact
 		depth = maxListDepth
 	}
 	folders := map[string]*artifact.ChildEntry{}
-	var entries []listEntry
-	var all []artifact.ChildEntry
+	entries := make([]listEntry, 0, len(files))
+	all := make([]artifact.ChildEntry, 0, len(files))
 	for _, f := range files {
 		rel := f.Path[len(prefix):]
 		segs := strings.Split(rel, "/")

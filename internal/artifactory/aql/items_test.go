@@ -171,6 +171,62 @@ func TestItems(t *testing.T) {
 	}
 }
 
+// TestItemsBrief: a brief query finds the same files, in the same pages, with only their ID, repository and path;
+// and without a criterion on the blob, PostgreSQL leaves the join to blobs out of it.
+func TestItemsBrief(t *testing.T) {
+	ctx := context.Background()
+	w := newItemsWorld(t)
+	w.add(t, w.r, 10, "a/one.bin", "a/b/two.bin", "c/three.txt")
+	for _, query := range []string{`items.find({"name":{"$match":"*.bin"}})`, `items.find({"actual_sha1":{"$ne":""}})`} {
+		q, err := aql.Parse(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cond, args := aql.Compile(q, 3, "$1")
+		var got [2][]string
+		for i, brief := range []bool{false, true} {
+			iq := artifact.ItemQuery{Repos: []int64{w.r}, Cond: cond, Args: args, Limit: 1, Brief: brief}
+			for {
+				items, err := w.store.Items(ctx, iq)
+				if err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+				for _, it := range items {
+					if it.ID == 0 || it.RepositoryID != w.r || brief && (it.Size != 0 || it.Digest != "" || it.SHA1 != "") ||
+						!brief && (it.Size == 0 || it.Digest == "") {
+						t.Errorf("%s, brief %v: %+v", query, brief, it)
+					}
+					got[i] = append(got[i], it.Path)
+				}
+				if len(items) < iq.Limit {
+					break
+				}
+				iq.After = items[len(items)-1].Key
+			}
+		}
+		if strings.Join(got[0], " ") != strings.Join(got[1], " ") || len(got[0]) == 0 {
+			t.Errorf("%s: %v in full, %v brief", query, got[0], got[1])
+		}
+	}
+	q, _ := aql.Parse(`items.find({"name":{"$match":"*.bin"}})`)
+	cond, args := aql.Compile(q, 3, "$1")
+	sql, all := artifact.ItemQuery{Repos: []int64{w.r}, Cond: cond, Args: args, Limit: 10, Brief: true}.SQL()
+	rows, err := w.pool.Query(ctx, "EXPLAIN "+sql, all...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(l, "blobs") {
+			t.Errorf("a brief query by name reads blobs: %s", l)
+		}
+	}
+}
+
 // TestItemsUseTheIndex: the CLI's queries read the range of the folder they name from artifacts_repository_path_c
 // (migration 0022), not the whole table.
 func TestItemsUseTheIndex(t *testing.T) {
