@@ -8,7 +8,7 @@ import { StateChip } from "../chips";
 import { Await, Check, Empty, Field, Notice, SelectField, Stat, Table, TextField } from "../components";
 import { bytes, date, list, plural } from "../format";
 import { ActionError, Form, Submit, SubmitStatus } from "../form";
-import { useAction, useAsync } from "../hooks";
+import { useAction, useAsync, useTimeout } from "../hooks";
 import { Link } from "../router";
 import type { CleanupPolicy, CleanupPreview, CleanupRule, CleanupRun, Repository } from "../types";
 
@@ -174,6 +174,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
   const [dirty, setDirty] = useState(false);
   const [preview, setPreview] = useState<CleanupPreview>();
   const [message, setMessage] = useState<string>();
+  const later = useTimeout();
   const runs = useAsync(
     () => api.get<{ runs: CleanupRun[] }>(apiPath`/repositories/${rp.name}/cleanup/runs`),
     [rp.name],
@@ -211,7 +212,7 @@ export function CleanupTab({ rp, onSaved }: { rp: Repository; onSaved: () => voi
         : "A run is already queued.",
     );
     setPreview(undefined);
-    window.setTimeout(runs.reload, 1500);
+    later(runs.reload, 1500);
   });
 
   return (
