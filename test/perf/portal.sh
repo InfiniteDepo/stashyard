@@ -3,7 +3,8 @@
 #
 # The portal's performance budget (docs/performance.md, "Portal"): starts a node with the portal built in on the
 # 100,000-file fixture of TestPerfServerPaths (test/perf/seed.sql), then loads its main pages in Playwright's
-# Chromium, each cold and many times, and fails when a page's p95 is over its bound (web/perf/budget.json).
+# Chromium, each cold and many times, and fails when a page's p95 is over its bound (web/perf/budget.json), or,
+# with PORTAL_PERF_BASE_BIN, slower than the target branch's measured alongside (web/perf/compare.ts).
 #
 #   make build                 # bin/stashyard with the portal embedded
 #   test/perf/portal.sh
@@ -20,6 +21,11 @@
 #                       --network host where Node is not installed
 #   PORTAL_PERF_OUT     where the measurements go as JSON (default web/perf-results/portal.json)
 #   PORTAL_PERF_BIN     the node's binary (default bin/stashyard), such as another release's to compare with
+#   PORTAL_PERF_BASE_BIN
+#                       the target branch's binary, to compare with (pull requests in CI): a second node on its
+#                       own database in the same PostgreSQL, seeded the same, is measured too, its page loads
+#                       interleaved with the first's, and the first's p95 is compared with its (web/perf/compare.ts)
+#   PORTAL_PERF_SUMMARY where the Markdown summary goes (default web/perf-results/portal-summary.md)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -33,75 +39,100 @@ if [ -z "${PORTAL_PERF_BIN:-}" ] && ! [ -f internal/portal/dist/index.html ]; th
 	exit 1
 fi
 
+base_bin=${PORTAL_PERF_BASE_BIN:-}
+if [ -n "$base_bin" ] && [ ! -x "$base_bin" ]; then
+	echo "PORTAL_PERF_BASE_BIN=$base_bin is not an executable" >&2
+	exit 1
+fi
+
 files=${PORTAL_PERF_FILES:-100000}
-addr=127.0.0.1:18090
-url=http://$addr
 admin=perf-admin
-password=perf-portal-password # a throwaway node on the loopback address, removed at the end
+password=perf-portal-password # throwaway nodes on the loopback address, removed at the end
 pg=${PREFIX:-sy}-perf-pg
-db='postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable'
+dburl() { echo "postgres://stashyard:stashyard@127.0.0.1:55432/$1?sslmode=disable"; }
 
 PERF_PG_TMPFS=1 test/perf/postgres.sh
 data=$(mktemp -d "${TMPDIR:-/tmp}/portal-perf.XXXXXX")
-log=$data/stashyard.log
-node=
+nodes=()
 cleanup() {
-	if [ -n "$node" ]; then
+	for node in "${nodes[@]}"; do
 		kill "$node" 2>/dev/null || true
 		wait "$node" 2>/dev/null || true
-	fi
+	done
 	if [ "${KEEP_PERF_DATA:-}" != 1 ]; then
 		rm -rf "$data"
 		docker rm -f "$pg" >/dev/null 2>&1 || true
 	fi
 }
 trap cleanup EXIT
-
-STASHYARD_LISTEN=$addr STASHYARD_PUBLIC_URL=$url STASHYARD_DATABASE_URL=$db \
-	STASHYARD_STORAGE_TYPE=filesystem STASHYARD_STORAGE_PATH=$data/blobs STASHYARD_NODE_ID=perf-portal \
-	STASHYARD_ADMIN_USERNAME=$admin STASHYARD_ADMIN_PASSWORD=$password \
-	"$bin" serve >"$log" 2>&1 &
-node=$!
-for _ in $(seq 60); do
-	if curl -fsS "$url/readyz" >/dev/null 2>&1; then
-		break
-	fi
-	if ! kill -0 "$node" 2>/dev/null; then
-		echo "the node exited:" >&2
-		cat "$log" >&2
-		exit 1
-	fi
-	sleep 1
-done
-curl -fsS "$url/readyz" >/dev/null
-
-for repo in perf-big:generic perf-mvn:maven; do
-	curl -fsS -u "$admin:$password" -H 'Content-Type: application/json' \
-		-d "{\"name\":\"${repo%%:*}\",\"format\":\"${repo#*:}\",\"kind\":\"local\"}" \
-		"$url/api/v1/repositories" >/dev/null
-done
 psql() { docker exec -i "$pg" psql -U stashyard -h 127.0.0.1 -v ON_ERROR_STOP=1 -Atq "$@"; }
-generic=$(psql -c "SELECT id FROM repositories WHERE name = 'perf-big'")
-maven=$(psql -c "SELECT id FROM repositories WHERE name = 'perf-mvn'")
-start=$(date +%s)
-psql -1 -v generic="$generic" -v maven="$maven" -v files="$files" -v maven_files=10000 <test/perf/seed.sql
-# As TestPerfServerPaths does: vacuumed, analyzed and checkpointed, so autovacuum and a checkpoint do not run
-# during the measurements.
-for table in blobs artifacts artifact_properties; do
-	psql -c "VACUUM (ANALYZE) $table"
-done
-psql -c CHECKPOINT
-echo "seeded $files files in perf-big in $(($(date +%s) - start))s"
+
+# start_node <name> <binary> <port> <database>: a node on its own database and blob directory, seeded with the
+# fixture; its log is $data/<name>.log.
+start_node() {
+	local name=$1 bin=$2 port=$3 database=$4
+	local url=http://127.0.0.1:$port log=$data/$name.log
+	if [ "$database" != stashyard ]; then
+		psql -d stashyard -c "CREATE DATABASE $database"
+	fi
+	STASHYARD_LISTEN=127.0.0.1:$port STASHYARD_PUBLIC_URL=$url STASHYARD_DATABASE_URL=$(dburl "$database") \
+		STASHYARD_STORAGE_TYPE=filesystem STASHYARD_STORAGE_PATH=$data/$name-blobs STASHYARD_NODE_ID=perf-$name \
+		STASHYARD_ADMIN_USERNAME=$admin STASHYARD_ADMIN_PASSWORD=$password \
+		"$bin" serve >"$log" 2>&1 &
+	local node=$!
+	nodes+=("$node")
+	for _ in $(seq 60); do
+		if curl -fsS "$url/readyz" >/dev/null 2>&1; then
+			break
+		fi
+		if ! kill -0 "$node" 2>/dev/null; then
+			echo "the $name node exited:" >&2
+			cat "$log" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+	curl -fsS "$url/readyz" >/dev/null
+
+	for repo in perf-big:generic perf-mvn:maven; do
+		curl -fsS -u "$admin:$password" -H 'Content-Type: application/json' \
+			-d "{\"name\":\"${repo%%:*}\",\"format\":\"${repo#*:}\",\"kind\":\"local\"}" \
+			"$url/api/v1/repositories" >/dev/null
+	done
+	local generic maven start
+	generic=$(psql -d "$database" -c "SELECT id FROM repositories WHERE name = 'perf-big'")
+	maven=$(psql -d "$database" -c "SELECT id FROM repositories WHERE name = 'perf-mvn'")
+	start=$(date +%s)
+	psql -d "$database" -1 -v generic="$generic" -v maven="$maven" -v files="$files" -v maven_files=10000 \
+		<test/perf/seed.sql
+	# As TestPerfServerPaths does: vacuumed, analyzed and checkpointed, so autovacuum and a checkpoint do not run
+	# during the measurements.
+	for table in blobs artifacts artifact_properties; do
+		psql -d "$database" -c "VACUUM (ANALYZE) $table"
+	done
+	psql -d "$database" -c CHECKPOINT
+	echo "$name: seeded $files files in perf-big in $(($(date +%s) - start))s"
+}
+
+start_node pr "$bin" 18090 stashyard
+url=http://127.0.0.1:18090
+if [ -n "$base_bin" ]; then
+	start_node main "$base_bin" 18091 stashyard_base
+	export PORTAL_PERF_BASE_URL=http://127.0.0.1:18091
+fi
 
 export STASHYARD_PERF_URL=$url STASHYARD_PERF_USER=$admin STASHYARD_PERF_PASSWORD=$password
 export PORTAL_PERF_RUNS=${PORTAL_PERF_RUNS:-20} PORTAL_PERF_PROFILE=${PORTAL_PERF_PROFILE:-desktop}
 export PORTAL_PERF_OUT=${PORTAL_PERF_OUT:-perf-results/portal.json}
+export PORTAL_PERF_SUMMARY=${PORTAL_PERF_SUMMARY:-perf-results/portal-summary.md}
 cd web
-rm -f "$PORTAL_PERF_OUT" # each page adds its results to it
+rm -f "$PORTAL_PERF_OUT" "$PORTAL_PERF_SUMMARY" # each page adds its results to them
 status=0
 ${PLAYWRIGHT:-npx playwright} test -c playwright.perf.config.ts || status=$?
 if [ "$status" != 0 ]; then
-	echo "node log (last 50 lines):" >&2
-	tail -n 50 "$log" >&2
+	for log in "$data"/*.log; do
+		echo "$(basename "$log") (last 50 lines):" >&2
+		tail -n 50 "$log" >&2
+	done
 fi
 exit "$status"

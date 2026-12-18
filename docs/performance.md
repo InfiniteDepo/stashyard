@@ -22,7 +22,7 @@ machine's other CPUs.
 | Artifactory-compatible cache hits within the 50 ms p99 | `TestPerfServerPaths/artifactory_cache_hits` | p99 < 50 ms for `api/system/ping`, `api/repositories`, and a file GET and HEAD |
 | A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
-| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page | p95 per page in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
+| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests interleaved with main's on the same runner | on pull requests, p95 times at most 15% + 10 ms slower than main's; p95 per page in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
 
 ## Running
 
@@ -46,6 +46,7 @@ The portal's budget needs the node with the portal built in, and Docker for its 
 ```sh
 make perf-portal                                   # make build, then test/perf/portal.sh
 PORTAL_PERF_PROFILE=throttled test/perf/portal.sh  # the nightly phone profile
+PORTAL_PERF_BASE_BIN=main/bin/stashyard test/perf/portal.sh  # compared with another build, as pull requests are
 ```
 
 Playwright runs from `web/` (`npx playwright`); where Node is not installed, `PLAYWRIGHT` names another command,
@@ -221,7 +222,29 @@ and style sheets and calls the API, as a first visit does. For each load:
 
 The p95 of each (nearest rank: the 19th of 20) must be within the page's bound in `web/perf/budget.json`. Every
 page is measured even when one fails, and the measurements go to `web/perf-results/portal.json` (each load's
-values too) and a `portal p95` line per page in the log.
+values too), a `portal p95` line per page in the log, and a Markdown table in `web/perf-results/portal-summary.md`.
+
+**Compared with main.** A GitHub runner's speed varies by 20–40% from one job to the next: a fixed bound alone
+failed main itself on a slow runner, and would pass a real regression on a fast one. So on a pull request the job
+also builds the target branch and runs it beside the change (`PORTAL_PERF_BASE_BIN`): a second node on its own
+database in the same PostgreSQL, on the same RAM disk and seeded the same. Each page's loads alternate between the
+two (main, the change, main, ...), so whatever slows the runner for a while slows both alike, and the change's p95
+is compared with main's (`web/perf/compare.ts`):
+
+- A time (content visible, LCP, blocking time) fails when it is more than 15% plus 10 ms slower than main's. The
+  10 ms keep a page that takes 5 ms from failing on noise.
+- Bytes fail over their bound. They depend only on the build.
+- The bounds stay the outer cap, and the table reports them. A time over its bound fails when main's is over it
+  too, since the bound no longer holds, or when the change is over it by more than the margin, which with main
+  within the bound already fails as slower than main. A change over its bound by less than the margin, with main
+  within it, is reported as noise and passes. The bounds themselves are not loosened.
+
+Measured on a developer machine: main against main passed, each page's p95 within ±9% of the other. With every API
+response of the change's node delayed by 10 ms (`PORTAL_PERF_INJECT_DELAY_MS`, for this check only), so that pages
+were 20–41% slower, four of the five pages failed; search, 23% slower on a 90 ms page, stayed inside 15% plus 10 ms.
+With 30 ms (60–100% slower) all five failed, while every value stayed within its bound: the bounds alone would have
+passed it. With the change's node on the build from before the portal's files were gzipped, every page failed on
+its bytes (script 433,596, style sheets 26,743).
 
 **Profiles.** `desktop` (the default, gated on pull requests) is a 1280×800 window with no throttling. `throttled`
 (nightly) is Lighthouse's mobile profile: the CPU 4x slower and a slow 4G network (150 ms round trip,
@@ -254,8 +277,8 @@ is reported but not bounded. Before the node compressed the portal's files the s
 and LCP was 2.8–3.0 s on this profile: over the target. The node now sends the script and style sheets gzipped
 (made once at startup, `internal/portal`) to every client that accepts gzip.
 
-**A page over its bound** fails the job: look at the page's `portal p95` line and its loads in `portal.json` (the
-`portal-perf` artifact in CI). A regression is fixed; a bound is not raised to pass. A change that makes a page
+**A page that fails** fails the job: look at the job summary's table, the page's `portal p95` lines and its loads
+in `portal.json` (the `portal-perf` artifact in CI; main's under `main`). A regression is fixed; a bound is not raised to pass. A change that makes a page
 heavier on purpose (a new dependency, more on the page) measures again as above, and changes the bound with the
 numbers and the reason in the same pull request.
 
@@ -289,14 +312,16 @@ afterwards).
   summary and the `perf-results` artifact. PostgreSQL's data and the server paths' node are on a RAM disk, as on
   pull requests; the load and large-blob tests keep their blobs on the runner's disk.
 - **Nightly, real disk** (`Upload timings on a real disk (tracked)` in `nightly.yml`): see below.
-- **Portal** (`Portal performance` in `ci.yml`, a few minutes): the [portal's budget](#portal) on the desktop profile,
+- **Portal** (`Portal performance` in `ci.yml`, about ten minutes): the [portal's budget](#portal) on the desktop
+  profile, compared with the target branch built and measured on the same runner (on a push to main, the commit
+  before),
   for pull requests that change portal or API code (`web/`, `internal/portal/`, `internal/api/`, `api/`), the
   queries and schema behind its pages (`internal/artifact/`, `internal/db/` with its migrations), the `Makefile`
   that builds it, or the script and its fixture (`scripts/ci-changes.sh`), and on every push to main. PostgreSQL and the node's blobs are
-  on a RAM disk; Playwright runs in its own image, as the browser tests do. The table is in the job summary and
-  the measurements in the `portal-perf` artifact. Nightly (`Portal performance (desktop and mobile)` in
-  `nightly.yml`) runs it for every change, on both profiles, so a slower query outside those paths shows within a
-  day.
+  on a RAM disk; Playwright runs in its own image, as the browser tests do. The comparison table is in the job
+  summary and the measurements in the `portal-perf` artifact. Nightly (`Portal performance (desktop and mobile)`
+  in `nightly.yml`) runs it for every change, on both profiles, checked against the bounds alone, so a slower
+  query outside those paths shows within a day.
 
 ### Uploads on a real disk
 
