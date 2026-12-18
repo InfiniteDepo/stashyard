@@ -768,6 +768,10 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 		a.Log.Warn("flush download counts", "err", err)
 	}
 	cancel()
+	if a.blobCache != nil {
+		// After serving ends: stops its background work and releases its lock file, for the next process.
+		_ = a.blobCache.Close()
+	}
 	a.Pool.Close()
 	return err
 }

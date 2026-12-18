@@ -25,8 +25,13 @@
 {{- if not $cache.maxSize }}
 {{- fail "storage.cache.enabled needs storage.cache.maxSize (e.g. 10GiB)" }}
 {{- end }}
-{{- if or (not (hasPrefix "/" ($cache.path | toString))) (has (clean $cache.path) (list "/" "/tmp" "/home/nonroot/.cache" (clean .Values.storage.filesystem.path))) }}
-{{- fail "storage.cache.path must be an absolute path of its own (not /, /tmp, /home/nonroot/.cache or the filesystem storage path)" }}
+{{- $cp := clean ($cache.path | toString) }}
+{{- if or (not (hasPrefix "/" $cp)) (has $cp (list "/" "/tmp" "/home/nonroot/.cache")) }}
+{{- fail "storage.cache.path must be an absolute path of its own (not /, /tmp or /home/nonroot/.cache)" }}
+{{- end }}
+{{- $sp := clean .Values.storage.filesystem.path }}
+{{- if and $fs (or (eq $cp $sp) (hasPrefix (printf "%s/" (trimSuffix "/" $sp)) $cp) (hasPrefix (printf "%s/" (trimSuffix "/" $cp)) $sp)) }}
+{{- fail "storage.cache.path must not be inside storage.filesystem.path, or contain it" }}
 {{- end }}
 {{- if not (has $cache.volume.type (list "emptyDir" "ephemeral" "hostPath")) }}
 {{- fail "storage.cache.volume.type must be emptyDir, ephemeral or hostPath" }}

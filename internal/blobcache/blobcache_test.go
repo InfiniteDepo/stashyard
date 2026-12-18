@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -592,5 +593,245 @@ func TestReadErrorDropsEntry(t *testing.T) {
 	c.drop(rc.(*sectionFile).el)
 	if _, ok := get(t, c, digest(b), int64(len(b)), 0, -1); !ok {
 		t.Error("a stale drop removed the new entry")
+	}
+}
+
+// symlink links name to target, or skips the test where the system does not allow it.
+func symlink(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Symlink(target, name); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+}
+
+// victims fills dir with files a cache might take for its own: a stray file, a digest-named subdirectory holding a
+// file that is not a digest, and a non-hex two-character subdirectory. It returns their paths.
+func victims(t *testing.T, dir string) []string {
+	t.Helper()
+	paths := []string{filepath.Join(dir, "keep.txt"), filepath.Join(dir, "ab", "keep.txt"), filepath.Join(dir, "zz", "keep.txt")}
+	for _, p := range paths {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("not the cache's"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+func waitNoLeftovers(t *testing.T, dir string) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		left, _ := filepath.Glob(filepath.Join(dir, oldPrefix+"*"))
+		if len(left) == 0 {
+			return
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("moved-aside files left: %v", left)
+		}
+	}
+}
+
+// TestSymlinkedDirectoriesAreNotFollowed: a cache directory or partial directory that is a symbolic link is moved
+// aside as a link, and nothing in its target is read or deleted.
+func TestSymlinkedDirectoriesAreNotFollowed(t *testing.T) {
+	for _, sub := range []string{entriesDir, partialDir} {
+		t.Run(sub, func(t *testing.T) {
+			dir, target := t.TempDir(), t.TempDir()
+			paths := victims(t, target)
+			symlink(t, target, filepath.Join(dir, sub))
+			c := reopen(t, dir, 1<<20)
+			waitNoLeftovers(t, dir) // the link moved aside is deleted in the background
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range paths {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("%s in the link's target: %v", p, err)
+				}
+			}
+			info, err := os.Lstat(filepath.Join(dir, sub))
+			if err != nil || !info.IsDir() {
+				t.Errorf("%s is not a real directory now: %v, %v", sub, info, err)
+			}
+		})
+	}
+}
+
+// TestRebuildRemovesLinksNotTargets: inside the cache directory, symbolic links (to a directory, or named as an
+// entry) are removed themselves, their targets left alone; a non-hex two-character subdirectory is removed whole.
+func TestRebuildRemovesLinksNotTargets(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	paths := victims(t, target)
+	c := reopen(t, dir, 1<<20)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries := filepath.Join(dir, entriesDir)
+	symlink(t, target, filepath.Join(entries, "cd"))
+	d := digest([]byte("linked"))
+	if err := os.MkdirAll(filepath.Join(entries, d[7:9]), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, paths[0], filepath.Join(entries, d[7:9], d[7:]))
+	if err := os.MkdirAll(filepath.Join(entries, "zz"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	c = reopen(t, dir, 1<<20)
+	if len(c.entries) != 0 {
+		t.Errorf("%d entries from links", len(c.entries))
+	}
+	for _, p := range []string{filepath.Join(entries, "cd"), filepath.Join(entries, d[7:9], d[7:]), filepath.Join(entries, "zz")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left: %v", p, err)
+		}
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s in a link's target: %v", p, err)
+		}
+	}
+}
+
+// TestCloseWaitsForBackgroundChecks: Close does not release the lock while a background check runs, and a check
+// that Close stopped deletes nothing, so the next process finds the file as it was.
+func TestCloseWaitsForBackgroundChecks(t *testing.T) {
+	defer func(old int64) { inlineCheckMax = old }(inlineCheckMax)
+	inlineCheckMax = 100
+	dir := t.TempDir()
+	c := reopen(t, dir, 1<<20)
+	content := bytes.Repeat([]byte("c"), 1000)
+	d := digest(content)
+	fill(t, c, d, content)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Bad content: a check that ran to the end would delete the file.
+	if err := os.WriteFile(c.path(d[7:]), bytes.Repeat([]byte("x"), 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	checkHook = func() { close(started); <-release }
+	defer func() { checkHook = nil }()
+	c = reopen(t, dir, 1<<20)
+	if _, ok := get(t, c, d, 1000, 0, -1); ok {
+		t.Fatal("served before it was checked")
+	}
+	<-started
+	closed := make(chan error)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned (%v) while a check ran", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.path(d[7:])); err != nil {
+		t.Errorf("a check stopped by Close deleted the file: %v", err)
+	}
+	checkHook = nil
+	reopen(t, dir, 1<<20) // the lock was released
+}
+
+// TestCloseLeavesTheDirectoryAlone: after Close, a fill that ends does not put its file in place, and dropping an
+// entry does not delete its file.
+func TestCloseLeavesTheDirectoryAlone(t *testing.T) {
+	c, _ := open(t, 1<<20)
+	kept, late := []byte("kept"), []byte("filled late")
+	fill(t, c, digest(kept), kept)
+	rc := c.Fill(digest(late), int64(len(late)), io.NopCloser(bytes.NewReader(late)))
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(rc); err != nil {
+		t.Fatal(err)
+	}
+	_ = rc.Close()
+	c.Remove(digest(kept))
+	if _, err := os.Stat(c.path(digest(late)[7:])); !os.IsNotExist(err) {
+		t.Errorf("a fill ended after Close put its file in place: %v", err)
+	}
+	if _, err := os.Stat(c.path(digest(kept)[7:])); err != nil {
+		t.Errorf("Remove after Close deleted the file: %v", err)
+	}
+	if left, _ := os.ReadDir(c.partial); len(left) != 0 {
+		t.Errorf("partial files left: %d", len(left))
+	}
+}
+
+// TestOneCheckPerFile: concurrent first reads of a file found at Open check it once; all of them are served.
+func TestOneCheckPerFile(t *testing.T) {
+	dir := t.TempDir()
+	c := reopen(t, dir, 1<<20)
+	content := bytes.Repeat([]byte("o"), 1<<16)
+	d := digest(content)
+	fill(t, c, d, content)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var checks atomic.Int32
+	gate := make(chan struct{})
+	checkHook = func() { checks.Add(1); <-gate }
+	defer func() { checkHook = nil }()
+	c = reopen(t, dir, 1<<20)
+	var wg sync.WaitGroup
+	var served atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if rc, ok := c.Get(d, int64(len(content)), 0, -1); ok {
+				b, err := io.ReadAll(rc)
+				_ = rc.Close()
+				if err == nil && bytes.Equal(b, content) {
+					served.Add(1)
+				}
+			}
+		})
+	}
+	time.Sleep(50 * time.Millisecond) // the readers queue behind the first one's check
+	close(gate)
+	wg.Wait()
+	if checks.Load() != 1 || served.Load() != 8 {
+		t.Errorf("%d checks, %d of 8 served", checks.Load(), served.Load())
+	}
+}
+
+// TestAbandonedFillIndexesSkippedFile: a file the rebuild left out because its blob was being filled is indexed
+// when that fill is abandoned.
+func TestAbandonedFillIndexesSkippedFile(t *testing.T) {
+	dir := t.TempDir()
+	c := reopen(t, dir, 1<<20)
+	content := []byte("kept, then filled again")
+	d := digest(content)
+	fill(t, c, d, content)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listed, proceed := make(chan struct{}), make(chan struct{})
+	rebuildHook = func() { close(listed); <-proceed }
+	defer func() { rebuildHook = nil }()
+	c, err := Open(dir, 1<<20, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	<-listed
+	rc := c.Fill(d, int64(len(content)), io.NopCloser(bytes.NewReader(content)))
+	if _, ok := rc.(*filler); !ok {
+		t.Fatal("no fill started")
+	}
+	close(proceed)
+	<-c.Ready()
+	if len(c.entries) != 0 {
+		t.Fatal("indexed while its blob was being filled")
+	}
+	_ = rc.Close() // abandoned before the end
+	if got, ok := get(t, c, d, int64(len(content)), 0, -1); !ok || !bytes.Equal(got, content) {
+		t.Errorf("after the fill was abandoned: %q, %v", got, ok)
 	}
 }

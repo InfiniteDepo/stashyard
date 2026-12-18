@@ -16,7 +16,11 @@
 // the cap, and marks every file found unverified: before it is first served, its size is checked and its content
 // hashed (by that read, or in the background for a large file, the reads meanwhile being misses), and a file that
 // does not match is deleted, so that read goes to the object store. A lock file keeps two processes from using one
-// directory.
+// directory, and Close waits for the cache's background work before it releases the lock.
+//
+// The cache never follows a symbolic link inside the directory it is given: if its own subdirectories are links,
+// Open moves the links aside (not their targets) and makes real directories, and the rebuild removes links rather
+// than reading through them.
 package blobcache
 
 import (
@@ -43,8 +47,9 @@ import (
 const (
 	entriesDir = "stashyard-blob-cache"
 	partialDir = "stashyard-blob-cache-partial"
-	// oldPrefix names the directories files are moved to before they are deleted: an earlier run's partial files,
-	// and the whole cache of versions that did not keep it across restarts.
+	// oldPrefix names the directories Open moves things into before deleting them in the background: the partial
+	// files of an earlier run, and a subdirectory of the cache's that was not a real directory (a symbolic link,
+	// say). Earlier versions, which emptied the cache at every start, moved the whole cache there too.
 	oldPrefix = "stashyard-blob-cache-old-"
 	// lockName is the lock file, held while the cache is open.
 	lockName = "stashyard-blob-cache.lock"
@@ -60,6 +65,10 @@ const (
 // A variable for tests.
 var inlineCheckMax int64 = 64 << 20
 
+// Hooks for tests: checkHook runs before each check of a file found at Open, rebuildHook after the rebuild has
+// listed the files and before it indexes them.
+var checkHook, rebuildHook func()
+
 // ErrLocked is returned by Open when another process holds the directory's lock file.
 var ErrLocked = errors.New("blobcache: the directory is in use by another process (its lock file is held)")
 
@@ -72,23 +81,27 @@ type Cache struct {
 	lock    io.Closer
 	checks  chan struct{} // a slot per background check
 	ready   chan struct{} // closed once the index is rebuilt from the files found at Open
+	ctx     context.Context
 	cancel  context.CancelFunc
+	bg      sync.WaitGroup // the rebuild, the deletion of moved-aside files and the background checks
 	closing sync.Once
 
 	mu       sync.Mutex
+	closed   bool                     // once set, nothing on disk is changed but a fill's own partial file
 	lru      *list.List               // of *entry, most recently used at the front
 	entries  map[string]*list.Element // by hex digest
 	filling  map[string]bool          // hex digests being filled
+	skipped  map[string]found         // files the rebuild left out because their blob was being filled
 	used     int64                    // bytes of entries plus space reserved by fills in progress
 	reserved int64                    // space reserved by fills in progress
 }
 
 type entry struct {
-	hex      string
-	size     int64
-	verified bool      // false for a file found at Open, until its first read checks it
-	checking bool      // a background check of the file is running
-	touched  time.Time // the file's modification time, as last set
+	hex       string
+	size      int64
+	verified  bool          // false for a file found at Open, until a check of it passes
+	checkDone chan struct{} // while a check of the file runs: closed when it ends
+	touched   time.Time     // the file's modification time, as last set
 }
 
 // Open opens the cache under dir holding at most maxBytes, taking the directory's lock file: ErrLocked if another
@@ -102,8 +115,8 @@ func Open(dir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Cache{
 		dir: filepath.Join(dir, entriesDir), partial: filepath.Join(dir, partialDir), max: maxBytes, log: log,
-		ready: make(chan struct{}), cancel: cancel, checks: make(chan struct{}, backgroundChecks),
-		lru: list.New(), entries: map[string]*list.Element{}, filling: map[string]bool{},
+		ready: make(chan struct{}), ctx: ctx, cancel: cancel, checks: make(chan struct{}, backgroundChecks),
+		lru: list.New(), entries: map[string]*list.Element{}, filling: map[string]bool{}, skipped: map[string]found{},
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		cancel()
@@ -124,38 +137,73 @@ func Open(dir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 	if err != nil {
 		return fail(fmt.Errorf("blobcache: %w", err))
 	}
+	// The partial files go, and so does whatever stands where a directory of the cache's should be but is not a
+	// real directory: os.Rename moves a symbolic link itself, never its target.
 	if err := os.Rename(c.partial, filepath.Join(old, partialDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(fmt.Errorf("blobcache: clear %s: %w", c.partial, err))
 	}
-	for _, d := range []string{c.dir, c.partial} {
-		if err := os.MkdirAll(d, 0o750); err != nil {
-			return fail(fmt.Errorf("blobcache: %w", err))
+	if info, err := os.Lstat(c.dir); err == nil && !info.IsDir() {
+		log.Warn("blob cache: its directory is not a real directory (a symbolic link?); moved aside, the cache starts empty",
+			"path", c.dir, "mode", info.Mode().String())
+		if err := os.Rename(c.dir, filepath.Join(old, entriesDir)); err != nil {
+			return fail(fmt.Errorf("blobcache: move %s aside: %w", c.dir, err))
 		}
 	}
-	// Delete this run's partial files, and anything an earlier run had no time to delete.
+	for _, d := range []string{c.dir, c.partial} {
+		if err := os.Mkdir(d, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+			return fail(fmt.Errorf("blobcache: %w", err))
+		}
+		if info, err := os.Lstat(d); err != nil || !info.IsDir() {
+			return fail(fmt.Errorf("blobcache: %s is not a directory", d))
+		}
+	}
+	// Delete what was moved aside now, and anything an earlier run had no time to delete.
 	leftovers, _ := filepath.Glob(filepath.Join(dir, oldPrefix+"*"))
-	go func() {
+	c.bg.Go(func() {
 		for _, l := range leftovers {
-			if err := os.RemoveAll(l); err != nil {
+			if err := removeAll(ctx, l); err != nil && ctx.Err() == nil {
 				log.Warn("blob cache: delete an earlier run's files", "path", l, "err", err)
 			}
 		}
-	}()
+	})
 	metrics.BlobCacheBytes.Set(0)
 	metrics.BlobCacheEntries.Set(0)
-	go c.rebuild(ctx)
+	c.bg.Go(func() { c.rebuild(ctx) })
 	return c, nil
+}
+
+// removeAll deletes the directory dir and what it holds, one top-level entry at a time so that ctx can stop it.
+// Like os.RemoveAll, it removes symbolic links, not what they point to.
+func removeAll(ctx context.Context, dir string) error {
+	names, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := os.RemoveAll(filepath.Join(dir, n.Name())); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(dir)
 }
 
 // Ready is closed once the index holds the files found at Open (or Close stopped the rebuild).
 func (c *Cache) Ready() <-chan struct{} { return c.ready }
 
-// Close stops the rebuild if it is still running and releases the lock. The cache must not be used after.
+// Close stops the cache's background work, waits for it to end, and releases the lock. Afterwards the cache
+// changes nothing on disk (a fill still reading only deletes its own partial file), so another process may take
+// the directory over at once. The cache must not be used after Close.
 func (c *Cache) Close() error {
 	var err error
 	c.closing.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
 		c.cancel()
-		<-c.ready
+		c.bg.Wait()
 		err = c.lock.Close()
 	})
 	return err
@@ -167,8 +215,24 @@ type found struct {
 	mtime time.Time
 }
 
-// rebuild indexes the files in place: most recently used (modified) first, unverified. Other files are deleted.
-// Files that do not fit under the cap, the oldest first, are deleted too.
+// isHex2 reports whether name could be the subdirectory of a digest: two lowercase hex digits.
+func isHex2(name string) bool {
+	_, ok := hexOf("sha256:" + name + strings.Repeat("0", 62))
+	return len(name) == 2 && ok
+}
+
+// remove deletes p, which ReadDir listed with type t: a real directory with what it holds, anything else (a
+// symbolic link included) by itself.
+func remove(p string, t os.FileMode) {
+	if t.IsDir() {
+		_ = os.RemoveAll(p)
+	} else {
+		_ = os.Remove(p)
+	}
+}
+
+// rebuild indexes the files in place: most recently used (modified) first, unverified. Anything else is deleted,
+// without following symbolic links. Files that do not fit under the cap, the oldest first, are deleted too.
 func (c *Cache) rebuild(ctx context.Context) {
 	defer close(c.ready)
 	start := time.Now()
@@ -184,9 +248,10 @@ func (c *Cache) rebuild(ctx context.Context) {
 			return
 		}
 		sub := filepath.Join(c.dir, sd.Name())
-		if !sd.IsDir() || len(sd.Name()) != 2 {
+		// ReadDir's types come from the directory itself: a symbolic link is not a directory here.
+		if !sd.IsDir() || !isHex2(sd.Name()) {
 			strays++
-			_ = os.RemoveAll(sub)
+			remove(sub, sd.Type())
 			continue
 		}
 		names, err := os.ReadDir(sub)
@@ -196,38 +261,65 @@ func (c *Cache) rebuild(ctx context.Context) {
 		}
 		for _, n := range names {
 			p := filepath.Join(sub, n.Name())
-			info, err := n.Info()
 			h, ok := hexOf("sha256:" + n.Name())
-			if err != nil || !ok || h[:2] != sd.Name() || !info.Mode().IsRegular() {
+			var info os.FileInfo
+			if ok && n.Type().IsRegular() && h[:2] == sd.Name() {
+				info, err = n.Info()
+			}
+			if info == nil || err != nil || !info.Mode().IsRegular() {
 				strays++
-				_ = os.RemoveAll(p)
+				remove(p, n.Type())
 				continue
 			}
 			files = append(files, found{h, info.Size(), info.ModTime()})
 		}
 	}
 	slices.SortFunc(files, func(a, b found) int { return b.mtime.Compare(a.mtime) })
+	if rebuildHook != nil {
+		rebuildHook()
+	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	indexed, evicted := 0, 0
+	indexed := 0
 	for _, f := range files {
-		// A blob filled since Open is already indexed, and newer.
-		if c.entries[f.hex] != nil || c.filling[f.hex] {
-			continue
+		switch {
+		case c.entries[f.hex] != nil: // filled since Open, and newer
+		case c.filling[f.hex]:
+			// Being filled: the fill's file replaces this one, or, if the fill is abandoned, release indexes it.
+			c.skipped[f.hex] = f
+		default:
+			c.entries[f.hex] = c.lru.PushBack(&entry{hex: f.hex, size: f.size, touched: f.mtime})
+			c.used += f.size
+			indexed++
 		}
-		c.entries[f.hex] = c.lru.PushBack(&entry{hex: f.hex, size: f.size, touched: f.mtime})
-		c.used += f.size
-		indexed++
 	}
-	for c.used > c.max && c.lru.Len() > 0 {
-		c.removeLocked(c.lru.Back())
-		metrics.BlobCacheEvictions.Inc()
-		evicted++
-	}
+	evicted := c.evictOverCapLocked()
 	c.updateGauges()
-	c.log.Info("blob cache: index rebuilt from disk", "entries", indexed-evicted, "bytes", c.used,
-		"evicted", evicted, "removedStrays", strays, "took", time.Since(start).Round(time.Millisecond))
+	used := c.used
+	c.mu.Unlock()
+	// Deleted after unlocking: reads and fills need not wait for the disk. A fill of one of these blobs that
+	// committed meanwhile loses its file too; the entry's next read finds no file and drops it.
+	for _, p := range evicted {
+		_ = os.Remove(p)
+	}
+	c.log.Info("blob cache: index rebuilt from disk", "entries", indexed-len(evicted), "bytes", used,
+		"evicted", len(evicted), "removedStrays", strays, "took", time.Since(start).Round(time.Millisecond))
+}
+
+// evictOverCapLocked takes the least recently used entries out of the index until the cache is under its cap, and
+// returns their files, for the caller to delete once it has unlocked.
+func (c *Cache) evictOverCapLocked() []string {
+	var paths []string
+	for c.used > c.max && c.lru.Len() > 0 {
+		el := c.lru.Back()
+		e := el.Value.(*entry)
+		c.lru.Remove(el)
+		delete(c.entries, e.hex)
+		c.used -= e.size
+		paths = append(paths, c.path(e.hex))
+		metrics.BlobCacheEvictions.Inc()
+	}
+	return paths
 }
 
 func hexOf(digest string) (string, bool) {
@@ -246,8 +338,8 @@ func hexOf(digest string) (string, bool) {
 func (c *Cache) path(hex string) string { return filepath.Join(c.dir, hex[:2], hex) }
 
 // Get opens a cached blob of the given size from offset; length < 0 reads to the end. It reports false, counting
-// a miss, when the blob is not cached. A file found at Open is checked on its first read: one whose size or content
-// does not match is deleted, and that read is a miss.
+// a miss, when the blob is not cached. A file found at Open is checked before it is first served: one whose size or
+// content does not match is deleted, and that read is a miss.
 func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, bool) {
 	hex, ok := hexOf(digest)
 	if !ok {
@@ -255,6 +347,9 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 	}
 	c.mu.Lock()
 	el, ok := c.entries[hex]
+	if c.closed {
+		ok = false
+	}
 	var e entry
 	if ok {
 		if el.Value.(*entry).size != size {
@@ -269,6 +364,9 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 		}
 	}
 	c.mu.Unlock()
+	if ok && !e.verified {
+		ok = c.verify(el, hex, size)
+	}
 	if !ok {
 		metrics.BlobCacheRequests.WithLabelValues("miss").Inc()
 		return nil, false
@@ -277,16 +375,6 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 	f, err := os.Open(c.path(hex))
 	if err != nil {
 		c.drop(el)
-		metrics.BlobCacheRequests.WithLabelValues("miss").Inc()
-		return nil, false
-	}
-	if !e.verified && size > inlineCheckMax {
-		c.checkInBackground(el, f, hex, size)
-		metrics.BlobCacheRequests.WithLabelValues("miss").Inc()
-		return nil, false
-	}
-	if !e.verified && !c.checked(el, f, hex, size) {
-		_ = f.Close()
 		metrics.BlobCacheRequests.WithLabelValues("miss").Inc()
 		return nil, false
 	}
@@ -304,52 +392,90 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 	return &sectionFile{r: io.NewSectionReader(f, offset, length), f: f, c: c, el: el}, true
 }
 
-// checked checks the file of el, open as f, and marks it verified; or deletes it, and reports false.
-func (c *Cache) checked(el *list.Element, f *os.File, hex string, size int64) bool {
-	if reason := check(f, hex, size); reason != "" {
-		c.drop(el)
-		metrics.BlobCacheDiscarded.WithLabelValues(reason).Inc()
-		c.log.Warn("blob cache: discarded a file that does not match its blob", "digest", "sha256:"+hex, "reason", reason)
-		return false
-	}
-	c.mu.Lock()
-	el.Value.(*entry).verified = true
-	c.mu.Unlock()
-	return true
-}
-
-// checkInBackground checks the file of el, open as f, unless a check of it runs or every check slot is taken (a
-// later read tries again). It closes f.
-func (c *Cache) checkInBackground(el *list.Element, f *os.File, hex string, size int64) {
+// verify reports whether the file of el, found at Open, may be served, checking it once: a file of up to
+// inlineCheckMax by this read, while other reads of it wait for that check; a larger one in the background, the
+// reads meanwhile reporting false.
+func (c *Cache) verify(el *list.Element, hex string, size int64) bool {
 	c.mu.Lock()
 	e := el.Value.(*entry)
-	start := !e.checking
-	if start {
+	switch {
+	case e.verified:
+		c.mu.Unlock()
+		return true
+	case c.closed:
+		c.mu.Unlock()
+		return false
+	case e.checkDone != nil: // another read checks it
+		done := e.checkDone
+		c.mu.Unlock()
+		if size > inlineCheckMax {
+			return false
+		}
+		select {
+		case <-done:
+		case <-c.ctx.Done():
+			return false
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return e.verified && c.entries[hex] == el
+	case size > inlineCheckMax:
 		select {
 		case c.checks <- struct{}{}:
-			e.checking = true
-		default:
-			start = false
+		default: // every slot taken: a later read starts it
+			c.mu.Unlock()
+			return false
 		}
-	}
-	c.mu.Unlock()
-	if !start {
-		_ = f.Close()
-		return
-	}
-	go func() {
-		defer func() { <-c.checks }()
-		c.checked(el, f, hex, size)
-		_ = f.Close()
-		c.mu.Lock()
-		e.checking = false
+		e.checkDone = make(chan struct{})
+		c.bg.Add(1) // under the lock and before closed is set, so Close waits for it
 		c.mu.Unlock()
-	}()
+		go func() {
+			defer c.bg.Done()
+			defer func() { <-c.checks }()
+			c.runCheck(el, hex, size)
+		}()
+		return false
+	default:
+		e.checkDone = make(chan struct{})
+		c.mu.Unlock()
+		return c.runCheck(el, hex, size)
+	}
+}
+
+// runCheck checks the file of el, whose check this is, and marks it verified, or deletes it and reports false. A
+// check that Close stopped changes nothing.
+func (c *Cache) runCheck(el *list.Element, hex string, size int64) bool {
+	if checkHook != nil {
+		checkHook()
+	}
+	reason := "unreadable"
+	if f, err := os.Open(c.path(hex)); err == nil {
+		reason = check(c.ctx, f, hex, size)
+		_ = f.Close()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := el.Value.(*entry)
+	defer close(e.checkDone)
+	e.checkDone = nil
+	switch {
+	case reason == "":
+		e.verified = true
+		return true
+	case reason == "stopped" || c.closed:
+		return false
+	}
+	if c.entries[hex] == el {
+		c.removeLocked(el)
+	}
+	metrics.BlobCacheDiscarded.WithLabelValues(reason).Inc()
+	c.log.Warn("blob cache: discarded a file that does not match its blob", "digest", "sha256:"+hex, "reason", reason)
+	return false
 }
 
 // check reads f, which should hold size bytes with the sha256 hex, and returns why it does not ("size", "digest"
-// or "unreadable"), or "" if it does.
-func check(f *os.File, hexDigest string, size int64) string {
+// or "unreadable"), "stopped" if ctx ended first, or "" if it does.
+func check(ctx context.Context, f *os.File, hexDigest string, size int64) string {
 	info, err := f.Stat()
 	if err != nil {
 		return "unreadable"
@@ -358,8 +484,10 @@ func check(f *os.File, hexDigest string, size int64) string {
 		return "size"
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
+	n, err := io.Copy(h, ctxReader{ctx, io.NewSectionReader(f, 0, size)})
 	switch {
+	case ctx.Err() != nil:
+		return "stopped"
 	case err != nil:
 		return "unreadable"
 	case n != size:
@@ -368,6 +496,19 @@ func check(f *os.File, hexDigest string, size int64) string {
 		return "digest"
 	}
 	return ""
+}
+
+// ctxReader stops reading once its context ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
 }
 
 // sectionFile reads a cached file. A read error other than the end drops the entry: the disk cannot be trusted for
@@ -412,13 +553,17 @@ func (c *Cache) Remove(digest string) {
 	}
 }
 
+// removeLocked takes el out of the index and deletes its file, unless the cache is closed: then the directory may
+// already be another process's.
 func (c *Cache) removeLocked(el *list.Element) {
 	e := el.Value.(*entry)
 	c.lru.Remove(el)
 	delete(c.entries, e.hex)
 	c.used -= e.size
-	if err := os.Remove(c.path(e.hex)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		c.log.Warn("blob cache: remove entry", "digest", "sha256:"+e.hex, "err", err)
+	if !c.closed {
+		if err := os.Remove(c.path(e.hex)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			c.log.Warn("blob cache: remove entry", "digest", "sha256:"+e.hex, "err", err)
+		}
 	}
 	c.updateGauges()
 }
@@ -434,7 +579,7 @@ func (c *Cache) updateGauges() {
 func (c *Cache) reserve(hex string, size int64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if size > c.max-c.reserved || c.filling[hex] || c.entries[hex] != nil {
+	if c.closed || size > c.max-c.reserved || c.filling[hex] || c.entries[hex] != nil {
 		return false
 	}
 	for c.used+size > c.max {
@@ -465,31 +610,54 @@ func (c *Cache) Fill(digest string, size int64, src io.ReadCloser) io.ReadCloser
 	return &filler{c: c, src: src, f: f, hex: hex, size: size, h: sha256.New()}
 }
 
+// release gives back the space a fill reserved, which did not end in the cache. If the rebuild left out the
+// blob's file because of this fill, it is indexed now.
 func (c *Cache) release(hex string, size int64) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.filling, hex)
 	c.used -= size
 	c.reserved -= size
+	var evicted []string
+	if f, ok := c.skipped[hex]; ok {
+		delete(c.skipped, hex)
+		if !c.closed && c.entries[hex] == nil {
+			c.entries[hex] = c.lru.PushBack(&entry{hex: hex, size: f.size, touched: f.mtime})
+			c.used += f.size
+			evicted = c.evictOverCapLocked()
+		}
+	}
 	c.updateGauges()
+	c.mu.Unlock()
+	for _, p := range evicted {
+		_ = os.Remove(p)
+	}
 }
 
-// commit moves a verified partial file into place and records the entry under the space reserved for it.
+// commit moves a verified partial file into place and records the entry under the space reserved for it. Once the
+// cache is closed it deletes the file instead.
 func (c *Cache) commit(hex, tmp string, size int64) {
-	dst := c.path(hex)
-	err := os.MkdirAll(filepath.Dir(dst), 0o750)
-	if err == nil {
-		err = os.Rename(tmp, dst)
+	c.mu.Lock()
+	closed := c.closed
+	var err error
+	if !closed {
+		// Under the lock, so that Close cannot release the directory between the check and the rename.
+		dst := c.path(hex)
+		if err = os.MkdirAll(filepath.Dir(dst), 0o750); err == nil {
+			err = os.Rename(tmp, dst)
+		}
 	}
-	if err != nil {
-		c.log.Warn("blob cache: store entry", "digest", "sha256:"+hex, "err", err)
+	if closed || err != nil {
+		c.mu.Unlock()
+		if err != nil {
+			c.log.Warn("blob cache: store entry", "digest", "sha256:"+hex, "err", err)
+		}
 		_ = os.Remove(tmp)
 		c.release(hex, size)
 		return
 	}
-	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.filling, hex)
+	delete(c.skipped, hex) // the file just renamed replaced it
 	c.reserved -= size
 	c.entries[hex] = c.lru.PushFront(&entry{hex: hex, size: size, verified: true, touched: time.Now()})
 	c.updateGauges()

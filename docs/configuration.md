@@ -903,11 +903,16 @@ Kubernetes, the Helm chart's `storage.cache` values set both and add the volume
   larger one is checked in the background (two at a time), and its reads go to the object store until then, so no
   client waits for a large hash. One that does not match is deleted and that read goes to the object store;
   `stashyard_blob_cache_discarded_total` counts these by reason. Files in the cache's
-  directories that are not cache entries are deleted; nothing else under `path` is touched.
+  directories that are not cache entries are deleted; nothing else under `path` is touched. The cache never follows
+  a symbolic link under `path`: if `stashyard-blob-cache` or `stashyard-blob-cache-partial` is one, the node moves
+  the link aside (not its target), logs a warning and starts with an empty cache, and links inside the cache are
+  removed, never read through. `path` itself may be a link.
 - **One node per directory:** each node has its own cache, and the node holds a lock file
   (`stashyard-blob-cache.lock`, an exclusive `flock`, or `LockFileEx` on Windows) while it runs. A second node
-  started on the same directory serves without the cache and logs a warning; the lock goes away with the process,
-  also after a crash. Do not put `path` on a network filesystem: its locks may not be honoured. Blobs are
+  started on the same directory serves without the cache and logs a warning. At shutdown, once requests have
+  drained, the node stops the cache's background work (the rebuild, checks of kept files, deleting an earlier run's
+  partial files), waits for it, and only then releases the lock, so the next process has the directory to itself;
+  after a crash the lock goes away with the process. Do not put `path` on a network filesystem: its locks may not be honoured. Blobs are
   content-addressed and never change, so a cached copy can never be stale and nodes need no coordination.
 - **Concurrent requests:** while one download fills the cache with a blob, other downloads of it read the object
   store.

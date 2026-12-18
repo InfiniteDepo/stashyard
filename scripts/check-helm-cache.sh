@@ -87,6 +87,20 @@ refuses "hostPath without a path" "hostPath.path" "${on[@]}" --set storage.cache
 refuses "the path /tmp" "storage.cache.path must be" "${on[@]}" --set storage.cache.path=/tmp
 refuses "a relative path" "storage.cache.path must be" "${on[@]}" --set storage.cache.path=cache
 
+# With filesystem storage, the cache and the storage directory must not overlap, either way (the server refuses
+# that too). With an object store, storage.filesystem.path means nothing, so /data is a fine cache path.
+fs=(--set azurite.enabled=false --set storage.type=filesystem --set replicaCount=1)
+refuses "filesystem: the cache inside the storage path" "must not be inside storage.filesystem.path" "${on[@]}" "${fs[@]}" \
+	--set storage.cache.path=/data/cache
+refuses "filesystem: the cache at the storage path" "must not be inside storage.filesystem.path" "${on[@]}" "${fs[@]}" \
+	--set storage.cache.path=/data/
+refuses "filesystem: the storage path inside the cache" "must not be inside storage.filesystem.path" "${on[@]}" "${fs[@]}" \
+	--set storage.filesystem.path=/var/cache/stashyard/blobs
+out=$(render "${on[@]}" "${fs[@]}" --set storage.cache.path=/data2)
+expect "filesystem: a sibling of the storage path" "$out" "mountPath: /data2" 1
+out=$(render "${on[@]}" --set storage.cache.path=/data)
+expect "azure: /data is a cache path like any other" "$out" "mountPath: /data" 1
+
 if [ "$fail" = 1 ]; then
 	exit 1
 fi

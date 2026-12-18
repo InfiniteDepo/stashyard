@@ -80,6 +80,9 @@ it again from the object store.
   cache's lock file held, logs a warning and serves without a cache. Use a required pod anti-affinity in
   `affinity` (the chart's default is only preferred), and note that during a rolling upgrade a new pod can land on
   a node whose old pod still runs: it serves without the cache until it next restarts.
+- Whoever can write the node's directory decides what the pod reads from it. Stashyard checks every file it finds
+  before serving it and never follows symbolic links inside its cache directories, but give the directory to the
+  pod's user only, not to other workloads.
 - The data stays on the node after the release is uninstalled; delete the directory yourself.
 - Many clusters restrict `hostPath` (Pod Security Standards `baseline` and `restricted` refuse it).
 
