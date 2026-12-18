@@ -310,7 +310,10 @@ Load the file with Prometheus's `rule_files`, or set `metrics.prometheusRule.ena
 [Helm chart](install/kubernetes-aks.md) to get it as a prometheus-operator PrometheusRule (off by default; it needs
 the operator's CRDs). `metrics.prometheusRule.labels` labels the PrometheusRule (for your Prometheus's
 `ruleSelector`), `alertLabels` adds labels to every alert (the rules' own `severity` and `slo` win), and
-`disabledAlerts` leaves alerts out by name, such as the replication alerts on a site without replicas. CI checks the
+`disabledAlerts` leaves alerts out by name, such as the replication alerts on a site without replicas. The rules
+sum over every series of the Stashyard metrics they read, so they assume one Stashyard install per Prometheus (or
+per rule evaluation scope, such as a Prometheus per namespace); to watch several installs from one Prometheus, copy
+the file and add a selector (such as `job` or `namespace`) to each metric. CI checks the
 file with `promtool check rules`, runs its tests (`stashyard-slo-rules.test.yaml` beside it) with
 `promtool test rules`, and runs the same tests on the chart's rendered PrometheusRule.
 
@@ -411,7 +414,7 @@ fall behind.
 
 ### StashyardDatabaseNotWritable
 
-A node has waited for a writable database server for 2 minutes (page). A failover normally completes within 30 s
+A node (the alert's `instance`) has waited for a writable database server for 2 minutes (page). A failover normally completes within 30 s
 ([Database failover](ha.md#database-failover)); reads continue meanwhile, uploads and other writes wait.
 
 1. Check the database: is a failover still in progress, or did it fail? Look at the provider's or Patroni's state.

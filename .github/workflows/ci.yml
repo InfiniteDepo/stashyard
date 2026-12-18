@@ -1208,14 +1208,16 @@ jobs:
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
       - name: The PrometheusRule renders the SLO rules unchanged (the promtool tests pass on its spec), and its values apply
         run: |
+          set -o pipefail
+          values=deploy/helm/stashyard/ci/kind-values.yaml
           out=$(mktemp -d)
-          helm template t deploy/helm/stashyard --set metrics.prometheusRule.enabled=true \
+          helm template t deploy/helm/stashyard -f "$values" --set metrics.prometheusRule.enabled=true \
             --show-only templates/prometheusrule.yaml | yq '.spec' > "$out/stashyard-slo-rules.yaml"
           cp deploy/helm/stashyard/files/stashyard-slo-rules.test.yaml "$out/"
           docker run --rm -v "$out":/rules:ro -w /rules --entrypoint promtool \
             prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c \
             test rules stashyard-slo-rules.test.yaml
-          helm template t deploy/helm/stashyard --set metrics.prometheusRule.enabled=true \
+          helm template t deploy/helm/stashyard -f "$values" --set metrics.prometheusRule.enabled=true \
             --set metrics.prometheusRule.alertLabels.team=platform \
             --set 'metrics.prometheusRule.disabledAlerts={StashyardReplicaStalled}' \
             --show-only templates/prometheusrule.yaml > "$out/custom.yaml"
@@ -1223,8 +1225,12 @@ jobs:
           test "$(yq '[.spec.groups[].rules[] | select(.alert) | select(.labels.team != "platform")] | length' "$out/custom.yaml")" = 0
           test "$(yq '[.spec.groups[].rules[] | select(.record) | select(.labels)] | length' "$out/custom.yaml")" = 0
           test "$(yq '.spec.groups[].rules[] | select(.alert == "StashyardDatabaseNotWritable") | .labels.severity' "$out/custom.yaml")" = page
-          if helm template t deploy/helm/stashyard --show-only templates/prometheusrule.yaml 2>/dev/null; then
+          # Off by default: the chart renders, but without the PrometheusRule.
+          if err=$(helm template t deploy/helm/stashyard -f "$values" --show-only templates/prometheusrule.yaml 2>&1); then
             echo "::error::the PrometheusRule renders although metrics.prometheusRule.enabled is false"; exit 1
+          fi
+          if ! grep -q 'could not find template' <<<"$err"; then
+            echo "::error::helm template failed for another reason: $err"; exit 1
           fi
       - name: Scheduling defaults (soft anti-affinity, spread across nodes and zones) render, and values replace them
         run: scripts/check-helm-defaults.sh

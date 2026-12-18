@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestMiddlewareLabels(t *testing.T) {
@@ -41,6 +43,38 @@ func TestMiddlewareLabels(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PROPFIND", "/api/v1/x", nil))
 	if got := testutil.ToFloat64(HTTPRequests.WithLabelValues("format", "npm", "npm-virtual", "virtual", "OTHER", "201")); got != 1 {
 		t.Errorf("OTHER = %v", got)
+	}
+}
+
+// The duration histogram carries the method, which the SLO rules use to tell reads from uploads; methods outside the
+// usual set are recorded as OTHER.
+func TestMiddlewareDurationMethod(t *testing.T) {
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		SetFormat(r.Context(), "cargo")
+		SetRepository(r.Context(), "cargo-local", "local")
+	}))
+	count := func(method string) uint64 {
+		t.Helper()
+		var m dto.Metric
+		if err := HTTPDuration.WithLabelValues("format", "cargo", "local", method).(prometheus.Histogram).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	before := map[string]uint64{}
+	for _, m := range []string{"GET", "PUT", "OTHER"} {
+		before[m] = count(m)
+	}
+	for _, m := range []string{http.MethodGet, http.MethodGet, http.MethodPut, "PROPFIND"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(m, "/cargo/cargo-local/x", nil))
+	}
+	for m, want := range map[string]uint64{"GET": 2, "PUT": 1, "OTHER": 1} {
+		if got := count(m) - before[m]; got != want {
+			t.Errorf("duration samples for %s = %d, want %d", m, got, want)
+		}
+	}
+	if got := count("PROPFIND"); got != 0 {
+		t.Errorf("duration samples for PROPFIND = %d, want 0 (recorded as OTHER)", got)
 	}
 }
 

@@ -92,9 +92,9 @@ groups:
     rules:
       - alert: StashyardAvailabilityBurnRateFast
         expr: |
-          stashyard:slo_availability_errors:ratio_rate1h > (14.4 * 0.001)
-          and
           stashyard:slo_availability_errors:ratio_rate5m > (14.4 * 0.001)
+          and
+          stashyard:slo_availability_errors:ratio_rate1h > (14.4 * 0.001)
         for: 2m
         labels:
           severity: page
@@ -105,9 +105,9 @@ groups:
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
       - alert: StashyardAvailabilityBurnRateSlow
         expr: |
-          stashyard:slo_availability_errors:ratio_rate6h > (6 * 0.001)
-          and
           stashyard:slo_availability_errors:ratio_rate30m > (6 * 0.001)
+          and
+          stashyard:slo_availability_errors:ratio_rate6h > (6 * 0.001)
         for: 15m
         labels:
           severity: ticket
@@ -118,9 +118,9 @@ groups:
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
       - alert: StashyardReadLatencyBurnRateFast
         expr: |
-          stashyard:slo_read_latency_errors:ratio_rate1h > (14.4 * 0.01)
-          and
           stashyard:slo_read_latency_errors:ratio_rate5m > (14.4 * 0.01)
+          and
+          stashyard:slo_read_latency_errors:ratio_rate1h > (14.4 * 0.01)
         for: 2m
         labels:
           severity: page
@@ -131,9 +131,9 @@ groups:
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreadlatencyburnrate
       - alert: StashyardReadLatencyBurnRateSlow
         expr: |
-          stashyard:slo_read_latency_errors:ratio_rate6h > (6 * 0.01)
-          and
           stashyard:slo_read_latency_errors:ratio_rate30m > (6 * 0.01)
+          and
+          stashyard:slo_read_latency_errors:ratio_rate6h > (6 * 0.01)
         for: 15m
         labels:
           severity: ticket
@@ -144,9 +144,9 @@ groups:
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreadlatencyburnrate
       - alert: StashyardUploadLatencyBurnRateFast
         expr: |
-          stashyard:slo_upload_latency_errors:ratio_rate1h > (14.4 * 0.01)
-          and
           stashyard:slo_upload_latency_errors:ratio_rate5m > (14.4 * 0.01)
+          and
+          stashyard:slo_upload_latency_errors:ratio_rate1h > (14.4 * 0.01)
         for: 2m
         labels:
           severity: page
@@ -157,9 +157,9 @@ groups:
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarduploadlatencyburnrate
       - alert: StashyardUploadLatencyBurnRateSlow
         expr: |
-          stashyard:slo_upload_latency_errors:ratio_rate6h > (6 * 0.01)
-          and
           stashyard:slo_upload_latency_errors:ratio_rate30m > (6 * 0.01)
+          and
+          stashyard:slo_upload_latency_errors:ratio_rate6h > (6 * 0.01)
         for: 15m
         labels:
           severity: ticket
@@ -199,12 +199,12 @@ groups:
           description: "Last answer {{ $value | humanizeDuration }} ago; its replicas fall behind."
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicationpeerunreachable
       - alert: StashyardDatabaseNotWritable
-        expr: max(stashyard_db_waiting_for_writable) == 1
+        expr: max by (instance) (stashyard_db_waiting_for_writable) == 1
         for: 2m
         labels:
           severity: page
           slo: availability
         annotations:
-          summary: Stashyard has had no writable database server for 2 minutes
+          summary: "{{ $labels.instance }} has had no writable database server for 2 minutes"
           description: "Reads continue; uploads and other writes wait. A failover normally completes within 30 s."
           runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarddatabasenotwritable

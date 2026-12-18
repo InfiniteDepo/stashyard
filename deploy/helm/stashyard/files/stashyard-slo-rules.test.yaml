@@ -42,6 +42,23 @@ tests:
               description: "5% of requests answered with a 5xx over the last 30m (budget 0.001)."
               runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
 
+  # A sharp spike: 5% of requests fail for 55 minutes, then 20% for 5. The description shows the short (5m) window.
+  - interval: 1m
+    input_series:
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="200"}'
+        values: '0+95x55 5305+80x5'
+      - series: 'stashyard_http_requests_total{handler="format",method="GET",code="503"}'
+        values: '0+5x55 295+20x5'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: StashyardAvailabilityBurnRateFast
+        exp_alerts:
+          - exp_labels: {severity: page, slo: availability}
+            exp_annotations:
+              summary: Stashyard is burning its availability error budget 14.4x too fast
+              description: "20% of requests answered with a 5xx over the last 5m (budget 0.001)."
+              runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+
   # 0.05% of requests fail: within the 99.9% objective, so nothing fires.
   - interval: 1m
     input_series:
@@ -168,8 +185,8 @@ tests:
       - eval_time: 8m
         alertname: StashyardDatabaseNotWritable
         exp_alerts:
-          - exp_labels: {severity: page, slo: availability}
+          - exp_labels: {severity: page, slo: availability, instance: a}
             exp_annotations:
-              summary: Stashyard has had no writable database server for 2 minutes
+              summary: a has had no writable database server for 2 minutes
               description: "Reads continue; uploads and other writes wait. A failover normally completes within 30 s."
               runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarddatabasenotwritable
