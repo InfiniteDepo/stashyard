@@ -7,7 +7,7 @@ import { Loading, Notice } from "./components";
 import { ExpiryBanner } from "./ExpiryBanner";
 import { NavDrawer, Sidebar, useRail } from "./shell/Sidebar";
 import { TopBar } from "./shell/TopBar";
-import { Link, match, navigate, useLocation } from "./router";
+import { Link, match, navigate, safeNext, useLocation } from "./router";
 import type { Me } from "./types";
 import { Login } from "./pages/Login";
 import { Home } from "./pages/Home";
@@ -30,6 +30,8 @@ type Route = [pattern: string, render: (params: Record<string, string>) => React
 
 const routes: Route[] = [
   ["/", () => <Home />],
+  // Signed out, every path shows sign-in; signed in, Layout sends /login on to where the person was going.
+  ["/login", () => <Loading />],
   ["/search", () => <Search />],
   ["/repositories", () => <Repositories />],
   ["/repositories/new", () => <RepositoryForm />, true],
@@ -106,6 +108,14 @@ function Layout() {
   const menuOpen = menuFor === loc.path;
   const [rail, toggleRail] = useRail();
   const menuButton = useRef<HTMLButtonElement>(null);
+
+  // /login once signed in (just now, or already): on to ?next= if it is a safe portal path, else home. Here and
+  // not in the route's page, so the navigation comes after this component listens for it (a child's effects run
+  // before its parent's).
+  const signedInNext = loc.path === "/login" ? safeNext(loc.query.get("next")) : undefined;
+  useEffect(() => {
+    if (signedInNext !== undefined) navigate(signedInNext, { replace: true });
+  }, [signedInNext]);
 
   // Move focus to the page on navigation, so screen readers announce the new page.
   const first = useRef(true);

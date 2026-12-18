@@ -5,7 +5,7 @@
 // phone layout.
 
 import { expect, test, type Page } from "@playwright/test";
-import { api, asAdmin, expectAccessible, run, signIn, tgz, zip } from "./helpers";
+import { adminPassword, adminUser, api, asAdmin, expectAccessible, run, signIn, tgz, zip } from "./helpers";
 
 const repo = `e2e-libs-${run}`;
 const group = `e2e-devs-${run}`;
@@ -47,6 +47,24 @@ test("local sign-in rejects a wrong password, then signs in", async ({ page }) =
   await expectAccessible(page);
   await signIn(page);
   await expect(page.getByRole("heading", { name: /Welcome/ })).toBeVisible();
+});
+
+test("/ui/login signs in, then goes on to a safe next, never to another site", async ({ page }) => {
+  await page.goto("/ui/login?next=" + encodeURIComponent("/repositories?kind=local"));
+  await page.getByLabel("Username", { exact: true }).fill(adminUser);
+  await page.getByLabel("Password").fill(adminPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/ui\/repositories\?kind=local$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
+
+  // Already signed in: /ui/login goes straight on, and a next naming another site goes home instead.
+  await page.goto("/ui/login?next=" + encodeURIComponent("//evil.example/ui/"));
+  await expect(page).toHaveURL(/\/ui\/$/);
+  await expect(page.getByRole("heading", { name: /Welcome/ })).toBeVisible();
+  expect(new URL(page.url()).host).not.toBe("evil.example");
+  await page.goto("/ui/login");
+  await expect(page).toHaveURL(/\/ui\/$/);
+  await expect(page.getByRole("heading", { name: "Not found" })).toHaveCount(0);
 });
 
 test("admin creates a repository, a user, a group and a permission target", async ({ page }) => {
