@@ -1,6 +1,6 @@
 {
   "desktop": {
-    "note": "Gated on pull requests. visible and lcp: twice the worst p95 of three runs on 4 CPUs, rounded up to 50 ms; tbt: 50 ms (measured 0); js 140000 B (measured 125879, +11%), css 8000 B (measured 6383). docs/performance.md, Portal.",
+    "note": "Enforced nightly, every bound. On pull requests and pushes to main the bytes are enforced and the times compared with the target branch instead (perf/compare.ts). visible and lcp: twice the worst p95 of three runs on 4 CPUs, rounded up to 50 ms; tbt: 50 ms (measured 0); js 140000 B (measured 125879, +11%), css 8000 B (measured 6383). docs/performance.md, Portal.",
     "pages": {
       "sign-in": {
         "visible": 150,

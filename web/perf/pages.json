@@ -1,0 +1,36 @@
+{
+  "note": "The pages the portal budget measures (perf/portal.perf.ts), each with the marker that says its content is visible: an element matching selector whose text contains text. On the fixture of test/perf/seed.sql: perf-big holds 100 folders of 1,000 files, d0000/f0000.bin ... d0099/f0999.bin. In a pull request, main's build is measured with main's own copy of this file, so a page or marker the change renames is matched by name.",
+  "pages": [
+    { "name": "sign-in", "path": "/ui/login", "signedIn": false, "selector": "button", "text": "Sign in" },
+    {
+      "name": "repositories",
+      "path": "/ui/repositories",
+      "signedIn": true,
+      "selector": "a",
+      "text": "perf-big"
+    },
+    {
+      "name": "tree",
+      "about": "A folder of 1,000 files, every row rendered: visible when the last one is.",
+      "path": "/ui/repositories/perf-big?path=d0050/",
+      "signedIn": true,
+      "selector": "a",
+      "text": "f0999.bin"
+    },
+    {
+      "name": "artifact",
+      "path": "/ui/repositories/perf-big/artifact?path=d0050/f0500.bin",
+      "signedIn": true,
+      "selector": "dd code",
+      "text": "sha256:"
+    },
+    {
+      "name": "search",
+      "about": "A substring match over the whole repository: 100 hits, one in each folder.",
+      "path": "/ui/search?q=f0500",
+      "signedIn": true,
+      "selector": "main a",
+      "text": "f0500.bin"
+    }
+  ]
+}

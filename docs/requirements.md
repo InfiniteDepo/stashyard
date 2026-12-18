@@ -275,7 +275,10 @@ Configuring access:
   cold loads within `web/perf/budget.json`, on desktop content visible and LCP 150–250 ms, blocking time 50 ms, and
   at most 140,000 bytes of script and 8,000 of style sheets transferred; on a throttled phone (4x CPU, slow 4G),
   LCP ≤ 2.5 s and blocking time ≤ 200 ms (`test/perf/portal.sh`; measured on desktop p95 54–111 ms, on the phone
-  LCP 1.24–1.49 s).
+  LCP 1.24–1.49 s). The nightly run enforces every one of these bounds. Pull requests and pushes to main are
+  measured against the target branch on the same runner, page loads interleaved: there a time fails when its p95 is
+  more than 15% plus 10 ms slower than the target's, and the bytes fail over their bounds; the time bounds are
+  shown, unchanged, and enforced nightly.
 - Measured values are from the 1M-file run; pull requests run the same checks on 100,000 files, the nightly run on
   1M. How each target is measured: docs/performance.md.
 - Known gap: an npm remote's cached packument is re-parsed per request (docs/formats/npm.md).

@@ -685,14 +685,18 @@ jobs:
   portal-perf:
     # The portal's performance budget (requirements §12, docs/performance.md, "Portal"): its main pages on the
     # 100,000-file fixture, each loaded cold 20 times in Playwright's Chromium, the p95 of each page's load time, LCP,
-    # blocking time and script and style bytes checked against web/perf/budget.json. PostgreSQL and the node's blobs
-    # are on a RAM disk, as in Performance smoke. Runs for changes to portal or API code (scripts/ci-changes.sh);
-    # nightly.yml runs it for every change, and on a throttled mobile profile too.
+    # blocking time and script and style bytes. A runner's speed varies 20-40% between jobs, so the target branch
+    # (the merge commit's first parent; on a push, the previous commit) is built and measured on the same runner,
+    # with its own seed and page list, page loads interleaved: a time fails only when over 15% + 10 ms slower than
+    # the target's, bytes over their bound in web/perf/budget.json; the time bounds are shown, and enforced by
+    # nightly.yml, which runs the bounds alone for every change, on a throttled mobile profile too
+    # (web/perf/compare.ts). PostgreSQL and the nodes' blobs are on a RAM disk, as in Performance smoke. Runs for
+    # changes to portal or API code (scripts/ci-changes.sh).
     name: Portal performance
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.portal == 'true' && !contains(needs.*.result, 'failure'))) }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -704,6 +708,8 @@ jobs:
           echo "::error::The Changes job failed: what this change needs is unknown"
           exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2 # the target branch: the merge commit's first parent
       - name: Pull Docker Hub images through a mirror
         run: scripts/ci-docker-mirror.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -716,6 +722,12 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build (the portal, then bin/stashyard with it embedded)
         run: make build
+      - name: Build the target branch to compare with
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          git -C "$RUNNER_TEMP/base" log -1 --format='Comparing with %h %s'
+          make -C "$RUNNER_TEMP/base" build
+          cp "$RUNNER_TEMP/base/bin/stashyard" "$RUNNER_TEMP/stashyard-base"
       - name: RAM disk for the node's data (TMPDIR)
         run: |
           mkdir -p "$RUNNER_TEMP/ramdisk"
@@ -726,16 +738,19 @@ jobs:
         # Playwright's own image, as the browser tests use: the node and PostgreSQL are on the runner's loopback.
         run: test/perf/portal.sh | tee portal-perf.txt
         env:
+          PORTAL_PERF_BASE_BIN: ${{ runner.temp }}/stashyard-base
+          PORTAL_PERF_BASE_DIR: ${{ runner.temp }}/base
           PLAYWRIGHT: >-
             docker run --rm --network host --ipc host -e CI -e STASHYARD_PERF_URL -e STASHYARD_PERF_USER
             -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT
+            -e PORTAL_PERF_BASE_URL -e PORTAL_PERF_BASE_PAGES -e PORTAL_PERF_SUMMARY
             -v ${{ github.workspace }}:/src -w /src/web
             mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
             npx playwright
       - name: Summary
         if: always()
         run: |
-          [ -f portal-perf.txt ] && { echo '```'; grep '^portal p95' portal-perf.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ -f web/perf-results/portal-summary.md ] && cat web/perf-results/portal-summary.md >> "$GITHUB_STEP_SUMMARY"
           true
       - name: Keep the measurements
         if: always()
@@ -745,6 +760,7 @@ jobs:
           path: |
             portal-perf.txt
             web/perf-results/portal.json
+            web/perf-results/portal-summary.md
           if-no-files-found: ignore
 
   live:
