@@ -78,26 +78,26 @@ func parsePackageRef(s string) (eco, name string, err error) {
 // validate normalizes e and checks it. maxLifetime caps the expiry.
 func (e *Exception) validate(now time.Time, maxLifetime time.Duration) error {
 	if e.Repository == "" {
-		return invalid("repository is required (a name, or * for all)")
+		return httpx.WithField("repository", invalid("repository is required (a name, or * for all)"))
 	}
 	if e.Package == "" && e.Digest == "" {
-		return invalid("set package (a package URL without version) or digest")
+		return httpx.WithField("package", invalid("set package (a package URL without version) or digest"))
 	}
 	e.Ecosystem, e.Name = "", ""
 	if e.Package != "" {
 		eco, name, err := parsePackageRef(e.Package)
 		if err != nil {
-			return err
+			return httpx.WithField("package", err)
 		}
 		e.Ecosystem, e.Name = eco, name
 		if _, err := parseConstraint(e.Versions, comparerFor(eco)); err != nil {
-			return err
+			return httpx.WithField("versions", err)
 		}
 	} else if e.Versions != "" {
-		return invalid("versions needs package")
+		return httpx.WithField("versions", invalid("versions needs package"))
 	}
 	if e.Digest != "" && !strings.HasPrefix(e.Digest, "sha256:") {
-		return invalid("digest must be sha256:<hex>")
+		return httpx.WithField("digest", invalid("digest must be sha256:<hex>"))
 	}
 	if e.Advisories == nil {
 		e.Advisories = []string{}
@@ -107,24 +107,24 @@ func (e *Exception) validate(now time.Time, maxLifetime time.Duration) error {
 	}
 	for _, r := range e.Rules {
 		if r != RuleLicense && r != RuleMinAge && r != RuleContentScan && r != RuleMalicious {
-			return invalid("rules: %q must be license, min-age, content-scan or malicious", r)
+			return httpx.WithField("rules", invalid("rules: %q must be license, min-age, content-scan or malicious", r))
 		}
 	}
 	if WaivesMalicious(e.Rules) && !slices.ContainsFunc(e.Advisories, isMaliciousID) {
-		return invalid("rules: malicious needs the malicious-package reports it accepts (MAL-...) listed in advisories")
+		return httpx.WithField("advisories", invalid("rules: malicious needs the malicious-package reports it accepts (MAL-...) listed in advisories"))
 	}
 	if len(e.Advisories) == 0 && len(e.Rules) == 0 {
-		return invalid("list accepted advisories (or *) or waived rules")
+		return httpx.WithField("advisories", invalid("list accepted advisories (or *) or waived rules"))
 	}
 	e.Reason = strings.TrimSpace(e.Reason)
 	if e.Reason == "" {
-		return invalid("reason is required")
+		return httpx.WithField("reason", invalid("reason is required"))
 	}
 	if !e.ExpiresAt.After(now) {
-		return invalid("expiresAt must be in the future")
+		return httpx.WithField("expiresAt", invalid("expiresAt must be in the future"))
 	}
 	if e.ExpiresAt.After(now.Add(maxLifetime)) {
-		return invalid("expiresAt must be within %s", formatDays(maxLifetime))
+		return httpx.WithField("expiresAt", invalid("expiresAt must be within %s", formatDays(maxLifetime)))
 	}
 	return nil
 }

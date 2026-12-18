@@ -48,7 +48,8 @@ export function useAction<A extends unknown[]>(fn: (...args: A) => Promise<unkno
     },
     [fn],
   );
-  return { run, busy, error, setError };
+  // call is fn itself, for a Form's onSubmit: the Form shows its errors and busy state.
+  return { run, busy, error, setError, call: fn };
 }
 
 /** Sets the document title for a page. */

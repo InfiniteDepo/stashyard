@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { BlockedDownloads } from "../BlockedChart";
 import { apiPath, api, listLimit, qs } from "../api";
 import { useSession } from "../auth";
@@ -20,6 +20,7 @@ import {
 } from "../components";
 import { DataTable } from "../DataTable";
 import { date, list, relative, severityRank } from "../format";
+import { Form, Submit, SubmitStatus, type FormErrors } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Decision, ExceptionRequest, Finding, VulnEvent, VulnException, VulnStatus } from "../types";
@@ -296,6 +297,21 @@ function appliesTo(e: { package?: string; versions?: string; digest?: string }) 
   return e.package ? `${e.package}${e.versions ? " " + e.versions : ""}` : <code>{e.digest}</code>;
 }
 
+/** The server's rules across an exception's fields, checked before sending. */
+export function exceptionErrors(f: Draft): FormErrors {
+  return {
+    package:
+      !f.package.trim() && !f.digest.trim()
+        ? "Give a package URL (without a version), or a digest."
+        : undefined,
+    versions: f.versions.trim() && !f.package.trim() ? "Versions needs a package URL." : undefined,
+    advisories:
+      !f.advisories.trim() && !f.rules.trim()
+        ? "List the advisories to accept (or * for all), or the rules to waive."
+        : undefined,
+  };
+}
+
 function ExceptionFields({
   f,
   setF,
@@ -310,6 +326,7 @@ function ExceptionFields({
       <div className="grid">
         <TextField
           label="Repository"
+          name="repository"
           required
           hint={repositoryHint}
           value={f.repository}
@@ -317,6 +334,7 @@ function ExceptionFields({
         />
         <TextField
           label="Package URL"
+          name="package"
           placeholder="pkg:npm/lodash"
           hint="Without a version. Or give a digest."
           value={f.package}
@@ -324,6 +342,7 @@ function ExceptionFields({
         />
         <TextField
           label="Versions"
+          name="versions"
           placeholder=">=4.17.0, <4.17.21"
           hint="Empty means every version."
           value={f.versions}
@@ -331,12 +350,16 @@ function ExceptionFields({
         />
         <TextField
           label="Digest"
+          name="digest"
           placeholder="sha256:…"
+          pattern="sha256:[0-9a-f]{64}"
+          invalidMessage="Digest must be sha256: followed by 64 hexadecimal digits."
           value={f.digest}
           onChange={(e) => setF({ ...f, digest: e.target.value })}
         />
         <TextField
           label="Advisories"
+          name="advisories"
           placeholder="CVE-2026-0001, GHSA-…"
           hint="Comma separated, or * for every vulnerability."
           value={f.advisories}
@@ -344,12 +367,14 @@ function ExceptionFields({
         />
         <TextField
           label="Waived rules"
+          name="rules"
           placeholder="license, min-age"
           value={f.rules}
           onChange={(e) => setF({ ...f, rules: e.target.value })}
         />
         <TextField
           label="Expires on"
+          name="expiresAt"
           type="date"
           required
           hint="At most the longest lifetime the server allows."
@@ -357,7 +382,7 @@ function ExceptionFields({
           onChange={(e) => setF({ ...f, expiresAt: e.target.value })}
         />
       </div>
-      <Field label="Reason">
+      <Field label="Reason" name="reason">
         {(p) => (
           <textarea
             {...p}
@@ -381,14 +406,16 @@ function Requests() {
   const [f, setF] = useState(() => draftFrom(query));
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<string>();
-  const submitRequest = useAction(async () => {
+  const [sent, setSent] = useState<string>();
+  const submitRequest = async () => {
+    setSent(undefined);
     const q = await api.post<ExceptionRequest>("/vulnerabilities/exception-requests", bodyOf(f));
-    setMsg(
+    setSent(
       `Request ${q.id} submitted. Someone with the scan-exception permission on ${q.repository} approves or rejects it.`,
     );
     setF({ ...draftFrom(new URLSearchParams()), repository: f.repository });
     list_.reload();
-  });
+  };
   const decide = useAction(async (q: ExceptionRequest, verdict: "approve" | "reject") => {
     const r = await api.post<ExceptionRequest>(
       apiPath`/vulnerabilities/exception-requests/${q.id}/${verdict}`,
@@ -402,10 +429,6 @@ function Requests() {
     setNote("");
     list_.reload();
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void submitRequest.run();
-  };
   return (
     <>
       <p>
@@ -413,7 +436,7 @@ function Requests() {
         on the repository approves it, which grants the exception, or rejects it. Nobody decides their own
         request.
       </p>
-      <Notice kind="error">{submitRequest.error || decide.error}</Notice>
+      <Notice kind="error">{decide.error}</Notice>
       {msg && <Notice kind="success">{msg}</Notice>}
       <SelectField
         label="Show"
@@ -505,14 +528,13 @@ function Requests() {
         }
       </Await>
       <h2>Request an exception</h2>
-      <form onSubmit={submit}>
+      <Form onSubmit={submitRequest} validate={() => exceptionErrors(f)} aria-label="Request an exception">
         <ExceptionFields f={f} setF={setF} repositoryHint="The repository the artifact is in." />
         <div className="actions">
-          <button type="submit" className="primary" disabled={submitRequest.busy}>
-            Submit request
-          </button>
+          <Submit busyLabel="Submitting…">Submit request</Submit>
+          <SubmitStatus>{sent}</SubmitStatus>
         </div>
-      </form>
+      </Form>
     </>
   );
 }
@@ -526,20 +548,17 @@ function Exceptions() {
   );
   const [f, setF] = useState(() => draftFrom(query));
   const [msg, setMsg] = useState<string>();
-  const create = useAction(async () => {
+  const create = async () => {
+    setMsg(undefined);
     await api.post("/vulnerabilities/exceptions", bodyOf(f));
     setMsg("Exception granted.");
     list_.reload();
-  });
+  };
   const revoke = useAction(async (e: VulnException) => {
     if (!confirmed(`Revoke exception ${e.id}? Downloads it allowed are checked again.`)) return;
     await api.del(apiPath`/vulnerabilities/exceptions/${e.id}`);
     list_.reload();
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void create.run();
-  };
   return (
     <>
       <p>
@@ -547,8 +566,7 @@ function Exceptions() {
         artifact until it expires. Granting one directly needs the scan-exception permission on the
         repository; without it, <Link to="/security/requests">request an exception</Link>.
       </p>
-      <Notice kind="error">{create.error || revoke.error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
+      <Notice kind="error">{revoke.error}</Notice>
       <Check
         label="Show expired exceptions"
         checked={expired}
@@ -596,14 +614,13 @@ function Exceptions() {
         }
       </Await>
       <h2>Grant an exception</h2>
-      <form onSubmit={submit}>
+      <Form onSubmit={create} validate={() => exceptionErrors(f)} aria-label="Grant an exception">
         <ExceptionFields f={f} setF={setF} repositoryHint="A repository name, or * for all (admins)." />
         <div className="actions">
-          <button type="submit" className="primary" disabled={create.busy}>
-            Grant exception
-          </button>
+          <Submit busyLabel="Granting…">Grant exception</Submit>
+          <SubmitStatus>{msg}</SubmitStatus>
         </div>
-      </form>
+      </Form>
     </>
   );
 }

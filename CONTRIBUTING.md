@@ -186,6 +186,31 @@ fails when one is missing. Nothing outside the package lists formats. It ships:
   `owner@example.com` and `example-org/example-repo`.
 - Architectural decisions go in [docs/adr](docs/adr/README.md) as short ADRs.
 
+### Portal forms
+
+Every form in the portal is a `<Form>` and every submit button a `<Submit>`, from
+[`web/src/form.tsx`](web/src/form.tsx); a unit test (`web/src/form.test.tsx`) fails on a `<form>`, a
+`type="submit"` button or `noValidate` anywhere else. That way a missing or invalid field never fails silently, on a
+phone or a desktop:
+
+- **Checked in JavaScript on submit**, never by the browser's own bubbles, which phones show unreliably. Put the
+  constraints on the control: `required`, `type="url"` or `"email"`, `pattern`, `min` and `max`, `minLength`, and
+  `validate="duration" | "age" | "size" | "http-url"` on a `TextField` for the server's formats. Give a specific
+  message where the default is vague: `requiredMessage="Upstream URL is required for a remote repository."`,
+  `invalidMessage` for a pattern. Rules across fields go in the form's `validate()`, keyed by the control's `name`.
+- **Shown where the person is looking**: under the field (red border, `aria-invalid`, the message linked with
+  `aria-describedby`; use `Field`, `TextField`, `SelectField` or `Check`, which do it), and in a summary at the top
+  that links to each field. The first field in error gets focus and scrolls into view; each error clears as soon as
+  its field is fixed.
+- **Server errors**: the API names the field a client error is about in its error body (`"field": "remote.url"`;
+  `httpx.WithField` in Go, or an `ErrorField` method). Give the control that `name` and the message shows under it.
+  Otherwise the message shows in the summary and next to the submit button. Throw a `FormError` from `onSubmit`
+  for a check that needs the server (a name already taken).
+- **Feedback**: `onSubmit` returns the request's promise; `<Submit>` is disabled and shows its `busyLabel`
+  ("Saving…") until it settles. Then the page navigates, or a `<SubmitStatus>` next to the button says what
+  happened. A failed action outside a form (a Delete button) shows an `<ActionError>` next to it. Destructive
+  actions keep their confirmation.
+
 ## Commits and pull requests
 
 Every commit must be signed off under the [Developer Certificate of Origin](https://developercertificate.org/):

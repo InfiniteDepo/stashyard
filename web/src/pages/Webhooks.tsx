@@ -5,12 +5,13 @@
 // dropped from memory when the dialog closes. The view is in the address (?edit=new, ?edit=<id>, ?deliveries=<id>),
 // so each one can be linked and Back works.
 
-import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { ApiError, api, apiPath, qs } from "../api";
 import { StateChip, StatusDot } from "../chips";
 import { Check, Field, Loading, Notice, TextField, confirmed } from "../components";
 import { DataTable, type Column } from "../DataTable";
 import { date, relative } from "../format";
+import { Form, Submit, type FormErrors } from "../form";
 import { useAction, useAsync } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { CreatedWebhook, Webhook, WebhookDelivery } from "../types";
@@ -72,6 +73,11 @@ export function utf8Length(s: string): number {
 }
 
 /** The checks the portal can make before sending; the server checks the rest (addresses, allowed networks). */
+/** WebhookErrors as a Form's errors: "form" is the general one. */
+function formErrorsOf({ form, ...fields }: WebhookErrors): FormErrors {
+  return { ...fields, "": form };
+}
+
 export function validateWebhook(d: WebhookDraft, existing?: Webhook): WebhookErrors {
   const errors: WebhookErrors = {};
   const url = d.url.trim();
@@ -399,45 +405,19 @@ function WebhookForm({
   onCancel: () => void;
 }) {
   const [d, setD] = useState(() => webhookDraft(existing));
-  const [errors, setErrors] = useState<WebhookErrors>({});
-  const [busy, setBusy] = useState(false);
   // The secret is hidden as it is typed, shown on request and when generated (to copy it to the receiver).
   const [showSecret, setShowSecret] = useState(false);
-  const form = useRef<HTMLFormElement>(null);
-  const eventsErr = useId();
   const set = (p: Partial<WebhookDraft>) => setD((x) => ({ ...x, ...p }));
   const events = webhookEvents.filter(([e]) => global || !globalOnly.has(e));
   const needSecret = secretRequired(d, existing);
 
-  // After a failed submit, focus the first field in error, so its message is read.
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (attempt)
-      form.current?.querySelector<HTMLElement>('[aria-invalid="true"], .events-invalid input')?.focus();
-  }, [attempt]);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const found = validateWebhook(d, existing);
-    setErrors(found);
-    if (Object.keys(found).length) {
-      setAttempt((n) => n + 1);
-      return;
-    }
-    setBusy(true);
-    try {
-      if (existing)
-        onSaved(await api.put<Webhook>(`${apiBase}/${existing.id}`, webhookInput(d)), undefined, !!d.secret);
-      else {
-        const w = await api.post<CreatedWebhook>(apiBase, webhookInput(d));
-        const { secret, ...hook } = w;
-        onSaved(hook, secret);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrors(err instanceof ApiError && err.status === 400 ? webhookErrorOf(msg) : { form: msg });
-      setAttempt((n) => n + 1);
-      setBusy(false);
+  const submit = async () => {
+    if (existing)
+      onSaved(await api.put<Webhook>(`${apiBase}/${existing.id}`, webhookInput(d)), undefined, !!d.secret);
+    else {
+      const w = await api.post<CreatedWebhook>(apiBase, webhookInput(d));
+      const { secret, ...hook } = w;
+      onSaved(hook, secret);
     }
   };
 
@@ -449,11 +429,17 @@ function WebhookForm({
   else secretHint = "Leave empty to keep the current secret, or enter a new one to rotate it.";
 
   return (
-    <form ref={form} onSubmit={(e) => void submit(e)} noValidate>
+    <Form
+      onSubmit={submit}
+      validate={() => formErrorsOf(validateWebhook(d, existing))}
+      errorsOf={(err) =>
+        err instanceof ApiError && err.status === 400 ? formErrorsOf(webhookErrorOf(err.message)) : undefined
+      }
+      aria-label={existing ? "Edit webhook" : global ? "Add a global webhook" : "Add a webhook"}
+    >
       <h2 ref={heading} tabIndex={-1}>
         {existing ? "Edit webhook" : global ? "Add a global webhook" : "Add a webhook"}
       </h2>
-      <Notice kind="error">{errors.form}</Notice>
       <TextField
         label="URL"
         type="url"
@@ -462,16 +448,14 @@ function WebhookForm({
         spellCheck={false}
         placeholder="https://ci.example.org/hooks/stashyard"
         hint="https, on an address Stashyard may reach. http:// and internal addresses only work for networks an administrator allowed."
-        error={errors.url}
+        name="url"
         value={d.url}
         onChange={(e) => set({ url: e.target.value })}
       />
-      <fieldset
-        className={errors.events ? "events-invalid" : undefined}
-        aria-describedby={errors.events ? eventsErr : undefined}
-      >
+      <fieldset>
         <legend>Events</legend>
         <Check
+          name="events"
           label="All events, including ones added later"
           checked={d.all}
           onChange={(e) => set({ all: e.target.checked })}
@@ -488,16 +472,11 @@ function WebhookForm({
             }
           />
         ))}
-        {errors.events && (
-          <p id={eventsErr} className="field-error">
-            {errors.events}
-          </p>
-        )}
       </fieldset>
       <TextField
         label="Description"
         maxLength={500}
-        error={errors.description}
+        name="description"
         value={d.description}
         onChange={(e) => set({ description: e.target.value })}
       />
@@ -507,7 +486,7 @@ function WebhookForm({
         checked={d.enabled}
         onChange={(e) => set({ enabled: e.target.checked })}
       />
-      <Field label={needSecret ? "Secret (required)" : "Secret"} hint={secretHint} error={errors.secret}>
+      <Field label={needSecret ? "Secret (required)" : "Secret"} hint={secretHint} name="secret">
         {(p) => (
           <input
             {...p}
@@ -536,14 +515,12 @@ function WebhookForm({
         </button>
       </div>
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
-          {existing ? "Save webhook" : "Create webhook"}
-        </button>
+        <Submit>{existing ? "Save webhook" : "Create webhook"}</Submit>
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
       </div>
-    </form>
+    </Form>
   );
 }
 

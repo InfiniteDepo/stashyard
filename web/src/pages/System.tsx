@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api, qs } from "../api";
 import { FormatChip, KindChip, StateChip, StatusDot } from "../chips";
 import { Await, Notice, Page, SelectField, Stat, Table, Tabs, TextField } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link } from "../router";
 import { TokenPolicyEditor } from "./ServerSettings";
@@ -352,14 +353,13 @@ function Audit() {
       ),
     [applied, cursor],
   );
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  const submit = () => {
     setBefore([]);
     setApplied(filter);
   };
   return (
     <>
-      <form className="toolbar" onSubmit={submit}>
+      <Form className="toolbar" onSubmit={submit} summary={false} aria-label="Filter the audit log">
         <TextField
           label="Actor"
           value={filter.actor}
@@ -376,8 +376,8 @@ function Audit() {
           value={filter.target}
           onChange={(e) => setFilter({ ...filter, target: e.target.value })}
         />
-        <button type="submit">Filter</button>
-      </form>
+        <Submit className="">Filter</Submit>
+      </Form>
       <p>
         <a href={"/api/v1/audit" + qs({ ...applied, format: "csv" })}>Download as CSV</a>
       </p>

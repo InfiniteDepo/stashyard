@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiPath, api } from "../api";
-import { Await, Field, Notice, Page, SelectField, TextField, confirmed } from "../components";
+import { Await, Field, Page, SelectField, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { list } from "../format";
+import { ActionError, Form, InlineError, Submit, SubmitStatus, type FormErrors } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
 import { actions, type Action, type Grant, type PermissionTarget } from "../types";
@@ -89,7 +90,7 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
       actions: g.actions,
     })),
   );
-  const [msg, setMsg] = useState<string>();
+  const [saved, setSaved] = useState(false);
   const body = (): PermissionTarget => ({
     name,
     repositories: list(repos),
@@ -102,40 +103,49 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
           : { group: g.who.trim(), actions: g.actions },
       ),
   });
-  const save = useAction(async () => {
+  const save = async () => {
+    setSaved(false);
     if (isNew) {
       await api.post("/permissions", body());
       navigate(`/permissions/${name}`);
     } else {
       await api.put(apiPath`/permissions/${t.name}`, body());
-      setMsg("Saved.");
+      setSaved(true);
       reload();
     }
-  });
+  };
+  const validate = (): FormErrors =>
+    Object.fromEntries(
+      grants.map((g, i) => [
+        `grant-${i}-actions`,
+        g.actions.length === 0 ? `Grant ${i + 1} has no actions: choose at least one.` : undefined,
+      ]),
+    );
   const remove = useAction(async () => {
     await api.del(apiPath`/permissions/${t.name}`);
     navigate("/permissions");
   });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void save.run();
-  };
   const setGrant = (i: number, g: GrantDraft) => setGrants(grants.map((x, j) => (j === i ? g : x)));
   return (
     <Page title={isNew ? "Add permission target" : t.name}>
-      <Notice kind="error">{save.error || remove.error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
-      <form onSubmit={submit}>
+      <Form
+        onSubmit={save}
+        validate={validate}
+        aria-label={isNew ? "Add permission target" : `Edit ${t.name}`}
+      >
         <div className="grid">
           <TextField
             label="Name"
+            name="name"
             required
+            autoComplete="off"
             disabled={!isNew}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
           <TextField
             label="Repositories"
+            name="repositories"
             required
             hint="Names or patterns, comma separated: * for all, libs-* for a prefix."
             value={repos}
@@ -166,10 +176,11 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
             <fieldset>
               <legend>Actions</legend>
               <div className="actions">
-                {actions.map((a) => (
+                {actions.map((a, k) => (
                   <label key={a} className="check">
                     <input
                       type="checkbox"
+                      name={k === 0 ? `grant-${i}-actions` : undefined}
                       checked={g.actions.includes(a)}
                       onChange={(e) =>
                         setGrant(i, {
@@ -182,6 +193,7 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
                   </label>
                 ))}
               </div>
+              <InlineError name={`grant-${i}-actions`} />
             </fieldset>
             <button type="button" onClick={() => setGrants(grants.filter((_, j) => j !== i))}>
               Remove grant {i + 1}
@@ -197,11 +209,10 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
           </button>
         </p>
         <div className="actions">
-          <button type="submit" className="primary" disabled={save.busy}>
-            {isNew ? "Add permission target" : "Save"}
-          </button>
+          <Submit>{isNew ? "Add permission target" : "Save"}</Submit>
+          <SubmitStatus>{saved && "Saved."}</SubmitStatus>
         </div>
-      </form>
+      </Form>
       {!isNew && (
         <>
           <h2>Delete permission target</h2>
@@ -213,6 +224,7 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
           >
             Delete {t.name}
           </button>
+          <ActionError>{remove.error}</ActionError>
         </>
       )}
     </Page>

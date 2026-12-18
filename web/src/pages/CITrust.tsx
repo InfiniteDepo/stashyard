@@ -3,12 +3,13 @@
 // rule exchanges it for a short-lived key of the rule's service account. Lists the rules; creates, edits and deletes
 // them. The view is in the address (?edit=new, ?edit=<name>), so each one can be linked and Back works.
 
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { ApiError, api, apiPath } from "../api";
 import { Badge } from "../chips";
 import { Check, Field, Loading, Notice, Page, TextField, confirmed } from "../components";
 import { DataTable, type Column } from "../DataTable";
 import { list, relative } from "../format";
+import { Form, FormError, Submit, type FormErrors } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { TrustRule, User } from "../types";
@@ -126,6 +127,11 @@ export function trustRuleInput(d: TrustDraft): Omit<TrustRule, "createdAt" | "up
     readOnly: d.readOnly,
     tokenLifetime: d.tokenLifetime.trim(),
   };
+}
+
+/** TrustErrors as a Form's errors: "form" is the general one. */
+function formErrorsOf({ form, ...fields }: TrustErrors): FormErrors {
+  return { ...fields, "": form };
 }
 
 /** Maps the server's 400 message (internal/iam trust.go) to the field it is about, without its "invalid: " prefix. */
@@ -367,53 +373,25 @@ function TrustForm({
   onCancel: () => void;
 }) {
   const [d, setD] = useState(() => trustDraft(existing));
-  const [errors, setErrors] = useState<TrustErrors>({});
-  const [busy, setBusy] = useState(false);
-  const form = useRef<HTMLFormElement>(null);
   const set = (p: Partial<TrustDraft>) => setD((x) => ({ ...x, ...p }));
 
-  // After a failed submit, focus the first field in error, so its message is read.
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (attempt) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [attempt]);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const found = validateTrustRule(d, existing);
-    setErrors(found);
-    if (Object.keys(found).length) {
-      setAttempt((n) => n + 1);
-      return;
+  const submit = async () => {
+    const name = existing?.name ?? d.name.trim();
+    // PUT creates or replaces: check first that a new rule does not take an existing rule's name.
+    if (!existing) {
+      const taken = await api.get<TrustRule>(apiPath`/ci-trust/${name}`).then(
+        () => true,
+        (err: unknown) => {
+          if (err instanceof ApiError && err.status === 404) return false;
+          throw err;
+        },
+      );
+      if (taken)
+        throw new FormError({
+          name: `There is a trust rule ${name} already. Choose another name, or edit that rule.`,
+        });
     }
-    setBusy(true);
-    try {
-      const name = existing?.name ?? d.name.trim();
-      // PUT creates or replaces: check first that a new rule does not take an existing rule's name.
-      if (!existing) {
-        const taken = await api.get<TrustRule>(apiPath`/ci-trust/${name}`).then(
-          () => true,
-          (err: unknown) => {
-            if (err instanceof ApiError && err.status === 404) return false;
-            throw err;
-          },
-        );
-        if (taken) {
-          setErrors({
-            name: `There is a trust rule ${name} already. Choose another name, or edit that rule.`,
-          });
-          setAttempt((n) => n + 1);
-          setBusy(false);
-          return;
-        }
-      }
-      onSaved(await api.put<TrustRule>(apiPath`/ci-trust/${name}`, { ...trustRuleInput(d), name }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrors(err instanceof ApiError && err.status === 400 ? trustErrorOf(msg) : { form: msg });
-      setAttempt((n) => n + 1);
-      setBusy(false);
-    }
+    onSaved(await api.put<TrustRule>(apiPath`/ci-trust/${name}`, { ...trustRuleInput(d), name }));
   };
 
   // Keep a rule's service account selectable even if it is not in the list (for example, while it loads).
@@ -421,11 +399,17 @@ function TrustForm({
   if (d.serviceAccount && !options.includes(d.serviceAccount)) options.unshift(d.serviceAccount);
 
   return (
-    <form ref={form} onSubmit={(e) => void submit(e)} noValidate>
+    <Form
+      onSubmit={submit}
+      validate={() => formErrorsOf(validateTrustRule(d, existing))}
+      errorsOf={(err) =>
+        err instanceof ApiError && err.status === 400 ? formErrorsOf(trustErrorOf(err.message)) : undefined
+      }
+      aria-label={existing ? `Edit trust rule ${existing.name}` : "Add a trust rule"}
+    >
       <h2 ref={heading} tabIndex={-1}>
         {existing ? `Edit trust rule ${existing.name}` : "Add a trust rule"}
       </h2>
-      <Notice kind="error">{errors.form}</Notice>
       {!existing && (
         <TextField
           label="Name"
@@ -434,7 +418,7 @@ function TrustForm({
           spellCheck={false}
           placeholder="example-repo-main"
           hint="Lowercase letters, digits, '.', '_' and '-'. It cannot change later."
-          error={errors.name}
+          name="name"
           value={d.name}
           onChange={(e) => set({ name: e.target.value })}
         />
@@ -448,7 +432,7 @@ function TrustForm({
           spellCheck={false}
           placeholder="https://token.actions.githubusercontent.com"
           hint="The CI's OIDC issuer, an https URL. Stashyard checks tokens against the keys it publishes."
-          error={errors.issuer}
+          name="issuer"
           value={d.issuer}
           onChange={(e) => set({ issuer: e.target.value })}
         />
@@ -459,7 +443,7 @@ function TrustForm({
           spellCheck={false}
           placeholder="https://registry.example.org"
           hint="The aud claim the CI puts in tokens for Stashyard."
-          error={errors.audience}
+          name="audience"
           value={d.audience}
           onChange={(e) => set({ audience: e.target.value })}
         />
@@ -473,7 +457,7 @@ function TrustForm({
             <span className="mono">ref=refs/heads/main</span>.
           </>
         }
-        error={errors.claims}
+        name="claims"
       >
         {(p) => (
           <textarea
@@ -497,7 +481,7 @@ function TrustForm({
                 ? "There are no service accounts yet: add one on the Users page."
                 : "A job that matches gets a key of this account, with its permissions."
           }
-          error={errors.serviceAccount}
+          name="serviceAccount"
         >
           {(p) => (
             <select
@@ -522,7 +506,7 @@ function TrustForm({
           spellCheck={false}
           placeholder="1h"
           hint="From 1m to 12h, such as 30m or 1h."
-          error={errors.tokenLifetime}
+          name="tokenLifetime"
           value={d.tokenLifetime}
           onChange={(e) => set({ tokenLifetime: e.target.value })}
         />
@@ -532,7 +516,7 @@ function TrustForm({
         autoComplete="off"
         spellCheck={false}
         hint="Comma separated names or patterns; empty means all the service account can access."
-        error={errors.repositories}
+        name="repositories"
         value={d.repositories}
         onChange={(e) => set({ repositories: e.target.value })}
       />
@@ -542,13 +526,11 @@ function TrustForm({
         onChange={(e) => set({ readOnly: e.target.checked })}
       />
       <div className="actions">
-        <button type="submit" className="primary" disabled={busy}>
-          {existing ? "Save trust rule" : "Create trust rule"}
-        </button>
+        <Submit>{existing ? "Save trust rule" : "Create trust rule"}</Submit>
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
       </div>
-    </form>
+    </Form>
   );
 }

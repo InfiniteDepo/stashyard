@@ -81,8 +81,14 @@ format, is run as the page shows it with the real clients by `test/clients/snipp
 
 The portal targets WCAG 2.1 AA: every page has one main heading, a skip link and labelled controls, focus moves to
 the page content after navigation, and status changes are announced. Colours meet AA contrast in both themes. On
-narrow screens the menu folds behind a Menu button and tables scroll sideways. The browser tests run
+narrow screens (under 768 pixels) the menu folds behind a Menu button and tables scroll sideways; the navigation
+wraps rather than being cut off, also with larger text. The browser tests run
 [axe](https://github.com/dequelabs/axe-core) against the main pages in both themes.
+
+Forms check what you enter when you submit them. A missing or invalid field is marked and its problem is shown under
+it and in a list at the top of the form, and the first such field gets focus; nothing is sent until they are fixed.
+If the server refuses a change, its message shows next to the field it is about, or next to the button you pressed.
+While a change is being saved the button says so and cannot be pressed again.
 
 ## Security headers
 

@@ -136,7 +136,7 @@
   color-scheme: dark;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 767px) {
   :root {
     --gutter: var(--sp-4);
   }

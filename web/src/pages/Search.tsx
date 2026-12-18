@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api, listLimit, qs } from "../api";
 import { Page, TextField } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAsync, useTitle } from "../hooks";
 import { Link, navigate, useLocation } from "../router";
 import type { SearchHit } from "../types";
@@ -34,20 +35,20 @@ export function Search() {
           ),
     [q, property, repo],
   );
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  const submit = () => {
     navigate("/search" + qs({ q: text, property: prop || undefined, repository: repo }));
   };
   const what = [q && `“${q}”`, property && `property ${property}`].filter(Boolean).join(" and ");
   return (
     <Page title="Search">
-      <form role="search" className="toolbar" onSubmit={submit}>
+      <Form role="search" className="toolbar" onSubmit={submit} summary={false}>
         <TextField
           label="Path or package URL contains"
           type="search"
           value={text}
           minLength={2}
           required={prop === ""}
+          requiredMessage="Enter at least 2 characters to search for, or a property."
           onChange={(e) => setText(e.target.value)}
         />
         <TextField
@@ -56,10 +57,8 @@ export function Search() {
           value={prop}
           onChange={(e) => setProp(e.target.value)}
         />
-        <button type="submit" className="primary">
-          Search
-        </button>
-      </form>
+        <Submit>Search</Submit>
+      </Form>
       {repo && <p>Only in repository {repo}.</p>}
       {ready && (
         <DataTable

@@ -2,8 +2,9 @@
 // The top bar: the menu button (phones), where you are, a search field ("/" focuses it), the theme menu and the
 // user menu.
 
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useSession } from "../auth";
+import { Form } from "../form";
 import { Icon, type IconName } from "../icons/Icon";
 import { Link, navigate } from "../router";
 import { useTheme, type Theme } from "../theme";
@@ -84,8 +85,8 @@ function SearchField() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  // An empty search does nothing: there is nothing to report, and the box keeps focus.
+  const submit = () => {
     const term = q.trim();
     if (!term) return;
     navigate("/search?q=" + encodeURIComponent(term));
@@ -93,7 +94,7 @@ function SearchField() {
     input.current?.blur();
   };
   return (
-    <form role="search" aria-label="Global" className="top-search" onSubmit={submit}>
+    <Form role="search" aria-label="Global" className="top-search" onSubmit={submit} summary={false}>
       <label htmlFor="top-search" className="visually-hidden">
         Search artifacts
       </label>
@@ -109,7 +110,7 @@ function SearchField() {
         autoComplete="off"
       />
       <kbd aria-hidden="true">/</kbd>
-    </form>
+    </Form>
   );
 }
 

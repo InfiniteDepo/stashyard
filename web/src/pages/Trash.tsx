@@ -5,6 +5,7 @@ import { apiPath, api, listLimit, qs } from "../api";
 import { Await, Empty, Notice, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, date, relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAction, useAsync } from "../hooks";
 import type { Repository, TrashEntry } from "../types";
 
@@ -62,12 +63,13 @@ export function TrashTab({ rp }: { rp: Repository }) {
       </p>
       <Notice kind="error">{error}</Notice>
       {result && <Notice kind="success">{result}</Notice>}
-      <form
+      <Form
         className="toolbar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void restore.run({ prefix });
-        }}
+        aria-label="Restore a folder"
+        summary={false}
+        onSubmit={async () =>
+          done(await api.post<Restored>(apiPath`/repositories/${rp.name}/trash/restore`, { prefix }))
+        }
       >
         <TextField
           label="Restore everything under"
@@ -76,10 +78,10 @@ export function TrashTab({ rp }: { rp: Repository }) {
           value={prefix}
           onChange={(e) => setPrefix(e.target.value)}
         />
-        <button type="submit" disabled={restore.busy}>
+        <Submit className="" busyLabel="Restoring…" disabled={restore.busy}>
           Restore folder
-        </button>
-      </form>
+        </Submit>
+      </Form>
       <Await state={trash}>
         {(d) =>
           d.entries.length === 0 && after === 0 ? (

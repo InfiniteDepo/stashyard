@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useState } from "react";
 import { api, apiPath, qs } from "../api";
-import { Empty, Notice, Table } from "../components";
-import { useAction } from "../hooks";
+import { Empty, Table } from "../components";
+import { Form, InlineError, Submit, useFieldError, type FormErrors } from "../form";
 import { Link } from "../router";
 import type { Artifact } from "../types";
 
@@ -46,18 +46,18 @@ export function Properties({
   const props = artifact.properties ?? {};
   const keys = Object.keys(props).sort();
   const [rows, setRows] = useState<Row[] | null>(null);
-  const errs: Partial<Record<number | "", string>> = rows ? propertyErrors(rows) : {};
-  const save = useAction(async (next: Row[]) => {
+  const save = async () => {
     const body: Record<string, string> = {};
-    next.forEach((r) => (body[r.key] = r.value));
+    (rows ?? []).forEach((r) => (body[r.key] = r.value));
     await api.put(apiPath`/repositories/${repo}/properties` + qs({ path }), { properties: body });
     setRows(null);
     onSaved();
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (rows && Object.keys(errs).length === 0) void save.run(rows);
   };
+  // The server's rules, keyed by the row's key input (key-0, key-1 …); "" is about the whole list.
+  const validate = (): FormErrors =>
+    Object.fromEntries(
+      Object.entries(rows ? propertyErrors(rows) : {}).map(([i, m]) => [i === "" ? "" : `key-${i}`, m]),
+    );
   const set = (i: number, field: keyof Row, v: string) =>
     setRows((rs) => rs && rs.map((r, j) => (j === i ? { ...r, [field]: v } : r)));
 
@@ -96,8 +96,7 @@ export function Properties({
       </>
     );
   return (
-    <form onSubmit={submit} aria-label="Edit properties">
-      <Notice kind="error">{save.error || errs[""]}</Notice>
+    <Form onSubmit={save} validate={validate} aria-label="Edit properties">
       <Table caption="Properties">
         <thead>
           <tr>
@@ -112,15 +111,7 @@ export function Properties({
           {rows.map((r, i) => (
             <tr key={i}>
               <td>
-                <input
-                  aria-label={`Key ${i + 1}`}
-                  value={r.key}
-                  required
-                  maxLength={128}
-                  aria-invalid={errs[i] ? true : undefined}
-                  onChange={(e) => set(i, "key", e.target.value)}
-                />
-                {errs[i] && <small className="field-error">{errs[i]}</small>}
+                <KeyInput i={i} value={r.key} onChange={(v) => set(i, "key", v)} />
               </td>
               <td>
                 <input
@@ -150,13 +141,32 @@ export function Properties({
         >
           Add property
         </button>
-        <button type="submit" className="primary" disabled={save.busy || Object.keys(errs).length > 0}>
-          Save
-        </button>
+        <Submit>Save</Submit>
         <button type="button" onClick={() => setRows(null)}>
           Cancel
         </button>
       </div>
-    </form>
+    </Form>
+  );
+}
+
+/** A property's key, with its error from the form. */
+function KeyInput({ i, value, onChange }: { i: number; value: string; onChange: (v: string) => void }) {
+  const name = `key-${i}`;
+  const error = useFieldError(name);
+  return (
+    <>
+      <input
+        name={name}
+        aria-label={`Key ${i + 1}`}
+        value={value}
+        required
+        data-required-message={`Key ${i + 1} is required.`}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? name + "-err" : undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <InlineError name={name} id={name + "-err"} />
+    </>
   );
 }

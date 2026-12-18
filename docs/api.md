@@ -22,6 +22,18 @@ portal sends. See [users, API keys and permissions](configuration.md#users-api-k
 curl -H "Authorization: Bearer $STASHYARD_TOKEN" https://registry.example.org/api/v1/repositories
 ```
 
+## Errors
+
+An error response is JSON with the message in `error`. A client error (4xx) about one field of the request also
+names it in `field`, as a JSON path, so a client can show the message next to that field:
+
+```json
+{"error": "invalid repository: remote.url \"registry\" must be an absolute http or https URL", "field": "remote.url"}
+```
+
+Server errors (5xx) carry a fixed message, never internal details; the `X-Request-Id` response header names the
+request in the server log.
+
 ## Command line
 
 The `stashyard` binary wraps the common admin tasks against the same API: `stashyard login` saves an API key, then

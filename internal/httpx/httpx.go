@@ -43,17 +43,55 @@ func JSON(w http.ResponseWriter, status int, v any) {
 // ErrorBody is the JSON body of every error response.
 type ErrorBody struct {
 	Error string `json:"error"`
+	// Field is the request field a client error is about, as a JSON path such as "remote.url", when the error
+	// names one (FieldOf). The portal shows the message next to that field.
+	Field string `json:"field,omitempty"`
+}
+
+// FieldError is a client error about one field of the request. Packages that httpx imports (and so cannot import
+// it) give their errors an ErrorField method instead; FieldOf reads either.
+type FieldError struct {
+	Field string
+	Err   error
+}
+
+func (e *FieldError) Error() string { return e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
+// ErrorField returns the field, as FieldOf reads it.
+func (e *FieldError) ErrorField() string { return e.Field }
+
+// WithField marks err as being about the request field field (a JSON path, such as "expiresAt").
+func WithField(field string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &FieldError{Field: field, Err: err}
+}
+
+// FieldOf returns the request field err is about: that of the first error in its chain with an ErrorField
+// method, or "".
+func FieldOf(err error) string {
+	var f interface{ ErrorField() string }
+	if errors.As(err, &f) {
+		return f.ErrorField()
+	}
+	return ""
 }
 
 // Error maps err to an HTTP status and writes it as JSON. Unexpected errors are logged and reported as 500
-// without details.
+// without details. A client error names the request field it is about, if it knows (FieldOf).
 func Error(w http.ResponseWriter, log *slog.Logger, err error) {
 	status := Status(err)
 	msg := Message(w, log, status, err)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Basic realm="stashyard"`)
 	}
-	JSON(w, status, ErrorBody{Error: msg})
+	body := ErrorBody{Error: msg}
+	if status >= 400 && status < 500 {
+		body.Field = FieldOf(err)
+	}
+	JSON(w, status, body)
 }
 
 // Unavailable is the message of every 503: the database cannot serve requests for now (a failover). The error

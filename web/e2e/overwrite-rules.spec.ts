@@ -33,7 +33,11 @@ test("editing a repository's overwrite rules in the portal changes what uploads 
   await page.getByRole("button", { name: "Add an overwrite rule" }).click();
   await page.getByLabel("Pattern of rule 2").fill("**.zip");
   await page.getByRole("button", { name: "Save settings" }).click();
-  await expect(page.getByText(/overwriteRules\[1\].*\*\* must be a whole path segment/)).toBeVisible();
+  // The server names the field, so its message is under the pattern, which gets focus.
+  const pattern = page.getByLabel("Pattern of rule 2");
+  await expect(pattern).toHaveAttribute("aria-invalid", "true");
+  await expect(pattern).toBeFocused();
+  await expect(pattern).toHaveAccessibleDescription(/overwriteRules\[1\].*\*\* must be a whole path segment/);
 
   // nightly/** may overwrite, moved first; a scratch rule is added and removed again.
   await page.getByLabel("Pattern of rule 2").fill("nightly/**");

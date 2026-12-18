@@ -3000,6 +3000,11 @@ type CreatedWebhookLastDeliveryState string
 // Error A validation message, or a fixed one that withholds internal details ("internal error", "upstream error"), with the request ID that the X-Request-Id response header also carries and the server log records.
 type Error struct {
 	Error *string `json:"error,omitempty"`
+
+	// Field For a client error about one field of the request, that field as a JSON path, such as remote.url; absent when the error is about no single field. Clients can show the message next to the field.
+	//
+	// Example: remote.url
+	Field *string `json:"field,omitempty"`
 }
 
 // ExportStatus defines model for ExportStatus.

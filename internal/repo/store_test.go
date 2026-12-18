@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/notify"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/secret"
@@ -133,6 +134,8 @@ func TestValidation(t *testing.T) {
 		"remote bad url":   {Name: "x", Format: "generic", Kind: repo.Remote, Remote: &repo.RemoteConfig{URL: "ftp://x"}},
 		"remote url creds": {Name: "x", Format: "generic", Kind: repo.Remote, Remote: &repo.RemoteConfig{URL: "https://u:p@files.example.org"}},
 		"negative size":    {Name: "x", Format: "generic", Kind: repo.Local, Local: &repo.LocalConfig{MaxUploadSize: -1}},
+		"overwrite pattern": {Name: "x", Format: "generic", Kind: repo.Local,
+			Local: &repo.LocalConfig{OverwriteRules: []repo.OverwriteRule{{Pattern: "a/**"}, {Pattern: "b/"}}}},
 		"virtual no block": {Name: "x", Format: "generic", Kind: repo.Virtual},
 		"virtual self":     {Name: "x", Format: "generic", Kind: repo.Virtual, Virtual: &repo.VirtualConfig{Members: []string{"x"}}},
 		"virtual dup":      {Name: "x", Format: "generic", Kind: repo.Virtual, Virtual: &repo.VirtualConfig{Members: []string{"loc", "loc"}}},
@@ -143,10 +146,31 @@ func TestValidation(t *testing.T) {
 		"deploy not local": {Name: "x", Format: "generic", Kind: repo.Virtual,
 			Virtual: &repo.VirtualConfig{Members: []string{"rem"}, DefaultDeploy: "rem"}},
 	}
+	// The request field each error is about, for the API's error body (httpx.FieldOf) and the portal; the
+	// others are about no single field, or about the database (a member that does not exist).
+	fields := map[string]string{
+		"bad name":          "name",
+		"reserved name":     "name",
+		"unknown format":    "format",
+		"bad kind":          "kind",
+		"remote no block":   "remote.url",
+		"remote bad url":    "remote.url",
+		"remote url creds":  "remote.url",
+		"negative size":     "local.maxUploadSize",
+		"overwrite pattern": "local.overwriteRules[1].pattern",
+		"virtual no block":  "virtual.members",
+		"virtual self":      "virtual.members",
+		"virtual dup":       "virtual.members",
+		"deploy not member": "virtual.defaultDeploy",
+	}
 	for name, r := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := s.Create(ctx, r); !errors.Is(err, repo.ErrInvalid) {
+			_, err := s.Create(ctx, r)
+			if !errors.Is(err, repo.ErrInvalid) {
 				t.Errorf("Create = %v, want ErrInvalid", err)
+			}
+			if got := httpx.FieldOf(err); got != fields[name] {
+				t.Errorf("field of %v = %q, want %q", err, got, fields[name])
 			}
 		})
 	}

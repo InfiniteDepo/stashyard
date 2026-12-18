@@ -83,3 +83,41 @@ func TestUpstreamRateLimit(t *testing.T) {
 		}
 	}
 }
+
+// fielded is an error of a package httpx imports, naming its field with an ErrorField method (as repo's do).
+type fielded struct{ error }
+
+func (fielded) ErrorField() string { return "remote.url" }
+func (e fielded) Unwrap() error    { return e.error }
+
+// TestErrorField: a client error names the request field it is about, from WithField or an ErrorField method
+// anywhere in its chain, so the portal can show it next to that field; an error about no field, or a server
+// error, names none.
+func TestErrorField(t *testing.T) {
+	invalid := fmt.Errorf("%w: expiresAt must be in the future", httpx.ErrBadRequest)
+	for _, c := range []struct {
+		err   error
+		code  int
+		field string
+	}{
+		{httpx.WithField("expiresAt", invalid), http.StatusBadRequest, "expiresAt"},
+		{fmt.Errorf("create: %w", httpx.WithField("expiresAt", invalid)), http.StatusBadRequest, "expiresAt"},
+		{fielded{fmt.Errorf("%w: remote.url must be an absolute URL", httpx.ErrBadRequest)}, http.StatusBadRequest, "remote.url"},
+		{invalid, http.StatusBadRequest, ""},
+		{httpx.WithField("name", errors.New("disk on fire")), http.StatusInternalServerError, ""},
+	} {
+		w := httptest.NewRecorder()
+		httpx.Error(w, slog.New(slog.DiscardHandler), c.err)
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		field, has := body["field"]
+		if w.Code != c.code || (c.field == "" && has) || (c.field != "" && field != c.field) {
+			t.Errorf("%v: %d %s; want %d with field %q", c.err, w.Code, w.Body, c.code, c.field)
+		}
+	}
+	if httpx.WithField("x", nil) != nil {
+		t.Error("WithField(x, nil) is not nil")
+	}
+}

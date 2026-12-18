@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { apiPath, api } from "../api";
-import { Await, Field, Notice, Page, TextField, confirmed } from "../components";
+import { Await, Field, Page, TextField, confirmed } from "../components";
 import { DataTable } from "../DataTable";
 import { list } from "../format";
+import { ActionError, Form, Submit, SubmitStatus } from "../form";
 import { useAction, useAsync, useTitle } from "../hooks";
 import { Link, navigate } from "../router";
 import type { Group } from "../types";
@@ -13,13 +14,9 @@ export function Groups() {
   useTitle("Groups");
   const groups = useAsync(() => api.get<{ groups: Group[] }>("/groups"), []);
   const [name, setName] = useState("");
-  const create = useAction(async () => {
+  const create = async () => {
     await api.post("/groups", { name, description: "", externalNames: [], members: [] });
     navigate(`/groups/${name}`);
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    void create.run();
   };
   return (
     <Page title="Groups">
@@ -61,13 +58,17 @@ export function Groups() {
         ]}
       />
       <h2>Add a group</h2>
-      <Notice kind="error">{create.error}</Notice>
-      <form className="toolbar" onSubmit={submit}>
-        <TextField label="Group name" required value={name} onChange={(e) => setName(e.target.value)} />
-        <button type="submit" className="primary" disabled={create.busy}>
-          Add group
-        </button>
-      </form>
+      <Form className="toolbar" onSubmit={create} aria-label="Add a group">
+        <TextField
+          label="Group name"
+          name="name"
+          required
+          autoComplete="off"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <Submit busyLabel="Adding…">Add group</Submit>
+      </Form>
     </Page>
   );
 }
@@ -84,8 +85,9 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
   const [external, setExternal] = useState(g.externalNames.join("\n"));
   const [lifetime, setLifetime] = useState(lifetimeText(g.tokenMaxLifetime));
   const [defLifetime, setDefLifetime] = useState(lifetimeText(g.tokenDefaultLifetime));
-  const [msg, setMsg] = useState<string>();
-  const save = useAction(async () => {
+  const [saved, setSaved] = useState(false);
+  const save = async () => {
+    setSaved(false);
     const body: Partial<Group> = {
       name: g.name,
       description,
@@ -95,23 +97,16 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
     if (lifetime.trim()) body.tokenMaxLifetime = lifetime.trim();
     if (defLifetime.trim()) body.tokenDefaultLifetime = defLifetime.trim();
     await api.put(apiPath`/groups/${g.name}`, body);
-    setMsg("Saved.");
+    setSaved(true);
     reload();
-  });
+  };
   const remove = useAction(async () => {
     await api.del(apiPath`/groups/${g.name}`);
     navigate("/groups");
   });
   return (
     <Page title={g.name}>
-      <Notice kind="error">{save.error || remove.error}</Notice>
-      {msg && <Notice kind="success">{msg}</Notice>}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save.run();
-        }}
-      >
+      <Form onSubmit={save} aria-label={`Edit group ${g.name}`}>
         <TextField label="Description" value={description} onChange={(e) => setDescription(e.target.value)} />
         <div className="grid">
           <Field label="Members" hint="Usernames, one per line.">
@@ -127,6 +122,8 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
         <div className="grid">
           <TextField
             label="Maximum API key lifetime for members"
+            name="tokenMaxLifetime"
+            validate="age"
             placeholder="90d"
             hint="Days (90d) or a duration (2160h). Empty uses the server-wide maximum. A member of several groups gets the largest."
             value={lifetime}
@@ -134,6 +131,8 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
           />
           <TextField
             label="Default API key lifetime for members"
+            name="tokenDefaultLifetime"
+            validate="age"
             placeholder="30d"
             hint="For keys created without an expiry. Empty uses the server-wide default. Never more than the member's maximum."
             value={defLifetime}
@@ -144,11 +143,10 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
           <p>Members from single sign-on: {g.ssoMembers.join(", ")}.</p>
         )}
         <div className="actions">
-          <button type="submit" className="primary" disabled={save.busy}>
-            Save
-          </button>
+          <Submit>Save</Submit>
+          <SubmitStatus>{saved && "Saved."}</SubmitStatus>
         </div>
-      </form>
+      </Form>
       <h2>Delete group</h2>
       <button
         type="button"
@@ -158,6 +156,7 @@ function GroupForm({ g, reload }: { g: Group; reload: () => void }) {
       >
         Delete {g.name}
       </button>
+      <ActionError>{remove.error}</ActionError>
     </Page>
   );
 }

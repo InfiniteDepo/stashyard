@@ -2,6 +2,7 @@
 // Shared building blocks. Every control has a visible label, errors are announced, and focus stays visible.
 
 import { useId, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes } from "react";
+import { useFieldError } from "./form";
 import type { Async } from "./hooks";
 import { Link } from "./router";
 
@@ -62,28 +63,39 @@ export function Empty({ children }: { children: ReactNode }) {
 type FieldProps = {
   label: string;
   hint?: ReactNode;
+  /** An error to show; inside a Form, the form's error for this control shows without it. */
   error?: string;
-  children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: boolean }) => ReactNode;
+  /** The control's name, for errors that validate() or the server key by name. */
+  name?: string;
+  children: (props: {
+    id: string;
+    name?: string;
+    "aria-describedby"?: string;
+    "aria-invalid"?: boolean;
+  }) => ReactNode;
 };
 
-/** A labelled control with an optional hint and error, wired up with ids. */
-export function Field({ label, hint, error, children }: FieldProps) {
+/** A labelled control with an optional hint and error, wired up with ids. In a Form (form.tsx), the form's
+ * validation error for the control shows here. */
+export function Field({ label, hint, error, name, children }: FieldProps) {
   const id = useId();
+  const formError = useFieldError(id);
+  const shown = error ?? formError;
   const hintId = hint ? id + "-hint" : undefined;
-  const errId = error ? id + "-err" : undefined;
-  const describedBy = [hintId, errId].filter(Boolean).join(" ") || undefined;
+  const errId = shown ? id + "-err" : undefined;
+  const describedBy = [errId, hintId].filter(Boolean).join(" ") || undefined;
   return (
-    <div className="field">
+    <div className={shown ? "field field-invalid" : "field"}>
       <label htmlFor={id}>{label}</label>
-      {children({ id, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined })}
+      {children({ id, name, "aria-describedby": describedBy, "aria-invalid": shown ? true : undefined })}
+      {shown && (
+        <small id={errId} className="field-error">
+          {shown}
+        </small>
+      )}
       {hint && (
         <small id={hintId} className="hint">
           {hint}
-        </small>
-      )}
-      {error && (
-        <small id={errId} className="field-error">
-          {error}
         </small>
       )}
     </div>
@@ -94,11 +106,32 @@ export function TextField({
   label,
   hint,
   error,
+  requiredMessage,
+  invalidMessage,
+  validate,
   ...input
-}: { label: string; hint?: ReactNode; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
+}: {
+  label: string;
+  hint?: ReactNode;
+  error?: string;
+  /** The message when it is required and empty, such as "Upstream URL is required for a remote repository." */
+  requiredMessage?: string;
+  /** The message when it does not match its pattern, type or range. */
+  invalidMessage?: string;
+  /** A check of form.tsx's validators: "duration", "age", "size" or "http-url". */
+  validate?: "duration" | "age" | "size" | "http-url";
+} & InputHTMLAttributes<HTMLInputElement>) {
   return (
-    <Field label={label} hint={hint} error={error}>
-      {(p) => <input {...p} {...input} />}
+    <Field label={label} hint={hint} error={error} name={input.name}>
+      {(p) => (
+        <input
+          {...p}
+          {...input}
+          data-required-message={requiredMessage}
+          data-invalid-message={invalidMessage}
+          data-validate={validate}
+        />
+      )}
     </Field>
   );
 }
@@ -106,17 +139,21 @@ export function TextField({
 export function SelectField({
   label,
   hint,
+  error,
+  requiredMessage,
   options,
   ...select
 }: {
   label: string;
   hint?: ReactNode;
+  error?: string;
+  requiredMessage?: string;
   options: (string | [string, string])[];
 } & SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <Field label={label} hint={hint}>
+    <Field label={label} hint={hint} error={error} name={select.name}>
       {(p) => (
-        <select {...p} {...select}>
+        <select {...p} {...select} data-required-message={requiredMessage}>
           {options.map((o) => {
             const [value, text] = typeof o === "string" ? [o, o] : o;
             return (
@@ -137,10 +174,23 @@ export function Check({
   ...input
 }: { label: ReactNode; hint?: ReactNode } & InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
+  const error = useFieldError(id);
+  const describedBy = [error && id + "-err", hint && id + "-hint"].filter(Boolean).join(" ") || undefined;
   return (
     <div className="check">
-      <input type="checkbox" id={id} aria-describedby={hint ? id + "-hint" : undefined} {...input} />
+      <input
+        type="checkbox"
+        id={id}
+        aria-describedby={describedBy}
+        aria-invalid={error ? true : undefined}
+        {...input}
+      />
       <label htmlFor={id}>{label}</label>
+      {error && (
+        <small id={id + "-err"} className="field-error">
+          {error}
+        </small>
+      )}
       {hint && (
         <small id={id + "-hint"} className="hint">
           {hint}

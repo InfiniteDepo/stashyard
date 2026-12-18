@@ -54,6 +54,9 @@ main:focus {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* Scrolls down, never sideways: a long name wraps instead of pushing the column, so nothing is cut off at
+     either edge (with larger text, or a browser's text scaling, too). */
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--surface-1);
   border-right: 1px solid var(--border-subtle);
@@ -91,6 +94,7 @@ main:focus {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .sidebar ul,
@@ -181,6 +185,8 @@ dialog.drawer {
   background: var(--surface-1);
   color: var(--text);
   box-shadow: var(--shadow-3);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 dialog.drawer::backdrop {
@@ -347,8 +353,8 @@ dialog.drawer::backdrop {
   display: none;
 }
 
-/* Phones: the sidebar becomes a drawer opened from the top bar. */
-@media (max-width: 760px) {
+/* Phones and narrow windows (under 768px): the sidebar becomes a drawer opened from the top bar. */
+@media (max-width: 767px) {
   .app,
   .app.rail {
     grid-template-columns: minmax(0, 1fr);

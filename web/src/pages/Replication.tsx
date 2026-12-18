@@ -6,12 +6,13 @@
 // shown once, in a dialog the administrator dismisses. Every action that changes which site writes a repository, or
 // what a replica holds, asks for confirmation first.
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, apiPath, qs } from "../api";
 import { Badge, StatusDot, type Tone } from "../chips";
 import { Check, Field, Notice, SelectField, TextField, confirmed } from "../components";
 import { DataTable, type Column } from "../DataTable";
 import { relative } from "../format";
+import { Form, Submit } from "../form";
 import { useAction, useAsync, type Async } from "../hooks";
 import type {
   DemoteResult,
@@ -289,13 +290,7 @@ function Peers({
         columns={columns}
       />
       {entering && (
-        <form
-          aria-label={`Link key for ${entering}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void enter.run(entering);
-          }}
-        >
+        <Form aria-label={`Link key for ${entering}`} onSubmit={() => enter.call(entering)}>
           <h3>Enter link key for {entering}</h3>
           <TextField
             label="Link key"
@@ -307,28 +302,34 @@ function Peers({
             onChange={(e) => setEntered(e.target.value)}
           />
           <div className="actions">
-            <button type="submit" className="primary" disabled={enter.busy || !entered}>
-              Save link key
-            </button>
+            <Submit>Save link key</Submit>
             <button type="button" onClick={() => setEntering(undefined)}>
               Cancel
             </button>
           </div>
-        </form>
+        </Form>
       )}
       {keysOf && <PeerKeys key={keysOf} peer={keysOf} onSecret={onSecret} />}
       <h3>Add a peer</h3>
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          void create.run();
-        }}
+      <Form
+        aria-label="Add a peer"
+        onSubmit={() => create.call()}
+        validate={() => ({
+          url:
+            key.trim() && !url.trim()
+              ? "URL is required with a replication key: it is where the key is used."
+              : undefined,
+        })}
       >
         <div className="grid">
           <TextField
             label="Name"
+            name="name"
             hint="Lowercase letters, digits and dashes, e.g. dr-site."
             required
+            autoComplete="off"
+            pattern="[a-z0-9][a-z0-9\-]{0,62}"
+            invalidMessage="Name must be 1-63 lowercase letters, digits and dashes, starting with a letter or digit."
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -339,8 +340,10 @@ function Peers({
           />
           <TextField
             label="URL"
+            name="url"
             hint="Only for a peer that is the home of repositories replicated here, e.g. https://registry.example.org."
             type="url"
+            validate="http-url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
           />
@@ -362,11 +365,9 @@ function Peers({
           />
         </div>
         <div className="actions">
-          <button type="submit" className="primary" disabled={create.busy || !name}>
-            Add peer
-          </button>
+          <Submit busyLabel="Adding…">Add peer</Submit>
         </div>
-      </form>
+      </Form>
     </section>
   );
 }
@@ -455,27 +456,23 @@ function PeerKeys({ peer, onSecret }: { peer: string; onSecret: (o: Once) => voi
         initialSort={{ key: "name" }}
         columns={columns}
       />
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void create.run();
-        }}
-      >
+      <Form aria-label={`Create a replication key for ${peer}`} onSubmit={() => create.call()}>
         <div className="grid">
-          <TextField label="Key name" value={name} onChange={(e) => setName(e.target.value)} />
+          <TextField label="Key name" required value={name} onChange={(e) => setName(e.target.value)} />
           <TextField
             label="Expires in"
+            validate="age"
             hint="e.g. 90d; empty: never."
             value={expiresIn}
             onChange={(e) => setExpiresIn(e.target.value)}
           />
         </div>
         <div className="actions">
-          <button type="submit" disabled={create.busy}>
+          <Submit className="" busyLabel="Creating…">
             Create key
-          </button>
+          </Submit>
         </div>
-      </form>
+      </Form>
     </section>
   );
 }
@@ -666,13 +663,7 @@ function PromoteForm({
     );
   });
   return (
-    <form
-      aria-label={`Promote ${replica.repository}`}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void promote.run();
-      }}
-    >
+    <Form aria-label={`Promote ${replica.repository}`} onSubmit={() => promote.call()}>
       <h3>Promote {replica.repository}</h3>
       <p>
         Promoting makes this site the home of <span className="mono">{replica.repository}</span>. Fence it at{" "}
@@ -683,7 +674,6 @@ function PromoteForm({
           {replica.homeWarning || "The home is not fenced, or not every change of it is applied here yet."}
         </Notice>
       )}
-      <Notice kind="error">{promote.error}</Notice>
       <Check
         label="Force: promote without checking the home (for a home that is lost)"
         checked={force}
@@ -697,14 +687,14 @@ function PromoteForm({
         </Notice>
       )}
       <div className="actions">
-        <button type="submit" className="danger" disabled={promote.busy}>
+        <Submit className="danger" busyLabel="Promoting…">
           {force ? "Force promotion" : "Promote"}
-        </button>
+        </Submit>
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -904,16 +894,9 @@ function DemoteForm({
     );
   });
   return (
-    <form
-      aria-label={`Demote ${repository}`}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void demote.run();
-      }}
-    >
+    <Form aria-label={`Demote ${repository}`} onSubmit={() => demote.call()}>
       <h3>Demote {repository}</h3>
       <p>Make this repository a replica of the site promoted in its place.</p>
-      <Notice kind="error">{demote.error}</Notice>
       {peers.length === 0 ? (
         <Notice kind="info">Add the new home as a peer with its URL and replication key first.</Notice>
       ) : (
@@ -921,6 +904,7 @@ function DemoteForm({
           <div className="grid">
             <SelectField
               label="New home"
+              required
               value={peer}
               onChange={(e) => setPeer(e.target.value)}
               options={peers}
@@ -940,14 +924,14 @@ function DemoteForm({
         </>
       )}
       <div className="actions">
-        <button type="submit" className="danger" disabled={demote.busy || !peer}>
+        <Submit className="danger" busyLabel="Demoting…" disabled={peers.length === 0}>
           Demote
-        </button>
+        </Submit>
         <button type="button" onClick={onCancel}>
           Cancel
         </button>
       </div>
-    </form>
+    </Form>
   );
 }
 
@@ -1012,12 +996,10 @@ function Divergence() {
   return (
     <section aria-labelledby="replication-divergence">
       <h2 id="replication-divergence">Divergence</h2>
-      <form
+      <Form
         aria-label="Divergence filter"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setFilter({ repository: repository.trim(), status });
-        }}
+        summary={false}
+        onSubmit={() => setFilter({ repository: repository.trim(), status })}
       >
         <div className="grid">
           <TextField
@@ -1034,9 +1016,9 @@ function Divergence() {
           />
         </div>
         <div className="actions">
-          <button type="submit">Filter</button>
+          <Submit className="">Filter</Submit>
         </div>
-      </form>
+      </Form>
       <DataTable
         caption="Divergence entries"
         rows={entries.data}

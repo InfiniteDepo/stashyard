@@ -8,6 +8,9 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The request field the error is about, when the server names one (the error body's "field"), such as
+     * "remote.url". Forms show the message next to that field. */
+    readonly field?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -18,6 +21,15 @@ export class ApiError extends Error {
 let onUnauthenticated: () => void = () => {};
 export function setUnauthenticatedHandler(fn: () => void) {
   onUnauthenticated = fn;
+}
+
+/** The field a JSON error body names, if any. */
+function errorField(data: unknown): string | undefined {
+  if (data && typeof data === "object" && "field" in data) {
+    const f = (data as { field: unknown }).field;
+    if (typeof f === "string" && f) return f;
+  }
+  return undefined;
 }
 
 /** The server's error message from a JSON error body, or the HTTP status. */
@@ -48,7 +60,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   if (!res.ok) {
     const msg = errorMessage(data, res.status, res.statusText);
     if (res.status === 401 && !path.startsWith("/auth/")) onUnauthenticated();
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, errorField(data));
   }
   return data as T;
 }

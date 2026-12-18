@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api } from "../api";
 import { useSession } from "../auth";
-import { Notice, Page, TextField } from "../components";
-import { useAction, useTitle } from "../hooks";
+import { Page, TextField } from "../components";
+import { Form, Submit, SubmitStatus } from "../form";
+import { useTitle } from "../hooks";
 import { Link } from "../router";
 
 export function Account() {
@@ -14,18 +15,13 @@ export function Account() {
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
   const [done, setDone] = useState(false);
-  const change = useAction(async () => {
-    if (next !== again) throw new Error("The new passwords do not match.");
+  const change = async () => {
+    setDone(false);
     await api.post("/auth/password", { current, new: next });
     setCurrent("");
     setNext("");
     setAgain("");
     setDone(true);
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    setDone(false);
-    void change.run();
   };
   return (
     <Page title="Your account">
@@ -49,9 +45,13 @@ export function Account() {
       {me.source === "local" && (
         <>
           <h2>Change password</h2>
-          <Notice kind="error">{change.error}</Notice>
-          {done && <Notice kind="success">Password changed.</Notice>}
-          <form onSubmit={submit}>
+          <Form
+            onSubmit={change}
+            aria-label="Change password"
+            validate={() => ({
+              again: next && again && next !== again ? "The new passwords do not match." : undefined,
+            })}
+          >
             <TextField
               label="Current password"
               type="password"
@@ -65,11 +65,14 @@ export function Account() {
               type="password"
               autoComplete="new-password"
               required
+              minLength={12}
+              hint="At least 12 characters."
               value={next}
               onChange={(e) => setNext(e.target.value)}
             />
             <TextField
               label="New password again"
+              name="again"
               type="password"
               autoComplete="new-password"
               required
@@ -77,11 +80,10 @@ export function Account() {
               onChange={(e) => setAgain(e.target.value)}
             />
             <div className="actions">
-              <button type="submit" className="primary" disabled={change.busy}>
-                Change password
-              </button>
+              <Submit>Change password</Submit>
+              <SubmitStatus>{done && "Password changed."}</SubmitStatus>
             </div>
-          </form>
+          </Form>
         </>
       )}
     </Page>
