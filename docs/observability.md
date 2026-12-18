@@ -306,7 +306,8 @@ lag that keeps growing; for webhooks, on `increase(stashyard_webhook_deliveries_
 
 Stashyard ships Prometheus recording and alerting rules for four service level indicators, in
 [`deploy/helm/stashyard/files/stashyard-slo-rules.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/helm/stashyard/files/stashyard-slo-rules.yaml).
-Load the file with Prometheus's `rule_files`, or set `metrics.prometheusRule.enabled` in the
+Load the file with Prometheus's `rule_files` (see
+[`deploy/prometheus/README.md`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/prometheus/README.md)), or set `metrics.prometheusRule.enabled` in the
 [Helm chart](install/kubernetes-aks.md) to get it as a prometheus-operator PrometheusRule (off by default; it needs
 the operator's CRDs). `metrics.prometheusRule.labels` labels the PrometheusRule (for your Prometheus's
 `ruleSelector`), `alertLabels` adds labels to every alert (the rules' own `severity` and `slo` win), and
@@ -426,8 +427,11 @@ A node (the alert's `instance`) has waited for a writable database server for 2 
 
 Import [`deploy/grafana/stashyard-dashboard.json`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/grafana/stashyard-dashboard.json) (Dashboards, New,
 Import) and pick a Prometheus data source. It has an overview row (request rate, error ratio, cache hit ratio,
-blocked downloads, storage, job queue, nodes) and rows for requests, upstreams, the vulnerability gate, storage and
-jobs, and node runtime, filtered by node and format. It only uses the metrics listed above.
+blocked downloads, storage, job queue, nodes), an SLO row and rows for requests, upstreams, the vulnerability gate,
+storage and jobs, and node runtime, filtered by node and format. It only uses the metrics listed above and, in the
+SLO row, the [SLO recording rules](#slos-and-alerts), which Prometheus must load for it: the error budget left over
+30 days for availability and read latency, and the burn rate over 1h and 6h. The SLO row covers the whole install,
+whatever the filters.
 
 ## Tracing (OpenTelemetry)
 

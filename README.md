@@ -201,6 +201,25 @@ Every format supports local, remote and virtual repositories and cleanup (local 
 - **Live upstream tests** (`test/live`) install real packages from each format's public registry through a
   recording proxy and check checksums, caching with the upstream cut off, single-flight and metadata refresh.
 
+## Performance
+
+Measured in CI on every pull request that changes code, with the numbers in each job's summary:
+
+- **Cache hits**: metadata p99 under 50 ms with 100 clients pulling from one 2-vCPU node; blobs stream at network
+  speed with constant memory, multi-GB uploads included.
+- **Uploads**: up to 1 MiB, p99 under 100 ms; folder listings p99 under 100 ms and search p99 under 300 ms in a
+  repository of 1M files.
+- **Portal**: content visible and LCP within 150–250 ms (p95) on desktop, LCP within 2.5 s on a throttled phone,
+  checked nightly; pull requests may not be more than 15% + 10 ms slower than main.
+- **High availability**: a node killed under load fails under 1% of requests and is back to normal within 5 s
+  (measured: none failed); writes resume within 30 s of a database failover (measured: under 1.5 s); a rolling
+  upgrade fails no request; replicas follow their home site within seconds (p99 329 ms).
+- **SLOs**: availability 99.9%, 99% of package reads within 1 s and uploads within 5 s, replicas within 60 s of
+  their home, with multi-window burn-rate alerts and their runbooks, for Prometheus or the Helm chart.
+
+See [Performance](docs/performance.md), [High availability](docs/ha.md#recovery-targets) and
+[Observability](docs/observability.md#slos-and-alerts).
+
 ## Development
 
 Requires Go (the version in `go.mod`), Node.js 22 for the portal and, for `make lint`,
