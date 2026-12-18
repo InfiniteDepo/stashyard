@@ -88,7 +88,7 @@ func lazyPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { db.Close(pool) })
 	return pool
 }
 
@@ -482,7 +482,7 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 	}
 	_ = admin.Close(ctx)
 	if pool, err := db.Open(ctx, db.Config{URL: u}); err == nil {
-		pool.Close()
+		db.Close(pool)
 		t.Error("connected to a read-only server")
 	}
 	sep := "?"
@@ -492,13 +492,13 @@ func TestConnectsOnlyToWritableServer(t *testing.T) {
 	if pool, err := db.Open(ctx, db.Config{URL: u + sep + "target_session_attrs=any"}); err != nil {
 		t.Errorf("target_session_attrs=any: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
 	}
 	t.Setenv("PGTARGETSESSIONATTRS", "any")
 	if pool, err := db.Open(ctx, db.Config{URL: u}); err != nil {
 		t.Errorf("PGTARGETSESSIONATTRS=any: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
 	}
 }
 

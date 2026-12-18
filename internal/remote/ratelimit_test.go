@@ -331,7 +331,7 @@ func TestOnceRateLimitHoldsNoConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer db.Close(pool)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -650,7 +650,7 @@ func inPlacePool(t *testing.T) (*pgxpool.Pool, *blob.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { db.Close(pool) })
 	d, _ := fs.New(t.TempDir())
 	return pool, blob.NewStore(pool, d)
 }

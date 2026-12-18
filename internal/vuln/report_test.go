@@ -23,7 +23,7 @@ func TestReportFilterNeedsNoSecondConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer db.Close(pool)
 
 	digest := "sha256:" + strings.Repeat("a", 64)
 	if _, err := pool.Exec(ctx, "INSERT INTO blobs (digest, size) VALUES ($1, 1)", digest); err != nil {

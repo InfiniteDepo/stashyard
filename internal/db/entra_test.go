@@ -69,7 +69,7 @@ func TestEntraAuth(t *testing.T) {
 	for _, c := range conns {
 		c.Release()
 	}
-	pool.Close()
+	db.Close(pool)
 	if !slices.ContainsFunc(auth.Scopes(), func(s string) bool { return strings.HasPrefix(s, db.EntraScope) }) {
 		t.Errorf("token scopes = %v, want %s", auth.Scopes(), db.EntraScope)
 	}
@@ -77,7 +77,7 @@ func TestEntraAuth(t *testing.T) {
 	// A token the server does not accept fails the connection.
 	auth.Token = "not-the-password"
 	if pool, err := db.Open(ctx, db.Config{URL: u.String(), EntraAuth: true, Credential: auth.Credential(t)}); err == nil {
-		pool.Close()
+		db.Close(pool)
 		t.Error("connected with a wrong token")
 	}
 }
@@ -93,7 +93,7 @@ func TestEntraAuthNeedsVerifiedTLS(t *testing.T) {
 		}
 		pool, err := db.Open(ctx, db.Config{URL: dsn, EntraAuth: true, Credential: auth.Credential(t)})
 		if err == nil {
-			pool.Close()
+			db.Close(pool)
 			t.Errorf("sslmode %q: opened", mode)
 		} else if !strings.Contains(err.Error(), "sslmode=verify-full") {
 			t.Errorf("sslmode %q: err = %v", mode, err)
@@ -113,7 +113,7 @@ func TestEntraAuthNeedsVerifiedTLS(t *testing.T) {
 	if pool, err := db.Open(ctx, db.Config{URL: dbtest.URL(t)}); err != nil {
 		t.Errorf("without entraAuth: %v", err)
 	} else {
-		pool.Close()
+		db.Close(pool)
 	}
 }
 

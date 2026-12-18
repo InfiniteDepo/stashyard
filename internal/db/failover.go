@@ -415,6 +415,11 @@ var (
 // notification listener and the lock helpers when they find their server read-only.
 func DropReadOnly(pool *pgxpool.Pool) {
 	st := stateOf(pool, nil)
+	select {
+	case <-st.done:
+		return // closed: a statement refused while it closed starts no wait
+	default:
+	}
 	if time.Now().UnixNano()-st.lastReset.Load() < int64(time.Second) || !st.waiting.CompareAndSwap(false, true) {
 		return
 	}
