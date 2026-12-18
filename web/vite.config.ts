@@ -49,8 +49,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    setupFiles: ["src/test-setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["src/test-setup.ts", "src/test-teardown-check.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "perf/**/*.test.ts"],
     css: false,
   },
 });
