@@ -1117,6 +1117,8 @@ jobs:
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
       - name: Scheduling defaults (soft anti-affinity, spread across nodes and zones) render, and values replace them
         run: scripts/check-helm-defaults.sh
+      - name: The blob disk cache renders for each volume type (emptyDir, ephemeral, hostPath), and bad values fail
+        run: scripts/check-helm-cache.sh
       - name: A release's chart (version and appVersion from the tag) pulls an image tag the release publishes
         run: scripts/check-helm-release.sh
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
@@ -1131,8 +1133,10 @@ jobs:
           kind load docker-image stashyard:ci --name stashyard
       - name: ct install (each ci/*-values.yaml, Azure via Azurite and S3 via MinIO, in a fresh namespace; helm test with upload and download; uninstall)
         run: ct install --config deploy/helm/ct.yaml
-      - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file)
+      - name: Install on kind and smoke test (/readyz, docker push and pull, a generic file, a blob cache hit)
         run: test/k8s/smoke.sh
+      - name: The cluster accepts the blob cache's volume types (kubectl apply --dry-run=server)
+        run: scripts/check-helm-cache.sh --server
       - name: The example no-self-pull admission policy loads and refuses pulls through Stashyard (dry-run pods)
         run: scripts/check-admission-example.sh
       # helm install --dry-run=client still asks the cluster for its version, so this runs once kind is up.

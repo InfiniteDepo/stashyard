@@ -191,7 +191,12 @@ store is the limit.
   `topologySpreadConstraints` in values replaces the respective default; `affinity: {podAntiAffinity: {}}` turns the
   anti-affinity off.
 - **Blob cache**: a node-local disk cache (`storage.cache`, [Configuration](configuration.md#blob-disk-cache)) takes
-  hot downloads off the object store. Each node fills its own.
+  hot downloads off the object store. Each node fills its own, and keeps it across restarts: in the chart
+  (`storage.cache.volume`), an `emptyDir` or a generic ephemeral volume lasts as long as the pod, so it survives a
+  container restart (a crash, an out-of-memory kill) but a rolling upgrade starts new pods with empty caches; a
+  `hostPath` lasts as long as the node's directory, so a replacement pod on the same node finds the cache of the
+  pod before it. A node with a cold or missing cache only reads more from the object store, so the cache never
+  affects availability: a node serves while its index is rebuilt, and checks each kept file before serving it.
 
 See [Performance](performance.md) for measured throughput.
 

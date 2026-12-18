@@ -20,6 +20,29 @@
 {{- if and $fs (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) (not (has "ReadWriteMany" .Values.storage.filesystem.persistence.accessModes)) }}
 {{- fail "storage.type filesystem with more than one replica (or autoscaling) needs a ReadWriteMany volume" }}
 {{- end }}
+{{- $cache := .Values.storage.cache }}
+{{- if $cache.enabled }}
+{{- if not $cache.maxSize }}
+{{- fail "storage.cache.enabled needs storage.cache.maxSize (e.g. 10GiB)" }}
+{{- end }}
+{{- $cp := clean ($cache.path | toString) }}
+{{- if or (not (hasPrefix "/" $cp)) (has $cp (list "/" "/tmp" "/home/nonroot/.cache")) }}
+{{- fail "storage.cache.path must be an absolute path of its own (not /, /tmp or /home/nonroot/.cache)" }}
+{{- end }}
+{{- $sp := clean .Values.storage.filesystem.path }}
+{{- if and $fs (or (eq $cp $sp) (hasPrefix (printf "%s/" (trimSuffix "/" $sp)) $cp) (hasPrefix (printf "%s/" (trimSuffix "/" $cp)) $sp)) }}
+{{- fail "storage.cache.path must not be inside storage.filesystem.path, or contain it" }}
+{{- end }}
+{{- if not (has $cache.volume.type (list "emptyDir" "ephemeral" "hostPath")) }}
+{{- fail "storage.cache.volume.type must be emptyDir, ephemeral or hostPath" }}
+{{- end }}
+{{- if and (eq $cache.volume.type "ephemeral") (not $cache.volume.ephemeral.size) }}
+{{- fail "storage.cache.volume.type ephemeral needs storage.cache.volume.ephemeral.size (e.g. 11Gi)" }}
+{{- end }}
+{{- if and (eq $cache.volume.type "hostPath") (not $cache.volume.hostPath.path) }}
+{{- fail "storage.cache.volume.type hostPath needs storage.cache.volume.hostPath.path" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -213,6 +236,12 @@ spec:
             {{- fail "storage.type must be azure, s3 or filesystem" }}
             {{- end }}
             {{- end }}
+            {{- if $cache.enabled }}
+            - name: STASHYARD_BLOB_CACHE_PATH
+              value: {{ $cache.path | quote }}
+            - name: STASHYARD_BLOB_CACHE_MAX_SIZE
+              value: {{ $cache.maxSize | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
@@ -249,6 +278,10 @@ spec:
             - name: data
               mountPath: {{ .Values.storage.filesystem.path }}
             {{- end }}
+            {{- if $cache.enabled }}
+            - name: blob-cache
+              mountPath: {{ $cache.path }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -258,6 +291,40 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.storage.filesystem.persistence.existingClaim | default (printf "%s-data" (include "stashyard.fullname" .)) }}
+        {{- end }}
+        {{- if $cache.enabled }}
+        {{- $v := $cache.volume }}
+        - name: blob-cache
+          {{- if and (eq $v.type "emptyDir") (not (or $v.emptyDir.medium $v.emptyDir.sizeLimit)) }}
+          emptyDir: {}
+          {{- else if eq $v.type "emptyDir" }}
+          emptyDir:
+            {{- with $v.emptyDir.medium }}
+            medium: {{ . }}
+            {{- end }}
+            {{- with $v.emptyDir.sizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+          {{- else if eq $v.type "ephemeral" }}
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  {{- include "stashyard.labels" . | nindent 18 }}
+              spec:
+                accessModes:
+                  {{- toYaml $v.ephemeral.accessModes | nindent 18 }}
+                {{- with $v.ephemeral.storageClassName }}
+                storageClassName: {{ . }}
+                {{- end }}
+                resources:
+                  requests:
+                    storage: {{ $v.ephemeral.size }}
+          {{- else }}
+          hostPath:
+            path: {{ $v.hostPath.path }}
+            type: {{ $v.hostPath.type }}
+          {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

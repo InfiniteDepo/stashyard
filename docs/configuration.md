@@ -877,29 +877,52 @@ rule's `tokenLifetime` (at most 12 hours).
 
 With S3 or Azure Blob storage, every download reads its bytes from the object store. A node can keep the blobs it
 serves most in a local disk cache instead: set `storage.cache.path` to a directory on a local disk (a fast SSD or
-an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The cache is off by default.
+an `emptyDir` volume) and `storage.cache.maxSize` to the space it may use. The cache is off by default. On
+Kubernetes, the Helm chart's `storage.cache` values set both and add the volume
+([chart README](https://github.com/infinitedepo/stashyard/blob/main/deploy/helm/stashyard/README.md),
+[AKS](install/kubernetes-aks.md#blob-disk-cache)).
 
 - **What is cached:** a blob enters the cache the first time this node serves it in full from the object store,
   and only if its sha256 and size match. Range requests are served from the cache when the blob is there, but do
   not fill it. Blobs larger than `maxSize` are never cached.
 - **Size cap:** the least recently used blobs are evicted to stay under `maxSize`, counting space reserved by
-  blobs being written.
+  blobs being written. Leave about a tenth of the volume free beyond `maxSize`: an earlier run's partial files are
+  deleted in the background, and blobs filled while the index is rebuilt after a restart are counted before it is.
 - **Verification:** full reads from the cache are hashed as they stream, like reads from the object store; a
   cached copy that no longer matches its digest, or cannot be read, fails that download and is removed, so the
   retry reads the object store. Range reads from the cache are not hashed again.
-- **Many nodes:** each node has its own cache; never point two nodes at the same directory. Blobs are
+- **Restarts:** the cache is kept. A blob is written under a temporary name (in `stashyard-blob-cache-partial`)
+  and renamed into `stashyard-blob-cache` only once it is complete and verified; at every start the partial files
+  are deleted, so only complete files are ever found. At start the node serves at once and rebuilds the cache's
+  index from the files in the background; until a file is indexed, reads of its blob go to the object store. If
+  the files hold more than `maxSize` (it was lowered), those least recently used are deleted, by modification
+  time: a hit sets its file's modification time, at most once a minute. Files are not synced to disk when written
+  (the cache only saves reads), so after a crash of the machine one could hold less data than its blob, or other
+  data. Each file found at start is therefore checked before it is first served, for a full read or a range: its
+  size, then its sha256, which reads the whole file once. A file of up to 64 MiB is checked by its first read; a
+  larger one is checked in the background (two at a time), and its reads go to the object store until then, so no
+  client waits for a large hash. One that does not match is deleted and that read goes to the object store;
+  `stashyard_blob_cache_discarded_total` counts these by reason. Files in the cache's
+  directories that are not cache entries are deleted; nothing else under `path` is touched. The cache never follows
+  a symbolic link under `path`: if `stashyard-blob-cache` or `stashyard-blob-cache-partial` is one, the node moves
+  the link aside (not its target), logs a warning and starts with an empty cache, and links inside the cache are
+  removed, never read through. `path` itself may be a link.
+- **One node per directory:** each node has its own cache, and the node holds a lock file
+  (`stashyard-blob-cache.lock`, an exclusive `flock`, or `LockFileEx` on Windows) while it runs. A second node
+  started on the same directory serves without the cache and logs a warning. At shutdown, once requests have
+  drained, the node stops the cache's background work (the rebuild, checks of kept files, deleting an earlier run's
+  partial files), waits for it, and only then releases the lock, so the next process has the directory to itself;
+  after a crash the lock goes away with the process. Do not put `path` on a network filesystem: its locks may not be honoured. Blobs are
   content-addressed and never change, so a cached copy can never be stale and nodes need no coordination.
 - **Concurrent requests:** while one download fills the cache with a blob, other downloads of it read the object
   store.
-- **Restarts:** the cache starts empty. At startup the node moves the cache's own subdirectories under `path`
-  (`stashyard-blob-cache` and `stashyard-blob-cache-partial`) aside into `stashyard-blob-cache-old-*` and deletes
-  them in the background, and touches nothing else, so a crash never leaves a half-written file to serve. If
-  `path` cannot be used, the node logs a warning and serves without the cache.
+- If `path` cannot be used, the node logs a warning and serves without the cache.
 - Upload chunks (container image layers pushed in parts) are read once to assemble the blob and never cached.
 - `path` must not be inside the filesystem storage directory, or contain it.
 
 Metrics: `stashyard_blob_cache_requests_total{result="hit"|"miss"}`, `stashyard_blob_cache_evictions_total`,
-`stashyard_blob_cache_bytes` and `stashyard_blob_cache_entries` ([Observability](observability.md)).
+`stashyard_blob_cache_bytes`, `stashyard_blob_cache_entries` and
+`stashyard_blob_cache_discarded_total{reason="size"|"digest"|"unreadable"}` ([Observability](observability.md)).
 
 ## Blob checksums
 

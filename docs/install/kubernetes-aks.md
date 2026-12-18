@@ -193,6 +193,50 @@ Pods wait 10 seconds in a `preStop` sleep before they are signalled, so the Serv
 first; the native sleep action needs Kubernetes 1.30 or newer (every supported AKS version has it). They then drain
 in-flight requests for `shutdownTimeoutSeconds` (30 by default).
 
+## Blob disk cache
+
+Each pod can keep the blobs it serves most on a local disk, so hot downloads (base images, popular packages) do
+not read Blob Storage every time ([Configuration](../configuration.md#blob-disk-cache)). It is off by default.
+Turn it on in `values-aks.yaml` with one of these volumes:
+
+```yaml
+# On the node's disk. Fastest and free on a node pool with ephemeral OS disks (--node-osdisk-type Ephemeral),
+# where it is the VM's local SSD; kept across container restarts, emptied when the pod is replaced.
+storage:
+  cache:
+    enabled: true
+    maxSize: 50GiB
+    volume:
+      type: emptyDir
+      emptyDir:
+        sizeLimit: 55Gi        # the pod is evicted past this; keep it about a tenth over maxSize
+```
+
+```yaml
+# A Premium SSD per pod, created with it and deleted with it: when the nodes' disks are small or slow.
+storage:
+  cache:
+    enabled: true
+    maxSize: 230GiB
+    volume:
+      type: ephemeral
+      ephemeral:
+        storageClassName: managed-csi-premium
+        size: 256Gi
+```
+
+A Premium SSD's throughput and IOPS grow with its size tier (a 256 GiB disk is a P15), so size it for both the
+working set and the read rate; attaching it adds some seconds to each pod's start, and counts against the VM
+size's data disk limit. Each pod caches on its own, so the disk used is `replicaCount` times the size. A pod in the
+middle of a rolling upgrade starts with an empty cache; a `hostPath` volume keeps the cache for the next pod on the
+same node, with the caveats in the
+[chart README](https://github.com/infinitedepo/stashyard/blob/main/deploy/helm/stashyard/README.md#blob-disk-cache).
+
+To size `maxSize`, watch the hit rate,
+`sum(rate(stashyard_blob_cache_requests_total{result="hit"}[1h])) / sum(rate(stashyard_blob_cache_requests_total[1h]))`,
+and `rate(stashyard_blob_cache_evictions_total[1h])`: many evictions with a low hit rate mean the working set does
+not fit, and a hit rate that no longer rises with a larger cache means it does.
+
 ## Upgrades
 
 `helm upgrade` replaces one pod at a time and never takes a ready replica away first (`maxUnavailable: 0`). Database
@@ -213,6 +257,7 @@ migrations run on startup. Upgrade to a release with its chart; `image.tag` over
 | `env`, `extraEnv`, `envFrom` | Any other setting from docs/configuration.md, as `STASHYARD_*` environment variables. |
 | `metrics.enabled`, `metrics.port`, `metrics.podAnnotations`, `metrics.serviceMonitor` | Prometheus metrics at `/metrics` on a separate `metrics` port (9090, not routed by the Ingress), `prometheus.io/*` pod annotations, and a prometheus-operator ServiceMonitor ([observability](../observability.md)). OpenTelemetry tracing is set with `OTEL_*` variables in `env`. |
 | `postgresql.enabled`, `azurite.enabled`, `minio.enabled` | A bundled PostgreSQL, and a bundled Azurite (Azure Blob) or MinIO (S3) object store, for evaluation only. Enable at most one of Azurite and MinIO: either replaces `storage`. |
+| `storage.cache` | A disk cache of hot blobs in each pod, in an `emptyDir`, a generic ephemeral volume from a StorageClass, or a `hostPath` ([above](#blob-disk-cache)). Off by default. |
 | `tests.uploadDownload.enabled` | Make `helm test` also upload a file and download it again (see below). Off by default. |
 
 To try the chart on a laptop with the bundled PostgreSQL and Azurite:

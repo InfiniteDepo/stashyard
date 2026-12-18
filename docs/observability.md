@@ -158,6 +158,7 @@ downloads.
 | `stashyard_blob_cache_evictions_total` | counter | blobs evicted to stay under `storage.cache.maxSize` |
 | `stashyard_blob_cache_bytes` | gauge | bytes in the node's disk cache, including space reserved by fills in progress |
 | `stashyard_blob_cache_entries` | gauge | blobs in the node's disk cache |
+| `stashyard_blob_cache_discarded_total` | counter | `reason` (`size`: not the blob's size, such as a file cut short by a crash; `digest`: content not matching, found when a file kept from before a restart is first read; `unreadable`: a read error): cached files removed |
 | `stashyard_blob_checksums_filled_total` | counter | blobs stored before SHA-1 and MD5 were recorded at ingest that the `blob.checksums` job gave them |
 | `stashyard_blob_checksums_failed_total` | counter | `reason` (`missing`: no object; `unreadable`: a read error or content not matching its digest): blobs the job skips until its retry (7 days) |
 | `stashyard_blob_checksums_pending` | gauge | approximate blobs still without SHA-1 and MD5: those the job could not read and that still have none (counted at each refresh once a pass has finished), plus, during a pass, those after its cursor as of its last run (counted in the next 10,000 blobs, extrapolated past them from the table statistics, or only that count, a lower bound, before the table was first analysed); absent before the first run or when the count failed |
