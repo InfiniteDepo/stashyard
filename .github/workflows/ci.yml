@@ -1214,6 +1214,8 @@ jobs:
           helm template t deploy/helm/stashyard -f "$values" --set metrics.prometheusRule.enabled=true \
             --show-only templates/prometheusrule.yaml | yq '.spec' > "$out/stashyard-slo-rules.yaml"
           cp deploy/helm/stashyard/files/stashyard-slo-rules.test.yaml "$out/"
+          # mktemp -d makes a 0700 directory, and promtool runs as the image's nobody: let it read the files.
+          chmod 755 "$out" && chmod 644 "$out"/*
           docker run --rm -v "$out":/rules:ro -w /rules --entrypoint promtool \
             prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c \
             test rules stashyard-slo-rules.test.yaml
