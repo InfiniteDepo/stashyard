@@ -3,6 +3,7 @@
 package artifactory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,11 +44,19 @@ const maxListDepth = 32
 // listingTimeout bounds each statement of a listing or folder info.
 const listingTimeout = 10 * time.Second
 
-// listStatementRows is the most files a listing reads in one statement: the default artifactory.listing.maxEntries
-// (100,000) and one more, so a listing up to the default cap takes one statement, and a larger cap (up to 1,000,000)
-// is read in statements of this size, each with its own listingTimeout. A whole 1M-file repository, ten statements,
-// lists in 3.1–3.7 s on the perf fixture with the response written (docs/performance.md): about 0.3 s a statement,
-// far inside the timeout.
+// defaultListingTimeout bounds a whole listing or folder info, every statement of it together, unless
+// opts.ListingTimeout (artifactory.listing.timeout) says otherwise.
+const defaultListingTimeout = 30 * time.Second
+
+// listStatementRows is the most files files reads in one statement: the default artifactory.listing.maxEntries
+// (100,000) and one more, so up to the default cap it takes one statement, and a larger cap (up to 1,000,000) is read
+// in pages of this size, each statement with its own listingTimeout and all of them within the listing's
+// opts.ListingTimeout. Only files pages: deep listings, and flat listings and folder info for a caller who may read
+// only some paths. For a caller who may read the whole repository, a flat listing or folder info groups every file
+// under the folder in one statement (Store.Children). Each page reads its own snapshot, so a file moved while a
+// listing pages may be left out or listed under both its old and new path; no path is listed twice. A whole 1M-file
+// repository, ten statements, lists in 3.1–3.7 s on the perf fixture with the response written
+// (docs/performance.md): about 0.3 s a statement.
 const listStatementRows = 100_001
 
 // Bounds of a properties query string (ADR 0020, "Bodies and paths").
@@ -461,13 +470,13 @@ func (h *Handler) info(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		return
 	}
 	var children []artifact.ChildEntry
-	err = h.opts.Services.Artifacts.ReadOnly(ctx, listingTimeout, func(st *artifact.Store) error {
+	err = h.readListing(ctx, h.opts.Services.Artifacts, func(ctx context.Context, st *artifact.Store) error {
 		var err error
 		children, err = h.children(ctx, st, p, rp, prefixOf(s.path), false)
 		return err
 	})
 	if err != nil {
-		h.fail(w, listingError(err))
+		h.fail(w, err)
 		return
 	}
 	if len(children) == 0 && s.path != "" {
@@ -499,6 +508,19 @@ func folderTimes(rp *repo.Repository, path string, children []artifact.ChildEntr
 		}
 	}
 	return stamp(created), stamp(modified)
+}
+
+// readListing runs fn, a listing or folder info, in a read-only transaction on st: each statement bounded by
+// listingTimeout, and all of them together by opts.ListingTimeout, which fn's context carries. Past either the
+// answer is errTooExpensive.
+func (h *Handler) readListing(ctx context.Context, st *artifact.Store, fn func(context.Context, *artifact.Store) error) error {
+	lctx, cancel := context.WithTimeout(ctx, cmp.Or(h.opts.ListingTimeout, defaultListingTimeout))
+	defer cancel()
+	err := st.ReadOnly(lctx, listingTimeout, func(st *artifact.Store) error { return fn(lctx, st) })
+	if err != nil && ctx.Err() == nil && errors.Is(lctx.Err(), context.DeadlineExceeded) {
+		return errTooExpensive
+	}
+	return listingError(err)
 }
 
 // listingError maps a statement timeout to its 400.
@@ -682,7 +704,7 @@ func (h *Handler) listing(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	var entries []listEntry
 	var children []artifact.ChildEntry
 	found := false
-	err = h.opts.Services.Artifacts.ReadOnly(ctx, listingTimeout, func(st *artifact.Store) error {
+	err = h.readListing(ctx, h.opts.Services.Artifacts, func(ctx context.Context, st *artifact.Store) error {
 		var err error
 		if !s.deep {
 			children, err = h.children(ctx, st, p, rp, prefix, true)
@@ -698,7 +720,7 @@ func (h *Handler) listing(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		return err
 	})
 	if err != nil {
-		h.fail(w, listingError(err))
+		h.fail(w, err)
 		return
 	}
 	if !found && s.path != "" {

@@ -303,8 +303,8 @@ listed as `<remote>-cache` only, and only what is cached; `api/storage/<remote>`
 
 Listings and folder info are bounded. One with more than `artifactory.listing.maxEntries` (100,000) entries is
 refused with `400` before anything is written: list a deeper path. A deep listing with files more than 32 levels
-below the folder needs `depth`. Each query runs in a read-only transaction with a 10-second statement timeout (`400`
-"query too expensive" past it). For a caller who can read the whole repository, folder info and flat listings come
+below the folder needs `depth`. Each runs in a read-only transaction with a 10-second statement timeout, and the whole
+of it within `artifactory.listing.timeout` (30 s; `400` "query too expensive" past either). For a caller who can read the whole repository, folder info and flat listings come
 from one grouping query. For a caller whose grants are limited to some paths, the files under the folder are read and
 checked one by one, at most `maxEntries` + 1 of them, whether the caller can read them or not: a folder holding more
 is refused with the same `400`, which tells such a caller only that the folder holds more files than the bound, and

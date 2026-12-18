@@ -493,6 +493,19 @@ func TestArtifactory(t *testing.T) {
 			t.Errorf("aql %s: %v", bad, err)
 		}
 	}
+	if l := cfg.Artifactory.Listing; l.MaxEntries != 100000 || l.Timeout != 30*time.Second {
+		t.Errorf("listing defaults = %+v", l)
+	}
+	if c, err := Load("", base(map[string]string{"STASHYARD_ARTIFACTORY_LISTING_TIMEOUT": "45s"})); err != nil ||
+		c.Artifactory.Listing.Timeout != 45*time.Second {
+		t.Errorf("listing timeout from env: %v", err)
+	}
+	for _, bad := range []string{"timeout: 1ms", "timeout: 11m"} {
+		if _, err := Load(writeFile(t, "artifactory:\n  listing:\n    "+bad+"\n"), base(nil)); err == nil ||
+			!strings.Contains(err.Error(), "artifactory.listing.timeout must be between 100ms and 10m") {
+			t.Errorf("listing %s: %v", bad, err)
+		}
+	}
 	if r := cfg.Artifactory; r.Rate != (ArtifactoryRate{}) ||
 		r.Search.Rate != (ArtifactoryRate{PerSecond: 50, Burst: 100}) {
 		t.Errorf("default rates = %+v, %+v", r.Rate, r.Search.Rate)

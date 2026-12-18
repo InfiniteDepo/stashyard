@@ -55,6 +55,9 @@ type Options struct {
 	FolderDeleteMax int
 	// ListingMax is the most entries a storage listing or folder info holds (artifactory.listing.maxEntries).
 	ListingMax int
+	// ListingTimeout bounds a whole listing or folder info, every statement of it (artifactory.listing.timeout);
+	// zero takes the default.
+	ListingTimeout time.Duration
 	// AQLMaxQuery, AQLMaxResults and AQLTimeout bound api/search/aql (artifactory.aql); zero takes the default.
 	AQLMaxQuery   int
 	AQLMaxResults int

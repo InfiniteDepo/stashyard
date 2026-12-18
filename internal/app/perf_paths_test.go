@@ -53,7 +53,8 @@ func TestPerfServerPaths(t *testing.T) {
 	files := envInt("STASHYARD_PERF_FILES", 100_000)
 	files -= files % 1000
 	folders := files / 1000
-	mavenFiles := max(files/10, 10)
+	// At most 100,000: the fixture's Maven paths number artifacts in four digits (lib0000 to lib9999, ten versions each).
+	mavenFiles := min(max(files/10, 10), 100_000)
 	clients, rounds := envInt("STASHYARD_PERF_PATH_CLIENTS", 8), envInt("STASHYARD_PERF_PATH_REQUESTS", 25)
 
 	for _, body := range []string{
@@ -119,23 +120,35 @@ func TestPerfServerPaths(t *testing.T) {
 
 	t.Run("whole-repository listing", func(t *testing.T) {
 		// api/storage?list&deep=1 of the repository root: every file of perf-big, in one statement of up to 100,001
-		// files on 100,000 files, and in ten on 1M (the node's cap is 1,000,000). Three in a row, one client: the time
-		// grows with the files, so the bound is per 100,000 files.
-		bound := time.Duration(max(files/100_000, 1)) * 2 * time.Second
+		// files on 100,000 files, and in ten on 1M (the node's cap is 1,000,000, the largest allowed). Three in a row,
+		// one client: the time grows with the files, so the bound is 2 s per 100,000 files or part of them. Past the
+		// cap, the answer is 400, too many entries, within the same bound.
+		const capEntries = 1_000_000
+		bound := time.Duration(max((min(files, capEntries+1)+99_999)/100_000, 1)) * 2 * time.Second
 		for range 3 {
 			start := time.Now()
 			resp, err := perfClient.Do(perfReq("GET", base+"/artifactory/api/storage/perf-big/?list&deep=1", nil, admin))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var body struct {
-				Files []json.RawMessage `json:"files"`
-			}
-			err = json.NewDecoder(resp.Body).Decode(&body)
+			raw, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			took := time.Since(start)
-			if resp.StatusCode != http.StatusOK || err != nil || len(body.Files) != files {
-				t.Fatalf("listing of perf-big: status %d, %d files, %v; want 200 and %d files", resp.StatusCode, len(body.Files), err, files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if files > capEntries {
+				if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(raw, []byte("more than 1000000 entries")) {
+					t.Fatalf("listing of perf-big, %d files: status %d, %.200s; want 400, too many entries", files, resp.StatusCode, raw)
+				}
+			} else {
+				var body struct {
+					Files []json.RawMessage `json:"files"`
+				}
+				err = json.Unmarshal(raw, &body)
+				if resp.StatusCode != http.StatusOK || err != nil || len(body.Files) != files {
+					t.Fatalf("listing of perf-big: status %d, %d files, %v; want 200 and %d files", resp.StatusCode, len(body.Files), err, files)
+				}
 			}
 			t.Logf("whole-repository listing of %d files: %v", files, took.Round(time.Millisecond))
 			if took > bound {
