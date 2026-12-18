@@ -207,7 +207,7 @@ func (h *Handler) aqlSearch(w http.ResponseWriter, r *http.Request, _ string) {
 	defer cancel()
 	err = h.opts.Services.Artifacts.ReadOnlySearch(ctx, timeout, func(st *artifact.Store) error {
 		var err error
-		if items, more, cut, err = h.scan(ctx, st, p, q, scope, q.Offset, limit, nil); err != nil {
+		if items, more, cut, err = h.scan(ctx, st, p, q, scope, q.Offset, limit, nil, false); err != nil {
 			return err
 		}
 		if q.Properties && len(items) > 0 {
@@ -354,15 +354,15 @@ func (h *Handler) searchScope(r *http.Request, p *auth.Principal, q *aql.Query) 
 // scan reads the files the query selects that the caller may see, skipping the first offset of them, and returns
 // up to limit of them, with more reporting whether there were others past them, and cut whether the scan stopped at
 // its bound (see scanWindow) before it knew. keep, if not nil, drops the rows whose path it rejects, as rows the caller
-// may not see are dropped.
+// may not see are dropped. brief reads only each file's ID, repository and path (artifact.ItemQuery.Brief).
 func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principal, q *aql.Query, s *searchScope,
-	offset, limit int, keep func(path string) bool) (items []artifact.Item, more, cut bool, err error) {
+	offset, limit int, keep func(path string) bool, brief bool) (items []artifact.Item, more, cut bool, err error) {
 	ids := s.ids()
 	if len(ids) == 0 {
 		return nil, false, false, nil
 	}
 	cond, args := aql.Compile(q, 3, "$1")
-	iq := artifact.ItemQuery{Repos: ids, Cond: cond, Args: args, Order: aql.SortExprs(q), Desc: q.Desc}
+	iq := artifact.ItemQuery{Repos: ids, Cond: cond, Args: args, Order: aql.SortExprs(q), Desc: q.Desc, Brief: brief}
 	page1, budget := scanWindow(len(iq.Order) > 0, s.allVisible() && keep == nil, offset, limit)
 	seen, scanned := 0, 0
 	for {
@@ -371,9 +371,16 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 		if err != nil {
 			return nil, false, false, err
 		}
-		for _, it := range page {
+		if len(page) > 0 {
+			iq.After = page[len(page)-1].Key
+		}
+		// The rows kept are moved to the front of page, in place, then page is the result (the first page) or
+		// appended to it at once: an Item is large, and copying each into a second slice was a good part of the
+		// time a 10,000-file result took.
+		kept, full := page[:0], false
+		for i := range page {
+			it := &page[i]
 			scanned++
-			iq.After = it.Key
 			if keep != nil && !keep(it.Path) {
 				continue
 			}
@@ -389,10 +396,22 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 			if seen++; seen <= offset {
 				continue
 			}
-			if len(items) == limit {
-				return items, true, false, nil
+			if len(items)+len(kept) == limit {
+				full = true
+				break
 			}
-			items = append(items, it)
+			if n := len(kept); n != i {
+				page[n] = *it
+			}
+			kept = page[:len(kept)+1]
+		}
+		if items == nil {
+			items = kept
+		} else {
+			items = append(items, kept...)
+		}
+		if full {
+			return items, true, false, nil
 		}
 		if len(page) < iq.Limit {
 			return items, false, false, nil
@@ -407,7 +426,9 @@ func (h *Handler) scan(ctx context.Context, st *artifact.Store, p *auth.Principa
 // offset+limit+1 of them; otherwise up to scanSlack more may be read past rows it may not see. Without .sort, rows
 // come in index order, cheaply, page by page. With .sort, every statement would sort every matching row again, so
 // the whole window is read in one statement and the sort runs once; it is held in memory, so its slack is the
-// smaller sortedSlack.
+// smaller sortedSlack. A page is as large as the result (limit+1 rows, at least itemPage): one statement for a full
+// quick search of 10,000 files instead of one per itemPage rows. The rows kept are held in any case; a page holds
+// at most as many again that the caller may not see, dropped before the next.
 func scanWindow(sorted, allVisible bool, offset, limit int) (page, budget int) {
 	budget = offset + limit + 1
 	if sorted {
@@ -419,7 +440,7 @@ func scanWindow(sorted, allVisible bool, offset, limit int) (page, budget int) {
 	if !allVisible {
 		budget += scanSlack
 	}
-	return min(itemPage, budget), budget
+	return min(max(itemPage, limit+1), budget), budget
 }
 
 // resultItem is one result, with the fields the query includes.

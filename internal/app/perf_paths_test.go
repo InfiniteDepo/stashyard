@@ -251,6 +251,12 @@ func seedPerf(t *testing.T, dbURL string, files, mavenFiles int) {
 			t.Fatalf("vacuum %s: %v", table, err)
 		}
 	}
+	// And checkpointed: loading and vacuuming 1M rows writes gigabytes of WAL, and a checkpoint flushing it during
+	// the checks stalls writes and reads for up to seconds. CHECKPOINT needs a superuser (or pg_checkpoint), as the
+	// test database's user is in CI; elsewhere the checks run without it.
+	if _, err := conn.Exec(ctx, "CHECKPOINT"); err != nil {
+		t.Logf("checkpoint after seeding: %v", err)
+	}
 	t.Logf("seeded %d files in perf-big and %d in perf-mvn in %v", files, mavenFiles, time.Since(start).Round(time.Millisecond))
 }
 

@@ -317,7 +317,7 @@ func (h *Handler) quick(w http.ResponseWriter, r *http.Request, parse func(map[s
 	defer cancel()
 	err = h.opts.Services.Artifacts.ReadOnlySearch(ctx, timeout, func(st *artifact.Store) error {
 		var err error
-		if items, more, cut, err = h.scan(ctx, st, p, q, scope, 0, limit, qs.keep); err != nil {
+		if items, more, cut, err = h.scan(ctx, st, p, q, scope, 0, limit, qs.keep, !detail.info); err != nil {
 			return err
 		}
 		if detail.properties && len(items) > 0 {

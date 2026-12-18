@@ -93,8 +93,8 @@ for comparison, drops it to 47–52%, which fails (five runs out of five).
 Artifactory-compatible API on, gets a generic repository of `STASHYARD_PERF_FILES` files (100,000 on PRs, 1,000,000
 nightly) in folders of 1,000, and a Maven repository with a tenth as many. They are loaded straight into the
 database from the SQL fixture `test/perf/seed.sql` (`generate_series`, with blobs, checksums and a property on
-every tenth file), then vacuumed and analyzed, as a repository that has held its files a while is: 100,000 files
-take about 5 s, 1M 80–90 s. `STASHYARD_PERF_PATH_CLIENTS` (8) clients then send
+every tenth file), then vacuumed, analyzed and checkpointed, as a repository that has held its files a while is:
+100,000 files take about 5 s, 1M 80–90 s. `STASHYARD_PERF_PATH_CLIENTS` (8) clients then send
 `STASHYARD_PERF_PATH_REQUESTS` (25 on PRs, 50 nightly) requests each per check, measured as in the load test, and
 each check's p99 must stay under its bound. Uploads use one client per node CPU instead, `STASHYARD_PERF_UPLOADS`
 (400) of each kind in all: with more clients they queue for the CPU and measure the queue, not the server's
@@ -104,7 +104,13 @@ PostgreSQL may switch to a generic plan made without the pattern, and for a name
 index on paths, which reads every path (3 s per query at 1M). AQL and the quick searches therefore plan each
 statement for its arguments (`plan_cache_mode = force_custom_plan`, in their read-only transaction only), and
 migration 0025 adds statistics on a file's name, without which PostgreSQL takes `*.bin` to match a small share of
-the files and sorts all of them for one page. The hidden-repository check times at least 1,000 pairs
+the files and sorts all of them for one page. A full quick search answers 10,000 files: it reads them in one
+statement (not one per 1,000), only their ID, repository and path unless `X-Result-Detail: info` asks for more (so
+PostgreSQL leaves the join to blobs out), and keeps the rows it read rather than copying each; folder info leaves
+out each file's checksums and properties, which it does not show, and `?list` reads properties only for
+`mdTimestamps`. On a machine where PostgreSQL, the node and the clients share 2 CPUs, as on a CI runner, these
+took the 10,000-file quick search from 180 to 33 ms at the median (p99 229 to 56–66 ms) and folder info from 20 to
+9 ms; `?list` went from 19 to 16 ms, the rest being its answer, a SHA-1 and SHA-256 for each of 1,000 files. The hidden-repository check times at least 1,000 pairs
 of requests as a user with no grants, one for a repository that exists and one for a name that does not, back to
 back and in alternating order, and compares the median of the pairwise differences: locally it is 0–2 µs, also
 with every CPU of the machine busy, while one extra database query for the hidden repository adds 27–78 µs and
@@ -115,31 +121,31 @@ except where marked:
 
 | Check | Bound | 100,000 files | 1M files |
 |---|---|---|---|
-| generic PUT, 1 MiB | 100 | 9.5 | 8.1 |
-| npm publish, 1 MiB | 100 | 17.6 | 49.0 |
-| Maven deploy, 1 MiB | 100 | 15.8 | 23.1 |
-| OCI blob, 1 MiB | 100 | 6.6 | 6.7 |
-| OCI manifest | 100 | 6.0 | 39.6 |
-| portal tree (`/api/v1/.../tree`) of a 1,000-file folder | 100 | 5.5 | 6.3 |
-| `api/storage` folder info, 1,000 files | 100 | 11.4 | 13.4 |
-| `api/storage?list&deep=1` of a 1,000-file folder | 100 | 11.3 | 14.6 |
-| `api/storage` file info | 100 | 0.61 | 0.63 |
-| portal search (`/api/v1/search`) | 300 | 4.9 | 14.1 |
-| `api/search/artifact` by name | 300 | 5.7 | 73.8 |
-| `api/search/prop` | 300 | 1.8 | 1.8 |
-| `api/search/checksum` (SHA-1) | 300 | 1.3 | 1.5 |
-| `api/search/gavc` | 300 | 1.4 | 1.5 |
-| AQL, name `*` in a folder | 300 | 14.4 | 17.2 |
-| AQL, name `*.bin` everywhere, `.limit(1000)` | 300 | 21.1 | 28.3 |
-| `api/search/artifact?name=*.bin` (10,000 results) | 300 | 102.3 | 136.5 |
-| `api/search/artifact?name=*` (10,000 results) | 300 | 107.2 | 110.4 |
-| `api/system/ping` | 50 | 0.18 | 0.30 |
-| `api/repositories` | 50 | 0.61 | 0.34 |
-| `/artifactory/<repo>/<path>` GET | 50 | 1.2 | 1.5 |
-| `/artifactory/<repo>/<path>` HEAD | 50 | 0.41 | 0.36 |
+| generic PUT, 1 MiB | 100 | 19.1 | 35.1 |
+| npm publish, 1 MiB | 100 | 33.0 | 57.1 |
+| Maven deploy, 1 MiB | 100 | 28.3 | 36.6 |
+| OCI blob, 1 MiB | 100 | 10.6 | 13.5 |
+| OCI manifest | 100 | 39.8 | 35.6 |
+| portal tree (`/api/v1/.../tree`) of a 1,000-file folder | 100 | 6.8 | 6.8 |
+| `api/storage` folder info, 1,000 files | 100 | 6.7 | 6.3 |
+| `api/storage?list&deep=1` of a 1,000-file folder | 100 | 12.4 | 14.0 |
+| `api/storage` file info | 100 | 0.67 | 0.63 |
+| portal search (`/api/v1/search`) | 300 | 4.8 | 13.7 |
+| `api/search/artifact` by name | 300 | 8.0 | 25.6 |
+| `api/search/prop` | 300 | 4.7 | 3.9 |
+| `api/search/checksum` (SHA-1) | 300 | 4.3 | 4.1 |
+| `api/search/gavc` | 300 | 4.2 | 4.5 |
+| AQL, name `*` in a folder | 300 | 16.8 | 16.3 |
+| AQL, name `*.bin` everywhere, `.limit(1000)` | 300 | 12.6 | 12.8 |
+| `api/search/artifact?name=*.bin` (10,000 results) | 300 | 36.6 | 36.8 |
+| `api/search/artifact?name=*` (10,000 results) | 300 | 37.0 | 38.8 |
+| `api/system/ping` | 50 | 0.10 | 0.34 |
+| `api/repositories` | 50 | 0.26 | 0.28 |
+| `/artifactory/<repo>/<path>` GET | 50 | 0.59 | 0.88 |
+| `/artifactory/<repo>/<path>` HEAD | 50 | 0.30 | 0.29 |
 | hidden vs missing, file GET: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
 | hidden vs missing, file info: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
-| hidden vs missing, folder info: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | −1 µs |
+| hidden vs missing, folder info: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
 | hidden vs missing, artifact search: median of paired differences | ≤ max(0.01, p50/20) | 0 µs | 0 µs |
 
 **Benchmarks** (`BenchmarkHotPaths`), with parallel clients on one node:

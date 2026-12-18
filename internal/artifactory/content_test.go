@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -202,5 +203,21 @@ func TestCaptureSuccessKeepsWriter(t *testing.T) {
 	c.out.WriteHeader(http.StatusOK)
 	if fw.Header().Get("Content-Type") != "application/java-archive" || fw.Header().Get("Content-Disposition") != "" {
 		t.Errorf("safe type: %v", fw.Header())
+	}
+}
+
+// TestFileURL: each segment of the path is escaped on its own, empty ones (a//b, a trailing /) kept, as splitting
+// on / and joining again does.
+func TestFileURL(t *testing.T) {
+	h := New(Options{PublicURL: "https://registry.example.org"})
+	for _, path := range []string{"", "a", "a/b.txt", "a//b", "a/", "/a", "sp ace/50%/é/x#y?z", "a/../b"} {
+		segs := strings.Split(path, "/")
+		for i, s := range segs {
+			segs[i] = url.PathEscape(s)
+		}
+		want := "https://registry.example.org" + Prefix + "/api/storage/" + url.PathEscape("my repo") + "/" + strings.Join(segs, "/")
+		if got := h.fileURL("api/storage/", "my repo", path); got != want {
+			t.Errorf("fileURL(%q) = %q, want %q", path, got, want)
+		}
 	}
 }

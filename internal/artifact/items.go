@@ -28,6 +28,10 @@ type ItemQuery struct {
 	// After is the Key of the last item of the previous page; nil for the first page.
 	After []any
 	Limit int
+	// Brief reads only each file's ID, repository and path (Item's other fields stay zero): enough for a result
+	// that is a list of files, and with no column of the blob read, PostgreSQL leaves the join to blobs out unless
+	// Cond or Order needs it.
+	Brief bool
 }
 
 // Item is one file a search found.
@@ -44,7 +48,8 @@ type Item struct {
 	Digest string
 	SHA1   string
 	MD5    string
-	// Key is the item's position in the order: the next page starts after it (ItemQuery.After).
+	// Key is the item's position in the order, set on the last item of a page only: the next page starts after it
+	// (ItemQuery.After).
 	Key []any
 }
 
@@ -58,20 +63,28 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Item
+	// One Item and one set of destinations for every row, copied out after each Scan: a page holds up to Limit
+	// rows, and a fresh []any per row was most of what a large page allocated. Key, boxed values, is set on the
+	// page's last item only, the one the next page starts after.
+	out := make([]Item, 0, max(min(q.Limit, 10_001), 0))
+	var it Item
+	key := make([]any, len(q.Order)+2)
+	dst := []any{&it.ID, &it.RepositoryID, &it.Path}
+	if !q.Brief {
+		dst = append(dst, &it.Size, &it.CreatedAt, &it.UpdatedAt, &it.UploadedBy, &it.ContentType, &it.Digest, &it.SHA1,
+			&it.MD5)
+	}
+	for i := range key {
+		dst = append(dst, &key[i])
+	}
 	for rows.Next() {
-		var it Item
-		key := make([]any, len(q.Order)+2)
-		dst := []any{&it.ID, &it.RepositoryID, &it.Path, &it.Size, &it.CreatedAt, &it.UpdatedAt, &it.UploadedBy,
-			&it.ContentType, &it.Digest, &it.SHA1, &it.MD5}
-		for i := range key {
-			dst = append(dst, &key[i])
-		}
 		if err := rows.Scan(dst...); err != nil {
 			return nil, err
 		}
-		it.Key = key
 		out = append(out, it)
+	}
+	if len(out) > 0 {
+		out[len(out)-1].Key = key
 	}
 	return out, rows.Err()
 }
@@ -102,8 +115,12 @@ func (q ItemQuery) SQL() (string, []any) {
 	for i, o := range order {
 		sorted[i] = o + dir
 	}
-	return `SELECT a.id, a.repository_id, a.path, a.size, a.created_at, a.updated_at, coalesce(a.uploaded_by, ''),
-			a.content_type, a.blob_digest, coalesce(b.sha1, ''), coalesce(b.md5, ''), ` + strings.Join(order, ", ") + `
+	cols := `a.id, a.repository_id, a.path, a.size, a.created_at, a.updated_at, coalesce(a.uploaded_by, ''),
+			a.content_type, a.blob_digest, coalesce(b.sha1, ''), coalesce(b.md5, '')`
+	if q.Brief {
+		cols = "a.id, a.repository_id, a.path"
+	}
+	return `SELECT ` + cols + `, ` + strings.Join(order, ", ") + `
 		FROM artifacts a JOIN repositories r ON r.id = a.repository_id LEFT JOIN blobs b ON b.digest = a.blob_digest
 		WHERE ` + where + `
 		ORDER BY ` + strings.Join(sorted, ", ") + `

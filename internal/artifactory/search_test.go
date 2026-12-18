@@ -16,7 +16,10 @@ func TestScanWindow(t *testing.T) {
 		{true, true, 90000, 10000, 100001, 100001},
 		{true, false, 90000, 10000, 100001 + sortedSlack, 100001 + sortedSlack},
 		{true, true, 0, 10, 11, 11},
-		{false, true, 90000, 10000, itemPage, 100001},
+		{false, true, 90000, 10000, 10001, 100001},
+		{false, true, 0, 10000, 10001, 10001},
+		{false, true, 0, 100, 101, 101},
+		{false, false, 0, 10000, 10001, 10001 + scanSlack},
 		{false, false, 0, 10, itemPage, 11 + scanSlack},
 		{false, true, 0, 10, 11, 11},
 	} {
