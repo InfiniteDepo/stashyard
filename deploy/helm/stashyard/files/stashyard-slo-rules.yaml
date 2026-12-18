@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Stashyard SLO recording and alerting rules (docs/observability.md#slos-and-alerts). A plain Prometheus rule file:
+# load it with rule_files, or let the Helm chart wrap it in a PrometheusRule (metrics.prometheusRule.enabled).
+# stashyard-slo-rules.test.yaml tests it with promtool (CI's static checks).
+#
+# Error budgets: availability 99.9% (0.001), read latency 99% under 1 s (0.01), upload latency 99% under 5 s (0.01).
+# Multi-window burn-rate alerts: page when 1h and 5m both burn faster than 14.4x (2% of a 30-day budget in an hour),
+# ticket when 6h and 30m both burn faster than 6x (5% in six hours).
+groups:
+  - name: stashyard-slo-sli
+    rules:
+      - record: stashyard:slo_availability_errors:ratio_rate5m
+        expr: |
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics",code=~"5.."}[5m]))
+            /
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics"}[5m]))
+      - record: stashyard:slo_availability_errors:ratio_rate30m
+        expr: |
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics",code=~"5.."}[30m]))
+            /
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics"}[30m]))
+      - record: stashyard:slo_availability_errors:ratio_rate1h
+        expr: |
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics",code=~"5.."}[1h]))
+            /
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics"}[1h]))
+      - record: stashyard:slo_availability_errors:ratio_rate6h
+        expr: |
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics",code=~"5.."}[6h]))
+            /
+          sum(rate(stashyard_http_requests_total{handler!~"health|metrics"}[6h]))
+      - record: stashyard:slo_read_latency_errors:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"GET|HEAD",le=~"1(\\.0)?"}[5m]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"GET|HEAD"}[5m]))
+          )
+      - record: stashyard:slo_read_latency_errors:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"GET|HEAD",le=~"1(\\.0)?"}[30m]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"GET|HEAD"}[30m]))
+          )
+      - record: stashyard:slo_read_latency_errors:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"GET|HEAD",le=~"1(\\.0)?"}[1h]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"GET|HEAD"}[1h]))
+          )
+      - record: stashyard:slo_read_latency_errors:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"GET|HEAD",le=~"1(\\.0)?"}[6h]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"GET|HEAD"}[6h]))
+          )
+      - record: stashyard:slo_upload_latency_errors:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"PUT|POST|PATCH",le=~"5(\\.0)?"}[5m]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"PUT|POST|PATCH"}[5m]))
+          )
+      - record: stashyard:slo_upload_latency_errors:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"PUT|POST|PATCH",le=~"5(\\.0)?"}[30m]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"PUT|POST|PATCH"}[30m]))
+          )
+      - record: stashyard:slo_upload_latency_errors:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"PUT|POST|PATCH",le=~"5(\\.0)?"}[1h]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"PUT|POST|PATCH"}[1h]))
+          )
+      - record: stashyard:slo_upload_latency_errors:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"PUT|POST|PATCH",le=~"5(\\.0)?"}[6h]))
+              /
+            sum(rate(stashyard_http_request_duration_seconds_count{handler="format",method=~"PUT|POST|PATCH"}[6h]))
+          )
+      - record: stashyard:replication_lag_seconds:max
+        expr: max by (peer, repository) (stashyard_replication_lag_seconds)
+  - name: stashyard-slo-alerts
+    rules:
+      - alert: StashyardAvailabilityBurnRateFast
+        expr: |
+          stashyard:slo_availability_errors:ratio_rate1h > (14.4 * 0.001)
+          and
+          stashyard:slo_availability_errors:ratio_rate5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: Stashyard is burning its availability error budget 14.4x too fast
+          description: "{{ $value | humanizePercentage }} of requests answered with a 5xx over the last 5m (budget 0.001)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+      - alert: StashyardAvailabilityBurnRateSlow
+        expr: |
+          stashyard:slo_availability_errors:ratio_rate6h > (6 * 0.001)
+          and
+          stashyard:slo_availability_errors:ratio_rate30m > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: ticket
+          slo: availability
+        annotations:
+          summary: Stashyard is burning its availability error budget 6x too fast
+          description: "{{ $value | humanizePercentage }} of requests answered with a 5xx over the last 30m (budget 0.001)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardavailabilityburnrate
+      - alert: StashyardReadLatencyBurnRateFast
+        expr: |
+          stashyard:slo_read_latency_errors:ratio_rate1h > (14.4 * 0.01)
+          and
+          stashyard:slo_read_latency_errors:ratio_rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+          slo: read-latency
+        annotations:
+          summary: Stashyard is burning its read latency error budget 14.4x too fast
+          description: "{{ $value | humanizePercentage }} of package reads (GET and HEAD) slower than 1 s over the last 5m (budget 0.01)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreadlatencyburnrate
+      - alert: StashyardReadLatencyBurnRateSlow
+        expr: |
+          stashyard:slo_read_latency_errors:ratio_rate6h > (6 * 0.01)
+          and
+          stashyard:slo_read_latency_errors:ratio_rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+          slo: read-latency
+        annotations:
+          summary: Stashyard is burning its read latency error budget 6x too fast
+          description: "{{ $value | humanizePercentage }} of package reads (GET and HEAD) slower than 1 s over the last 30m (budget 0.01)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreadlatencyburnrate
+      - alert: StashyardUploadLatencyBurnRateFast
+        expr: |
+          stashyard:slo_upload_latency_errors:ratio_rate1h > (14.4 * 0.01)
+          and
+          stashyard:slo_upload_latency_errors:ratio_rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+          slo: upload-latency
+        annotations:
+          summary: Stashyard is burning its upload latency error budget 14.4x too fast
+          description: "{{ $value | humanizePercentage }} of package uploads (PUT, POST and PATCH) slower than 5 s over the last 5m (budget 0.01)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarduploadlatencyburnrate
+      - alert: StashyardUploadLatencyBurnRateSlow
+        expr: |
+          stashyard:slo_upload_latency_errors:ratio_rate6h > (6 * 0.01)
+          and
+          stashyard:slo_upload_latency_errors:ratio_rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+          slo: upload-latency
+        annotations:
+          summary: Stashyard is burning its upload latency error budget 6x too fast
+          description: "{{ $value | humanizePercentage }} of package uploads (PUT, POST and PATCH) slower than 5 s over the last 30m (budget 0.01)."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarduploadlatencyburnrate
+      - alert: StashyardReplicationLagHigh
+        expr: stashyard:replication_lag_seconds:max > 60
+        for: 10m
+        labels:
+          severity: ticket
+          slo: replication-lag
+        annotations:
+          summary: Replica {{ $labels.repository }} is more than a minute behind {{ $labels.peer }}
+          description: "The oldest change of the home not applied is {{ $value | humanizeDuration }} old."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicationlaghigh
+      - alert: StashyardReplicaStalled
+        expr: max by (peer, repository) (stashyard_replication_replica_state{state=~"stalled|diverged"}) == 1
+        for: 5m
+        labels:
+          severity: ticket
+          slo: replication-lag
+        annotations:
+          summary: Replica {{ $labels.repository }} of {{ $labels.peer }} is stalled or diverged
+          description: "The puller has stopped applying the home's changes to this replica."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicastalled
+      - alert: StashyardReplicationPeerUnreachable
+        expr: max by (peer) (stashyard_replication_peer_last_contact_seconds) > 300
+        for: 5m
+        labels:
+          severity: ticket
+          slo: replication-lag
+        annotations:
+          summary: The home site {{ $labels.peer }} has not answered for more than 5 minutes
+          description: "Last answer {{ $value | humanizeDuration }} ago; its replicas fall behind."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyardreplicationpeerunreachable
+      - alert: StashyardDatabaseNotWritable
+        expr: max(stashyard_db_waiting_for_writable) == 1
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: Stashyard has had no writable database server for 2 minutes
+          description: "Reads continue; uploads and other writes wait. A failover normally completes within 30 s."
+          runbook_url: https://infinitedepo.github.io/stashyard/observability/#stashyarddatabasenotwritable

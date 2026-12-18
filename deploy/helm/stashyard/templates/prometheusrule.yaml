@@ -1,0 +1,28 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- $pr := .Values.metrics.prometheusRule }}
+{{- $file := .Files.Get "files/stashyard-slo-rules.yaml" | fromYaml }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "stashyard.fullname" . }}-slo
+  labels:
+    {{- include "stashyard.labels" . | nindent 4 }}
+    {{- with $pr.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- range $group := $file.groups }}
+    - name: {{ $group.name }}
+      rules:
+        {{- range $rule := $group.rules }}
+        {{- if not (and $rule.alert (has $rule.alert $pr.disabledAlerts)) }}
+        {{- if $rule.alert }}
+        {{- $_ := set $rule "labels" (merge (dict) ($rule.labels | default dict) $pr.alertLabels) }}
+        {{- end }}
+        - {{- toYaml $rule | nindent 10 }}
+        {{- end }}
+        {{- end }}
+    {{- end }}
+{{- end }}

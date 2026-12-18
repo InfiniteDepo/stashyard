@@ -79,6 +79,14 @@ jobs:
         run: ./scripts/check-license-headers.sh
       - name: Images pinned by digest (test/clients, test/live, workflows)
         run: ./scripts/check-image-pins.sh && ./scripts/check-image-pins_test.sh
+      - name: SLO rules (promtool check and test of deploy/helm/stashyard/files/stashyard-slo-rules.yaml)
+        run: |
+          docker run --rm -v "$PWD/deploy/helm/stashyard/files":/rules:ro -w /rules --entrypoint promtool \
+            prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c \
+            check rules stashyard-slo-rules.yaml
+          docker run --rm -v "$PWD/deploy/helm/stashyard/files":/rules:ro -w /rules --entrypoint promtool \
+            prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c \
+            test rules stashyard-slo-rules.test.yaml
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -1198,6 +1206,26 @@ jobs:
         run: |
           helm lint --strict deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml
           helm template t deploy/helm/stashyard -f deploy/helm/stashyard/ci/kind-values.yaml >/dev/null
+      - name: The PrometheusRule renders the SLO rules unchanged (the promtool tests pass on its spec), and its values apply
+        run: |
+          out=$(mktemp -d)
+          helm template t deploy/helm/stashyard --set metrics.prometheusRule.enabled=true \
+            --show-only templates/prometheusrule.yaml | yq '.spec' > "$out/stashyard-slo-rules.yaml"
+          cp deploy/helm/stashyard/files/stashyard-slo-rules.test.yaml "$out/"
+          docker run --rm -v "$out":/rules:ro -w /rules --entrypoint promtool \
+            prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c \
+            test rules stashyard-slo-rules.test.yaml
+          helm template t deploy/helm/stashyard --set metrics.prometheusRule.enabled=true \
+            --set metrics.prometheusRule.alertLabels.team=platform \
+            --set 'metrics.prometheusRule.disabledAlerts={StashyardReplicaStalled}' \
+            --show-only templates/prometheusrule.yaml > "$out/custom.yaml"
+          test "$(yq '[.spec.groups[].rules[] | select(.alert == "StashyardReplicaStalled")] | length' "$out/custom.yaml")" = 0
+          test "$(yq '[.spec.groups[].rules[] | select(.alert) | select(.labels.team != "platform")] | length' "$out/custom.yaml")" = 0
+          test "$(yq '[.spec.groups[].rules[] | select(.record) | select(.labels)] | length' "$out/custom.yaml")" = 0
+          test "$(yq '.spec.groups[].rules[] | select(.alert == "StashyardDatabaseNotWritable") | .labels.severity' "$out/custom.yaml")" = page
+          if helm template t deploy/helm/stashyard --show-only templates/prometheusrule.yaml 2>/dev/null; then
+            echo "::error::the PrometheusRule renders although metrics.prometheusRule.enabled is false"; exit 1
+          fi
       - name: Scheduling defaults (soft anti-affinity, spread across nodes and zones) render, and values replace them
         run: scripts/check-helm-defaults.sh
       - name: The blob disk cache renders for each volume type (emptyDir, ephemeral, hostPath), and bad values fail

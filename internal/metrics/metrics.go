@@ -25,9 +25,9 @@ var (
 	// HTTPDuration observes request latency, from the request line to the last byte of the response.
 	HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Name: "http_request_duration_seconds",
-		Help:    "HTTP request latency by handler, format and repository kind.",
+		Help:    "HTTP request latency by handler, format, repository kind and method.",
 		Buckets: durationBuckets,
-	}, []string{"handler", "format", "kind"})
+	}, []string{"handler", "format", "kind", "method"})
 	// HTTPResponseBytes counts response body bytes.
 	HTTPResponseBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "http_response_bytes_total",

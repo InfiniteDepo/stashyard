@@ -249,6 +249,17 @@ metrics:
     labels: {}
     # e.g. {name: stashyard-metrics, key: token}
     bearerTokenSecret: {}
+  # A prometheus-operator PrometheusRule (needs its CRDs) with the SLO recording rules and burn-rate alerts of
+  # files/stashyard-slo-rules.yaml (docs/observability.md#slos-and-alerts). Without the operator, load that file
+  # with Prometheus's rule_files instead.
+  prometheusRule:
+    enabled: false
+    # Labels on the PrometheusRule, e.g. the one your Prometheus's ruleSelector matches.
+    labels: {}
+    # Labels added to every alert, e.g. {team: platform}; the rules' own severity and slo labels win.
+    alertLabels: {}
+    # Alert names to leave out, e.g. [StashyardReplicationLagHigh] on a site without replicas.
+    disabledAlerts: []
 
 podAnnotations: {}
 podLabels: {}

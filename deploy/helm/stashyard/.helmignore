@@ -3,3 +3,5 @@
 *.swp
 *.bak
 ci/
+# promtool tests of files/stashyard-slo-rules.yaml, not part of the chart
+files/*.test.yaml

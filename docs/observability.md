@@ -64,14 +64,15 @@ scrape_configs:
 The [Helm chart](install/kubernetes-aks.md) serves metrics on a `metrics` container and Service port (9090,
 `metrics.port`), which the Ingress does not route to; it annotates pods with `prometheus.io/scrape`, `/port` and
 `/path` (`metrics.podAnnotations`), and can create a prometheus-operator ServiceMonitor for the `metrics` port
-(`metrics.serviceMonitor.enabled`).
+(`metrics.serviceMonitor.enabled`) and a PrometheusRule with the [SLO rules and alerts](#slos-and-alerts)
+(`metrics.prometheusRule.enabled`).
 
 ### Requests
 
 | Metric | Type | Labels |
 |--------|------|--------|
 | `stashyard_http_requests_total` | counter | `handler`, `format`, `repository`, `kind`, `method`, `code` |
-| `stashyard_http_request_duration_seconds` | histogram | `handler`, `format`, `kind` |
+| `stashyard_http_request_duration_seconds` | histogram | `handler`, `format`, `kind`, `method` |
 | `stashyard_http_response_bytes_total` | counter | `handler`, `format`, `kind` |
 | `stashyard_http_requests_in_flight` | gauge | |
 
@@ -300,6 +301,123 @@ node's first read. Aggregate them with `max`, not `sum`.
 `stashyard_jobs_oldest_queued_seconds`, `stashyard_export_lag_seconds` and `stashyard_webhook_lag_seconds` are
 computed at scrape time from the last read. Alert on `stashyard_export_queue_depth{state="failed"} > 0` and on a
 lag that keeps growing; for webhooks, on `increase(stashyard_webhook_deliveries_total{result="failed"}[1h]) > 0`.
+
+## SLOs and alerts
+
+Stashyard ships Prometheus recording and alerting rules for four service level indicators, in
+[`deploy/helm/stashyard/files/stashyard-slo-rules.yaml`](https://github.com/InfiniteDepo/stashyard/blob/main/deploy/helm/stashyard/files/stashyard-slo-rules.yaml).
+Load the file with Prometheus's `rule_files`, or set `metrics.prometheusRule.enabled` in the
+[Helm chart](install/kubernetes-aks.md) to get it as a prometheus-operator PrometheusRule (off by default; it needs
+the operator's CRDs). `metrics.prometheusRule.labels` labels the PrometheusRule (for your Prometheus's
+`ruleSelector`), `alertLabels` adds labels to every alert (the rules' own `severity` and `slo` win), and
+`disabledAlerts` leaves alerts out by name, such as the replication alerts on a site without replicas. CI checks the
+file with `promtool check rules`, runs its tests (`stashyard-slo-rules.test.yaml` beside it) with
+`promtool test rules`, and runs the same tests on the chart's rendered PrometheusRule.
+
+| SLI | Good events | Objective | Measured ([Performance](performance.md), [High availability](ha.md#recovery-targets)) |
+|-----|-------------|-----------|-----------|
+| Availability | requests answered without a 5xx, `handler` other than `health` and `metrics` | 99.9% | a node killed under load fails under 1% of requests for a few seconds |
+| Read latency | package reads (`handler="format"`, `GET` and `HEAD`) answered within 1 s | 99% | cache-hit metadata p99 under 50 ms |
+| Upload latency | package uploads (`handler="format"`, `PUT`, `POST` and `PATCH`) answered within 5 s | 99% | uploads up to 1 MiB p99 under 100 ms |
+| Replication lag | each replica within 60 s of its home | lag under 60 s, held for no more than 10 minutes | two sites p99 329 ms |
+
+The latency objectives sit well above the measured budgets because they are measured to the last byte of the
+response: a large download or upload counts as slow when the client or the network is, and a remote repository's
+cache miss waits on its upstream. If your packages are large, copy the file and raise the `le` thresholds (they
+must be bucket bounds of `stashyard_http_request_duration_seconds`). The rules match `le` both as the client writes
+it (`1`) and as Prometheus 3 stores it (`1.0`).
+
+The recording rules `stashyard:slo_<sli>_errors:ratio_rate<window>` (`availability`, `read_latency`,
+`upload_latency`; 5m, 30m, 1h, 6h) give the share of bad events, and `stashyard:replication_lag_seconds:max` the lag
+per replica. The SLO alerts are multi-window burn-rate alerts over a 30-day budget: severity `page` when both the 1h
+and 5m windows spend the budget 14.4 times faster than allowed (2% of it in an hour), `ticket` when both the 6h and
+30m windows spend it 6 times faster (5% in six hours). The short window ends the alert soon after the problem does.
+With little traffic a few failures are a large share, so on a quiet instance expect the fast alerts to be noisy, or
+disable them. Every alert has a `runbook_url` to its section below.
+
+### StashyardAvailabilityBurnRate
+
+`StashyardAvailabilityBurnRateFast` (page) and `StashyardAvailabilityBurnRateSlow` (ticket): too many requests
+answered with a 5xx.
+
+1. Find what fails: `sum by (handler, format, repository, code) (rate(stashyard_http_requests_total{code=~"5.."}[5m]))`.
+2. 502 and 504 on `kind="remote"` repositories are upstream failures: check `stashyard_upstream_fetches_total` by
+   `result` and the upstream itself ([Upstreams](#upstreams)). An upstream that is down only fails uncached files.
+3. 503 from every handler: check `/readyz` on each node, the database (`StashyardDatabaseNotWritable`,
+   `stashyard_db_pool_connections`) and the object store; the node's JSON logs name the error.
+4. 500 (`internal error`): find the logged error by the `request_id` a user quotes or the `X-Request-Id` header
+   ([Logs](#logs)), and open an issue with it if it is a bug.
+5. If one node fails and the others do not, drain it (take it out of the load balancer) and restart it.
+
+### StashyardReadLatencyBurnRate
+
+`StashyardReadLatencyBurnRateFast` (page) and `StashyardReadLatencyBurnRateSlow` (ticket): more than 1% of package
+reads take longer than 1 s.
+
+1. Split by format and kind:
+   `histogram_quantile(0.99, sum by (le, format, kind) (rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"GET|HEAD"}[5m])))`.
+2. Only `kind="remote"` or `virtual`: cache misses wait on upstreams. Check
+   `stashyard_upstream_request_duration_seconds` and the cache hit ratio ([Cache](#cache)).
+3. Every kind: check database latency and pool saturation (`stashyard_db_pool_empty_acquires_total`,
+   `stashyard_db_pool_acquire_seconds_total`), the object store, and the nodes' CPU. Add nodes if they are busy
+   ([Scaling out](ha.md#scaling-out)).
+4. Large downloads to slow clients also count: if `stashyard_http_response_bytes_total` grew with the slow requests,
+   raise the threshold rather than chase them.
+
+### StashyardUploadLatencyBurnRate
+
+`StashyardUploadLatencyBurnRateFast` (page) and `StashyardUploadLatencyBurnRateSlow` (ticket): more than 1% of package
+uploads take longer than 5 s.
+
+1. Split by format: `histogram_quantile(0.99, sum by (le, format) (rate(stashyard_http_request_duration_seconds_bucket{handler="format",method=~"PUT|POST|PATCH"}[5m])))`.
+2. Uploads write the object store and then the database: check the object store's latency and errors, and
+   `stashyard_db_waiting_for_writable` (writes wait during a database failover).
+3. Check `stashyard_db_retries_total`: retries after lost connections slow writes.
+4. Large uploads from slow clients count too; raise the threshold if that is the cause.
+
+### StashyardReplicationLagHigh
+
+A replica has been more than 60 s behind its home for 10 minutes (ticket). Within a site, the test stack keeps it
+under a second; a cut link shows within 4 × `replication.peerTimeout` + `replication.pullInterval`.
+
+1. Check `StashyardReplicationPeerUnreachable` and `StashyardReplicaStalled` first: they name the cause.
+2. `stashyard_replication_lag_events` growing with the lag: the puller cannot keep up. Check
+   `stashyard_replication_applied_total{result="failed"}`, the bandwidth between the sites
+   (`stashyard_replication_bytes_total`) and the home's object store.
+3. Lag without events: a backfill or resync is running (`stashyard_replication_replica_state{state="backfill"}`,
+   `stashyard_replication_resyncs_total`); it clears when the replica catches up.
+4. See [Replication](replication.md).
+
+### StashyardReplicaStalled
+
+A replica has been `stalled` or `diverged` for 5 minutes (ticket).
+
+1. `diverged`: the replica holds changes it did not apply. Resolve the open entries
+   (`stashyard_replication_divergence_open`) as [Divergence](replication.md#divergence) describes.
+2. `stalled`: the node that runs the puller logs why. Common causes are a link key the home does not accept
+   (`stashyard_replication_link_key_failures_total`), a home node whose build does not write the feed
+   (`stashyard_replication_home_nodes_without_feed`) or blobs that fail their digest
+   (`stashyard_replication_digest_mismatch_total`).
+
+### StashyardReplicationPeerUnreachable
+
+The home site has not answered the puller for more than 5 minutes (ticket). Its replicas serve what they hold but
+fall behind.
+
+1. Check the home site's health and the network between the sites (DNS, TLS, firewall).
+2. Check the home's `stashyard_replication_requests_total` by `code`: 401 or 403 means the link key or peer
+   configuration no longer matches.
+3. The replica resumes on its own once the home answers; a long outage can expire its feed cursor and start a resync.
+
+### StashyardDatabaseNotWritable
+
+A node has waited for a writable database server for 2 minutes (page). A failover normally completes within 30 s
+([Database failover](ha.md#database-failover)); reads continue meanwhile, uploads and other writes wait.
+
+1. Check the database: is a failover still in progress, or did it fail? Look at the provider's or Patroni's state.
+2. `stashyard_db_writable_probe_failures_total` growing: the node cannot reach a writable server. Check that the
+   connection address follows the primary (the service, DNS name or proxy in front of the cluster).
+3. If the server is writable again but the gauge stays 1, restart the node.
 
 ## Grafana dashboard
 
