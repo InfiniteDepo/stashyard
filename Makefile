@@ -93,7 +93,7 @@ clean: ## Remove build output
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
-.PHONY: services test-integration compose-up compose-down test-ha test-ha-upgrade test-registry test-k8s live-up test-live fuzz perf bench
+.PHONY: services test-integration compose-up compose-down test-ha test-ha-upgrade test-registry test-k8s live-up test-live fuzz perf perf-portal bench
 
 PERF_DB = postgres://stashyard:stashyard@127.0.0.1:55432/stashyard?sslmode=disable
 
@@ -101,6 +101,9 @@ perf: ## Run the load and large-blob memory tests (PERF_BLOB_MB=4096 for the nig
 	test/perf/postgres.sh
 	STASHYARD_TEST_DATABASE_URL='$(PERF_DB)' STASHYARD_PERF=1 STASHYARD_PERF_BLOB_MB=$(or $(PERF_BLOB_MB),512) \
 		$(GO) test -count=1 -timeout 40m -run '^TestPerf' -v ./internal/app/
+
+perf-portal: build ## Run the portal's performance budget (PORTAL_PERF_PROFILE=throttled for the mobile profile)
+	test/perf/portal.sh
 
 bench: ## Run the hot-path benchmarks (starts PostgreSQL)
 	test/perf/postgres.sh

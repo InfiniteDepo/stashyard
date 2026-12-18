@@ -6,8 +6,9 @@
 #   code=true|false    false when every path is documentation only: then the code jobs (build, lint, unit,
 #                      integration, HA, perf, client and image jobs) are skipped, and the docs jobs still run.
 #   remote=true|false  true when a path is code the live upstream tests exercise (the "Live upstreams" job).
+#   portal=true|false  true when a path is portal or API code (the "Portal performance" job, its budget).
 #
-# A change that lists no path at all is taken as one that needs everything (code=true, remote=true): an empty list
+# A change that lists no path at all is taken as one that needs everything (all true): an empty list
 # is more likely a diff that went wrong than a pull request that changes nothing.
 #
 # Documentation only: docs/**, any *.md, mkdocs.yml, and docs/llms.txt and docs/llms-full.txt, except:
@@ -31,6 +32,14 @@
 #   .github/workflows/nightly.yml     the nightly run of the same tests, with the full package list
 #   go.mod, go.sum                    the dependencies, the HTTP clients among them
 #
+# Portal code, what the portal's performance budget measures (test/perf/portal.sh, docs/performance.md):
+#   web/                              the portal itself, and its budget (web/perf/)
+#   internal/portal/                  how the node serves the portal's files (caching, compression)
+#   internal/api/, api/               the REST API the portal's pages call, and its OpenAPI description
+#   test/perf/portal.sh, postgres.sh and seed.sql   the budget's node, its database and its data
+#   .github/workflows/ci.yml          the job itself
+# The nightly run measures the portal whatever changed, so a slower query elsewhere still shows within a day.
+#
 # Usage:
 #   scripts/ci-changes.sh BASE HEAD   the paths git diff --no-renames lists between the two commits (a rename
 #                                     lists both its old and its new path)
@@ -39,6 +48,7 @@ set -euo pipefail
 
 docs='^(docs/.*|.*\.md|mkdocs\.yml)$'
 docs_code='^(docs/(cli|observability)\.md|terraform/.*)$'
+portal='^(web/.*|internal/portal/.*|internal/api/.*|api/.*|test/perf/(portal|postgres)\.sh|test/perf/seed\.sql|\.github/workflows/ci\.yml)$'
 remote='^(internal/remote/.*|internal/formats/.*\.go|internal/format/.*|internal/httpx/.*|internal/app/app\.go|internal/config/.*|internal/artifactory/.*|internal/vuln/.*|test/live/.*|deploy/compose/.*|Dockerfile|scripts/ci-docker-mirror\.sh|\.github/workflows/(ci|nightly)\.yml|go\.(mod|sum))$'
 
 if [ $# -eq 2 ]; then
@@ -53,6 +63,7 @@ fi
 
 code=false
 live=false
+ui=false
 listed=false
 while IFS= read -r path; do
 	[ -n "$path" ] || continue
@@ -64,10 +75,15 @@ while IFS= read -r path; do
 	if [[ $path =~ $remote ]] && ! [[ $path =~ ^internal/formats/.*_test\.go$ ]]; then
 		live=true
 	fi
+	if [[ $path =~ $portal ]]; then
+		ui=true
+	fi
 done <<<"$paths"
 if [ "$listed" = false ]; then
 	code=true
 	live=true
+	ui=true
 fi
 echo "code=$code"
 echo "remote=$live"
+echo "portal=$ui"

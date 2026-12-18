@@ -44,6 +44,7 @@ go.work.sum
 /web/node_modules/
 /web/test-results/
 /web/playwright-report/
+/web/perf-results/
 /internal/portal/dist/*
 !/internal/portal/dist/.gitkeep
 

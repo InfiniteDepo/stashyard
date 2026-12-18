@@ -3,10 +3,14 @@
 package portal
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestPortalRoutes(t *testing.T) {
@@ -55,5 +59,85 @@ func TestPortalRoutes(t *testing.T) {
 	mux.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("revalidation with another tag = %d", w.Code)
+	}
+}
+
+func TestPortalGzip(t *testing.T) {
+	script := []byte(strings.Repeat("export const portal = 'stashyard';\n", 200))
+	files := fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html><html></html>")},
+		"assets/index-abc.js":  {Data: script},
+		"assets/logo-abc.png":  {Data: bytes.Repeat([]byte{0}, 4096)},
+		"assets/small-abc.css": {Data: []byte("body{margin:0}")},
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /ui/{path...}", handler(files))
+	get := func(path, accept string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if accept != "" {
+			r.Header.Set("Accept-Encoding", accept)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+
+	gz := get("/ui/assets/index-abc.js", "gzip, deflate, br, zstd")
+	if gz.Code != http.StatusOK || gz.Header().Get("Content-Encoding") != "gzip" ||
+		gz.Header().Get("Vary") != "Accept-Encoding" || gz.Body.Len() >= len(script)/2 {
+		t.Fatalf("gzip = %d %v, %d bytes", gz.Code, gz.Header(), gz.Body.Len())
+	}
+	zr, err := gzip.NewReader(gz.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(zr); err != nil || !bytes.Equal(body, script) {
+		t.Fatalf("gunzipped = %d bytes, %v", len(body), err)
+	}
+	if ct := gz.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Errorf("Content-Type = %q", ct)
+	}
+
+	plain := get("/ui/assets/index-abc.js", "")
+	if plain.Header().Get("Content-Encoding") != "" || !bytes.Equal(plain.Body.Bytes(), script) ||
+		plain.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("identity = %v, %d bytes", plain.Header(), plain.Body.Len())
+	}
+	// Two representations, two validators: a cache never serves one for the other.
+	if gz.Header().Get("ETag") == plain.Header().Get("ETag") {
+		t.Errorf("gzip and identity share ETag %s", gz.Header().Get("ETag"))
+	}
+	if w := get("/ui/assets/index-abc.js", "gzip;q=0, *"); w.Header().Get("Content-Encoding") != "" {
+		t.Errorf("gzip;q=0 was gzipped")
+	}
+	// Binary formats and tiny files are sent as they are.
+	for _, p := range []string{"/ui/assets/logo-abc.png", "/ui/assets/small-abc.css", "/ui/"} {
+		if w := get(p, "gzip"); w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "" ||
+			w.Header().Get("Vary") != "" {
+			t.Errorf("%s = %d %v", p, w.Code, w.Header())
+		}
+	}
+}
+
+func TestAcceptsGzip(t *testing.T) {
+	for _, c := range []struct {
+		values []string
+		want   bool
+	}{
+		{nil, false},
+		{[]string{""}, false},
+		{[]string{"gzip"}, true},
+		{[]string{"br, GZIP;q=0.5"}, true},
+		{[]string{"deflate", "x-gzip"}, true},
+		{[]string{"gzip;q=0"}, false},
+		{[]string{"gzip; q=0.0, *"}, false},
+		{[]string{"*"}, true},
+		{[]string{"*;q=0"}, false},
+		{[]string{"br, zstd"}, false},
+		{[]string{"identity"}, false},
+	} {
+		if got := acceptsGzip(c.values); got != c.want {
+			t.Errorf("acceptsGzip(%q) = %v, want %v", c.values, got, c.want)
+		}
 	}
 }

@@ -22,6 +22,7 @@ machine's other CPUs.
 | Artifactory-compatible cache hits within the 50 ms p99 | `TestPerfServerPaths/artifactory_cache_hits` | p99 < 50 ms for `api/system/ping`, `api/repositories`, and a file GET and HEAD |
 | A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
+| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page | p95 per page in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
 
 ## Running
 
@@ -39,6 +40,16 @@ STASHYARD_PERF=1 go test -count=1 -run '^TestPerf' -v ./internal/app/
 go test -run '^$' -bench BenchmarkHotPaths -count 5 ./internal/app/ > new.txt
 go run ./test/perf/benchcmp old.txt new.txt
 ```
+
+The portal's budget needs the node with the portal built in, and Docker for its PostgreSQL:
+
+```sh
+make perf-portal                                   # make build, then test/perf/portal.sh
+PORTAL_PERF_PROFILE=throttled test/perf/portal.sh  # the nightly phone profile
+```
+
+Playwright runs from `web/` (`npx playwright`); where Node is not installed, `PLAYWRIGHT` names another command,
+such as Playwright's image with `docker run --network host --ipc host -v "$PWD:/src" -w /src/web`.
 
 To measure as CI does, with PostgreSQL's data and the node's blobs on a RAM disk ([In CI](#in-ci)), start
 PostgreSQL with `PERF_PG_TMPFS=1 test/perf/postgres.sh` and point `TMPDIR` at a tmpfs (`/dev/shm`, or `/tmp` where
@@ -184,6 +195,70 @@ except where marked:
 use adds in memory to each request authenticated by a key, and reports the share of calls that write
 (`writes/op`, near 0 once a key is recorded).
 
+## Portal
+
+The portal's budget (`test/perf/portal.sh`, `web/perf/portal.perf.ts`) loads its main pages in Playwright's
+Chromium against a node on the server paths' fixture (`test/perf/seed.sql`, 100,000 files in folders of 1,000):
+
+| Page | Path | Content visible when |
+|---|---|---|
+| sign-in | `/ui/login`, signed out | the Sign in button shows |
+| repositories | `/ui/repositories` | the fixture's repository is listed |
+| tree | a 1,000-file folder | its last file shows: all 1,000 rows are rendered |
+| artifact | a file's details | its digest shows |
+| search | `f0500`, a substring of 100 paths | a result shows |
+
+There is no builds page in the portal, so none is measured. Each page is loaded once to warm up, then 20 times
+(`PORTAL_PERF_RUNS`), each in a new browser context, so nothing is cached and every load fetches the portal's script
+and style sheets and calls the API, as a first visit does. For each load:
+
+- **Content visible**: the time from navigation to the first frame in which the page's content (above) is in the
+  DOM, checked in the page on every animation frame. It includes the API calls the page waits for, which LCP may
+  not (a 1,000-row table paints its first rows before its last).
+- **LCP**: Largest Contentful Paint, from the browser's own `largest-contentful-paint` entries.
+- **Blocking time** (TBT): until content is visible, the part over 50 ms of each long task, summed.
+- **Script and style bytes**: what the page's `.js` and `.css` files transferred, compressed as served.
+
+The p95 of each (nearest rank: the 19th of 20) must be within the page's bound in `web/perf/budget.json`. Every
+page is measured even when one fails, and the measurements go to `web/perf-results/portal.json` (each load's
+values too) and a `portal p95` line per page in the log.
+
+**Profiles.** `desktop` (the default, gated on pull requests) is a 1280×800 window with no throttling. `throttled`
+(nightly) is Lighthouse's mobile profile: the CPU 4x slower and a slow 4G network (150 ms round trip,
+1.6 Mbit/s down, 750 kbit/s up). A first visit then spends most of its time downloading the script.
+
+**Bounds.** They come from measurements, three desktop runs and two throttled ones of 20 loads per page, on a
+developer machine with the node, PostgreSQL and the browser limited to 4 CPUs, as on a GitHub runner, the data
+on a RAM disk as in CI. Between runs each page's p95 varied by at most 8 ms. On desktop, content visible and LCP
+are bounded at twice the worst p95, rounded up to 50 ms, headroom for a runner's slower CPUs (as for the load
+test's saturated phase):
+
+| Page | Content visible, p95 of each run (ms) | Bound | LCP, p95 of each run (ms) | Bound |
+|---|---|---|---|---|
+| sign-in | 57, 58, 54 | 150 | 64, 64, 60 | 150 |
+| repositories | 69, 75, 77 | 200 | 84, 92, 84 | 200 |
+| tree | 107, 107, 111 | 250 | 108, 112, 112 | 250 |
+| artifact | 76, 73, 75 | 200 | 84, 88, 84 | 200 |
+| search | 80, 87, 82 | 200 | 88, 88, 88 | 200 |
+
+No page had a long task on desktop (blocking time 0), and at most 47 ms with the CPU 4x slower, so the desktop
+bound of 50 ms holds on a runner up to that much slower and fails when rendering starts blocking the page. The
+portal's script transfers 125,879 bytes and its style sheets 6,383 (gzip); their bounds, 140,000 and 8,000 bytes,
+leave 11 % and 1.6 KB to grow before a change has to say why it needs more. That is under the ~170 KB of
+compressed script often given as the budget for a page to be interactive within 5 s on a mid-range phone.
+
+On the throttled profile the bounds are the published targets, not derived from these measurements: LCP within
+2.5 s (Core Web Vitals, "good") and blocking time within 200 ms (Lighthouse, "good" on mobile). Measured: LCP p95
+1,244–1,488 ms, blocking time at most 47 ms; content visible 1.24–1.59 s, and 2.32 s for the 1,000-row tree, which
+is reported but not bounded. Before the node compressed the portal's files the script transferred 433,596 bytes,
+and LCP was 2.8–3.0 s on this profile: over the target. The node now sends the script and style sheets gzipped
+(made once at startup, `internal/portal`) to every client that accepts gzip.
+
+**A page over its bound** fails the job: look at the page's `portal p95` line and its loads in `portal.json` (the
+`portal-perf` artifact in CI). A regression is fixed; a bound is not raised to pass. A change that makes a page
+heavier on purpose (a new dependency, more on the page) measures again as above, and changes the bound with the
+numbers and the reason in the same pull request.
+
 ## In CI
 
 What the bounds measure in CI is Stashyard's own work, its server overhead: PostgreSQL's data directory
@@ -214,6 +289,13 @@ afterwards).
   summary and the `perf-results` artifact. PostgreSQL's data and the server paths' node are on a RAM disk, as on
   pull requests; the load and large-blob tests keep their blobs on the runner's disk.
 - **Nightly, real disk** (`Upload timings on a real disk (tracked)` in `nightly.yml`): see below.
+- **Portal** (`Portal performance` in `ci.yml`, a few minutes): the [portal's budget](#portal) on the desktop profile,
+  for pull requests that change portal or API code (`web/`, `internal/portal/`, `internal/api/`, `api/`, the
+  script and its fixture; `scripts/ci-changes.sh`), and on every push to main. PostgreSQL and the node's blobs are
+  on a RAM disk; Playwright runs in its own image, as the browser tests do. The table is in the job summary and
+  the measurements in the `portal-perf` artifact. Nightly (`Portal performance (desktop and mobile)` in
+  `nightly.yml`) runs it for every change, on both profiles, so a slower query outside those paths shows within a
+  day.
 
 ### Uploads on a real disk
 

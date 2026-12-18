@@ -17,5 +17,13 @@
     "allowImportingTsExtensions": true,
     "types": ["vite/client", "node", "@testing-library/jest-dom/vitest"]
   },
-  "include": ["src", "e2e", "scripts", "vite.config.ts", "playwright.config.ts"]
+  "include": [
+    "src",
+    "e2e",
+    "perf",
+    "scripts",
+    "vite.config.ts",
+    "playwright.config.ts",
+    "playwright.perf.config.ts"
+  ]
 }
