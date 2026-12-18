@@ -110,7 +110,11 @@ PostgreSQL leaves the join to blobs out), and keeps the rows it read rather than
 out each file's checksums and properties, which it does not show, and `?list` reads properties only for
 `mdTimestamps`. On a machine where PostgreSQL, the node and the clients share 2 CPUs, as on a CI runner, these
 took the 10,000-file quick search from 180 to 33 ms at the median (p99 229 to 56–66 ms) and folder info from 20 to
-9 ms; `?list` went from 19 to 16 ms, the rest being its answer, a SHA-1 and SHA-256 for each of 1,000 files. The hidden-repository check times at least 1,000 pairs
+9 ms; `?list` went from 19 to 16 ms, the rest being its answer, a SHA-1 and SHA-256 for each of 1,000 files. A listing reads at most 100,001 files in one statement (the default
+`artifactory.listing.maxEntries` and one more), each statement with its own 10 s timeout, so a cap raised up to
+1,000,000 reads in pages rather than one long statement: the node runs with the cap at 1,000,000, and
+`?list&deep=1` of the whole repository (three in a row, one client, under 2 s per 100,000 files) took 0.18–0.23 s
+for 100,000 files and 3.1–3.7 s for 1M, ten statements. The hidden-repository check times at least 1,000 pairs
 of requests as a user with no grants, one for a repository that exists and one for a name that does not, back to
 back and in alternating order, and compares the median of the pairwise differences: locally it is 0–2 µs, also
 with every CPU of the machine busy, while one extra database query for the hidden repository adds 27–78 µs and
@@ -130,6 +134,7 @@ except where marked:
 | `api/storage` folder info, 1,000 files | 100 | 6.7 | 6.3 |
 | `api/storage?list&deep=1` of a 1,000-file folder | 100 | 12.4 | 14.0 |
 | `api/storage` file info | 100 | 0.67 | 0.63 |
+| `api/storage?list&deep=1` of the whole repository, slowest of three | 2,000 per 100,000 files | 228 | 3,726 |
 | portal search (`/api/v1/search`) | 300 | 4.8 | 13.7 |
 | `api/search/artifact` by name | 300 | 8.0 | 25.6 |
 | `api/search/prop` | 300 | 4.7 | 3.9 |

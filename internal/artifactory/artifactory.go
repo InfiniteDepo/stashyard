@@ -80,6 +80,8 @@ type Handler struct {
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
 	rate, searchRate *ratelimit.Limiter
+	// listRows is the most files a listing reads in one statement (listStatementRows; lower in tests).
+	listRows int
 }
 
 // New returns a Handler.
@@ -88,7 +90,7 @@ func New(opts Options) *Handler {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
-	h := &Handler{opts: opts}
+	h := &Handler{opts: opts, listRows: listStatementRows}
 	if opts.Repos != nil {
 		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
 	}

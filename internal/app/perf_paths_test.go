@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,6 +115,33 @@ func TestPerfServerPaths(t *testing.T) {
 					map[string]string{"Content-Type": ociManifest}, admin)
 			}},
 		})
+	})
+
+	t.Run("whole-repository listing", func(t *testing.T) {
+		// api/storage?list&deep=1 of the repository root: every file of perf-big, in one statement of up to 100,001
+		// files on 100,000 files, and in ten on 1M (the node's cap is 1,000,000). Three in a row, one client: the time
+		// grows with the files, so the bound is per 100,000 files.
+		bound := time.Duration(max(files/100_000, 1)) * 2 * time.Second
+		for range 3 {
+			start := time.Now()
+			resp, err := perfClient.Do(perfReq("GET", base+"/artifactory/api/storage/perf-big/?list&deep=1", nil, admin))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Files []json.RawMessage `json:"files"`
+			}
+			err = json.NewDecoder(resp.Body).Decode(&body)
+			_ = resp.Body.Close()
+			took := time.Since(start)
+			if resp.StatusCode != http.StatusOK || err != nil || len(body.Files) != files {
+				t.Fatalf("listing of perf-big: status %d, %d files, %v; want 200 and %d files", resp.StatusCode, len(body.Files), err, files)
+			}
+			t.Logf("whole-repository listing of %d files: %v", files, took.Round(time.Millisecond))
+			if took > bound {
+				t.Errorf("whole-repository listing of %d files took %v, over %v", files, took, bound)
+			}
+		}
 	})
 
 	t.Run("listings", func(t *testing.T) {

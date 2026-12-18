@@ -43,6 +43,13 @@ const maxListDepth = 32
 // listingTimeout bounds each statement of a listing or folder info.
 const listingTimeout = 10 * time.Second
 
+// listStatementRows is the most files a listing reads in one statement: the default artifactory.listing.maxEntries
+// (100,000) and one more, so a listing up to the default cap takes one statement, and a larger cap (up to 1,000,000)
+// is read in statements of this size, each with its own listingTimeout. A whole 1M-file repository, ten statements,
+// lists in 3.1–3.7 s on the perf fixture with the response written (docs/performance.md): about 0.3 s a statement,
+// far inside the timeout.
+const listStatementRows = 100_001
+
 // Bounds of a properties query string (ADR 0020, "Bodies and paths").
 const (
 	maxPropertyQuery = 64 << 10
@@ -605,9 +612,10 @@ func (h *Handler) files(ctx context.Context, st *artifact.Store, p *auth.Princip
 	var out []artifact.FileEntry
 	after, scanned := "", 0
 	for {
-		// One statement: the files read are bounded by ListingMax+1 in any case, and those kept are held until the
-		// answer, so smaller pages would only add statements (and one more, empty, for a folder of a page's size).
-		limit := h.opts.ListingMax + 1 - scanned
+		// Up to the default cap in one statement: the files read are bounded by ListingMax+1 in any case, and those
+		// kept are held until the answer, so smaller pages would only add statements. A larger cap pages, so that no
+		// statement reads more than listStatementRows under its listingTimeout.
+		limit := min(h.listRows, h.opts.ListingMax+1-scanned)
 		page, err := st.Files(ctx, rp.ID, prefix, hidden, after, limit, props)
 		if err != nil {
 			return nil, err
