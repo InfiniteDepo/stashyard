@@ -33,3 +33,4 @@ ADRs record *how* and *why*.
 | [0018](0018-cross-site-replication.md) | Cross-site replication: a pull feed from a single home per repository | accepted |
 | [0019](0019-scim-provisioning.md) | SCIM provisioning bound to a sign-in provider | accepted |
 | [0020](0020-artifactory-api.md) | An Artifactory-compatible API subset under /artifactory | accepted |
+| [0021](0021-git-server.md) | Git on gitdepo, with Stashyard integration and MCP for packages and images | proposed |
