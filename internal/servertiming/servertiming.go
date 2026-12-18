@@ -6,9 +6,12 @@
 //
 // Recording is free when the request carries no Timings: Add and Start do nothing then.
 //
-// The response writer it wraps keeps http.Flusher and Unwrap but deliberately not io.ReaderFrom, so a file
-// download through it is copied in user space rather than with sendfile. That costs a little CPU on the nodes that
-// turn the header on (by default none; in CI only the performance node).
+// The middleware does not wrap the response writer. Instead it hands the Timings the response's header map, and
+// each time a phase ends the Server-Timing header is set again from the phases so far, and once more when the
+// handler returns. A header only reaches the client if it is set before the status is written, so an answer carries
+// the phases that ended before then (an upload's body, fsync, dirsync and db-* all do), and its "total" is the time
+// from the start of the request to the end of the last of them, not to the end of the answer. Phases must end on
+// the handler's goroutine, since the header map is not safe for concurrent use.
 package servertiming
 
 import (
@@ -24,6 +27,7 @@ import (
 type Timings struct {
 	start time.Time
 	mu    sync.Mutex
+	hdr   http.Header // the response's header, set again as each phase ends; nil outside Middleware's handler
 	names []string
 	durs  map[string]time.Duration
 	count map[string]int
@@ -50,6 +54,9 @@ func Add(ctx context.Context, name string, d time.Duration) {
 	}
 	t.durs[name] += d
 	t.count[name]++
+	if t.hdr != nil {
+		t.hdr.Set("Server-Timing", t.header())
+	}
 }
 
 // Start starts the phase name and returns the function that ends it: defer servertiming.Start(ctx, "fsync")().
@@ -66,6 +73,11 @@ func Start(ctx context.Context, name string) func() {
 func (t *Timings) Header() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.header()
+}
+
+// header is Header with t.mu held.
+func (t *Timings) header() string {
 	parts := make([]string, 0, len(t.names)+1)
 	for _, n := range t.names {
 		p := fmt.Sprintf("%s;dur=%.2f", n, float64(t.durs[n])/float64(time.Millisecond))
@@ -78,43 +90,16 @@ func (t *Timings) Header() string {
 	return strings.Join(parts, ", ")
 }
 
-// Middleware records the timings of each request and sends them in a Server-Timing header with its response.
+// Middleware records the timings of each request and sets its Server-Timing header from them: as each phase ends,
+// and when the handler returns (which counts only if nothing has been written by then).
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, t := New(r.Context())
-		next.ServeHTTP(&writer{ResponseWriter: w, t: t}, r.WithContext(ctx))
+		t.hdr = w.Header() // t is not shared yet
+		next.ServeHTTP(w, r.WithContext(ctx))
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.hdr.Set("Server-Timing", t.header())
+		t.hdr = nil // a phase that ends later, on work the request started, no longer touches the header
 	})
 }
-
-// writer adds the Server-Timing header when the response's header is written: the phases recorded until then.
-type writer struct {
-	http.ResponseWriter
-	t     *Timings
-	wrote bool
-}
-
-func (w *writer) WriteHeader(code int) {
-	if !w.wrote {
-		w.wrote = true
-		w.Header().Set("Server-Timing", w.t.Header())
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *writer) Write(b []byte) (int, error) {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-// Flush keeps the underlying writer's http.Flusher, for handlers that check for it with a type assertion.
-func (w *writer) Flush() {
-	if !w.wrote {
-		w.WriteHeader(http.StatusOK)
-	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
-}
-
-// Unwrap lets http.ResponseController reach the underlying writer (Flush, Hijack, deadlines).
-func (w *writer) Unwrap() http.ResponseWriter { return w.ResponseWriter }

@@ -382,11 +382,13 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   whole one; IPv4 addresses count one by one. Each node tracks at most 100,000 addresses per limit; past that, it
   forgets an arbitrary one.
 - **Phase timings.** `server.serverTiming` (`STASHYARD_SERVER_TIMING`, off by default) adds a `Server-Timing`
-  header to every answer: how long its phases took, such as an upload's `body` (read, hashed and written), `fsync`,
+  header to answers: how long their phases took, such as an upload's `body` (read, hashed and written), `fsync`,
   `dirsync`, `db-begin` (a pool connection), `db-work` and `db-commit`, and `total`. Phases can nest: the
-  `dirsync` of moving an upload into place happens inside the transaction, so it is counted in `db-work` too. It is
-  for finding where a slow request spends its time; leave it off otherwise, since it tells any caller how long the
-  server's work takes, and with it on, downloads are copied without `sendfile`, which costs some CPU.
+  `dirsync` of moving an upload into place happens inside the transaction, so it is counted in `db-work` too. The
+  header holds the phases that ended before the answer's status was sent (all of an upload's do), and `total` is
+  the time from the start of the request to the end of the last of them, not to the end of the answer; an answer
+  sent before any phase ended has no header. It is for finding where a slow request spends its time; leave it off
+  otherwise, since it tells any caller how long the server's work takes.
 
 Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 

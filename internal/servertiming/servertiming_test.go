@@ -4,11 +4,9 @@ package servertiming
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"strings"
 	"testing"
 	"time"
 )
@@ -29,15 +27,30 @@ func TestMiddleware(t *testing.T) {
 		t.Errorf("Server-Timing %q, status %d", got, rec.Code)
 	}
 
-	// Written by Write alone, the header is still set.
+	// The header the client gets has the phases that ended before the status was written, and total is when the
+	// last of them ended; a phase ending later does not reach the client.
 	h = Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer Start(r.Context(), "work")()
+		Add(r.Context(), "body", time.Millisecond)
+		defer Start(r.Context(), "late")()
 		_, _ = w.Write([]byte("ok"))
 	}))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got := res.Header.Get("Server-Timing"); !regexp.MustCompile(`^body;dur=1\.00, total;dur=[0-9.]+$`).MatchString(got) {
+		t.Errorf("Server-Timing %q: want body and the total, not the late phase", got)
+	}
+
+	// With no phase and nothing written, the handler's return still sets the total.
+	h = Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
 	if got := rec.Header().Get("Server-Timing"); !regexp.MustCompile(`^total;dur=`).MatchString(got) {
-		t.Errorf("Server-Timing %q: want the total (work ends after the header is written)", got)
+		t.Errorf("Server-Timing %q: want the total", got)
 	}
 }
 
@@ -48,23 +61,13 @@ func TestOff(t *testing.T) {
 	Start(ctx, "y")()
 }
 
-// TestWriterKeepsInterfaces: the wrapper keeps http.Flusher (not io.ReaderFrom) and writes the header first.
-func TestWriterKeepsInterfaces(t *testing.T) {
-	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, ok := w.(http.Flusher); !ok {
-			t.Error("no http.Flusher")
-		}
-		if _, ok := w.(io.ReaderFrom); ok {
-			t.Error("io.ReaderFrom: the wrapper should not offer it")
-		}
-		if n, err := io.Copy(w, strings.NewReader("body")); n != 4 || err != nil {
-			t.Errorf("io.Copy: %d, %v", n, err)
-		}
-		w.(http.Flusher).Flush()
-	}))
+// TestWriterNotWrapped: the handler gets the server's own response writer, so everything it offers (Flush,
+// io.ReaderFrom for sendfile, Hijack) is there.
+func TestWriterNotWrapped(t *testing.T) {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-	if rec.Body.String() != "body" || rec.Header().Get("Server-Timing") == "" || !rec.Flushed {
-		t.Errorf("body %q, Server-Timing %q, flushed %v", rec.Body.String(), rec.Header().Get("Server-Timing"), rec.Flushed)
-	}
+	Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if w != http.ResponseWriter(rec) {
+			t.Errorf("the handler got %T, not the server's writer", w)
+		}
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
 }
