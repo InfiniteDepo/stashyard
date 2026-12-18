@@ -447,6 +447,9 @@ type ArtifactoryAQL struct {
 type ArtifactoryListing struct {
 	// MaxEntries is the most entries one answer holds; past it the answer is 400, asking for a deeper path.
 	MaxEntries int `yaml:"maxEntries"`
+	// Timeout bounds a whole listing or folder info, every statement of it together (each statement has its own
+	// 10 s bound as well); past it the answer is 400 ("query too expensive").
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 // ArtifactoryFolderDelete bounds a DELETE of a folder under /artifactory.
@@ -485,6 +488,9 @@ func (a Artifactory) validate(publicURL string) []error {
 	}
 	if a.Listing.MaxEntries < 1 || a.Listing.MaxEntries > 1000000 {
 		errs = append(errs, fmt.Errorf("artifactory.listing.maxEntries must be between 1 and 1000000, not %d", a.Listing.MaxEntries))
+	}
+	if a.Listing.Timeout < 100*time.Millisecond || a.Listing.Timeout > 10*time.Minute {
+		errs = append(errs, fmt.Errorf("artifactory.listing.timeout must be between 100ms and 10m, not %s", a.Listing.Timeout))
 	}
 	if a.AQL.MaxQueryLength < 100 || a.AQL.MaxQueryLength > 1<<20 {
 		errs = append(errs, fmt.Errorf("artifactory.aql.maxQueryLength must be between 100 and 1048576, not %d", a.AQL.MaxQueryLength))
@@ -696,7 +702,7 @@ func Default() Config {
 		Storage:  Storage{Type: "filesystem", Filesystem: Filesystem{Path: "./data"}},
 		GC:       GC{Interval: time.Hour, Grace: 24 * time.Hour, UploadGrace: 24 * time.Hour},
 		Cleanup:  Cleanup{Enabled: true},
-		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second},
+		Artifactory: Artifactory{Version: "7.90.0", FolderDelete: ArtifactoryFolderDelete{MaxFiles: 10000}, Listing: ArtifactoryListing{MaxEntries: 100000, Timeout: 30 * time.Second}, AQL: ArtifactoryAQL{MaxQueryLength: 6000, MaxResults: 10000, Timeout: 10 * time.Second},
 			Search: ArtifactorySearch{Rate: ArtifactoryRate{PerSecond: 50, Burst: 100}}},
 		Blob: Blob{Checksums: BlobChecksums{Enabled: true, BytesPerSecond: 32 << 20, Interval: 6 * time.Hour,
 			Budget: 10 * time.Minute}},
@@ -1055,6 +1061,7 @@ func applyEnv(cfg *Config, lookup LookupEnv) error {
 	durations := map[string]*time.Duration{
 		"SHUTDOWN_TIMEOUT":               &cfg.Server.ShutdownTimeout,
 		"ARTIFACTORY_AQL_TIMEOUT":        &cfg.Artifactory.AQL.Timeout,
+		"ARTIFACTORY_LISTING_TIMEOUT":    &cfg.Artifactory.Listing.Timeout,
 		"DATABASE_TCP_USER_TIMEOUT":      &cfg.Database.TCPUserTimeout,
 		"READ_HEADER_TIMEOUT":            &cfg.Server.ReadHeaderTimeout,
 		"IDLE_TIMEOUT":                   &cfg.Server.IdleTimeout,

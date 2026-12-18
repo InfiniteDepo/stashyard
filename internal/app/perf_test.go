@@ -362,6 +362,9 @@ func TestPerfNodeProcess(t *testing.T) {
 		cfg.Artifactory.Enabled = true
 		// The tests send searches far faster than one client would: the per-caller search limit is not measured.
 		cfg.Artifactory.Search.Rate = config.ArtifactoryRate{PerSecond: 1000000, Burst: 1000000}
+		// The largest listing cap, so that TestPerfServerPaths lists a whole 1M-file repository: past the default
+		// cap (100,000), a listing reads in statements of 100,001 files.
+		cfg.Artifactory.Listing.MaxEntries = 1_000_000
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

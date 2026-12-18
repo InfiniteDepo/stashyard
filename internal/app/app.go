@@ -507,7 +507,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		art := artifactory.New(artifactory.Options{Repos: a.Repos, Auth: a.Auth, PublicURL: cfg.Server.PublicURL,
 			Version: cfg.Artifactory.Version, Aliases: cfg.Artifactory.Aliases, Log: log, Services: services,
 			Handlers: handlers, FolderDeleteMax: cfg.Artifactory.FolderDelete.MaxFiles,
-			ListingMax: cfg.Artifactory.Listing.MaxEntries, AQLMaxQuery: cfg.Artifactory.AQL.MaxQueryLength,
+			ListingMax: cfg.Artifactory.Listing.MaxEntries, ListingTimeout: cfg.Artifactory.Listing.Timeout, AQLMaxQuery: cfg.Artifactory.AQL.MaxQueryLength,
 			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout,
 			RatePerSecond: cfg.Artifactory.Rate.PerSecond, RateBurst: cfg.Artifactory.Rate.Burst,
 			SearchRatePerSecond: cfg.Artifactory.Search.Rate.PerSecond, SearchRateBurst: cfg.Artifactory.Search.Rate.Burst})

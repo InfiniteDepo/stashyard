@@ -55,6 +55,9 @@ type Options struct {
 	FolderDeleteMax int
 	// ListingMax is the most entries a storage listing or folder info holds (artifactory.listing.maxEntries).
 	ListingMax int
+	// ListingTimeout bounds a whole listing or folder info, every statement of it (artifactory.listing.timeout);
+	// zero takes the default.
+	ListingTimeout time.Duration
 	// AQLMaxQuery, AQLMaxResults and AQLTimeout bound api/search/aql (artifactory.aql); zero takes the default.
 	AQLMaxQuery   int
 	AQLMaxResults int
@@ -80,6 +83,8 @@ type Handler struct {
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
 	rate, searchRate *ratelimit.Limiter
+	// listRows is the most files a listing reads in one statement (listStatementRows; lower in tests).
+	listRows int
 }
 
 // New returns a Handler.
@@ -88,7 +93,7 @@ func New(opts Options) *Handler {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
 	opts.PublicURL = strings.TrimSuffix(opts.PublicURL, "/")
-	h := &Handler{opts: opts}
+	h := &Handler{opts: opts, listRows: listStatementRows}
 	if opts.Repos != nil {
 		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
 	}
