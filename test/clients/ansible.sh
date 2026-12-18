@@ -12,6 +12,7 @@
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
+"$(dirname "$0")/wait-ready.sh" "$API" # the API answers through the load balancer before the first request
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 PYTHON=python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ANSIBLE=ansible-core==2.22.1

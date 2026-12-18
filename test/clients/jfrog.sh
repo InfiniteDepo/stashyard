@@ -22,6 +22,7 @@
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
+"$(dirname "$0")/wait-ready.sh" "$API" # the API answers through the load balancer before the first request
 ADMIN_PASSWORD=${STASHYARD_ADMIN_PASSWORD:-local-dev-password}
 JF_VERSION=2.137.0
 JF_SHA256_amd64=282bb4207f12d6eb81fc223a61d392b12d7445f2cb4d02fe10934c31bba14f89

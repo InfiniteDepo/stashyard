@@ -12,6 +12,7 @@
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
+"$(dirname "$0")/wait-ready.sh" "$API" # the API answers through the load balancer before the first request
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 RUBY=ruby:3.3@sha256:b4412f52b305201f13b9e4b7c6b3596b9cdc8c86de7c5ded37baa4af80ac2da9
 

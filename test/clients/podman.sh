@@ -10,6 +10,7 @@
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
+"$(dirname "$0")/wait-ready.sh" "$API" # the API answers through the load balancer before the first request
 HOST=${API#http://}
 TOKEN=${STASHYARD_BOOTSTRAP_TOKEN:-local-dev-token}
 PASSWORD=${STASHYARD_ADMIN_PASSWORD:-local-dev-password}

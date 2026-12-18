@@ -12,7 +12,8 @@
 // With PORTAL_PERF_BASE_URL (pull requests and pushes to main in CI), a node of the target branch is measured too,
 // on the same runner, its loads interleaved with the change's in alternating order. The change's p95 times fail
 // only when slower than main's beyond the margin, its bytes over their bound; the time bounds are reported
-// (perf/compare.ts). Without it (nightly), each p95, times included, is checked against its bound.
+// (perf/compare.ts). Without it (nightly), each p95, times included, is checked against its bound: on the median of
+// PORTAL_PERF_REPEAT runs' p95 values when the run is repeated (test/perf/portal.sh).
 //
 // A bound comes from measurements with its headroom stated (budget.json, docs/performance.md); a page without a
 // bound is measured and reported only. Bounds are never loosened to pass: a page over its bound is a regression
@@ -25,6 +26,7 @@ import {
   compare,
   compareNew,
   failed,
+  medianOf,
   metrics,
   plan,
   table,
@@ -46,6 +48,20 @@ if (!Number.isInteger(runs) || runs < 1)
   throw new Error(`PORTAL_PERF_RUNS must be a positive integer, not ${process.env.PORTAL_PERF_RUNS}`);
 const profile = (process.env.PORTAL_PERF_PROFILE ?? "desktop") as Profile;
 const out = process.env.PORTAL_PERF_OUT ?? "perf-results/portal.json";
+/** The nightly run repeats the measurement PORTAL_PERF_REPEAT times, one Playwright run per round
+ * (test/perf/portal.sh), and this is round PORTAL_PERF_ROUND. Earlier rounds measure, record and report; the last
+ * checks the bounds on the median of every round's p95 (compare.ts, medianOf), reading the earlier rounds' results
+ * files from PORTAL_PERF_PREVIOUS (colon-separated). */
+const repeat = Number(process.env.PORTAL_PERF_REPEAT ?? "1");
+const round = Number(process.env.PORTAL_PERF_ROUND ?? String(repeat));
+if (!Number.isInteger(repeat) || repeat < 1 || !Number.isInteger(round) || round < 1 || round > repeat)
+  throw new Error(
+    `PORTAL_PERF_ROUND ${process.env.PORTAL_PERF_ROUND} of PORTAL_PERF_REPEAT ${process.env.PORTAL_PERF_REPEAT}`,
+  );
+if (mainUrl && repeat > 1)
+  throw new Error("PORTAL_PERF_REPEAT is for the bounds alone (nightly), not a comparison with main");
+const lastRound = round === repeat;
+const previous = (process.env.PORTAL_PERF_PREVIOUS ?? "").split(":").filter(Boolean);
 
 type Profile = "desktop" | "throttled";
 
@@ -209,8 +225,12 @@ interface Measured {
 /** Adds a page's measurements to the results file. Each page writes its own, because Playwright starts a new
  * worker (and so loses what is in memory) after a failed test, and every page is measured whatever another's
  * result. test/perf/portal.sh removes the file before a run. The pull request's values are at the top of each
- * page, main's under "main". */
-function record(name: string, result: Measured & { main?: Measured; findings: Finding[] }) {
+ * page, main's under "main"; in the last round of a repeated run, every round's p95 ("rounds") and their median
+ * ("medianOfRounds"), which the bounds are checked on. */
+function record(
+  name: string,
+  result: Measured & { main?: Measured; findings: Finding[]; rounds?: Sample[]; medianOfRounds?: Sample },
+) {
   mkdirSync(dirname(out), { recursive: true });
   let file = { profile, runs, compared: !!mainUrl, budget, pages: {} as Record<string, typeof result> };
   if (existsSync(out)) file = JSON.parse(readFileSync(out, "utf8")) as typeof file;
@@ -227,6 +247,13 @@ function summarize(samples: Sample[]): Measured {
     }),
   ) as Sample;
   return { p95: p95s, median, samples };
+}
+
+/** A page's p95 values in an earlier round's results file; none if that round did not measure the page. */
+function previousP95(file: string, name: string): Sample | undefined {
+  if (!existsSync(file)) return undefined;
+  return (JSON.parse(readFileSync(file, "utf8")) as { pages: Record<string, { p95?: Sample }> }).pages[name]
+    ?.p95;
 }
 
 const states = new Map<string, string>();
@@ -255,7 +282,11 @@ test.afterAll(() => {
   const findings = pages.flatMap((p) => file.pages[p.name]?.findings ?? []);
   const title = mainUrl
     ? `Portal performance (${profile}): this pull request against main, on the same runner`
-    : `Portal performance (${profile})`;
+    : repeat === 1
+      ? `Portal performance (${profile})`
+      : lastRound
+        ? `Portal performance (${profile}): median of ${repeat} runs' p95`
+        : `Portal performance (${profile}): run ${round} of ${repeat}, reported only`;
   const removed = planned.removed.map((p) => p.name);
   writeFileSync(summaryOut, `### ${title}\n\n${table(findings, undefined, removed)}`);
 });
@@ -281,14 +312,21 @@ for (const spec of pages) {
     const pr = summarize(samples.pr);
     const main = mainSpec ? summarize(samples.main) : undefined;
     const bounds = budget.pages[spec.name] ?? {};
+    // Repeated (nightly), the last round checks the median of every round's p95, earlier rounds their own.
+    const rounds =
+      repeat > 1 && lastRound
+        ? [...previous.flatMap((f) => previousP95(f, spec.name) ?? []), pr.p95]
+        : undefined;
+    const checked = rounds ? medianOf(rounds) : pr.p95;
     const findings = main
       ? compare(spec.name, main.p95, pr.p95, bounds)
       : mainUrl
         ? compareNew(spec.name, pr.p95, bounds)
-        : check(spec.name, pr.p95, bounds);
-    record(spec.name, { ...pr, main, findings });
+        : check(spec.name, checked, bounds);
+    record(spec.name, { ...pr, main, findings, rounds, medianOfRounds: rounds ? checked : undefined });
     if (main) console.log(row(spec.name, "main", main.p95));
     console.log(row(spec.name, "pr", pr.p95));
+    if (rounds) console.log(`median of ${rounds.length} runs: ` + row(spec.name, "pr", checked));
     if (mainUrl && !main) console.log(`portal ${spec.name}: new, not in main: no baseline`);
     const over = findings.filter(failed).map((f) => {
       const vs = Number.isFinite(f.base) ? ` (main ${Math.round(f.base)})` : "";
@@ -297,6 +335,7 @@ for (const spec of pages) {
         (f.bound === undefined ? "" : `, bound ${f.bound}`)
       );
     });
-    expect(over, `${spec.name} (web/perf/compare.ts, web/perf/budget.json)`).toEqual([]);
+    // An earlier round of a repeated run reports only: the last checks the median.
+    expect(lastRound ? over : [], `${spec.name} (web/perf/compare.ts, web/perf/budget.json)`).toEqual([]);
   });
 }
