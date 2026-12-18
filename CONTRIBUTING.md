@@ -59,8 +59,13 @@ The `Changes` job of `.github/workflows/ci.yml` decides, with `scripts/ci-change
 
 - **Documentation only** (`docs/**`, any `*.md`, `mkdocs.yml`, `docs/llms.txt` and `docs/llms-full.txt`): only the
   docs site, DCO and dependency review run; the code jobs report as skipped (the matrix jobs run with their steps
-  skipped), so no required check stays pending. `docs/cli.md` and `docs/observability.md` count as code: Go tests
-  read them.
+  skipped), so no required check stays pending. `docs/cli.md` and `docs/observability.md` count as code (Go tests
+  read them), and so does everything under `terraform/` (the provider's docs and README are generated, and its job
+  checks them). A rename counts its old path as well as its new one (`git diff --no-renames`), and a change that
+  lists no path runs everything.
+- **If the Changes job fails**, every job that depends on it runs and fails at its first step, rather than being
+  skipped as if the change needed nothing. `scripts/check-ci-gating.py` (in the docs job) checks each job's
+  conditions in each outcome.
 - **Live upstreams** runs only on a pull request that changes code the live tests exercise, nightly with the full
   package list (`.github/workflows/nightly.yml`), and when CI is started by hand (workflow_dispatch). The paths:
 
@@ -68,11 +73,17 @@ The `Changes` job of `.github/workflows/ci.yml` decides, with `scripts/ci-change
   | --- | --- |
   | `internal/remote/` | fetching from upstreams: single-flight, retries, rate limits, caching |
   | `internal/formats/**/*.go`, not `_test.go` | each format's handler serves its remotes and proxies and rewrites their metadata |
+  | `internal/format/` | what every format's handler is built on: services, routing, remote wiring |
+  | `internal/httpx/` | the HTTP helpers the handlers and the upstream clients share |
+  | `internal/app/app.go` | how the node wires remotes, formats and the Artifactory API together |
+  | `internal/config/` | the settings the live stack runs with, such as remote timeouts and rate-limit waits |
   | `internal/artifactory/` | the Artifactory-compatible API, used by the Gradle and Maven plugin tests |
   | `internal/vuln/` | the advisory feeds, fetched from their real sources for the vulnerable-package checks |
   | `test/live/` | the live tests and the recording proxy |
   | `deploy/compose/`, `Dockerfile` | the stack the job starts |
+  | `scripts/ci-docker-mirror.sh` | how the job pulls its images |
   | `.github/workflows/ci.yml` | the job itself |
+  | `.github/workflows/nightly.yml` | the nightly run of the same tests, with the full package list |
   | `go.mod`, `go.sum` | the dependencies, the HTTP clients among them |
 
 A failed scheduled Nightly run opens an issue titled "Nightly CI run failed" (label `ci-failure`), or comments on

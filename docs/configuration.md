@@ -383,8 +383,10 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   forgets an arbitrary one.
 - **Phase timings.** `server.serverTiming` (`STASHYARD_SERVER_TIMING`, off by default) adds a `Server-Timing`
   header to every answer: how long its phases took, such as an upload's `body` (read, hashed and written), `fsync`,
-  `dirsync`, `db-begin` (a pool connection), `db-work` and `db-commit`, and `total`. It is for finding where a slow
-  request spends its time; leave it off otherwise, since it tells any caller how long the server's work takes.
+  `dirsync`, `db-begin` (a pool connection), `db-work` and `db-commit`, and `total`. Phases can nest: the
+  `dirsync` of moving an upload into place happens inside the transaction, so it is counted in `db-work` too. It is
+  for finding where a slow request spends its time; leave it off otherwise, since it tells any caller how long the
+  server's work takes.
 
 Request bodies and archives are bounded too ([request size limits](#request-size-limits)).
 

@@ -4,9 +4,11 @@ package servertiming
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,4 +46,26 @@ func TestOff(t *testing.T) {
 	ctx := context.Background()
 	Add(ctx, "x", time.Second)
 	Start(ctx, "y")()
+}
+
+// TestWriterKeepsInterfaces: the wrapper keeps io.ReaderFrom and http.Flusher, and writes the header before either.
+func TestWriterKeepsInterfaces(t *testing.T) {
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, ok := w.(http.Flusher); !ok {
+			t.Error("no http.Flusher")
+		}
+		rf, ok := w.(io.ReaderFrom)
+		if !ok {
+			t.Fatal("no io.ReaderFrom")
+		}
+		if n, err := rf.ReadFrom(strings.NewReader("body")); n != 4 || err != nil {
+			t.Errorf("ReadFrom: %d, %v", n, err)
+		}
+		w.(http.Flusher).Flush()
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if rec.Body.String() != "body" || rec.Header().Get("Server-Timing") == "" || !rec.Flushed {
+		t.Errorf("body %q, Server-Timing %q, flushed %v", rec.Body.String(), rec.Header().Get("Server-Timing"), rec.Flushed)
+	}
 }

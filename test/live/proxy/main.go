@@ -12,7 +12,10 @@
 //	POST /cut?hosts=a,b         refuse requests to these hosts and their subdomains with 502 ("" restores)
 //	POST /shield?on=1           while on, a GET or HEAD the upstream answers with 429 or 503 is retried here,
 //	                            after its Retry-After (or a backoff), for up to shieldWait, before it is answered:
-//	                            the nodes see an upstream that does not rate limit (on=0 turns it off)
+//	                            the nodes see an upstream that does not rate limit (on=0 turns it off). Each wait
+//	                            is at most shieldMaxDelay (a minute), even when Retry-After asks for longer: the
+//	                            request is then tried early, and if still limited, waited for again
+
 //	GET  /healthz
 //
 // "proxy health" exits 0 when the control API answers (the compose health check).
@@ -177,7 +180,12 @@ func newProxy() (*proxy, error) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.record(r, http.StatusBadGateway, false, err.Error())
+			i := p.record(r, http.StatusBadGateway, false, err.Error())
+			if n, ok := r.Context().Value(shieldedKey{}).(*int); ok && *n > 0 {
+				p.mu.Lock()
+				p.log[i].Shielded = *n // the attempts retried before the one that failed
+				p.mu.Unlock()
+			}
 			log.Printf("%s %q: %v", r.Method, r.URL.Host+r.URL.Path, err) //nolint:gosec // G706: quoted, test-only log
 			w.WriteHeader(http.StatusBadGateway)
 		},
