@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/infinitedepo/stashyard/internal/azuretest"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/db/dbtest"
@@ -112,6 +114,46 @@ func TestEntraAuthNeedsVerifiedTLS(t *testing.T) {
 		t.Errorf("without entraAuth: %v", err)
 	} else {
 		pool.Close()
+	}
+}
+
+// TestEntraAuthReconnectsAfterReadOnly: a pool signing in with Entra tokens that found its server read-only gets a
+// token for its attempts to reach a writable server too, so it reconnects.
+func TestEntraAuthReconnectsAfterReadOnly(t *testing.T) {
+	plain := dbtest.URL(t)
+	u, err := url.Parse(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, _ := u.User.Password()
+	u.User = url.User(u.User.Username())
+	addr, caFile := tlsProxy(t, u.Host)
+	u.Host = addr
+	q := u.Query()
+	q.Set("sslmode", "verify-full")
+	q.Set("sslrootcert", caFile)
+	u.RawQuery = q.Encode()
+	auth := azuretest.NewAuthority(t)
+	auth.Token = password
+	ctx := context.Background()
+	pool, err := db.Open(ctx, db.Config{URL: u.String(), EntraAuth: true, Credential: auth.Credential(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(pool) })
+	admin, err := pgx.Connect(ctx, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+
+	pid := refuseWrite(t, pool)
+	deadline := time.Now().Add(5 * time.Second)
+	for backendAlive(t, admin, pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("the pool kept its connection to the read-only server: no attempt to reach a writable one succeeded")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

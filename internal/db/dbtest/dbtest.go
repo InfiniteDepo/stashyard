@@ -76,6 +76,6 @@ func Empty(t testing.TB) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { db.Close(pool) })
 	return pool
 }

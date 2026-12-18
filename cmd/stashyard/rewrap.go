@@ -52,7 +52,7 @@ func adminRewrap(ctx context.Context, args []string, stdout, stderr io.Writer, l
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer db.Close(pool)
 	driver, err := app.OpenStorage(ctx, cfg.Storage)
 	if err != nil {
 		return err

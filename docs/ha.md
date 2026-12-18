@@ -88,8 +88,8 @@ the job's summary. A check fails when its target is missed.
 
 | Event | Target | Check (CI job) | Measured |
 | --- | --- | --- | --- |
-| A node is killed under load, behind the load balancer | Fewer than 1% of requests fail; back to normal within 5 seconds: every request ending later succeeds in under a second | `TestNodeKilledUnderLoad` (`ha`): 8 clients reading and writing through the load balancer for 3 seconds, the kill, then 15 more | 0 of about 9,300 requests failed; normal at once; slowest request after the kill 515 ms, p99 20–35 ms before and after |
-| The database fails over, the old primary fenced first | Writes resume within 30 seconds of the promotion; reads of stored files never fail, through either node | `TestDatabaseFailover`, fence (`ha-failover`) | Writes resumed 0.4–1.4 s after the promotion; 0 of about 900 reads failed |
+| A node is killed under load, behind the load balancer | Fewer than 1% of the requests in flight at the kill or begun after it fail; back to normal within 5 seconds: every request ending later succeeds in under a second | `TestNodeKilledUnderLoad` (`ha`): 8 clients reading and writing through the load balancer for 3 seconds, the kill, then 15 more | 0 of about 7,700 such requests failed; normal at once; slowest request after the kill 501–517 ms, p99 15–35 ms before and after |
+| The database fails over, the old primary fenced first | Writes resume within 30 seconds of the promotion; reads of stored files never fail, through either node | `TestDatabaseFailover`, fence (`ha-failover`) | Writes resumed 0.35–1.4 s after the promotion; 0 of about 900 reads failed |
 | The database primary crashes, then the standby is promoted | Writes resume within 30 seconds of the promotion | `TestDatabaseFailover`, crash (`ha-failover`) | Writes resumed 0.9 s after the promotion; 2–3 of about 450 reads failed (reported, not checked: no node is connected to any server until the promotion) |
 | A rolling upgrade from the latest release, one node at a time | No failed request | `TestRollingUpgrade` (`ha-upgrade`) | 0 of about 7,200 requests failed |
 | Two sites replicating | p99 time for an upload to appear at the other site within 4 × `replication.peerTimeout` + `replication.pullInterval`, the time within which a cut link shows ([replication](replication.md)): 20.2 s in the test stack | `TestTwoSiteReplicationLag` (`ha-twosite`): 100 uploads through both nodes of site A, polled at site B | p50 190 ms, p99 329 ms, max 1.0 s; none missing |
@@ -119,8 +119,12 @@ A failover moves the writable primary to a standby. Stashyard follows it on its 
   PostgreSQL 14 and later send to clients whenever they change), the pool's connections are dropped as soon as a
   writable server accepts a connection (tried every half second), and new connections go to it. Until then the
   connections stay: while the old primary is fenced and the standby not yet promoted, no server takes writes, but
-  reads keep working on the sessions already open. A write refused only because its own transaction is read-only
-  drops nothing. The notification listener checks its server every 5 seconds, so it also moves when a demotion closes
+  reads keep working on the sessions already open. Each try connects as the pool does (with an Entra token where
+  `database.entraAuth` is set), always only to a writable server whatever `target_session_attrs` the URL sets, and
+  gives a host 2 seconds to answer. So after the promotion, reads may still go to the fenced old primary for about
+  half a second plus one try: up to 2 seconds for each host in the URL that drops packets without answering. The
+  node logs a warning when it starts waiting and a line when it reconnects; `stashyard_db_waiting_for_writable` is 1
+  meanwhile. A write refused only because its own transaction is read-only drops nothing. The notification listener checks its server every 5 seconds, so it also moves when a demotion closes
   no connection.
 - **Its locks hold only on a writable server, and only while their session lives.** A lock is taken in the same
   statement that checks the server is writable, and dropped again if it is not: a demoted primary still grants
@@ -334,6 +338,7 @@ All on `/metrics` ([Observability](observability.md)):
 | `stashyard_db_pool_connections`, `stashyard_db_pool_empty_acquires_total` | A pool at its limit: raise `database.maxConns` or add nodes. |
 | `stashyard_db_retries_total` | Database work retried after a failover, a restart or a lost connection. Bursts at a failover are expected; a steady rate is not. |
 | `stashyard_db_pool_resets_total{reason="read_only"}` | A node found its database server read-only and reconnected: a failover, or a node pointed at a standby. |
+| `stashyard_db_waiting_for_writable`, `stashyard_db_writable_probe_failures_total` | A node whose database server is read-only, waiting for a writable one before it reconnects (reads continue meanwhile). Expected between a fence and the promotion; for longer, no standby was promoted, or the node cannot reach it. |
 | `stashyard_job_runs_total{result="lease_lost"}` | Jobs taken over after their node stopped extending the lease. |
 | `stashyard_upstream_singleflight_shared_total{scope="cluster"}` | Downloads that waited for another node's fetch of the same file instead of fetching it again. |
 | `stashyard_jobs_oldest_queued_seconds` | Jobs waiting for a worker: too few nodes, or a stuck queue. |

@@ -280,8 +280,8 @@ Configuring access:
   1M. How each target is measured: docs/performance.md.
 - Known gap: an npm remote's cached packument is re-parsed per request (docs/formats/npm.md).
 - High availability (docs/ha.md, "Recovery targets"): a node killed behind the load balancer fails fewer than 1% of
-  requests and service is back to normal within 5 s (measured 0 failed of about 9,300, normal at once); after a
-  database failover writes resume within 30 s of the promotion (measured 0.4–1.4 s) and, with the old primary
+  requests and service is back to normal within 5 s (measured 0 failed of about 7,700, normal at once); after a
+  database failover writes resume within 30 s of the promotion (measured 0.35–1.4 s) and, with the old primary
   fenced, reads keep working throughout (0 of about 900 failed); a rolling upgrade fails no request (0 of about
   7,200); between two sites the p99 time for an upload to appear at the other is within 4 × peerTimeout +
   pullInterval (measured 329 ms against 20.2 s).

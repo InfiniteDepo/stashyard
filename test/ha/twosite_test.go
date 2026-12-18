@@ -303,6 +303,7 @@ func TestTwoSiteReplicationLag(t *testing.T) {
 	)
 	// The poller lists the folder at site B until it has seen every upload, or twice the bound has passed since
 	// the last one.
+	truncated := false // guarded by mu
 	poller := make(chan struct{})
 	go func() {
 		defer close(poller)
@@ -321,8 +322,14 @@ func TestTwoSiteReplicationLag(t *testing.T) {
 			at := time.Now()
 			mu.Lock()
 			if code == 200 {
-				var tree struct{ Entries []struct{ Name string } }
+				// The listing has no pages: it holds up to 1,000 entries (api maxTreeEntries) and says when it
+				// stopped there, which would leave files unseen.
+				var tree struct {
+					Entries   []struct{ Name string }
+					Truncated bool
+				}
 				if err := json.Unmarshal(b, &tree); err == nil {
+					truncated = truncated || tree.Truncated
 					for _, e := range tree.Entries {
 						if _, ok := seen[e.Name]; !ok {
 							seen[e.Name] = at
@@ -349,6 +356,9 @@ func TestTwoSiteReplicationLag(t *testing.T) {
 	}
 	done.Store(true)
 	<-poller
+	if truncated {
+		t.Errorf("site B's listing of lag/ stopped at its limit: %d uploads is more than one listing holds", uploads)
+	}
 
 	var lags []time.Duration
 	var missing []string

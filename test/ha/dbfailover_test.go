@@ -210,8 +210,9 @@ func TestDatabaseFailover(t *testing.T) {
 		wg.Go(func() {
 			for i := 0; !stop.Load(); i++ {
 				p := fmt.Sprintf("/generic/%s/read/%d.txt", repo, i%readable)
-				code, b, err := call("GET", node+p, "")
+				// A read counts from when it began: one that hangs past the failover still falls in it.
 				op := failoverOp{at: time.Now()}
+				code, b, err := call("GET", node+p, "")
 				if err != nil || code != http.StatusOK || b != fmt.Sprint("read ", i%readable) {
 					op.err = fmt.Sprintf("GET %s%s: %d %v %.100q", node, p, code, err, b)
 				}
@@ -361,6 +362,9 @@ func TestDatabaseFailover(t *testing.T) {
 		t.Logf("reads failed from %v to %v after the failure (promotion at %v); the first: %s",
 			firstReadFail.Sub(began).Round(time.Millisecond), lastReadFail.Sub(began).Round(time.Millisecond),
 			promoted.Sub(began).Round(time.Millisecond), firstReadErr)
+	}
+	if readsDuring == 0 {
+		t.Error("no read began during the failover: nothing measured")
 	}
 	if mode == "fence" && readsFailed > 0 {
 		t.Errorf("%d reads of earlier files failed while the old primary was fenced, want none", readsFailed)

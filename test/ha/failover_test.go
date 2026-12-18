@@ -432,17 +432,20 @@ func TestNodeKilledUnderLoad(t *testing.T) {
 	wg.Wait()
 
 	// The service is back to normal when the last request that failed or was slow has ended.
-	var failed, before int
+	var failed, before, after int
 	var back time.Duration
 	var errs []string
 	var normalBefore, normalAfter []time.Duration
 	var slowest time.Duration
+	// The failed share counts the requests the kill could affect: those in flight at the kill or begun after it.
 	for _, o := range ops {
-		if !o.start.Before(killed) {
+		affected := o.start.Add(o.took).After(killed)
+		if affected {
+			after++
 			slowest = max(slowest, o.took)
 		}
 		abnormal := o.err != "" || o.took > slow
-		if o.err != "" {
+		if o.err != "" && affected {
 			failed++
 			if len(errs) < 10 {
 				errs = append(errs, fmt.Sprintf("%v after the kill: %s", o.start.Sub(killed).Round(time.Millisecond), o.err))
@@ -463,16 +466,16 @@ func TestNodeKilledUnderLoad(t *testing.T) {
 			normalAfter = append(normalAfter, o.took)
 		}
 	}
-	share := float64(failed) / float64(len(ops))
-	report(t, "%d requests, %d failed (%.2f%%; target < 1%%); normal again %v after the kill (target 5s); "+
+	share := float64(failed) / float64(max(after, 1))
+	report(t, "%d requests in flight at the kill or after it, %d failed (%.2f%%; target < 1%%); normal again %v after the kill (target 5s); "+
 		"p99 %v before the kill, %v once back to normal; slowest request after the kill %v",
-		len(ops), failed, 100*share, back.Round(time.Millisecond), percentile(normalBefore, 99).Round(time.Millisecond),
+		after, failed, 100*share, back.Round(time.Millisecond), percentile(normalBefore, 99).Round(time.Millisecond),
 		percentile(normalAfter, 99).Round(time.Millisecond), slowest.Round(time.Millisecond))
 	for _, e := range errs {
 		t.Log(e)
 	}
-	if len(ops) < 500 {
-		t.Errorf("only %d requests: too few to measure", len(ops))
+	if after < 500 {
+		t.Errorf("only %d requests in flight at the kill or after it: too few to measure", after)
 	}
 	if before > 0 {
 		t.Errorf("%d requests failed or were slow before the kill", before)

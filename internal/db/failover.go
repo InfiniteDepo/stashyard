@@ -3,11 +3,13 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"runtime"
 	"sync"
@@ -347,69 +349,148 @@ func CheckWritable(ctx context.Context, q interface {
 	return nil
 }
 
-// readOnlyPools holds a *readOnlyState for each pool DropReadOnly was called for. It is keyed by a weak pointer, and
-// an entry goes when its pool is collected after Close, so the map does not keep closed pools alive (tests open
-// many).
-var readOnlyPools sync.Map
+// WaitingForWritable is 1 while this node's pool has found its database server read-only and waits for a writable
+// one before dropping its connections (DropReadOnly), and 0 otherwise. WritableProbeFailures counts the attempts to
+// reach a writable server that failed meanwhile. The metrics package registers both.
+var (
+	WaitingForWritable = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "stashyard", Name: "db_waiting_for_writable",
+		Help: "1 while the node's database server is read-only and the node waits for a writable server before " +
+			"reconnecting (a failover between the fence and the promotion); reads continue on its open connections.",
+	})
+	WritableProbeFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "stashyard", Name: "db_writable_probe_failures_total",
+		Help: "Attempts to reach a writable database server that failed while waiting for one (no server takes " +
+			"writes yet, or none answered).",
+	})
+)
 
-type readOnlyState struct {
+// pools holds a *poolState for each pool Open made or DropReadOnly was called for. It is keyed by a weak pointer,
+// and an entry goes when its pool is collected, so the map does not keep closed pools alive (tests open many).
+var pools sync.Map
+
+type poolState struct {
+	log       *slog.Logger
+	done      chan struct{} // closed by Close
+	closeOnce sync.Once
 	waiting   atomic.Bool  // a goroutine is waiting for a writable server
 	lastReset atomic.Int64 // unix nanoseconds, so a burst of read-only errors resets the pool once
 }
 
-// writableWaits are the waits between attempts to reach a writable server after a pool found its server read-only.
-var writableWaits = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
+// stateOf returns pool's state, made with log (nil: slog.Default) if it has none yet.
+func stateOf(pool *pgxpool.Pool, log *slog.Logger) *poolState {
+	key := weak.Make(pool)
+	if v, ok := pools.Load(key); ok {
+		return v.(*poolState)
+	}
+	v, loaded := pools.LoadOrStore(key, &poolState{log: cmp.Or(log, slog.Default()), done: make(chan struct{})})
+	if !loaded {
+		runtime.AddCleanup(pool, func(k weak.Pointer[pgxpool.Pool]) { pools.Delete(k) }, key)
+	}
+	return v.(*poolState)
+}
+
+// Close closes a pool Open made, and stops its wait for a writable server if one is running. Use it instead of
+// pool.Close.
+func Close(pool *pgxpool.Pool) {
+	st := stateOf(pool, nil)
+	st.closeOnce.Do(func() { close(st.done) })
+	pool.Close()
+}
+
+// Waiting for a writable server: the waits between attempts, and the time one attempt may take per host (a host
+// that drops packets answers nothing).
+var (
+	writableWaits   = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
+	writableTimeout = 2 * time.Second
+)
 
 // DropReadOnly drops every connection of pool after one of them found its server read-only (a failover demoted or
 // fenced the server they all talk to), once a writable server accepts a connection: idle connections close then,
 // those in use when they are released, and new ones are made only to a writable server
 // (target_session_attrs=read-write). Until then the connections stay, and reads keep working on them while no
-// server takes writes (a fenced primary refuses new sessions, the standby is not yet promoted). It is called when
-// a write is refused by a read-only server, and by the notification listener and the lock helpers when they find
-// their server read-only.
+// server takes writes (a fenced primary refuses new sessions, the standby is not yet promoted). A writable server
+// is tried every half second, each try taking at most 2 seconds per host, so reads may go to the old primary for
+// that long after the promotion. It is called when a write is refused by a read-only server, and by the
+// notification listener and the lock helpers when they find their server read-only.
 func DropReadOnly(pool *pgxpool.Pool) {
-	key := weak.Make(pool)
-	v, loaded := readOnlyPools.LoadOrStore(key, new(readOnlyState))
-	if !loaded {
-		runtime.AddCleanup(pool, func(k weak.Pointer[pgxpool.Pool]) { readOnlyPools.Delete(k) }, key)
-	}
-	st := v.(*readOnlyState)
+	st := stateOf(pool, nil)
 	if time.Now().UnixNano()-st.lastReset.Load() < int64(time.Second) || !st.waiting.CompareAndSwap(false, true) {
 		return
 	}
-	cfg := pool.Config().ConnConfig
+	pc := pool.Config()
+	// The probe connects as the pool does (BeforeConnect sets an Entra token as the password), but always only to
+	// a writable server, without the pool's tracer (which refers to the pool, and would keep it alive), and gives
+	// up on a silent host sooner.
+	probe := pc.ConnConfig
+	probe.Tracer = nil
+	probe.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
+	probe.ConnectTimeout = writableTimeout
+	before := pc.BeforeConnect
+	key := weak.Make(pool)
+	WaitingForWritable.Inc()
+	st.log.Warn("the database server is read-only; reads continue on the open connections, and the node " +
+		"reconnects once a writable server accepts a connection")
 	go func() {
 		defer st.waiting.Store(false)
+		defer WaitingForWritable.Dec()
+		began := time.Now()
 		for i := 0; ; i++ {
-			if !writableServer(cfg) {
-				time.Sleep(writableWaits[min(i, len(writableWaits)-1)])
-				if key.Value() == nil {
-					return // the pool was closed and collected
+			err := writableServer(st.done, probe, before)
+			if err == nil {
+				p := key.Value()
+				if p == nil {
+					return
 				}
-				continue
-			}
-			p := key.Value()
-			if p == nil {
+				st.lastReset.Store(time.Now().UnixNano())
+				PoolResets.WithLabelValues("read_only").Inc()
+				p.Reset()
+				st.log.Info("a writable database server accepted a connection; reconnecting",
+					"waited", time.Since(began).Round(time.Millisecond), "attempts", i+1)
 				return
 			}
-			st.lastReset.Store(time.Now().UnixNano())
-			PoolResets.WithLabelValues("read_only").Inc()
-			p.Reset()
-			return
+			WritableProbeFailures.Inc()
+			select {
+			case <-st.done:
+				st.log.Info("stopped waiting for a writable database server: the pool was closed",
+					"waited", time.Since(began).Round(time.Millisecond), "last_error", err)
+				return
+			case <-time.After(writableWaits[min(i, len(writableWaits)-1)]):
+			}
+			if key.Value() == nil {
+				return // the pool was collected without Close
+			}
 		}
 	}()
 }
 
-// writableServer reports whether a connection made with cfg reaches a server that takes writes.
-func writableServer(cfg *pgx.ConnConfig) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// writableServer connects with cfg, after before (the pool's BeforeConnect) if set, and returns nil if the server
+// takes writes. It gives up when done is closed.
+func writableServer(done <-chan struct{}, cfg *pgx.ConnConfig, before func(context.Context, *pgx.ConnConfig) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(cfg.Fallbacks)+2)*writableTimeout)
 	defer cancel()
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return false
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	cc := cfg.Copy()
+	if before != nil {
+		if err := before(ctx, cc); err != nil {
+			return err
+		}
 	}
-	defer func() { _ = conn.Close(ctx) }()
-	return !serverReadOnly(conn.PgConn()) && CheckWritable(ctx, conn) == nil
+	conn, err := pgx.ConnectConfig(ctx, cc)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if serverReadOnly(conn.PgConn()) {
+		return ErrReadOnly
+	}
+	return CheckWritable(ctx, conn)
 }
 
 // readOnlyTracer watches statements for writes refused because the server is read-only (SQLSTATE 25006). When

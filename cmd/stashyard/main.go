@@ -177,7 +177,7 @@ func migrate(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer db.Close(pool)
 
 	switch {
 	case len(rest) == 0 || (len(rest) == 1 && rest[0] == "up"):
