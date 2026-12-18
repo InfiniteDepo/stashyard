@@ -7,8 +7,11 @@ each job's and step's `if:` for each outcome of Changes:
   skipped as if the change needed nothing.
 - Documentation only (code=false): every code job is skipped, or, for a matrix job (whose skipped check would
   carry an unexpanded name), runs with every step but none skipped.
-- Code (code=true, remote=false): the code jobs run and the failing step does not; "Live upstreams" is skipped.
+- Code (code=true, remote=false, portal=false): the code jobs run and the failing step does not; "Live upstreams"
+  and "Portal performance" are skipped.
 - Remote code (code=true, remote=true): "Live upstreams" runs too.
+- Portal code (code=true, portal=true): "Portal performance" runs too; it is skipped in every other outcome
+  but a failed Changes job.
 
 Needs PyYAML (in requirements-docs.lock). Usage: scripts/check-ci-gating.py [.github/workflows/ci.yml]
 """
@@ -21,6 +24,8 @@ import yaml
 FAIL_STEP = "The Changes job failed"
 # Jobs that need neither Changes nor its outputs: they run for every change.
 ALWAYS = {"changes", "dco", "docs", "dependency-review"}
+# Jobs gated on an output other than code, and that output.
+OUTPUT = {"live": "remote", "portal-perf": "portal"}
 
 
 def evaluate(expr, ctx):
@@ -40,6 +45,7 @@ def evaluate(expr, ctx):
     e = e.replace("needs.changes.result", repr(ctx["result"]))
     e = e.replace("needs.changes.outputs.code", repr(ctx["code"]))
     e = e.replace("needs.changes.outputs.remote", repr(ctx["remote"]))
+    e = e.replace("needs.changes.outputs.portal", repr(ctx["portal"]))
     e = e.replace("github.event_name", repr("pull_request"))
     e = e.replace("&&", " and ").replace("||", " or ")
     e = re.sub(r"!(?!=)", " not ", e)
@@ -55,13 +61,19 @@ def main():
     with open(path) as f:
         jobs = yaml.safe_load(f)["jobs"]
     scenarios = {
-        "changes failed": {"result": "failure", "code": "", "remote": "", "failure": True},
-        "documentation only": {"result": "success", "code": "false", "remote": "false", "failure": False},
-        "code": {"result": "success", "code": "true", "remote": "false", "failure": False},
-        "remote code": {"result": "success", "code": "true", "remote": "true", "failure": False},
+        "changes failed": {"result": "failure", "code": "", "remote": "", "portal": "", "failure": True},
+        "documentation only": {"result": "success", "code": "false", "remote": "false", "portal": "false",
+                               "failure": False},
+        "code": {"result": "success", "code": "true", "remote": "false", "portal": "false", "failure": False},
+        "remote code": {"result": "success", "code": "true", "remote": "true", "portal": "false", "failure": False},
+        "portal code": {"result": "success", "code": "true", "remote": "false", "portal": "true", "failure": False},
     }
     errors = []
     gated = [n for n in jobs if n not in ALWAYS]
+    # The jobs gated on their own output must exist, so their checks below are not passed by a renamed job.
+    for name in OUTPUT:
+        if name not in gated:
+            errors.append(f"{name}: no such job in {path}")
     for name in gated:
         job = jobs[name]
         needs = job.get("needs", [])
@@ -71,7 +83,7 @@ def main():
             continue
         steps = job.get("steps", [])
         matrix = "strategy" in job
-        live = name == "live"
+        output = OUTPUT.get(name, "code")
         if not steps or steps[0].get("name") != FAIL_STEP:
             errors.append(f"{name}: its first step is not {FAIL_STEP!r}")
             continue
@@ -85,7 +97,7 @@ def main():
                 continue
             if fails:
                 errors.append(f"{name}, {scenario}: the failing step runs")
-            wanted = ctx["remote"] == "true" if live else ctx["code"] == "true"
+            wanted = ctx[output] == "true"
             if matrix:
                 if not runs:
                     errors.append(f"{name}, {scenario}: a matrix job is skipped (its check would stay pending)")
