@@ -835,3 +835,79 @@ func TestAbandonedFillIndexesSkippedFile(t *testing.T) {
 		t.Errorf("after the fill was abandoned: %q, %v", got, ok)
 	}
 }
+
+// TestMovedAsideLinkIsNotFollowed: a symbolic link named like a moved-aside directory is removed itself; its
+// target's files survive.
+func TestMovedAsideLinkIsNotFollowed(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	paths := victims(t, target)
+	symlink(t, target, filepath.Join(dir, oldPrefix+"x"))
+	c := reopen(t, dir, 1<<20)
+	waitNoLeftovers(t, dir) // the background deletion is done
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s in the link's target: %v", p, err)
+		}
+	}
+}
+
+// TestFillReplacesLinkedSubdirectory: a fill that ends before the rebuild has removed a symbolic link standing for
+// its blob's subdirectory replaces the link with a real directory, and writes nothing into the link's target.
+func TestFillReplacesLinkedSubdirectory(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	c := reopen(t, dir, 1<<20)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("filled through a link?")
+	d := digest(content)
+	symlink(t, target, filepath.Join(dir, entriesDir, d[7:9]))
+
+	started, proceed := make(chan struct{}), make(chan struct{})
+	rebuildStartHook = func() { close(started); <-proceed }
+	defer func() { rebuildStartHook = nil }()
+	c, err := Open(dir, 1<<20, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	<-started // the rebuild has not removed the link yet
+	fill(t, c, d, content)
+	close(proceed)
+	<-c.Ready()
+
+	if left, _ := os.ReadDir(target); len(left) != 0 {
+		t.Errorf("the fill wrote into the link's target: %d files", len(left))
+	}
+	info, err := os.Lstat(filepath.Join(dir, entriesDir, d[7:9]))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("the subdirectory is not a real directory: %v, %v", info, err)
+	}
+	if got, ok := get(t, c, d, int64(len(content)), 0, -1); !ok || !bytes.Equal(got, content) {
+		t.Errorf("filled blob: %q, %v", got, ok)
+	}
+}
+
+// TestClosedCacheDoesNotTouchFiles: a hit that Close overtakes does not set its file's modification time.
+func TestClosedCacheDoesNotTouchFiles(t *testing.T) {
+	c, _ := open(t, 1<<20)
+	content := []byte("touched?")
+	d := digest(content)
+	fill(t, c, d, content)
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(c.path(d[7:]), old, old); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.entries[d[7:]].Value.(*entry).touched = old
+	c.mu.Unlock()
+	touchHook = func() { _ = c.Close() } // after the hit was found, before its file is touched
+	defer func() { touchHook = nil }()
+	_, _ = get(t, c, d, int64(len(content)), 0, -1)
+	if info, err := os.Stat(c.path(d[7:])); err != nil || !info.ModTime().Equal(old) {
+		t.Errorf("modification time after Close: %v, %v", info.ModTime(), err)
+	}
+}

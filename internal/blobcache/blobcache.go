@@ -65,9 +65,10 @@ const (
 // A variable for tests.
 var inlineCheckMax int64 = 64 << 20
 
-// Hooks for tests: checkHook runs before each check of a file found at Open, rebuildHook after the rebuild has
-// listed the files and before it indexes them.
-var checkHook, rebuildHook func()
+// Hooks for tests: checkHook runs before each check of a file found at Open; rebuildStartHook when the rebuild
+// starts, and rebuildHook after it has listed the files and before it indexes them; touchHook before a hit sets
+// its file's modification time.
+var checkHook, rebuildStartHook, rebuildHook, touchHook func()
 
 // ErrLocked is returned by Open when another process holds the directory's lock file.
 var ErrLocked = errors.New("blobcache: the directory is in use by another process (its lock file is held)")
@@ -173,8 +174,18 @@ func Open(dir string, maxBytes int64, log *slog.Logger) (*Cache, error) {
 }
 
 // removeAll deletes the directory dir and what it holds, one top-level entry at a time so that ctx can stop it.
-// Like os.RemoveAll, it removes symbolic links, not what they point to.
+// Like os.RemoveAll, it removes symbolic links, not what they point to: dir included, if it is one.
 func removeAll(ctx context.Context, dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(dir)
+	}
 	names, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -235,6 +246,9 @@ func remove(p string, t os.FileMode) {
 // without following symbolic links. Files that do not fit under the cap, the oldest first, are deleted too.
 func (c *Cache) rebuild(ctx context.Context) {
 	defer close(c.ready)
+	if rebuildStartHook != nil {
+		rebuildStartHook()
+	}
 	start := time.Now()
 	var files []found
 	strays := 0
@@ -379,10 +393,16 @@ func (c *Cache) Get(digest string, size, offset, length int64) (io.ReadCloser, b
 		return nil, false
 	}
 	if now := time.Now(); now.Sub(e.touched) > touchEvery {
-		// For the order of the next start's index; a failure only makes the file look older.
-		_ = os.Chtimes(c.path(hex), now, now)
+		// For the order of the next start's index; a failure only makes the file look older. Under the lock, so
+		// that a closed cache does not touch the directory.
+		if touchHook != nil {
+			touchHook()
+		}
 		c.mu.Lock()
-		el.Value.(*entry).touched = now
+		if !c.closed {
+			_ = os.Chtimes(c.path(hex), now, now)
+			el.Value.(*entry).touched = now
+		}
 		c.mu.Unlock()
 	}
 	metrics.BlobCacheRequests.WithLabelValues("hit").Inc()
@@ -406,6 +426,8 @@ func (c *Cache) verify(el *list.Element, hex string, size int64) bool {
 		c.mu.Unlock()
 		return false
 	case e.checkDone != nil: // another read checks it
+		// The wait is bounded: an inline check reads one file of at most inlineCheckMax (64 MiB), and Close
+		// ends it. It does not follow the request's context, which Get does not have.
 		done := e.checkDone
 		c.mu.Unlock()
 		if size > inlineCheckMax {
@@ -626,11 +648,38 @@ func (c *Cache) release(hex string, size int64) {
 			evicted = c.evictOverCapLocked()
 		}
 	}
+	// Deleted under the lock, which is rare here (a skipped file pushing the cache over its cap), so that a
+	// closed cache does not touch the directory.
+	if !c.closed {
+		for _, p := range evicted {
+			_ = os.Remove(p)
+		}
+	}
 	c.updateGauges()
 	c.mu.Unlock()
-	for _, p := range evicted {
-		_ = os.Remove(p)
+}
+
+// realDir makes sure dir, a subdirectory of the cache directory, is a real directory: whatever else is there (a
+// symbolic link, which a fill may meet before the rebuild has removed it) is removed, not followed.
+func realDir(dir string) error {
+	info, err := os.Lstat(dir)
+	switch {
+	case err == nil && info.IsDir():
+		return nil
+	case err == nil:
+		if err := os.Remove(dir); err != nil {
+			return err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
 	}
+	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return nil
 }
 
 // commit moves a verified partial file into place and records the entry under the space reserved for it. Once the
@@ -642,7 +691,7 @@ func (c *Cache) commit(hex, tmp string, size int64) {
 	if !closed {
 		// Under the lock, so that Close cannot release the directory between the check and the rename.
 		dst := c.path(hex)
-		if err = os.MkdirAll(filepath.Dir(dst), 0o750); err == nil {
+		if err = realDir(filepath.Dir(dst)); err == nil {
 			err = os.Rename(tmp, dst)
 		}
 	}
