@@ -31,6 +31,7 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError } from "./api";
+import { useTimeout } from "./hooks";
 
 /** Errors keyed by a control's name or id; the key "" is the form's general error. */
 export type FormErrors = Record<string, string | undefined>;
@@ -252,6 +253,7 @@ export function Form({ onSubmit, validate, errorsOf, summary = true, children, .
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState<string>();
   const busyRef = useRef(false);
+  const later = useTimeout();
   const generalId = useId() + "-general";
   const summaryRef = useRef<HTMLDivElement>(null);
   // Counts submits with errors, so the same errors twice still move focus.
@@ -340,7 +342,7 @@ export function Form({ onSubmit, validate, errorsOf, summary = true, children, .
     const el = e.target as Element;
     if (!isControl(el)) return;
     const key = keyOf(el);
-    window.setTimeout(() => {
+    later(() => {
       setEntries((list) => {
         if (!list.length) return list;
         const now = checkAll();

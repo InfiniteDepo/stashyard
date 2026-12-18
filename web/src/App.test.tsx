@@ -60,6 +60,8 @@ describe("/ui/login", () => {
     render(<App />);
     await waitFor(() => expect(window.location.pathname).toBe("/ui/"));
     expect(window.location.host).not.toBe("evil.example");
+    // The home page has loaded: the test does not end with its first requests in flight.
+    expect(await screen.findByRole("heading", { level: 1, name: "Welcome, dana" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Not found" })).toBeNull();
   });
 });

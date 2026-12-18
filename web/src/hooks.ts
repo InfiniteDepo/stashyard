@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface Async<T> {
   data?: T;
@@ -57,4 +57,24 @@ export function useTitle(title: string) {
   useEffect(() => {
     document.title = title ? `${title} · Stashyard` : "Stashyard";
   }, [title]);
+}
+
+/** Returns a setTimeout whose pending timers are cleared when the component unmounts, so none sets state on a
+ * component that is gone (in tests, after the DOM is torn down). */
+export function useTimeout(): (fn: () => void, ms: number) => void {
+  const ids = useRef(new Set<number>());
+  useEffect(() => {
+    const pending = ids.current;
+    return () => {
+      pending.forEach((id) => window.clearTimeout(id));
+      pending.clear();
+    };
+  }, []);
+  return useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      ids.current.delete(id);
+      fn();
+    }, ms);
+    ids.current.add(id);
+  }, []);
 }
