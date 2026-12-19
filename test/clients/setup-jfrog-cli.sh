@@ -10,11 +10,13 @@
 #                                             and the CLI version to $GITHUB_OUTPUT
 #   test/clients/setup-jfrog-cli.sh check     after it: the CLI it installed came through that remote and is the
 #                                             pinned binary, then jf rt ping, upload, download with a spec, search,
-#                                             set-props and delete with the server the action configured
+#                                             set-props and delete with the server the action configured; then it
+#                                             starts the build info afresh with one upload and one download, which
+#                                             the action's post step publishes (jf rt build-publish)
 #
 # The CLI version and its SHA-256 are test/clients/jfrog.sh's pins: the action downloads jfrog, which JFrog
-# publishes as the same binary as jf. The job's post step (jf rt ping, then the job summary) is checked from the
-# job's log by the setup-jfrog-cli-post job.
+# publishes as the same binary as jf. The job's post step (jf rt ping, the build-info publish, then the job summary)
+# is checked from the job's log by the setup-jfrog-cli-post job.
 set -eu
 
 API=${STASHYARD_URL:-http://localhost:8080}
@@ -109,6 +111,16 @@ EOF
 		fail "jf rt delete reported $(cat "$work/out")"
 	jf rt search "$REPO/ci/" >"$work/out" || fail "jf rt search after the delete"
 	[ "$(jq length "$work/out")" = 0 ] || fail "files left after jf rt delete: $(cat "$work/out")"
+
+	# The action set JFROG_CLI_BUILD_NAME and _NUMBER, so the commands above collected build info for files deleted
+	# since. Start it afresh with files that stay, for the post step to publish.
+	echo "== build info for the post step"
+	jf rt build-clean "$JFROG_CLI_BUILD_NAME" "$JFROG_CLI_BUILD_NUMBER" || fail "jf rt build-clean"
+	(cd "$work/files" && jf rt upload "a/one.bin" "$REPO/build/" >"$work/out") || { cat "$work/out" >&2; fail "jf rt upload (build)"; }
+	jf rt download "$REPO/build/a/one.bin" "$work/build-got/" --flat >"$work/out" ||
+		{ cat "$work/out" >&2; fail "jf rt download (build)"; }
+	jf rt build-publish --dry-run >"$work/out" 2>&1 || { cat "$work/out" >&2; fail "jf rt build-publish --dry-run"; }
+	grep -q '"originalDeploymentRepo": "'"$REPO"'"' "$work/out" || { cat "$work/out" >&2; fail "no artifact collected"; }
 	echo "setup-jfrog-cli: OK"
 }
 

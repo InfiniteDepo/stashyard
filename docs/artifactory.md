@@ -11,8 +11,10 @@ The subset is being rolled out in steps ([ADR 0020](adr/0020-artifactory-api.md)
 (`jf c add`, `jf rt ping`), listing repositories, deploying, downloading and deleting files (`jf rt upload`, and
 plain `GET`, `PUT` and `DELETE` from scripts), the storage API (file and folder info, listings, and reading,
 setting and deleting properties), AQL, so `jf rt download`, `jf rt search`, `jf rt delete`, `jf rt set-props`
-and `jf rt delete-props` work, and the artifact, GAVC, property and checksum searches. The `setup-jfrog-cli`
-action and the Gradle and Maven Artifactory plugins work, with build-info publishing off.**
+and `jf rt delete-props` work, the artifact, GAVC, property and checksum searches, and build-info publishing
+(`jf rt build-publish`), recorded as a [Stashyard build](how-to/builds.md). The `setup-jfrog-cli` action works with
+its automatic build-info publish, and the Gradle and Maven Artifactory plugins deploy, with their build-info
+publishing off.**
 This page lists exactly what answers now and keeps that list current as each step ships.
 
 It is off by default. Native clients (`docker`, `npm`, `mvn`, `pip` and the rest) do not need it: they use each
@@ -61,7 +63,7 @@ open to anonymous read are listed without credentials.
 
 ## setup-jfrog-cli in GitHub Actions
 
-Pass the URL and a key as secrets. Until build-info publishing is available, turn the automatic publish off:
+Pass the URL and a key as secrets:
 
 ```yaml
 - uses: jfrog/setup-jfrog-cli@6675b0cafba62cbd35fa7ea400b8add57b450719 # v5.3.7
@@ -71,7 +73,6 @@ Pass the URL and a key as secrets. Until build-info publishing is available, tur
   with:
     version: 2.137.0
     download-repository: jfrog-cli-releases # optional: install the CLI through Stashyard
-    disable-auto-build-publish: true
 - run: jf rt ping
 ```
 
@@ -82,21 +83,25 @@ from `releases.jfrog.io`, create a `generic` remote repository with the URL
 cached copy. Give a concrete `version`: with `latest`, the action asks for the literal path `v2/[RELEASE]`, which
 the remote caches like any other file.
 
-The action's post step runs `jf rt ping`, then the job summary; with `disable-auto-build-publish: true` it publishes
-nothing. Its OIDC sign-in (`oidc-provider-name`) needs `/access/api/v1/oidc/token`, which is planned; use a key
+The action names the build after the workflow (`JFROG_CLI_BUILD_NAME`, from `GITHUB_WORKFLOW`) and numbers it with
+the run number. Its post step runs `jf rt ping`, then, if a command collected build info, `jf rt build-add-git` and
+`jf rt build-publish` (see [Build info](#build-info)), then the job summary. A build name must be 1-128 letters,
+digits and `. _ + -`: for a workflow whose name has spaces, set `JFROG_CLI_BUILD_NAME` yourself, or set
+`disable-auto-build-publish: true`. The action only warns when the publish fails. Its OIDC sign-in (`oidc-provider-name`) needs `/access/api/v1/oidc/token`, which is planned; use a key
 meanwhile, or Stashyard's own [keyless CI](configuration.md#keyless-ci) with each format's client.
 
 Stashyard's CI runs exactly this: the action at the commit above, installing the CLI through such a remote, then
 `jf rt ping`, `jf rt upload` with properties, `jf rt download --spec`, `jf rt search --props`, `jf rt set-props`
-and `jf rt delete` with the server it configured, and a check that the post step's `jf rt ping` succeeded
-(`test/clients/setup-jfrog-cli.sh`).
+and `jf rt delete` with the server it configured, and a check that the post step's `jf rt ping` and build-info
+publish succeeded (`test/clients/setup-jfrog-cli.sh`).
 
 ## Gradle and Maven Artifactory plugins
 
 The JFrog Gradle plugin (`com.jfrog.artifactory`) and Maven plugin (`org.jfrog.buildinfo:artifactory-maven-plugin`)
 deploy through `/artifactory/` with their usual settings: the context URL is `https://registry.example.org/artifactory`,
 the user name is yours and the password is a Stashyard key. Turn build-info publishing off (`setPublishBuildInfo(false)` in the Gradle
-Kotlin DSL; `<publishBuildInfo>false</publishBuildInfo>` in Maven's `<publisher>`), since `api/build` is planned. Builds
+Kotlin DSL; `<publishBuildInfo>false</publishBuildInfo>` in Maven's `<publisher>`): `api/build` is not yet tested
+with the plugins' build info. Builds
 resolve what they deployed with a plain Maven repository at `https://registry.example.org/artifactory/<repo>` (or
 the format's own path, `/maven/<repo>/`).
 
@@ -171,6 +176,7 @@ repository it may not read, or outside the paths it may) answer exactly as for a
 | `GET`/`HEAD /artifactory/api/search/gavc?g=&a=&v=&c=[&repos=]` | Maven files by coordinates. |
 | `GET`/`HEAD /artifactory/api/search/prop?k=v1,v2&k2[&repos=]` | Files by property. |
 | `GET`/`HEAD /artifactory/api/search/checksum?sha256=\|sha1=\|md5=[&repos=]` | Files by content. |
+| `PUT /artifactory/api/build` | Records build info as a closed Stashyard build; `204`. Signed-in callers only. See [Build info](#build-info). |
 
 A remote's upstream is recognised as a repository of this server only when its host is the host of
 `server.publicURL`. A remote that reaches this server by another name (an internal service name, `localhost` or an
@@ -223,7 +229,9 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   same file is deployed again; a deploy without them keeps the properties a file has (new content clears them, as
   everywhere). Keys and values are percent-decoded as the JFrog CLI encodes them: a literal `;` in a path is `%3B`,
   a literal `,` in a value is `%2C`, and an encoded `/` (`%2F`) in a path segment is refused. Matrix parameters must
-  come at the end of the path. Multi-valued properties (`key=a,b`, or a key twice) answer `400`: they come later.
+  come at the end of the path. Multi-valued properties (`key=a,b`) answer `400`: they come later. A key given twice
+  keeps its last value: `jf rt upload --build-name` in GitHub Actions repeats `vcs.revision` and `vcs.url` (the last
+  `vcs.url` ending in `.git`), so the file gets `vcs.url=https://github.com/<org>/<repo>.git`.
   Other methods answer `400` when given matrix parameters (see the warning below about `+`).
 
 - **Delete** (`DELETE`), from `generic` and `maven` local repositories. A file is deleted as on its native path:
@@ -253,7 +261,7 @@ jf rt delete files-local/app/1.0/ --quiet
 
 `jf rt upload` sends a checksum deploy first for files of 10 KiB or more, then the content when that fails;
 `--target-props` (and the CI's `vcs.*` properties `jf` adds by itself) become matrix properties; a property with
-several values is refused. `jf rt download` and `jf rt delete` find their files with [AQL](#aql) first, then send a
+several values is refused, and a key sent twice keeps its last value. `jf rt download` and `jf rt delete` find their files with [AQL](#aql) first, then send a
 `GET` or `DELETE` for each file. A download checks each file's SHA-1 from AQL (and skips the check for older content
 whose SHA-1 is not recorded yet), and skips a file the client already has with the same MD5 and SHA-1. `jf rt delete`
 deletes the files one by one: folders are only paths here, so nothing else remains.
@@ -454,11 +462,59 @@ upload that gets `429` is not retried, so if you turn on `artifactory.rate`, siz
 so behind a load balancer a caller can make that many requests to each node. Requests outside `/artifactory/` are
 not counted.
 
+### Build info
+
+`PUT /artifactory/api/build`, which `jf rt build-publish` sends, records the build info as a closed
+[Stashyard build](how-to/builds.md) ([ADR 0017](adr/0017-build-info-and-promotion.md)), through the same checks as
+`POST /api/v1/builds`. Read it back with `GET /api/v1/builds/<name>/<number>` or `stashyard build get`.
+
+```sh
+jf rt upload "dist/*.tar.gz" files-local/app/1.0/ --build-name app --build-number 42
+jf rt download "files-local/base/*.tar.gz" deps/ --build-name app --build-number 42
+jf rt build-publish app 42 --build-url "$CI_JOB_URL"
+```
+
+| Build info field | Stashyard build |
+| --- | --- |
+| `name`, `number` | The build's name and number: 1-128 letters, digits and `. _ + -`, not starting with `.`, `+` or `-` (otherwise `400`). |
+| `started`, `durationMillis` | `startedAt`, and `finishedAt` (`started` plus the duration). |
+| `url` | `ciUrl`, which must be an `http` or `https` URL. |
+| `vcs[].revision`, `vcs[].url` of the first entry with either (or the older `vcsRevision`, `vcsUrl`) | `vcsRevision`, `vcsUrl`. An SSH remote (`git@host:org/repo.git`, `ssh://git@host/org/repo.git`) is recorded as `https://host/org/repo.git`; any other URL that is not `http` or `https` is left out. |
+| `properties` | `properties`: at most 256, values up to 4,096 bytes, no control characters other than newlines and tabs. |
+| `modules[].artifacts[]` | The build's artifacts, each at `originalDeploymentRepo` (a key as anywhere under `/artifactory/`, aliases included) and `path`, pinned at its `sha256`. The caller needs deploy on each; the build then protects them from deletes, overwrites and cleanup until it is deleted. |
+| `modules[].dependencies[]` | The build's dependencies, recorded by `id` and `sha256`. `jf rt download` sends only `sha1` and `md5`: a `sha1` is matched to a file the caller can read with that sha1, and recorded with its `sha256`. A sha1 that matches no such file, or only content whose sha1 is not recorded yet (content stored before sha1s were kept, until the backfill reaches it), and a dependency with neither checksum, are left out. |
+| Everything else (`agent`, `buildAgent`, `issues`, module ids, types and properties, `excludedArtifacts`) | Accepted and ignored. |
+
+A build info body is at most 16 MiB (larger answers `400`), with at most 10,000 artifacts and 10,000 dependencies
+across its modules. Publishes count against the search rate limit (`artifactory.search.rate`), and the sha1 matching
+of one publish is bounded by `artifactory.aql.timeout`.
+
+The answers differ from Artifactory's in these ways:
+
+- **A build number is recorded once.** Publishing a name and number that exist answers `409`, naming who recorded
+  it; Artifactory adds another run under the same number. Use a new number, or ask an administrator to delete the
+  old build. `--overwrite` does not help: it deletes through `api/build/delete`, which is not served. Two jobs of
+  one workflow run publish under the same name and number (`setup-jfrog-cli` takes the workflow name and run
+  number), and so does a re-run: the second gets `409`, which the action reports only as a warning. Give each job its
+  own `JFROG_CLI_BUILD_NAME` or `JFROG_CLI_BUILD_NUMBER` (with `${{ github.run_attempt }}` for re-runs).
+- **Artifacts need a repository and the stored content.** An artifact without `originalDeploymentRepo` answers `400`;
+  one whose `sha256` is not the stored file's answers `409`. A repository the caller cannot read answers like a
+  missing one (`404`, or `401` when anonymous); one they can read but not deploy to, `403`.
+- **A build names at least one artifact** unless an administrator publishes it, so a number cannot be taken without
+  deploying anything.
+- **No projects.** `--project` (`?project=`) answers `400`.
+- **No reading back through `/artifactory/`.** `GET api/build/...`, `jf rt build-promote`, `build-discard` and the
+  other build commands answer `404`; use `/api/v1/builds` and `stashyard build`. The UI link `jf rt build-publish`
+  prints (`/ui/builds/...`) does not exist on Stashyard.
+
+Stashyard's CI publishes build info with `jf rt build-publish` (`test/clients/jfrog.sh`) and with the
+`setup-jfrog-cli` post step, and checks the recorded build.
+
 ### Planned
 
 In the order they ship ([ADR 0020, Rollout](adr/0020-artifactory-api.md#rollout)):
 
-1. Build-info publishing, then `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
+1. `api/security/token`, multi-valued properties, copy and move, and OIDC sign-in.
 
 Every other path under `/artifactory/api/` answers `404` with `{"errors":[{"status":404,"message":"not found: no
 such resource"}]}` today.
@@ -478,13 +534,14 @@ such resource"}]}` today.
 | Downloads of formats other than `generic` and `maven` | Fetched from a remote's upstream | Cache-only: fetch through `/<format>/<repo>/` first |
 | Deploy and delete | Any repository type | `generic` and `maven` only; other formats use their clients |
 | Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
-| Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only |
+| Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only; a repeated key keeps its last value |
 | Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
 | AQL | Every domain; admins any query | `items` only, for every caller: the subset under [AQL](#aql), bounded by `artifactory.aql` |
 | AQL `type` | Files and folders | Files only: `"type":"folder"` matches nothing, and `jf rt delete` of a folder deletes its files |
 | AQL property `$ne`, `$nmatch` | Not documented precisely | Hold when the file has no such value, as `--exclude-props` needs |
 | AQL `@*` | Any key | Any key; no other key patterns |
 | AQL `--transitive`, `--build`, `--bundle`, `--archive-entries` | Yes | `400`: not supported yet |
+| Build info | Several runs per number; read, promote and delete under `api/build` | `PUT api/build` only, one run per number, recorded as a Stashyard build; see [Build info](#build-info) |
 | Quick searches | A result limit of its own (`artifactory.search.userQueryLimit`) | At most `artifactory.aql.maxResults` (10,000) for every caller, cut short silently |
 | Artifact search `name` | Wildcards | A plain name matches as a substring; with `*` or `?`, the whole name |
 | GAVC search | Any Maven-layout repository; `specific` for virtual repositories | `maven` repositories, files in the Maven layout only; `specific` answers `400` |

@@ -144,7 +144,8 @@ func segment(s string) (string, error) {
 }
 
 // matrixParams parses ;-separated key=value pairs, each encoded as the JFrog CLI encodes them (url.QueryEscape: '+'
-// is a space). A value list (an unescaped ',') or a key given twice is a multi-valued property, refused in v1.
+// is a space). A value list (an unescaped ',') is a multi-valued property, refused in v1. A key given twice keeps its
+// last value: jf rt upload --build-name in GitHub Actions repeats vcs.revision and vcs.url, the last as it means it.
 func matrixParams(s string) (map[string]string, error) {
 	props := map[string]string{}
 	for pair := range strings.SplitSeq(s, ";") {
@@ -162,9 +163,6 @@ func matrixParams(s string) (map[string]string, error) {
 		value, err := url.QueryUnescape(v)
 		if err != nil {
 			return nil, errBadEscape
-		}
-		if _, dup := props[key]; dup {
-			return nil, errMultiValued
 		}
 		props[key] = value
 	}
@@ -530,9 +528,19 @@ const maxDigestCandidates = 1000
 // memory) like any other; the caller may read that repository, and the copies there count towards
 // maxDigestCandidates.
 func (h *Handler) readableByDigest(r *http.Request, principal *auth.Principal, digest string) (*artifact.Artifact, error) {
-	all, err := h.list(r.Context())
+	readable, ids, err := h.readableStores(r.Context(), principal)
 	if err != nil {
 		return nil, err
+	}
+	return h.firstReadable(r.Context(), principal, digest, readable, ids)
+}
+
+// readableStores returns the repositories that store files (not virtual ones) the caller may read, in full or in
+// part, by id, and their ids.
+func (h *Handler) readableStores(ctx context.Context, principal *auth.Principal) (map[int64]*repo.Repository, []int64, error) {
+	all, err := h.list(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	readable := map[int64]*repo.Repository{}
 	ids := []int64{}
@@ -540,16 +548,23 @@ func (h *Handler) readableByDigest(r *http.Request, principal *auth.Principal, d
 		if rp.Kind == repo.Virtual {
 			continue // stores nothing of its own
 		}
-		ok, err := h.allowed(r.Context(), principal, rp, "", auth.Read)
+		ok, err := h.allowed(ctx, principal, rp, "", auth.Read)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
 			readable[rp.ID] = rp
 			ids = append(ids, rp.ID)
 		}
 	}
-	files, err := h.byDigest(r.Context(), digest, ids, maxDigestCandidates)
+	return readable, ids, nil
+}
+
+// firstReadable returns a file with the content digest that the caller may read, among the repositories of
+// readableStores, or errChecksumUnknown.
+func (h *Handler) firstReadable(ctx context.Context, principal *auth.Principal, digest string,
+	readable map[int64]*repo.Repository, ids []int64) (*artifact.Artifact, error) {
+	files, err := h.byDigest(ctx, digest, ids, maxDigestCandidates)
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +573,7 @@ func (h *Handler) readableByDigest(r *http.Request, principal *auth.Principal, d
 		if rp == nil {
 			continue
 		}
-		ok, err := h.allowed(r.Context(), principal, rp, a.Path, auth.Read)
+		ok, err := h.allowed(ctx, principal, rp, a.Path, auth.Read)
 		if err != nil {
 			return nil, err
 		}

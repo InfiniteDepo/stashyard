@@ -14,7 +14,8 @@
 //     (content.go);
 //   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
 //   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql), and so do the quick searches
-//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan.
+//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan;
+//   - build info (PUT api/build) is recorded as a Stashyard build through the native API (build.go).
 package artifactory
 
 import (
@@ -67,18 +68,24 @@ type Options struct {
 	// (artifactory.search.rate); zero takes the default.
 	RatePerSecond, RateBurst             int
 	SearchRatePerSecond, SearchRateBurst int
+	// Builds serves the native POST /api/v1/builds (the server's mux): PUT api/build records build info through it.
+	// Nil, api/build answers 404.
+	Builds http.Handler
 }
 
 // Handler serves the API.
 type Handler struct {
 	opts Options
 	// get, exists, allowed, list and byDigest are opts.Repos.Get, opts.Repos.Exists, opts.Auth.Allowed,
-	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
+	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them (and bySHA1) to see the steps a lookup
+	// takes.
 	get      func(ctx context.Context, name string) (*repo.Repository, error)
 	exists   func(ctx context.Context, name string) (bool, error)
 	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
 	list     func(ctx context.Context) ([]*repo.Repository, error)
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
+	// bySHA1 is opts.Services.Artifacts.BySHA1.
+	bySHA1 func(ctx context.Context, sha1s []string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
@@ -98,7 +105,7 @@ func New(opts Options) *Handler {
 		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
 	}
 	if opts.Services != nil && opts.Services.Artifacts != nil {
-		h.byDigest = opts.Services.Artifacts.ByDigest
+		h.byDigest, h.bySHA1 = opts.Services.Artifacts.ByDigest, opts.Services.Artifacts.BySHA1
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere
@@ -134,6 +141,7 @@ var routes = map[string]endpoint{
 	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
 		(*Handler).storage},
 	"/api/search/aql":      {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/build":           {[]string{http.MethodPut}, (*Handler).publishBuild},
 	"/api/search/artifact": {[]string{http.MethodGet, http.MethodHead}, (*Handler).artifactSearch},
 	"/api/search/gavc":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).gavcSearch},
 	"/api/search/prop":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).propSearch},
@@ -154,7 +162,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
-	if h.limited(w, r, strings.HasPrefix(p, "/api/search/")) {
+	// Build info publishes may search for their dependencies' contents (build.go): the search limit applies.
+	if h.limited(w, r, strings.HasPrefix(p, "/api/search/") || p == "/api/build") {
 		return
 	}
 	ep, rest, ok := lookup(p)

@@ -27,6 +27,16 @@ func TestParseFile(t *testing.T) {
 		"/libs/a.txt;k=v;e=;x=a+b%2Cc;": {key: "libs", path: "a.txt", props: map[string]string{"k": "v", "e": "", "x": "a b,c"}},
 		"/libs/a.txt;":                  {key: "libs", path: "a.txt", props: map[string]string{}},
 		"/libs/a.txt;flag":              {key: "libs", path: "a.txt", props: map[string]string{"flag": ""}},
+		"/libs/a;k=1;k=2":               {key: "libs", path: "a", props: map[string]string{"k": "2"}},
+		// What jf rt upload --build-name sends in GitHub Actions: vcs.revision and vcs.url twice, the last vcs.url
+		// with .git.
+		"/libs/build.bin;vcs.branch=main;vcs.org=InfiniteDepo;vcs.provider=github;vcs.repo=stashyard;vcs.revision=" +
+			"0123abc;vcs.url=https%3A%2F%2Fgithub.com%2FInfiniteDepo%2Fstashyard;build.name=jf-build;build.number=42;" +
+			"build.timestamp=1797648126049;vcs.revision=0123abc;vcs.url=https%3A%2F%2Fgithub.com%2FInfiniteDepo%2Fstashyard.git": {
+			key: "libs", path: "build.bin", props: map[string]string{"vcs.branch": "main", "vcs.org": "InfiniteDepo",
+				"vcs.provider": "github", "vcs.repo": "stashyard", "vcs.revision": "0123abc",
+				"vcs.url": "https://github.com/InfiniteDepo/stashyard.git", "build.name": "jf-build", "build.number": "42",
+				"build.timestamp": "1797648126049"}},
 	} {
 		got, err := parseFile(in)
 		if err != nil || got == nil || got.key != want.key || got.path != want.path || got.folder != want.folder ||
@@ -46,7 +56,6 @@ func TestParseFile(t *testing.T) {
 		"/%zz/a":              errBadEscape,
 		"/libs/a;k=v/b":       errParamsNotLast,
 		"/libs/a;k=1,2":       errMultiValued,
-		"/libs/a;k=1;k=2":     errMultiValued,
 		"/libs/a;k=%zz":       errBadEscape,
 		"/libs/a;%zz=1":       errBadEscape,
 		"/libs/a;bad%20key=1": artifact.ErrInvalidProperty,
