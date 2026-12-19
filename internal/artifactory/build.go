@@ -19,6 +19,7 @@ import (
 
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/builds"
+	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
 )
@@ -258,11 +259,12 @@ func toNative(bi *BuildInfo) (*nativeBuild, map[string][]nativeItem, error) {
 	return nb, bySHA1, nil
 }
 
-// resolveSHA1 adds the dependencies of bySHA1 to nb with the sha256 of a file the caller may read whose sha1 it is:
-// one indexed query finds the contents with those sha1s, then each content's files are read in the repositories the
-// caller may read (readableStores, firstReadable), as a checksum deploy does, so it finds nothing the caller could
-// not find with api/search/checksum. A sha1 no such file has, or one not yet known (BackfillChecksums), is left out.
-// The whole lookup runs under one deadline, artifactory.aql.timeout.
+// resolveSHA1 adds the dependencies of bySHA1 to nb with the sha256 of a file the caller may read whose sha1 it is.
+// It takes the same steps whatever exists: the repositories the caller may read (readableStores), then one query for
+// the files with those sha1s in them only (artifact.Store.BySHA1), checked in memory by path as firstReadable does. A
+// file in a repository the caller may not read is never read, so a sha1 found only there answers like one found
+// nowhere, and the publish learns no more than api/search/checksum would tell. A sha1 no such file has, or one not
+// yet known (BackfillChecksums), is left out. The lookup runs under one deadline, artifactory.aql.timeout.
 func (h *Handler) resolveSHA1(r *http.Request, p *auth.Principal, nb *nativeBuild, bySHA1 map[string][]nativeItem) error {
 	ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout))
 	defer cancel()
@@ -272,43 +274,47 @@ func (h *Handler) resolveSHA1(r *http.Request, p *auth.Principal, nb *nativeBuil
 		}
 		return err
 	}
-	digests, err := h.opts.Services.Blobs.DigestsBySHA1(ctx, slices.Sorted(maps.Keys(bySHA1)))
-	if err != nil {
-		return expired(err)
-	}
-	if len(digests) == 0 {
-		return nil
-	}
 	readable, ids, err := h.readableStores(ctx, p)
 	if err != nil {
 		return expired(err)
 	}
-	for _, digest := range slices.Sorted(maps.Keys(digests)) {
-		sha1 := digests[digest]
-		deps, ok := bySHA1[sha1]
-		if !ok {
-			continue // found under another content with the same sha1
+	files, err := h.bySHA1(ctx, slices.Sorted(maps.Keys(bySHA1)), ids, sha1Candidates)
+	if err != nil {
+		return expired(err)
+	}
+	for _, a := range files {
+		deps, ok := bySHA1[a.SHA1]
+		rp := readable[a.RepositoryID]
+		if !ok || rp == nil {
+			continue // found already
 		}
-		if _, err := h.firstReadable(ctx, p, digest, readable, ids); errors.Is(err, errChecksumUnknown) {
-			continue
-		} else if err != nil {
+		allowed, err := h.allowed(ctx, p, rp, a.Path, auth.Read)
+		if err != nil {
 			return expired(err)
 		}
+		if !allowed || format.Hidden(rp.Format, a.Path) {
+			continue
+		}
 		for _, d := range deps {
-			d.Digest = digest
+			d.Digest = a.Digest
 			nb.Dependencies = append(nb.Dependencies, d)
 		}
-		delete(bySHA1, sha1)
+		delete(bySHA1, a.SHA1)
 	}
 	return nil
 }
 
-// webURL returns a repository URL as an http or https URL, which is all a build records: an scp-style or ssh://
+// sha1Candidates is how many files with one sha1 resolveSHA1 reads at most, in the repositories the caller may read.
+const sha1Candidates = 16
+
+// webURL returns a repository URL as an http or https URL without credentials, which is all a build records (a CI
+// checkout's remote may carry a token, https://ci-token:<token>@host/...): an scp-style or ssh://
 // Git remote (git@host:org/repo.git, ssh://git@host:22/org/repo.git) becomes https://host/org/repo.git, and anything
 // else that is no http or https URL is dropped.
 func webURL(s string) string {
 	if u, err := url.Parse(s); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-		return s
+		u.User = nil // a CI remote may carry a token
+		return u.String()
 	}
 	host, path := "", ""
 	if u, err := url.Parse(s); err == nil && (u.Scheme == "ssh" || u.Scheme == "git+ssh") && u.Hostname() != "" {

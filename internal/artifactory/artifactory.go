@@ -77,12 +77,15 @@ type Options struct {
 type Handler struct {
 	opts Options
 	// get, exists, allowed, list and byDigest are opts.Repos.Get, opts.Repos.Exists, opts.Auth.Allowed,
-	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them to see the steps a lookup takes.
+	// opts.Repos.List and opts.Services.Artifacts.ByDigest; tests replace them (and bySHA1) to see the steps a lookup
+	// takes.
 	get      func(ctx context.Context, name string) (*repo.Repository, error)
 	exists   func(ctx context.Context, name string) (bool, error)
 	allowed  func(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, action auth.Action) (bool, error)
 	list     func(ctx context.Context) ([]*repo.Repository, error)
 	byDigest func(ctx context.Context, digest string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
+	// bySHA1 is opts.Services.Artifacts.BySHA1.
+	bySHA1 func(ctx context.Context, sha1s []string, repoIDs []int64, limit int) ([]*artifact.Artifact, error)
 	// allowedEverywhere is opts.Auth.AllowedEverywhere; nil (tests) checks every path.
 	allowedEverywhere func(ctx context.Context, p *auth.Principal, rp *repo.Repository, action auth.Action) (bool, error)
 	// rate and searchRate are the rate limits; nil (no Auth, in tests) limits nothing.
@@ -102,7 +105,7 @@ func New(opts Options) *Handler {
 		h.get, h.exists, h.list = opts.Repos.Get, opts.Repos.Exists, opts.Repos.List
 	}
 	if opts.Services != nil && opts.Services.Artifacts != nil {
-		h.byDigest = opts.Services.Artifacts.ByDigest
+		h.byDigest, h.bySHA1 = opts.Services.Artifacts.ByDigest, opts.Services.Artifacts.BySHA1
 	}
 	if opts.Auth != nil {
 		h.allowed, h.allowedEverywhere = opts.Auth.Allowed, opts.Auth.AllowedEverywhere

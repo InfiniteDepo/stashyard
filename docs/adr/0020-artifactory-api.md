@@ -318,8 +318,8 @@ handlers called through delegation get it through the response writer. `/api/v1`
 - **Bodies and paths.** The AQL body is read through `MaxBytesReader` at the query limit. A build info body
   (`PUT api/build`) is read at 16 MiB, the native build API's limit, and at most 10,000 artifacts and 10,000
   dependencies are taken, counted before any is looked up; its requests count against the search rate limit. A
-  dependency that carries only a sha1 is mapped to the sha256 of a file the caller can read with that sha1 (one
-  indexed lookup of the sha1s, then the files of each content in the readable repositories, under one
+  dependency that carries only a sha1 is mapped to the sha256 of a file the caller can read with that sha1 (one query,
+  scoped to the repositories the caller can read and checked by path, in the same steps whatever exists, under one
   `aql.timeout`), so a publish learns no more than `api/search/checksum` would tell; other sha1s are left out. Quick search query strings are
   at most 8 KiB, with AQL's caps (16 property comparisons) and patterns of at most 1,024 bytes and 16 wildcards. Uploads keep each repository's `maxUploadSize` and quota. Paths are taken from
   `URL.EscapedPath()` and decoded once. An unescaped `;` starts matrix parameters, and a literal `;` in a name must be

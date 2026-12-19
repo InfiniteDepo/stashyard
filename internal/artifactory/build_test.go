@@ -3,13 +3,21 @@
 package artifactory
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/artifact"
+	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/builds"
+	"github.com/infinitedepo/stashyard/internal/iam"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 func TestToNative(t *testing.T) {
@@ -116,5 +124,58 @@ func TestWebURL(t *testing.T) {
 		if got := webURL(in); got != want {
 			t.Errorf("webURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestResolveSHA1Steps: a sha1 found nowhere and one found only in a repository the caller may not read take the same
+// steps (the readable repositories, one query scoped to them), and neither adds a dependency.
+func TestResolveSHA1Steps(t *testing.T) {
+	repos := []*repo.Repository{
+		{ID: 1, Name: "secret", Kind: repo.Local, Format: "generic"},
+		{ID: 2, Name: "open", Kind: repo.Local, Format: "generic"},
+	}
+	hiddenSHA1, openSHA1, missingSHA1 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	stored := []*artifact.Artifact{
+		{ID: 10, RepositoryID: 1, Path: "s.bin", Digest: "sha256:" + strings.Repeat("a", 64), SHA1: hiddenSHA1},
+		{ID: 11, RepositoryID: 2, Path: "o.bin", Digest: "sha256:" + strings.Repeat("b", 64), SHA1: openSHA1},
+	}
+	var steps []string
+	h := New(Options{})
+	h.list = func(context.Context) ([]*repo.Repository, error) {
+		steps = append(steps, "list")
+		return repos, nil
+	}
+	h.allowed = func(_ context.Context, _ *auth.Principal, rp *repo.Repository, _ string, _ auth.Action) (bool, error) {
+		steps = append(steps, "allowed")
+		return rp.Name == "open", nil
+	}
+	h.bySHA1 = func(_ context.Context, sha1s []string, ids []int64, _ int) ([]*artifact.Artifact, error) {
+		steps = append(steps, "bySHA1")
+		var out []*artifact.Artifact
+		for _, a := range stored {
+			if slices.Contains(sha1s, a.SHA1) && slices.Contains(ids, a.RepositoryID) {
+				out = append(out, a)
+			}
+		}
+		return out, nil
+	}
+	p := &auth.Principal{User: &iam.User{Username: "dana"}}
+	trace := func(sha1 string) (string, []nativeItem) {
+		steps = nil
+		nb := &nativeBuild{}
+		err := h.resolveSHA1(httptest.NewRequest(http.MethodPut, "/", nil), p, nb,
+			map[string][]nativeItem{sha1: {{Path: "dep"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(steps, ","), nb.Dependencies
+	}
+	hs, hdeps := trace(hiddenSHA1)
+	ms, mdeps := trace(missingSHA1)
+	if hs != ms || len(hdeps) != 0 || len(mdeps) != 0 {
+		t.Errorf("hidden: %q %v; missing: %q %v; want the same steps and no dependency", hs, hdeps, ms, mdeps)
+	}
+	if _, deps := trace(openSHA1); len(deps) != 1 || deps[0].Digest != stored[1].Digest {
+		t.Errorf("readable = %v", deps)
 	}
 }
