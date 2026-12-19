@@ -23,7 +23,7 @@ compose stacks of docs/ha.md (its CI jobs `ha`, `ha-failover`, `ha-upgrade` and 
 | Artifactory-compatible cache hits within the 50 ms p99 | `TestPerfServerPaths/artifactory_cache_hits` | p99 < 50 ms for `api/system/ping`, `api/repositories`, and a file GET and HEAD |
 | A hidden repository answers like a missing one, in the same time (ADR 0020) | `TestPerfServerPaths/hidden_equals_missing` | same status; median of paired differences ≤ max(10 µs, a twentieth of the faster median) |
 | No large regressions (§13 layer 11) | `BenchmarkHotPaths` compared with the target branch | under 2x time per op and 1.5x allocations per op |
-| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests and pushes to main interleaved with main's on the same runner | pull requests and pushes: p95 times at most 15% + 10 ms slower than main's (blocking time 15% + 50 ms), bytes within their bounds; nightly, the median of three runs' p95 within its bound in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
+| Portal pages show their content fast, also on a phone | `test/perf/portal.sh` ([Portal](#portal)), 20 cold loads of each page; on pull requests and pushes to main interleaved with main's on the same runner | pull requests and pushes: the median of three runs' p95 times at most 15% + 10 ms slower than main's (blocking time 15% + 50 ms), bytes within their bounds; nightly, the median of three runs' p95 within its bound in `web/perf/budget.json`: content visible and LCP 150–250 ms, blocking time 50 ms, script 140,000 B and style sheets 8,000 B transferred; nightly on a throttled phone, LCP ≤ 2.5 s and blocking time ≤ 200 ms |
 | A node killed behind the load balancer: < 1% of requests fail, back to normal within 5 s | `TestNodeKilledUnderLoad`, CI job `ha` ([HA recovery targets](ha.md#recovery-targets)) | failed share < 1% of the requests in flight at the kill or begun after it (at least 500 of them); every request ending more than 5 s after the kill succeeds in under a second |
 | Database failover: writes resume within 30 s of the promotion; reads keep working while the old primary is fenced | `TestDatabaseFailover`, CI job `ha-failover` (fence and crash) | first successful write ≤ 30 s after the promotion; with a fence, no failed read |
 | Rolling upgrade: no failed request | `TestRollingUpgrade`, CI job `ha-upgrade` | 0 failed requests |
@@ -52,6 +52,7 @@ The portal's budget needs the node with the portal built in, and Docker for its 
 make perf-portal                                   # make build, then test/perf/portal.sh
 PORTAL_PERF_PROFILE=throttled test/perf/portal.sh  # the nightly phone profile
 PORTAL_PERF_REPEAT=3 test/perf/portal.sh           # as nightly: the bounds on the median of three runs' p95
+PORTAL_PERF_REPEAT=3 PORTAL_PERF_BASE_BIN=main/bin/stashyard test/perf/portal.sh  # as CI: medians compared
 PORTAL_PERF_BASE_BIN=main/bin/stashyard test/perf/portal.sh  # compared with another build, as pull requests are
 ```
 
@@ -241,7 +242,12 @@ where they cannot be confused with the runner, and pull requests are compared wi
   (`PORTAL_PERF_BASE_DIR`), so a change to the schema, a page or its marker is measured on each side as that side
   has it. Each page's loads alternate between the two builds in alternating order (main, change, change, main,
   ...), after a warm-up load of each, so whatever slows the runner for a while slows both alike and neither always
-  loads first. Then (`web/perf/compare.ts`):
+  loads first. The whole measurement runs three times on the same two nodes (`PORTAL_PERF_REPEAT=3`); the first two
+  runs only report, and the last compares the median of the three p95 values of the change with the median of
+  main's, per page and metric (`compareRuns` in `web/perf/compare.ts`); bytes are checked on the largest of the three
+  runs, so they are held to every run. Compared on a single run, noise alone failed
+  two pushes to main that their pull requests had passed on the same code (artifact LCP 360 ms against 304); a real
+  slowdown shows in every run, and so in the median. Then (`web/perf/compare.ts`, on the medians):
   - content visible and LCP fail only when the change's p95 is more than 15% plus 10 ms slower than main's (the
     10 ms keep a page that takes 5 ms from failing on noise);
   - blocking time fails only when it is more than 15% plus 50 ms over main's. It counts only the part of each long
@@ -256,7 +262,8 @@ where they cannot be confused with the runner, and pull requests are compared wi
   must be within its bound in `budget.json`, on both profiles. This is what catches a slow drift over many changes
   that each stay within the margin. The measurement runs three times on the same node (`PORTAL_PERF_REPEAT=3`),
   and the bounds are checked on the median of the three p95 values, per page and metric
-  (`medianOf` in `web/perf/compare.ts`): one run on a slow stretch of the runner no longer fails the job, two do.
+  (`combineRuns` in `web/perf/compare.ts`; bytes on the largest of the three): one run on a slow stretch of the
+  runner no longer fails the job, two do.
   The first two runs only report (their results and summaries are kept as `portal-<profile>-run1` and `-run2`);
   the third writes the summary, with the medians, and fails. Checked on a single run, a slow runner had failed
   the job with no change to the portal.
@@ -338,9 +345,9 @@ afterwards).
   summary and the `perf-results` artifact. PostgreSQL's data and the server paths' node are on a RAM disk, as on
   pull requests; the load and large-blob tests keep their blobs on the runner's disk.
 - **Nightly, real disk** (`Upload timings on a real disk (tracked)` in `nightly.yml`): see below.
-- **Portal** (`Portal performance` in `ci.yml`, about ten minutes): the [portal's budget](#portal) on the desktop
+- **Portal** (`Portal performance` in `ci.yml`, about half an hour): the [portal's budget](#portal) on the desktop
   profile, compared with the target branch built and measured on the same runner (on a push to main, the commit
-  before): times against the target's, bytes against their bounds,
+  before), three times: the medians of the times against the target's, bytes against their bounds,
   for pull requests that change portal or API code (`web/`, `internal/portal/`, `internal/api/`, `api/`), the
   queries and schema behind its pages (`internal/artifact/`, `internal/db/` with its migrations), the `Makefile`
   that builds it, or the script and its fixture (`scripts/ci-changes.sh`), and on every push to main. PostgreSQL and the node's blobs are

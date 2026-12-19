@@ -695,8 +695,10 @@ jobs:
     # 100,000-file fixture, each loaded cold 20 times in Playwright's Chromium, the p95 of each page's load time, LCP,
     # blocking time and script and style bytes. A runner's speed varies 20-40% between jobs, so the target branch
     # (the merge commit's first parent; on a push, the previous commit) is built and measured on the same runner,
-    # with its own seed and page list, page loads interleaved: a time fails only when over 15% + 10 ms slower than
-    # the target's, bytes over their bound in web/perf/budget.json; the time bounds are shown, and enforced by
+    # with its own seed and page list, page loads interleaved. The whole measurement runs three times
+    # (PORTAL_PERF_REPEAT), and the median of the three p95 values of each side is compared, so one noisy run does not
+    # fail it: a time fails only when over 15% + 10 ms (blocking time 15% + 50 ms) slower than the target's, bytes
+    # over their bound in web/perf/budget.json; the time bounds are shown, and enforced by
     # nightly.yml, which runs the bounds alone for every change, on a throttled mobile profile too
     # (web/perf/compare.ts). PostgreSQL and the nodes' blobs are on a RAM disk, as in Performance smoke. Runs for
     # changes to portal or API code (scripts/ci-changes.sh).
@@ -704,7 +706,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.portal == 'true' && !contains(needs.*.result, 'failure'))) }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -748,10 +750,12 @@ jobs:
         env:
           PORTAL_PERF_BASE_BIN: ${{ runner.temp }}/stashyard-base
           PORTAL_PERF_BASE_DIR: ${{ runner.temp }}/base
+          PORTAL_PERF_REPEAT: "3" # the median of three runs' p95 on each side is compared
           PLAYWRIGHT: >-
             docker run --rm --network host --ipc host -e CI -e STASHYARD_PERF_URL -e STASHYARD_PERF_USER
             -e STASHYARD_PERF_PASSWORD -e PORTAL_PERF_RUNS -e PORTAL_PERF_PROFILE -e PORTAL_PERF_OUT
             -e PORTAL_PERF_BASE_URL -e PORTAL_PERF_BASE_PAGES -e PORTAL_PERF_SUMMARY
+            -e PORTAL_PERF_REPEAT -e PORTAL_PERF_ROUND -e PORTAL_PERF_PREVIOUS
             -v ${{ github.workspace }}:/src -w /src/web
             mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
             npx playwright
@@ -767,8 +771,8 @@ jobs:
           name: portal-perf
           path: |
             portal-perf.txt
-            web/perf-results/portal.json
-            web/perf-results/portal-summary.md
+            web/perf-results/portal*.json
+            web/perf-results/portal-summary*.md
           if-no-files-found: ignore
 
   live:
