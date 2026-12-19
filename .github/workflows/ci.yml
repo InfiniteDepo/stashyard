@@ -17,15 +17,12 @@ concurrency:
 
 jobs:
   changes:
-    # What the change needs (scripts/ci-changes.sh, which lists the paths and why): on a pull request and on a push
-    # to main, from the files it changes (a push: against the commit before it, which for a merged pull request is
-    # main before the merge). A documentation-only change (docs/**, *.md, mkdocs.yml, llms files) skips the code jobs,
-    # and only a change to portal or API code runs "Portal performance": a push to main follows the same path rules
-    # as the pull request, so it does not repeat a same-runner comparison the pull request passed on the same code,
-    # where noise alone could fail it. Only a pull request's change to code the live tests exercise runs "Live
-    # upstreams"; on a push it never runs, as it runs nightly with the full package list (nightly.yml). A skipped job
-    # reports as skipped, which a required check accepts; the matrix jobs run with their steps skipped instead. By
-    # hand, everything runs.
+    # What the change needs (scripts/ci-changes.sh, which lists the paths and why): on a pull request, from the files
+    # it changes. A documentation-only change (docs/**, *.md, mkdocs.yml, llms files) skips the code jobs, and only a
+    # change to code the live tests exercise runs "Live upstreams", and only a change to portal or API code runs
+    # "Portal performance". A skipped job reports as skipped, which a required
+    # check accepts; the matrix jobs run with their steps skipped instead. A push to main runs every code job but not
+    # "Live upstreams", which runs nightly with the full package list (nightly.yml); by hand, everything runs.
     name: Changes
     runs-on: ubuntu-latest
     outputs:
@@ -36,8 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request's merge commit and its first parent (the base), or a push's commit and the one before it,
-          # to list what the change changes.
+          # A pull request's merge commit and its first parent (the base), to list what the pull request changes.
           fetch-depth: 2
       - name: scripts/ci-changes.sh's own tests
         run: scripts/ci-changes_test.sh
@@ -49,8 +45,7 @@ jobs:
         run: |
           case "$EVENT" in
           pull_request) out=$(scripts/ci-changes.sh HEAD^1 HEAD) ;;
-          # A push follows the pull request's path rules, but never runs "Live upstreams" (nightly runs it).
-          push) out=$(scripts/ci-changes.sh HEAD^1 HEAD | sed 's/^remote=.*/remote=false/') ;;
+          push) out=$'code=true\nremote=false\nportal=true' ;;
           *) out=$'code=true\nremote=true\nportal=true' ;;
           esac
           echo "$out" >> "$GITHUB_OUTPUT"
