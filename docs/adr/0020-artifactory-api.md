@@ -319,8 +319,10 @@ handlers called through delegation get it through the response writer. `/api/v1`
   (`PUT api/build`) is read at 16 MiB, the native build API's limit, and at most 10,000 artifacts and 10,000
   dependencies are taken, counted before any is looked up; its requests count against the search rate limit. A
   dependency that carries only a sha1 is mapped to the sha256 of a file the caller can read with that sha1 (one query,
-  scoped to the repositories the caller can read and checked by path, in the same steps whatever exists, under one
-  `aql.timeout`), so a publish learns no more than `api/search/checksum` would tell; other sha1s are left out. Quick search query strings are
+  scoped to the repositories the caller can read, each looked up on its own index entries, checked by path, under one
+  `aql.timeout`), so a publish learns no more than `api/search/checksum` would tell; other sha1s are left out. What
+  remains: blob rows are global, so a sha1 some content has costs about one index probe per readable repository more
+  than a sha1 no content has. The vcs and CI URLs are stored without credentials (and the CI URL without its query). Quick search query strings are
   at most 8 KiB, with AQL's caps (16 property comparisons) and patterns of at most 1,024 bytes and 16 wildcards. Uploads keep each repository's `maxUploadSize` and quota. Paths are taken from
   `URL.EscapedPath()` and decoded once. An unescaped `;` starts matrix parameters, and a literal `;` in a name must be
   `%3B`. An encoded `/` in a segment is refused. The decoded path must pass `artifact.ValidatePath` (no empty, `.` or

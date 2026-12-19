@@ -663,14 +663,21 @@ var byDigestSQL = `SELECT a.* FROM (SELECT DISTINCT unnest($2::bigint[]) AS id) 
 	ORDER BY a.id LIMIT $3`
 
 var bySHA1SQL = `SELECT ` + ColumnsOf("a.") + `, s.sha1 FROM unnest($1::text[]) s(sha1)
-	CROSS JOIN LATERAL (SELECT f.id FROM blobs b JOIN artifacts f ON f.blob_digest = b.digest
-		WHERE b.sha1 = s.sha1 AND f.repository_id = ANY($2) ORDER BY f.id LIMIT $3) x
+	CROSS JOIN LATERAL (SELECT f.id FROM blobs b
+		CROSS JOIN (SELECT DISTINCT unnest($2::bigint[]) AS id) r
+		CROSS JOIN LATERAL (SELECT id FROM artifacts WHERE blob_digest = b.digest AND repository_id = r.id
+			ORDER BY id + 0 LIMIT $3) f
+		WHERE b.sha1 = s.sha1 ORDER BY f.id LIMIT $3) x
 	JOIN artifacts a ON a.id = x.id
 	ORDER BY a.id`
 
 // BySHA1 returns, for each of the SHA-1s (lower-case hex), up to limit artifacts (at most 1000) whose content has
-// it, in the repositories repoIDs only, with SHA1 set; in one query, on the blobs_sha1 index and then the artifacts of
-// each content. Content whose SHA-1 is not known yet is not found.
+// it, in the repositories repoIDs only, with SHA1 set, in one query. Each SHA-1 is looked up on the blobs_sha1
+// index, then each content's files in each repository on its own, as ByDigest does, with both the digest and the
+// repository in the index condition, so files in other repositories are never read. What remains depends on what
+// is stored elsewhere: blob rows are global, so a SHA-1 some content has costs about one index probe per repository
+// in repoIDs more than a SHA-1 no content has, whether or not repoIDs hold a file with it. Content whose SHA-1 is
+// not known yet is not found.
 func (s *Store) BySHA1(ctx context.Context, sha1s []string, repoIDs []int64, limit int) ([]*Artifact, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000

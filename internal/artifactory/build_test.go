@@ -120,9 +120,25 @@ func TestWebURL(t *testing.T) {
 		"git@host:/abs/path":                    "",
 		"git@ho st:org/app":                     "",
 		"user@host/evil:org/app":                "",
+		"https://ci-token:secret@git.example.org/org/app.git": "https://git.example.org/org/app.git",
+		"http://tok@h.example.org/a":                          "http://h.example.org/a",
 	} {
 		if got := webURL(in); got != want {
 			t.Errorf("webURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCIURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://ci.example.org/runs/7":                  "https://ci.example.org/runs/7",
+		"https://u:p@ci.example.org/runs/7?token=x#frag": "https://ci.example.org/runs/7",
+		"http://ci.example.org/job/app/42/?":             "http://ci.example.org/job/app/42/",
+		"":                                               "",
+		"ftp://ci.example.org/x":                         "ftp://ci.example.org/x",
+	} {
+		if got := ciURL(in); got != want {
+			t.Errorf("ciURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

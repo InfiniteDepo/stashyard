@@ -186,7 +186,7 @@ func (h *Handler) publishBuild(w http.ResponseWriter, r *http.Request, _ string)
 // toNative maps a BuildInfo onto the native build body. Artifacts keep their Artifactory keys as repositories.
 // Dependencies with a sha1 but no sha256 are returned apart, by sha1 (lower case), for resolveSHA1.
 func toNative(bi *BuildInfo) (*nativeBuild, map[string][]nativeItem, error) {
-	nb := &nativeBuild{Name: bi.Name, Number: bi.Number, CIURL: bi.URL, Properties: bi.Properties, Close: true,
+	nb := &nativeBuild{Name: bi.Name, Number: bi.Number, CIURL: ciURL(bi.URL), Properties: bi.Properties, Close: true,
 		VCSRevision: bi.VCSRevision, VCSURL: bi.VCSURL, Artifacts: []nativeItem{}, Dependencies: []nativeItem{}}
 	for _, v := range bi.VCS {
 		if v.Revision != "" || v.URL != "" {
@@ -286,7 +286,7 @@ func (h *Handler) resolveSHA1(r *http.Request, p *auth.Principal, nb *nativeBuil
 		deps, ok := bySHA1[a.SHA1]
 		rp := readable[a.RepositoryID]
 		if !ok || rp == nil {
-			continue // found already
+			continue // an earlier file with this sha1 gave the dependencies their digest
 		}
 		allowed, err := h.allowed(ctx, p, rp, a.Path, auth.Read)
 		if err != nil {
@@ -304,8 +304,20 @@ func (h *Handler) resolveSHA1(r *http.Request, p *auth.Principal, nb *nativeBuil
 	return nil
 }
 
-// sha1Candidates is how many files with one sha1 resolveSHA1 reads at most, in the repositories the caller may read.
-const sha1Candidates = 16
+// sha1Candidates is how many files with one sha1 resolveSHA1 reads at most, in the repositories the caller may read
+// (in part: a file at a path outside a grant is read, then skipped), as a checksum deploy does.
+const sha1Candidates = maxDigestCandidates
+
+// ciURL returns a CI run's URL without credentials, query or fragment, which may carry a token. A URL that is no
+// http or https URL is returned as it is, for the build's checks to refuse.
+func ciURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return s
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
 
 // webURL returns a repository URL as an http or https URL without credentials, which is all a build records (a CI
 // checkout's remote may carry a token, https://ci-token:<token>@host/...): an scp-style or ssh://
