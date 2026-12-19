@@ -702,7 +702,9 @@ all apply as they do there. Audit entries of requests made here carry `"api": "a
   same file is deployed again; a deploy without them keeps the properties a file has (new content clears them, as
   everywhere). Keys and values are percent-decoded as the JFrog CLI encodes them: a literal `;` in a path is `%3B`,
   a literal `,` in a value is `%2C`, and an encoded `/` (`%2F`) in a path segment is refused. Matrix parameters must
-  come at the end of the path. Multi-valued properties (`key=a,b`, or a key twice) answer `400`: they come later.
+  come at the end of the path. Multi-valued properties (`key=a,b`) answer `400`: they come later. A key given twice
+  keeps its last value: `jf rt upload --build-name` in GitHub Actions repeats `vcs.revision` and `vcs.url` (the last
+  `vcs.url` ending in `.git`), so the file gets `vcs.url=https://github.com/<org>/<repo>.git`.
   Other methods answer `400` when given matrix parameters (see the warning below about `+`).
 
 - **Delete** (`DELETE`), from `generic` and `maven` local repositories. A file is deleted as on its native path:
@@ -732,7 +734,7 @@ jf rt delete files-local/app/1.0/ --quiet
 
 `jf rt upload` sends a checksum deploy first for files of 10 KiB or more, then the content when that fails;
 `--target-props` (and the CI's `vcs.*` properties `jf` adds by itself) become matrix properties; a property with
-several values is refused. `jf rt download` and `jf rt delete` find their files with [AQL](https://infinitedepo.github.io/stashyard/artifactory/#aql) first, then send a
+several values is refused, and a key sent twice keeps its last value. `jf rt download` and `jf rt delete` find their files with [AQL](https://infinitedepo.github.io/stashyard/artifactory/#aql) first, then send a
 `GET` or `DELETE` for each file. A download checks each file's SHA-1 from AQL (and skips the check for older content
 whose SHA-1 is not recorded yet), and skips a file the client already has with the same MD5 and SHA-1. `jf rt delete`
 deletes the files one by one: folders are only paths here, so nothing else remains.
@@ -950,17 +952,24 @@ jf rt build-publish app 42 --build-url "$CI_JOB_URL"
 | `name`, `number` | The build's name and number: 1-128 letters, digits and `. _ + -`, not starting with `.`, `+` or `-` (otherwise `400`). |
 | `started`, `durationMillis` | `startedAt`, and `finishedAt` (`started` plus the duration). |
 | `url` | `ciUrl`, which must be an `http` or `https` URL. |
-| `vcs[0].revision`, `vcs[0].url` (or the older `vcsRevision`, `vcsUrl`) | `vcsRevision`, `vcsUrl`. |
+| `vcs[].revision`, `vcs[].url` of the first entry with either (or the older `vcsRevision`, `vcsUrl`) | `vcsRevision`, `vcsUrl`. An SSH remote (`git@host:org/repo.git`, `ssh://git@host/org/repo.git`) is recorded as `https://host/org/repo.git`; any other URL that is not `http` or `https` is left out. |
 | `properties` | `properties`: at most 256, values up to 4,096 bytes, no control characters other than newlines and tabs. |
 | `modules[].artifacts[]` | The build's artifacts, each at `originalDeploymentRepo` (a key as anywhere under `/artifactory/`, aliases included) and `path`, pinned at its `sha256`. The caller needs deploy on each; the build then protects them from deletes, overwrites and cleanup until it is deleted. |
-| `modules[].dependencies[]` | The build's dependencies, recorded by `id` and `sha256`. `jf rt download` sends only `sha1` and `md5`: a `sha1` is mapped to the `sha256` of a file the caller can read with that sha1. A dependency with neither is left out. |
+| `modules[].dependencies[]` | The build's dependencies, recorded by `id` and `sha256`. `jf rt download` sends only `sha1` and `md5`: a `sha1` is matched to a file the caller can read with that sha1, and recorded with its `sha256`. A sha1 that matches no such file, or only content whose sha1 is not recorded yet (content stored before sha1s were kept, until the backfill reaches it), and a dependency with neither checksum, are left out. |
 | Everything else (`agent`, `buildAgent`, `issues`, module ids, types and properties, `excludedArtifacts`) | Accepted and ignored. |
+
+A build info body is at most 16 MiB (larger answers `400`), with at most 10,000 artifacts and 10,000 dependencies
+across its modules. Publishes count against the search rate limit (`artifactory.search.rate`), and the sha1 matching
+of one publish is bounded by `artifactory.aql.timeout`.
 
 The answers differ from Artifactory's in these ways:
 
 - **A build number is recorded once.** Publishing a name and number that exist answers `409`, naming who recorded
   it; Artifactory adds another run under the same number. Use a new number, or ask an administrator to delete the
-  old build. `--overwrite` does not help: it deletes through `api/build/delete`, which is not served.
+  old build. `--overwrite` does not help: it deletes through `api/build/delete`, which is not served. Two jobs of
+  one workflow run publish under the same name and number (`setup-jfrog-cli` takes the workflow name and run
+  number), and so does a re-run: the second gets `409`, which the action reports only as a warning. Give each job its
+  own `JFROG_CLI_BUILD_NAME` or `JFROG_CLI_BUILD_NUMBER` (with `${{ github.run_attempt }}` for re-runs).
 - **Artifacts need a repository and the stored content.** An artifact without `originalDeploymentRepo` answers `400`;
   one whose `sha256` is not the stored file's answers `409`. A repository the caller cannot read answers like a
   missing one (`404`, or `401` when anonymous); one they can read but not deploy to, `403`.
@@ -998,7 +1007,7 @@ such resource"}]}` today.
 | Downloads of formats other than `generic` and `maven` | Fetched from a remote's upstream | Cache-only: fetch through `/<format>/<repo>/` first |
 | Deploy and delete | Any repository type | `generic` and `maven` only; other formats use their clients |
 | Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
-| Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only |
+| Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only; a repeated key keeps its last value |
 | Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
 | AQL | Every domain; admins any query | `items` only, for every caller: the subset under [AQL](https://infinitedepo.github.io/stashyard/artifactory/#aql), bounded by `artifactory.aql` |
 | AQL `type` | Files and folders | Files only: `"type":"folder"` matches nothing, and `jf rt delete` of a folder deletes its files |

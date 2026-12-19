@@ -159,7 +159,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
-	if h.limited(w, r, strings.HasPrefix(p, "/api/search/")) {
+	// Build info publishes may search for their dependencies' contents (build.go): the search limit applies.
+	if h.limited(w, r, strings.HasPrefix(p, "/api/search/") || p == "/api/build") {
 		return
 	}
 	ep, rest, ok := lookup(p)

@@ -994,9 +994,10 @@ jobs:
 
   setup-jfrog-cli-post:
     name: setup-jfrog-cli post step (jf rt ping and the job summary)
-    # The action's post step only warns when its jf rt ping or build-info publish fails, so the setup-jfrog-cli job
-    # passes either way. This reads that job's log and fails unless both worked: the build info was deployed, the job
-    # summary, which runs only after a successful ping, was generated, and neither step's warnings are present.
+    # The action's post step only warns when its jf rt ping, Git collection or build-info publish fails, so the
+    # setup-jfrog-cli job passes either way. This reads that job's log and fails if it has the ping's, the Git
+    # collection's or the publish's failure message, or lacks "Build info successfully deployed" or the job summary
+    # (which runs only after a successful ping).
     runs-on: ubuntu-latest
     needs: [changes, setup-jfrog-cli]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && !contains(needs.*.result, 'failure'))) }}
@@ -1032,8 +1033,8 @@ jobs:
             exit 1
           fi
           grep -q 'Generating Job Summary' post.txt || { echo "the post step did not get past jf rt ping" >&2; exit 1; }
-          if grep -E 'Failed while attempting to publish the build info' post.txt; then
-            echo "the post step's jf rt build-publish failed" >&2
+          if grep -E 'Failed while attempting to (publish the build info|collect Git information)' post.txt; then
+            echo "the post step's jf rt build-add-git or build-publish failed" >&2
             exit 1
           fi
           grep -q 'Build info successfully deployed' post.txt || { echo "the post step did not publish the build info" >&2; exit 1; }

@@ -40,6 +40,22 @@ func (s *Store) Checksums(ctx context.Context, digest string) (Checksums, error)
 	return c, err
 }
 
+// DigestsBySHA1 returns the digests of the blobs with these SHA-1s (lower-case hex), each with its SHA-1, in one
+// query on the blobs_sha1 index. A blob whose SHA-1 is not known yet (BackfillChecksums) is not found.
+func (s *Store) DigestsBySHA1(ctx context.Context, sha1s []string) (map[string]string, error) {
+	rows, err := s.pool.Query(ctx, "SELECT digest, sha1 FROM blobs WHERE sha1 = ANY($1)", sha1s)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	var digest, sha1 string
+	_, err = pgx.ForEachRow(rows, []any{&digest, &sha1}, func() error {
+		out[digest] = sha1
+		return nil
+	})
+	return out, err
+}
+
 // DefaultChecksumRetry is how long a blob the backfill could not read is skipped before it is tried again, and how
 // long after a finished pass the backfill looks again.
 const DefaultChecksumRetry = 7 * 24 * time.Hour

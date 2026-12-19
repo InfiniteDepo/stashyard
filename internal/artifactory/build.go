@@ -17,16 +17,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/infinitedepo/stashyard/internal/artifact"
-	"github.com/infinitedepo/stashyard/internal/artifactory/aql"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/builds"
 	"github.com/infinitedepo/stashyard/internal/httpx"
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
-// maxBuildInfo bounds a published build info. It is larger than the native API's limit on its own build bodies,
-// since Artifactory's shape repeats each artifact's name and carries sha1 and md5 as well.
-const maxBuildInfo = 32 << 20
+// maxBuildInfo bounds a published build info: the native API's limit on its own build bodies.
+const maxBuildInfo = 16 << 20
 
 // jfrogTime is the timestamp format of Artifactory's build info (build-info-go's TimeFormat).
 const jfrogTime = "2006-01-02T15:04:05.000-0700"
@@ -131,9 +129,25 @@ func (h *Handler) publishBuild(w http.ResponseWriter, r *http.Request, _ string)
 		h.fail(w, err)
 		return
 	}
-	// Each artifact's repository and path, as the caller may see them: a hidden one answers like a missing one.
+	// Each artifact's repository and path, as the caller may see them: a hidden one answers like a missing one. Each
+	// key is resolved once.
+	type resolved struct {
+		rp  *repo.Repository
+		pad []string
+	}
+	keys := map[string]resolved{}
 	for i, it := range nb.Artifacts {
-		rp, err := h.readableAt(r, p, it.Repository, it.Path)
+		k, ok := keys[it.Repository]
+		if !ok {
+			rp, pad, err := h.resolve(r.Context(), it.Repository)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			k = resolved{rp, pad}
+			keys[it.Repository] = k
+		}
+		rp, err := h.readableResolved(r, p, it.Repository, it.Path, k.rp, k.pad)
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -178,6 +192,18 @@ func toNative(bi *BuildInfo) (*nativeBuild, map[string][]nativeItem, error) {
 			nb.VCSRevision, nb.VCSURL = v.Revision, v.URL
 			break
 		}
+	}
+	nb.VCSURL = webURL(nb.VCSURL)
+	var artifacts, deps int
+	for _, m := range bi.Modules {
+		artifacts += len(m.Artifacts)
+		deps += len(m.Dependencies)
+	}
+	if artifacts > builds.MaxArtifacts {
+		return nil, nil, badBuild("a build holds at most %d artifacts", builds.MaxArtifacts)
+	}
+	if deps > builds.MaxDependencies {
+		return nil, nil, badBuild("a build holds at most %d dependencies", builds.MaxDependencies)
 	}
 	if bi.Started != "" {
 		t, err := time.Parse(jfrogTime, bi.Started)
@@ -232,52 +258,70 @@ func toNative(bi *BuildInfo) (*nativeBuild, map[string][]nativeItem, error) {
 	return nb, bySHA1, nil
 }
 
-// sha1Batch is how many sha1s one search of resolveSHA1 looks up.
-const sha1Batch = 100
-
-// resolveSHA1 adds the dependencies of bySHA1 to nb with the sha256 of a file the caller may read whose sha1 it is,
-// through the scan the searches use (search.go), so it finds nothing the caller could not find with
-// api/search/checksum. A sha1 no such file has is left out.
+// resolveSHA1 adds the dependencies of bySHA1 to nb with the sha256 of a file the caller may read whose sha1 it is:
+// one indexed query finds the contents with those sha1s, then each content's files are read in the repositories the
+// caller may read (readableStores, firstReadable), as a checksum deploy does, so it finds nothing the caller could
+// not find with api/search/checksum. A sha1 no such file has, or one not yet known (BackfillChecksums), is left out.
+// The whole lookup runs under one deadline, artifactory.aql.timeout.
 func (h *Handler) resolveSHA1(r *http.Request, p *auth.Principal, nb *nativeBuild, bySHA1 map[string][]nativeItem) error {
-	if len(bySHA1) > builds.MaxDependencies {
-		return badBuild("a build holds at most %d dependencies", builds.MaxDependencies)
-	}
-	scope, err := h.searchScope(r, p, &aql.Query{Criteria: &aql.Node{Kind: aql.And}})
-	if err != nil {
-		return err
-	}
-	sums := slices.Sorted(maps.Keys(bySHA1))
-	timeout := cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout)
-	for batch := range slices.Chunk(sums, sha1Batch) {
-		or := &aql.Node{Kind: aql.Or}
-		for _, s := range batch {
-			or.Children = append(or.Children, leaf("actual_sha1", aql.OpEq, s))
-		}
-		q := &aql.Query{Criteria: &aql.Node{Kind: aql.And, Children: []*aql.Node{or}}}
-		var items []artifact.Item
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		err := h.opts.Services.Artifacts.ReadOnlySearch(ctx, timeout, func(st *artifact.Store) error {
-			var err error
-			// Several files may share a sha1; one is enough, but a page of a few per sha1 finds most.
-			items, _, _, err = h.scan(ctx, st, p, q, scope, 0, 4*len(batch), nil, false)
-			return err
-		})
-		expired := ctx.Err() != nil
-		cancel()
-		if errors.Is(err, artifact.ErrTooExpensive) || (err != nil && expired) {
+	ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(h.opts.AQLTimeout, defaultAQLTimeout))
+	defer cancel()
+	expired := func(err error) error {
+		if ctx.Err() != nil && r.Context().Err() == nil {
 			return errAQLTooExpensive
 		}
-		if err != nil {
-			return err
+		return err
+	}
+	digests, err := h.opts.Services.Blobs.DigestsBySHA1(ctx, slices.Sorted(maps.Keys(bySHA1)))
+	if err != nil {
+		return expired(err)
+	}
+	if len(digests) == 0 {
+		return nil
+	}
+	readable, ids, err := h.readableStores(ctx, p)
+	if err != nil {
+		return expired(err)
+	}
+	for _, digest := range slices.Sorted(maps.Keys(digests)) {
+		sha1 := digests[digest]
+		deps, ok := bySHA1[sha1]
+		if !ok {
+			continue // found under another content with the same sha1
 		}
-		for _, it := range items {
-			deps := bySHA1[it.SHA1]
-			for _, d := range deps {
-				d.Digest = it.Digest
-				nb.Dependencies = append(nb.Dependencies, d)
-			}
-			delete(bySHA1, it.SHA1) // once
+		if _, err := h.firstReadable(ctx, p, digest, readable, ids); errors.Is(err, errChecksumUnknown) {
+			continue
+		} else if err != nil {
+			return expired(err)
 		}
+		for _, d := range deps {
+			d.Digest = digest
+			nb.Dependencies = append(nb.Dependencies, d)
+		}
+		delete(bySHA1, sha1)
 	}
 	return nil
+}
+
+// webURL returns a repository URL as an http or https URL, which is all a build records: an scp-style or ssh://
+// Git remote (git@host:org/repo.git, ssh://git@host:22/org/repo.git) becomes https://host/org/repo.git, and anything
+// else that is no http or https URL is dropped.
+func webURL(s string) string {
+	if u, err := url.Parse(s); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		return s
+	}
+	host, path := "", ""
+	if u, err := url.Parse(s); err == nil && (u.Scheme == "ssh" || u.Scheme == "git+ssh") && u.Hostname() != "" {
+		host, path = u.Hostname(), strings.TrimPrefix(u.Path, "/")
+	} else if at, rest, ok := strings.Cut(s, "@"); ok && !strings.Contains(at, "/") && !strings.Contains(s, "://") {
+		host, path, _ = strings.Cut(rest, ":")
+	}
+	if host == "" || path == "" || strings.ContainsAny(host, "/?#@ ") || strings.HasPrefix(path, "/") {
+		return ""
+	}
+	out := "https://" + host + "/" + path
+	if u, err := url.Parse(out); err != nil || u.Host != host {
+		return ""
+	}
+	return out
 }

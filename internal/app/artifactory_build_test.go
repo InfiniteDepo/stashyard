@@ -123,6 +123,28 @@ func TestArtifactoryBuildPublish(t *testing.T) {
 		}
 	}
 
+	// An ssh Git remote is recorded as its https address.
+	body = strings.Replace(jfrogBuildInfo("app", "6", "files", "app/1.0/app.tar.gz", sum),
+		"https://git.example.org/app.git", "git@git.example.org:team/app.git", 1)
+	if r := put(body, w.dana, ""); r.code != http.StatusNoContent {
+		t.Fatalf("publish with an ssh remote = %d %s", r.code, r.body)
+	}
+	mustDo(t, 200, "GET", w.url+"/api/v1/builds/app/6", "", w.dana).json(t, &b)
+	if b.VCSURL != "https://git.example.org/team/app.git" {
+		t.Errorf("vcsUrl of an ssh remote = %q", b.VCSURL)
+	}
+
+	// Bounds: the body, and the number of artifacts before any is looked up.
+	big := `{"name":"app","number":"7","url":"` + strings.Repeat("x", 16<<20) + `"}`
+	if r := put(big, w.dana, ""); r.code != http.StatusBadRequest || !strings.Contains(jfrogError(t, r), "larger than") {
+		t.Errorf("a body over 16 MiB = %d %.200s", r.code, r.body)
+	}
+	many := `{"name":"app","number":"7","modules":[{"id":"m","artifacts":[` +
+		strings.TrimSuffix(strings.Repeat(`{"path":"a","originalDeploymentRepo":"no-such-repo"},`, 10_001), ",") + `]}]}`
+	if r := put(many, w.dana, ""); r.code != http.StatusBadRequest || !strings.Contains(jfrogError(t, r), "at most") {
+		t.Errorf("10,001 artifacts = %d %s", r.code, r.body)
+	}
+
 	for name, c := range map[string]struct{ body, query string }{
 		"project":    {jfrogBuildInfo("app", "5", "files", "app/1.0/app.tar.gz", sum), "?project=p1"},
 		"not JSON":   {"{", ""},

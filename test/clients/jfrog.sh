@@ -369,7 +369,7 @@ if jf rt build-publish "$BUILD" "$NUM" --server-id token >"$work/out" 2>&1; then
 	cat "$work/out" >&2
 	fail "jf rt build-publish of a number that exists succeeded"
 fi
-grep -q 409 "$work/out" || { cat "$work/out" >&2; fail "jf rt build-publish again did not answer 409"; }
+grep -q '409 Conflict' "$work/out" || { cat "$work/out" >&2; fail "jf rt build-publish again did not answer 409"; }
 jf rt delete "$REPO/build/build.bin" --server-id token --quiet >"$work/out" 2>&1 || true
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/build/build.bin")
 [ "$code" = 200 ] || fail "the build's artifact was deleted: GET answered $code"

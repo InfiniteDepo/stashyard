@@ -142,13 +142,13 @@ search combines several keys.
 | Endpoint | Behaviour in Stashyard |
 | --- | --- |
 | `GET`/`HEAD /artifactory/<repo>/<path>` | Delegates in-process to the repository's format handler for `generic` and `maven`, whose client paths are their stored paths. For other formats, serves stored files from local repositories and remote caches through `format.ServeArtifact`, with the vulnerability gate and **cache only, no upstream fetch**: a file not yet cached answers `404` with "not cached; fetch it through /<format>/<repo>/ first", and docs/artifactory.md says so. Adds `X-Checksum-Sha1`, `X-Checksum-Md5` and `X-Checksum-Sha256`, plus Range support as today. |
-| `PUT /artifactory/<repo>/<path>[;k=v...]` | `generic` and `maven` only, through their handlers, so version policy, overwrite rules, quotas, Maven metadata, hooks and audit all apply. Other formats answer `405`, saying "use the format's client". Supplied `X-Checksum-Sha1`, `-Md5`, `-Sha256` and `X-Checksum` are verified after ingest; a mismatch discards the upload and answers `400`. Matrix properties are validated before ingest and committed in the same transaction as the artifact. The answer is `201` with the deploy JSON (`repo`, `path`, `created`, `createdBy`, `downloadUri`, `mimeType`, `size` as a string, `checksums`, `originalChecksums`, `uri`). `X-Explode-Archive` answers `400`. |
+| `PUT /artifactory/<repo>/<path>[;k=v...]` | `generic` and `maven` only, through their handlers, so version policy, overwrite rules, quotas, Maven metadata, hooks and audit all apply. Other formats answer `405`, saying "use the format's client". Supplied `X-Checksum-Sha1`, `-Md5`, `-Sha256` and `X-Checksum` are verified after ingest; a mismatch discards the upload and answers `400`. Matrix properties are validated before ingest and committed in the same transaction as the artifact. A value list (`,`) answers `400`; a key given twice keeps its last value, since `jf rt upload --build-name` in GitHub Actions repeats `vcs.revision` and `vcs.url` (the last `vcs.url` with `.git`). The answer is `201` with the deploy JSON (`repo`, `path`, `created`, `createdBy`, `downloadUri`, `mimeType`, `size` as a string, `checksums`, `originalChecksums`, `uri`). `X-Explode-Archive` answers `400`. |
 | Checksum deploy (`X-Checksum-Deploy: true`) | Links an existing blob, with no body. It needs a **sha256** (`X-Checksum-Sha256`, or a 64-character `X-Checksum`). The blob must back an artifact the caller can **read**, in any repository. Otherwise the answer is `404`, the same whether the blob is missing or unreadable, and every client falls back to sending the content. Requests with only sha1 or md5 always get `404` (see Security). Implemented (step 3) as a server-side copy of the stored content through the format's handler, so every deploy check applies; the content is still stored once. |
 | `DELETE /artifactory/<repo>/<path>` | A file: `artifact.Store.Delete`, which honours legal holds and release and build pins. A folder: deletes the files under it, needing `delete` on each, up to `folderDelete.maxFiles` (10,000). Above that, nothing is deleted and the answer is `409`, saying to delete a deeper path. |
 | `GET /artifactory/api/storage/<repo>/<path>` | File info and folder info. A folder exists only as a prefix of readable files: its `created` and `lastModified` come from the oldest and newest file under it, and `children` comes from `artifact.Store.Tree`. Remote caches answer as `<remote>-cache`. |
 | `...?list[&deep=1&depth=N&listFolders=1&mdTimestamps=1&includeRootPath=1]` | Lists readable files only, with `sha1` once known. The answer is counted before it is written: above `listing.maxEntries` (100,000) it is `400`, saying to narrow the path. |
 | `GET ...?properties[=k1,k2]` | Each value as a one-element array, as Artifactory's multi-value shape needs. `404` when none of the requested keys is present, which the CLI reads as "none". |
-| `PUT ...?properties=k=v;k2=v2[&recursive=0\|1]` and `DELETE ...?properties=k1,k2` | Needs `annotate` on each path. Both `;` and `\|` are accepted as separators. A value list with more than one value answers `400` in v1, saying that multi-valued properties are not supported yet (Decisions 2). `recursive=1` on a folder applies to the readable files under it, bounded like folder delete. `recursive=0` on a folder answers `400`: there are no folder properties. |
+| `PUT ...?properties=k=v;k2=v2[&recursive=0\|1]` and `DELETE ...?properties=k1,k2` | Needs `annotate` on each path. Both `;` and `\|` are accepted as separators. A value list with more than one value, or a key given twice, answers `400` in v1 (unlike deploy's matrix parameters, where the last value of a repeated key is kept), saying that multi-valued properties are not supported yet (Decisions 2). `recursive=1` on a folder applies to the readable files under it, bounded like folder delete. `recursive=0` on a folder answers `400`: there are no folder properties. |
 | `POST /artifactory/api/search/aql` | The bounded subset described under AQL below. |
 | `GET /artifactory/api/search/artifact?name=&repos=` | A name substring, or `*` and `?` wildcards, over local repositories and remote caches. |
 | `GET /artifactory/api/search/gavc?g=&a=&v=&c=&repos=` | Maven repositories, from the purl and the Maven layout. Needs at least one of `g`, `a`, `v` and `c`. `specific` answers `400` in v1. |
@@ -163,9 +163,9 @@ search combines several keys.
 
 **Later, in the order of the PR list below, once v1 has shipped:**
 
-- `PUT /api/build` (build-info publish), mapped onto ADR 0017 builds. Its artifacts carry sha256 from the CLI's
-  upload responses. Until then the `setup-jfrog-cli` docs say to set `disable-auto-build-publish: true`. This comes
-  first: it is the most common call after upload, and the model already exists.
+- `PUT /api/build` (build-info publish), mapped onto ADR 0017 builds. **Shipped**: it records a closed build through
+  `POST /api/v1/builds`, with artifacts pinned at the sha256 of the CLI's upload responses (docs/artifactory.md,
+  "Build info"). It came first: it is the most common call after upload, and the model already existed.
 - `POST /api/security/token`, minting a short-lived `sy_` key, scoped like the caller asks and never wider than its
   owner, for `jf c add` with a password. Until then the docs show `--access-token`, and `--basic-auth-only` with `--enc-password=false` (there is no
   `api/security/encryptedPassword`).
@@ -315,7 +315,12 @@ handlers called through delegation get it through the response writer. `/api/v1`
   account fits) and, opt-in, all requests under the prefix (`rate`, off by default: one CI service account makes all
   its downloads with one key, and the node-wide limits bound every API). Over the limit, the answer is `429` with `Retry-After`. Nodes are stateless, so the cluster-wide limit is
   that times the node count; the docs say so. Password lockout still covers Basic.
-- **Bodies and paths.** The AQL body is read through `MaxBytesReader` at the query limit. Quick search query strings are
+- **Bodies and paths.** The AQL body is read through `MaxBytesReader` at the query limit. A build info body
+  (`PUT api/build`) is read at 16 MiB, the native build API's limit, and at most 10,000 artifacts and 10,000
+  dependencies are taken, counted before any is looked up; its requests count against the search rate limit. A
+  dependency that carries only a sha1 is mapped to the sha256 of a file the caller can read with that sha1 (one
+  indexed lookup of the sha1s, then the files of each content in the readable repositories, under one
+  `aql.timeout`), so a publish learns no more than `api/search/checksum` would tell; other sha1s are left out. Quick search query strings are
   at most 8 KiB, with AQL's caps (16 property comparisons) and patterns of at most 1,024 bytes and 16 wildcards. Uploads keep each repository's `maxUploadSize` and quota. Paths are taken from
   `URL.EscapedPath()` and decoded once. An unescaped `;` starts matrix parameters, and a literal `;` in a name must be
   `%3B`. An encoded `/` in a segment is refused. The decoded path must pass `artifact.ValidatePath` (no empty, `.` or
@@ -406,8 +411,8 @@ Multi-valued properties are **not** in 0021. They would change the `artifact_pro
   - `delete`, of files and of folders;
   - a read-only key refused;
   - a hidden repository behaving as missing.
-- **`setup-jfrog-cli`.** A workflow in this repository runs the action against a service-container Stashyard with
-  `disable-auto-build-publish: true`.
+- **`setup-jfrog-cli`.** A workflow in this repository runs the action against a service-container Stashyard, and
+  checks from the job's log that its post step published the build info.
 - **Gradle and Maven plugins.** A smoke test in `test/live` runs `artifactoryPublish` with the Gradle plugin (from
   the Gradle Plugin Portal) and `mvn deploy` with the Maven plugin (from Maven Central), against `generic` and
   `maven` repositories. Exact plugin versions are pinned and their checksums verified.
@@ -450,8 +455,8 @@ grows it.
 ## Consequences
 
 - JFrog CLI pipelines, `setup-jfrog-cli` workflows and curl scripts move by changing the URL and the key. The JFrog
-  plugins for Jenkins, Azure DevOps and others come with the CLI. Gradle and Maven plugin users deploy unchanged, but
-  build info waits for the first later PR.
+  plugins for Jenkins, Azure DevOps and others come with the CLI. Gradle and Maven plugin users deploy unchanged; the
+  CLI and `setup-jfrog-cli` publish build info, which the plugins' build info is not yet tested against.
 - A second error shape and a second visibility rule (hidden equals missing) exist, under one prefix. Both are
   isolated in one writer and one adapter, and the leak matrix pins them.
 - Every upload now computes sha1 and md5 as well, which costs some CPU. A one-off backfill reads the store once.

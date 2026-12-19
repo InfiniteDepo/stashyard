@@ -102,6 +102,13 @@ func (h *Handler) readableAt(r *http.Request, p *auth.Principal, key, path strin
 	if err != nil {
 		return nil, err
 	}
+	return h.readableResolved(r, p, key, path, rp, pad)
+}
+
+// readableResolved is readableAt for a key resolve already looked up (rp and pad are its results), so a caller
+// checking many paths of one key resolves it once.
+func (h *Handler) readableResolved(r *http.Request, p *auth.Principal, key, path string, rp *repo.Repository,
+	pad []string) (*repo.Repository, error) {
 	target := rp
 	if target == nil {
 		target = &repo.Repository{Name: key}

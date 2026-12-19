@@ -4,9 +4,12 @@ package artifactory
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/builds"
 )
 
 func TestToNative(t *testing.T) {
@@ -55,6 +58,63 @@ func TestToNative(t *testing.T) {
 		}
 		if _, _, err := toNative(&bi); err == nil {
 			t.Errorf("%s: no error", body)
+		}
+	}
+}
+
+// TestToNativeBounds: more artifacts or dependencies than a build holds are refused before any of them is looked up;
+// dependencies with a sha256 and those with a sha1 only count together.
+func TestToNativeBounds(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	module := func(arts, withSHA256, withSHA1 int) string {
+		var a, d []string
+		for i := range arts {
+			a = append(a, fmt.Sprintf(`{"path":"f%d","originalDeploymentRepo":"r","sha256":%q}`, i, sha))
+		}
+		for i := range withSHA256 {
+			d = append(d, fmt.Sprintf(`{"id":"d%d","sha256":%q}`, i, sha))
+		}
+		for i := range withSHA1 {
+			d = append(d, fmt.Sprintf(`{"id":"s%d","sha1":%q}`, i, strings.Repeat("cd", 20)))
+		}
+		return `{"id":"m","artifacts":[` + strings.Join(a, ",") + `],"dependencies":[` + strings.Join(d, ",") + `]}`
+	}
+	for _, c := range []struct {
+		modules []string
+		ok      bool
+	}{
+		{[]string{module(builds.MaxArtifacts, 0, 0)}, true},
+		{[]string{module(builds.MaxArtifacts/2, 0, 0), module(builds.MaxArtifacts/2+1, 0, 0)}, false},
+		{[]string{module(1, builds.MaxDependencies/2, builds.MaxDependencies/2)}, true},
+		{[]string{module(1, builds.MaxDependencies/2, 0), module(0, 0, builds.MaxDependencies/2+1)}, false},
+	} {
+		var bi BuildInfo
+		if err := json.Unmarshal([]byte(`{"name":"a","number":"1","modules":[`+strings.Join(c.modules, ",")+`]}`), &bi); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := toNative(&bi); (err == nil) != c.ok {
+			t.Errorf("%d modules: err = %v, want ok %v", len(c.modules), err, c.ok)
+		}
+	}
+}
+
+func TestWebURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://git.example.org/org/app.git":   "https://git.example.org/org/app.git",
+		"http://git.example.org/app":            "http://git.example.org/app",
+		"git@github.com:org/app.git":            "https://github.com/org/app.git",
+		"ssh://git@gitlab.example.org:2222/a/b": "https://gitlab.example.org/a/b",
+		"git+ssh://git@host.example.org/a.git":  "https://host.example.org/a.git",
+		"":                                      "",
+		"/srv/git/app.git":                      "",
+		"file:///srv/git/app.git":               "",
+		"git@host:":                             "",
+		"git@host:/abs/path":                    "",
+		"git@ho st:org/app":                     "",
+		"user@host/evil:org/app":                "",
+	} {
+		if got := webURL(in); got != want {
+			t.Errorf("webURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

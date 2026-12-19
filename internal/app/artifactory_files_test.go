@@ -423,15 +423,19 @@ func TestArtifactoryMatrixProperties(t *testing.T) {
 	if got := props("p/a.txt"); !maps.Equal(got, map[string]string{"qa": "passed"}) {
 		t.Errorf("after a deploy without parameters = %v", got)
 	}
-	// Refused before anything is stored: several values, a key twice, an invalid key, too many, parameters not at
-	// the end, and parameters on other methods.
+	// A key twice keeps its last value, as jf rt upload --build-name repeats vcs.url in GitHub Actions.
+	mustDo(t, 201, "PUT", w.url+"/artifactory/files/p/twice.txt;vcs.url=https%3A%2F%2Fg.example.org%2Fr;vcs.url=https%3A%2F%2Fg.example.org%2Fr.git", "t", w.dana)
+	if got := props("p/twice.txt"); !maps.Equal(got, map[string]string{"vcs.url": "https://g.example.org/r.git"}) {
+		t.Errorf("a key twice = %v", got)
+	}
+	// Refused before anything is stored: several values, an invalid key, too many, parameters not at the end, and
+	// parameters on other methods.
 	many := ""
 	for i := range 65 {
 		many += fmt.Sprintf(";k%d=v", i)
 	}
 	for _, c := range []struct{ method, path, want string }{
 		{"PUT", "p/m.txt;tags=a,b", "multi-valued"},
-		{"PUT", "p/m.txt;tags=a;tags=b", "multi-valued"},
 		{"PUT", "p/m.txt;bad%20key=x", "invalid property"},
 		{"PUT", "p/m.txt" + many, "at most 64"},
 		{"PUT", "p;x=1/m.txt", "must come at the end"},
