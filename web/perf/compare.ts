@@ -121,6 +121,25 @@ export function medianOf(runs: Sample[]): Sample {
   ) as Sample;
 }
 
+/** What a repeated measurement's runs are checked on: the median of their p95 times (medianOf), so one noisy run
+ * does not decide, but the largest of their bytes, so bytes are held to every run as a single run was. */
+export function combineRuns(runs: Sample[]): Sample {
+  const combined = medianOf(runs);
+  for (const m of sizes) {
+    const values = runs.map((r) => r[m]);
+    combined[m] = values.length > 0 && values.every(Number.isFinite) ? Math.max(...values) : NaN;
+  }
+  return combined;
+}
+
+/** Compares repeated runs of the same-runner comparison (PORTAL_PERF_REPEAT with a target branch): the median of the
+ * change's p95 times over every run against the median of main's, per page and metric, with compare's margins, and
+ * the largest bytes of any run against their bounds (combineRuns). One run on a noisy stretch of the runner no longer decides the result; a real slowdown shows in every run
+ * and so in the median. */
+export function compareRuns(page: string, base: Sample[], pr: Sample[], bounds: Bounds): Finding[] {
+  return compare(page, combineRuns(base), combineRuns(pr), bounds);
+}
+
 /** Which pages to measure on each side, by name: in both (compared), only in the change (new), only in main
  * (removed, reported). */
 export function plan<P extends { name: string }>(

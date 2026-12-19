@@ -31,10 +31,11 @@
 #                       measured with its own web/perf/pages.json, so a change to the schema, a page or a marker
 #                       is measured on each side as that side has it (default: this checkout's)
 #   PORTAL_PERF_SUMMARY where the Markdown summary goes (default web/perf-results/portal-summary.md)
-#   PORTAL_PERF_REPEAT  runs of the whole measurement on the same node (default 1; 3 nightly). Without
-#                       PORTAL_PERF_BASE_BIN only: each run but the last records to PORTAL_PERF_OUT and
-#                       PORTAL_PERF_SUMMARY with -run<N> before the extension and reports only; the last checks
-#                       the bounds on the median of every run's p95, per page and metric (web/perf/compare.ts)
+#   PORTAL_PERF_REPEAT  runs of the whole measurement on the same nodes (default 1; 3 in CI and nightly): each
+#                       run but the last records to PORTAL_PERF_OUT and PORTAL_PERF_SUMMARY with -run<N> before
+#                       the extension and reports only; the last checks the median of every run's p95, per page
+#                       and metric (web/perf/compare.ts): with PORTAL_PERF_BASE_BIN, the change's median against
+#                       the target branch's (each run measures both, interleaved), without it against the bounds
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -56,10 +57,6 @@ fi
 repeat=${PORTAL_PERF_REPEAT:-1}
 if ! [[ $repeat =~ ^[1-9][0-9]*$ ]]; then
 	echo "PORTAL_PERF_REPEAT must be a positive integer, not $repeat" >&2
-	exit 1
-fi
-if [ -n "$base_bin" ] && [ "$repeat" != 1 ]; then
-	echo "PORTAL_PERF_REPEAT is for the bounds alone (nightly), not with PORTAL_PERF_BASE_BIN" >&2
 	exit 1
 fi
 
