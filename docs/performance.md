@@ -244,7 +244,8 @@ where they cannot be confused with the runner, and pull requests are compared wi
   ...), after a warm-up load of each, so whatever slows the runner for a while slows both alike and neither always
   loads first. The whole measurement runs three times on the same two nodes (`PORTAL_PERF_REPEAT=3`); the first two
   runs only report, and the last compares the median of the three p95 values of the change with the median of
-  main's, per page and metric (`compareRuns` in `web/perf/compare.ts`). Compared on a single run, noise alone failed
+  main's, per page and metric (`compareRuns` in `web/perf/compare.ts`); bytes are checked on the largest of the three
+  runs, so they are held to every run. Compared on a single run, noise alone failed
   two pushes to main that their pull requests had passed on the same code (artifact LCP 360 ms against 304); a real
   slowdown shows in every run, and so in the median. Then (`web/perf/compare.ts`, on the medians):
   - content visible and LCP fail only when the change's p95 is more than 15% plus 10 ms slower than main's (the
@@ -261,7 +262,8 @@ where they cannot be confused with the runner, and pull requests are compared wi
   must be within its bound in `budget.json`, on both profiles. This is what catches a slow drift over many changes
   that each stay within the margin. The measurement runs three times on the same node (`PORTAL_PERF_REPEAT=3`),
   and the bounds are checked on the median of the three p95 values, per page and metric
-  (`medianOf` in `web/perf/compare.ts`): one run on a slow stretch of the runner no longer fails the job, two do.
+  (`combineRuns` in `web/perf/compare.ts`; bytes on the largest of the three): one run on a slow stretch of the
+  runner no longer fails the job, two do.
   The first two runs only report (their results and summaries are kept as `portal-<profile>-run1` and `-run2`);
   the third writes the summary, with the medians, and fails. Checked on a single run, a slow runner had failed
   the job with no change to the portal.

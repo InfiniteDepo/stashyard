@@ -27,7 +27,7 @@ import {
   compareNew,
   compareRuns,
   failed,
-  medianOf,
+  combineRuns,
   metrics,
   plan,
   table,
@@ -51,7 +51,7 @@ const profile = (process.env.PORTAL_PERF_PROFILE ?? "desktop") as Profile;
 const out = process.env.PORTAL_PERF_OUT ?? "perf-results/portal.json";
 /** The measurement is repeated PORTAL_PERF_REPEAT times (3 in CI and nightly), one Playwright run per round
  * (test/perf/portal.sh), and this is round PORTAL_PERF_ROUND. Earlier rounds measure, record and report; the last
- * checks the median of every round's p95 (compare.ts, medianOf): against the bounds alone (nightly), or, with main
+ * checks the median of every round's p95 times and the largest of its bytes (compare.ts, combineRuns): against the bounds alone (nightly), or, with main
  * measured alongside, the change's median against main's (compareRuns). It reads the earlier rounds' results files
  * from PORTAL_PERF_PREVIOUS (colon-separated). */
 const repeat = Number(process.env.PORTAL_PERF_REPEAT ?? "1");
@@ -226,7 +226,7 @@ interface Measured {
  * worker (and so loses what is in memory) after a failed test, and every page is measured whatever another's
  * result. test/perf/portal.sh removes the file before a run. The pull request's values are at the top of each
  * page, main's under "main"; in the last round of a repeated run, every round's p95 ("rounds") and their median
- * ("medianOfRounds"), which are checked, on each side. */
+ * ("medianOfRounds": the median times and the largest bytes), which are checked, on each side. */
 function record(
   name: string,
   result: Measured & {
@@ -331,7 +331,7 @@ for (const spec of pages) {
         : [own];
     const rounds = roundsOf("pr", pr.p95);
     const mainRounds = main ? roundsOf("main", main.p95) : [];
-    const checked = medianOf(rounds);
+    const checked = combineRuns(rounds);
     const findings = main
       ? compareRuns(spec.name, mainRounds, rounds, bounds)
       : mainUrl
@@ -342,7 +342,7 @@ for (const spec of pages) {
       ...pr,
       main: main && {
         ...main,
-        ...(repeated ? { rounds: mainRounds, medianOfRounds: medianOf(mainRounds) } : {}),
+        ...(repeated ? { rounds: mainRounds, medianOfRounds: combineRuns(mainRounds) } : {}),
       },
       findings,
       ...(repeated ? { rounds, medianOfRounds: checked } : {}),
@@ -351,7 +351,9 @@ for (const spec of pages) {
     console.log(row(spec.name, "pr", pr.p95));
     if (repeated) {
       if (main)
-        console.log(`median of ${mainRounds.length} runs: ` + row(spec.name, "main", medianOf(mainRounds)));
+        console.log(
+          `median of ${mainRounds.length} runs: ` + row(spec.name, "main", combineRuns(mainRounds)),
+        );
       console.log(`median of ${rounds.length} runs: ` + row(spec.name, "pr", checked));
     }
     if (mainUrl && !main) console.log(`portal ${spec.name}: new, not in main: no baseline`);

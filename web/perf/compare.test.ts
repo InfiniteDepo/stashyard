@@ -5,6 +5,7 @@ import {
   check,
   compare,
   compareNew,
+  combineRuns,
   compareRuns,
   failed,
   medianOf,
@@ -266,7 +267,15 @@ describe("compareRuns (the same-runner comparison, repeated)", () => {
     ]);
   });
 
-  it("checks the bytes of the median against their bound, and fails a side with no runs", () => {
+  it("checks the largest bytes of any run, not the median", () => {
+    expect(failing([at(100)], [at(100), { ...at(100), js: 150000 }, at(100)])).toEqual(["js: over budget"]);
+    expect(combineRuns([at(100), { ...at(90), css: 9000 }, at(110)])).toMatchObject({
+      visible: 100,
+      css: 9000,
+    });
+  });
+
+  it("checks the bytes against their bound, and fails a side with no runs", () => {
     expect(failing([at(100)], [{ ...at(100), js: 150000 }])).toEqual(["js: over budget"]);
     expect(failing([], [at(100)])).toContain("visible: not measured");
   });
