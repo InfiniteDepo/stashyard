@@ -5,6 +5,7 @@ import {
   check,
   compare,
   compareNew,
+  compareRuns,
   failed,
   medianOf,
   plan,
@@ -222,5 +223,51 @@ describe("medianOf (the nightly run's repeats)", () => {
     expect(m.lcp).toBeNaN();
     expect(check("tree", m, bounds).find((f) => f.metric === "lcp")?.verdict).toBe("not measured");
     expect(medianOf([]).visible).toBeNaN();
+  });
+});
+
+describe("compareRuns (the same-runner comparison, repeated)", () => {
+  const at = (visible: number, lcp = visible, tbt = 0): Sample => ({
+    visible,
+    lcp,
+    tbt,
+    js: 126000,
+    css: 6400,
+  });
+  const failing = (main: Sample[], pr: Sample[]) =>
+    compareRuns("artifact", main, pr, bounds)
+      .filter(failed)
+      .map((f) => `${f.metric}: ${f.verdict}`);
+
+  it("passes when one noisy run alone would fail", () => {
+    // As seen on main: LCP 18% slower in one run (200 allows 240), on a change that did not touch the portal.
+    const main = [at(200, 200), at(198, 199), at(201, 202)];
+    const pr = [at(200, 245), at(199, 201), at(202, 203)];
+    expect(
+      compare("artifact", at(200, 200), at(200, 245), bounds)
+        .filter(failed)
+        .map((f) => f.metric),
+    ).toEqual(["lcp"]);
+    expect(failing(main, pr)).toEqual([]);
+  });
+
+  it("fails a slowdown that shows in most runs", () => {
+    const main = [at(100), at(102), at(98)];
+    const pr = [at(130), at(132), at(101)];
+    expect(failing(main, pr)).toEqual(["visible: slower than main", "lcp: slower than main"]);
+  });
+
+  it("compares the medians with the usual margins", () => {
+    // main's median 100 allows 125; blocking time: main's median 8 allows 59.2.
+    expect(failing([at(100, 100, 8)], [at(125, 125, 59)])).toEqual([]);
+    expect(failing([at(100, 100, 8)], [at(126, 100, 60)])).toEqual([
+      "visible: slower than main",
+      "tbt: slower than main",
+    ]);
+  });
+
+  it("checks the bytes of the median against their bound, and fails a side with no runs", () => {
+    expect(failing([at(100)], [{ ...at(100), js: 150000 }])).toEqual(["js: over budget"]);
+    expect(failing([], [at(100)])).toContain("visible: not measured");
   });
 });

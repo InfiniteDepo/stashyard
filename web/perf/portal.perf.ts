@@ -12,8 +12,9 @@
 // With PORTAL_PERF_BASE_URL (pull requests and pushes to main in CI), a node of the target branch is measured too,
 // on the same runner, its loads interleaved with the change's in alternating order. The change's p95 times fail
 // only when slower than main's beyond the margin, its bytes over their bound; the time bounds are reported
-// (perf/compare.ts). Without it (nightly), each p95, times included, is checked against its bound: on the median of
-// PORTAL_PERF_REPEAT runs' p95 values when the run is repeated (test/perf/portal.sh).
+// (perf/compare.ts). Without it (nightly), each p95, times included, is checked against its bound. Either way, when
+// the run is repeated (PORTAL_PERF_REPEAT, test/perf/portal.sh), the last run checks the median of every run's p95:
+// the change's median against main's, or against the bounds.
 //
 // A bound comes from measurements with its headroom stated (budget.json, docs/performance.md); a page without a
 // bound is measured and reported only. Bounds are never loosened to pass: a page over its bound is a regression
@@ -23,8 +24,8 @@ import { dirname, join } from "node:path";
 import { test, expect, type Browser, type BrowserContext } from "@playwright/test";
 import {
   check,
-  compare,
   compareNew,
+  compareRuns,
   failed,
   medianOf,
   metrics,
@@ -48,18 +49,17 @@ if (!Number.isInteger(runs) || runs < 1)
   throw new Error(`PORTAL_PERF_RUNS must be a positive integer, not ${process.env.PORTAL_PERF_RUNS}`);
 const profile = (process.env.PORTAL_PERF_PROFILE ?? "desktop") as Profile;
 const out = process.env.PORTAL_PERF_OUT ?? "perf-results/portal.json";
-/** The nightly run repeats the measurement PORTAL_PERF_REPEAT times, one Playwright run per round
+/** The measurement is repeated PORTAL_PERF_REPEAT times (3 in CI and nightly), one Playwright run per round
  * (test/perf/portal.sh), and this is round PORTAL_PERF_ROUND. Earlier rounds measure, record and report; the last
- * checks the bounds on the median of every round's p95 (compare.ts, medianOf), reading the earlier rounds' results
- * files from PORTAL_PERF_PREVIOUS (colon-separated). */
+ * checks the median of every round's p95 (compare.ts, medianOf): against the bounds alone (nightly), or, with main
+ * measured alongside, the change's median against main's (compareRuns). It reads the earlier rounds' results files
+ * from PORTAL_PERF_PREVIOUS (colon-separated). */
 const repeat = Number(process.env.PORTAL_PERF_REPEAT ?? "1");
 const round = Number(process.env.PORTAL_PERF_ROUND ?? String(repeat));
 if (!Number.isInteger(repeat) || repeat < 1 || !Number.isInteger(round) || round < 1 || round > repeat)
   throw new Error(
     `PORTAL_PERF_ROUND ${process.env.PORTAL_PERF_ROUND} of PORTAL_PERF_REPEAT ${process.env.PORTAL_PERF_REPEAT}`,
   );
-if (mainUrl && repeat > 1)
-  throw new Error("PORTAL_PERF_REPEAT is for the bounds alone (nightly), not a comparison with main");
 const lastRound = round === repeat;
 const previous = (process.env.PORTAL_PERF_PREVIOUS ?? "").split(":").filter(Boolean);
 
@@ -226,10 +226,15 @@ interface Measured {
  * worker (and so loses what is in memory) after a failed test, and every page is measured whatever another's
  * result. test/perf/portal.sh removes the file before a run. The pull request's values are at the top of each
  * page, main's under "main"; in the last round of a repeated run, every round's p95 ("rounds") and their median
- * ("medianOfRounds"), which the bounds are checked on. */
+ * ("medianOfRounds"), which are checked, on each side. */
 function record(
   name: string,
-  result: Measured & { main?: Measured; findings: Finding[]; rounds?: Sample[]; medianOfRounds?: Sample },
+  result: Measured & {
+    main?: Measured & { rounds?: Sample[]; medianOfRounds?: Sample };
+    findings: Finding[];
+    rounds?: Sample[];
+    medianOfRounds?: Sample;
+  },
 ) {
   mkdirSync(dirname(out), { recursive: true });
   let file = { profile, runs, compared: !!mainUrl, budget, pages: {} as Record<string, typeof result> };
@@ -249,11 +254,16 @@ function summarize(samples: Sample[]): Measured {
   return { p95: p95s, median, samples };
 }
 
-/** A page's p95 values in an earlier round's results file; none if that round did not measure the page. */
-function previousP95(file: string, name: string): Sample | undefined {
+/** A page's p95 values in an earlier round's results file, the change's or main's; none if that round did not
+ * measure the page on that side. */
+function previousP95(file: string, name: string, side: Target["name"] = "pr"): Sample | undefined {
   if (!existsSync(file)) return undefined;
-  return (JSON.parse(readFileSync(file, "utf8")) as { pages: Record<string, { p95?: Sample }> }).pages[name]
-    ?.p95;
+  const page = (
+    JSON.parse(readFileSync(file, "utf8")) as {
+      pages: Record<string, { p95?: Sample; main?: { p95?: Sample } }>;
+    }
+  ).pages[name];
+  return side === "main" ? page?.main?.p95 : page?.p95;
 }
 
 const states = new Map<string, string>();
@@ -280,13 +290,15 @@ test.afterAll(() => {
   if (!existsSync(out)) return;
   const file = JSON.parse(readFileSync(out, "utf8")) as { pages: Record<string, { findings: Finding[] }> };
   const findings = pages.flatMap((p) => file.pages[p.name]?.findings ?? []);
-  const title = mainUrl
+  const what = mainUrl
     ? `Portal performance (${profile}): this pull request against main, on the same runner`
-    : repeat === 1
-      ? `Portal performance (${profile})`
+    : `Portal performance (${profile})`;
+  const title =
+    repeat === 1
+      ? what
       : lastRound
-        ? `Portal performance (${profile}): median of ${repeat} runs' p95`
-        : `Portal performance (${profile}): run ${round} of ${repeat}, reported only`;
+        ? `${what}: median of ${repeat} runs' p95`
+        : `${what}: run ${round} of ${repeat}, reported only`;
   const removed = planned.removed.map((p) => p.name);
   writeFileSync(summaryOut, `### ${title}\n\n${table(findings, undefined, removed)}`);
 });
@@ -312,21 +324,36 @@ for (const spec of pages) {
     const pr = summarize(samples.pr);
     const main = mainSpec ? summarize(samples.main) : undefined;
     const bounds = budget.pages[spec.name] ?? {};
-    // Repeated (nightly), the last round checks the median of every round's p95, earlier rounds their own.
-    const rounds =
+    // Repeated, the last round checks the median of every round's p95 on each side; earlier rounds report their own.
+    const roundsOf = (side: Target["name"], own: Sample) =>
       repeat > 1 && lastRound
-        ? [...previous.flatMap((f) => previousP95(f, spec.name) ?? []), pr.p95]
-        : undefined;
-    const checked = rounds ? medianOf(rounds) : pr.p95;
+        ? [...previous.flatMap((f) => previousP95(f, spec.name, side) ?? []), own]
+        : [own];
+    const rounds = roundsOf("pr", pr.p95);
+    const mainRounds = main ? roundsOf("main", main.p95) : [];
+    const checked = medianOf(rounds);
     const findings = main
-      ? compare(spec.name, main.p95, pr.p95, bounds)
+      ? compareRuns(spec.name, mainRounds, rounds, bounds)
       : mainUrl
-        ? compareNew(spec.name, pr.p95, bounds)
+        ? compareNew(spec.name, checked, bounds)
         : check(spec.name, checked, bounds);
-    record(spec.name, { ...pr, main, findings, rounds, medianOfRounds: rounds ? checked : undefined });
+    const repeated = rounds.length > 1;
+    record(spec.name, {
+      ...pr,
+      main: main && {
+        ...main,
+        ...(repeated ? { rounds: mainRounds, medianOfRounds: medianOf(mainRounds) } : {}),
+      },
+      findings,
+      ...(repeated ? { rounds, medianOfRounds: checked } : {}),
+    });
     if (main) console.log(row(spec.name, "main", main.p95));
     console.log(row(spec.name, "pr", pr.p95));
-    if (rounds) console.log(`median of ${rounds.length} runs: ` + row(spec.name, "pr", checked));
+    if (repeated) {
+      if (main)
+        console.log(`median of ${mainRounds.length} runs: ` + row(spec.name, "main", medianOf(mainRounds)));
+      console.log(`median of ${rounds.length} runs: ` + row(spec.name, "pr", checked));
+    }
     if (mainUrl && !main) console.log(`portal ${spec.name}: new, not in main: no baseline`);
     const over = findings.filter(failed).map((f) => {
       const vs = Number.isFinite(f.base) ? ` (main ${Math.round(f.base)})` : "";

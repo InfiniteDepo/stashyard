@@ -121,6 +121,14 @@ export function medianOf(runs: Sample[]): Sample {
   ) as Sample;
 }
 
+/** Compares repeated runs of the same-runner comparison (PORTAL_PERF_REPEAT with a target branch): the median of the
+ * change's p95 values over every run against the median of main's, per page and metric, with compare's margins and
+ * bounds. One run on a noisy stretch of the runner no longer decides the result; a real slowdown shows in every run
+ * and so in the median. */
+export function compareRuns(page: string, base: Sample[], pr: Sample[], bounds: Bounds): Finding[] {
+  return compare(page, medianOf(base), medianOf(pr), bounds);
+}
+
 /** Which pages to measure on each side, by name: in both (compared), only in the change (new), only in main
  * (removed, reported). */
 export function plan<P extends { name: string }>(
