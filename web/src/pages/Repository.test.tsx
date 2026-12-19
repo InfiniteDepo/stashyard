@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionContext } from "../auth";
 import type { Me, Repository } from "../types";
+import { navigate } from "../router";
 import { RepositoryPage } from "./Repository";
 import { RepositoryForm } from "./RepositoryForm";
 
@@ -232,5 +233,92 @@ describe("Repository browse tab", () => {
     expect(await screen.findByRole("link", { name: "Add webhook" })).toBeInTheDocument();
     const calls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
     expect(calls.some((u) => u.includes("/tree"))).toBe(false);
+  });
+});
+
+describe("Repository browse tab, moving between repositories and folders", () => {
+  type Answer = (r: Response) => void;
+  /** Every request waits until the test answers it, by URL. */
+  function pending() {
+    const waiting = new Map<string, Answer>();
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (input) =>
+        new Promise<Response>((resolve) => {
+          waiting.set(String(input), resolve);
+        }),
+    );
+    return async (url: string, body: unknown, status = 200) => {
+      await vi.waitFor(() => expect(waiting.has(url)).toBe(true));
+      const answer = waiting.get(url) as Answer;
+      waiting.delete(url);
+      await act(async () => answer(new Response(JSON.stringify(body), { status })));
+    };
+  }
+  const file = (name: string) => ({
+    name,
+    folder: false,
+    artifacts: 1,
+    size: 3,
+    updatedAt: "2026-12-01T12:00:00Z",
+  });
+  const browse = (name: string) => (
+    <SessionContext.Provider value={{ me, refresh: () => {}, signOut: async () => {} }}>
+      <RepositoryPage name={name} tab="browse" />
+    </SessionContext.Provider>
+  );
+
+  afterEach(() => window.history.pushState({}, "", "/"));
+
+  it.each([
+    ["listing", 200, { path: "", entries: [file("b.bin")] }],
+    ["listing error", 500, { error: "B's listing failed" }],
+  ])("shows B's %s only under B, when it answers before B's repository", async (_, status, body) => {
+    window.history.pushState({}, "", "/ui/repositories/a");
+    const answer = pending();
+    const { rerender } = render(browse("a"));
+    await answer("/api/v1/repositories/a", repo("a"));
+    await answer("/api/v1/repositories/a/tree", { path: "", entries: [file("a.bin")] });
+    expect(await screen.findByRole("link", { name: "a.bin" })).toBeInTheDocument();
+
+    window.history.pushState({}, "", "/ui/repositories/b");
+    rerender(browse("b"));
+    await answer("/api/v1/repositories/b/tree", body, status);
+    // Still A's page: neither B's rows nor B's error under it, and not A's rows either once B is asked for.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^a\b/);
+    expect(screen.queryByRole("link", { name: "b.bin" })).toBeNull();
+    expect(screen.queryByText("B's listing failed")).toBeNull();
+
+    await answer("/api/v1/repositories/b", repo("b"));
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^b\b/);
+    if (status === 200) {
+      expect(await screen.findByRole("link", { name: "b.bin" })).toHaveAttribute(
+        "href",
+        "/ui/repositories/b/artifact?path=b.bin",
+      );
+    } else {
+      expect(await screen.findByText("B's listing failed")).toBeInTheDocument();
+    }
+  });
+
+  it("does not show the previous folder's rows, with links built from the new folder's path", async () => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    window.history.pushState({}, "", "/ui/repositories/a?path=x%2F");
+    const answer = pending();
+    render(browse("a"));
+    await answer("/api/v1/repositories/a", repo("a"));
+    await answer("/api/v1/repositories/a/tree?path=x%2F", { path: "x/", entries: [file("one.bin")] });
+    expect(await screen.findByRole("link", { name: "one.bin" })).toHaveAttribute(
+      "href",
+      "/ui/repositories/a/artifact?path=x%2Fone.bin",
+    );
+
+    act(() => navigate("/repositories/a?path=y%2F"));
+    // y/ has not answered: x/'s rows are not shown as if they were in y/.
+    expect(screen.queryByRole("link", { name: "one.bin" })).toBeNull();
+    await answer("/api/v1/repositories/a/tree?path=y%2F", { path: "y/", entries: [file("two.bin")] });
+    expect(await screen.findByRole("link", { name: "two.bin" })).toHaveAttribute(
+      "href",
+      "/ui/repositories/a/artifact?path=y%2Ftwo.bin",
+    );
   });
 });

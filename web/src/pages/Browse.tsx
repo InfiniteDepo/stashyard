@@ -17,8 +17,21 @@ export function crumbs(path: string): { name: string; path: string }[] {
 export interface TreeList {
   /** The repository the listing is of. */
   name: string;
+  /** The folder it is of: ?path= as asked for (the answer's own path is normalized, "a" becoming "a/"). */
+  path: string;
   entries: TreeEntry[];
   truncated?: boolean;
+}
+
+/** A listing that failed, with the repository and folder it was of, like a TreeList. */
+export class TreeError extends Error {
+  constructor(
+    cause: unknown,
+    readonly repository: string,
+    readonly path: string,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
 }
 
 /** The folder listing at ?path=, while browse is true. RepositoryPage asks for it alongside the repository rather
@@ -31,9 +44,10 @@ export function useTree(name: string, browse: boolean): Async<TreeList | undefin
   return useAsync(
     () =>
       browse
-        ? api
-            .get<Omit<TreeList, "name">>(apiPath`/repositories/${name}/tree` + qs({ path }))
-            .then((list) => ({ ...list, name }))
+        ? api.get<Omit<TreeList, "name" | "path">>(apiPath`/repositories/${name}/tree` + qs({ path })).then(
+            (list) => ({ ...list, name, path }),
+            (e: unknown) => Promise.reject(new TreeError(e, name, path)),
+          )
         : Promise.resolve(undefined),
     [name, path, browse],
     { transition: true },
@@ -43,8 +57,15 @@ export function useTree(name: string, browse: boolean): Async<TreeList | undefin
 export function Browse({ rp, tree: all }: { rp: Repository; tree: Async<TreeList | undefined> }) {
   const { query } = useLocation();
   const path = query.get("path") ?? "";
-  // Another repository's listing, while this one's loads, is not shown.
-  const tree = { ...all, data: all.data?.name === rp.name ? all.data : undefined };
+  // Another repository's or folder's listing (or its error), while this one's loads, is not shown: its rows would
+  // be under the wrong heading, with links built from this folder's path.
+  const ours = (repository: string, folder: string) => repository === rp.name && folder === path;
+  const tree = {
+    ...all,
+    data: all.data && ours(all.data.name, all.data.path) ? all.data : undefined,
+    error:
+      all.error instanceof TreeError && ours(all.error.repository, all.error.path) ? all.error : undefined,
+  };
   const base = `/repositories/${rp.name}`;
   if (rp.kind === "virtual") {
     return (
