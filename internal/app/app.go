@@ -516,7 +516,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			ListingMax: cfg.Artifactory.Listing.MaxEntries, ListingTimeout: cfg.Artifactory.Listing.Timeout, AQLMaxQuery: cfg.Artifactory.AQL.MaxQueryLength,
 			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout,
 			RatePerSecond: cfg.Artifactory.Rate.PerSecond, RateBurst: cfg.Artifactory.Rate.Burst,
-			SearchRatePerSecond: cfg.Artifactory.Search.Rate.PerSecond, SearchRateBurst: cfg.Artifactory.Search.Rate.Burst})
+			SearchRatePerSecond: cfg.Artifactory.Search.Rate.PerSecond, SearchRateBurst: cfg.Artifactory.Search.Rate.Burst,
+			Builds: a.Server.Mux()})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}

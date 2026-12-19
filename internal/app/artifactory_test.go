@@ -73,7 +73,7 @@ func TestArtifactoryGateOff(t *testing.T) {
 		{"GET", "/api/repositories/libs"}, {"POST", "/api/search/aql"}, {"GET", "/api/storage/libs/a.txt"},
 		{"GET", "/libs/a.txt"}, {"PUT", "/libs/b.txt"}, {"DELETE", "/libs/a.txt"}, {"GET", "/api/system/usage"},
 		{"GET", "/api/storage/libs?list&deep=1"}, {"PUT", "/api/storage/libs/a.txt?properties=k=v"},
-		{"DELETE", "/api/storage/libs/a.txt?properties=k"},
+		{"DELETE", "/api/storage/libs/a.txt?properties=k"}, {"PUT", "/api/build"},
 	} {
 		for _, hdr := range []map[string]string{nil, admin, {"X-JFrog-Art-Api": token}} {
 			body := strings.NewReader("")

@@ -85,6 +85,9 @@ curl -sf -X POST https://registry.example.org/api/v1/builds -H "Authorization: B
 For a pipeline with several stages, record the build open in the first, `stashyard build add app 142 -artifact
 dev:...` in the others, and `stashyard build close app 142` at the end.
 
+Pipelines that use the JFrog CLI can keep `jf rt build-publish` (and `setup-jfrog-cli`'s automatic publish): with
+the [Artifactory-compatible API](../artifactory.md#build-info) on, it records the same closed build.
+
 ## Promote a build
 
 ```sh

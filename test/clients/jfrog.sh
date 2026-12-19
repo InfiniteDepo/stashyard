@@ -15,6 +15,10 @@
 # has; that a read-only key cannot delete; and that a repository the user may not read searches like one that does
 # not exist.
 #
+# jf rt build-publish (api/build) records the build info of an upload and a download with --build-name as a closed
+# Stashyard build: the artifact pinned at its sha256, the download as a dependency; publishing the number again fails,
+# and the pinned artifact cannot be deleted.
+#
 # The pins are the sha256 that releases.jfrog.io publishes for each binary, e.g.
 #   curl -s https://releases.jfrog.io/artifactory/api/storage/jfrog-cli/v2-jf/<v>/jfrog-cli-linux-amd64/jf
 #
@@ -345,4 +349,28 @@ code=$(jf rt curl --server-id token -s -o /dev/null -w '%{http_code}' -XDELETE "
 [ "$code" = 204 ] || fail "jf rt curl DELETE user/ answered $code"
 code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/user/small.bin")
 [ "$code" = 404 ] || fail "GET user/small.bin after the delete answered $code"
+echo "== jf rt build-publish"
+BUILD=jf-build NUM=$(date +%s)
+head -c 4096 /dev/urandom >"$work/files/build.bin"
+jf rt upload "$work/files/build.bin" "$REPO/build/build.bin" --server-id token --flat --build-name "$BUILD" \
+	--build-number "$NUM" >"$work/out" || { cat "$work/out" >&2; fail "jf rt upload --build-name"; }
+upload "$work/files/small.bin" build/dep.bin
+jf rt download "$REPO/build/dep.bin" "$work/bdl/" --flat --server-id token --build-name "$BUILD" \
+	--build-number "$NUM" >"$work/out" || { cat "$work/out" >&2; fail "jf rt download --build-name"; }
+jf rt build-publish "$BUILD" "$NUM" --server-id token --build-url "https://ci.example.org/runs/$NUM" >"$work/out" 2>&1 ||
+	{ cat "$work/out" >&2; fail "jf rt build-publish"; }
+build=$(curl -fsS -H "Authorization: Bearer $KEY" "$API/api/v1/builds/$BUILD/$NUM") || fail "GET the published build"
+printf '%s' "$build" | jq -e --arg r "$REPO" --arg a "sha256:$(sha "$work/files/build.bin")" \
+	--arg d "sha256:$(sha "$work/files/small.bin")" --arg u "https://ci.example.org/runs/$NUM" '.closed and
+	.ciUrl == $u and .startedAt != null and
+	.artifacts == [{"repository": $r, "path": "build/build.bin", "digest": $a, "size": 4096}] and
+	.dependencies == [{"path": "dep.bin", "digest": $d}]' >/dev/null || fail "the published build: $build"
+if jf rt build-publish "$BUILD" "$NUM" --server-id token >"$work/out" 2>&1; then
+	cat "$work/out" >&2
+	fail "jf rt build-publish of a number that exists succeeded"
+fi
+grep -q 409 "$work/out" || { cat "$work/out" >&2; fail "jf rt build-publish again did not answer 409"; }
+jf rt delete "$REPO/build/build.bin" --server-id token --quiet >"$work/out" 2>&1 || true
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/artifactory/$REPO/build/build.bin")
+[ "$code" = 200 ] || fail "the build's artifact was deleted: GET answered $code"
 echo "jfrog: ok"

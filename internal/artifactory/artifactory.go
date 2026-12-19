@@ -14,7 +14,8 @@
 //     (content.go);
 //   - the storage API (api/storage/...) gives file and folder info, listings and properties (storage.go);
 //   - AQL (api/search/aql) searches files (search.go, internal/artifactory/aql), and so do the quick searches
-//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan.
+//     (api/search/artifact, gavc, prop and checksum; quick.go), through the same scan;
+//   - build info (PUT api/build) is recorded as a Stashyard build through the native API (build.go).
 package artifactory
 
 import (
@@ -67,6 +68,9 @@ type Options struct {
 	// (artifactory.search.rate); zero takes the default.
 	RatePerSecond, RateBurst             int
 	SearchRatePerSecond, SearchRateBurst int
+	// Builds serves the native POST /api/v1/builds (the server's mux): PUT api/build records build info through it.
+	// Nil, api/build answers 404.
+	Builds http.Handler
 }
 
 // Handler serves the API.
@@ -134,6 +138,7 @@ var routes = map[string]endpoint{
 	"/api/storage/": {[]string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
 		(*Handler).storage},
 	"/api/search/aql":      {[]string{http.MethodPost}, (*Handler).aqlSearch},
+	"/api/build":           {[]string{http.MethodPut}, (*Handler).publishBuild},
 	"/api/search/artifact": {[]string{http.MethodGet, http.MethodHead}, (*Handler).artifactSearch},
 	"/api/search/gavc":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).gavcSearch},
 	"/api/search/prop":     {[]string{http.MethodGet, http.MethodHead}, (*Handler).propSearch},
