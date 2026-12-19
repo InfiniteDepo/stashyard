@@ -21,6 +21,19 @@ export function date(s: string | undefined | null): string {
   return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+const steps: [number, Intl.RelativeTimeFormatUnit][] = [
+  [60, "second"],
+  [3600, "minute"],
+  [86400, "hour"],
+  [86400 * 30, "day"],
+  [86400 * 365, "month"],
+  [Infinity, "year"],
+];
+
+// One formatter for every call: building one is far slower than using it, and a folder listing formats a
+// thousand dates at once.
+let rtf: Intl.RelativeTimeFormat | undefined;
+
 /** "3 days ago", "in 2 hours". */
 export function relative(s: string | undefined | null, now = Date.now()): string {
   if (!s) return "never";
@@ -28,15 +41,7 @@ export function relative(s: string | undefined | null, now = Date.now()): string
   if (Number.isNaN(t)) return "–";
   const diff = (t - now) / 1000;
   const abs = Math.abs(diff);
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-  const steps: [number, Intl.RelativeTimeFormatUnit][] = [
-    [60, "second"],
-    [3600, "minute"],
-    [86400, "hour"],
-    [86400 * 30, "day"],
-    [86400 * 365, "month"],
-    [Infinity, "year"],
-  ];
+  rtf ??= new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
   let unit: Intl.RelativeTimeFormatUnit = "second";
   let div = 1;
   for (const [limit, u] of steps) {
