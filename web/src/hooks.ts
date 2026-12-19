@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 
 export interface Async<T> {
   data?: T;
@@ -9,14 +9,24 @@ export interface Async<T> {
 }
 
 /** Runs an API call when deps change and tracks its result. Stale responses are dropped; the previous result stays
- * visible until the new one arrives. */
-export function useAsync<T>(fn: () => Promise<T>, deps: readonly unknown[]): Async<T> {
+ * visible until the new one arrives. With transition, a result is rendered as a transition (React's
+ * startTransition): in short slices that let the browser paint the rest of the page in between, for a result that
+ * takes long to render, such as a folder of a thousand files. */
+export function useAsync<T>(
+  fn: () => Promise<T>,
+  deps: readonly unknown[],
+  opts?: { transition?: boolean },
+): Async<T> {
   const [state, setState] = useState<{ data?: T; error?: Error }>({});
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
     fn().then(
-      (data) => live && setState({ data }),
+      (data) => {
+        if (!live) return;
+        if (opts?.transition) startTransition(() => setState({ data }));
+        else setState({ data });
+      },
       (error: Error) => live && setState({ error }),
     );
     return () => {

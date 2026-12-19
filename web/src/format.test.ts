@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bytes, list, plural, purlScopes, relative, severityRank } from "./format";
 
 describe("format", () => {
@@ -14,6 +14,18 @@ describe("format", () => {
     const now = Date.parse("2026-12-01T12:00:00Z");
     expect(relative("2026-11-28T12:00:00Z", now)).toBe("3 days ago");
     expect(relative(undefined, now)).toBe("never");
+    expect(relative("2026-12-01T14:00:00Z", now)).toBe("in 2 hours");
+    expect(relative("2026-12-01T11:59:30Z", now)).toBe("30 seconds ago");
+    expect(relative("not a date", now)).toBe("–");
+  });
+  it("builds the relative time formatter once, however many dates it formats", () => {
+    const spy = vi.spyOn(Intl, "RelativeTimeFormat");
+    try {
+      for (let i = 0; i < 100; i++) relative("2026-11-28T12:00:00Z");
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
   it("splits lists", () => {
     expect(list(" a, b\n\nc ,")).toEqual(["a", "b", "c"]);

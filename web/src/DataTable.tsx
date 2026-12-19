@@ -130,6 +130,8 @@ export function DataTable<T>({
     [c.num && "num", c.mono && "mono", c.wrap && "path", c.optional && "col-optional"]
       .filter(Boolean)
       .join(" ") || undefined;
+  // Once per column, not once per cell: a folder listing has a thousand rows.
+  const colClass = cols.map(cls);
 
   return (
     <>
@@ -160,11 +162,16 @@ export function DataTable<T>({
             <caption className="visually-hidden">{caption}</caption>
             <thead>
               <tr>
-                {cols.map((c) => {
+                {cols.map((c, i) => {
                   const active = sort?.key === c.key && !!c.sort;
                   const label = c.hideHeader ? <span className="visually-hidden">{c.header}</span> : c.header;
                   return (
-                    <th key={c.key} scope="col" className={cls(c)} aria-sort={active ? sort?.dir : undefined}>
+                    <th
+                      key={c.key}
+                      scope="col"
+                      className={colClass[i]}
+                      aria-sort={active ? sort?.dir : undefined}
+                    >
                       {c.sort && !loading ? (
                         <button type="button" className="sort" onClick={() => toggle(c.key)}>
                           {label}
@@ -186,8 +193,8 @@ export function DataTable<T>({
               {loading
                 ? Array.from({ length: skeletonRows }, (_, i) => (
                     <tr key={i} className="skeleton-row" aria-hidden="true">
-                      {cols.map((c) => (
-                        <td key={c.key} className={cls(c)}>
+                      {cols.map((c, i) => (
+                        <td key={c.key} className={colClass[i]}>
                           <span className="skeleton" />
                         </td>
                       ))}
@@ -195,8 +202,8 @@ export function DataTable<T>({
                   ))
                 : shown?.map((row) => (
                     <tr key={rowKey(row)}>
-                      {cols.map((c) => (
-                        <td key={c.key} className={cls(c)}>
+                      {cols.map((c, i) => (
+                        <td key={c.key} className={colClass[i]}>
                           {c.cell(row)}
                         </td>
                       ))}

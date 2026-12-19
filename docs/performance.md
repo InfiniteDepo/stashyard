@@ -310,6 +310,24 @@ is reported but not bounded. Before the node compressed the portal's files the s
 and LCP was 2.8–3.0 s on this profile: over the target. The node now sends the script and style sheets gzipped
 (made once at startup, `internal/portal`) to every client that accepts gzip.
 
+**The tree page** was the slowest, its p95 at 251 ms against its bound of 250 in the nightly run of 19 December
+2026. A trace of its 1,000-row folder showed three costs, each fixed where it arose:
+
+- `relative()` (`web/src/format.ts`) built a new `Intl.RelativeTimeFormat` for every date, a thousand per folder:
+  the most expensive script function on the page. It now builds one and keeps it.
+- The folder listing was asked for only after the repository had answered. `RepositoryPage` now asks for both at
+  once (`useTree` in `web/src/pages/Browse.tsx`).
+- The thousand rows rendered in one long task, and the heading and sidebar were painted only with them (LCP after
+  content visible). They now render as a React transition (`useAsync`'s `transition`), in slices with paints in
+  between; DataTable also works out each column's class once rather than once per cell.
+
+Measured on the developer machine, main against the change interleaved (the tree page, p95 of 25 loads, with
+Chromium's CPU slowed 2x to stand in for a runner's): content visible 189 to 167 ms (median 172 to 143), LCP 200 to
+128 ms; with the CPU 3x slower, content visible 283 to 223 ms, LCP 272 to 180 ms and blocking time 21 to 3 ms.
+`test/perf/portal.sh` against main on the same machine, unthrottled (median of three runs' p95): content visible
+111 to 104 ms and LCP 120 to 80 ms; limited to 4 CPUs, 112 to 110 ms and 116 to 108 ms. No other page changed beyond
+noise. The bounds are unchanged.
+
 **A page that fails** fails the job: look at the job summary's table, the page's `portal p95` lines and its loads
 in `portal.json` (the `portal-perf` artifact in CI; main's under `main`). A regression is fixed; a bound is not raised to pass. A change that makes a page
 heavier on purpose (a new dependency, more on the page) measures again as above, and changes the bound with the

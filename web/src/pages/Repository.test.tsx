@@ -185,3 +185,52 @@ describe("Repository overwrite rules", () => {
     });
   });
 });
+
+describe("Repository browse tab", () => {
+  it("asks for the folder listing alongside the repository, not after it", async () => {
+    window.history.pushState({}, "", "/ui/repositories/libs?path=a%2F");
+    let answer: (r: Response) => void = () => {};
+    const requested: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      requested.push(url);
+      if (url === "/api/v1/repositories/libs")
+        return new Promise<Response>((resolve) => {
+          answer = resolve;
+        });
+      if (url === "/api/v1/repositories/libs/tree?path=a%2F")
+        return json({
+          path: "a/",
+          entries: [
+            { name: "x.bin", folder: false, artifacts: 1, size: 3, updatedAt: "2026-12-01T12:00:00Z" },
+          ],
+        });
+      return json({ error: "not found" }, 404);
+    });
+    try {
+      render(
+        <SessionContext.Provider value={{ me, refresh: () => {}, signOut: async () => {} }}>
+          <RepositoryPage name="libs" tab="browse" />
+        </SessionContext.Provider>,
+      );
+      // The repository has not answered yet, and its folder listing is already asked for.
+      await vi.waitFor(() => expect(requested).toContain("/api/v1/repositories/libs/tree?path=a%2F"));
+      await act(async () => answer(new Response(JSON.stringify(repo("libs")), { status: 200 })));
+      expect(await screen.findByRole("link", { name: "x.bin" })).toHaveAttribute(
+        "href",
+        "/ui/repositories/libs/artifact?path=a%2Fx.bin",
+      );
+      expect(requested.filter((u) => u.includes("/tree"))).toHaveLength(1);
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
+  it("asks for no folder listing on other tabs", async () => {
+    serve({ libs: true });
+    render(page("libs"));
+    expect(await screen.findByRole("link", { name: "Add webhook" })).toBeInTheDocument();
+    const calls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
+    expect(calls.some((u) => u.includes("/tree"))).toBe(false);
+  });
+});

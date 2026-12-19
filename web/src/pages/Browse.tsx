@@ -4,7 +4,7 @@ import { apiPath, api, qs } from "../api";
 import { Notice } from "../components";
 import { DataTable } from "../DataTable";
 import { bytes, plural, relative } from "../format";
-import { useAsync } from "../hooks";
+import { useAsync, type Async } from "../hooks";
 import { Link, useLocation } from "../router";
 import type { Repository, TreeEntry } from "../types";
 
@@ -14,16 +14,37 @@ export function crumbs(path: string): { name: string; path: string }[] {
   return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join("/") + "/" }));
 }
 
-export function Browse({ rp }: { rp: Repository }) {
+export interface TreeList {
+  /** The repository the listing is of. */
+  name: string;
+  entries: TreeEntry[];
+  truncated?: boolean;
+}
+
+/** The folder listing at ?path=, while browse is true. RepositoryPage asks for it alongside the repository rather
+ * than after it: on a large folder the two requests one after the other were a visible part of the page's time. Its
+ * rows render as a transition, so the page around them paints first and the thousand rows do not hold the main
+ * thread in one long task. */
+export function useTree(name: string, browse: boolean): Async<TreeList | undefined> {
   const { query } = useLocation();
   const path = query.get("path") ?? "";
-  const tree = useAsync(
+  return useAsync(
     () =>
-      api.get<{ entries: TreeEntry[]; truncated?: boolean }>(
-        apiPath`/repositories/${rp.name}/tree` + qs({ path }),
-      ),
-    [rp.name, path],
+      browse
+        ? api
+            .get<Omit<TreeList, "name">>(apiPath`/repositories/${name}/tree` + qs({ path }))
+            .then((list) => ({ ...list, name }))
+        : Promise.resolve(undefined),
+    [name, path, browse],
+    { transition: true },
   );
+}
+
+export function Browse({ rp, tree: all }: { rp: Repository; tree: Async<TreeList | undefined> }) {
+  const { query } = useLocation();
+  const path = query.get("path") ?? "";
+  // Another repository's listing, while this one's loads, is not shown.
+  const tree = { ...all, data: all.data?.name === rp.name ? all.data : undefined };
   const base = `/repositories/${rp.name}`;
   if (rp.kind === "virtual") {
     return (

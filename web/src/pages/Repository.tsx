@@ -4,10 +4,10 @@ import { apiPath, api } from "../api";
 import { useSession } from "../auth";
 import { FormatChip, KindChip } from "../chips";
 import { Await, Loading, Notice, Page, Tabs, confirmed } from "../components";
-import { useAction, useAsync, useTitle } from "../hooks";
+import { useAction, useAsync, useTitle, type Async } from "../hooks";
 import { navigate } from "../router";
 import type { Repository } from "../types";
-import { Browse } from "./Browse";
+import { Browse, useTree, type TreeList } from "./Browse";
 import { CleanupTab } from "./Cleanup";
 import { ExportsTab } from "./Exports";
 import { RepositoryForm } from "./RepositoryForm";
@@ -19,11 +19,26 @@ import { WebhooksPanel } from "./Webhooks";
 
 export function RepositoryPage({ name, tab }: { name: string; tab: string }) {
   const state = useAsync(() => api.get<Repository>(apiPath`/repositories/${name}`), [name]);
+  const tree = useTree(name, tab === "browse");
   useTitle(name);
-  return <Await state={state}>{(rp) => <RepositoryView rp={rp} tab={tab} reload={state.reload} />}</Await>;
+  return (
+    <Await state={state}>
+      {(rp) => <RepositoryView rp={rp} tab={tab} reload={state.reload} tree={tree} />}
+    </Await>
+  );
 }
 
-function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; reload: () => void }) {
+function RepositoryView({
+  rp,
+  tab,
+  reload,
+  tree,
+}: {
+  rp: Repository;
+  tab: string;
+  reload: () => void;
+  tree: Async<TreeList | undefined>;
+}) {
   const { me } = useSession();
   // Webhooks are for those who may manage the repository: admins, and whoever the list answers for (no endpoint
   // tells a non-admin what they may do). The answer names its repository, so B never shows A's while it loads.
@@ -64,7 +79,7 @@ function RepositoryView({ rp, tab, reload }: { rp: Repository; tab: string; relo
   let body;
   switch (tab) {
     case "browse":
-      body = <Browse rp={rp} />;
+      body = <Browse rp={rp} tree={tree} />;
       break;
     case "setup":
       body = <SetMeUp rp={rp} />;
