@@ -158,6 +158,69 @@ target named `default-builds` already exists, the upgrade stops with an error sa
 rename that target (`stashyard admin permissions`), then start the new release again. Anonymous
 callers can no longer read builds, even when all of a build's artifacts are in repositories with anonymous read.
 
+## Build retention
+
+Builds never expire on their own, and the artifacts they produced stay protected from
+[cleanup](../cleanup.md) until the build is deleted. **Build retention** deletes old builds by global rules on
+build names, like a repository's cleanup policy deletes old artifacts
+([ADR 0022](../adr/0022-build-permissions-and-retention.md)). It is the `buildRetention`
+[setting](../configuration.md#settings-changed-at-run-time), which only administrators can see and change, with the
+API or [config as code](../config-as-code.md); there is none until one is saved:
+
+```yaml
+settings:
+  buildRetention:
+    schedule: {every: 24h, at: "03:00"}  # UTC; the default is daily at 02:00
+    rules:                               # the first rule matching a build's name decides; no match keeps it
+      - builds: ["release-*"]
+        action: keep
+      - name: nightlies                  # optional; names the rule in the preview, audit log and trash
+        builds: ["nightly-*", "app-*"]   # build names or patterns, as in permission targets
+        olderThan: 30d                   # finished this long ago (recorded, if still open)
+        keepLatest: 10                   # never the 10 most recently recorded builds of each name
+        exclude:
+          promotionStatus: [released]    # its latest promotion to any target has one of these statuses
+          properties: {retain: "true"}   # it carries one of these properties with this value
+          open: true                     # the default: open builds are kept
+        deleteArtifacts: false
+```
+
+```sh
+curl -X PUT -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings/buildRetention \
+  -d '{"rules":[{"builds":["nightly-*"],"keepLatest":10,"deleteArtifacts":true}]}'
+```
+
+A rule's `action` is `delete` (the default) or `keep`. A delete rule deletes the builds that meet every criterion it
+sets, and must set `olderThan` or `keepLatest`, so no rule deletes every build of a name; a keep rule takes no
+criteria. An exclusion keeps a build the rule selected.
+
+**Artifacts.** Deleting a build lifts its protection of its artifacts. With `deleteArtifacts: false` (the default),
+each repository's own [cleanup policy](../cleanup.md) decides about them later. With `deleteArtifacts: true`, the
+run also moves each artifact the build produced to its repository's [trash](../cleanup.md#preview-run-restore),
+for the repository's trash retention (14 days by default, even where the repository's trash is off), unless it is
+still pinned by another build or a virtual repository release (`pinned`), is under legal hold (`legalHold`), is
+under a `keep` rule of its repository's cleanup policy, or a `keep` default (`keepRule`), or is in a replica
+(`replica`). Restore and the trash purge work as for cleanup.
+
+**Preview.** `GET /api/v1/build-retention/preview` shows what the next run would delete: the builds with the rule
+and reason for each, the builds excluded or kept by reason, and the artifacts it would move to the trash or keep.
+`POST` the same path with a draft setting in the body to preview it without saving it.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/build-retention/preview \
+  -d '{"rules":[{"builds":["**"],"olderThan":"90d"}]}'
+```
+
+**Runs.** A run deletes the builds as planned, each only if it is unchanged since planning (not closed, added to or
+promoted meanwhile; such a build is skipped until the next run), then their artifacts as above. It runs as the
+system, not limited by anyone's build permissions. Each deleted build is audited as `build.delete` and each
+artifact as `artifact.cleanup` (its rule reads `buildRetention: <rule>`), with the actor `system:build-retention`,
+and the run as `buildRetention.run`. Runs are scheduled like [cleanup's](../cleanup.md#scheduling-and-clusters):
+by the same dispatcher, paused with it by `cleanup.enabled: false`, one at a time across the cluster, and a run
+missed by more than a period is skipped. `GET /api/v1/build-retention/runs` lists recent runs: the builds deleted,
+the artifacts trashed, and those skipped because they changed meanwhile. Run history is kept for 90 days, like
+cleanup's.
+
 ## Limits
 
 A build holds up to 10,000 artifacts and 10,000 dependencies; a request body may be 16 MiB. A listing request reads

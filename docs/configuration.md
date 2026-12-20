@@ -1240,13 +1240,15 @@ is `429` with `Retry-After`. The limit across the cluster is the node count time
 
 ## Settings changed at run time
 
-Two settings can also be changed while the server runs, by an admin in the portal (**System** for the API key
-policy, **Security** for the vulnerability policy), with the API or with [config as code](config-as-code.md):
+Three settings can also be changed while the server runs, by an admin with the API or with
+[config as code](config-as-code.md), and the first two in the portal (**System** for the API key policy,
+**Security** for the vulnerability policy):
 
 | Setting | Configuration | API key |
 |---|---|---|
 | Global vulnerability policy | `vulnerabilities.policy` | `vulnerabilityPolicy` |
 | API key policy (`maxLifetime`, `defaultLifetime`, `allowNonExpiring`; `ssoInactivityLimit` stays configuration-only) | `auth.tokens` | `tokenPolicy` |
+| [Build retention](how-to/builds.md#build-retention) | none: no retention until one is saved | `buildRetention` |
 
 ```sh
 curl -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/system/settings

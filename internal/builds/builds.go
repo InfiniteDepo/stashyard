@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -510,6 +511,44 @@ func (s *Store) Delete(ctx context.Context, name, number string, expect []Pin) e
 		}
 		return deleteBuild(ctx, tx, id)
 	})
+}
+
+// DeleteUnchanged deletes want, a build as listed, if it is unchanged: still open or closed as it was, with the
+// same promotion statuses, properties and artifacts (expect). also runs in the same transaction after the delete,
+// to record it. deleted is false if the build changed or is gone.
+func (s *Store) DeleteUnchanged(ctx context.Context, want *Build, expect []Pin, also func(pgx.Tx) error) (deleted bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var one int
+		err := tx.QueryRow(ctx, "SELECT 1 FROM builds WHERE id = $1 FOR UPDATE", want.ID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Read the locked build afresh.
+		cur, err := scanBuild(tx.QueryRow(ctx, "SELECT "+buildColumns+" FROM builds b WHERE b.id = $1", want.ID))
+		if err != nil {
+			return err
+		}
+		items, err := lockedItems(ctx, tx, want.ID)
+		if err != nil {
+			return err
+		}
+		if cur.Closed != want.Closed || !maps.Equal(cur.Statuses, want.Statuses) ||
+			!maps.Equal(cur.Properties, want.Properties) || !sameItems(items, expect) {
+			return nil
+		}
+		if err := deleteBuild(ctx, tx, want.ID); err != nil {
+			return err
+		}
+		deleted = true
+		if also != nil {
+			return also(tx)
+		}
+		return nil
+	})
+	return deleted && err == nil, err
 }
 
 // lockedItems returns the artifacts of build id, whose row tx has locked, by repository and path.

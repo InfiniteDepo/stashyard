@@ -415,9 +415,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			a.Audit.Record(ctx, audit.Entry{Actor: actor, Action: action, Target: target, Success: true, Details: details})
 		}}
 
+	buildStore := builds.NewStore(pool, a.Artifacts)
 	a.Cleanup = cleanup.New(pool, a.Repos, cleanup.Options{Audit: a.Audit, Kick: a.Queue.Kick, Logger: log,
-		Hook: changeHooks})
+		Hook: changeHooks, Builds: buildStore, BuildRetention: a.Settings.BuildRetention})
 	a.Queue.Register(cleanup.RunJobKind, a.Cleanup.RunJob)
+	a.Queue.Register(cleanup.BuildRunJobKind, a.Cleanup.RunBuildsJob)
 	a.Queue.Register(cleanup.DispatchJobKind, func(ctx context.Context, _ jobs.Job) error { return a.Cleanup.Dispatch(ctx) })
 	a.Queue.Register(cleanup.PurgeJobKind, func(ctx context.Context, _ jobs.Job) error {
 		_, err := a.Cleanup.PurgeExpired(ctx)
@@ -481,7 +483,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 	api.Register(a.Server.Mux(), api.Deps{
 		Pool: pool, Repos: a.Repos, Artifacts: a.Artifacts, Auth: a.Auth, IAM: a.IAM, Audit: a.Audit, SSO: sign,
 		CI: sso.NewCIExchange(a.IAM, nil), Vuln: a.Vuln, Cleanup: a.Cleanup, Exports: a.Exports,
-		Webhooks: a.Webhooks, Replication: a.Replication, Releases: releases, Builds: builds.NewStore(pool, a.Artifacts), Tokens: a.Settings.TokenPolicy,
+		Webhooks: a.Webhooks, Replication: a.Replication, Releases: releases, Builds: buildStore, Tokens: a.Settings.TokenPolicy,
 		Settings: a.Settings, Kick: a.Queue.Kick,
 		NodeID: cfg.Node.ID, Log: log,
 		Apply: func(ctx context.Context, doc []byte, actor string) (any, error) {

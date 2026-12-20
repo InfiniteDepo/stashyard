@@ -18,6 +18,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/blob"
+	"github.com/infinitedepo/stashyard/internal/builds"
 	"github.com/infinitedepo/stashyard/internal/db"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/jobs"
@@ -94,6 +95,9 @@ type Service struct {
 	kick  func()
 	now   func() time.Time
 	hook  artifact.Hook
+	// builds and retention are for build retention (builds.go).
+	builds    *builds.Store
+	retention func() *repo.BuildRetention
 }
 
 // Options configures a Service.
@@ -106,6 +110,9 @@ type Options struct {
 	Now func() time.Time
 	// Hook sees the deletions and restores, as the artifact store's hook sees uploads and deletions (exports).
 	Hook artifact.Hook
+	// Builds and BuildRetention, the current setting (nil for none), enable build retention (ADR 0022).
+	Builds         *builds.Store
+	BuildRetention func() *repo.BuildRetention
 }
 
 // New returns a Service.
@@ -119,8 +126,11 @@ func New(pool *pgxpool.Pool, repos *repo.Store, opts Options) *Service {
 	if opts.Kick == nil {
 		opts.Kick = func() {}
 	}
+	if opts.BuildRetention == nil {
+		opts.BuildRetention = func() *repo.BuildRetention { return nil }
+	}
 	return &Service{pool: pool, repos: repos, audit: opts.Audit, log: opts.Logger, kick: opts.Kick, now: opts.Now,
-		hook: opts.Hook}
+		hook: opts.Hook, builds: opts.Builds, retention: opts.BuildRetention}
 }
 
 // load reads the artifacts of the repository, ordered by id: every one, or those at paths if it is not nil.
@@ -535,30 +545,15 @@ func (s *Service) Dispatch(ctx context.Context) error {
 			continue
 		}
 		enabled = append(enabled, rp.ID)
-		spec, next := rp.Cleanup.Schedule.Spec(), rp.Cleanup.Schedule.Next(now)
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			// First sight, or a changed schedule: plan the next occurrence without running now.
-			if _, err := tx.Exec(ctx, `INSERT INTO cleanup_schedules (repository_id, spec, next_run_at) VALUES ($1, $2, $3)
-				ON CONFLICT (repository_id) DO UPDATE SET spec = excluded.spec, next_run_at = excluded.next_run_at
-				WHERE cleanup_schedules.spec <> excluded.spec`, rp.ID, spec, next); err != nil {
-				return err
-			}
-			var due time.Time
-			if err := tx.QueryRow(ctx, "SELECT next_run_at FROM cleanup_schedules WHERE repository_id = $1 FOR UPDATE",
-				rp.ID).Scan(&due); err != nil {
-				return err
-			}
-			if due.After(now) {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, "UPDATE cleanup_schedules SET next_run_at = $2 WHERE repository_id = $1",
-				rp.ID, next); err != nil {
+			due, err := claimDue(ctx, tx, repoSchedule, rp.ID, rp.Cleanup.Schedule, now)
+			if err != nil || due.IsZero() {
 				return err
 			}
 			if now.Sub(due) > rp.Cleanup.Schedule.Period() {
 				// Missed by more than a period (the cluster was down or dispatch disabled): wait for the next
 				// slot rather than running every overdue repository at once, off schedule.
-				s.log.Info("skipped missed cleanup run", "repo", rp.Name, "due", due, "next", next)
+				s.log.Info("skipped missed cleanup run", "repo", rp.Name, "due", due)
 				return nil
 			}
 			_, _, err = jobs.Enqueue(ctx, tx, RunJobKind, RunPayload{Repository: rp.Name, Trigger: TriggerSchedule,
@@ -572,8 +567,43 @@ func (s *Service) Dispatch(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM cleanup_schedules WHERE NOT (repository_id = ANY($1))`, enabled); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.dispatchBuilds(ctx, now); err != nil {
+		errs = append(errs, fmt.Errorf("build retention: %w", err))
+	}
 	s.kick()
 	return errors.Join(errs...)
+}
+
+// scheduleTable names a table of next run times: the table and its key column.
+type scheduleTable struct{ table, key string }
+
+var (
+	repoSchedule  = scheduleTable{"cleanup_schedules", "repository_id"}
+	buildSchedule = scheduleTable{"build_retention_schedule", "singleton"}
+)
+
+// claimDue reads, in tx, the next run time of the schedule sched at key and, if it has come, advances it and
+// returns the time it was due; otherwise it returns the zero time. On first sight, or after the schedule changed,
+// it plans the next occurrence without running now. Advancing in the statement that claims it lets concurrent
+// dispatchers on several nodes enqueue each run once.
+func claimDue(ctx context.Context, tx pgx.Tx, t scheduleTable, key any, sched *repo.CleanupSchedule, now time.Time) (time.Time, error) {
+	spec, next := sched.Spec(), sched.Next(now)
+	// The table and column names are constants above.
+	if _, err := tx.Exec(ctx, `INSERT INTO `+t.table+` (`+t.key+`, spec, next_run_at) VALUES ($1, $2, $3)
+		ON CONFLICT (`+t.key+`) DO UPDATE SET spec = excluded.spec, next_run_at = excluded.next_run_at
+		WHERE `+t.table+`.spec <> excluded.spec`, key, spec, next); err != nil {
+		return time.Time{}, err
+	}
+	var due time.Time
+	if err := tx.QueryRow(ctx, `SELECT next_run_at FROM `+t.table+` WHERE `+t.key+` = $1 FOR UPDATE`, key).
+		Scan(&due); err != nil {
+		return time.Time{}, err
+	}
+	if due.After(now) {
+		return time.Time{}, nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE `+t.table+` SET next_run_at = $2 WHERE `+t.key+` = $1`, key, next)
+	return due, err
 }
 
 // RunJob is the handler of RunJobKind jobs.
@@ -599,9 +629,16 @@ func (s *Service) RunJob(ctx context.Context, j jobs.Job) error {
 	return nil
 }
 
-// PruneRuns deletes run history older than age.
+// PruneRuns deletes the run history of cleanup and build retention older than age.
 func (s *Service) PruneRuns(ctx context.Context, age time.Duration) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM cleanup_runs WHERE started_at < now() - make_interval(secs => $1)
-		AND state <> 'running'`, age.Seconds())
-	return tag.RowsAffected(), err
+	var n int64
+	for _, table := range []string{"cleanup_runs", "build_retention_runs"} {
+		tag, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE started_at < now() - make_interval(secs => $1)
+			AND state <> 'running'`, age.Seconds())
+		n += tag.RowsAffected()
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
