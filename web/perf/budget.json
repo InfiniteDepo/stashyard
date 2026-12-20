@@ -75,7 +75,7 @@
     }
   },
   "cpu": {
-    "note": "Nightly, the time bounds of both profiles are scaled for a slower runner by reference / score of the CPU benchmark at the start of the run (perf/portal.perf.ts, cpuScore; runs per second, higher is faster), never below 1x and at most 1.5x; a runner that needs more fails as too slow. Bytes are not scaled. reference: the score of a GitHub ubuntu-latest runner's Portal performance job; null until recorded, when the bounds are not scaled. docs/performance.md, Portal.",
-    "reference": null
+    "note": "Nightly, the time bounds of both profiles are scaled for a slower runner by reference / score of the CPU benchmark at the start of the run (perf/portal.perf.ts, cpuScore; runs per second, higher is faster), never below 1x and at most 1.5x; a runner that needs more fails as too slow. Bytes are not scaled. reference: 17.61, a GitHub ubuntu-latest runner's score in the Portal performance job of a pull request (the faster of the runners seen; those jobs measured 12.6-17.6); null would not scale the bounds. docs/performance.md, Portal.",
+    "reference": 17.61
   }
 }
