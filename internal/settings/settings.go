@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package settings holds the server-wide settings admins can change at run time from the portal, the REST API or
-// config as code (requirements §7.1, §8): the global vulnerability policy and the API key policy. The
+// config as code (requirements §7.1, §8): the global vulnerability policy, the API key policy and build retention. The
 // configuration file and environment give each setting's default; a value saved here is stored in PostgreSQL,
 // overrides that default on every node, and can be reset to it. Every other setting is configuration-only (see
 // docs/configuration.md).
@@ -32,6 +32,9 @@ const Topic = "settings"
 const (
 	VulnerabilityPolicy = "vulnerabilityPolicy"
 	TokenPolicy         = "tokenPolicy"
+	// BuildRetention deletes old builds (ADR 0022). Its configured value is none: there is no retention until an
+	// admin saves one.
+	BuildRetention = "buildRetention"
 )
 
 // InternalPrefix starts the keys of rows the server keeps in the settings table for itself, such as the master
@@ -39,7 +42,7 @@ const (
 const InternalPrefix = "_"
 
 // Keys lists the settings, in display order.
-var Keys = []string{VulnerabilityPolicy, TokenPolicy}
+var Keys = []string{VulnerabilityPolicy, TokenPolicy, BuildRetention}
 
 // Sources of a setting's value.
 const (
@@ -189,6 +192,10 @@ func decodeSaved(key string, raw []byte) (any, error) {
 		var t Tokens
 		err := json.Unmarshal(raw, &t)
 		return t, err
+	case BuildRetention:
+		var r repo.BuildRetention
+		err := json.Unmarshal(raw, &r)
+		return &r, err
 	}
 	return nil, fmt.Errorf("%w: %q", ErrUnknown, key)
 }
@@ -217,6 +224,14 @@ func (s *Store) TokenPolicy() iam.TokenPolicy {
 	return s.tokens
 }
 
+// BuildRetention returns the build retention setting, or nil if none is saved.
+func (s *Store) BuildRetention() *repo.BuildRetention {
+	if v, ok := s.saved(BuildRetention); ok {
+		return v.(*repo.BuildRetention)
+	}
+	return nil
+}
+
 // Get returns a setting with its source.
 func (s *Store) Get(key string) (*Value, error) {
 	var eff, cfg any
@@ -225,6 +240,9 @@ func (s *Store) Get(key string) (*Value, error) {
 		eff, cfg = s.VulnPolicy(), s.vuln
 	case TokenPolicy:
 		eff, cfg = tokensOf(s.TokenPolicy()), tokensOf(s.tokens)
+	case BuildRetention:
+		var none *repo.BuildRetention
+		eff, cfg = s.BuildRetention(), none
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknown, key)
 	}
@@ -267,6 +285,15 @@ func Decode(key string, raw []byte) (any, error) {
 			return nil, err
 		}
 		return t, nil
+	case BuildRetention:
+		var r repo.BuildRetention
+		if err := dec(&r); err != nil {
+			return nil, err
+		}
+		if err := r.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		return &r, nil
 	}
 	return nil, fmt.Errorf("%w: %q", ErrUnknown, key)
 }

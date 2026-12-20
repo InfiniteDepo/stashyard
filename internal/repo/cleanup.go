@@ -142,15 +142,8 @@ func (p *CleanupPolicy) Validate() error {
 			return err
 		}
 	}
-	if s := p.Schedule; s != nil {
-		if s.At != "" {
-			if _, err := parseClock(s.At); err != nil {
-				return invalid("cleanup.schedule.at %q must be HH:MM", s.At)
-			}
-		}
-		if s.Every != 0 && s.Every < Period(time.Hour) {
-			return invalid("cleanup.schedule.every must be at least 1h")
-		}
+	if err := p.Schedule.Validate("cleanup.schedule"); err != nil {
+		return err
 	}
 	if t := p.Trash; t != nil && t.Retention < 0 {
 		return invalid("cleanup.trash.retention must not be negative")
@@ -171,6 +164,22 @@ func (p *CleanupPolicy) TrashFor(k Kind) (bool, time.Duration) {
 		ret = DefaultTrashRetention
 	}
 	return p.Trash.Enabled, ret.Std()
+}
+
+// Validate checks the schedule; where names it in errors. A nil schedule is valid (the default).
+func (s *CleanupSchedule) Validate(where string) error {
+	if s == nil {
+		return nil
+	}
+	if s.At != "" {
+		if _, err := parseClock(s.At); err != nil {
+			return invalid("%s.at %q must be HH:MM", where, s.At)
+		}
+	}
+	if s.Every != 0 && s.Every < Period(time.Hour) {
+		return invalid("%s.every must be at least 1h", where)
+	}
+	return nil
 }
 
 // values returns the schedule's clock time and period with the defaults applied.

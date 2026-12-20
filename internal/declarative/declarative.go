@@ -55,6 +55,7 @@ type ArtifactProperties struct {
 type Settings struct {
 	VulnerabilityPolicy json.RawMessage `json:"vulnerabilityPolicy"`
 	TokenPolicy         json.RawMessage `json:"tokenPolicy"`
+	BuildRetention      json.RawMessage `json:"buildRetention"`
 }
 
 // ServiceAccount declares a service account.
@@ -351,7 +352,8 @@ func (a *Applier) settings(d *Document) ([]setting, error) {
 	for _, s := range []struct {
 		key string
 		raw json.RawMessage
-	}{{settings.VulnerabilityPolicy, d.Settings.VulnerabilityPolicy}, {settings.TokenPolicy, d.Settings.TokenPolicy}} {
+	}{{settings.VulnerabilityPolicy, d.Settings.VulnerabilityPolicy}, {settings.TokenPolicy, d.Settings.TokenPolicy},
+		{settings.BuildRetention, d.Settings.BuildRetention}} {
 		if len(s.raw) == 0 || string(s.raw) == "null" {
 			continue
 		}

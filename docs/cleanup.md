@@ -73,7 +73,8 @@ Whatever the rules say, a run never deletes:
 - artifacts referenced by a **virtual repository release** (see [below](#virtual-repository-releases)), which
   also cannot be deleted, overwritten, or have their repository deleted until every release naming them is deleted;
 - artifacts a **build** produced (see [build info and promotion](how-to/builds.md)), protected the same way until
-  the build is deleted (the preview counts them as protected by `build`);
+  the build is deleted, by hand or by [build retention](how-to/builds.md#build-retention) (the preview counts them
+  as protected by `build`);
 - the **newest version of every package**, unless the rule sets `allowDeleteLatest: true`. Without package
   coordinates, the newest file of each folder counts as its newest version, so a rule cannot empty a folder of
   builds;
@@ -175,7 +176,9 @@ Any node runs a due policy through the job queue, and only one run per repositor
 cluster. Set `cleanup.enabled: false` (`STASHYARD_CLEANUP_ENABLED=false`) in the [configuration](configuration.md)
 to pause every scheduled run, for example during maintenance; manual runs and trash expiry continue. A run missed
 by more than one period (the cluster was down, or scheduling paused) is skipped, and the next one happens at its
-usual time. Expired trash is purged hourly, with an audit entry per repository.
+usual time. Expired trash is purged hourly, with an audit entry per repository. The same dispatcher runs
+[build retention](how-to/builds.md#build-retention), which deletes old builds and, if a rule asks, moves their
+artifacts into the trash through the same conditional, batched deletes as a cleanup run.
 
 Remote repositories use the same rules for their cache, for example evicting files not downloaded for 90 days.
 Their trash is off by default (evicted files are fetched again on demand); turn it on with `trash.enabled`.

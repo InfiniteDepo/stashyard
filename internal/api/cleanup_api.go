@@ -28,6 +28,9 @@ func (a *api) registerCleanup(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/repositories/{name}/trash/{id}", a.purgeTrash)
 	mux.HandleFunc("PUT /api/v1/repositories/{name}/legal-hold", a.legalHold)
 	mux.HandleFunc("DELETE /api/v1/repositories/{name}/legal-hold", a.legalHold)
+	mux.HandleFunc("GET /api/v1/build-retention/preview", a.buildRetentionPreview)
+	mux.HandleFunc("POST /api/v1/build-retention/preview", a.buildRetentionPreview)
+	mux.HandleFunc("GET /api/v1/build-retention/runs", a.buildRetentionRuns)
 }
 
 // managedRepo returns the repository in the path if the caller may manage all of it: cleanup and the trash span
@@ -268,4 +271,55 @@ func (a *api) legalHold(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(r, action, rp.Name+"/"+path, nil)
 	httpx.JSON(w, http.StatusOK, art)
+}
+
+// buildRetentionPreview is the dry run of build retention (ADR 0022), for admins: GET previews the saved setting,
+// POST a draft in the body.
+func (a *api) buildRetentionPreview(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	limit, err := queryInt(r, "limit", 1000, 100000)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	var draft *repo.BuildRetention
+	if r.Method == http.MethodPost {
+		draft = &repo.BuildRetention{}
+		if err := decode(r, draft); err != nil {
+			a.fail(w, err)
+			return
+		}
+	}
+	pv, err := a.Cleanup.PreviewBuilds(r.Context(), draft, limit)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, pv)
+}
+
+type buildRunList struct {
+	Runs []cleanup.BuildRunRecord `json:"runs"`
+}
+
+func (a *api) buildRetentionRuns(w http.ResponseWriter, r *http.Request) {
+	if !a.admin(w, r) {
+		return
+	}
+	limit, err := queryInt(r, "limit", 20, 1000)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	runs, err := a.Cleanup.BuildRuns(r.Context(), limit)
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	if runs == nil {
+		runs = []cleanup.BuildRunRecord{}
+	}
+	httpx.JSON(w, http.StatusOK, buildRunList{Runs: runs})
 }

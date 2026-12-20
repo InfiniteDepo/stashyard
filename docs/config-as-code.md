@@ -121,6 +121,10 @@ ciTrust:
 settings:                                # override the configuration on every node, like the portal does
   vulnerabilityPolicy: {mode: block, severities: [critical, high]}
   tokenPolicy: {maxLifetime: 90d, defaultLifetime: 30d, allowNonExpiring: false}
+  buildRetention:                        # delete old builds; see how-to/builds.md#build-retention
+    rules:
+      - {builds: ["release-*"], action: keep}
+      - {builds: ["nightly-*"], keepLatest: 10, deleteArtifacts: true}
 
 artifactProperties:                      # applied last; see properties.md
   - repository: libs-release

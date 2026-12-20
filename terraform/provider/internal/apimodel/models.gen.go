@@ -44,18 +44,75 @@ func (e Action) Valid() bool {
 	}
 }
 
+// Defines values for BuildRetentionRuleAction.
+const (
+	BuildRetentionRuleActionDelete BuildRetentionRuleAction = "delete"
+	BuildRetentionRuleActionKeep   BuildRetentionRuleAction = "keep"
+)
+
+// Valid indicates whether the value is a known member of the BuildRetentionRuleAction enum.
+func (e BuildRetentionRuleAction) Valid() bool {
+	switch e {
+	case BuildRetentionRuleActionDelete:
+		return true
+	case BuildRetentionRuleActionKeep:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BuildRetentionRunState.
+const (
+	BuildRetentionRunStateFailed    BuildRetentionRunState = "failed"
+	BuildRetentionRunStateRunning   BuildRetentionRunState = "running"
+	BuildRetentionRunStateSucceeded BuildRetentionRunState = "succeeded"
+)
+
+// Valid indicates whether the value is a known member of the BuildRetentionRunState enum.
+func (e BuildRetentionRunState) Valid() bool {
+	switch e {
+	case BuildRetentionRunStateFailed:
+		return true
+	case BuildRetentionRunStateRunning:
+		return true
+	case BuildRetentionRunStateSucceeded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BuildRetentionRunTrigger.
+const (
+	BuildRetentionRunTriggerManual   BuildRetentionRunTrigger = "manual"
+	BuildRetentionRunTriggerSchedule BuildRetentionRunTrigger = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the BuildRetentionRunTrigger enum.
+func (e BuildRetentionRunTrigger) Valid() bool {
+	switch e {
+	case BuildRetentionRunTriggerManual:
+		return true
+	case BuildRetentionRunTriggerSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CleanupRuleAction.
 const (
-	Cleanup CleanupRuleAction = "cleanup"
-	Keep    CleanupRuleAction = "keep"
+	CleanupRuleActionCleanup CleanupRuleAction = "cleanup"
+	CleanupRuleActionKeep    CleanupRuleAction = "keep"
 )
 
 // Valid indicates whether the value is a known member of the CleanupRuleAction enum.
 func (e CleanupRuleAction) Valid() bool {
 	switch e {
-	case Cleanup:
+	case CleanupRuleActionCleanup:
 		return true
-	case Keep:
+	case CleanupRuleActionKeep:
 		return true
 	default:
 		return false
@@ -85,16 +142,16 @@ func (e CleanupRunState) Valid() bool {
 
 // Defines values for CleanupRunTrigger.
 const (
-	Manual   CleanupRunTrigger = "manual"
-	Schedule CleanupRunTrigger = "schedule"
+	CleanupRunTriggerManual   CleanupRunTrigger = "manual"
+	CleanupRunTriggerSchedule CleanupRunTrigger = "schedule"
 )
 
 // Valid indicates whether the value is a known member of the CleanupRunTrigger enum.
 func (e CleanupRunTrigger) Valid() bool {
 	switch e {
-	case Manual:
+	case CleanupRunTriggerManual:
 		return true
-	case Schedule:
+	case CleanupRunTriggerSchedule:
 		return true
 	default:
 		return false
@@ -2837,6 +2894,134 @@ type BuildDependency struct {
 	Repository *string `json:"repository,omitempty"`
 }
 
+// BuildRetention Global build retention (docs/how-to/builds.md#build-retention): the first rule whose patterns match a build's name decides; a build no rule matches is kept. A delete rule needs olderThan or keepLatest.
+type BuildRetention struct {
+	Rules    []BuildRetentionRule `json:"rules"`
+	Schedule *struct {
+		// At UTC time of day
+		//
+		// Example: 02:00
+		At *string `json:"at,omitempty"`
+
+		// Every Example: 1d
+		Every *string `json:"every,omitempty"`
+	} `json:"schedule,omitempty"`
+}
+
+// BuildRetentionPreview defines model for BuildRetentionPreview.
+type BuildRetentionPreview struct {
+	ArtifactCandidates *[]struct {
+		Digest           *string    `json:"digest,omitempty"`
+		LastDownloadedAt *time.Time `json:"lastDownloadedAt,omitempty"`
+		Path             *string    `json:"path,omitempty"`
+		Purl             *string    `json:"purl,omitempty"`
+		Reason           *string    `json:"reason,omitempty"`
+		Repository       *string    `json:"repository,omitempty"`
+		Rule             *string    `json:"rule,omitempty"`
+		Size             *int64     `json:"size,omitempty"`
+		UploadedAt       *time.Time `json:"uploadedAt,omitempty"`
+	} `json:"artifactCandidates,omitempty"`
+
+	// Artifacts Artifacts of the deleted builds the run moves to the trash
+	Artifacts *int `json:"artifacts,omitempty"`
+
+	// Builds Builds the run deletes
+	Builds     *int   `json:"builds,omitempty"`
+	Bytes      *int64 `json:"bytes,omitempty"`
+	Candidates *[]struct {
+		DeleteArtifacts *bool   `json:"deleteArtifacts,omitempty"`
+		Name            *string `json:"name,omitempty"`
+		Number          *string `json:"number,omitempty"`
+		Reason          *string `json:"reason,omitempty"`
+		Rule            *string `json:"rule,omitempty"`
+	} `json:"candidates,omitempty"`
+
+	// Excluded Selected but excluded, by reason (open, promotionStatus, property)
+	Excluded *map[string]int `json:"excluded,omitempty"`
+
+	// FreedBytes Storage freed when the trash retention ends
+	FreedBytes  *int64     `json:"freedBytes,omitempty"`
+	GeneratedAt *time.Time `json:"generatedAt,omitempty"`
+
+	// Kept Builds under keep rules
+	Kept *int `json:"kept,omitempty"`
+
+	// Policy Global build retention (docs/how-to/builds.md#build-retention): the first rule whose patterns match a build's name decides; a build no rule matches is kept. A delete rule needs olderThan or keepLatest.
+	Policy *BuildRetention `json:"policy,omitempty"`
+
+	// Protected Artifacts kept, by reason (notProduced, pinned, legalHold, keepRule, replica)
+	Protected *map[string]int `json:"protected,omitempty"`
+	Rules     *[]struct {
+		Action  *string `json:"action,omitempty"`
+		Builds  *int    `json:"builds,omitempty"`
+		Matched *int    `json:"matched,omitempty"`
+		Rule    *string `json:"rule,omitempty"`
+	} `json:"rules,omitempty"`
+
+	// Scanned Builds considered
+	Scanned   *int  `json:"scanned,omitempty"`
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+// BuildRetentionRule defines model for BuildRetentionRule.
+type BuildRetentionRule struct {
+	Action *BuildRetentionRuleAction `json:"action,omitempty"`
+
+	// Builds Build names or patterns
+	//
+	// Example: ["nightly-*"]
+	Builds []string `json:"builds"`
+
+	// DeleteArtifacts Also delete, into the trash, the build's own uploads that nothing else protects
+	DeleteArtifacts *bool `json:"deleteArtifacts,omitempty"`
+	Exclude         *struct {
+		// Open Keep open builds
+		Open *bool `json:"open,omitempty"`
+
+		// PromotionStatus Example: ["released"]
+		PromotionStatus *[]string          `json:"promotionStatus,omitempty"`
+		Properties      *map[string]string `json:"properties,omitempty"`
+	} `json:"exclude,omitempty"`
+
+	// KeepLatest Never the N most recently recorded builds of each name
+	KeepLatest *int    `json:"keepLatest,omitempty"`
+	Name       *string `json:"name,omitempty"`
+
+	// OlderThan By the server's close time, or record time when open
+	//
+	// Example: 30d
+	OlderThan *string `json:"olderThan,omitempty"`
+}
+
+// BuildRetentionRuleAction defines model for BuildRetentionRule.Action.
+type BuildRetentionRuleAction string
+
+// BuildRetentionRun defines model for BuildRetentionRun.
+type BuildRetentionRun struct {
+	Actor *string `json:"actor,omitempty"`
+
+	// Builds Builds deleted; skipped counts builds and artifacts changed meanwhile
+	Builds     *int       `json:"builds,omitempty"`
+	Bytes      *int64     `json:"bytes,omitempty"`
+	Deleted    *int       `json:"deleted,omitempty"`
+	Error      *string    `json:"error,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Id         *int64     `json:"id,omitempty"`
+
+	// Skipped Planned but changed meanwhile
+	Skipped   *int                      `json:"skipped,omitempty"`
+	StartedAt *time.Time                `json:"startedAt,omitempty"`
+	State     *BuildRetentionRunState   `json:"state,omitempty"`
+	Trashed   *int                      `json:"trashed,omitempty"`
+	Trigger   *BuildRetentionRunTrigger `json:"trigger,omitempty"`
+}
+
+// BuildRetentionRunState defines model for BuildRetentionRun.State.
+type BuildRetentionRunState string
+
+// BuildRetentionRunTrigger defines model for BuildRetentionRun.Trigger.
+type BuildRetentionRunTrigger string
+
 // CleanupCandidate defines model for CleanupCandidate.
 type CleanupCandidate struct {
 	Digest           *string    `json:"digest,omitempty"`
@@ -3786,7 +3971,7 @@ type Setting struct {
 	// UpdatedBy Who saved the value (database only)
 	UpdatedBy *string `json:"updatedBy,omitempty"`
 
-	// Value The effective value (VulnPolicy or TokenPolicySetting)
+	// Value The effective value (VulnPolicy, TokenPolicySetting, or BuildRetention: null for none)
 	Value any `json:"value,omitempty"`
 }
 
@@ -4620,6 +4805,22 @@ type GetApiV1AuthSamlNameLoginParams struct {
 	ReturnTo *string `form:"returnTo,omitempty" json:"returnTo,omitempty"`
 }
 
+// GetApiV1BuildRetentionPreviewParams defines parameters for GetApiV1BuildRetentionPreview.
+type GetApiV1BuildRetentionPreviewParams struct {
+	// Limit Most builds and artifacts to list
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// PostApiV1BuildRetentionPreviewParams defines parameters for PostApiV1BuildRetentionPreview.
+type PostApiV1BuildRetentionPreviewParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetApiV1BuildRetentionRunsParams defines parameters for GetApiV1BuildRetentionRuns.
+type GetApiV1BuildRetentionRunsParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // GetApiV1BuildsParams defines parameters for GetApiV1Builds.
 type GetApiV1BuildsParams struct {
 	// Name Only builds of this name
@@ -5150,6 +5351,9 @@ type PostApiV1AuthLoginJSONRequestBody PostApiV1AuthLoginJSONBody
 // PostApiV1AuthPasswordJSONRequestBody defines body for PostApiV1AuthPassword for application/json ContentType.
 type PostApiV1AuthPasswordJSONRequestBody PostApiV1AuthPasswordJSONBody
 
+// PostApiV1BuildRetentionPreviewJSONRequestBody defines body for PostApiV1BuildRetentionPreview for application/json ContentType.
+type PostApiV1BuildRetentionPreviewJSONRequestBody = BuildRetention
+
 // PostApiV1BuildsJSONRequestBody defines body for PostApiV1Builds for application/json ContentType.
 type PostApiV1BuildsJSONRequestBody PostApiV1BuildsJSONBody
 
@@ -5416,6 +5620,32 @@ func (t *PutApiV1SystemSettingsKeyJSONBody) FromTokenPolicySetting(v TokenPolicy
 
 // MergeTokenPolicySetting performs a merge with any union data inside the PutApiV1SystemSettingsKeyJSONBody, using the provided TokenPolicySetting
 func (t *PutApiV1SystemSettingsKeyJSONBody) MergeTokenPolicySetting(v TokenPolicySetting) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsBuildRetention returns the union data inside the PutApiV1SystemSettingsKeyJSONBody as a BuildRetention
+func (t PutApiV1SystemSettingsKeyJSONBody) AsBuildRetention() (BuildRetention, error) {
+	var body BuildRetention
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromBuildRetention overwrites any union data inside the PutApiV1SystemSettingsKeyJSONBody as the provided BuildRetention
+func (t *PutApiV1SystemSettingsKeyJSONBody) FromBuildRetention(v BuildRetention) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergeBuildRetention performs a merge with any union data inside the PutApiV1SystemSettingsKeyJSONBody, using the provided BuildRetention
+func (t *PutApiV1SystemSettingsKeyJSONBody) MergeBuildRetention(v BuildRetention) error {
 	b, err := runtime.JSONMarshal(v)
 	if err != nil {
 		return err

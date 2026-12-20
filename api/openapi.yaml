@@ -1376,7 +1376,7 @@ paths:
     get:
       summary: Server-wide settings an admin can change at run time, with their source (admin)
       description: >-
-        The global vulnerability policy and the API key policy. Each shows its effective value, whether that
+        The global vulnerability policy, the API key policy and build retention (none unless saved). Each shows its effective value, whether that
         comes from the configuration (config) or was saved by an admin (database), and the configured value a
         reset returns to. Other settings are configuration-only; see docs/configuration.md.
       responses:
@@ -1389,9 +1389,10 @@ paths:
                 properties:
                   vulnerabilityPolicy: {$ref: "#/components/schemas/Setting"}
                   tokenPolicy: {$ref: "#/components/schemas/Setting"}
+                  buildRetention: {$ref: "#/components/schemas/Setting"}
   /api/v1/system/settings/{key}:
     parameters:
-      - {name: key, in: path, required: true, schema: {type: string, enum: [vulnerabilityPolicy, tokenPolicy]}}
+      - {name: key, in: path, required: true, schema: {type: string, enum: [vulnerabilityPolicy, tokenPolicy, buildRetention]}}
     put:
       summary: Save a setting, overriding the configuration on every node (admin; audited)
       requestBody:
@@ -1402,6 +1403,7 @@ paths:
               oneOf:
                 - {$ref: "#/components/schemas/VulnPolicy"}
                 - {$ref: "#/components/schemas/TokenPolicySetting"}
+                - {$ref: "#/components/schemas/BuildRetention"}
       responses:
         "200": {$ref: "#/components/responses/Setting"}
         "400": {$ref: "#/components/responses/Error"}
@@ -1755,6 +1757,42 @@ paths:
                 type: object
                 properties:
                   runs: {type: array, items: {$ref: "#/components/schemas/CleanupRun"}}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/build-retention/preview:
+    get:
+      summary: Dry run of the saved build retention setting (admin)
+      parameters:
+        - {name: limit, in: query, description: Most builds and artifacts to list, schema: {type: integer, default: 1000, maximum: 100000}}
+      responses:
+        "200": {description: Preview, content: {application/json: {schema: {$ref: "#/components/schemas/BuildRetentionPreview"}}}}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Dry run of a draft build retention setting, without saving it (admin)
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, default: 1000, maximum: 100000}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BuildRetention"}
+      responses:
+        "200": {description: Preview, content: {application/json: {schema: {$ref: "#/components/schemas/BuildRetentionPreview"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /api/v1/build-retention/runs:
+    get:
+      summary: Recent build retention runs, newest first (admin)
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, default: 20, maximum: 1000}}
+      responses:
+        "200":
+          description: Runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs: {type: array, items: {$ref: "#/components/schemas/BuildRetentionRun"}}
         "403": {$ref: "#/components/responses/Error"}
   /api/v1/repositories/{name}/usage:
     get:
@@ -3398,6 +3436,80 @@ components:
         skipped: {type: integer, description: Planned but changed meanwhile}
         bytes: {type: integer, format: int64}
         error: {type: string}
+    BuildRetentionRule:
+      type: object
+      required: [builds]
+      properties:
+        name: {type: string}
+        builds: {type: array, items: {type: string}, example: ["nightly-*"], description: Build names or patterns}
+        action: {type: string, enum: [delete, keep], default: delete}
+        olderThan: {type: string, example: 30d, description: "By the server's close time, or record time when open"}
+        keepLatest: {type: integer, minimum: 0, description: Never the N most recently recorded builds of each name}
+        exclude:
+          type: object
+          properties:
+            promotionStatus: {type: array, items: {type: string}, example: [released]}
+            properties: {type: object, additionalProperties: {type: string}}
+            open: {type: boolean, default: true, description: Keep open builds}
+        deleteArtifacts: {type: boolean, description: "Also delete, into the trash, the build's own uploads that nothing else protects"}
+    BuildRetention:
+      type: object
+      description: >-
+        Global build retention (docs/how-to/builds.md#build-retention): the first rule whose patterns match a
+        build's name decides; a build no rule matches is kept. A delete rule needs olderThan or keepLatest.
+      required: [rules]
+      properties:
+        schedule:
+          type: object
+          properties:
+            at: {type: string, example: "02:00", description: UTC time of day}
+            every: {type: string, example: 1d}
+        rules: {type: array, items: {$ref: "#/components/schemas/BuildRetentionRule"}}
+    BuildRetentionPreview:
+      type: object
+      properties:
+        generatedAt: {type: string, format: date-time}
+        policy: {$ref: "#/components/schemas/BuildRetention"}
+        scanned: {type: integer, description: Builds considered}
+        builds: {type: integer, description: Builds the run deletes}
+        kept: {type: integer, description: Builds under keep rules}
+        excluded: {type: object, additionalProperties: {type: integer}, description: "Selected but excluded, by reason (open, promotionStatus, property)"}
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              rule: {type: string}
+              action: {type: string}
+              matched: {type: integer}
+              builds: {type: integer}
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              number: {type: string}
+              rule: {type: string}
+              reason: {type: string}
+              deleteArtifacts: {type: boolean}
+        artifacts: {type: integer, description: Artifacts of the deleted builds the run moves to the trash}
+        bytes: {type: integer, format: int64}
+        protected: {type: object, additionalProperties: {type: integer}, description: "Artifacts kept, by reason (notProduced, pinned, legalHold, keepRule, replica)"}
+        freedBytes: {type: integer, format: int64, description: Storage freed when the trash retention ends}
+        artifactCandidates:
+          type: array
+          items:
+            allOf:
+              - {$ref: "#/components/schemas/CleanupCandidate"}
+              - {type: object, properties: {repository: {type: string}}}
+        truncated: {type: boolean}
+    BuildRetentionRun:
+      allOf:
+        - {$ref: "#/components/schemas/CleanupRun"}
+        - type: object
+          properties:
+            builds: {type: integer, description: Builds deleted; skipped counts builds and artifacts changed meanwhile}
     TrashEntry:
       type: object
       properties:
@@ -3431,7 +3543,7 @@ components:
     Setting:
       type: object
       properties:
-        value: {description: The effective value (VulnPolicy or TokenPolicySetting)}
+        value: {description: "The effective value (VulnPolicy, TokenPolicySetting, or BuildRetention: null for none)"}
         source: {type: string, enum: [config, database]}
         config: {description: The value from the configuration file or environment, which a reset returns to}
         updatedBy: {type: string, description: Who saved the value (database only)}

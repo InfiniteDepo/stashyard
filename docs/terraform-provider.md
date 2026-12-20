@@ -38,6 +38,8 @@ imported.
 `stashyard_permission` does not manage [build-name permissions](how-to/builds.md#permissions) yet: keep targets with
 `builds` patterns or `everyone` grants (such as `default-builds`) out of Terraform and manage them with the API or
 [config as code](config-as-code.md). Applying the resource to such a target would replace its build patterns.
+`stashyard_setting` does not manage [build retention](how-to/builds.md#build-retention) (`buildRetention`) yet: set
+it with the API or config as code.
 
 The reference, with an example of each, is generated from the provider's schema:
 [terraform/provider/docs](https://github.com/InfiniteDepo/stashyard/tree/main/terraform/provider/docs).
