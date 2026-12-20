@@ -522,7 +522,7 @@ API keys expire (one year by default). Their owners see a banner in the portal f
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
 date, whichever node sends it, to the key's owner: for a [service account's keys](how-to/service-accounts.md#expiry-and-reminders),
 the service account's own email address; a key created with a lifetime shorter than a threshold gets no reminder for it, and
-rotating a key renews its expiry and its reminders. Users need an email address (set by an admin, or from single
+rotating a key renews its expiry and its reminders (except when the key rotates itself: it then keeps its expiry). Users need an email address (set by an admin, or from single
 sign-on or LDAP) to get email. A node looks for due reminders every hour.
 
 ### API key use patterns

@@ -5220,7 +5220,7 @@ type PostApiV1TokensJSONBody struct {
 	// Repositories Limit the key to these repositories or patterns
 	Repositories *[]string `json:"repositories,omitempty"`
 
-	// ServiceAccount Create the key for a service account owned by one of your groups (or any, for admins)
+	// ServiceAccount Create the key for a service account owned by one of your groups (or any, for admins). Refused (403) with a key limited to repositories or read-only.
 	ServiceAccount *string `json:"serviceAccount,omitempty"`
 }
 

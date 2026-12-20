@@ -18,7 +18,7 @@ The registry API is at `/v2/` on the server's root. Image names start with the r
 | --- | --- |
 | local | Push and pull. By default (`local.allowOverwrite` is `false`) a tag, once pushed, always names the same manifest: pushing it again with the same manifest succeeds, and pushing a different one is refused with `409 DENIED`. Set `local.allowOverwrite` to `true` to let tags move, or add `local.overwriteRules` to decide per tag: rules see each tag as `<image>/<tag>`, so `{"pattern":"**/latest","allow":true}` lets `latest` move while `{"pattern":"**/v*","allow":false}` keeps release tags immutable ([Overwrite and immutability rules](../how-to/overwrite-rules.md)). |
 | remote | Pull through a cache of an upstream registry. Manifests by digest and layers are fetched once; tags are re-checked after `remote.metadataTTL` (default 10 minutes) with a `HEAD`, and served from cache if the upstream is down. |
-| virtual | Pull searches the members in order; tag lists are the union. Push goes to the default deploy target; layers and manifests the client found in another member (so did not upload) are linked into the target from there. |
+| virtual | Pull searches the members in order; tag lists are the union. An image that a local member hosts is served from local members only (see below). Push goes to the default deploy target; layers and manifests the client found in another member (so did not upload) are linked into the target from there. |
 
 ## Create repositories
 
@@ -101,6 +101,13 @@ no authentication), Amazon ECR Public (`https://public.ecr.aws`, an anonymous to
 and the GitHub container registry (an anonymous token); Docker Hub runs in the nightly job only, for its rate
 limits. Private ACR and ECR registries through `cloudAuth` are covered by hermetic tests against fake ECR and ACR
 services only: live tests with private-registry credentials are not run yet.
+
+## Locally hosted images in a virtual repository
+
+A virtual repository that has both a local and a remote member serves an image that a local member hosts (has a tag
+or manifest of) from local members only, whatever the member order and whatever the caller may read: if `containers`
+holds `team/app`, the upstream's `team/app` is neither pulled nor listed through the virtual repository, at any tag,
+and neither are its blobs or referrers. Images no local member hosts come from the remotes as usual.
 
 ## Use it
 

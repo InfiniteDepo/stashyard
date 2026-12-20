@@ -436,7 +436,7 @@ func (h *handler) trusted(w http.ResponseWriter, r *http.Request, rp *repo.Repos
 		h.fail(w, fmt.Errorf("%w: log in to manage the repository", auth.ErrUnauthenticated))
 		return
 	}
-	if err := h.svc.Auth.Authorize(r, rp, "", auth.Manage); err != nil {
+	if err := auth.AuthorizeEverywhereWith(h.svc.Auth, r, rp, auth.Manage); err != nil {
 		h.fail(w, err)
 		return
 	}

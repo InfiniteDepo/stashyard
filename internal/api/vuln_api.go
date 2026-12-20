@@ -183,7 +183,8 @@ func (a *api) mayGrantExceptions(r *http.Request, repository string, rules []str
 	if err != nil {
 		return err
 	}
-	return a.Auth.Authorize(r, rp, "", auth.ScanException)
+	// An exception applies to the whole repository, so a grant limited to some paths does not suffice.
+	return a.Auth.AuthorizeEverywhere(r, rp, auth.ScanException)
 }
 
 type exceptionList struct {
@@ -314,10 +315,11 @@ func (a *api) eventsAccess(r *http.Request, repository string) (private bool, er
 	if err != nil {
 		return false, err
 	}
-	if err := a.Auth.Authorize(r, rp, "", auth.Read); err != nil {
+	// Events cover every path of the repository, so a grant limited to some paths does not suffice.
+	if err := a.Auth.AuthorizeEverywhere(r, rp, auth.Read); err != nil {
 		return false, err
 	}
-	return a.Auth.Authorize(r, rp, "", auth.Manage) == nil, nil
+	return a.Auth.AuthorizeEverywhere(r, rp, auth.Manage) == nil, nil
 }
 
 func parseSince(s string, def time.Duration) (time.Time, error) {

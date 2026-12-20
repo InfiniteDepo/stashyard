@@ -128,6 +128,11 @@ func (a *api) createToken(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if in.ServiceAccount != "" && (parent.ReadOnly || len(parent.Repositories) > 0) {
+			a.fail(w, fmt.Errorf("%w: a scoped or read-only key cannot create service account keys; sign in or use "+
+				"an unrestricted key", auth.ErrForbidden))
+			return
+		}
 		in.ReadOnly = in.ReadOnly || parent.ReadOnly
 		in.NotAfter = parent.ExpiresAt
 	}
@@ -191,7 +196,12 @@ func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: a scoped or CI key can rotate only itself; sign in or use an unrestricted key", auth.ErrForbidden))
 		return
 	}
-	secret, nt, err := a.IAM.RotateToken(r.Context(), t.ID, a.Tokens())
+	rotate := a.IAM.RotateToken
+	if p.Token != nil && p.Token.ID == t.ID {
+		// A key rotating itself keeps its expiry: rotation replaces the secret, it does not extend the key's life.
+		rotate = a.IAM.RotateTokenKeepingExpiry
+	}
+	secret, nt, err := rotate(r.Context(), t.ID, a.Tokens())
 	if err != nil {
 		a.fail(w, err)
 		return

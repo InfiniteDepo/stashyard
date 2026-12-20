@@ -199,7 +199,7 @@ func (h *handler) getManifest(w http.ResponseWriter, r *http.Request, t *target)
 		h.fail(w, r, err)
 		return
 	}
-	a, err := h.findManifest(r, t.rp, t.image, t.ref, 0)
+	a, err := h.findManifest(r, t.rp, t.image, t.ref, 0, false)
 	if err != nil {
 		h.fail(w, r, unknown(err, "MANIFEST_UNKNOWN", "manifest "+t.ref))
 		return
@@ -240,7 +240,7 @@ func (h *handler) gate(w http.ResponseWriter, r *http.Request, t *target, a *art
 			cfgType = man.Config.MediaType
 		}
 		open := func(ctx context.Context, digest string) (io.ReadCloser, error) {
-			b, err := h.findBlob(r.WithContext(ctx), t.rp, t.image, digest, 0)
+			b, err := h.findBlob(r.WithContext(ctx), t.rp, t.image, digest, 0, false)
 			if err != nil {
 				return nil, err
 			}
@@ -314,23 +314,35 @@ func manifestPath(image, ref string) string {
 }
 
 // findManifest resolves a tag or digest in rp: from storage, the upstream, or the members of a virtual repository
-// the caller may read.
-func (h *handler) findManifest(r *http.Request, rp *repo.Repository, image, ref string, depth int) (*artifact.Artifact, error) {
+// the caller may read. With localOnly, remote repositories are skipped: the image is hosted in a local member.
+func (h *handler) findManifest(r *http.Request, rp *repo.Repository, image, ref string, depth int, localOnly bool) (*artifact.Artifact, error) {
 	switch rp.Kind {
 	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, refPath(image, ref))
+		}
 		return h.remoteManifest(r.Context(), rp, image, ref)
 	case repo.Virtual:
-		return h.inMembers(r, rp, refPath(image, ref), depth, func(m *repo.Repository) (*artifact.Artifact, error) {
-			return h.findManifest(r, m, image, ref, depth+1)
-		})
+		return h.inMembers(r, rp, image, refPath(image, ref), depth, localOnly,
+			func(m *repo.Repository, localOnly bool) (*artifact.Artifact, error) {
+				return h.findManifest(r, m, image, ref, depth+1, localOnly)
+			})
 	}
 	return h.svc.Artifacts.Get(r.Context(), rp.ID, manifestPath(image, ref))
 }
 
-// inMembers returns the first member's answer, skipping members the caller may not read at path.
-func (h *handler) inMembers(r *http.Request, rp *repo.Repository, path string, depth int, find func(*repo.Repository) (*artifact.Artifact, error)) (*artifact.Artifact, error) {
+// inMembers returns the first member's answer, skipping members the caller may not read at path. An image that a
+// local member hosts is resolved from local members only (localOnly, passed on to find).
+func (h *handler) inMembers(r *http.Request, rp *repo.Repository, image, path string, depth int, localOnly bool,
+	find func(m *repo.Repository, localOnly bool) (*artifact.Artifact, error)) (*artifact.Artifact, error) {
 	if depth >= maxVirtualDepth {
 		return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+	}
+	if !localOnly {
+		var err error
+		if localOnly, err = h.hostedLocally(r.Context(), rp, image, depth); err != nil {
+			return nil, err
+		}
 	}
 	var firstErr error
 	for _, name := range rp.Virtual.Members {
@@ -338,7 +350,7 @@ func (h *handler) inMembers(r *http.Request, rp *repo.Repository, path string, d
 		if err != nil || m.Format != Name || h.authorize(r, m, path, auth.Read) != nil {
 			continue
 		}
-		a, err := find(m)
+		a, err := find(m, localOnly)
 		if err == nil {
 			return a, nil
 		}
@@ -354,6 +366,38 @@ func (h *handler) inMembers(r *http.Request, rp *repo.Repository, path string, d
 		return nil, firstErr
 	}
 	return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
+}
+
+// hostedLocally reports whether a local member of the virtual repository rp (or of a virtual member, nested) holds a
+// manifest or tag of image. It looks at every member, whatever the caller may read: it reveals nothing, and a
+// remote's image of the same name must stay hidden from callers who cannot see the local one too.
+func (h *handler) hostedLocally(ctx context.Context, rp *repo.Repository, image string, depth int) (bool, error) {
+	if depth >= maxVirtualDepth {
+		return false, nil
+	}
+	for _, name := range rp.Virtual.Members {
+		m, err := h.svc.Repos.Get(ctx, name)
+		if err != nil || m.Format != Name {
+			continue
+		}
+		switch m.Kind {
+		case repo.Local:
+			for _, dir := range []string{dirTags, dirManifests} {
+				page, err := h.svc.Artifacts.ListByteOrder(ctx, m.ID, image+"/"+dir+"/", "", 1)
+				if err != nil {
+					return false, err
+				}
+				if len(page) > 0 {
+					return true, nil
+				}
+			}
+		case repo.Virtual:
+			if ok, err := h.hostedLocally(ctx, m, image, depth+1); ok || err != nil {
+				return ok, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // deployTarget returns the local repository a push goes to: rp itself, or a virtual repository's default deploy
@@ -528,9 +572,9 @@ func (h *handler) adopt(r *http.Request, virt, target *repo.Repository, missing 
 			var a *artifact.Artifact
 			var err error
 			if dir == dirBlobs {
-				a, err = h.findBlob(r, m, image, name, 1)
+				a, err = h.findBlob(r, m, image, name, 1, false)
 			} else {
-				a, err = h.findManifest(r, m, image, name, 1)
+				a, err = h.findManifest(r, m, image, name, 1, false)
 			}
 			if err == nil {
 				found = a
@@ -647,24 +691,34 @@ func (h *handler) allUnder(ctx context.Context, repoID int64, prefix string) ([]
 	}
 }
 
-// tagNames lists an image's tags in rp (and its members, for a virtual repository).
-func (h *handler) tagNames(r *http.Request, rp *repo.Repository, image string, depth int, into map[string]bool) error {
+// tagNames lists an image's tags in rp (and its members, for a virtual repository). With localOnly, remote
+// repositories are skipped: the image is hosted in a local member.
+func (h *handler) tagNames(r *http.Request, rp *repo.Repository, image string, depth int, localOnly bool, into map[string]bool) error {
 	switch rp.Kind {
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil
+		}
+		if !localOnly {
+			var err error
+			if localOnly, err = h.hostedLocally(r.Context(), rp, image, depth); err != nil {
+				return err
+			}
 		}
 		for _, name := range rp.Virtual.Members {
 			m, err := h.svc.Repos.Get(r.Context(), name)
 			if err != nil || m.Format != Name || h.authorize(r, m, image+"/"+dirTags, auth.Read) != nil {
 				continue
 			}
-			if err := h.tagNames(r, m, image, depth+1, into); err != nil {
+			if err := h.tagNames(r, m, image, depth+1, localOnly, into); err != nil {
 				return err
 			}
 		}
 		return nil
 	case repo.Remote:
+		if localOnly {
+			return nil
+		}
 		if names, err := h.remoteTags(r.Context(), rp, image); err == nil {
 			for _, n := range names {
 				into[n] = true
@@ -690,7 +744,7 @@ func (h *handler) listTags(w http.ResponseWriter, r *http.Request, t *target) {
 		return
 	}
 	set := map[string]bool{}
-	if err := h.tagNames(r, t.rp, t.image, 0, set); err != nil {
+	if err := h.tagNames(r, t.rp, t.image, 0, false, set); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -731,18 +785,27 @@ func (h *handler) referrers(w http.ResponseWriter, r *http.Request, t *target) {
 	filter := r.URL.Query().Get("artifactType")
 	out := []descriptor{}
 	seen := map[string]bool{}
-	var collect func(rp *repo.Repository, depth int) error
-	collect = func(rp *repo.Repository, depth int) error {
+	var collect func(rp *repo.Repository, depth int, localOnly bool) error
+	collect = func(rp *repo.Repository, depth int, localOnly bool) error {
+		if rp.Kind == repo.Remote && localOnly {
+			return nil
+		}
 		if rp.Kind == repo.Virtual {
 			if depth >= maxVirtualDepth {
 				return nil
+			}
+			if !localOnly {
+				var err error
+				if localOnly, err = h.hostedLocally(r.Context(), rp, t.image, depth); err != nil {
+					return err
+				}
 			}
 			for _, name := range rp.Virtual.Members {
 				m, err := h.svc.Repos.Get(r.Context(), name)
 				if err != nil || m.Format != Name || h.authorize(r, m, t.manifestPath(), auth.Read) != nil {
 					continue
 				}
-				if err := collect(m, depth+1); err != nil {
+				if err := collect(m, depth+1, localOnly); err != nil {
 					return err
 				}
 			}
@@ -766,7 +829,7 @@ func (h *handler) referrers(w http.ResponseWriter, r *http.Request, t *target) {
 		}
 		return nil
 	}
-	if err := collect(t.rp, 0); err != nil {
+	if err := collect(t.rp, 0, false); err != nil {
 		h.fail(w, r, err)
 		return
 	}
