@@ -280,13 +280,14 @@ where they cannot be confused with the runner, and pull requests are compared wi
     passing on bounds loosened further;
   - bytes are never scaled.
 
-  The benchmark runs once per profile (`test/perf/portal.sh` removes `perf-results/cpu.json`, where the first run
-  keeps the score for the others), and the log shows the score, reference and factor (`portal cpu score`), each
+  The benchmark runs once per profile (`test/perf/portal.sh` removes the profile's
+  `perf-results/portal-<profile>-cpu.json`, where the first run keeps the score for the others), and the log shows the score, reference and factor (`portal cpu score`), each
   page's `portal p95` line the scaled bounds, and the job summary the factor when it is over 1. Without a reference
   (`null`) the bounds are not scaled. On pull requests the score is logged only, as the times are compared with
-  main's on the same runner.
+  main's on the same runner. A reference that is not `null` must be a number over 0, or the run fails. When the
+  runner is too slow, the job summary says so.
 
-The time bounds themselves are unchanged.
+The bounds' values in `budget.json` are unchanged.
 
 Measured on a developer machine: main against main passed, each page's p95 within 9% of the other. With every API
 response of the change's node delayed by 10 ms (`PORTAL_PERF_INJECT_DELAY_MS`, for this check only), the pages'

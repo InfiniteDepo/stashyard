@@ -91,8 +91,18 @@ interface Budget {
 const budgets = JSON.parse(readFileSync(new URL("budget.json", import.meta.url), "utf8")) as Record<
   Profile,
   Budget
-> & { cpu: { note?: string; reference?: number | null } };
+> & { cpu?: { note?: string; reference?: unknown } };
 const budget = budgets[profile];
+/** The reference runner's CPU score (budget.json, cpu.reference): null, until recorded, for no scaling. */
+const cpuReference = (() => {
+  const reference = budgets.cpu?.reference ?? null;
+  if (reference === null) return undefined;
+  if (typeof reference !== "number" || !Number.isFinite(reference) || reference <= 0)
+    throw new Error(
+      `web/perf/budget.json: cpu.reference must be null or a number over 0, not ${JSON.stringify(reference)}`,
+    );
+  return reference;
+})();
 
 /** The runner's CPU against the reference runner's (compare.ts, calibrate), measured once per test/perf/portal.sh
  * run in beforeAll. Without a target branch (nightly), the time bounds are scaled by its factor; with one, the
@@ -320,23 +330,27 @@ test.beforeAll(async ({ browser }) => {
   mkdirSync(dirname(out), { recursive: true });
   // Once per test/perf/portal.sh run (which removes the file first), so every round, and a worker started again
   // after a failed test, checks against the same bounds.
-  const cpuFile = join(dirname(out), "cpu.json");
+  // Named after the profile's results file, as test/perf/portal.sh removes it: each profile has its own.
+  const cpuFile = out.replace(/-run\d+\.json$/, ".json").replace(/\.json$/, "-cpu.json");
   const score = existsSync(cpuFile)
     ? (JSON.parse(readFileSync(cpuFile, "utf8")) as { score: number }).score
     : await cpuScore(browser);
   writeFileSync(cpuFile, JSON.stringify({ score }) + "\n");
-  cpu = calibrate(score, mainUrl ? undefined : (budgets.cpu.reference ?? undefined));
-  const reference = budgets.cpu.reference ?? "none recorded";
+  cpu = calibrate(score, mainUrl ? undefined : cpuReference);
+  const reference = cpuReference ?? "none recorded";
   console.log(
     mainUrl
       ? `portal cpu score ${score} (reference ${reference}): compared with main, bounds not scaled`
       : `portal cpu score ${score} (reference ${reference}): ${cpu.tooSlow ? "too slow" : `time bounds x${cpu.factor}`}`,
   );
-  if (cpu.tooSlow)
-    throw new Error(
+  if (cpu.tooSlow) {
+    const reason =
       `runner too slow: CPU score ${score} against the reference ${reference} would need the time bounds ` +
-        `scaled by more than ${maxCpuFactor}x (web/perf/budget.json, cpu); not measured`,
-    );
+      `scaled by more than ${maxCpuFactor}x (web/perf/budget.json, cpu); not measured`;
+    // The job summary too: no page is measured, so afterAll writes none.
+    writeFileSync(summaryOut, `### Portal performance (${profile}): ${reason}\n`);
+    throw new Error(reason);
+  }
   // Signed in on each node, each in its own file: both nodes are on 127.0.0.1, and a cookie does not tell ports
   // apart.
   for (const target of targets) {

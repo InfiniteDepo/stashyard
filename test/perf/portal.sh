@@ -161,7 +161,7 @@ fi
 export PORTAL_PERF_REPEAT=$repeat PORTAL_PERF_PREVIOUS=
 final_out=$PORTAL_PERF_OUT final_summary=$PORTAL_PERF_SUMMARY
 # The CPU benchmark runs once, in the first run, and every run scales the bounds by its result (perf/portal.perf.ts).
-rm -f "$(dirname "$final_out")/cpu.json"
+rm -f "${final_out%.json}-cpu.json"
 status=0
 for round in $(seq "$repeat"); do
 	export PORTAL_PERF_ROUND=$round PORTAL_PERF_OUT=$final_out PORTAL_PERF_SUMMARY=$final_summary
