@@ -30,7 +30,7 @@ type BuildRetentionRule struct {
 	Builds []string `json:"builds"`
 	// Action is delete (the default) or keep.
 	Action string `json:"action,omitempty"`
-	// OlderThan matches builds finished (recorded, if open) longer ago than this.
+	// OlderThan matches builds closed (recorded, if open) longer ago than this, by the server's clock.
 	OlderThan Period `json:"olderThan,omitempty"`
 	// KeepLatest never matches the N most recently recorded builds of each name.
 	KeepLatest int                    `json:"keepLatest,omitempty"`

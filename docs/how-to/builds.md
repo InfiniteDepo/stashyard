@@ -176,7 +176,7 @@ settings:
         action: keep
       - name: nightlies                  # optional; names the rule in the preview, audit log and trash
         builds: ["nightly-*", "app-*"]   # build names or patterns, as in permission targets
-        olderThan: 30d                   # finished this long ago (recorded, if still open)
+        olderThan: 30d                   # closed this long ago (recorded, if still open)
         keepLatest: 10                   # never the 10 most recently recorded builds of each name
         exclude:
           promotionStatus: [released]    # its latest promotion to any target has one of these statuses
@@ -192,12 +192,15 @@ curl -X PUT -H "Authorization: Bearer $KEY" https://registry.example.org/api/v1/
 
 A rule's `action` is `delete` (the default) or `keep`. A delete rule deletes the builds that meet every criterion it
 sets, and must set `olderThan` or `keepLatest`, so no rule deletes every build of a name; a keep rule takes no
-criteria. An exclusion keeps a build the rule selected.
+criteria. An exclusion keeps a build the rule selected. Ages are measured by the server's clock: from when the build
+was closed, or recorded if it is still open. The `finishedAt` a client reports is not used.
 
 **Artifacts.** Deleting a build lifts its protection of its artifacts. With `deleteArtifacts: false` (the default),
 each repository's own [cleanup policy](../cleanup.md) decides about them later. With `deleteArtifacts: true`, the
 run also moves each artifact the build produced to its repository's [trash](../cleanup.md#preview-run-restore),
-for the repository's trash retention (14 days by default, even where the repository's trash is off), unless it is
+for the repository's trash retention (14 days by default, even where the repository's trash is off). Only the
+build's own uploads count as produced: artifacts uploaded by whoever recorded the build, at most a day before
+recording it. Anything else the build lists stays (`notProduced`). An artifact the build produced also stays if it is
 still pinned by another build or a virtual repository release (`pinned`), is under legal hold (`legalHold`), is
 under a `keep` rule of its repository's cleanup policy, or a `keep` default (`keepRule`), or is in a replica
 (`replica`). Restore and the trash purge work as for cleanup.

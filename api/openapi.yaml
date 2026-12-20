@@ -3443,7 +3443,7 @@ components:
         name: {type: string}
         builds: {type: array, items: {type: string}, example: ["nightly-*"], description: Build names or patterns}
         action: {type: string, enum: [delete, keep], default: delete}
-        olderThan: {type: string, example: 30d, description: By finish time, or record time when open}
+        olderThan: {type: string, example: 30d, description: "By the server's close time, or record time when open"}
         keepLatest: {type: integer, minimum: 0, description: Never the N most recently recorded builds of each name}
         exclude:
           type: object
@@ -3451,7 +3451,7 @@ components:
             promotionStatus: {type: array, items: {type: string}, example: [released]}
             properties: {type: object, additionalProperties: {type: string}}
             open: {type: boolean, default: true, description: Keep open builds}
-        deleteArtifacts: {type: boolean, description: Also delete the artifacts nothing else protects, into the trash}
+        deleteArtifacts: {type: boolean, description: "Also delete, into the trash, the build's own uploads that nothing else protects"}
     BuildRetention:
       type: object
       description: >-
@@ -3495,7 +3495,7 @@ components:
               deleteArtifacts: {type: boolean}
         artifacts: {type: integer, description: Artifacts of the deleted builds the run moves to the trash}
         bytes: {type: integer, format: int64}
-        protected: {type: object, additionalProperties: {type: integer}, description: "Artifacts kept, by reason (pinned, legalHold, keepRule, replica)"}
+        protected: {type: object, additionalProperties: {type: integer}, description: "Artifacts kept, by reason (notProduced, pinned, legalHold, keepRule, replica)"}
         freedBytes: {type: integer, format: int64, description: Storage freed when the trash retention ends}
         artifactCandidates:
           type: array

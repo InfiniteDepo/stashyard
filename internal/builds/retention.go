@@ -96,19 +96,16 @@ func PlanRetention(p *repo.BuildRetention, all []*Build, now time.Time) *Retenti
 		for _, b := range members[i] {
 			var why []string
 			if r.OlderThan > 0 {
-				at := b.CreatedAt
-				if b.FinishedAt != nil {
-					at = *b.FinishedAt
+				// Server times only: finishedAt is the client's word.
+				at, what := b.CreatedAt, "recorded "
+				if b.Closed && b.ClosedAt != nil {
+					at, what = *b.ClosedAt, "closed "
 				}
 				age := now.Sub(at)
 				if age < r.OlderThan.Std() {
 					continue
 				}
-				if b.FinishedAt != nil {
-					why = append(why, "finished "+days(age)+" ago")
-				} else {
-					why = append(why, "recorded "+days(age)+" ago")
-				}
+				why = append(why, what+days(age)+" ago")
 			}
 			if r.KeepLatest > 0 {
 				if rank[b] < r.KeepLatest {

@@ -43,7 +43,13 @@ const (
 	ProtectKeepRule = "keepRule"
 	// ProtectReplica keeps an artifact of a replica, which its home site's cleanup manages.
 	ProtectReplica = "replica"
+	// ProtectNotProduced keeps an artifact the build lists but did not upload: one its recorder did not upload, or
+	// uploaded well before recording the build.
+	ProtectNotProduced = "notProduced"
 )
+
+// producedGrace is how long before recording a build its recorder may have uploaded an artifact the build produced.
+const producedGrace = 24 * time.Hour
 
 // BuildRunPayload is the payload of a BuildRunJobKind job.
 type BuildRunPayload struct {
@@ -138,7 +144,7 @@ func (s *Service) planBuilds(ctx context.Context, q db.Conn, p *repo.BuildRetent
 	}
 	// Each pin with the artifact it pins if that still holds the content the build recorded.
 	rows, err := q.Query(ctx, `SELECT i.build_id, i.repository_id, i.path, i.blob_digest, a.id, a.size, a.updated_at,
-			coalesce(a.purl, ''), a.legal_hold, a.release_refs
+			coalesce(a.purl, ''), a.legal_hold, a.release_refs, coalesce(a.uploaded_by, ''), a.created_at
 		FROM build_artifacts i LEFT JOIN artifacts a ON a.repository_id = i.repository_id AND a.path = i.path
 			AND a.blob_digest = i.blob_digest
 		WHERE i.build_id = ANY($1) ORDER BY i.repository_id, i.path, i.build_id`, ids)
@@ -150,6 +156,9 @@ func (s *Service) planBuilds(ctx context.Context, q db.Conn, p *repo.BuildRetent
 		repoID int64
 		art    *Item
 		refs   int
+		// by and created are who uploaded the artifact and when.
+		by      string
+		created time.Time
 	}
 	var list []pinned
 	for rows.Next() {
@@ -157,12 +166,13 @@ func (s *Service) planBuilds(ctx context.Context, q db.Conn, p *repo.BuildRetent
 		var buildID int64
 		var pin builds.Pin
 		var id, size *int64
-		var updated *time.Time
+		var updated, created *time.Time
+		var by *string
 		var purl *string
 		var hold *bool
 		var refs *int
 		if err := rows.Scan(&buildID, &pin.RepositoryID, &pin.Path, &pin.Digest, &id, &size, &updated, &purl, &hold,
-			&refs); err != nil {
+			&refs, &by, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -171,7 +181,7 @@ func (s *Service) planBuilds(ctx context.Context, q db.Conn, p *repo.BuildRetent
 		if id != nil {
 			pn.art = &Item{ID: *id, Path: pin.Path, Digest: pin.Digest, Size: *size, Updated: *updated, PURL: *purl,
 				Hold: *hold}
-			pn.refs = *refs
+			pn.refs, pn.by, pn.created = *refs, *by, *created
 		}
 		list = append(list, pn)
 	}
@@ -194,9 +204,16 @@ func (s *Service) planBuilds(ctx context.Context, q db.Conn, p *repo.BuildRetent
 		seen[pn.art.ID] = true
 		rp := repoByID[pn.repoID]
 		reason := ""
+		if rp == nil || rp.Kind == repo.Virtual {
+			continue // deleted meanwhile; virtual repositories hold no artifacts
+		}
+		b := pn.build.Build
 		switch {
-		case rp == nil || rp.Kind == repo.Virtual || rp.IsReplica():
+		case rp.IsReplica():
 			reason = ProtectReplica
+		case pn.by != b.CreatedBy || pn.created.Before(b.CreatedAt.Add(-producedGrace)):
+			// Recording a build needs only deploy on what it lists, not delete: delete only its own uploads.
+			reason = ProtectNotProduced
 		case pn.art.Hold:
 			reason = ProtectLegalHold
 		case pn.refs > lifted[pn.art.ID]:

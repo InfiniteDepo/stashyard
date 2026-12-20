@@ -26,7 +26,7 @@ func TestBuildRetention(t *testing.T) {
 		"default":{"action":"cleanup","olderThan":"30d","allowDeleteLatest":true}}}`)
 	createRepo(t, a, `{"name":"prod","format":"generic","kind":"local"}`)
 	for _, p := range []string{"nightly/1.bin", "keep/k.bin", "held.bin", "shared.bin", "nightly/2.bin", "rel.bin",
-		"ci.bin"} {
+		"ci.bin", "other.bin", "old.bin"} {
 		mustDo(t, 201, "PUT", a+"/generic/libs/"+p, "content of "+p, admin)
 	}
 	mustDo(t, 200, "PUT", a+"/api/v1/repositories/libs/legal-hold?path=held.bin", "", admin)
@@ -39,16 +39,23 @@ func TestBuildRetention(t *testing.T) {
 		mustDo(t, 201, "POST", a+"/api/v1/builds", fmt.Sprintf(`{"name":%q,"number":%q,"close":true,"artifacts":[%s]}`,
 			name, number, strings.Join(arts, ",")), admin)
 	}
-	record("nightly-app", "1", "nightly/1.bin keep/k.bin held.bin shared.bin")
+	// other.bin is someone else's upload and old.bin long predates the build: the build lists them but did not
+	// produce them, so retention never deletes them.
+	record("nightly-app", "1", "nightly/1.bin keep/k.bin held.bin shared.bin other.bin old.bin")
 	record("nightly-app", "2", "nightly/2.bin shared.bin")
 	record("release-app", "1", "rel.bin")
 	record("ci-app", "1", "ci.bin")
 	mustDo(t, 201, "POST", a+"/api/v1/builds/release-app/1/promote", `{"target":"prod","status":"released"}`, admin)
+	// Ages are counted from the server's close time: a client's finishedAt is not trusted.
+	mustDo(t, 201, "POST", a+"/api/v1/builds", `{"name":"ci-app","number":"2","close":true,
+		"finishedAt":"2020-01-01T00:00:00Z","artifacts":[{"repository":"libs","path":"rel.bin"}]}`, admin)
 	if _, err := nodes[0].app.Pool.Exec(ctx, `UPDATE builds SET created_at = now() - interval '60 days',
-		finished_at = now() - interval '60 days' WHERE number = '1'`); err != nil {
+		closed_at = now() - interval '60 days' WHERE number = '1'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nodes[0].app.Pool.Exec(ctx, `UPDATE artifacts SET updated_at = now() - interval '60 days'`); err != nil {
+	if _, err := nodes[0].app.Pool.Exec(ctx, `UPDATE artifacts SET updated_at = now() - interval '60 days';
+		UPDATE artifacts SET uploaded_by = 'someone-else' WHERE path = 'other.bin';
+		UPDATE artifacts SET created_at = now() - interval '90 days' WHERE path = 'old.bin'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,7 +97,7 @@ func TestBuildRetention(t *testing.T) {
 		pv.Candidates[1].Number != "1" || pv.Candidates[1].Rule != "nightly" || pv.Excluded["promotionStatus"] != 1 ||
 		pv.Artifacts != 1 || pv.ArtifactCandidates[0].Path != "nightly/1.bin" ||
 		pv.ArtifactCandidates[0].Rule != "buildRetention: nightly" || pv.Protected["keepRule"] != 1 ||
-		pv.Protected["legalHold"] != 1 || pv.Protected["pinned"] != 1 {
+		pv.Protected["legalHold"] != 1 || pv.Protected["pinned"] != 1 || pv.Protected["notProduced"] != 2 {
 		t.Fatalf("preview = %+v", pv)
 	}
 	// A draft is previewed without saving it.
@@ -143,7 +150,8 @@ func TestBuildRetention(t *testing.T) {
 
 	// The deleted build's artifact is in the trash and can be restored; protected ones stayed.
 	mustDo(t, 404, "GET", a+"/generic/libs/nightly/1.bin", "", admin)
-	for _, p := range []string{"keep/k.bin", "held.bin", "shared.bin"} {
+	mustDo(t, 200, "GET", a+"/api/v1/builds/ci-app/2", "", admin) // closed just now, whatever its finishedAt
+	for _, p := range []string{"keep/k.bin", "held.bin", "shared.bin", "other.bin", "old.bin"} {
 		mustDo(t, 200, "GET", a+"/generic/libs/"+p, "", admin)
 	}
 	var trash struct {

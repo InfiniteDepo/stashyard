@@ -2949,7 +2949,7 @@ type BuildRetentionPreview struct {
 	// Policy Global build retention (docs/how-to/builds.md#build-retention): the first rule whose patterns match a build's name decides; a build no rule matches is kept. A delete rule needs olderThan or keepLatest.
 	Policy *BuildRetention `json:"policy,omitempty"`
 
-	// Protected Artifacts kept, by reason (pinned, legalHold, keepRule, replica)
+	// Protected Artifacts kept, by reason (notProduced, pinned, legalHold, keepRule, replica)
 	Protected *map[string]int `json:"protected,omitempty"`
 	Rules     *[]struct {
 		Action  *string `json:"action,omitempty"`
@@ -2972,7 +2972,7 @@ type BuildRetentionRule struct {
 	// Example: ["nightly-*"]
 	Builds []string `json:"builds"`
 
-	// DeleteArtifacts Also delete the artifacts nothing else protects
+	// DeleteArtifacts Also delete, into the trash, the build's own uploads that nothing else protects
 	DeleteArtifacts *bool `json:"deleteArtifacts,omitempty"`
 	Exclude         *struct {
 		// Open Keep open builds
@@ -2987,7 +2987,7 @@ type BuildRetentionRule struct {
 	KeepLatest *int    `json:"keepLatest,omitempty"`
 	Name       *string `json:"name,omitempty"`
 
-	// OlderThan By finish time
+	// OlderThan By the server's close time, or record time when open
 	//
 	// Example: 30d
 	OlderThan *string `json:"olderThan,omitempty"`

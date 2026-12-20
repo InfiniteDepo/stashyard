@@ -17,11 +17,11 @@ import (
 
 var planNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
-// build returns a closed build recorded and finished age ago, with id ordering its record time.
+// build returns a closed build recorded and closed age ago, with id ordering its record time.
 func build(id int64, name string, age time.Duration) *builds.Build {
 	at := planNow.Add(-age)
 	return &builds.Build{ID: id, Name: name, Number: name + "-" + string(rune('0'+id%10)), CreatedAt: at,
-		FinishedAt: &at, Closed: true}
+		FinishedAt: &at, ClosedAt: &at, Closed: true}
 }
 
 func retention(t *testing.T, js string) *repo.BuildRetention {
@@ -55,44 +55,49 @@ func TestPlanRetentionRules(t *testing.T) {
 		{"name":"nightlies","builds":["nightly-*","release-*"],"olderThan":"30d","deleteArtifacts":true},
 		{"builds":["**"],"olderThan":"90d","exclude":{"open":false}}]}`)
 	open := build(6, "app", 100*day)
-	open.Closed, open.FinishedAt = false, nil
-	finishedLate := build(7, "nightly-b", 50*day)
+	open.Closed, open.FinishedAt, open.ClosedAt = false, nil, nil
+	closedLate := build(7, "nightly-b", 50*day)
 	recent := planNow.Add(-day)
-	finishedLate.FinishedAt = &recent
+	closedLate.ClosedAt = &recent
+	// The client's finishedAt does not count: closed 10 days ago, claiming to have finished 400 days ago.
+	backdated := build(9, "nightly-c", 10*day)
+	longAgo := planNow.Add(-400 * day)
+	backdated.FinishedAt = &longAgo
 	all := []*builds.Build{
 		build(1, "release-a", 400*day), // kept by the first rule
 		build(2, "nightly-a", 40*day),
 		build(3, "nightly-a", 10*day),
 		build(4, "app", 100*day),
 		build(5, "app", 60*day),
-		open,         // open, but this rule deletes open builds
-		finishedLate, // recorded long ago, finished yesterday
+		open,       // open, but this rule deletes open builds
+		closedLate, // recorded long ago, closed yesterday
+		backdated,
 		build(8, "other", 400*day),
 	}
 	plan := builds.PlanRetention(p, all, planNow)
 	if got := deleted(plan); !slices.Equal(got, []int64{2, 4, 6, 8}) {
 		t.Fatalf("deleted %v", got)
 	}
-	if plan.Scanned != 8 || plan.Builds != 4 || plan.Kept != 1 {
+	if plan.Scanned != 9 || plan.Builds != 4 || plan.Kept != 1 {
 		t.Errorf("plan = %+v", plan)
 	}
 	byID := map[int64]builds.RetentionCandidate{}
 	for _, c := range plan.Delete {
 		byID[c.Build.ID] = c
 	}
-	if c := byID[2]; c.Rule != "nightlies" || !c.DeleteArtifacts || c.Reason != "finished 40d ago" {
+	if c := byID[2]; c.Rule != "nightlies" || !c.DeleteArtifacts || c.Reason != "closed 40d ago" {
 		t.Errorf("nightly candidate = %+v", c)
 	}
 	if c := byID[6]; c.Rule != "rule 3" || c.DeleteArtifacts || c.Reason != "recorded 100d ago" {
 		t.Errorf("open candidate = %+v", c)
 	}
 	want := []builds.RetentionSummary{{Rule: "rule 1", Action: "keep", Matched: 1},
-		{Rule: "nightlies", Action: "delete", Matched: 3, Builds: 1},
+		{Rule: "nightlies", Action: "delete", Matched: 4, Builds: 1},
 		{Rule: "rule 3", Action: "delete", Matched: 4, Builds: 3}}
 	if !slices.Equal(plan.Rules, want) {
 		t.Errorf("rules = %+v", plan.Rules)
 	}
-	if plan := builds.PlanRetention(nil, all, planNow); plan.Builds != 0 || plan.Scanned != 8 {
+	if plan := builds.PlanRetention(nil, all, planNow); plan.Builds != 0 || plan.Scanned != 9 {
 		t.Errorf("no setting: %+v", plan)
 	}
 }
@@ -142,7 +147,7 @@ func TestPlanRetentionExclusions(t *testing.T) {
 	otherValue := build(4, "app", 100*day)
 	otherValue.Properties = map[string]string{"retain": "false"}
 	open := build(5, "app", 100*day)
-	open.Closed, open.FinishedAt = false, nil
+	open.Closed, open.FinishedAt, open.ClosedAt = false, nil, nil
 	plain := build(6, "app", 100*day)
 	all := []*builds.Build{released, staged, retained, otherValue, open, plain}
 
