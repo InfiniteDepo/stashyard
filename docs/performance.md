@@ -268,6 +268,24 @@ where they cannot be confused with the runner, and pull requests are compared wi
   the third writes the summary, with the medians, and fails. Checked on a single run, a slow runner had failed
   the job with no change to the portal.
 
+  **Calibrated to the runner's CPU.** A GitHub shared runner can be slower than the one the bounds were set on, and
+  then every round is slow, so the median alone does not help. So the run starts with a fixed CPU benchmark in the
+  same Chromium (`cpuScore` in `web/perf/portal.perf.ts`: sorting 200,000 numbers and a JSON round trip, the best of
+  seven timed runs after a warm-up, as runs per second; locally its score varied by under 2% between runs). Its
+  score is compared with the reference score in `budget.json` (`cpu.reference`, a normal `ubuntu-latest`
+  runner's), and the time bounds of the profile (content visible, LCP, blocking time) are multiplied by
+  reference / score, rounded up to a whole ms (`calibrate` and `scaleBounds` in `web/perf/compare.ts`):
+  - never below 1: a faster runner keeps the bounds as they are;
+  - at most 1.5: a runner that would need more fails the job as **runner too slow**, before measuring, rather than
+    passing on bounds loosened further;
+  - bytes are never scaled.
+
+  The benchmark runs once per profile (`test/perf/portal.sh` removes `perf-results/cpu.json`, where the first run
+  keeps the score for the others), and the log shows the score, reference and factor (`portal cpu score`), each
+  page's `portal p95` line the scaled bounds, and the job summary the factor when it is over 1. Without a reference
+  (`null`) the bounds are not scaled. On pull requests the score is logged only, as the times are compared with
+  main's on the same runner.
+
 The time bounds themselves are unchanged.
 
 Measured on a developer machine: main against main passed, each page's p95 within 9% of the other. With every API

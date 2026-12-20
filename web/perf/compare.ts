@@ -193,3 +193,37 @@ export function table(
     : "";
   return head + rows.join("\n") + "\n" + gone + note;
 }
+
+/** The most the nightly time bounds may be scaled for a slow runner (calibrate): a runner that needs more fails. */
+export const maxCpuFactor = 1.5;
+
+/** The runner's speed against the reference runner's, from the CPU benchmark at the start of the nightly run
+ * (portal.perf.ts, cpuScore; higher is faster). */
+export interface Calibration {
+  score: number;
+  reference?: number;
+  /** What the time bounds are multiplied by: reference / score, never below 1 and never above maxCpuFactor. */
+  factor: number;
+  /** The runner needs more than maxCpuFactor, or the benchmark measured nothing: the run must fail. */
+  tooSlow: boolean;
+}
+
+/** The nightly bounds' scale for this runner: reference / score, to two decimals, at least 1 (a faster runner keeps
+ * the bounds). Over maxCpuFactor, or a score that is not a positive number, is too slow: the bounds are never
+ * loosened further. Without a reference, the bounds are not scaled. */
+export function calibrate(score: number, reference?: number, cap: number = maxCpuFactor): Calibration {
+  if (reference === undefined) return { score, factor: 1, tooSlow: false };
+  const raw = Number.isFinite(score) && score > 0 ? reference / score : NaN;
+  if (!Number.isFinite(raw) || raw > cap) return { score, reference, factor: cap, tooSlow: true };
+  return { score, reference, factor: Math.max(1, Math.round(raw * 100) / 100), tooSlow: false };
+}
+
+/** The bounds with their times multiplied by factor, rounded up to a whole ms; bytes unchanged. */
+export function scaleBounds(bounds: Bounds, factor: number): Bounds {
+  const scaled: Bounds = { ...bounds };
+  for (const m of timings) {
+    const b = bounds[m];
+    if (b !== undefined) scaled[m] = Math.ceil(Math.round(b * factor * 1000) / 1000);
+  }
+  return scaled;
+}
