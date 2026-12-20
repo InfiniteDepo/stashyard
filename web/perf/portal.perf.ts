@@ -23,14 +23,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, type Browser, type BrowserContext } from "@playwright/test";
 import {
+  calibrate,
   check,
   compareNew,
   compareRuns,
   failed,
   combineRuns,
+  maxCpuFactor,
   metrics,
   plan,
+  scaleBounds,
   table,
+  type Bounds,
+  type Calibration,
   type Finding,
   type Metric,
   type Sample,
@@ -86,8 +91,28 @@ interface Budget {
 const budgets = JSON.parse(readFileSync(new URL("budget.json", import.meta.url), "utf8")) as Record<
   Profile,
   Budget
->;
+> & { cpu?: { note?: string; reference?: unknown } };
 const budget = budgets[profile];
+/** The reference runner's CPU score (budget.json, cpu.reference): null, until recorded, for no scaling. */
+const cpuReference = (() => {
+  const reference = budgets.cpu?.reference ?? null;
+  if (reference === null) return undefined;
+  if (typeof reference !== "number" || !Number.isFinite(reference) || reference <= 0)
+    throw new Error(
+      `web/perf/budget.json: cpu.reference must be null or a number over 0, not ${JSON.stringify(reference)}`,
+    );
+  return reference;
+})();
+
+/** The runner's CPU against the reference runner's (compare.ts, calibrate), measured once per test/perf/portal.sh
+ * run in beforeAll. Without a target branch (nightly), the time bounds are scaled by its factor; with one, the
+ * times are compared with main's on the same runner, and the score is only logged. */
+let cpu: Calibration = { score: NaN, factor: 1, tooSlow: false };
+/** A page's bounds as checked: the times scaled for this runner without a target branch, as they are enforced. */
+const boundsOf = (name: string): Bounds => {
+  const bounds = budget.pages[name] ?? {};
+  return mainUrl ? bounds : scaleBounds(bounds, cpu.factor);
+};
 
 /** A page, and the marker that says its content is visible: an element matching selector whose text contains text. */
 interface PageSpec {
@@ -208,7 +233,7 @@ function row(name: string, target: Target["name"], p: Sample): string {
     `portal p95 ${profile} ${(mainUrl ? target : "").padEnd(mainUrl ? 5 : 0)}${name.padEnd(12)} ` +
     metrics
       .map((m) => {
-        const bound = budget.pages[name]?.[m];
+        const bound = boundsOf(name)[m];
         const unit = m === "js" || m === "css" ? " B" : " ms";
         return `${m} ${Math.round(p[m])}${unit}` + (bound === undefined ? "" : ` (≤ ${bound})`);
       })
@@ -237,7 +262,7 @@ function record(
   },
 ) {
   mkdirSync(dirname(out), { recursive: true });
-  let file = { profile, runs, compared: !!mainUrl, budget, pages: {} as Record<string, typeof result> };
+  let file = { profile, runs, compared: !!mainUrl, budget, cpu, pages: {} as Record<string, typeof result> };
   if (existsSync(out)) file = JSON.parse(readFileSync(out, "utf8")) as typeof file;
   file.pages[name] = result;
   writeFileSync(out, JSON.stringify(file, null, 2) + "\n");
@@ -268,8 +293,64 @@ function previousP95(file: string, name: string, side: Target["name"] = "pr"): S
 
 const states = new Map<string, string>();
 
+/** A fixed, deterministic CPU workload in the browser the pages load in (sorting and JSON, as a page's script
+ * does): the best of seven timed runs after a warm-up, as runs per second. Higher is faster. */
+async function cpuScore(browser: Browser): Promise<number> {
+  const page = await browser.newPage();
+  try {
+    const best = await page.evaluate(() => {
+      const work = () => {
+        let x = 2463534242;
+        const a: number[] = [];
+        for (let i = 0; i < 200_000; i++) {
+          x ^= x << 13;
+          x ^= x >>> 17;
+          x ^= x << 5;
+          a.push(x >>> 0);
+        }
+        a.sort((p, q) => p - q);
+        return (JSON.parse(JSON.stringify(a.slice(0, 50_000))) as number[]).length;
+      };
+      work();
+      let best = Infinity;
+      for (let i = 0; i < 7; i++) {
+        const start = performance.now();
+        work();
+        best = Math.min(best, performance.now() - start);
+      }
+      return best;
+    });
+    return Math.round((1000 / best) * 100) / 100;
+  } finally {
+    await page.close();
+  }
+}
+
 test.beforeAll(async ({ browser }) => {
   mkdirSync(dirname(out), { recursive: true });
+  // Once per test/perf/portal.sh run (which removes the file first), so every round, and a worker started again
+  // after a failed test, checks against the same bounds.
+  // Named after the profile's results file, as test/perf/portal.sh removes it: each profile has its own.
+  const cpuFile = out.replace(/-run\d+\.json$/, ".json").replace(/\.json$/, "-cpu.json");
+  const score = existsSync(cpuFile)
+    ? (JSON.parse(readFileSync(cpuFile, "utf8")) as { score: number }).score
+    : await cpuScore(browser);
+  writeFileSync(cpuFile, JSON.stringify({ score }) + "\n");
+  cpu = calibrate(score, mainUrl ? undefined : cpuReference);
+  const reference = cpuReference ?? "none recorded";
+  console.log(
+    mainUrl
+      ? `portal cpu score ${score} (reference ${reference}): compared with main, bounds not scaled`
+      : `portal cpu score ${score} (reference ${reference}): ${cpu.tooSlow ? "too slow" : `time bounds x${cpu.factor}`}`,
+  );
+  if (cpu.tooSlow) {
+    const reason =
+      `runner too slow: CPU score ${score} against the reference ${reference} would need the time bounds ` +
+      `scaled by more than ${maxCpuFactor}x (web/perf/budget.json, cpu); not measured`;
+    // The job summary too: no page is measured, so afterAll writes none.
+    writeFileSync(summaryOut, `### Portal performance (${profile}): ${reason}\n`);
+    throw new Error(reason);
+  }
   // Signed in on each node, each in its own file: both nodes are on 127.0.0.1, and a cookie does not tell ports
   // apart.
   for (const target of targets) {
@@ -300,7 +381,11 @@ test.afterAll(() => {
         ? `${what}: median of ${repeat} runs' p95`
         : `${what}: run ${round} of ${repeat}, reported only`;
   const removed = planned.removed.map((p) => p.name);
-  writeFileSync(summaryOut, `### ${title}\n\n${table(findings, undefined, removed)}`);
+  const scaled =
+    !mainUrl && cpu.factor > 1
+      ? `Time bounds scaled by ${cpu.factor} for this runner's CPU (score ${cpu.score}, reference ${cpu.reference}).\n\n`
+      : "";
+  writeFileSync(summaryOut, `### ${title}\n\n${scaled}${table(findings, undefined, removed)}`);
 });
 
 for (const spec of pages) {
@@ -323,7 +408,7 @@ for (const spec of pages) {
     }
     const pr = summarize(samples.pr);
     const main = mainSpec ? summarize(samples.main) : undefined;
-    const bounds = budget.pages[spec.name] ?? {};
+    const bounds = boundsOf(spec.name);
     // Repeated, the last round checks the median of every round's p95 on each side; earlier rounds report their own.
     const roundsOf = (side: Target["name"], own: Sample) =>
       repeat > 1 && lastRound

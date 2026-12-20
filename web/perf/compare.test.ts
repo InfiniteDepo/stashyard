@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allowed,
+  calibrate,
   check,
   compare,
   compareNew,
@@ -10,6 +11,7 @@ import {
   failed,
   medianOf,
   plan,
+  scaleBounds,
   table,
   tbtMargin,
   type Sample,
@@ -278,5 +280,44 @@ describe("compareRuns (the same-runner comparison, repeated)", () => {
   it("checks the bytes against their bound, and fails a side with no runs", () => {
     expect(failing([at(100)], [{ ...at(100), js: 150000 }])).toEqual(["js: over budget"]);
     expect(failing([], [at(100)])).toContain("visible: not measured");
+  });
+});
+
+describe("calibrate (the nightly bounds on a slower runner)", () => {
+  it("scales by reference over score on a slower runner", () => {
+    expect(calibrate(80, 100)).toEqual({ score: 80, reference: 100, factor: 1.25, tooSlow: false });
+  });
+
+  it("does not scale on a runner as fast or faster", () => {
+    expect(calibrate(100, 100).factor).toBe(1);
+    expect(calibrate(150, 100)).toMatchObject({ factor: 1, tooSlow: false });
+  });
+
+  it("allows up to 1.5x, and fails a runner that needs more", () => {
+    expect(calibrate(200 / 3, 100)).toMatchObject({ factor: 1.5, tooSlow: false });
+    expect(calibrate(66, 100)).toMatchObject({ factor: 1.5, tooSlow: true });
+    expect(calibrate(10, 100).tooSlow).toBe(true);
+  });
+
+  it("fails a benchmark that measured nothing", () => {
+    for (const score of [0, -1, NaN, Infinity]) expect(calibrate(score, 100).tooSlow).toBe(true);
+  });
+
+  it("does not scale without a reference", () => {
+    expect(calibrate(10)).toEqual({ score: 10, factor: 1, tooSlow: false });
+  });
+});
+
+describe("scaleBounds", () => {
+  const b = { visible: 250, lcp: 150, tbt: 50, js: 140000, css: 8000 };
+
+  it("scales the times, rounded up to a whole ms, and keeps the bytes", () => {
+    expect(scaleBounds(b, 1.25)).toEqual({ visible: 313, lcp: 188, tbt: 63, js: 140000, css: 8000 });
+    expect(scaleBounds(b, 1.1)).toMatchObject({ visible: 275, lcp: 165, tbt: 55 });
+  });
+
+  it("keeps the bounds at 1, and leaves out what has no bound", () => {
+    expect(scaleBounds(b, 1)).toEqual(b);
+    expect(scaleBounds({ lcp: 2500, js: 140000 }, 1.5)).toEqual({ lcp: 3750, js: 140000 });
   });
 });
