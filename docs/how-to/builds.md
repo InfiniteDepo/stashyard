@@ -153,7 +153,9 @@ lists. Recording under a name the caller may not deploy answers `403`, whether o
 **Upgrading.** Migration 26 adds the target `default-builds`, which grants every signed-in user `read`, `deploy`,
 `annotate` and `delete` on all build names (`**`), so builds work as before, under the artifact rules alone.
 Narrow it to control who may publish under which names, for example by replacing `**` with the names everyone may
-use and adding targets for each pipeline's names; delete it once other targets cover your builds. Anonymous
+use and adding targets for each pipeline's names; delete it once other targets cover your builds. If a permission
+target named `default-builds` already exists, the upgrade stops with an error saying so, before changing anything:
+rename that target (`stashyard admin permissions`), then start the new release again. Anonymous
 callers can no longer read builds, even when all of a build's artifacts are in repositories with anonymous read.
 
 ## Limits

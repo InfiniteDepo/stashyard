@@ -21,7 +21,7 @@ first (phase 1), then retention (phase 2).
 ### Phase 1: build-name permissions
 
 - **Permission targets ([ADR 0011](0011-identity-and-access.md)) gain `builds`**, a list of build-name patterns
-  (`app-*`, `team-a/**`, `**`), matched with the same `pathmatch` rules as repository patterns. A target may list
+  (`app-*`, `team-a-*`, `**`), matched with the same `pathmatch` rules as repository patterns. A target may list
   repositories, builds or both; its grants apply to each independently. An empty `builds` covers no build.
 - **Build actions reuse the existing action names**, with the existing implications (manage implies every action,
   every action implies read):

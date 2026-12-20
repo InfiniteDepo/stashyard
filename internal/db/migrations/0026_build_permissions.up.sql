@@ -4,6 +4,17 @@
 -- grant may name every signed-in user (everyone) instead of a user or a group. The target default-builds grants
 -- every signed-in user read, deploy, annotate (promote) and delete on all build names, so builds work as they did
 -- before, under the artifact rules alone; administrators narrow or delete it.
+--
+-- A target an administrator already named default-builds is not changed (an everyone grant would also cover its
+-- repositories): the migration stops, and the node with it, until that target is renamed.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM permission_targets WHERE name = 'default-builds') THEN
+        RAISE EXCEPTION 'a permission target named "default-builds" already exists: rename it, then upgrade again';
+    END IF;
+END
+$$;
+
 ALTER TABLE permission_targets ADD COLUMN builds text[] NOT NULL DEFAULT '{}';
 
 ALTER TABLE permission_grants ADD COLUMN everyone boolean NOT NULL DEFAULT false;
@@ -14,7 +25,6 @@ CREATE UNIQUE INDEX permission_grants_everyone ON permission_grants (target_id) 
 
 WITH t AS (
     INSERT INTO permission_targets (name, repositories, builds) VALUES ('default-builds', '{}', '{**}')
-    ON CONFLICT (name) DO NOTHING
     RETURNING id
 )
 INSERT INTO permission_grants (target_id, everyone, actions) SELECT id, true, '{read,deploy,annotate,delete}' FROM t;
