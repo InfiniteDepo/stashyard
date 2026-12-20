@@ -495,7 +495,9 @@ Credentials, in every API and package client:
 Wrong or expired credentials get `401`; they are never treated as anonymous. Anonymous read is off unless a
 repository sets `anonymousRead: true`. Grant access with permission targets (`/api/v1/permissions`,
 `stashyard admin permissions put`, or [config as code](config-as-code.md)). Actions are `read`, `annotate`,
-`deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`.
+`deploy`, `delete`, `manage` (implies all) and `scan-exception`; every action implies `read`. A target may also
+list build-name patterns (`builds`), which its grants apply to as [build permissions](how-to/builds.md#permissions),
+and a grant may go to `everyone: true` (every signed-in user) instead of a user or a group.
 
 ### API key lifetimes
 

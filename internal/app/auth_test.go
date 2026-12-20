@@ -238,7 +238,9 @@ func TestPermissionTargetsGroupsAndServiceAccounts(t *testing.T) {
 	mustDo(t, 400, "POST", u+"/api/v1/permissions", `{"name":"bad","repositories":["*"],"grants":[{"user":"erin","actions":["fly"]}]}`, admin)
 	var targets struct{ Permissions []struct{ Name string } }
 	mustDo(t, 200, "GET", u+"/api/v1/permissions", "", admin).json(t, &targets)
-	if len(targets.Permissions) != 1 {
+	// team-a, and default-builds from the migration (ADR 0022).
+	if len(targets.Permissions) != 2 || targets.Permissions[0].Name != "default-builds" ||
+		targets.Permissions[1].Name != "team-a" {
 		t.Errorf("targets = %+v", targets)
 	}
 	mustDo(t, 200, "PUT", u+"/api/v1/permissions/team-a", `{"repositories":["shared"],"paths":["team-a/**"],

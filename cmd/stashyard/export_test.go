@@ -78,6 +78,11 @@ permissions:
       - {group: developers, actions: [read]}
       - {user: ci-publisher, actions: [read, deploy]}
       - {user: carol, actions: [read, annotate]}
+  - name: app-builds
+    builds: ["app-*"]
+    grants:
+      - {everyone: true, actions: [read]}
+      - {user: ci-publisher, actions: [deploy, annotate]}
 ciTrust:
   - name: example-repo-main
     issuer: https://ci.example.org
@@ -132,7 +137,8 @@ ciTrust:
 	for _, want := range []string{"users:", "serviceAccounts:", "groups:", "repositories:", "permissions:", "ciTrust:",
 		"username: alice", "externalId: subject-0001", "source: oidc:corp", "name: ci-publisher", "ownerGroup: release-bots",
 		"tokenMaxLifetime: 720h0m0s", "tokenDefaultLifetime: 168h0m0s", "example-repo-main", "disabled: true", "artifactProperties:",
-		"path: guide/index.html", "release.channel: stable", "qa: passed"} {
+		"path: guide/index.html", "release.channel: stable", "qa: passed", "name: app-builds", "everyone: true",
+		"- app-*"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("export lacks %q:\n%s", want, first)
 		}
@@ -156,7 +162,8 @@ ciTrust:
 	}
 
 	// Delete it all, then import: the same configuration comes back.
-	for _, cmd := range [][]string{{"permissions", "delete", "libs"}, {"repos", "delete", "libs"}} {
+	for _, cmd := range [][]string{{"permissions", "delete", "libs"}, {"permissions", "delete", "app-builds"},
+		{"repos", "delete", "libs"}} {
 		c.ok("", append([]string{"admin"}, cmd...)...)
 	}
 	if err := store.DeleteTrustRule(ctx, "example-repo-main"); err != nil {
@@ -171,7 +178,7 @@ ciTrust:
 	api("PUT", "/api/v1/repositories/docs/properties?path=guide/index.html", `{"properties": {"team": "web"}}`)
 	out := c.ok("", "admin", "import", "-f", export)
 	for _, want := range []string{"user/alice", "user/carol", "serviceAccount/ci-publisher", "group/developers",
-		"repository/libs", "permission/libs", "ciTrust/example-repo-main", "artifactProperties/docs/guide/index.html"} {
+		"repository/libs", "permission/libs", "permission/app-builds", "ciTrust/example-repo-main", "artifactProperties/docs/guide/index.html"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("import did not report %s: %s", want, out)
 		}

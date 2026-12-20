@@ -280,7 +280,7 @@ func lockBuild(ctx context.Context, tx pgx.Tx, name, number string) (id int64, c
 	err = tx.QueryRow(ctx, "SELECT id, closed_at IS NOT NULL FROM builds WHERE name = $1 AND number = $2 FOR UPDATE",
 		name, number).Scan(&id, &closed)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, fmt.Errorf("%w %s #%s", ErrNotFound, name, number)
+		return 0, false, NotFound(name, number)
 	}
 	return id, closed, err
 }
@@ -412,11 +412,14 @@ func scanBuild(row pgx.Row) (*Build, error) {
 	return &b, nil
 }
 
+// NotFound is the error for a build that does not exist, which a build hidden from the caller answers too.
+func NotFound(name, number string) error { return fmt.Errorf("%w %s #%s", ErrNotFound, name, number) }
+
 // Get returns a build with its artifacts (in repository and path order), dependencies and promotions (oldest
 // first), all read from one snapshot.
 func (s *Store) Get(ctx context.Context, name, number string) (*Build, error) {
 	if !ValidName(name) || !ValidName(number) {
-		return nil, fmt.Errorf("%w %s #%s", ErrNotFound, name, number)
+		return nil, NotFound(name, number)
 	}
 	var b *Build
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
@@ -425,7 +428,7 @@ func (s *Store) Get(ctx context.Context, name, number string) (*Build, error) {
 			b, err = scanBuild(tx.QueryRow(ctx, "SELECT "+buildColumns+" FROM builds b WHERE b.name = $1 AND b.number = $2",
 				name, number))
 			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("%w %s #%s", ErrNotFound, name, number)
+				return NotFound(name, number)
 			}
 			if err != nil {
 				return err

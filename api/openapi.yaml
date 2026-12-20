@@ -688,8 +688,18 @@ paths:
                             properties:
                               target: {type: string}
                               paths: {type: array, items: {type: string}}
-                              via: {type: string, description: '"user" for a direct grant, else the group name'}
+                              via: {type: string, description: '"user" for a direct grant, "everyone", else the group name'}
                               actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+                  builds:
+                    type: array
+                    description: The grants on build names that apply to the user
+                    items:
+                      type: object
+                      properties:
+                        target: {type: string}
+                        builds: {type: array, items: {type: string}}
+                        via: {type: string, description: '"user" for a direct grant, "everyone", else the group name'}
+                        actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
   /api/v1/groups:
     get:
       summary: List groups (admin)
@@ -2180,7 +2190,7 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
   /api/v1/builds:
     get:
-      summary: List the builds the caller may read (read on every artifact's path), newest first
+      summary: List the builds the caller may read (read on the build name and on every artifact's path), newest first
       description: >-
         A page holds up to limit builds the caller may read; builds they may not read are skipped, not counted. A
         request reads a bounded number of builds and artifacts, so a page may end early with fewer builds (even
@@ -2201,7 +2211,7 @@ paths:
                   next: {type: string, description: "Pass as before for the next page; absent on the last page"}
         "400": {$ref: "#/components/responses/Error"}
     post:
-      summary: Record a build (signed in, with deploy on each artifact's path)
+      summary: Record a build (signed in, with deploy on the build name and on each artifact's path)
       description: >-
         Each artifact is pinned to its current content, which must match digest if given, and protected like a
         virtual repository release's: from cleanup, deletion and overwrites, and its repository from deletion,
@@ -2241,13 +2251,17 @@ paths:
       - {name: name, in: path, required: true, schema: {type: string}}
       - {name: number, in: path, required: true, schema: {type: string}}
     get:
-      summary: Get a build with its artifacts, dependencies and promotions (read on each artifact)
+      summary: >-
+        Get a build with its artifacts, dependencies and promotions (read on the build name, else 404 as for a
+        missing build, and read on each artifact)
       responses:
         "200": {description: The build, content: {application/json: {schema: {$ref: "#/components/schemas/Build"}}}}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
     delete:
-      summary: Delete a build, lifting its protection (manage on each artifact; the creator or an admin for a build without artifacts)
+      summary: >-
+        Delete a build, lifting its protection (delete on the build name; manage on each artifact, or the creator or
+        an admin for a build without artifacts)
       responses:
         "204": {description: Deleted}
         "403": {$ref: "#/components/responses/Error"}
@@ -2258,7 +2272,9 @@ paths:
       - {name: name, in: path, required: true, schema: {type: string}}
       - {name: number, in: path, required: true, schema: {type: string}}
     post:
-      summary: Add artifacts and dependencies to an open build (its creator, an admin, or a user with deploy on every artifact it holds; deploy on each artifact added)
+      summary: >-
+        Add artifacts and dependencies to an open build (deploy on the build name; its creator, an admin, or a user
+        with deploy on every artifact it holds; deploy on each artifact added)
       requestBody:
         required: true
         content:
@@ -2276,7 +2292,9 @@ paths:
       - {name: name, in: path, required: true, schema: {type: string}}
       - {name: number, in: path, required: true, schema: {type: string}}
     post:
-      summary: Close a build, after which its record no longer changes (its creator, an admin, or a user with deploy on every artifact it holds; closing again changes nothing)
+      summary: >-
+        Close a build, after which its record no longer changes (deploy on the build name; its creator, an admin, or
+        a user with deploy on every artifact it holds; closing again changes nothing)
       requestBody:
         content:
           application/json:
@@ -2295,7 +2313,8 @@ paths:
     post:
       summary: Copy or move a closed build's artifacts to a local repository and record a status
       description: >-
-        Needs read on the artifacts, deploy on the target and on the artifacts' paths in it and, for a move,
+        Needs annotate on the build name, read on the artifacts, deploy on the target and on the artifacts' paths
+        in it and, for a move,
         delete on the sources. Paths are kept. The target must be a generic repository: promotion copies stored
         files only, which would leave other formats' tags, indexes and metadata behind (400). If the build's
         artifacts change while the promotion is authorized, nothing is promoted (409). Every artifact must still hold the content the build recorded and every existing target
@@ -3656,19 +3675,28 @@ components:
         updatedAt: {type: string, format: date-time, readOnly: true}
     PermissionTarget:
       type: object
-      required: [name, repositories]
+      description: At least one repository or build name or pattern.
+      required: [name]
       properties:
         name: {type: string}
         repositories: {type: array, items: {type: string}, description: Names or patterns}
         paths: {type: array, items: {type: string}, description: Optional artifact path patterns}
+        builds:
+          type: array
+          items: {type: string}
+          description: >-
+            Build names or patterns (** for all) the grants also apply to: read, deploy (record, add, close),
+            annotate (promote), delete and manage
         grants:
           type: array
           items:
             type: object
             required: [actions]
+            description: Exactly one of user, group and everyone
             properties:
               user: {type: string}
               group: {type: string}
+              everyone: {type: boolean, description: Every signed-in user (never anonymous callers)}
               actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
         createdAt: {type: string, format: date-time, readOnly: true}
         updatedAt: {type: string, format: date-time, readOnly: true}

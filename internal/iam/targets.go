@@ -19,16 +19,25 @@ func (t *Target) validate() error {
 	if t.Name == "new" { // the portal's page for a new target
 		return invalid("permission target name %q is reserved", t.Name)
 	}
-	if len(t.Repositories) == 0 {
-		return invalid("a permission target needs at least one repository name or pattern")
+	if t.Repositories == nil {
+		t.Repositories = []string{}
 	}
-	for _, p := range append(slices.Clone(t.Repositories), t.Paths...) {
+	if len(t.Repositories) == 0 && len(t.Builds) == 0 {
+		return invalid("a permission target needs at least one repository or build name or pattern")
+	}
+	if len(t.Repositories) == 0 && len(t.Paths) > 0 {
+		return invalid("paths limit a target's repositories; this target has none")
+	}
+	for _, p := range slices.Concat(t.Repositories, t.Paths, t.Builds) {
 		if p == "" || len(p) > 1024 {
-			return invalid("repository and path patterns must be 1-1024 bytes")
+			return invalid("repository, path and build patterns must be 1-1024 bytes")
 		}
 	}
 	if t.Paths == nil {
 		t.Paths = []string{}
+	}
+	if t.Builds == nil {
+		t.Builds = []string{}
 	}
 	if t.Grants == nil {
 		t.Grants = []Grant{}
@@ -36,11 +45,23 @@ func (t *Target) validate() error {
 	seen := map[string]bool{}
 	for i := range t.Grants {
 		g := &t.Grants[i]
-		if (g.User == "") == (g.Group == "") {
-			return invalid("each grant names exactly one user or group")
+		set := 0
+		for _, ok := range []bool{g.User != "", g.Group != "", g.Everyone} {
+			if ok {
+				set++
+			}
+		}
+		if set != 1 {
+			return invalid("each grant names exactly one user or group, or sets everyone")
 		}
 		key := "u:" + strings.ToLower(g.User) + "g:" + g.Group
+		if g.Everyone {
+			key = "everyone"
+		}
 		if seen[key] {
+			if g.Everyone {
+				return invalid("everyone is granted twice")
+			}
 			return invalid("user or group %q is granted twice", g.User+g.Group)
 		}
 		seen[key] = true
@@ -62,8 +83,8 @@ func (s *Store) CreateTarget(ctx context.Context, t *Target) (*Target, error) {
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `INSERT INTO permission_targets (name, repositories, paths) VALUES ($1, $2, $3)
-			RETURNING id`, t.Name, t.Repositories, t.Paths).Scan(&t.ID)
+		err := tx.QueryRow(ctx, `INSERT INTO permission_targets (name, repositories, paths, builds)
+			VALUES ($1, $2, $3, $4) RETURNING id`, t.Name, t.Repositories, t.Paths, t.Builds).Scan(&t.ID)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("permission target %s %w", t.Name, ErrExists)
 		}
@@ -91,10 +112,12 @@ func writeGrants(ctx context.Context, tx pgx.Tx, t *Target) error {
 			id              int64
 			err             error
 		)
-		if g.User != "" {
+		switch {
+		case g.Everyone:
+		case g.User != "":
 			err = tx.QueryRow(ctx, "SELECT id FROM users WHERE username = $1", strings.ToLower(g.User)).Scan(&id)
 			userID = &id
-		} else {
+		default:
 			err = tx.QueryRow(ctx, "SELECT id FROM groups WHERE name = $1", g.Group).Scan(&id)
 			groupID = &id
 		}
@@ -104,8 +127,8 @@ func writeGrants(ctx context.Context, tx pgx.Tx, t *Target) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO permission_grants (target_id, user_id, group_id, actions)
-			VALUES ($1, $2, $3, $4)`, t.ID, userID, groupID, g.Actions); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO permission_grants (target_id, user_id, group_id, everyone, actions)
+			VALUES ($1, $2, $3, $4, $5)`, t.ID, userID, groupID, g.Everyone, g.Actions); err != nil {
 			return err
 		}
 	}
@@ -128,14 +151,15 @@ func (s *Store) GetTarget(ctx context.Context, name string) (*Target, error) {
 func (s *Store) ListTargets(ctx context.Context) ([]*Target, error) { return s.listTargets(ctx, "") }
 
 func (s *Store) listTargets(ctx context.Context, name string) ([]*Target, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.id, t.name, t.repositories, t.paths, t.created_at, t.updated_at,
-			g.actions, g.user_id, g.group_id, coalesce(u.username, ''), coalesce(gr.name, '')
+	rows, err := s.pool.Query(ctx, `SELECT t.id, t.name, t.repositories, t.paths, t.builds, t.created_at, t.updated_at,
+			g.actions, g.user_id, g.group_id, coalesce(g.everyone, false), coalesce(u.username, ''),
+			coalesce(gr.name, '')
 		FROM permission_targets t
 		LEFT JOIN permission_grants g ON g.target_id = t.id
 		LEFT JOIN users u ON u.id = g.user_id
 		LEFT JOIN groups gr ON gr.id = g.group_id
 		WHERE $1 = '' OR t.name = $1
-		ORDER BY t.name, u.username NULLS LAST, gr.name`, name)
+		ORDER BY t.name, g.everyone DESC, u.username NULLS LAST, gr.name`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +170,11 @@ func (s *Store) listTargets(ctx context.Context, name string) ([]*Target, error)
 			t               Target
 			actions         []Action
 			userID, groupID *int64
+			everyone        bool
 			user, group     string
 		)
-		if err := rows.Scan(&t.ID, &t.Name, &t.Repositories, &t.Paths, &t.CreatedAt, &t.UpdatedAt, &actions,
-			&userID, &groupID, &user, &group); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Repositories, &t.Paths, &t.Builds, &t.CreatedAt, &t.UpdatedAt,
+			&actions, &userID, &groupID, &everyone, &user, &group); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].ID != t.ID {
@@ -158,7 +183,7 @@ func (s *Store) listTargets(ctx context.Context, name string) ([]*Target, error)
 		}
 		if actions != nil {
 			cur := out[len(out)-1]
-			g := Grant{User: user, Group: group, Actions: actions}
+			g := Grant{User: user, Group: group, Everyone: everyone, Actions: actions}
 			if userID != nil {
 				g.userID = *userID
 			}
@@ -174,15 +199,15 @@ func (s *Store) listTargets(ctx context.Context, name string) ([]*Target, error)
 	return out, rows.Err()
 }
 
-// UpdateTarget replaces a permission target's repositories, paths and grants.
+// UpdateTarget replaces a permission target's repositories, paths, builds and grants.
 func (s *Store) UpdateTarget(ctx context.Context, name string, t *Target) (*Target, error) {
 	t.Name = name
 	if err := t.validate(); err != nil {
 		return nil, err
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE permission_targets SET repositories = $2, paths = $3, updated_at = now()
-			WHERE name = $1 RETURNING id`, name, t.Repositories, t.Paths).Scan(&t.ID)
+		err := tx.QueryRow(ctx, `UPDATE permission_targets SET repositories = $2, paths = $3, builds = $4,
+			updated_at = now() WHERE name = $1 RETURNING id`, name, t.Repositories, t.Paths, t.Builds).Scan(&t.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("permission target %w", ErrNotFound)
 		}

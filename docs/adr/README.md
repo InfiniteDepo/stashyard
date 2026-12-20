@@ -34,4 +34,4 @@ ADRs record *how* and *why*.
 | [0019](0019-scim-provisioning.md) | SCIM provisioning bound to a sign-in provider | accepted |
 | [0020](0020-artifactory-api.md) | An Artifactory-compatible API subset under /artifactory | accepted |
 | [0021](0021-git-server.md) | Git on gitdepo, with Stashyard integration and MCP for packages and images | proposed |
-| [0022](0022-build-permissions-and-retention.md) | Build-name permissions, then build retention | proposed |
+| [0022](0022-build-permissions-and-retention.md) | Build-name permissions, then build retention | accepted |

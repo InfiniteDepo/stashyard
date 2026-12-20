@@ -23,8 +23,9 @@ export function Permissions() {
       }
     >
       <p>
-        A permission target grants users and groups actions on repositories, optionally limited to some paths.
-        Manage implies every action; any action implies read.
+        A permission target grants users and groups actions on repositories, optionally limited to some paths,
+        and on builds by name: read, deploy (record), annotate (promote), delete and manage. Manage implies
+        every action; any action implies read.
       </p>
       <DataTable
         caption="Permission targets"
@@ -48,12 +49,16 @@ export function Permissions() {
             sort: (t) => t.repositories.join(", "),
             cell: (t) => t.repositories.join(", "),
           },
-          { key: "paths", header: "Paths", cell: (t) => t.paths?.join(", ") || "all" },
+          {
+            key: "paths",
+            header: "Paths",
+            cell: (t) => (t.repositories.length ? t.paths?.join(", ") || "all" : ""),
+          },
+          { key: "builds", header: "Builds", cell: (t) => t.builds?.join(", ") ?? "" },
           {
             key: "grants",
             header: "Grants",
-            cell: (t) =>
-              t.grants.map((g) => `${g.user ?? "group " + g.group}: ${g.actions.join(", ")}`).join("; "),
+            cell: (t) => t.grants.map((g) => `${grantee(g)}: ${g.actions.join(", ")}`).join("; "),
           },
         ]}
       />
@@ -61,12 +66,17 @@ export function Permissions() {
   );
 }
 
+function grantee(g: Grant): string {
+  if (g.everyone) return "everyone signed in";
+  return g.user ?? "group " + g.group;
+}
+
 export function PermissionPage({ name }: { name: string }) {
   useTitle(name === "new" ? "Add permission target" : name);
   const t = useAsync(
     () =>
       name === "new"
-        ? Promise.resolve<PermissionTarget>({ name: "", repositories: [], paths: [], grants: [] })
+        ? Promise.resolve<PermissionTarget>({ name: "", repositories: [], paths: [], builds: [], grants: [] })
         : api.get<PermissionTarget>(apiPath`/permissions/${name}`),
     [name],
   );
@@ -74,7 +84,7 @@ export function PermissionPage({ name }: { name: string }) {
 }
 
 interface GrantDraft {
-  type: "user" | "group";
+  type: "user" | "group" | "everyone";
   who: string;
   actions: Action[];
 }
@@ -83,9 +93,10 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
   const [name, setName] = useState(t.name);
   const [repos, setRepos] = useState(t.repositories.join(", "));
   const [paths, setPaths] = useState((t.paths ?? []).join("\n"));
+  const [buildNames, setBuildNames] = useState((t.builds ?? []).join(", "));
   const [grants, setGrants] = useState<GrantDraft[]>(
     t.grants.map((g) => ({
-      type: g.user ? "user" : "group",
+      type: g.everyone ? "everyone" : g.user ? "user" : "group",
       who: g.user ?? g.group ?? "",
       actions: g.actions,
     })),
@@ -95,13 +106,15 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
     name,
     repositories: list(repos),
     paths: list(paths),
+    builds: list(buildNames),
     grants: grants
-      .filter((g) => g.who.trim())
-      .map((g): Grant =>
-        g.type === "user"
+      .filter((g) => g.type === "everyone" || g.who.trim())
+      .map((g): Grant => {
+        if (g.type === "everyone") return { everyone: true, actions: g.actions };
+        return g.type === "user"
           ? { user: g.who.trim(), actions: g.actions }
-          : { group: g.who.trim(), actions: g.actions },
-      ),
+          : { group: g.who.trim(), actions: g.actions };
+      }),
   });
   const save = async () => {
     setSaved(false);
@@ -146,10 +159,16 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
           <TextField
             label="Repositories"
             name="repositories"
-            required
-            hint="Names or patterns, comma separated: * for all, libs-* for a prefix."
+            hint="Names or patterns, comma separated: * for all, libs-* for a prefix. Empty for builds only."
             value={repos}
             onChange={(e) => setRepos(e.target.value)}
+          />
+          <TextField
+            label="Builds"
+            name="builds"
+            hint="Build names or patterns, comma separated: ** for all, app-* for a prefix. Optional."
+            value={buildNames}
+            onChange={(e) => setBuildNames(e.target.value)}
           />
         </div>
         <Field label="Paths" hint="Optional, one pattern per line (team-a/**). Empty means every path.">
@@ -164,14 +183,16 @@ function TargetForm({ t, isNew, reload }: { t: PermissionTarget; isNew: boolean;
                 label="To a"
                 value={g.type}
                 onChange={(e) => setGrant(i, { ...g, type: e.target.value as GrantDraft["type"] })}
-                options={["user", "group"]}
+                options={["user", "group", "everyone"]}
               />
-              <TextField
-                label={g.type === "user" ? "Username" : "Group name"}
-                required
-                value={g.who}
-                onChange={(e) => setGrant(i, { ...g, who: e.target.value })}
-              />
+              {g.type !== "everyone" && (
+                <TextField
+                  label={g.type === "user" ? "Username" : "Group name"}
+                  required
+                  value={g.who}
+                  onChange={(e) => setGrant(i, { ...g, who: e.target.value })}
+                />
+              )}
             </div>
             <fieldset>
               <legend>Actions</legend>

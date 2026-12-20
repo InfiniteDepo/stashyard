@@ -42,6 +42,9 @@ type buildSource interface {
 // buildLister lists the builds a caller may read.
 type buildLister struct {
 	src buildSource
+	// named tells whether the caller may read builds of a name (ADR 0022): a check in memory, the same for every
+	// build, so one hidden by its name costs what one hidden by its artifacts does.
+	named func(name string) (bool, error)
 	// access tells what the caller may read in a repository; read whether they may read a path in it.
 	access func(repo string) (access, error)
 	read   func(repo, path string) bool
@@ -103,6 +106,9 @@ func (l *buildLister) query() {
 // classify decides, without reading artifacts, whether the caller may read the build: ok if so, or the repositories
 // whose paths must be checked (partial).
 func (l *buildLister) classify(b *builds.Build) (ok bool, partial []string, err error) {
+	if ok, err := l.named(b.Name); err != nil || !ok {
+		return false, nil, err
+	}
 	if b.Count == 0 {
 		return l.empty(b), nil, nil
 	}
