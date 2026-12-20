@@ -382,6 +382,45 @@ func (s *Service) AuthorizeEverywhere(r *http.Request, rp *repo.Repository, acti
 	return ReplicaWrite(rp, action)
 }
 
+// AuthorizeBuild returns nil if the request may perform action on builds named name (ADR 0022). It is checked in
+// addition to the permissions on a build's artifacts, never instead of them.
+func (s *Service) AuthorizeBuild(r *http.Request, name string, action Action) error {
+	p, err := s.Principal(r)
+	if err != nil {
+		return err
+	}
+	ok, err := s.BuildAllowed(r.Context(), p, name, action)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	if p.Anonymous() {
+		return ErrUnauthenticated
+	}
+	return fmt.Errorf("%w: %s on build %s", ErrForbidden, action, name)
+}
+
+// BuildAllowed reports whether p may perform action on builds named name. Anonymous callers may not; a read-only
+// key may only read; a key's repository scope does not limit build names, which are not repositories.
+func (s *Service) BuildAllowed(ctx context.Context, p *Principal, name string, action Action) (bool, error) {
+	if p.Token != nil && p.Token.ReadOnly && action != Read {
+		return false, nil
+	}
+	if p.User == nil {
+		return p.Method == MethodBootstrap, nil
+	}
+	if p.User.Admin {
+		return true, nil
+	}
+	pol, err := s.store.Policy(ctx)
+	if err != nil {
+		return false, err
+	}
+	return pol.BuildAllowed(iam.Subject{UserID: p.User.ID, GroupIDs: p.Groups}, name, action), nil
+}
+
 // ReplicaWrite refuses a change to a replica's content (ADR 0018): only its home site accepts writes, so uploads,
 // deletes and annotations are refused with the home named. A home fenced for a promotion refuses them too. Reads, and
 // managing what stays each site's own (a legal hold, cleanup settings), are allowed.

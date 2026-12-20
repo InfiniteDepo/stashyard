@@ -57,6 +57,7 @@ func (f *fakeBuilds) ArtifactsIn(_ context.Context, id int64, repos []string, af
 func lister(f *fakeBuilds, acc access) *buildLister {
 	return &buildLister{
 		src:    f,
+		named:  func(string) (bool, error) { return true, nil },
 		access: func(string) (access, error) { return acc, nil },
 		read:   func(_, path string) bool { return len(path) < 7 || path[:7] != "secret/" },
 		empty:  func(*builds.Build) bool { return false },
@@ -125,5 +126,12 @@ func TestBuildListBounded(t *testing.T) {
 	l = lister(f, everywhere)
 	if got, _, err := l.list(t.Context(), "", 0, 1); err != nil || len(got) != 1 || l.queries != 1 {
 		t.Fatalf("everywhere: %d builds, %d queries, %v", len(got), l.queries, err)
+	}
+
+	// A build name the caller may not read hides its builds like unreadable artifacts do, with no artifact query.
+	l = lister(f, everywhere)
+	l.named = func(string) (bool, error) { return false, nil }
+	if got, next, err := l.list(t.Context(), "", 0, 1); err != nil || len(got) != 0 || next != 0 || l.rows != 0 {
+		t.Fatalf("hidden name: %d builds, next %d, %d rows, %v", len(got), next, l.rows, err)
 	}
 }

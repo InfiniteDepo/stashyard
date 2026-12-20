@@ -247,6 +247,31 @@ describe("errors fixed by another field", () => {
     expect(screen.queryByText(/has no actions/)).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("adds a target on build names only, granted to everyone signed in", async () => {
+    const bodies: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      if (init?.method === "POST") bodies.push(JSON.parse(String(init.body)));
+      return json({});
+    });
+    const user = userEvent.setup();
+    render(<PermissionPage name="new" />);
+    await user.type(await screen.findByLabelText("Name"), "app-builds");
+    await user.type(screen.getByLabelText("Builds"), "app-*, nightly-*");
+    await user.click(screen.getByRole("button", { name: "Add grant" }));
+    await user.selectOptions(screen.getByLabelText("To a"), "everyone");
+    expect(screen.queryByLabelText("Username")).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "deploy (upload)" }));
+    await user.click(screen.getByRole("button", { name: "Add permission target" }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({
+      name: "app-builds",
+      repositories: [],
+      paths: [],
+      builds: ["app-*", "nightly-*"],
+      grants: [{ everyone: true, actions: ["read", "deploy"] }],
+    });
+  });
 });
 
 describe("Create repository form", () => {

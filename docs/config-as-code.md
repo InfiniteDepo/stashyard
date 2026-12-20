@@ -102,6 +102,11 @@ permissions:
     grants:
       - {group: developers, actions: [read]}
       - {user: ci-publisher, actions: [read, deploy]}
+  - name: app-builds
+    builds: ["app-*"]                    # build names or patterns: who may record, promote, read and delete builds
+    grants:
+      - {user: ci-publisher, actions: [deploy, annotate]}
+      - {everyone: true, actions: [read]}   # every signed-in user
 
 ciTrust:
   - name: example-repo-main

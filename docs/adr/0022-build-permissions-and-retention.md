@@ -4,7 +4,7 @@ description: "ADR 0022: permission targets gain build-name patterns that gate ev
 ---
 # 0022. Build-name permissions, then build retention
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
 - Amends: [0011](0011-identity-and-access.md), [0017](0017-build-info-and-promotion.md)
 
@@ -21,7 +21,7 @@ first (phase 1), then retention (phase 2).
 ### Phase 1: build-name permissions
 
 - **Permission targets ([ADR 0011](0011-identity-and-access.md)) gain `builds`**, a list of build-name patterns
-  (`app-*`, `team-a/**`, `**`), matched with the same `pathmatch` rules as repository patterns. A target may list
+  (`app-*`, `team-a-*`, `**`), matched with the same `pathmatch` rules as repository patterns. A target may list
   repositories, builds or both; its grants apply to each independently. An empty `builds` covers no build.
 - **Build actions reuse the existing action names**, with the existing implications (manage implies every action,
   every action implies read):
@@ -39,22 +39,24 @@ first (phase 1), then retention (phase 2).
   deleting still needs manage on each artifact. The Artifactory-compatible `PUT /artifactory/api/build` needs
   `deploy` on the name like `POST /api/v1/builds`. Administrators may do everything, as today.
 - **Hidden equals missing.** A build whose name the caller may not read answers exactly like a missing one: `404`
-  by name and number, absent from lists (including `api/build` in `/artifactory/`), and with the same work done
-  either way. The check is added as one more constant step to the existing `readableBuild` and `buildLister` code,
-  not as an early return before the lookup. Recording a name the caller may not deploy answers `403` before any
-  lookup, so it says nothing about which numbers exist; with `deploy`, the caller may read the name, so the
-  existing `409` for a taken number reveals nothing new.
+  by name and number, absent from lists, and with the same work done either way. By name, the check runs in memory
+  before the lookup, so a hidden name does no lookup at all, whether or not the build exists (`readableBuild`). In
+  lists it is one more constant in-memory step per build (`buildLister`), and a list filtered by a hidden name
+  answers empty without a lookup. `/artifactory/` only publishes builds (`PUT api/build`), which checks `deploy`
+  on the name as the native API does. Recording a name the caller may not deploy answers `403` before any lookup,
+  so it says nothing about which numbers exist; with `deploy`, the caller may read the name, so the existing `409`
+  for a taken number reveals nothing new.
 - **API keys.** A read-only key gets at most `read` on build names. A key's repository scope does not limit build
   names (they are not repositories); its owner's build permissions apply.
 - **Migration.** A migration creates the target `default-builds` with `builds: ["**"]`, no repositories, and a
-  grant of `deploy` and `read` to every signed-in user, so existing installs behave as today. Administrators narrow
-  or delete it. A grant gains a third subject, `everyone: true` (any signed-in user, never anonymous), next to
+  grant of `read`, `deploy`, `annotate` and `delete` to every signed-in user, so existing installs behave as today
+  (promotion and deletion, like recording, needed only the artifact rules). Administrators narrow or delete it. A grant gains a third subject, `everyone: true` (any signed-in user, never anonymous), next to
   `user` and `group`; exactly one of the three is set. The upgrade notes say so. A fresh install gets the same
   target, so new and upgraded installs match.
 - **Where it is set:** the permission target API, config as code (`builds:` on a target) and
   `stashyard admin permissions`. The Terraform notes in #42 list the new field.
 - **Tests:** a matrix test (each action allowed and denied, by pattern, for record, add, close, promote, get, list,
-  delete and `api/build`) and hidden-equals-missing checks by name, in lists and through `/artifactory/`.
+  delete and `api/build`) and hidden-equals-missing checks by name and in lists.
 
 ### Phase 2: build retention
 
@@ -112,7 +114,8 @@ One PR at a time, each merged before the next starts:
 
 ## Consequences
 
-- Upgrades are unchanged in behaviour until an administrator narrows `default-builds`. Until then build names stay
+- Upgrades are unchanged in behaviour until an administrator narrows `default-builds`, except that anonymous
+  callers no longer read builds (`everyone` covers signed-in users only). Until then build names stay
   first come, first served, as in ADR 0017.
 - Each build request costs one more in-memory policy check; lists check each name once per page.
 - Retention can delete artifacts, but only through the trash and only where nothing else protects them.

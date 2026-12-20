@@ -3134,13 +3134,18 @@ type OverwriteRule struct {
 	Pattern string `json:"pattern"`
 }
 
-// PermissionTarget defines model for PermissionTarget.
+// PermissionTarget At least one repository or build name or pattern.
 type PermissionTarget struct {
+	// Builds Build names or patterns (** for all) the grants also apply to: read, deploy (record, add, close), annotate (promote), delete and manage
+	Builds    *[]string  `json:"builds,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 	Grants    *[]struct {
 		Actions []Action `json:"actions"`
-		Group   *string  `json:"group,omitempty"`
-		User    *string  `json:"user,omitempty"`
+
+		// Everyone Every signed-in user (never anonymous callers)
+		Everyone *bool   `json:"everyone,omitempty"`
+		Group    *string `json:"group,omitempty"`
+		User     *string `json:"user,omitempty"`
 	} `json:"grants,omitempty"`
 	Name string `json:"name"`
 
@@ -3148,7 +3153,7 @@ type PermissionTarget struct {
 	Paths *[]string `json:"paths,omitempty"`
 
 	// Repositories Names or patterns
-	Repositories []string   `json:"repositories"`
+	Repositories *[]string  `json:"repositories,omitempty"`
 	UpdatedAt    *time.Time `json:"updatedAt,omitempty"`
 }
 

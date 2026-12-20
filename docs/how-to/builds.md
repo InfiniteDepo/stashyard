@@ -122,13 +122,41 @@ A build has a **status per target**: the status of its latest promotion there, i
 
 ## Permissions
 
-| Action | Needs |
-| --- | --- |
-| record a build | to be signed in, and `deploy` on each artifact's path (and see *If the number is taken*) |
-| add to or close an open build | to be its creator or an administrator, or `deploy` on every artifact it holds (and `deploy` on added artifacts) |
-| read or list builds | `read` on every artifact's path (a list shows only builds the caller may read) |
-| promote | `read` on the artifacts, `deploy` on the target and their target paths; for a move, also `delete` on the sources |
-| delete a build | `manage` on each artifact; deleting lifts the protection |
+Each build action needs a permission on the **build name** and, in addition, the permissions on the build's
+artifacts that it always has ([ADR 0022](../adr/0022-build-permissions-and-retention.md)). Build names are granted
+by permission targets with `builds` patterns:
+
+```yaml
+permissions:
+  - name: app-builds
+    builds: ["app-*"]                     # build names or patterns; ** for all
+    grants:
+      - {user: ci-publisher, actions: [deploy, annotate]}
+      - {group: developers, actions: [read]}
+      - {everyone: true, actions: [read]} # every signed-in user, never anonymous callers
+```
+
+| Action | On the build name | On the artifacts |
+| --- | --- | --- |
+| record a build | `deploy` | to be signed in, and `deploy` on each artifact's path (and see *If the number is taken*) |
+| add to or close an open build | `deploy` | to be its creator or an administrator, or `deploy` on every artifact it holds (and `deploy` on added artifacts) |
+| read or list builds | `read` | `read` on every artifact's path (a list shows only builds the caller may read) |
+| promote | `annotate` | `read` on the artifacts, `deploy` on the target and their target paths; for a move, also `delete` on the sources |
+| delete a build | `delete` | `manage` on each artifact; deleting lifts the protection |
+
+`manage` on a build name implies every action, and every action implies `read`. Administrators may do everything.
+A read-only API key may only read builds; a key's repository scope does not limit build names.
+
+A build whose name the caller may not read answers exactly as a missing one does: `404` by name, and left out of
+lists. Recording under a name the caller may not deploy answers `403`, whether or not that number exists.
+
+**Upgrading.** Migration 26 adds the target `default-builds`, which grants every signed-in user `read`, `deploy`,
+`annotate` and `delete` on all build names (`**`), so builds work as before, under the artifact rules alone.
+Narrow it to control who may publish under which names, for example by replacing `**` with the names everyone may
+use and adding targets for each pipeline's names; delete it once other targets cover your builds. If a permission
+target named `default-builds` already exists, the upgrade stops with an error saying so, before changing anything:
+rename that target (`stashyard admin permissions`), then start the new release again. Anonymous
+callers can no longer read builds, even when all of a build's artifacts are in repositories with anonymous read.
 
 ## Limits
 

@@ -265,3 +265,45 @@ func TestArtifactsNameStatisticsMigration(t *testing.T) {
 		t.Errorf("artifacts_name after migrating down: %d, %v", n, err)
 	}
 }
+
+// TestBuildPermissionsMigration: migration 0026 adds the default-builds target with an everyone grant, and stops,
+// changing nothing, when a target of that name already exists, until it is renamed.
+func TestBuildPermissionsMigration(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Empty(t)
+	if err := db.Migrate(ctx, pool, discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateDown(ctx, pool, discard, 25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO permission_targets (name, repositories) VALUES ('default-builds', '{libs}')`); err != nil {
+		t.Fatal(err)
+	}
+	err := db.Migrate(ctx, pool, discard)
+	if err == nil || !strings.Contains(err.Error(), `a permission target named "default-builds" already exists: rename it`) {
+		t.Fatalf("migrate with a default-builds target: %v", err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+		WHERE table_name = 'permission_targets' AND column_name = 'builds'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("builds columns after the failed migration: %d, %v", n, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE permission_targets SET name = 'old-default-builds' WHERE name = 'default-builds'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx, pool, discard); err != nil {
+		t.Fatal(err)
+	}
+	var builds, actions, repos []string
+	if err := pool.QueryRow(ctx, `SELECT t.builds, t.repositories, g.actions FROM permission_targets t
+		JOIN permission_grants g ON g.target_id = t.id AND g.everyone WHERE t.name = 'default-builds'`).Scan(&builds, &repos,
+		&actions); err != nil || len(repos) != 0 || strings.Join(builds, ",") != "**" ||
+		strings.Join(actions, ",") != "read,deploy,annotate,delete" {
+		t.Errorf("default-builds = %v %v %v, %v", builds, repos, actions, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM permission_grants g JOIN permission_targets t ON t.id = g.target_id
+		WHERE t.name = 'old-default-builds'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("grants on the renamed target: %d, %v", n, err)
+	}
+}

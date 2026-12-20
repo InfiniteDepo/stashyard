@@ -93,10 +93,10 @@ func badBuild(format string, args ...any) error {
 }
 
 // publishBuild serves PUT api/build (ADR 0020, "Later"; docs/artifactory.md): Artifactory's build info, recorded as a
-// closed Stashyard build (ADR 0017) through the native POST /api/v1/builds, so its checks all apply: deploy on each
-// artifact, which is pinned at the sha256 the client sends, and a number that exists is never replaced (409). Each
-// artifact's repository is its originalDeploymentRepo, as an Artifactory key (aliases and <remote>-cache resolve);
-// one the caller may not read answers like a missing one. Dependencies are recorded by id and sha256. jf rt download
+// closed Stashyard build (ADR 0017) through the native POST /api/v1/builds, so its checks all apply: deploy on the
+// build name (ADR 0022) and on each artifact, which is pinned at the sha256 the client sends, and a number that
+// exists is never replaced (409). Each artifact's repository is its originalDeploymentRepo, as an Artifactory key
+// (aliases and <remote>-cache resolve); one the caller may not read answers like a missing one. Dependencies are recorded by id and sha256. jf rt download
 // sends only sha1 and md5: a sha1 is mapped to the sha256 of a file the caller may read with that sha1, and a
 // dependency with neither a sha256 nor such a file is left out, since a Stashyard build records a dependency by its
 // digest.
@@ -126,6 +126,10 @@ func (h *Handler) publishBuild(w http.ResponseWriter, r *http.Request, _ string)
 		return
 	}
 	nb, bySHA1, err := toNative(&bi)
+	if err == nil {
+		// Deploy on the build name (ADR 0022), as the native API checks it, before resolving anything.
+		err = h.opts.Auth.AuthorizeBuild(r, nb.Name, auth.Deploy)
+	}
 	if err != nil {
 		h.fail(w, err)
 		return

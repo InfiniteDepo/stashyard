@@ -227,6 +227,8 @@ export const actions: Action[] = ["read", "annotate", "deploy", "delete", "manag
 export interface Grant {
   user?: string;
   group?: string;
+  /** Every signed-in user (never anonymous callers). */
+  everyone?: boolean;
   actions: Action[];
 }
 
@@ -234,6 +236,8 @@ export interface PermissionTarget {
   name: string;
   repositories: string[];
   paths: string[];
+  /** Build-name patterns the grants also apply to (ADR 0022). */
+  builds?: string[];
   grants: Grant[];
 }
 

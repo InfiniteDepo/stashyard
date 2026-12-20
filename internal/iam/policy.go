@@ -90,7 +90,25 @@ func (p *Policy) AllowedEverywhere(sub Subject, repo string, action Action) bool
 	return false
 }
 
+// BuildAllowed reports whether the subject may perform action on builds named name (ADR 0022).
+func (p *Policy) BuildAllowed(sub Subject, name string, action Action) bool {
+	for _, t := range p.targets {
+		if !pathmatch.Any(t.Builds, name) {
+			continue
+		}
+		for _, g := range t.Grants {
+			if g.matches(sub) && implies(g.Actions, action) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (g Grant) matches(sub Subject) bool {
+	if g.Everyone {
+		return sub.UserID != 0
+	}
 	if g.userID != 0 {
 		return g.userID == sub.UserID
 	}
@@ -110,9 +128,38 @@ func implies(granted []Action, want Action) bool {
 type Reason struct {
 	Target string   `json:"target"`
 	Paths  []string `json:"paths,omitempty"`
-	// Via is "user" for a direct grant, or the group name.
+	// Builds are the build-name patterns of the target, in ExplainBuilds.
+	Builds []string `json:"builds,omitempty"`
+	// Via is "user" for a direct grant, "everyone", or the group name.
 	Via     string   `json:"via"`
 	Actions []Action `json:"actions"`
+}
+
+// ExplainBuilds lists the grants on build names that apply to the subject. groupNames maps the subject's group ids
+// to names.
+func (p *Policy) ExplainBuilds(sub Subject, groupNames map[int64]string) []Reason {
+	out := []Reason{}
+	for _, t := range p.targets {
+		if len(t.Builds) == 0 {
+			continue
+		}
+		for _, g := range t.Grants {
+			if g.matches(sub) {
+				out = append(out, Reason{Target: t.Name, Builds: t.Builds, Via: g.via(groupNames), Actions: g.Actions})
+			}
+		}
+	}
+	return out
+}
+
+func (g Grant) via(groupNames map[int64]string) string {
+	switch {
+	case g.Everyone:
+		return "everyone"
+	case g.groupID != 0:
+		return "group:" + groupNames[g.groupID]
+	}
+	return "user"
 }
 
 // Explain lists the grants that apply to the subject on repo, for the "what can this user do" view.
@@ -127,11 +174,7 @@ func (p *Policy) Explain(sub Subject, groupNames map[int64]string, repo string) 
 			if !g.matches(sub) {
 				continue
 			}
-			via := "user"
-			if g.groupID != 0 {
-				via = "group:" + groupNames[g.groupID]
-			}
-			out = append(out, Reason{Target: t.Name, Paths: t.Paths, Via: via, Actions: g.Actions})
+			out = append(out, Reason{Target: t.Name, Paths: t.Paths, Via: g.via(groupNames), Actions: g.Actions})
 		}
 	}
 	return out

@@ -200,6 +200,8 @@ type permissionsView struct {
 	Admin        bool              `json:"admin"`
 	Disabled     bool              `json:"disabled"`
 	Repositories []RepoPermissions `json:"repositories"`
+	// Builds are the grants on build names (ADR 0022) that apply to the user.
+	Builds []iam.Reason `json:"builds"`
 }
 
 // userPermissions shows the effective permissions of a user on every repository, and which grants give them.
@@ -239,7 +241,8 @@ func (a *api) userPermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	who := &auth.Principal{Method: auth.MethodSession, User: u, Groups: groups}
 	sub := iam.Subject{UserID: u.ID, GroupIDs: groups}
-	out := permissionsView{User: u.Username, Admin: u.Admin, Disabled: u.Disabled, Repositories: []RepoPermissions{}}
+	out := permissionsView{User: u.Username, Admin: u.Admin, Disabled: u.Disabled, Repositories: []RepoPermissions{},
+		Builds: pol.ExplainBuilds(sub, names)}
 	for _, rp := range repos {
 		row := RepoPermissions{Repository: rp.Name, Actions: []iam.Action{}, Reasons: pol.Explain(sub, names, rp.Name),
 			Anonymous: rp.AnonymousRead, Admin: u.Admin}
@@ -369,9 +372,12 @@ func grantSummary(t *iam.Target) []map[string]any {
 	out := make([]map[string]any, 0, len(t.Grants))
 	for _, g := range t.Grants {
 		m := map[string]any{"actions": g.Actions}
-		if g.User != "" {
+		switch {
+		case g.Everyone:
+			m["everyone"] = true
+		case g.User != "":
 			m["user"] = g.User
-		} else {
+		default:
 			m["group"] = g.Group
 		}
 		out = append(out, m)
@@ -393,7 +399,8 @@ func (a *api) createTarget(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "permission.create", t.Name, map[string]any{"repositories": t.Repositories, "paths": t.Paths, "grants": grantSummary(t)})
+	a.audit(r, "permission.create", t.Name, map[string]any{"repositories": t.Repositories, "paths": t.Paths, "builds": t.Builds,
+		"grants": grantSummary(t)})
 	w.Header().Set("Location", "/api/v1/permissions/"+t.Name)
 	httpx.JSON(w, http.StatusCreated, t)
 }
@@ -429,7 +436,8 @@ func (a *api) updateTarget(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	a.audit(r, "permission.update", t.Name, map[string]any{"repositories": t.Repositories, "paths": t.Paths, "grants": grantSummary(t)})
+	a.audit(r, "permission.update", t.Name, map[string]any{"repositories": t.Repositories, "paths": t.Paths, "builds": t.Builds,
+		"grants": grantSummary(t)})
 	httpx.JSON(w, http.StatusOK, t)
 }
 

@@ -466,7 +466,7 @@ not counted.
 
 `PUT /artifactory/api/build`, which `jf rt build-publish` sends, records the build info as a closed
 [Stashyard build](how-to/builds.md) ([ADR 0017](adr/0017-build-info-and-promotion.md)), through the same checks as
-`POST /api/v1/builds`. Read it back with `GET /api/v1/builds/<name>/<number>` or `stashyard build get`.
+`POST /api/v1/builds`, including `deploy` on the build name ([build permissions](how-to/builds.md#permissions)). Read it back with `GET /api/v1/builds/<name>/<number>` or `stashyard build get`.
 
 ```sh
 jf rt upload "dist/*.tar.gz" files-local/app/1.0/ --build-name app --build-number 42

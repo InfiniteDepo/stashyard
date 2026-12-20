@@ -143,24 +143,29 @@ type Group struct {
 	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
-// Target is a permission target: repositories, optional paths, and who may do what there.
+// Target is a permission target: repositories, optional paths, build names, and who may do what there.
 type Target struct {
 	ID   int64  `json:"-"`
 	Name string `json:"name"`
 	// Repositories are repository names or patterns ("*" for all, "libs-*").
 	Repositories []string `json:"repositories"`
 	// Paths, if set, limit the target to artifact paths matching one of these patterns.
-	Paths     []string  `json:"paths"`
+	Paths []string `json:"paths"`
+	// Builds are build names or patterns ("**" for all, "app-*") the grants also apply to (ADR 0022): read, deploy
+	// (record, add to, close), annotate (promote), delete and manage. A target may name repositories, builds or both.
+	Builds    []string  `json:"builds"`
 	Grants    []Grant   `json:"grants"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// Grant gives a user or a group actions in a target. Exactly one of User and Group is set.
+// Grant gives a user, a group or every signed-in user actions in a target. Exactly one of User, Group and Everyone
+// is set. Everyone never covers anonymous callers.
 type Grant struct {
-	User    string   `json:"user,omitempty"`
-	Group   string   `json:"group,omitempty"`
-	Actions []Action `json:"actions"`
+	User     string   `json:"user,omitempty"`
+	Group    string   `json:"group,omitempty"`
+	Everyone bool     `json:"everyone,omitempty"`
+	Actions  []Action `json:"actions"`
 
 	userID, groupID int64
 }
