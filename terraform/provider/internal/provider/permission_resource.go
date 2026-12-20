@@ -85,10 +85,8 @@ func (r *permissionResource) Schema(_ context.Context, _ resource.SchemaRequest,
 }
 
 func (m *permissionModel) toAPI(ctx context.Context, diags *diag.Diagnostics) *apimodel.PermissionTarget {
-	p := &apimodel.PermissionTarget{Name: m.Name.ValueString(), Paths: stringsOf(ctx, m.Paths, diags)}
-	if repos := stringsOf(ctx, m.Repositories, diags); repos != nil {
-		p.Repositories = *repos
-	}
+	p := &apimodel.PermissionTarget{Name: m.Name.ValueString(), Paths: stringsOf(ctx, m.Paths, diags),
+		Repositories: stringsOf(ctx, m.Repositories, diags)}
 	grants := ensure(&p.Grants)
 	*grants = (*grants)[:0]
 	if !m.Grants.IsNull() && !m.Grants.IsUnknown() {
@@ -114,7 +112,7 @@ func permissionFromAPI(p *apimodel.PermissionTarget, prior *permissionModel) (pe
 	m := permissionModel{
 		ID:           types.StringValue(p.Name),
 		Name:         types.StringValue(p.Name),
-		Repositories: setOf(p.Repositories),
+		Repositories: setOf(deref(p.Repositories)), // nil: none
 		Paths:        optSet(prior.Paths, p.Paths),
 	}
 	var elems []attr.Value
