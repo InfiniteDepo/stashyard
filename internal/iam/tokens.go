@@ -291,6 +291,21 @@ func (s *Store) RevokeToken(ctx context.Context, id int64) error {
 // RotateToken replaces a key's secret, keeping its name and scope, and renews its expiry for the same lifetime it
 // had (capped at the owner's current maximum). The old secret stops working at once.
 func (s *Store) RotateToken(ctx context.Context, id int64, pol TokenPolicy) (string, *Token, error) {
+	return s.RotateTokenWith(ctx, id, pol, RotateOptions{})
+}
+
+// RotateOptions limit the expiry a rotation gives a key, for a rotation requested with an API key.
+type RotateOptions struct {
+	// KeepExpiry keeps the key's current expiry instead of renewing it, for a key rotating itself: a key cannot
+	// extend its own life. A key that never expires is rotated as by RotateToken.
+	KeepExpiry bool
+	// NotAfter, if set, caps the new expiry: the expiry of the key that requested the rotation, so a key cannot
+	// give another key a longer life than its own.
+	NotAfter *time.Time
+}
+
+// RotateTokenWith is RotateToken with the expiry limited by o.
+func (s *Store) RotateTokenWith(ctx context.Context, id int64, pol TokenPolicy, o RotateOptions) (string, *Token, error) {
 	t, err := s.GetToken(ctx, id)
 	if err != nil {
 		return "", nil, err
@@ -298,18 +313,25 @@ func (s *Store) RotateToken(ctx context.Context, id int64, pol TokenPolicy) (str
 	if t.Origin != OriginAPI {
 		return "", nil, invalid("only API keys can be rotated")
 	}
-	in := NewToken{Name: t.Name, NeverExpires: t.ExpiresAt == nil}
-	if t.ExpiresAt != nil {
-		maxLife, err := s.MaxLifetime(ctx, t.userID, pol)
-		if err != nil {
+	var exp *time.Time
+	if o.KeepExpiry && t.ExpiresAt != nil {
+		exp = t.ExpiresAt
+	} else {
+		in := NewToken{Name: t.Name, NeverExpires: t.ExpiresAt == nil}
+		if t.ExpiresAt != nil {
+			maxLife, err := s.MaxLifetime(ctx, t.userID, pol)
+			if err != nil {
+				return "", nil, err
+			}
+			life := Duration(min(t.ExpiresAt.Sub(t.CreatedAt), maxLife))
+			in.ExpiresIn = &life
+		}
+		if exp, err = s.expiry(ctx, t.userID, in, pol, time.Now()); err != nil {
 			return "", nil, err
 		}
-		life := Duration(min(t.ExpiresAt.Sub(t.CreatedAt), maxLife))
-		in.ExpiresIn = &life
 	}
-	exp, err := s.expiry(ctx, t.userID, in, pol, time.Now())
-	if err != nil {
-		return "", nil, err
+	if o.NotAfter != nil && (exp == nil || exp.After(*o.NotAfter)) {
+		exp = o.NotAfter
 	}
 	secret, hash := newSecret(TokenPrefix)
 	tag, err := s.pool.Exec(ctx, `UPDATE tokens SET hash = $2, hint = $3, expires_at = $4, created_at = now(),

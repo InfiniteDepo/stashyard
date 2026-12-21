@@ -61,6 +61,7 @@ paths:
   /api/v1/repositories:
     get:
       summary: List repositories visible to the caller
+      description: "Administrators and callers who may manage all of a repository get its full configuration. Other callers get a reduced view: name, format, kind, description, anonymousRead and, for a virtual repository, only the members (and default deploy target) they may read."
       security: [{}, {bearer: []}, {basic: []}]
       responses:
         "200":
@@ -89,6 +90,7 @@ paths:
       - {name: name, in: path, required: true, schema: {type: string}}
     get:
       summary: Get a repository
+      description: "The full configuration for administrators and callers who may manage all of the repository; otherwise a reduced view, as in the list."
       security: [{}, {bearer: []}, {basic: []}]
       responses:
         "200": {description: Repository, content: {application/json: {schema: {$ref: "#/components/schemas/Repository"}}}}
@@ -533,13 +535,14 @@ paths:
                 expiresAt: {type: string, format: date-time}
                 expiresIn: {type: string, example: 90d}
                 neverExpires: {type: boolean, description: Only if the server allows non-expiring keys}
-                serviceAccount: {type: string, description: "Create the key for a service account owned by one of your groups (or any, for admins)"}
+                serviceAccount: {type: string, description: "Create the key for a service account owned by one of your groups (or any, for admins). Refused (403) with a key limited to repositories or read-only."}
       responses:
         "201": {$ref: "#/components/responses/CreatedToken"}
         "400": {$ref: "#/components/responses/Error"}
   /api/v1/tokens/{id}/rotate:
     post:
       summary: Replace a key with a new secret, same name, scope and lifetime; the old secret stops working
+      description: "The key's expiry is renewed for the same lifetime. With an API key instead of a session, a key rotating itself keeps its current expiry, and a key rotating another key gives it no later expiry than its own."
       parameters:
         - {name: id, in: path, required: true, schema: {type: integer}}
       responses:

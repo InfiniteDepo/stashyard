@@ -382,6 +382,18 @@ func (s *Service) AuthorizeEverywhere(r *http.Request, rp *repo.Repository, acti
 	return ReplicaWrite(rp, action)
 }
 
+// AuthorizeEverywhereWith is AuthorizeEverywhere through an Authorizer, for handlers that hold the interface. An
+// Authorizer that cannot check a whole repository needs an admin, so a path-limited grant never suffices.
+func AuthorizeEverywhereWith(a Authorizer, r *http.Request, rp *repo.Repository, action Action) error {
+	type everywhere interface {
+		AuthorizeEverywhere(r *http.Request, rp *repo.Repository, action Action) error
+	}
+	if e, ok := a.(everywhere); ok {
+		return e.AuthorizeEverywhere(r, rp, action)
+	}
+	return a.Admin(r)
+}
+
 // AuthorizeBuild returns nil if the request may perform action on builds named name (ADR 0022). It is checked in
 // addition to the permissions on a build's artifacts, never instead of them.
 func (s *Service) AuthorizeBuild(r *http.Request, name string, action Action) error {

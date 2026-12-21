@@ -153,7 +153,59 @@ func decodeOptional(r *http.Request, v any) error {
 }
 
 type repoList struct {
-	Repositories []*repo.Repository `json:"repositories"`
+	Repositories []any `json:"repositories"`
+}
+
+// repoSummary is the view of a repository for callers who may not manage all of it: what they need to use it,
+// without its settings. A virtual repository names only the members the caller may read.
+type repoSummary struct {
+	Name          string              `json:"name"`
+	Format        string              `json:"format"`
+	Kind          repo.Kind           `json:"kind"`
+	Description   string              `json:"description,omitempty"`
+	AnonymousRead bool                `json:"anonymousRead"`
+	Virtual       *repo.VirtualConfig `json:"virtual,omitempty"`
+}
+
+// repoView is rp as the caller may see it: the full configuration for administrators and those who may manage the
+// whole repository, a repoSummary otherwise. lookup finds a member by name (nil if there is none).
+func (a *api) repoView(r *http.Request, rp *repo.Repository,
+	lookup func(name string) (*repo.Repository, error)) (any, error) {
+	if a.Auth.AuthorizeEverywhere(r, rp, auth.Manage) == nil {
+		return rp, nil
+	}
+	v := repoSummary{Name: rp.Name, Format: rp.Format, Kind: rp.Kind, Description: rp.Description,
+		AnonymousRead: rp.AnonymousRead}
+	if rp.Virtual != nil {
+		readable := func(name string) (bool, error) {
+			m, err := lookup(name)
+			if err != nil || m == nil {
+				return false, err
+			}
+			return a.Auth.Authorize(r, m, "", auth.Read) == nil, nil
+		}
+		vc := &repo.VirtualConfig{Members: []string{}}
+		for _, name := range rp.Virtual.Members {
+			ok, err := readable(name)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				vc.Members = append(vc.Members, name)
+			}
+		}
+		if d := rp.Virtual.DefaultDeploy; d != "" {
+			ok, err := readable(d)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				vc.DefaultDeploy = d
+			}
+		}
+		v.Virtual = vc
+	}
+	return v, nil
 }
 
 func (a *api) listRepos(w http.ResponseWriter, r *http.Request) {
@@ -162,11 +214,22 @@ func (a *api) listRepos(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	visible := make([]*repo.Repository, 0, len(all))
+	byName := make(map[string]*repo.Repository, len(all))
 	for _, rp := range all {
-		if a.Auth.Authorize(r, rp, "", auth.Read) == nil {
-			visible = append(visible, rp)
+		byName[rp.Name] = rp
+	}
+	lookup := func(name string) (*repo.Repository, error) { return byName[name], nil }
+	visible := make([]any, 0, len(all))
+	for _, rp := range all {
+		if a.Auth.Authorize(r, rp, "", auth.Read) != nil {
+			continue
 		}
+		v, err := a.repoView(r, rp, lookup)
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		visible = append(visible, v)
 	}
 	httpx.JSON(w, http.StatusOK, repoList{Repositories: visible})
 }
@@ -197,11 +260,21 @@ func (a *api) getRepo(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = a.Auth.Authorize(r, rp, "", auth.Read)
 	}
+	var v any
+	if err == nil {
+		v, err = a.repoView(r, rp, func(name string) (*repo.Repository, error) {
+			m, err := a.Repos.Get(r.Context(), name)
+			if errors.Is(err, repo.ErrNotFound) {
+				return nil, nil
+			}
+			return m, err
+		})
+	}
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, rp)
+	httpx.JSON(w, http.StatusOK, v)
 }
 
 // snippets returns the client configuration of a repository's Set me up page, made for the server URL users reach

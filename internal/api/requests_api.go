@@ -42,7 +42,8 @@ func (a *api) view(r *http.Request, p *auth.Principal, q *vuln.ExceptionRequest)
 		return v, false
 	}
 	if q.Status == vuln.RequestPending && q.RequestedBy != p.Name() {
-		ok, err := a.Auth.Allowed(r.Context(), p, rp, "", auth.ScanException)
+		// Deciding needs scan-exception on the whole repository (mayGrantExceptions).
+		ok, err := a.Auth.AllowedEverywhere(r.Context(), p, rp, auth.ScanException)
 		v.CanDecide = err == nil && ok && (!vuln.WaivesMalicious(q.Rules) || p.IsAdmin())
 	}
 	return v, true

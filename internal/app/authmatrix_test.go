@@ -86,7 +86,7 @@ var routeMatrix = map[string]matrixRoute{
 	"POST /api/v1/tokens":             {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
 	"DELETE /api/v1/tokens/{id}":      {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
 	"POST /api/v1/tokens/{id}/rotate": {class: signedIn, note: "a service account's keys for its owner group (checked below)"},
-	"GET /api/v1/repositories":        {class: public, note: "lists only what the caller may read (checked below)"},
+	"GET /api/v1/repositories":        {class: public, note: "lists only what the caller may read (checked below), reduced as in TestRepositoryViews"},
 	"GET /api/v1/search":              {class: public, path: "/api/v1/search?q=f.txt", note: "finds only what the caller may read (checked below)"},
 	"GET /api/v1/users/{name}/permissions": {class: signedIn, path: "/api/v1/users/{self}/permissions",
 		note: "a user's own; others' are checked below"},
@@ -110,7 +110,8 @@ var routeMatrix = map[string]matrixRoute{
 	"DELETE /api/v1/builds/{name}/{number}": {class: repoManage, path: "/api/v1/builds/app/1", adminPath: "/api/v1/builds/app/3",
 		note: "manage on each artifact"},
 
-	"GET /api/v1/repositories/{name}":                       {class: repoRead},
+	"GET /api/v1/repositories/{name}": {class: repoRead,
+		note: "the full configuration needs manage on all of it; others get a reduced view (TestRepositoryViews)"},
 	"GET /api/v1/repositories/{name}/artifact":              {class: repoRead, path: "/api/v1/repositories/priv/artifact?path=f.txt"},
 	"GET /api/v1/repositories/{name}/artifacts":             {class: repoRead},
 	"GET /api/v1/repositories/{name}/tree":                  {class: repoRead},

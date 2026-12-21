@@ -22,6 +22,10 @@ portal sends. See [users, API keys and permissions](configuration.md#users-api-k
 curl -H "Authorization: Bearer $STASHYARD_TOKEN" https://registry.example.org/api/v1/repositories
 ```
 
+`GET /api/v1/repositories` lists the repositories you may read. Administrators, and whoever may manage all of a
+repository, get its full configuration; others get a reduced view: its name, format, kind, description,
+`anonymousRead` and, for a virtual repository, only the members (and default deploy target) they may read.
+
 ## Errors
 
 An error response is JSON with the message in `error`. A client error (4xx) about one field of the request also

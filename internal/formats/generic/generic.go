@@ -94,7 +94,7 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, h.svc.Log, err)
 		return
 	}
-	a, err := h.resolve(r, rp, path, 0)
+	a, err := h.resolve(r, rp, path, 0, false)
 	if err != nil {
 		httpx.Error(w, h.svc.Log, err)
 		return
@@ -103,17 +103,27 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolve finds the artifact at path, fetching it from the upstream for remote repositories.
-// Members of a virtual repository that the caller may not read are skipped, as if the file were not there.
-func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, depth int) (*artifact.Artifact, error) {
+// Members of a virtual repository that the caller may not read are skipped, as if the file were not there. A path
+// that a local member hosts is resolved from local members only (localOnly): remote repositories are skipped.
+func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, depth int, localOnly bool) (*artifact.Artifact, error) {
 	ctx := r.Context()
 	switch rp.Kind {
 	case repo.Local:
 		return h.svc.Artifacts.Get(ctx, rp.ID, path)
 	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
+		}
 		return h.resolveRemote(ctx, rp, path)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)
+		}
+		if !localOnly {
+			var err error
+			if localOnly, err = h.hostedLocally(ctx, rp, path, depth); err != nil {
+				return nil, err
+			}
 		}
 		var firstErr error
 		for _, name := range rp.Virtual.Members {
@@ -124,7 +134,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, dep
 			if h.svc.Auth.Authorize(r, member, path, auth.Read) != nil {
 				continue
 			}
-			a, err := h.resolve(r, member, path, depth+1)
+			a, err := h.resolve(r, member, path, depth+1, localOnly)
 			if err == nil {
 				return a, nil
 			}
@@ -138,6 +148,36 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, dep
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, path)
 	}
 	return nil, fmt.Errorf("unknown repository kind %q", rp.Kind)
+}
+
+// hostedLocally reports whether a local member of the virtual repository rp (or of a virtual member, nested) holds
+// path. It looks at every member, whatever the caller may read, so that a caller who cannot read the local file does
+// not get a remote's file at the same path instead; the cost is that such a caller sees the path as missing.
+func (h *handler) hostedLocally(ctx context.Context, rp *repo.Repository, path string, depth int) (bool, error) {
+	if depth >= maxVirtualDepth {
+		return false, nil
+	}
+	for _, name := range rp.Virtual.Members {
+		m, err := h.svc.Repos.Get(ctx, name)
+		if err != nil {
+			continue
+		}
+		switch m.Kind {
+		case repo.Local:
+			_, err := h.svc.Artifacts.Get(ctx, m.ID, path)
+			if err == nil {
+				return true, nil
+			}
+			if !errors.Is(err, artifact.ErrNotFound) {
+				return false, err
+			}
+		case repo.Virtual:
+			if ok, err := h.hostedLocally(ctx, m, path, depth+1); ok || err != nil {
+				return ok, err
+			}
+		}
+	}
+	return false, nil
 }
 
 func isNotFound(err error) bool {

@@ -10,7 +10,7 @@ Any file at any path. Use it for build outputs, installers, archives and anythin
 | --- | --- |
 | local | Upload with `PUT`, download with `GET`, delete with `DELETE`. |
 | remote | `GET` fetches from the upstream on first request, verifies and stores it, then serves it from cache. |
-| virtual | `GET` searches the members in order; `PUT` goes to the default deploy target. |
+| virtual | `GET` searches the members in order; a path that a local member hosts is served from local members only (see below). `PUT` goes to the default deploy target. |
 
 ## Create repositories
 
@@ -27,6 +27,11 @@ curl -H "Authorization: Bearer $TOKEN" -X POST http://localhost:8080/api/v1/repo
   -d '{"name":"files","format":"generic","kind":"virtual",
        "virtual":{"members":["files-local","files-remote"],"defaultDeploy":"files-local"}}'
 ```
+
+A virtual repository that has both a local and a remote member serves a path that a local member hosts from local
+members only, whatever the member order and whatever the caller may read: if `files-local` holds
+`app/1.0/app-1.0.tar.gz`, the file at that path upstream is not served by `files`. Paths no local member holds come
+from the remotes as usual.
 
 ## Upload and download
 

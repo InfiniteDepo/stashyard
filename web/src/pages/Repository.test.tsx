@@ -34,10 +34,10 @@ function serve(manages: Record<string, boolean | Promise<Response>>) {
   });
 }
 
-function page(name: string) {
+function page(name: string, tab = "webhooks") {
   return (
     <SessionContext.Provider value={{ me, refresh: () => {}, signOut: async () => {} }}>
-      <RepositoryPage name={name} tab="webhooks" />
+      <RepositoryPage name={name} tab={tab} />
     </SessionContext.Provider>
   );
 }
@@ -76,6 +76,26 @@ describe("Repository webhooks tab", () => {
     await act(async () => answer(new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })));
     expect(await screen.findByText("There is no such section.")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Webhooks" })).toBeNull();
+  });
+});
+
+describe("Repository cleanup and trash tabs", () => {
+  it("are not there for someone who may not manage all of the repository, even at their address", async () => {
+    serve({ libs: false });
+    for (const tab of ["cleanup", "trash"]) {
+      render(page("libs", tab));
+      expect(await screen.findByText("There is no such section.")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Cleanup" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Trash" })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("are there for a manager", async () => {
+    serve({ libs: true });
+    render(page("libs"));
+    expect(await screen.findByRole("link", { name: "Cleanup" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Trash" })).toBeInTheDocument();
   });
 });
 

@@ -22,7 +22,7 @@ func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, t *target) {
 		h.fail(w, r, err)
 		return
 	}
-	a, err := h.findBlob(r, t.rp, t.image, t.ref, 0)
+	a, err := h.findBlob(r, t.rp, t.image, t.ref, 0, false)
 	if err != nil {
 		h.fail(w, r, unknown(err, "BLOB_UNKNOWN", "blob "+t.ref))
 		return
@@ -32,14 +32,19 @@ func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, t *target) {
 }
 
 // findBlob resolves a layer or config in rp: from storage, the upstream, or the members of a virtual repository.
-func (h *handler) findBlob(r *http.Request, rp *repo.Repository, image, digest string, depth int) (*artifact.Artifact, error) {
+// With localOnly, remote repositories are skipped: the image is hosted in a local member.
+func (h *handler) findBlob(r *http.Request, rp *repo.Repository, image, digest string, depth int, localOnly bool) (*artifact.Artifact, error) {
 	switch rp.Kind {
 	case repo.Remote:
+		if localOnly {
+			return nil, fmt.Errorf("%w: %s/%s/%s", artifact.ErrNotFound, image, dirBlobs, digest)
+		}
 		return h.remoteBlob(r.Context(), rp, image, digest)
 	case repo.Virtual:
-		return h.inMembers(r, rp, image+"/"+dirBlobs+"/"+digest, depth, func(m *repo.Repository) (*artifact.Artifact, error) {
-			return h.findBlob(r, m, image, digest, depth+1)
-		})
+		return h.inMembers(r, rp, image, image+"/"+dirBlobs+"/"+digest, depth, localOnly,
+			func(m *repo.Repository, localOnly bool) (*artifact.Artifact, error) {
+				return h.findBlob(r, m, image, digest, depth+1, localOnly)
+			})
 	}
 	return h.svc.Artifacts.Get(r.Context(), rp.ID, image+"/"+dirBlobs+"/"+digest)
 }

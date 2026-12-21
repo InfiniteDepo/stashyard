@@ -40,8 +40,9 @@ function RepositoryView({
   tree: Async<TreeList | undefined>;
 }) {
   const { me } = useSession();
-  // Webhooks are for those who may manage the repository: admins, and whoever the list answers for (no endpoint
-  // tells a non-admin what they may do). The answer names its repository, so B never shows A's while it loads.
+  // Webhooks, cleanup and the trash are for those who may manage all of the repository: admins, and whoever the
+  // webhook list answers for (it needs the same permission; no endpoint tells a non-admin what they may do). The
+  // answer names its repository, so B never shows A's while it loads.
   const probe = useAsync(
     () =>
       (me.admin
@@ -53,7 +54,7 @@ function RepositoryView({
       ).then((ok) => ({ name: rp.name, ok })),
     [rp.name, me.admin],
   );
-  const webhooks = probe.data?.name === rp.name && probe.data.ok;
+  const manages = probe.data?.name === rp.name && probe.data.ok;
   const probing = probe.data?.name !== rp.name;
   const remove = useAction(async () => {
     await api.del(apiPath`/repositories/${rp.name}`);
@@ -67,13 +68,13 @@ function RepositoryView({
   const uploads = rp.kind === "local" || (rp.kind === "virtual" && !!rp.virtual?.defaultDeploy);
   if (uploads) tabs.push(["upload", "Upload", `${base}/upload`]);
   tabs.push(["security", "Security", `${base}/security`]);
-  if (rp.kind !== "virtual") {
+  if (rp.kind !== "virtual" && manages) {
     tabs.push(["cleanup", "Cleanup", `${base}/cleanup`]);
     tabs.push(["trash", "Trash", `${base}/trash`]);
   }
   const exports = rp.kind === "local" && (rp.local?.exportTargets?.length ?? 0) > 0;
   if (exports) tabs.push(["exports", "Exports", `${base}/exports`]);
-  if (webhooks) tabs.push(["webhooks", "Webhooks", `${base}/webhooks`]);
+  if (manages) tabs.push(["webhooks", "Webhooks", `${base}/webhooks`]);
   if (me.admin) tabs.push(["settings", "Settings", `${base}/settings`]);
 
   let body;
@@ -91,16 +92,16 @@ function RepositoryView({
       body = <RepoSecurity rp={rp} />;
       break;
     case "cleanup":
-      body = <CleanupTab rp={rp} onSaved={reload} />;
+      body = manages ? <CleanupTab rp={rp} onSaved={reload} /> : probing ? <Loading /> : null;
       break;
     case "trash":
-      body = <TrashTab rp={rp} />;
+      body = manages ? <TrashTab rp={rp} /> : probing ? <Loading /> : null;
       break;
     case "exports":
       body = exports ? <ExportsTab rp={rp} /> : null;
       break;
     case "webhooks":
-      body = webhooks ? <WebhooksPanel repository={rp.name} /> : probing ? <Loading /> : null;
+      body = manages ? <WebhooksPanel repository={rp.name} /> : probing ? <Loading /> : null;
       break;
     case "settings":
       body = me.admin ? (
