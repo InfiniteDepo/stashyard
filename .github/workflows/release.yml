@@ -89,7 +89,7 @@ jobs:
     name: Build and publish
     needs: tag
     # Runs on a tag push (tag skipped) or once the tag job has tagged the commit.
-    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && startsWith(github.ref, 'refs/tags/'))) }}
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload its assets

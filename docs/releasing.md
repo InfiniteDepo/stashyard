@@ -89,6 +89,9 @@ A release can also be cut by hand, for example a pre-release or a commit that wa
   the version, creates the tag and builds it; or
 - push a tag `vYYYY.M.N` on a commit on `main`.
 
+A run started by hand shares its queue with the releases of merges, so while it waits, the next merge's release can
+replace it; if that happens, start it again.
+
 By hand, pick the next unused version of the current month.
 
 In the repository, `deploy/helm/stashyard/Chart.yaml` keeps `version` and `appVersion` at `0.1.0`: the release sets
