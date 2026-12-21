@@ -191,7 +191,7 @@ type exceptionList struct {
 	Exceptions []*vuln.Exception `json:"exceptions"`
 }
 
-// listExceptions returns the exceptions of repositories the caller can read, and global ones.
+// listExceptions returns the exceptions of repositories the caller can read in full, and global ones.
 func (a *api) listExceptions(w http.ResponseWriter, r *http.Request) {
 	p, err := a.Auth.Authenticated(r)
 	if err != nil {
@@ -211,7 +211,8 @@ func (a *api) listExceptions(w http.ResponseWriter, r *http.Request) {
 				if !p.IsAdmin() {
 					continue
 				}
-			} else if ok, err := a.Auth.Allowed(r.Context(), p, rp, "", auth.Read); err != nil || !ok {
+			} else if ok, err := a.Auth.AllowedEverywhere(r.Context(), p, rp, auth.Read); err != nil || !ok {
+				// An exception applies to the whole repository, as do the events: so does reading it.
 				continue
 			}
 		}
@@ -272,7 +273,7 @@ func (a *api) getException(w http.ResponseWriter, r *http.Request) {
 	if e.Repository != "*" {
 		rp, err := a.Repos.Get(r.Context(), e.Repository)
 		if err == nil {
-			err = a.Auth.Authorize(r, rp, "", auth.Read)
+			err = a.Auth.AuthorizeEverywhere(r, rp, auth.Read) // as listExceptions
 		} else if errors.Is(err, repo.ErrNotFound) {
 			err = a.Auth.Admin(r)
 		}

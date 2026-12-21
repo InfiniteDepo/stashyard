@@ -196,12 +196,14 @@ func (a *api) rotateToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, fmt.Errorf("%w: a scoped or CI key can rotate only itself; sign in or use an unrestricted key", auth.ErrForbidden))
 		return
 	}
-	rotate := a.IAM.RotateToken
-	if p.Token != nil && p.Token.ID == t.ID {
-		// A key rotating itself keeps its expiry: rotation replaces the secret, it does not extend the key's life.
-		rotate = a.IAM.RotateTokenKeepingExpiry
+	// Rotation replaces the secret; with a key, it does not extend a key's life: a key rotating itself keeps its
+	// expiry, and a key rotating another gives it no later expiry than its own. A session renews it in full.
+	var o iam.RotateOptions
+	if p.Token != nil {
+		o.KeepExpiry = p.Token.ID == t.ID
+		o.NotAfter = p.Token.ExpiresAt
 	}
-	secret, nt, err := rotate(r.Context(), t.ID, a.Tokens())
+	secret, nt, err := a.IAM.RotateTokenWith(r.Context(), t.ID, a.Tokens(), o)
 	if err != nil {
 		a.fail(w, err)
 		return

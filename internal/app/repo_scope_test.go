@@ -204,23 +204,37 @@ func TestVirtualServesLocallyHostedPathsFromLocalMembers(t *testing.T) {
 }
 
 // TestDockerVirtualServesLocallyHostedImagesFromLocalMembers: a Docker virtual repository serves an image a local
-// member hosts from local members only: the upstream's image of the same name is neither pulled nor listed.
+// member hosts from local members only, also through nested virtual repositories: the upstream's image of the same
+// name is neither pulled nor listed, nor are its referrers; pushes through the virtual repository still work.
 func TestDockerVirtualServesLocallyHostedImagesFromLocalMembers(t *testing.T) {
+	localConfig := []byte(`{"os":"linux"}`)
+	lc := "sha256:" + sum(localConfig)
+	localMan := imageManifest(lc, len(localConfig), nil, nil)
+	ld := "sha256:" + sum(localMan)
 	config := []byte(`{"os":"linux","upstream":true}`)
 	cfg := "sha256:" + sum(config)
 	man := imageManifest(cfg, len(config), nil, nil)
 	md := "sha256:" + sum(man)
+	// An upstream referrer of the local image's manifest, as a signature published under the same name.
+	sig := imageManifest(cfg, len(config), nil, map[string]any{"artifactType": "application/example",
+		"subject": map[string]any{"mediaType": ociManifest, "digest": ld, "size": len(localMan)}})
+	sd := "sha256:" + sum(sig)
+	manifest := func(w http.ResponseWriter, r *http.Request, b []byte, d string) {
+		w.Header().Set("Content-Type", ociManifest)
+		w.Header().Set("Docker-Content-Digest", d)
+		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(b)
+		}
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case p == "/v2/":
 		case strings.HasSuffix(p, "/manifests/1.0") || strings.HasSuffix(p, "/manifests/"+md):
-			w.Header().Set("Content-Type", ociManifest)
-			w.Header().Set("Docker-Content-Digest", md)
-			w.Header().Set("Content-Length", fmt.Sprint(len(man)))
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(man)
-			}
+			manifest(w, r, man, md)
+		case strings.HasSuffix(p, "/manifests/sig") || strings.HasSuffix(p, "/manifests/"+sd):
+			manifest(w, r, sig, sd)
 		case strings.HasSuffix(p, "/blobs/"+cfg):
 			w.Header().Set("Docker-Content-Digest", cfg)
 			_, _ = w.Write(config)
@@ -236,29 +250,67 @@ func TestDockerVirtualServesLocallyHostedImagesFromLocalMembers(t *testing.T) {
 	u := nd.url
 	createRepo(t, u, `{"name":"containers","format":"docker","kind":"local"}`)
 	createRepo(t, u, `{"name":"hub","format":"docker","kind":"remote","remote":{"url":"`+upstream.URL+`"}}`)
-	createRepo(t, u, `{"name":"all","format":"docker","kind":"virtual","virtual":{"members":["hub","containers"]}}`)
-	localConfig := []byte(`{"os":"linux"}`)
-	lc := pushBlob(t, u, "containers/team/app", localConfig, admin)
-	mustDo(t, 201, "PUT", u+"/v2/containers/team/app/manifests/2.0",
-		string(imageManifest(lc, len(localConfig), nil, nil)), with(admin, "Content-Type", ociManifest))
+	createRepo(t, u, `{"name":"all","format":"docker","kind":"virtual","virtual":{"members":["hub","containers"],
+		"defaultDeploy":"containers"}}`)
+	// Nested: the local member one level down, and a remote at each level.
+	createRepo(t, u, `{"name":"inner","format":"docker","kind":"virtual","virtual":{"members":["containers"]}}`)
+	createRepo(t, u, `{"name":"outer","format":"docker","kind":"virtual","virtual":{"members":["hub","inner"]}}`)
+	createRepo(t, u, `{"name":"top","format":"docker","kind":"virtual","virtual":{"members":["hub","all"]}}`)
+	if d := pushBlob(t, u, "containers/team/app", localConfig, admin); d != lc {
+		t.Fatalf("config digest %s", d)
+	}
+	mustDo(t, 201, "PUT", u+"/v2/containers/team/app/manifests/2.0", string(localMan), with(admin, "Content-Type", ociManifest))
 	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"remote-only","password":"`+userPW+`"}`, admin)
 	quickPasswords(t, nd, "remote-only")
-	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"remote-only","repositories":["all","hub"],
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"remote-only","repositories":["all","hub","outer","top"],
 		"grants":[{"user":"remote-only","actions":["read"]}]}`, admin)
 	remoteOnly := map[string]string{"Authorization": "Basic " + basic("remote-only", userPW)}
 
-	for _, hdr := range []map[string]string{admin, remoteOnly} {
-		mustDo(t, 404, "GET", u+"/v2/all/team/app/manifests/1.0", "", hdr)
-		mustDo(t, 404, "GET", u+"/v2/all/team/app/manifests/"+md, "", hdr)
-		mustDo(t, 404, "GET", u+"/v2/all/team/app/blobs/"+cfg, "", hdr)
-		var tags struct{ Tags []string }
-		mustDo(t, 200, "GET", u+"/v2/all/team/app/tags/list", "", hdr).json(t, &tags)
-		if slices.Contains(tags.Tags, "1.0") {
-			t.Errorf("tags of a locally hosted image include the upstream's: %v", tags.Tags)
+	// The remote itself caches the upstream's signature, and lists it as a referrer.
+	mustDo(t, 200, "GET", u+"/v2/hub/team/app/manifests/sig", "", admin)
+	type index struct{ Manifests []struct{ Digest string } }
+	digests := func(ix index) []string {
+		var out []string
+		for _, m := range ix.Manifests {
+			out = append(out, m.Digest)
 		}
-		// Images no local member hosts come from the upstream.
-		mustDo(t, 200, "GET", u+"/v2/all/library/base/manifests/1.0", "", hdr)
+		return out
 	}
-	mustDo(t, 200, "GET", u+"/v2/all/team/app/manifests/2.0", "", admin)
-	mustDo(t, 404, "GET", u+"/v2/all/team/app/manifests/2.0", "", remoteOnly)
+	var refs index
+	mustDo(t, 200, "GET", u+"/v2/hub/team/app/referrers/"+ld, "", admin).json(t, &refs)
+	if !slices.Contains(digests(refs), sd) {
+		t.Fatalf("the remote's referrers = %v", digests(refs))
+	}
+
+	for _, v := range []string{"all", "outer", "top"} {
+		for _, hdr := range []map[string]string{admin, remoteOnly} {
+			mustDo(t, 404, "GET", u+"/v2/"+v+"/team/app/manifests/1.0", "", hdr)
+			mustDo(t, 404, "GET", u+"/v2/"+v+"/team/app/manifests/"+md, "", hdr)
+			mustDo(t, 404, "GET", u+"/v2/"+v+"/team/app/manifests/sig", "", hdr)
+			mustDo(t, 404, "GET", u+"/v2/"+v+"/team/app/blobs/"+cfg, "", hdr)
+			var tags struct{ Tags []string }
+			mustDo(t, 200, "GET", u+"/v2/"+v+"/team/app/tags/list", "", hdr).json(t, &tags)
+			if slices.Contains(tags.Tags, "1.0") {
+				t.Errorf("%s: tags of a locally hosted image include the upstream's: %v", v, tags.Tags)
+			}
+			mustDo(t, 200, "GET", u+"/v2/"+v+"/team/app/referrers/"+ld, "", hdr).json(t, &refs)
+			if slices.Contains(digests(refs), sd) {
+				t.Errorf("%s: referrers of a locally hosted image include the upstream's: %v", v, digests(refs))
+			}
+			// Images no local member hosts come from the upstream.
+			mustDo(t, 200, "GET", u+"/v2/"+v+"/library/base/manifests/1.0", "", hdr)
+		}
+		mustDo(t, 200, "GET", u+"/v2/"+v+"/team/app/manifests/2.0", "", admin)
+		mustDo(t, 404, "GET", u+"/v2/"+v+"/team/app/manifests/2.0", "", remoteOnly)
+	}
+
+	// A push through the virtual repository goes to the local member as before; the upstream's blobs of the image
+	// are not offered to it, so the client uploads what it needs.
+	mustDo(t, 404, "HEAD", u+"/v2/all/team/app/blobs/"+cfg, "", admin)
+	newConfig := []byte(`{"os":"linux","version":3}`)
+	nc := pushBlob(t, u, "all/team/app", newConfig, admin)
+	mustDo(t, 201, "PUT", u+"/v2/all/team/app/manifests/3.0",
+		string(imageManifest(nc, len(newConfig), nil, nil)), with(admin, "Content-Type", ociManifest))
+	mustDo(t, 200, "GET", u+"/v2/containers/team/app/manifests/3.0", "", admin)
+	mustDo(t, 200, "GET", u+"/v2/all/team/app/manifests/3.0", "", admin)
 }

@@ -37,7 +37,7 @@ Commands (through the REST API, as the signed-in user or -token):
   tokens list -service-account <account>   Keys of a service account (members of its owner group, or admins)
   tokens create -name <n> [-service-account <account>] [-repositories a,b] [-read-only] [-expires-in 90d | -never-expires]
                                   Create a key, yours or a service account's; prints the secret once
-  tokens rotate <id>              Replace a key's secret and renew its expiry; prints the new secret once
+  tokens rotate <id>              Replace a key's secret and renew its expiry (a key rotating itself keeps it); prints the new secret once
   tokens revoke <id>
   scim tokens                     SCIM provisioning tokens (docs/how-to/scim.md)
   scim create-token -provider <oidc|saml provider> [-name <n>]   Prints the secret once

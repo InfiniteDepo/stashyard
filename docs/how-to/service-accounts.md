@@ -70,7 +70,8 @@ page shows. Someone outside the owner group gets `403` when they try to list or 
 
 Rotating replaces a key's secret with a new one, keeping its name and scope and renewing its expiry: the old
 secret stops working at once on every node. A key that rotates itself (the request is authenticated with the key
-being rotated) keeps its current expiry instead: only a session or another key can renew it. Revoking deletes the
+being rotated) keeps its current expiry instead, and a key that rotates another key gives it no later expiry than its
+own: signing in renews a key in full. Revoking deletes the
 key.
 
 | Where | Rotate | Revoke |
@@ -102,8 +103,8 @@ Expiry reminders go to the key's owner, which for these keys is the service acco
   account's API keys page, or, as an admin, list what expires soon:
   `stashyard admin tokens list -owner ci-publisher -expiring-within 30d`.
 
-Rotate a key before it expires to renew it (signed in, or with another key: a key rotating itself keeps its
-expiry): rotating also renews its reminders.
+Rotate a key before it expires to renew it, signed in (with a key, the expiry is kept or capped as above):
+rotating also renews its reminders.
 
 ## Disable a service account
 

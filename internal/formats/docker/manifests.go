@@ -369,8 +369,9 @@ func (h *handler) inMembers(r *http.Request, rp *repo.Repository, image, path st
 }
 
 // hostedLocally reports whether a local member of the virtual repository rp (or of a virtual member, nested) holds a
-// manifest or tag of image. It looks at every member, whatever the caller may read: it reveals nothing, and a
-// remote's image of the same name must stay hidden from callers who cannot see the local one too.
+// manifest or tag of image. It looks at every member, whatever the caller may read, so that a caller who cannot
+// read the local image does not get a remote's image of the same name instead; the cost is that such a caller sees
+// the image as missing.
 func (h *handler) hostedLocally(ctx context.Context, rp *repo.Repository, image string, depth int) (bool, error) {
 	if depth >= maxVirtualDepth {
 		return false, nil

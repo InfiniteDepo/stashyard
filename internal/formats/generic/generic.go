@@ -151,8 +151,8 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, path string, dep
 }
 
 // hostedLocally reports whether a local member of the virtual repository rp (or of a virtual member, nested) holds
-// path. It looks at every member, whatever the caller may read: it reveals nothing, and a remote's file at the same
-// path must stay hidden from callers who cannot see the local one too.
+// path. It looks at every member, whatever the caller may read, so that a caller who cannot read the local file does
+// not get a remote's file at the same path instead; the cost is that such a caller sees the path as missing.
 func (h *handler) hostedLocally(ctx context.Context, rp *repo.Repository, path string, depth int) (bool, error) {
 	if depth >= maxVirtualDepth {
 		return false, nil

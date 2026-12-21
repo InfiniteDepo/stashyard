@@ -542,7 +542,7 @@ paths:
   /api/v1/tokens/{id}/rotate:
     post:
       summary: Replace a key with a new secret, same name, scope and lifetime; the old secret stops working
-      description: "The key's expiry is renewed for the same lifetime, except when the request is authenticated with the key being rotated: it then keeps its current expiry."
+      description: "The key's expiry is renewed for the same lifetime. With an API key instead of a session, a key rotating itself keeps its current expiry, and a key rotating another key gives it no later expiry than its own."
       parameters:
         - {name: id, in: path, required: true, schema: {type: integer}}
       responses:

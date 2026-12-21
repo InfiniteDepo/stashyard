@@ -73,6 +73,13 @@ func TestKeyRotationAndServiceAccountKeys(t *testing.T) {
 		t.Errorf("rotated by another key, the key expires at %v", r.ExpiresAt)
 	}
 
+	// A key rotating another key gives it no later expiry than its own: a child key cannot renew its parent.
+	parent := create(`{"name":"parent","expiresIn":"10d"}`, session)
+	child := create(`{"name":"child","expiresIn":"2d"}`, bearerOf(parent.Secret))
+	if r := rotate(parent, bearerOf(child.Secret)); r.ExpiresAt.After(*child.ExpiresAt) {
+		t.Errorf("rotated by its child, the parent expires at %v, after the child (%v)", r.ExpiresAt, child.ExpiresAt)
+	}
+
 	// Service account keys: a session or an unrestricted key may create them; a scoped or read-only key may not.
 	sa := `{"name":"pipeline","serviceAccount":"builder"}`
 	create(sa, session)
