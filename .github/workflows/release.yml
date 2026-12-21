@@ -70,8 +70,13 @@ jobs:
         run: |
           git fetch --tags --force
           if [ "$EVENT" = workflow_run ]; then
-            # A re-run for this commit: release the tag it already made.
-            existing=$(git tag --points-at "$COMMIT" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            # A re-run of this release run (attempt 2 or later): release the tag its first attempt made. On a first
+            # attempt, a commit that is already tagged (a later CI run for it, or a release by hand while its CI ran)
+            # is skipped by the check below, so an old release is never published again and never moves latest back.
+            existing=""
+            if [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]; then
+              existing=$(git tag --points-at "$COMMIT" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            fi
             if [ -n "$existing" ]; then
               echo "tag=$existing" >> "$GITHUB_OUTPUT"
               echo "$COMMIT is already tagged $existing" >> "$GITHUB_STEP_SUMMARY"

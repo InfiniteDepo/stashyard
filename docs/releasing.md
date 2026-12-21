@@ -84,7 +84,13 @@ it with `scripts/release-version.sh`, tags the commit CI ran on and builds and p
   commit was released (for example after a re-run), the older one is skipped.
 - Releases run one at a time, so two merges never take the same number. If several merges pass CI while a release is
   running, only the newest waits: it releases the latest of them, which contains the others.
-- Re-running a release for a commit that is already tagged releases that tag again rather than taking a new number.
+- Re-running a release run for a commit that it already tagged releases that tag again rather than taking a new
+  number. A later CI run for a commit that is already tagged (a re-run of an old CI run, or a commit released by hand
+  while its CI was running) releases nothing.
+- A waiting release can be replaced by another one: each queue holds one waiting run. The next merge then releases
+  everything since the latest release.
+- After CI, the cosign certificate and the build provenance record the tip of `main` at the time CI finished, which
+  can differ from the released commit. The released commit is the one the tag points to.
 
 A release can also be cut by hand, for example a pre-release or a commit that was not released:
 
