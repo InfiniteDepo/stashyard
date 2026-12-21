@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Releases (requirements §13): on a tag v*, or when started by hand on main with a version and a commit on main (the
-# first job then creates and pushes the tag, since a tag pushed with the workflow's token does not start workflows),
+# Releases (requirements §13): on every push to main (the next version of the current UTC month), on a tag v*, or when
+# started by hand on main with a version and a commit on main. On a push to main or by hand, the first job creates and
+# pushes the tag, and the release runs in the same workflow run, since a tag pushed with the workflow's token does not
+# start workflows. Pushes that only change docs or the Terraform provider (released as provider/v*) are not released.
 # GoReleaser builds the binaries (with the portal), archives with SBOMs, the Helm chart, checksums.txt signed with
 # cosign keyless, and the multi-arch image on ghcr.io. Versions are calendar versions, vYYYY.M.N (docs/releasing.md),
 # checked by scripts/release-version.sh. A second job signs the image with cosign keyless and records SLSA build
@@ -10,7 +12,13 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    # Path filters apply to the branch only: a pushed tag is always released.
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "terraform/provider/**"
   workflow_dispatch:
     inputs:
       version:
@@ -24,6 +32,8 @@ on:
 
 permissions: {}
 
+# Pushes to main and runs by hand share refs/heads/main, so they run one at a time and never take the same number. A
+# run that is still waiting is replaced by a newer one; the newer one releases the later commit, which contains it.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -32,15 +42,16 @@ jobs:
   tag:
     name: Create the tag
     # Only from main, so the signatures name release.yml@refs/heads/main (see SECURITY.md).
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write # push the tag
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     env:
+      EVENT: ${{ github.event_name }}
       VERSION: ${{ inputs.version }}
-      COMMIT: ${{ inputs.commit }}
+      COMMIT: ${{ inputs.commit || (github.event_name == 'push' && github.sha) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,8 +60,21 @@ jobs:
       - name: Check the version and commit, then tag
         id: tag
         run: |
-          scripts/release-version.sh "$VERSION" >/dev/null
           git fetch --tags --force
+          if [ "$EVENT" = push ]; then
+            # A re-run of this push: release the tag it already made.
+            existing=$(git tag --points-at "$COMMIT" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            if [ -n "$existing" ]; then
+              echo "tag=$existing" >> "$GITHUB_OUTPUT"
+              echo "$COMMIT is already tagged $existing" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # The next number of the current UTC month: the highest vYYYY.M.N (pre-releases aside) plus one, else 0.
+            month=$(date -u +%Y.%-m)
+            last=$(git tag --list "v${month}.*" | sed -nE "s/^v${month//./\\.}\.(0|[1-9][0-9]*)$/\1/p" | sort -n | tail -n 1)
+            VERSION="v${month}.$(( ${last:--1} + 1 ))"
+          fi
+          scripts/release-version.sh "$VERSION" >/dev/null
           if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "tag $VERSION already exists" >&2; exit 1; fi
           sha=$(git rev-parse --verify "${COMMIT:-origin/main}^{commit}") || { echo "unknown commit '$COMMIT'" >&2; exit 1; }
           git merge-base --is-ancestor "$sha" origin/main || { echo "$sha is not on main" >&2; exit 1; }
@@ -65,7 +89,7 @@ jobs:
     name: Build and publish
     needs: tag
     # Runs on a tag push (tag skipped) or once the tag job has tagged the commit.
-    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'push')) }}
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload its assets

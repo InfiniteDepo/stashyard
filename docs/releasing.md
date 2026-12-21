@@ -70,15 +70,29 @@ Use the binaries, the image or the chart, or build from a checkout with `make bu
 
 ## Cutting a release
 
-The release workflow (`.github/workflows/release.yml`) builds and publishes everything with GoReleaser
-(`.goreleaser.yaml`). Either:
+Every merge to `main` is released. The release workflow (`.github/workflows/release.yml`) runs on each push to
+`main`, takes the next version of the current month (UTC): the highest `vYYYY.M.N` tag of the month plus one, or
+`.0` for the month's first release, checks it with `scripts/release-version.sh`, tags the pushed commit and builds and
+publishes everything with GoReleaser (`.goreleaser.yaml`) in the same run. Each release publishes the image tags
+`vYYYY.M.N`, `YYYY.M.N`, `YYYY.M` and `latest` (see [What a release publishes](#what-a-release-publishes)).
+
+- Pushes that only change documentation (`docs/**`, Markdown files) or only the Terraform provider
+  (`terraform/provider/**`, released separately as `provider/vX.Y.Z`) are not released.
+- Releases run one at a time, so two merges never take the same number. If several merges land while a release is
+  running, only the newest waits: it releases the head of `main`, which contains the others.
+- Re-running a release for a commit that is already tagged releases that tag again rather than taking a new number.
+
+A release can also be cut by hand, for example a pre-release or a commit that was not released:
 
 - run the **Release** workflow by hand on `main` (Actions, Release, Run workflow) with the version, such as
-  `v2026.12.0`, and optionally the commit on `main` to release (default: the head of `main`). The workflow checks the
-  version, creates the tag and builds it; or
+  `v2026.12.0-rc.1`, and optionally the commit on `main` to release (default: the head of `main`). The workflow checks
+  the version, creates the tag and builds it; or
 - push a tag `vYYYY.M.N` on a commit on `main`.
 
-Pick the next version from the current month: the first release of a month is `.0`, then `.1` and so on.
+A run started by hand shares its queue with the releases of merges, so while it waits, the next merge's release can
+replace it; if that happens, start it again.
+
+By hand, pick the next unused version of the current month.
 
 In the repository, `deploy/helm/stashyard/Chart.yaml` keeps `version` and `appVersion` at `0.1.0`: the release sets
 both (`helm package --version 2026.12.0 --app-version 2026.12.0`), so there is no version bump to commit. CI checks
