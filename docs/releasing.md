@@ -70,16 +70,20 @@ Use the binaries, the image or the chart, or build from a checkout with `make bu
 
 ## Cutting a release
 
-Every merge to `main` is released. The release workflow (`.github/workflows/release.yml`) runs on each push to
-`main`, takes the next version of the current month (UTC): the highest `vYYYY.M.N` tag of the month plus one, or
-`.0` for the month's first release, checks it with `scripts/release-version.sh`, tags the pushed commit and builds and
-publishes everything with GoReleaser (`.goreleaser.yaml`) in the same run. Each release publishes the image tags
-`vYYYY.M.N`, `YYYY.M.N`, `YYYY.M` and `latest` (see [What a release publishes](#what-a-release-publishes)).
+A merge to `main` is released once CI on `main` passes for it. The release workflow
+(`.github/workflows/release.yml`) runs when the CI workflow completes for a push to `main`; if CI failed, nothing is
+released, and if a re-run of the failed jobs then succeeds, the commit is released. It takes the next version of the
+current month (UTC): the highest `vYYYY.M.N` tag of the month plus one, or `.0` for the month's first release, checks
+it with `scripts/release-version.sh`, tags the commit CI ran on and builds and publishes everything with GoReleaser
+(`.goreleaser.yaml`) in the same run. Each release publishes the image tags `vYYYY.M.N`, `YYYY.M.N`, `YYYY.M` and
+`latest` (see [What a release publishes](#what-a-release-publishes)).
 
-- Pushes that only change documentation (`docs/**`, Markdown files) or only the Terraform provider
-  (`terraform/provider/**`, released separately as `provider/vX.Y.Z`) are not released.
-- Releases run one at a time, so two merges never take the same number. If several merges land while a release is
-  running, only the newest waits: it releases the head of `main`, which contains the others.
+- A commit is not released if, since the latest release, only documentation (`docs/**`, Markdown files) or the
+  Terraform provider (`terraform/provider/**`, released separately as `provider/vX.Y.Z`) changed.
+- A commit that the latest release already contains is not released: when CI for an older commit passes after a newer
+  commit was released (for example after a re-run), the older one is skipped.
+- Releases run one at a time, so two merges never take the same number. If several merges pass CI while a release is
+  running, only the newest waits: it releases the latest of them, which contains the others.
 - Re-running a release for a commit that is already tagged releases that tag again rather than taking a new number.
 
 A release can also be cut by hand, for example a pre-release or a commit that was not released:
@@ -90,7 +94,8 @@ A release can also be cut by hand, for example a pre-release or a commit that wa
 - push a tag `vYYYY.M.N` on a commit on `main`.
 
 A run started by hand shares its queue with the releases of merges, so while it waits, the next merge's release can
-replace it; if that happens, start it again.
+replace it; if that happens, start it again. A release by hand or by a pushed tag does not wait for CI: check that CI
+passed on the commit first.
 
 By hand, pick the next unused version of the current month.
 

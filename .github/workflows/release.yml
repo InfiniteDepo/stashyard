@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-# Releases (requirements §13): on every push to main (the next version of the current UTC month), on a tag v*, or when
-# started by hand on main with a version and a commit on main. On a push to main or by hand, the first job creates and
-# pushes the tag, and the release runs in the same workflow run, since a tag pushed with the workflow's token does not
-# start workflows. Pushes that only change docs or the Terraform provider (released as provider/v*) are not released.
+# Releases (requirements §13): once CI passes on a push to main (the next version of the current UTC month), on a tag
+# v*, or when started by hand on main with a version and a commit on main. After CI or by hand, the first job creates
+# and pushes the tag, and the release runs in the same workflow run, since a tag pushed with the workflow's token does
+# not start workflows. A commit is not released if, since the latest release, only docs or the Terraform provider
+# (released as provider/v*) changed, nor if the latest release already contains it.
 # GoReleaser builds the binaries (with the portal), archives with SBOMs, the Helm chart, checksums.txt signed with
 # cosign keyless, and the multi-arch image on ghcr.io. Versions are calendar versions, vYYYY.M.N (docs/releasing.md),
 # checked by scripts/release-version.sh. A second job signs the image with cosign keyless and records SLSA build
@@ -11,14 +12,14 @@
 name: Release
 
 on:
-  push:
+  # A push to main is released once its CI run completes successfully, also when a re-run of failed jobs succeeds
+  # (workflow_run fires on every completed attempt). The tag job checks the conclusion and the path filters.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
+  push:
     tags: ["v*"]
-    # Path filters apply to the branch only: a pushed tag is always released.
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - "terraform/provider/**"
   workflow_dispatch:
     inputs:
       version:
@@ -32,8 +33,9 @@ on:
 
 permissions: {}
 
-# Pushes to main and runs by hand share refs/heads/main, so they run one at a time and never take the same number. A
-# run that is still waiting is replaced by a newer one; the newer one releases the later commit, which contains it.
+# Runs after CI (whose github.ref is the default branch) and runs by hand share refs/heads/main, so they run one at a
+# time and never take the same number. A run that is still waiting is replaced by a newer one; CI on main runs one at a
+# time too, so the newer one normally releases the later commit, which contains the other.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -41,8 +43,13 @@ concurrency:
 jobs:
   tag:
     name: Create the tag
-    # Only from main, so the signatures name release.yml@refs/heads/main (see SECURITY.md).
-    if: github.ref == 'refs/heads/main'
+    # Only from main, so the signatures name release.yml@refs/heads/main (see SECURITY.md). After CI: only a successful
+    # run for a push to main of this repository (not a pull request whose branch is called main).
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     permissions:
       contents: write # push the tag
@@ -51,22 +58,39 @@ jobs:
     env:
       EVENT: ${{ github.event_name }}
       VERSION: ${{ inputs.version }}
-      COMMIT: ${{ inputs.commit || (github.event_name == 'push' && github.sha) || '' }}
+      # After CI, the commit CI ran on (not GITHUB_SHA, which is the head of main when CI completed).
+      COMMIT: ${{ inputs.commit || github.event.workflow_run.head_sha || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha || 'main' }}
           fetch-depth: 0
       - name: Check the version and commit, then tag
         id: tag
         run: |
           git fetch --tags --force
-          if [ "$EVENT" = push ]; then
-            # A re-run of this push: release the tag it already made.
+          if [ "$EVENT" = workflow_run ]; then
+            # A re-run for this commit: release the tag it already made.
             existing=$(git tag --points-at "$COMMIT" --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
             if [ -n "$existing" ]; then
               echo "tag=$existing" >> "$GITHUB_OUTPUT"
               echo "$COMMIT is already tagged $existing" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # The latest release (pre-releases aside). If it contains the commit, a newer commit is already released
+            # (CI for this one finished later, as after a re-run): nothing to release. Without a tag output, the
+            # release jobs are skipped.
+            latest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            if [ -n "$latest" ] && git merge-base --is-ancestor "$COMMIT" "refs/tags/$latest"; then
+              echo "Not released: $latest already contains $COMMIT" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # Only docs (docs/**, Markdown files) or the Terraform provider changed since the latest release: not
+            # released. Compared with the release rather than the parent, so a code change whose own run was replaced
+            # by this one is not lost.
+            if [ -n "$latest" ] && git diff --quiet "refs/tags/$latest" "$COMMIT" -- . \
+              ':(exclude)docs/' ':(exclude)*.md' ':(exclude)terraform/provider/'; then
+              echo "Not released: since $latest, $COMMIT changes only docs or the Terraform provider" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             # The next number of the current UTC month: the highest vYYYY.M.N (pre-releases aside) plus one, else 0.
@@ -88,8 +112,8 @@ jobs:
   goreleaser:
     name: Build and publish
     needs: tag
-    # Runs on a tag push (tag skipped) or once the tag job has tagged the commit.
-    if: ${{ !cancelled() && (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))) }}
+    # Runs on a tag push (tag skipped) or once the tag job has tagged the commit (no tag: nothing to release).
+    if: ${{ !cancelled() && ((needs.tag.result == 'success' && needs.tag.outputs.tag != '') || (needs.tag.result == 'skipped' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload its assets
