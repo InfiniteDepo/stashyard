@@ -126,3 +126,76 @@ func TestTrivyRefreshDB(t *testing.T) {
 		t.Errorf("a failed refresh with a database present: %v", err)
 	}
 }
+
+func TestTrivyEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	script := filepath.Join(dir, "trivy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nenv > "+out+"\n"), 0o700); err != nil { // #nosec G306 -- test executable
+		t.Fatal(err)
+	}
+	t.Setenv("STASHYARD_SECRETS_KEY", "do-not-pass")
+	t.Setenv("STASHYARD_DATABASE_URL", "postgres://do-not-pass")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+	t.Setenv("no_proxy", "internal.example")
+	t.Setenv("TRIVY_DB_REPOSITORY", "mirror.example/trivy-db")
+	if _, err := (&Trivy{Path: script, CacheDir: dir}).run(context.Background(), "image", "--download-db-only"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out) // #nosec G304 -- test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(b)
+	for _, gone := range []string{"STASHYARD_SECRETS_KEY", "STASHYARD_DATABASE_URL", "do-not-pass"} {
+		if strings.Contains(env, gone) {
+			t.Errorf("Trivy saw %s:\n%s", gone, env)
+		}
+	}
+	for _, kept := range []string{"HTTPS_PROXY=http://proxy.example:3128", "no_proxy=internal.example",
+		"TRIVY_DB_REPOSITORY=mirror.example/trivy-db", "PATH="} {
+		if !strings.Contains(env, kept) {
+			t.Errorf("Trivy did not see %s:\n%s", kept, env)
+		}
+	}
+}
+
+func TestTrivyEnvAllowList(t *testing.T) {
+	env := []string{"PATH=/bin", "DOCKER_CONFIG=/d", "GITHUB_TOKEN=g", "AWS_REGION=r", "AZURE_CLIENT_ID=a",
+		"GOOGLE_APPLICATION_CREDENTIALS=/g", "TRIVY_INSECURE=true", "STASHYARD_SECRETS_KEY=s", "DATABASE_URL=d",
+		"Path=C:\\Windows", "SystemRoot=C:\\Windows", "LOCALAPPDATA=C:\\l", "UserProfile=C:\\u", "TEMP=C:\\t",
+		"TMP=C:\\t", "Https_Proxy=http://p", "aws_profile=x"}
+	got := func(windows bool) map[string]bool {
+		m := map[string]bool{}
+		for _, kv := range trivyEnv(env, windows) {
+			k, _, _ := strings.Cut(kv, "=")
+			m[k] = true
+		}
+		return m
+	}
+	unix := got(false)
+	for _, k := range []string{"PATH", "DOCKER_CONFIG", "GITHUB_TOKEN", "AWS_REGION", "AZURE_CLIENT_ID",
+		"GOOGLE_APPLICATION_CREDENTIALS", "TRIVY_INSECURE"} {
+		if !unix[k] {
+			t.Errorf("Unix: %s not passed", k)
+		}
+	}
+	for _, k := range []string{"STASHYARD_SECRETS_KEY", "DATABASE_URL", "Path", "SystemRoot", "LOCALAPPDATA",
+		"UserProfile", "TEMP", "TMP", "Https_Proxy", "aws_profile"} {
+		if unix[k] {
+			t.Errorf("Unix: %s passed", k)
+		}
+	}
+	win := got(true)
+	for _, k := range []string{"PATH", "Path", "SystemRoot", "LOCALAPPDATA", "UserProfile", "TEMP", "TMP",
+		"Https_Proxy", "aws_profile", "GITHUB_TOKEN"} {
+		if !win[k] {
+			t.Errorf("Windows: %s not passed", k)
+		}
+	}
+	for _, k := range []string{"STASHYARD_SECRETS_KEY", "DATABASE_URL"} {
+		if win[k] {
+			t.Errorf("Windows: %s passed", k)
+		}
+	}
+}

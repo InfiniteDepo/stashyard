@@ -65,7 +65,8 @@ The [Helm chart](install/kubernetes-aks.md) serves metrics on a `metrics` contai
 `metrics.port`), which the Ingress does not route to; it annotates pods with `prometheus.io/scrape`, `/port` and
 `/path` (`metrics.podAnnotations`), and can create a prometheus-operator ServiceMonitor for the `metrics` port
 (`metrics.serviceMonitor.enabled`) and a PrometheusRule with the [SLO rules and alerts](#slos-and-alerts)
-(`metrics.prometheusRule.enabled`).
+(`metrics.prometheusRule.enabled`). With `networkPolicy.enabled`, only the peers in `networkPolicy.metricsFrom` (your
+Prometheus) can reach the `metrics` port.
 
 ### Requests
 

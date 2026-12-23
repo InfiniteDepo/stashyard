@@ -171,7 +171,7 @@ func (s *SSO) Register(mux *http.ServeMux) {
 }
 
 // secure reports whether cookies must be Secure: always when the public URL is https.
-func (s *SSO) secure() bool { return strings.HasPrefix(s.opts.PublicURL, "https://") }
+func (s *SSO) secure() bool { return httpx.IsHTTPS(s.opts.PublicURL) }
 
 // stateCookie carries the login state through the identity provider round trip. Its value is signed, so it cannot
 // be forged, and bound to the browser that started the login.

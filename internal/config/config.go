@@ -712,7 +712,7 @@ func Default() Config {
 		Auth: Auth{
 			InitialAdmin: InitialAdmin{Username: "admin"},
 			SessionTTL:   12 * time.Hour,
-			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 365 * 24 * time.Hour,
+			Tokens: iam.TokenPolicy{MaxLifetime: 365 * 24 * time.Hour, DefaultLifetime: 90 * 24 * time.Hour,
 				SSOInactivityLimit: 90 * 24 * time.Hour},
 			KeyUse: KeyUse{NewNetwork: true, IdleAfter: iam.Duration(30 * 24 * time.Hour), IPv4Prefix: 24, IPv6Prefix: 64,
 				WriteInterval: time.Minute},

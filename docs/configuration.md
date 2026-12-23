@@ -73,11 +73,11 @@ auth:
   initialAdmin:                   # created at startup when no enabled admin exists
     username: admin               # STASHYARD_ADMIN_USERNAME
     password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
-  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
+  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally (warns under 32 characters)
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
   tokens:                         # API key policy, editable at run time; groups override both lifetimes (see "API key lifetimes")
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
-    defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
+    defaultLifetime: 90d          # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
     ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
   keyUse:                         # audit API key use pattern changes; see "API key use patterns"
@@ -353,7 +353,11 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
   `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
   CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
-  never counted: use API keys for automation. Many users behind one NAT share an address and its budget.
+  never counted: use API keys for automation. Many users behind one NAT share an address and its budget. Failed
+  bootstrap-token checks (when `auth.bootstrapToken` is set) and invalid CI tokens on `/api/v1/auth/ci/token`
+  (tokens that do not parse, whose issuer no trust rule names, or that do not verify) have a budget of their own,
+  with the same rates, and are refused with `429` past it; a CI token that verifies but matches no rule is not
+  counted. The two budgets are separate: junk tokens never stop password sign-ins, nor failed passwords CI tokens.
 - **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
   successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
   answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials
@@ -503,7 +507,7 @@ and a grant may go to `everyone: true` (every signed-in user) instead of a user 
 
 A key expires when its creator says (`expiresAt` or `expiresIn`), up to the creator's maximum lifetime, or after
 their default lifetime when they do not say. Both come from the global policy (`auth.tokens.maxLifetime` and
-`defaultLifetime`, one year each by default) unless a group overrides them with `tokenMaxLifetime` and
+`defaultLifetime`, one year and 90 days by default) unless a group overrides them with `tokenMaxLifetime` and
 `tokenDefaultLifetime` (portal Groups page, `stashyard admin groups put -token-max-lifetime 90d
 -token-default-lifetime 30d`, or [config as code](config-as-code.md)):
 
@@ -514,11 +518,11 @@ their default lifetime when they do not say. Both come from the global policy (`
 3. Default: the largest `tokenDefaultLifetime` among those groups, if any sets one; otherwise the global default.
 4. The default is capped at the maximum. A group's own default may not exceed its own maximum.
 
-For example, with the global values of 365 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
+For example, with the global maximum of 365 days and default of 90 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
 (`tokenDefaultLifetime: 30d`) may choose up to 90 days and gets 30 days by default. Non-expiring keys follow
 `allowNonExpiring` only. Changing a group's lifetimes affects keys created afterwards, not existing ones.
 
-API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
+API keys expire (90 days by default). Their owners see a banner in the portal from 30 days before a key expires,
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
 date, whichever node sends it, to the key's owner: for a [service account's keys](how-to/service-accounts.md#expiry-and-reminders),
 the service account's own email address; a key created with a lifetime shorter than a threshold gets no reminder for it, and

@@ -1254,6 +1254,8 @@ jobs:
         run: scripts/check-helm-defaults.sh
       - name: The blob disk cache renders for each volume type (emptyDir, ephemeral, hostPath), and bad values fail
         run: scripts/check-helm-cache.sh
+      - name: Hardening options render (no service account token on the bundled services, opt-in NetworkPolicies)
+        run: scripts/check-helm-hardening.sh
       - name: A release's chart (version and appVersion from the tag) pulls an image tag the release publishes
         run: scripts/check-helm-release.sh
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0

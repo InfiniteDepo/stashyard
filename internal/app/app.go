@@ -35,6 +35,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/export"
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/formats/all"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
 	"github.com/infinitedepo/stashyard/internal/jobs"
 	"github.com/infinitedepo/stashyard/internal/keyvault"
@@ -111,6 +112,9 @@ type App struct {
 	blobCache *blobcache.Cache // storage.cache, closed by Close
 	metricsH  http.Handler     // what metricsLn serves
 }
+
+// minBootstrapTokenLen is the bootstrap token length below which the node warns at start.
+const minBootstrapTokenLen = 32
 
 // New connects to the database and storage, runs migrations if enabled, and wires every component.
 func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error) {
@@ -313,9 +317,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 		ClientIPv6PrefixBits:     cfg.Server.ClientIPv6PrefixBits,
 		Audit:                    a.Audit,
 		SessionTTL:               cfg.Auth.SessionTTL,
-		SecureCookies:            strings.HasPrefix(cfg.Server.PublicURL, "https://"),
+		SecureCookies:            httpx.IsHTTPS(cfg.Server.PublicURL),
 		Logger:                   log,
 	})
+	if t := cfg.Auth.BootstrapToken; t != "" && len(t) < minBootstrapTokenLen {
+		log.Warn("auth.bootstrapToken is shorter than 32 characters: use a long random value outside local development (hardening)")
+	}
 	if !box.Enabled() {
 		log.Warn("no secrets key configured: remote repositories cannot store upstream credentials and single sign-on is unavailable (set STASHYARD_SECRETS_KEY)")
 	}

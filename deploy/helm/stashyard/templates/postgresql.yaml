@@ -37,6 +37,7 @@ spec:
         {{- include "stashyard.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: postgresql
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsUser: 70
         runAsGroup: 70
