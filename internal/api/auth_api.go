@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/infinitedepo/stashyard/internal/audit"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
@@ -83,9 +84,18 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 		if method == "" {
 			method = auth.MethodPassword
 		}
-		a.Audit.Record(r.Context(), auditEntry(a, r, in.Username, "login", in.Username, false, map[string]any{"method": method}))
+		name := audit.Trim(in.Username)
+		details := map[string]any{"method": method}
+		if errors.Is(err, iam.ErrLocked) {
+			details["error"] = err.Error()
+			if a.Log != nil {
+				a.Log.Info("sign-in refused: account locked", "user", name, "ip", a.Auth.ClientIP(r))
+			}
+		}
+		a.Audit.Record(r.Context(), auditEntry(a, r, name, "login", name, false, details))
 		if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
-			err = fmt.Errorf("%w: %w", auth.ErrUnauthenticated, err)
+			// The same answer for a locked account as for a wrong password; the audit log has which.
+			err = fmt.Errorf("%w: %w", auth.ErrUnauthenticated, iam.ErrBadPassword)
 		}
 		a.fail(w, err)
 		return
@@ -214,10 +224,17 @@ func (a *api) ciToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
+	// Hardening: tokens no rule trusts count against the client's failed-sign-in budget, and past it the exchange
+	// is refused before any work.
+	if err := a.Auth.FailureLimited(r); err != nil {
+		a.fail(w, err)
+		return
+	}
 	res, err := a.CI.Exchange(r.Context(), in.Token)
 	if err != nil {
 		a.Audit.Record(r.Context(), auditEntry(a, r, "anonymous", "token.ci-exchange", "", false, map[string]any{"error": err.Error()}))
 		if errors.Is(err, sso.ErrUntrusted) {
+			a.Auth.ChargeFailure(r)
 			err = fmt.Errorf("%w: %w", auth.ErrUnauthenticated, err)
 		}
 		a.fail(w, err)

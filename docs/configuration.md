@@ -73,7 +73,7 @@ auth:
   initialAdmin:                   # created at startup when no enabled admin exists
     username: admin               # STASHYARD_ADMIN_USERNAME
     password: ""                  # STASHYARD_ADMIN_PASSWORD (12+ characters; use STASHYARD_ADMIN_PASSWORD_FILE)
-  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally
+  bootstrapToken: ""              # STASHYARD_BOOTSTRAP_TOKEN: break-glass admin credential; leave empty normally (warns under 32 characters)
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
   tokens:                         # API key policy, editable at run time; groups override both lifetimes (see "API key lifetimes")
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
@@ -353,7 +353,9 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   budget refills, even with the right password; checks that succeed cost nothing. One address runs at most
   `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
   CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
-  never counted: use API keys for automation. Many users behind one NAT share an address and its budget.
+  never counted: use API keys for automation. Many users behind one NAT share an address and its budget. Failed
+  bootstrap-token checks (when `auth.bootstrapToken` is set) and CI tokens no trust rule accepts
+  (`/api/v1/auth/ci/token`) count against the same budget, and are refused with `429` past it.
 - **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
   successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
   answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials

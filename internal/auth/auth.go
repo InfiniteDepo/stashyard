@@ -234,8 +234,20 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	if secret == "" {
 		return nil, unauthenticated("empty credentials")
 	}
+	// Hardening: a bearer secret that is no key of any kind can only be the bootstrap token. Those checks count
+	// against the client's failed-sign-in budget, as password checks do (CheckPassword), and are refused past it.
+	bootstrapCandidate := s.opts.BootstrapToken != "" && username == "" && !hasKeyPrefix(secret)
+	if bootstrapCandidate {
+		if err := s.FailureLimited(r); err != nil {
+			return nil, err
+		}
+	}
 	if s.opts.BootstrapToken != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(s.opts.BootstrapToken)) == 1 {
 		return &Principal{Method: MethodBootstrap}, nil
+	}
+	if bootstrapCandidate {
+		s.ChargeFailure(r)
+		return nil, unauthenticated("invalid credentials")
 	}
 	if strings.HasPrefix(secret, iam.SCIMTokenPrefix) {
 		// SCIM tokens provision users through /scim/v2 (package scim), which checks them itself; they are no
@@ -280,10 +292,15 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 	u, method, err := s.CheckPassword(ctx, s.ClientIP(r), username, secret)
 	if errors.Is(err, iam.ErrBadPassword) || errors.Is(err, iam.ErrLocked) {
 		if s.opts.Audit != nil {
-			s.opts.Audit.Record(ctx, audit.Entry{Actor: username, Action: "login", Target: username, IP: s.ClientIP(r),
+			name := audit.Trim(username)
+			s.opts.Audit.Record(ctx, audit.Entry{Actor: name, Action: "login", Target: name, IP: s.ClientIP(r),
 				Success: false, Details: map[string]any{"method": "basic", "error": err.Error()}})
 		}
-		return nil, unauthenticated(err.Error())
+		if errors.Is(err, iam.ErrLocked) {
+			s.opts.Logger.Info("sign-in refused: account locked", "user", audit.Trim(username), "ip", s.ClientIP(r))
+		}
+		// The client sees the same answer for a locked account as for a wrong password; the audit log has which.
+		return nil, unauthenticated(iam.ErrBadPassword.Error())
 	}
 	if err != nil {
 		return nil, err
@@ -521,6 +538,25 @@ func (s *Service) ClientIP(r *http.Request) string {
 func (s *Service) ClientKey(r *http.Request) string {
 	return ratelimit.Key(s.ClientIP(r), s.opts.ClientIPv6PrefixBits)
 }
+
+// hasKeyPrefix reports whether secret has the prefix of an API key, SCIM token or replication key.
+func hasKeyPrefix(secret string) bool {
+	return strings.HasPrefix(secret, iam.TokenPrefix) || strings.HasPrefix(secret, iam.SCIMTokenPrefix) ||
+		strings.HasPrefix(secret, iam.ReplicationKeyPrefix)
+}
+
+// FailureLimited returns a 429 error when the client of r has used up its budget of failed credential checks
+// (Options.FailedPasswordsPerMinute and FailedPasswordBurst), nil otherwise.
+func (s *Service) FailureLimited(r *http.Request) error {
+	if ok, wait := s.failures.Check(s.ClientKey(r)); !ok {
+		return &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: wait,
+			Msg: "too many failed sign-ins from this address; retry later"}
+	}
+	return nil
+}
+
+// ChargeFailure counts a failed credential check against the budget of r's client.
+func (s *Service) ChargeFailure(r *http.Request) { s.failures.Charge(s.ClientKey(r)) }
 
 // Auditor records actions in the audit log on behalf of a request's caller.
 type Auditor interface {

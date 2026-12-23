@@ -12,11 +12,35 @@ import (
 	"log/slog"
 	"maps"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// MaxNameBytes is the most bytes of a caller-supplied name, such as the username of a failed sign-in, that Trim
+// keeps.
+const MaxNameBytes = 256
+
+// Trim shortens s to at most MaxNameBytes bytes of valid UTF-8, ending in "…" when it cut anything. Use it for
+// names the caller chose and the server has not checked (hardening).
+func Trim(s string) string {
+	if len(s) <= MaxNameBytes && utf8.ValidString(s) {
+		return s
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= MaxNameBytes {
+		return s
+	}
+	const ellipsis = "…"
+	cut := MaxNameBytes - len(ellipsis)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ellipsis
+}
 
 // Entry is one audit record.
 type Entry struct {
@@ -71,7 +95,7 @@ func marked(ctx context.Context, e Entry) Entry {
 // The entry is also written to the structured log, so it reaches log pipelines even if the database is down.
 func (l *Log) Record(ctx context.Context, e Entry) {
 	e = marked(ctx, e)
-	l.log.Info("audit", "actor", e.Actor, "action", e.Action, "target", e.Target, "ip", e.IP, "success", e.Success)
+	l.log.Info("audit", "actor", Trim(e.Actor), "action", e.Action, "target", Trim(e.Target), "ip", e.IP, "success", e.Success)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, err := l.pool.Exec(ctx, `INSERT INTO audit_log (actor, action, target, ip, success, details)
@@ -88,7 +112,7 @@ func (l *Log) RecordTx(ctx context.Context, tx pgx.Tx, e Entry) error {
 		VALUES ($1, $2, $3, $4, $5, $6)`, e.Actor, e.Action, e.Target, e.IP, e.Success, e.Details); err != nil {
 		return err
 	}
-	l.log.Info("audit", "actor", e.Actor, "action", e.Action, "target", e.Target, "ip", e.IP, "success", e.Success)
+	l.log.Info("audit", "actor", Trim(e.Actor), "action", e.Action, "target", Trim(e.Target), "ip", e.IP, "success", e.Success)
 	return nil
 }
 

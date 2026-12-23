@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/iam"
@@ -28,31 +29,74 @@ var ErrUntrusted = errors.New("the CI token is not trusted by any rule")
 type CIExchange struct {
 	store  *iam.Store
 	client *http.Client
+	now    func() time.Time
 
+	// Hardening: each issuer is discovered on its own (discover), so one slow to answer holds up only its own
+	// tokens, and a failed discovery is remembered for discoveryRetry.
+	discover  singleflight.Group
 	mu        sync.Mutex
 	providers map[string]*oidc.Provider
+	failed    map[string]discoveryFailure
 }
+
+type discoveryFailure struct {
+	err error
+	at  time.Time
+}
+
+const (
+	// discoveryRetry is how long a failed discovery is reused before the issuer is asked again.
+	discoveryRetry = time.Minute
+	// discoveryTimeout bounds one discovery, which no single caller's cancellation stops.
+	discoveryTimeout = 30 * time.Second
+)
 
 // NewCIExchange returns a CIExchange. client reaches the issuers; nil means a default client.
 func NewCIExchange(store *iam.Store, client *http.Client) *CIExchange {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &CIExchange{store: store, client: client, providers: map[string]*oidc.Provider{}}
+	return &CIExchange{store: store, client: client, now: time.Now, providers: map[string]*oidc.Provider{},
+		failed: map[string]discoveryFailure{}}
 }
 
-func (c *CIExchange) provider(ctx context.Context, issuer string) (*oidc.Provider, error) {
+// provider returns iss's discovered provider. Callers for the same issuer share one discovery, and each stops
+// waiting when its own ctx ends. Only issuers some trust rule names get here, so the maps stay small.
+func (c *CIExchange) provider(ctx context.Context, iss string) (*oidc.Provider, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if p, ok := c.providers[issuer]; ok {
+	p, ok := c.providers[iss]
+	f, failed := c.failed[iss]
+	c.mu.Unlock()
+	if ok {
 		return p, nil
 	}
-	p, err := oidc.NewProvider(oidc.ClientContext(ctx, c.client), issuer)
-	if err != nil {
-		return nil, err
+	if failed && c.now().Sub(f.at) < discoveryRetry {
+		return nil, f.err
 	}
-	c.providers[issuer] = p
-	return p, nil
+	ch := c.discover.DoChan(iss, func() (any, error) {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+		defer cancel()
+		p, err := oidc.NewProvider(oidc.ClientContext(dctx, c.client), iss)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err != nil {
+			c.failed[iss] = discoveryFailure{err: err, at: c.now()}
+			return nil, err
+		}
+		c.providers[iss] = p
+		delete(c.failed, iss)
+		return p, nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		p, _ := r.Val.(*oidc.Provider)
+		return p, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // unverifiedIssuer reads the iss claim to pick the rules to verify against; the signature is checked afterwards.
