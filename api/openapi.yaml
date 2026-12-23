@@ -34,7 +34,8 @@ info:
     CocoaPods CDN sources at `/cocoapods/<repository>/` (docs/formats/cocoapods.md), Dart and Flutter
     packages through hosted Pub repositories at `/pub/<repository>` (docs/formats/pub.md), Swift packages
     through Swift package registries at `/swift/<repository>` (docs/formats/swift.md), R packages through
-    CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), Hugging Face models and datasets
+    CRAN-style repositories at `/cran/<repository>` (docs/formats/cran.md), Elixir and Erlang packages through Hex repositories at `/hex/<repository>`
+    (docs/formats/hex.md), Hugging Face models and datasets
     through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), Git LFS objects and
     locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), Ansible collections through the Galaxy API at
     `/ansible/<repository>/` (docs/formats/ansible.md), and Vagrant boxes through the Vagrant Cloud API at

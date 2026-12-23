@@ -76,6 +76,9 @@
 - name: "format:helm"
   color: c5def5
   description: The helm package format
+- name: "format:hex"
+  color: c5def5
+  description: The hex package format
 - name: "format:huggingface"
   color: c5def5
   description: The huggingface package format

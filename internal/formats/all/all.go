@@ -21,6 +21,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/gitlfs"
 	"github.com/infinitedepo/stashyard/internal/formats/goproxy"
 	"github.com/infinitedepo/stashyard/internal/formats/helm"
+	"github.com/infinitedepo/stashyard/internal/formats/hex"
 	"github.com/infinitedepo/stashyard/internal/formats/huggingface"
 	"github.com/infinitedepo/stashyard/internal/formats/maven"
 	"github.com/infinitedepo/stashyard/internal/formats/npm"
@@ -64,5 +65,6 @@ func Register() {
 		format.Register(gitlfs.Format{})
 		format.Register(ansible.Format{})
 		format.Register(vagrant.Format{})
+		format.Register(hex.Format{})
 	})
 }

@@ -18,7 +18,8 @@
 #                 snippets.sh), conan, ansible-core and huggingface_hub from PyPI, cocoapods from rubygems.org;
 #               - Maven's own plugins from repo.maven.apache.org (maven.sh, snippets.sh);
 #               - golang.org/x/mod, for go.sh's zip tool, from proxy.golang.org;
-#               - the Vagrant package from releases.hashicorp.com (vagrant.sh, snippets.sh).
+#               - the Vagrant package from releases.hashicorp.com (vagrant.sh, snippets.sh);
+#               - Hex itself, which mix installs from builds.hex.pm (hex.sh, snippets.sh).
 #   live      the real public registry, as before (nightly.yml).
 UPSTREAM=${STASHYARD_CLIENT_UPSTREAM:-hermetic}
 case $UPSTREAM in

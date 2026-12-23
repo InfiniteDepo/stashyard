@@ -55,7 +55,7 @@ Sonatype Nexus Repository.
 
 ## What it does
 
-- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 25 formats.
+- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 26 formats.
 - A [vulnerability gate](https://infinitedepo.github.io/stashyard/vulnerabilities/) on OSV advisories and Trivy, with block or report policies,
   exceptions, reports and SBOMs.
 - Local, OIDC, SAML, GitHub and LDAP sign-in, SCIM provisioning, groups, permission targets, self-service expiring
@@ -75,7 +75,7 @@ Source: https://infinitedepo.github.io/stashyard/faq/
 # Frequently asked questions
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository. It proxies and caches public
-registries, hosts your own packages in 25 formats, and blocks vulnerable or malicious packages, with high
+registries, hosts your own packages in 26 formats, and blocks vulnerable or malicious packages, with high
 availability, single sign-on and every other feature in the open source build. The answers below link to the
 pages with the details. (The questions and answers on this page also feed its FAQPage structured data.)
 
@@ -112,9 +112,9 @@ rough edges in the first releases, and run it alongside your current repository 
 
 ### Which package formats does Stashyard support?
 
-25 formats, each with local (hosted), remote (caching proxy) and virtual (aggregated) repositories: Docker and OCI
+26 formats, each with local (hosted), remote (caching proxy) and virtual (aggregated) repositories: Docker and OCI
 images, npm, Maven and Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer,
-Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files.
+Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hex, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files.
 Each [format page](https://infinitedepo.github.io/stashyard/formats/docker/) has the client set-up and what is tested.
 
 ### Can Stashyard cache Docker Hub and avoid its pull rate limits?
@@ -225,7 +225,7 @@ Source: https://infinitedepo.github.io/stashyard/compare/artifactory/
 # Stashyard vs JFrog Artifactory
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository with local, remote and virtual
-repositories, as Artifactory has. It covers 25 formats and puts high availability, SSO, SCIM, replication and
+repositories, as Artifactory has. It covers 26 formats and puts high availability, SSO, SCIM, replication and
 vulnerability blocking in its one open source build, which Artifactory sells in its paid tiers. This page compares
 the two honestly, with sources, and describes a migration path.
 
@@ -401,7 +401,7 @@ Source: https://infinitedepo.github.io/stashyard/compare/harbor-gitea-github-pac
 # Stashyard vs Harbor, Gitea packages and GitHub Packages
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: it proxies and caches public
-registries and hosts private packages in 25 formats, with high availability and vulnerability blocking included.
+registries and hosts private packages in 26 formats, with high availability and vulnerability blocking included.
 Harbor, Gitea's package registry and GitHub Packages overlap with parts of that. This page compares them honestly,
 with sources, so you can pick the right tool or combine them.
 

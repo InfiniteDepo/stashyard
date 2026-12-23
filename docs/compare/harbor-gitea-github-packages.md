@@ -6,7 +6,7 @@ description: "Stashyard compared with Harbor, Gitea's package registry and GitHu
 # Stashyard vs Harbor, Gitea packages and GitHub Packages
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository: it proxies and caches public
-registries and hosts private packages in 25 formats, with high availability and vulnerability blocking included.
+registries and hosts private packages in 26 formats, with high availability and vulnerability blocking included.
 Harbor, Gitea's package registry and GitHub Packages overlap with parts of that. This page compares them honestly,
 with sources, so you can pick the right tool or combine them.
 

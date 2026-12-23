@@ -19,6 +19,7 @@ const proxied = [
   "/gitlfs",
   "/go",
   "/helm",
+  "/hex",
   "/huggingface",
   "/maven",
   "/npm",

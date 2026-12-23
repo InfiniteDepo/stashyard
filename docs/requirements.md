@@ -312,7 +312,7 @@ Required layers:
    version is blocked", "an upload on node A is downloadable on node B", "a reader cannot deploy".
 5. **Real client conformance tests, for every format:** the format's real clients (`docker`/`podman`/`oras`,
    `npm`/`pnpm`/`yarn`, `mvn`, `gradle`, `pip`/`uv`/`twine`, `gem`/`bundler`, `go`, `dotnet`/`nuget`, `cargo`, `helm`,
-   `apt`, `apk`, `dnf`, `conda`, `composer`, `terraform`, `conan`, `pod`, `dart pub`, `swift`, R, `huggingface-cli`,
+   `apt`, `apk`, `dnf`, `conda`, `composer`, `terraform`, `conan`, `pod`, `dart pub`, `swift`, R, `mix`/`rebar3`, `huggingface-cli`,
    `git lfs`, `ansible-galaxy`, `vagrant`, `curl`) push/publish and pull/resolve through local, remote (fake
    upstream) and virtual repos. The OCI distribution-spec conformance suite must pass.
 6. **Live upstream download and cache tests, for every format:** a checked-in list of real packages per format

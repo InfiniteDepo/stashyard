@@ -156,6 +156,10 @@ func TestRemoteIncludeExclude(t *testing.T) {
 			return []filterProbe{get(b), get(b + "versions/"), get(b + "versions/1.0.0/"),
 				get("/ansible/" + r + "/download/acme-blocked-1.0.0.tar.gz")}
 		}},
+		{"hex", "", []string{"blocked/"}, func(r, host string) []filterProbe {
+			b := "/hex/" + r + "/"
+			return []filterProbe{get(b + "packages/blocked"), get(b + "tarballs/blocked-1.0.0.tar")}
+		}},
 		{"vagrant", "", []string{"acme/blocked/"}, func(r, host string) []filterProbe {
 			b := "/vagrant/" + r + "/"
 			return []filterProbe{get(b + "api/v2/vagrant/acme/blocked"),

@@ -19,7 +19,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
-// formatEcosystems is, for each of the 25 formats, the OSV ecosystems whose orderings internal/vuln held for it
+// formatEcosystems is, for each of the 26 formats, the OSV ecosystems whose orderings internal/vuln held for it
 // before the formats registered them (ecosystem.go's comparerFor and IsPrerelease, feeds.go's DefaultFeeds).
 // Ecosystems with release suffixes are matched without them; listing a few checks that.
 var formatEcosystems = map[string][]string{
@@ -36,6 +36,7 @@ var formatEcosystems = map[string][]string{
 	"maven":     {"Maven"},
 	"npm":       {"npm"},
 	"nuget":     {"NuGet"},
+	"hex":       {"Hex"},
 	"pub":       {"Pub"},
 	"pypi":      {"PyPI"},
 	"rpm":       {"AlmaLinux", "AlmaLinux:9", "Rocky Linux", "Rocky Linux:9", "Red Hat"},
@@ -61,16 +62,15 @@ var versions = []string{
 }
 
 // TestOrderingsUnchanged compares each format's registered version ordering, pre-release test and default feeds
-// with the frozen copy of the central code they replaced (legacy_test.go), for all 25 formats.
+// with the frozen copy of the central code they replaced (legacy_test.go), for all 26 formats.
 func TestOrderingsUnchanged(t *testing.T) {
 	all.Register()
 	if got := slices.Sorted(maps.Keys(formatEcosystems)); !slices.Equal(got, formatNames()) {
 		t.Fatalf("formats = %v, the table has %v", formatNames(), got)
 	}
 	extra := map[string][]string{
-		// Hex has no format; the gate knows it for package URLs from SBOMs. Unregistered ecosystems fall back to
-		// dotted versions, as before.
-		"(built in)": {"Hex", "Bitnami", "no such ecosystem"},
+		// Unregistered ecosystems fall back to dotted versions, as before.
+		"(not registered)": {"Bitnami", "no such ecosystem"},
 	}
 	for _, tables := range []map[string][]string{formatEcosystems, extra} {
 		for f, ecos := range tables {
@@ -227,7 +227,7 @@ func TestEveryFormatRegistersEverything(t *testing.T) {
 		}
 	}
 	for _, eco := range vuln.RegisteredEcosystems() {
-		if _, ok := declared[eco]; !ok && eco != "Hex" {
+		if _, ok := declared[eco]; !ok {
 			t.Errorf("ecosystem %s is registered, but no format declares it", eco)
 		}
 	}
@@ -262,7 +262,7 @@ func checkPlan(t *testing.T, name string, p format.UploadPlan) {
 }
 
 // TestUploadPlansUnchanged compares each format's upload plan with the plans the portal held (web/src/uploads.ts)
-// before the formats described themselves, for all 25 formats.
+// before the formats described themselves, for all 26 formats.
 func TestUploadPlansUnchanged(t *testing.T) {
 	all.Register()
 	anyFolder := &format.FolderField{Label: "Folder",
@@ -307,6 +307,7 @@ func TestUploadPlansUnchanged(t *testing.T) {
 		"huggingface": {"huggingface-cli upload", "a model is a git-like repository of files at a revision"},
 		"ansible":     {"ansible-galaxy collection publish", "a collection is published through the Galaxy import API"},
 		"gitlfs":      {"git lfs push", "objects are uploaded by git lfs through the batch API"},
+		"hex":         {"mix hex.publish", "a package tarball is built and published by mix or rebar3 through the Hex API"},
 		"cocoapods":   {"the pod archive API", "a pod version's archive is stored under its name and version"},
 	}
 	for name, c := range clients {
@@ -409,7 +410,7 @@ func TestRepositoryFeaturesAreExplicit(t *testing.T) {
 	none := row{features: []repo.Feature{}}
 	rows := map[string]row{
 		"ansible": none, "cargo": none, "cocoapods": none, "composer": none, "conan": none, "conda": none,
-		"cran": none, "gitlfs": none, "helm": none, "huggingface": none, "npm": none, "nuget": none, "pub": none,
+		"cran": none, "gitlfs": none, "helm": none, "hex": none, "huggingface": none, "npm": none, "nuget": none, "pub": none,
 		"pypi": none, "rubygems": none, "swift": none, "terraform": none, "vagrant": none,
 		"apk":     {features: []repo.Feature{}, distros: []string{"alpine"}},
 		"apt":     {features: []repo.Feature{}, distros: []string{"debian", "ubuntu"}},
