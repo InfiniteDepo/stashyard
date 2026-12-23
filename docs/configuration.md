@@ -518,7 +518,7 @@ their default lifetime when they do not say. Both come from the global policy (`
 3. Default: the largest `tokenDefaultLifetime` among those groups, if any sets one; otherwise the global default.
 4. The default is capped at the maximum. A group's own default may not exceed its own maximum.
 
-For example, with the global values of 365 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
+For example, with the global maximum of 365 days and default of 90 days, a member of `contractors` (`tokenMaxLifetime: 90d`) and `ci`
 (`tokenDefaultLifetime: 30d`) may choose up to 90 days and gets 30 days by default. Non-expiring keys follow
 `allowNonExpiring` only. Changing a group's lifetimes affects keys created afterwards, not existing ones.
 

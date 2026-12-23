@@ -195,7 +195,7 @@ Configuring access:
   without admin help.
 - A key can never do more than its owner can; it can be narrowed further to selected repositories and to
   read-only. The secret is shown once, then only a hash is stored.
-- **Expiry:** the user picks an expiry up to the admin-set maximum. Defaults: 1 year maximum and 1 year default,
+- **Expiry:** the user picks an expiry up to the admin-set maximum. Defaults: 1 year maximum and 90 days default,
   both configurable globally and per group; admins may forbid non-expiring keys (default: forbidden). Expired keys
   stop working automatically. Users get portal and email reminders 30 and 7 days before expiry and can rotate a key
   in one click.
