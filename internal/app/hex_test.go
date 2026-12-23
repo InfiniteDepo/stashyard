@@ -182,6 +182,11 @@ func TestHexRepository(t *testing.T) {
 			_, _ = w.Write(badPkg)
 		case "/packages/corp_web":
 			_, _ = w.Write(corpPkg)
+		case "/packages/replayed":
+			// Signed with the upstream's key, but for another repository (one of hex.pm's organizations, say).
+			_, _ = w.Write(signHex(t, upKey, (&hexfmt.Package{Name: "replayed", Repository: "hexpm:acme"}).Encode()))
+		case "/packages/swapped":
+			_, _ = w.Write(jasonPkg) // another package's resource
 		case "/tarballs/jason-1.4.0.tar", "/tarballs/bad-1.0.0.tar", "/tarballs/corp_web-9.9.9.tar":
 			hits.Add(1)
 			_, _ = w.Write(jason)
@@ -217,6 +222,19 @@ func TestHexRepository(t *testing.T) {
 	mustDo(t, 400, "POST", base+"/api/packages/other/releases", string(w2), jsonHdr) // named for another package
 	mustDo(t, 201, "POST", base+"/api/repos/acme/packages/corp_web/releases", string(w2), jsonHdr)
 	mustDo(t, 405, "POST", u+"/hex/hex-remote/api/publish", string(w2), jsonHdr)
+
+	// A virtual repository signs only what it verified: a remote member without a trusted key is refused, with a
+	// message saying what to do. A package that a local member hosts needs no remote.
+	if r := mustDo(t, 502, "GET", base+"/versions", "", jsonHdr); !bytes.Contains(r.body, []byte("has no trusted upstream key")) ||
+		bytes.Contains(r.body, []byte("hex-remote")) {
+		t.Errorf("an untrusted remote member: %s", r.body)
+	}
+	mustDo(t, 502, "GET", base+"/packages/jason", "", jsonHdr)
+	mustDo(t, 200, "GET", base+"/packages/corp_web", "", jsonHdr)
+	// The remote alone still passes the upstream's resources on, for the client to verify.
+	mustDo(t, 200, "GET", u+"/hex/hex-remote/packages/jason", "", jsonHdr)
+	// The fake upstream is not hex.pm, but signs as hexpm, the name its key is trusted for by default.
+	mustDo(t, 204, "PUT", u+"/hex/hex-remote/public_key", string(upPEM), jsonHdr)
 
 	// The virtual repository's resources, signed with its own key under its own name.
 	vkey := mustDo(t, 200, "GET", base+"/public_key", "", jsonHdr).body
@@ -287,9 +305,21 @@ func TestHexRepository(t *testing.T) {
 	otherDER, _ := x509.MarshalPKIXPublicKey(&otherKey.PublicKey)
 	mustDo(t, 204, "PUT", u+"/hex/hex-remote/public_key", string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: otherDER})), jsonHdr)
 	mustDo(t, 502, "GET", u+"/hex/hex-remote/packages/jason", "", jsonHdr)
+	mustDo(t, 502, "GET", base+"/packages/jason", "", jsonHdr)
 	mustDo(t, 204, "PUT", u+"/hex/hex-remote/public_key", string(upPEM), jsonHdr)
 	mustDo(t, 200, "GET", u+"/hex/hex-remote/packages/jason", "", jsonHdr)
+	// Resources verify with the key but are not the ones asked for: signed for another repository, or another package.
+	mustDo(t, 502, "GET", u+"/hex/hex-remote/packages/replayed", "", jsonHdr)
+	mustDo(t, 502, "GET", base+"/packages/replayed", "", jsonHdr)
+	mustDo(t, 502, "GET", u+"/hex/hex-remote/packages/swapped", "", jsonHdr)
+	mustDo(t, 400, "PUT", u+"/hex/hex-remote/public_key?repository=Not%20a%20name", string(upPEM), jsonHdr)
+	mustDo(t, 204, "PUT", u+"/hex/hex-remote/public_key?repository=hexpm:acme", string(upPEM), jsonHdr)
+	mustDo(t, 502, "GET", u+"/hex/hex-remote/packages/jason", "", jsonHdr) // signed as hexpm
+	mustDo(t, 502, "GET", base+"/packages/jason", "", jsonHdr)
 	mustDo(t, 204, "DELETE", u+"/hex/hex-remote/public_key", "", jsonHdr)
+	mustDo(t, 502, "GET", base+"/packages/jason", "", jsonHdr)
+	mustDo(t, 204, "PUT", u+"/hex/hex-remote/public_key?repository=hexpm", string(upPEM), jsonHdr)
+	mustDo(t, 200, "GET", base+"/packages/jason", "", jsonHdr)
 
 	// A path-limited reader sees only what it may read; a remote's signed listings cannot be filtered for it.
 	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"hexdev","password":"`+userPW+`"}`, admin)
@@ -307,7 +337,16 @@ func TestHexRepository(t *testing.T) {
 	mustDo(t, 200, "GET", u+"/hex/hex-remote/packages/jason", "", dev)
 	mustDo(t, 403, "POST", base+"/api/publish", string(hexTarball(t, "corp_web", "2.0.0", nil, "")), dev)
 
-	// Retire (as mix sends it, in Erlang terms) and unretire.
+	// Retire (as mix sends it, in Erlang terms) and unretire: changing a published release needs delete, as Cargo's
+	// yank and npm's deprecate do, not just deploy.
+	mustDo(t, 201, "POST", u+"/api/v1/users", `{"username":"hexpub","password":"`+userPW+`"}`, admin)
+	pub := newKey(t, u, "hexpub")
+	mustDo(t, 201, "POST", u+"/api/v1/permissions", `{"name":"hex-pub","repositories":["hexes","hex-local"],
+		"grants":[{"user":"hexpub","actions":["read","deploy"]}]}`, admin)
+	pubRetire := map[string]string{"Authorization": pub, "Content-Type": "application/vnd.hex+erlang"}
+	security := string(etfMap(map[string]string{"reason": "security", "message": "CVE"}))
+	mustDo(t, 403, "POST", base+"/api/packages/corp_web/releases/1.0.0/retire", security, pubRetire)
+	mustDo(t, 403, "DELETE", base+"/api/packages/corp_web/releases/1.0.0/retire", "", map[string]string{"Authorization": pub})
 	retire := map[string]string{"Authorization": key, "Content-Type": "application/vnd.hex+erlang"}
 	mustDo(t, 400, "POST", base+"/api/packages/corp_web/releases/1.0.0/retire", string(etfMap(map[string]string{"reason": "nope"})), retire)
 	mustDo(t, 204, "POST", base+"/api/packages/corp_web/releases/1.0.0/retire",
@@ -328,6 +367,12 @@ func TestHexRepository(t *testing.T) {
 	mustDo(t, 200, "GET", base+"/api/packages/corp_web", "", jsonHdr).json(t, &info)
 	if info.Latest != "1.1.0" || info.Retired["1.0.0"] == nil || info.Configs["mix.exs"] != `{:corp_web, "~> 1.1", repo: "hexes"}` {
 		t.Errorf("package info = %+v", info)
+	}
+	// A remote's package info lists its releases without downloading a tarball for the description.
+	before := hits.Load()
+	mustDo(t, 200, "GET", u+"/hex/hex-remote/api/packages/corp_web", "", jsonHdr).json(t, &info)
+	if info.Latest != "9.9.9" || hits.Load() != before {
+		t.Errorf("remote package info = %+v, after %d upstream tarball fetches", info, hits.Load()-before)
 	}
 	mustDo(t, 204, "DELETE", base+"/api/packages/corp_web/releases/1.0.0/retire", "", jsonHdr)
 	p, _ = hexfmt.DecodePackage(openHex(t, mustDo(t, 200, "GET", base+"/packages/corp_web", "", jsonHdr).body, vkey))

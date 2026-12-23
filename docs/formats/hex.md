@@ -15,7 +15,7 @@ Each repository is at `/hex/<repository>/`. The portal's **Set me up** shows the
 | --- | --- |
 | local | Packages you publish with `mix hex.publish`. Stashyard builds the registry resources and signs them with the repository's own key. |
 | remote | A cache of hex.pm (or another Hex repository). The upstream's signed registry resources are served as they are, so clients check them with the upstream's key. They are cached for `remote.metadataTTL` (default 10 minutes); a tarball is fetched once and kept, checked against the checksum the registry gives. |
-| virtual | A package's releases from all members, local members first. A package that a local member has is served from local members only (see below). Stashyard signs the merged resources with the virtual repository's own key. Publishes go to the default deploy target. |
+| virtual | A package's releases from all members, local members first. A package that a local member has is served from local members only (see below). Stashyard signs the merged resources with the virtual repository's own key, so it uses only remote members whose upstream key it trusts (see below). Publishes go to the default deploy target. |
 
 ## Create repositories
 
@@ -86,16 +86,30 @@ Dependencies that a package declares from the `hexpm` repository are resolved by
 is hex.pm or `HEX_MIRROR`, not the virtual repository. Set `HEX_MIRROR` to the remote too, so those come through
 Stashyard as well.
 
-A remote's resources are checked with an upstream key you trust, when you set one; without one they are passed on
-for the client to check. Set the key with a manage permission on the repository:
+### The upstream's key
+
+A remote checks its upstream's resources with the upstream key it trusts: their signature, and that each names the
+repository the key is trusted for and, for a package, the package asked for, so that a resource the same key signed
+for another repository (one of hex.pm's organizations, say) or another package is not served in its place. A remote
+of `https://repo.hex.pm` trusts hex.pm's key, which Stashyard has built in (the key hex.pm publishes at
+`https://repo.hex.pm/public_key`), for the repository `hexpm`. For any other upstream, set the key with a manage
+permission on the repository:
 
 ```sh
-curl -H "Authorization: Bearer $TOKEN" -X PUT --data-binary @hexpm.pem \
-  https://registry.example.org/hex/hexpm-remote/public_key
+curl -H "Authorization: Bearer $TOKEN" -X PUT --data-binary @upstream.pem \
+  "https://registry.example.org/hex/hex-remote/public_key?repository=hexpm"
 ```
 
-A resource whose signature does not match is refused with `502`, from the upstream and from the cache. `DELETE` on
-the same path removes the key.
+`repository` is the name the upstream's resources carry. Without it, it is the last part of an upstream URL of
+another Stashyard (`https://registry.example.org/hex/corp` gives `corp`), or else `hexpm`, the name a mirror of
+hex.pm keeps. A key set this way replaces the built-in one. A resource that does not verify, or names another
+repository or package, is refused with `502`, from the upstream and from the cache. `DELETE` on the same path
+removes the key.
+
+A remote without a trusted key passes its upstream's resources on for the client to check, as the client would
+check the upstream's own. A virtual repository, which signs what it serves with its own key, uses no such remote: its
+requests that need that member are refused with `502`, saying that a remote member has no trusted upstream key. Set
+the key on the remote, or take it out of the virtual repository.
 
 A remote's `/names` and `/versions` list every package, so they are served only to callers who may read the whole
 repository. Callers with path-limited permissions read packages through a virtual repository, whose listings hold
@@ -121,8 +135,10 @@ mix hex.retire my_package 1.0.0 --unretire
 mix hex.publish --revert 1.0.0                                    # deletes the release
 ```
 
-Retiring needs a write permission, reverting a delete permission. `mix hex.info my_package` shows a package's
-releases and the dependency line to use.
+Retiring, unretiring and reverting change what is published, so they need a delete permission (as yanking a crate
+or deprecating an npm version does); publishing needs a deploy permission. `mix hex.info my_package` shows a
+package's releases and the dependency line to use; its description, licenses and links come from local repositories
+only, so a remote's tarball is not downloaded just for them.
 
 ## Mixing local and remote repositories
 

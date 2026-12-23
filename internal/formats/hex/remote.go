@@ -5,6 +5,7 @@ package hex
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/blob"
 	"github.com/infinitedepo/stashyard/internal/db"
+	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/pathmatch"
 	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
@@ -103,11 +105,18 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 		case docKeyList:
 			return nil
 		}
-		k, err := h.trustedKey(ctx, rp)
+		t, err := h.trusted(ctx, rp)
 		if err != nil {
 			return err
 		}
-		if _, err := openResource(b, k); err != nil {
+		if t == nil {
+			_, err = openResource(b, nil)
+		} else if payload, oerr := openResource(b, t.key); oerr != nil {
+			err = oerr
+		} else {
+			err = checkOrigin(which, payload, t.repository)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: %s: %v", remote.ErrUpstream, which, err) //nolint:errorlint // reported
 		}
 		return nil
@@ -188,17 +197,33 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 	return d, check(d.body)
 }
 
-// remotePayload returns an upstream registry resource's payload, checked as remoteDoc checks it.
-func (h *handler) remotePayload(ctx context.Context, rp *repo.Repository, which string) ([]byte, error) {
+// remotePayload returns an upstream registry resource's payload, checked as remoteDoc checks it. With vouch, for a
+// virtual repository that signs what it builds from the payload, the remote must have a trusted key (its own, or
+// hex.pm's): the payload is then verified with it and carries the expected repository name.
+func (h *handler) remotePayload(ctx context.Context, rp *repo.Repository, which string, vouch bool) ([]byte, error) {
+	t, err := h.trusted(ctx, rp)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil && vouch {
+		// The message names no repository: the caller may read the virtual repository, not its members.
+		h.svc.Log.Warn("a virtual repository cannot use a remote member without a trusted upstream key; "+
+			"set it with PUT /hex/<remote>/public_key", "remote", rp.Name)
+		return nil, httpx.Public(fmt.Errorf("%w: a remote member %v; an administrator sets the upstream's key "+
+			"with PUT /hex/<remote>/public_key", remote.ErrUpstream, errUntrusted))
+	}
 	d, err := h.remoteDoc(ctx, rp, which, docSigned)
 	if err != nil {
 		return nil, err
 	}
-	k, err := h.trustedKey(ctx, rp)
-	if err != nil {
-		return nil, err
+	var key *rsa.PublicKey
+	if t != nil {
+		key = t.key
 	}
-	payload, err := openResource(d.body, k)
+	payload, err := openResource(d.body, key)
+	if err == nil && t != nil {
+		err = checkOrigin(which, payload, t.repository)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", remote.ErrUpstream, which, err) //nolint:errorlint // reported
 	}
@@ -206,8 +231,8 @@ func (h *handler) remotePayload(ctx context.Context, rp *repo.Repository, which 
 }
 
 // remotePackage returns the upstream's releases of a package.
-func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, name string) (*Package, error) {
-	payload, err := h.remotePayload(ctx, rp, "packages/"+name)
+func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, name string, vouch bool) (*Package, error) {
+	payload, err := h.remotePayload(ctx, rp, "packages/"+name, vouch)
 	if err != nil {
 		return nil, err
 	}
@@ -222,8 +247,8 @@ func (h *handler) remotePackage(ctx context.Context, rp *repo.Repository, name s
 }
 
 // remoteVersions returns the upstream's packages and their versions.
-func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository) (*Versions, error) {
-	payload, err := h.remotePayload(ctx, rp, "versions")
+func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository, vouch bool) (*Versions, error) {
+	payload, err := h.remotePayload(ctx, rp, "versions", vouch)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +262,7 @@ func (h *handler) remoteVersions(ctx context.Context, rp *repo.Repository) (*Ver
 // remoteTarball returns a remote release's tarball: cached, or fetched once from the upstream, checked against the
 // checksums the upstream's package resource gives (the outer checksum, or else the inner one), and kept (a
 // release never changes).
-func (h *handler) remoteTarball(ctx context.Context, rp *repo.Repository, name, version string) (*artifact.Artifact, error) {
+func (h *handler) remoteTarball(ctx context.Context, rp *repo.Repository, name, version string, vouch bool) (*artifact.Artifact, error) {
 	p := tarballPath(name, version)
 	if !allowed(rp.Remote, name) {
 		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, name)
@@ -250,7 +275,7 @@ func (h *handler) remoteTarball(ctx context.Context, rp *repo.Repository, name, 
 	if rp.Remote.Offline {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 	}
-	pkg, err := h.remotePackage(ctx, rp, name)
+	pkg, err := h.remotePackage(ctx, rp, name, vouch)
 	if err != nil {
 		return nil, err
 	}

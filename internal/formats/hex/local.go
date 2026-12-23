@@ -172,7 +172,8 @@ func (h *handler) revert(w http.ResponseWriter, r *http.Request, rp *repo.Reposi
 func (h *handler) retire(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name, version string) {
 	ctx := r.Context()
 	p := tarballPath(name, version)
-	target, err := h.publisher(r, rp, p, auth.Deploy)
+	// Retiring changes a published release, as Cargo's yank and npm's deprecate do: it needs delete.
+	target, err := h.publisher(r, rp, p, auth.Delete)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -266,9 +267,10 @@ func (h *handler) packageInfo(w http.ResponseWriter, r *http.Request, rp *repo.R
 			stable = rel.Version
 		}
 	}
-	// The package's description, licenses and links are those of its newest stored release.
+	// The package's description, licenses and links are those of its newest release in a local repository: a
+	// remote's would need its tarball downloaded just for them, so a remote's package has none.
 	var m meta
-	if a, err := h.resolve(r, rp, name, latest, 0, false); err == nil {
+	if a, err := h.resolve(r, rp, name, latest, 0, true); err == nil {
 		_ = json.Unmarshal(a.Metadata, &m)
 	}
 	licenses, links := []any{}, map[string]any{}

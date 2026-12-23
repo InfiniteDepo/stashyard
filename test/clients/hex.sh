@@ -26,6 +26,13 @@ repo '{"name":"hex-local","format":"hex","kind":"local"}'
 REMOTE=$(remote_of hex hex-upstream https://repo.hex.pm)
 repo "{\"name\":\"hex-remote\",\"format\":\"hex\",\"kind\":\"remote\",\"remote\":$REMOTE}"
 repo '{"name":"hexes","format":"hex","kind":"virtual","virtual":{"members":["hex-local","hex-remote"],"defaultDeploy":"hex-local"}}'
+# The virtual repository signs only what it verified. hex.pm's key is built in; the hermetic upstream's is set here.
+if ! live; then
+	key=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/hex/hex-upstream/public_key")
+	code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" --data-binary "$key" \
+		"$API/hex/hex-remote/public_key")
+	[ "$code" = 204 ] || { echo "trust the upstream's key: HTTP $code" >&2; exit 1; }
+fi
 
 # Hex package versions are semantic versions; a fresh one each run, as the other client tests do.
 VERSION=1.0.$(date +%s)

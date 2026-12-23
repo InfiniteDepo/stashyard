@@ -8,12 +8,16 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/infinitedepo/stashyard/internal/repo"
 )
 
 // buildTarball makes a package tarball as mix hex.build does: VERSION, CHECKSUM, metadata.config and
@@ -278,5 +282,68 @@ func TestParseTarballName(t *testing.T) {
 		if _, _, ok := parseTarball(f); ok {
 			t.Errorf("parseTarball(%q) accepted", f)
 		}
+	}
+}
+
+// TestHexpmPublicKey checks the built-in key of repo.hex.pm: the one hex.pm publishes at /public_key and Hex clients
+// had built in (SHA-256 of its DER below), and that it verifies a resource repo.hex.pm served
+// (testdata/hexpm-packages-jason, /packages/jason as recorded), whose origin is hexpm.
+func TestHexpmPublicKey(t *testing.T) {
+	k, err := parsePublicKey([]byte(hexpmPublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(k)
+	if got := fmt.Sprintf("%x", sha256.Sum256(der)); got != "f137a9cdf0665cc355cfe330013760e55fbe0544072b6d4ef29169fd4141da73" {
+		t.Errorf("the built-in hex.pm key has fingerprint %s", got)
+	}
+	b, err := os.ReadFile("testdata/hexpm-packages-jason")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := openResource(b, k)
+	if err != nil {
+		t.Fatalf("hex.pm's resource does not verify with the built-in key: %v", err)
+	}
+	if err := checkOrigin("packages/jason", payload, "hexpm"); err != nil {
+		t.Error(err)
+	}
+	for which, repository := range map[string]string{"packages/jason": "hexpm:acme", "packages/plug": "hexpm"} {
+		if checkOrigin(which, payload, repository) == nil {
+			t.Errorf("checkOrigin(%s, %s) accepted hex.pm's jason", which, repository)
+		}
+	}
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	if _, err := openResource(b, &other.PublicKey); err == nil {
+		t.Error("hex.pm's resource verifies with another key")
+	}
+}
+
+func TestTrustDefaults(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://repo.hex.pm": true, "https://repo.hex.pm/": true, "https://REPO.hex.pm": true,
+		"http://repo.hex.pm": false, "https://repo.hex.pm:8443": false, "https://repo.hex.pm/repos/acme": false,
+		"https://repo.hex.pm.example.org": false, "https://registry.example.org/hex/hexpm": false,
+	} {
+		rp := &repo.Repository{Remote: &repo.RemoteConfig{URL: u}}
+		if isHexpm(rp) != want {
+			t.Errorf("isHexpm(%s) = %v", u, !want)
+		}
+	}
+	for u, want := range map[string]string{
+		"https://repo.hex.pm": "hexpm", "https://registry.example.org/hex/corp": "corp",
+		"https://registry.example.org/hex/corp/": "corp", "https://mirror.example.org/hexpm": "hexpm",
+	} {
+		if got := defaultRepository(&repo.Repository{Remote: &repo.RemoteConfig{URL: u}}); got != want {
+			t.Errorf("defaultRepository(%s) = %q, want %q", u, got, want)
+		}
+	}
+	names := (&Names{Repository: "hexpm"}).Encode()
+	if checkOrigin("names", names, "hexpm") != nil || checkOrigin("names", names, "corp") == nil {
+		t.Error("checkOrigin does not check the names' repository")
+	}
+	versions := (&Versions{Repository: "corp"}).Encode()
+	if checkOrigin("versions", versions, "corp") != nil || checkOrigin("versions", versions, "hexpm") == nil {
+		t.Error("checkOrigin does not check the versions' repository")
 	}
 }

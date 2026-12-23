@@ -12,11 +12,14 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/infinitedepo/stashyard/internal/artifact"
@@ -41,6 +44,9 @@ const (
 	// maxSigCache bounds the signature cache.
 	maxSigCache = 4096
 )
+
+// repositoryRE matches a Hex repository name: hexpm, an organization's hexpm:<org>, or a repository's own name.
+var repositoryRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:-]{0,127}$`)
 
 // errNoKey means resources cannot be signed: signing keys are stored sealed with the secrets key.
 var errNoKey = errors.New("signing hex repositories needs a secrets key (secrets.key / STASHYARD_SECRETS_KEY)")
@@ -212,11 +218,71 @@ func openResource(b []byte, key *rsa.PublicKey) ([]byte, error) {
 	return s.Payload, nil
 }
 
-// trustedKey returns a remote's trusted upstream key, or nil if none is set.
-func (h *handler) trustedKey(ctx context.Context, rp *repo.Repository) (*rsa.PublicKey, error) {
+// trust is what a remote's upstream resources are checked against: the key that signs them, and the repository
+// name they must carry (so that a resource the same key signed for another repository, such as one of hex.pm's
+// organizations, cannot be served in its place).
+type trust struct {
+	key        *rsa.PublicKey
+	repository string
+}
+
+// trustMeta is stored with a trusted key.
+type trustMeta struct {
+	Repository string `json:"repository"`
+}
+
+// hexpmHost serves hex.pm's repository, whose resources are signed with hexpmPublicKey.
+const hexpmHost = "repo.hex.pm"
+
+// hexpmPublicKey is the key repo.hex.pm signs its registry resources with, as hex.pm publishes it
+// (https://repo.hex.pm/public_key) and as Hex clients have it built in (hex_core's default repo_public_key). A
+// remote of https://repo.hex.pm trusts it without a key being set.
+const hexpmPublicKey = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApqREcFDt5vV21JVe2QNB
+Edvzk6w36aNFhVGWN5toNJRjRJ6m4hIuG4KaXtDWVLjnvct6MYMfqhC79HAGwyF+
+IqR6Q6a5bbFSsImgBJwz1oadoVKD6ZNetAuCIK84cjMrEFRkELtEIPNHblCzUkkM
+3rS9+DPlnfG8hBvGi6tvQIuZmXGCxF/73hU0/MyGhbmEjIKRtG6b0sJYKelRLTPW
+XgK7s5pESgiwf2YC/2MGDXjAJfpfCd0RpLdvd4eRiXtVlE9qO9bND94E7PgQ/xqZ
+J1i2xWFndWa6nfFnRxZmCStCOZWYYPlaxr+FZceFbpMwzTNs4g3d4tLNUcbKAIH4
+0wIDAQAB
+-----END PUBLIC KEY-----
+`
+
+// isHexpm reports whether a remote's upstream is hex.pm's repository itself.
+func isHexpm(rp *repo.Repository) bool {
+	u, err := url.Parse(rp.Remote.URL)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), hexpmHost) && u.Port() == "" &&
+		strings.Trim(u.Path, "/") == "" && u.RawQuery == ""
+}
+
+// defaultRepository is the repository name a remote's upstream resources are expected to carry when its trusted key
+// is set without one: hexpm for hex.pm and its mirrors, or the name of a Stashyard repository (/hex/<name>).
+func defaultRepository(rp *repo.Repository) string {
+	if u, err := url.Parse(rp.Remote.URL); err == nil {
+		segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if n := len(segs); n >= 2 && segs[n-2] == Name && segs[n-1] != "" {
+			return segs[n-1]
+		}
+	}
+	return "hexpm"
+}
+
+// errUntrusted means a virtual repository would have to sign what nobody verified.
+var errUntrusted = errors.New("has no trusted upstream key, so a virtual repository cannot vouch for its resources")
+
+// trusted returns what a remote's upstream resources are checked against: the key set on it, or, for hex.pm, hex.pm's
+// own; nil when there is neither.
+func (h *handler) trusted(ctx context.Context, rp *repo.Repository) (*trust, error) {
 	a, err := h.svc.Artifacts.Get(ctx, rp.ID, trustedPath)
 	if errors.Is(err, artifact.ErrNotFound) {
-		return nil, nil
+		if !isHexpm(rp) {
+			return nil, nil
+		}
+		k, err := parsePublicKey([]byte(hexpmPublicKey))
+		if err != nil {
+			return nil, err
+		}
+		return &trust{key: k, repository: "hexpm"}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -225,7 +291,51 @@ func (h *handler) trustedKey(ctx context.Context, rp *repo.Repository) (*rsa.Pub
 	if err != nil {
 		return nil, err
 	}
-	return parsePublicKey(b)
+	k, err := parsePublicKey(b)
+	if err != nil {
+		return nil, err
+	}
+	var m trustMeta
+	_ = json.Unmarshal(a.Metadata, &m)
+	if m.Repository == "" {
+		m.Repository = defaultRepository(rp)
+	}
+	return &trust{key: k, repository: m.Repository}, nil
+}
+
+// checkOrigin checks that a verified resource is the one asked for: it carries the expected repository name and,
+// for a package, the package's name.
+func checkOrigin(which string, payload []byte, repository string) error {
+	var got string
+	switch {
+	case which == "names":
+		n, err := DecodeNames(payload)
+		if err != nil {
+			return err
+		}
+		got = n.Repository
+	case which == "versions":
+		v, err := DecodeVersions(payload)
+		if err != nil {
+			return err
+		}
+		got = v.Repository
+	case strings.HasPrefix(which, "packages/"):
+		p, err := DecodePackage(payload)
+		if err != nil {
+			return err
+		}
+		if want := strings.TrimPrefix(which, "packages/"); p.Name != want {
+			return fmt.Errorf("the resource for package %s is signed for package %q", want, p.Name)
+		}
+		got = p.Repository
+	default:
+		return nil
+	}
+	if got != repository {
+		return fmt.Errorf("the resource is signed for repository %q, not %q", got, repository)
+	}
+	return nil
 }
 
 // publicKey serves the key clients verify the repository's resources with: its own (local, virtual), or the
@@ -298,7 +408,17 @@ func (h *handler) trust(w http.ResponseWriter, r *http.Request, rp *repo.Reposit
 		h.fail(w, r, err)
 		return
 	}
-	if err := h.putFile(ctx, rp, trustedPath, norm, "application/x-pem-file"); err != nil {
+	// The repository name the upstream's resources must carry: ?repository=, or else the default for the upstream.
+	m := trustMeta{Repository: r.URL.Query().Get("repository")}
+	if m.Repository == "" {
+		m.Repository = defaultRepository(rp)
+	}
+	if !repositoryRE.MatchString(m.Repository) {
+		h.fail(w, r, fmt.Errorf("%w: repository must be a Hex repository name", httpx.ErrBadRequest))
+		return
+	}
+	meta, _ := json.Marshal(m)
+	if err := h.putFile(ctx, rp, trustedPath, norm, "application/x-pem-file", meta); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -306,13 +426,13 @@ func (h *handler) trust(w http.ResponseWriter, r *http.Request, rp *repo.Reposit
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *handler) putFile(ctx context.Context, rp *repo.Repository, p string, b []byte, ct string) error {
+func (h *handler) putFile(ctx context.Context, rp *repo.Repository, p string, b []byte, ct string, meta json.RawMessage) error {
 	u, err := h.svc.Blobs.Ingest(ctx, bytes.NewReader(b), blob.Expect{Size: int64(len(b))})
 	if err != nil {
 		return err
 	}
 	defer u.Discard(ctx)
-	_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: ct, Overwrite: true, Internal: true})
+	_, err = h.svc.Artifacts.Put(ctx, rp.ID, p, u, artifact.PutOptions{ContentType: ct, Overwrite: true, Internal: true, Metadata: meta})
 	return err
 }
 

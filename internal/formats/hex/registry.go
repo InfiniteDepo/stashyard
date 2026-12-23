@@ -92,7 +92,8 @@ func (h *handler) releases(r *http.Request, rp *repo.Repository, name string, de
 		if localOnly {
 			return nil, nil
 		}
-		p, err := h.remotePackage(ctx, rp, name)
+		// Called from a virtual repository (depth > 0), which signs what it builds: only verified releases.
+		p, err := h.remotePackage(ctx, rp, name, depth > 0)
 		if isNotFound(err) {
 			return nil, nil
 		}
@@ -237,7 +238,7 @@ func (h *handler) catalog(r *http.Request, rp *repo.Repository, depth int, chain
 			entry(n).add(v, m.Retired != nil, a.UpdatedAt.Unix())
 		}
 	case repo.Remote:
-		vs, err := h.remoteVersions(ctx, rp)
+		vs, err := h.remoteVersions(ctx, rp, depth > 0)
 		if isNotFound(err) {
 			return nil
 		}
@@ -350,7 +351,7 @@ func (h *handler) packageResource(w http.ResponseWriter, r *http.Request, rp *re
 		return
 	}
 	if rp.Kind == repo.Remote {
-		p, err := h.remotePackage(ctx, rp, name)
+		p, err := h.remotePackage(ctx, rp, name, false) // served as the upstream signed it
 		if err != nil {
 			h.fail(w, r, err)
 			return
@@ -435,7 +436,7 @@ func (h *handler) resolve(r *http.Request, rp *repo.Repository, name, version st
 		if localOnly {
 			return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
 		}
-		return h.remoteTarball(ctx, rp, name, version)
+		return h.remoteTarball(ctx, rp, name, version, depth > 0)
 	case repo.Virtual:
 		if depth >= maxVirtualDepth {
 			return nil, fmt.Errorf("%w: virtual repositories nested too deeply", artifact.ErrNotFound)

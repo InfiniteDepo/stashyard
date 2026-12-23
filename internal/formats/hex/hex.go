@@ -10,11 +10,11 @@
 //	GET    /hex/<repo>/tarballs/<name>-<version>.tar                  a release's tarball
 //	GET    /hex/<repo>/public_key                                     the key the resources are signed with
 //	GET    /hex/<repo>/keys/intermediate, keys/signing                a remote's upstream key lists
-//	PUT    /hex/<repo>/public_key, DELETE                             a remote's trusted upstream key (manage)
+//	PUT    /hex/<repo>/public_key[?repository=], DELETE               a remote's trusted upstream key (manage)
 //	POST   /hex/<repo>/api/publish                                    mix hex.publish, rebar3 hex publish
 //	POST   /hex/<repo>/api/packages/<name>/releases                   the same, as older clients send it
 //	DELETE /hex/<repo>/api/packages/<name>/releases/<version>         revert (delete) a release
-//	POST   /hex/<repo>/api/packages/<name>/releases/<version>/retire  retire a release; DELETE unretires it
+//	POST   /hex/<repo>/api/packages/<name>/releases/<version>/retire  retire a release; DELETE unretires it (delete)
 //	GET    /hex/<repo>/api/packages/<name>                            a package, as mix hex.info shows it
 //
 // The API paths are also served under api/repos/<organization>/, as clients send them with an organization.
