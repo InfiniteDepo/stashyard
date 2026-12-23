@@ -159,3 +159,43 @@ func TestTrivyEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestTrivyEnvAllowList(t *testing.T) {
+	env := []string{"PATH=/bin", "DOCKER_CONFIG=/d", "GITHUB_TOKEN=g", "AWS_REGION=r", "AZURE_CLIENT_ID=a",
+		"GOOGLE_APPLICATION_CREDENTIALS=/g", "TRIVY_INSECURE=true", "STASHYARD_SECRETS_KEY=s", "DATABASE_URL=d",
+		"Path=C:\\Windows", "SystemRoot=C:\\Windows", "LOCALAPPDATA=C:\\l", "UserProfile=C:\\u", "TEMP=C:\\t",
+		"TMP=C:\\t", "Https_Proxy=http://p", "aws_profile=x"}
+	got := func(windows bool) map[string]bool {
+		m := map[string]bool{}
+		for _, kv := range trivyEnv(env, windows) {
+			k, _, _ := strings.Cut(kv, "=")
+			m[k] = true
+		}
+		return m
+	}
+	unix := got(false)
+	for _, k := range []string{"PATH", "DOCKER_CONFIG", "GITHUB_TOKEN", "AWS_REGION", "AZURE_CLIENT_ID",
+		"GOOGLE_APPLICATION_CREDENTIALS", "TRIVY_INSECURE"} {
+		if !unix[k] {
+			t.Errorf("Unix: %s not passed", k)
+		}
+	}
+	for _, k := range []string{"STASHYARD_SECRETS_KEY", "DATABASE_URL", "Path", "SystemRoot", "LOCALAPPDATA",
+		"UserProfile", "TEMP", "TMP", "Https_Proxy", "aws_profile"} {
+		if unix[k] {
+			t.Errorf("Unix: %s passed", k)
+		}
+	}
+	win := got(true)
+	for _, k := range []string{"PATH", "Path", "SystemRoot", "LOCALAPPDATA", "UserProfile", "TEMP", "TMP",
+		"Https_Proxy", "aws_profile", "GITHUB_TOKEN"} {
+		if !win[k] {
+			t.Errorf("Windows: %s not passed", k)
+		}
+	}
+	for _, k := range []string{"STASHYARD_SECRETS_KEY", "DATABASE_URL"} {
+		if win[k] {
+			t.Errorf("Windows: %s passed", k)
+		}
+	}
+}

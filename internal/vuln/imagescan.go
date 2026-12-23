@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -422,7 +423,7 @@ func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
 		base = append(base, "--cache-dir", t.CacheDir)
 	}
 	cmd := exec.CommandContext(ctx, t.Path, append(append(args[:1:1], base...), args[1:]...)...) // #nosec G204 -- the executable is the operator's configuration
-	cmd.Env = trivyEnv(os.Environ())
+	cmd.Env = trivyEnv(os.Environ(), runtime.GOOS == "windows")
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
@@ -435,23 +436,40 @@ func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// trivyEnvNames are the variables Trivy is given from the node's environment (hardening): what it needs to run and
-// reach its databases through a proxy, and its own TRIVY_* settings. Nothing else of the node's, such as its
-// secrets, reaches it.
+// trivyEnvNames are the variables Trivy is given from the node's environment (hardening): what it needs to run, reach
+// its databases through a proxy and authenticate to registries and clouds, and its own TRIVY_* settings, with the
+// prefixes in trivyEnvPrefixes. Nothing else of the node's, such as its secrets, reaches it.
 var trivyEnvNames = map[string]bool{
 	"PATH": true, "HOME": true, "TMPDIR": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 	// Trivy's default cache directory follows it, as cacheDir (os.UserCacheDir) does.
 	"XDG_CACHE_HOME": true,
 	"HTTP_PROXY":     true, "HTTPS_PROXY": true, "NO_PROXY": true,
 	"http_proxy": true, "https_proxy": true, "no_proxy": true,
+	"DOCKER_CONFIG": true, "GITHUB_TOKEN": true,
 }
 
-// trivyEnv returns the entries of env (KEY=value) that Trivy is given.
-func trivyEnv(env []string) []string {
+// trivyEnvPrefixes are the prefixes of further variables Trivy is given: its own settings and the cloud SDKs'.
+var trivyEnvPrefixes = []string{"TRIVY_", "AWS_", "AZURE_", "GOOGLE_"}
+
+// trivyWindowsEnvNames are the variables Trivy also needs on Windows, in upper case: there, names match in any case.
+var trivyWindowsEnvNames = map[string]bool{
+	"LOCALAPPDATA": true, "USERPROFILE": true, "TEMP": true, "TMP": true, "SYSTEMROOT": true,
+}
+
+// trivyEnv returns the entries of env (KEY=value) that Trivy is given; windows matches names in any case and adds
+// trivyWindowsEnvNames.
+func trivyEnv(env []string, windows bool) []string {
 	out := []string{}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
-		if trivyEnvNames[k] || strings.HasPrefix(k, "TRIVY_") {
+		if windows {
+			k = strings.ToUpper(k)
+		}
+		ok := trivyEnvNames[k] || (windows && trivyWindowsEnvNames[k])
+		for _, p := range trivyEnvPrefixes {
+			ok = ok || strings.HasPrefix(k, p)
+		}
+		if ok {
 			out = append(out, kv)
 		}
 	}
