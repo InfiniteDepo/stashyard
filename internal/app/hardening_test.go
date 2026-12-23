@@ -12,7 +12,8 @@ import (
 )
 
 // TestBootstrapTokenFailureLimit: wrong bearer secrets that could only be the bootstrap token count against the
-// address's failed-sign-in budget; past it they are refused with 429. API keys still work from the address.
+// address's budget of failed token checks; past it they are refused with 429. API keys and passwords still work
+// from the address.
 func TestBootstrapTokenFailureLimit(t *testing.T) {
 	b := clusterWith(t, 1, func(c *config.Config) {
 		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
@@ -34,6 +35,22 @@ func TestBootstrapTokenFailureLimit(t *testing.T) {
 		t.Errorf("a bare secret past the budget: %d %s, want 429", r.code, r.body)
 	}
 	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", bearerOf(key.Secret))
+	// The token budget is not the password budget: the right password still signs in from the address.
+	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", map[string]string{"Authorization": "Basic " + basic("erin", userPW)})
+}
+
+// TestJunkBearersKeepPasswords: junk bearer secrets from an address, such as a stale token in a CI job, never stop
+// password sign-ins from it.
+func TestJunkBearersKeepPasswords(t *testing.T) {
+	b := clusterWith(t, 1, func(c *config.Config) {
+		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
+	})[0].url
+	mustDo(t, 201, "POST", b+"/api/v1/users", `{"username":"erin","password":"`+userPW+`"}`, admin)
+	for i := range 20 {
+		_ = do(t, "GET", b+"/api/v1/auth/me", nil, bearerOf(fmt.Sprintf("stale-token-%d", i)))
+	}
+	mustDo(t, 200, "GET", b+"/api/v1/auth/me", "", map[string]string{"Authorization": "Basic " + basic("erin", userPW)})
+	login(t, b, "erin", userPW)
 }
 
 // TestSecureCookiesUpperCaseScheme: an https public URL in upper case still makes the session cookie Secure.
@@ -114,7 +131,7 @@ func TestLockedAccountSameAnswer(t *testing.T) {
 	}
 }
 
-// TestCITokenFailureLimit: CI tokens no rule trusts count against the address's failed-sign-in budget.
+// TestCITokenFailureLimit: invalid CI tokens count against the address's budget of failed token checks.
 func TestCITokenFailureLimit(t *testing.T) {
 	b := clusterWith(t, 1, func(c *config.Config) {
 		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
@@ -132,6 +149,22 @@ func TestCITokenFailureLimit(t *testing.T) {
 		t.Fatalf("garbage token past the budget: %d %s, want 429", r.code, r.body)
 	}
 	retryAfter(t, r)
+}
+
+// TestPasswordFailuresKeepCIExchange: failed passwords from an address do not refuse its CI token exchanges.
+func TestPasswordFailuresKeepCIExchange(t *testing.T) {
+	b := clusterWith(t, 1, func(c *config.Config) {
+		c.Auth.PasswordChecks = config.PasswordChecks{FailuresPerMinute: 1, FailureBurst: 3, MaxWait: 5 * time.Second}
+	})[0].url
+	for range 4 {
+		_ = do(t, "POST", b+"/api/v1/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong password!"}`), jsonCT)
+	}
+	if r := do(t, "POST", b+"/api/v1/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong password!"}`), jsonCT); r.code != 429 {
+		t.Fatalf("password budget not spent: %d %s", r.code, r.body)
+	}
+	if r := do(t, "POST", b+"/api/v1/auth/ci/token", strings.NewReader(`{"token":"not-a-jwt"}`), jsonCT); r.code != 401 {
+		t.Errorf("CI exchange after failed passwords: %d %s, want 401", r.code, r.body)
+	}
 }
 
 // TestNoStoreAPIResponses: API responses, keys among them, are not cached.

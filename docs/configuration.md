@@ -354,8 +354,10 @@ keep working: the limits are on idle time, progress and rates, not on how long a
   `maxPerAddress` checks at once (the number of CPUs, at most 8), and the node at most `maxConcurrent` (the number of
   CPUs); more wait up to `maxWait` (5s), then answer `429` and `503` respectively. API keys and portal sessions are
   never counted: use API keys for automation. Many users behind one NAT share an address and its budget. Failed
-  bootstrap-token checks (when `auth.bootstrapToken` is set) and CI tokens no trust rule accepts
-  (`/api/v1/auth/ci/token`) count against the same budget, and are refused with `429` past it.
+  bootstrap-token checks (when `auth.bootstrapToken` is set) and invalid CI tokens on `/api/v1/auth/ci/token`
+  (tokens that do not parse, whose issuer no trust rule names, or that do not verify) have a budget of their own,
+  with the same rates, and are refused with `429` past it; a CI token that verifies but matches no rule is not
+  counted. The two budgets are separate: junk tokens never stop password sign-ins, nor failed passwords CI tokens.
 - **Remembered sign-ins.** Package managers send Basic authentication on every request, so each node remembers a
   successful password check for `auth.passwordChecks.cacheTTL` (5m), up to `cacheSize` (50,000) at a time, and
   answers the same credentials again without bcrypt or an LDAP bind; parallel requests with the same credentials

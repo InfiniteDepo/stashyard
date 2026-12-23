@@ -224,17 +224,19 @@ func (a *api) ciToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	// Hardening: tokens no rule trusts count against the client's failed-sign-in budget, and past it the exchange
-	// is refused before any work.
-	if err := a.Auth.FailureLimited(r); err != nil {
+	// Hardening: invalid tokens (sso.ErrInvalidToken) count against the client's budget of failed token checks, and
+	// past it the exchange is refused before any work. The password budget plays no part.
+	if err := a.Auth.TokenFailureLimited(r); err != nil {
 		a.fail(w, err)
 		return
 	}
 	res, err := a.CI.Exchange(r.Context(), in.Token)
 	if err != nil {
 		a.Audit.Record(r.Context(), auditEntry(a, r, "anonymous", "token.ci-exchange", "", false, map[string]any{"error": err.Error()}))
+		if errors.Is(err, sso.ErrInvalidToken) {
+			a.Auth.ChargeTokenFailure(r)
+		}
 		if errors.Is(err, sso.ErrUntrusted) {
-			a.Auth.ChargeFailure(r)
 			err = fmt.Errorf("%w: %w", auth.ErrUnauthenticated, err)
 		}
 		a.fail(w, err)

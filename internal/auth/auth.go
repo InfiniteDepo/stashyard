@@ -154,8 +154,10 @@ type Service struct {
 	keyUse   *keyUseTracker
 	// failures limits failed password checks per client address; checks caps those running at once.
 	failures *ratelimit.Limiter
-	checks   *ratelimit.Slots
-	perIP    *ratelimit.PerKey
+	// bootstrapFailures limits failed token checks per client address (TokenFailureLimited), apart from failures.
+	bootstrapFailures *ratelimit.Limiter
+	checks            *ratelimit.Slots
+	perIP             *ratelimit.PerKey
 	// creds remembers successful password checks; fullChecks counts those not answered from it.
 	creds      *credCache
 	fullChecks atomic.Int64
@@ -177,11 +179,12 @@ func NewService(store *iam.Store, opts Options) *Service {
 		opts.PasswordCheckWait = 5 * time.Second
 	}
 	return &Service{store: store, opts: opts, dirCache: newDirectoryCache(), now: time.Now,
-		failures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
-		checks:   ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
-		perIP:    ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),
-		creds:    newCredCache(opts.PasswordCacheTTL, opts.PasswordCacheSize),
-		keyUse:   newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
+		failures:          ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
+		bootstrapFailures: ratelimit.New(opts.FailedPasswordsPerMinute/60, opts.FailedPasswordBurst),
+		checks:            ratelimit.NewSlots(opts.PasswordChecks, opts.PasswordCheckWait),
+		perIP:             ratelimit.NewPerKey(opts.PasswordChecksPerAddress, opts.PasswordCheckWait),
+		creds:             newCredCache(opts.PasswordCacheTTL, opts.PasswordCacheSize),
+		keyUse:            newKeyUseTracker(opts.KeyUse, store, opts.Audit, opts.Logger.Debug)}
 }
 
 type memoKey struct{}
@@ -235,10 +238,11 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 		return nil, unauthenticated("empty credentials")
 	}
 	// Hardening: a bearer secret that is no key of any kind can only be the bootstrap token. Those checks count
-	// against the client's failed-sign-in budget, as password checks do (CheckPassword), and are refused past it.
+	// against the client's budget of failed token checks (TokenFailureLimited), which is separate from its password
+	// budget, and are refused past it.
 	bootstrapCandidate := s.opts.BootstrapToken != "" && username == "" && !hasKeyPrefix(secret)
 	if bootstrapCandidate {
-		if err := s.FailureLimited(r); err != nil {
+		if err := s.TokenFailureLimited(r); err != nil {
 			return nil, err
 		}
 	}
@@ -246,7 +250,7 @@ func (s *Service) resolve(r *http.Request) (*Principal, error) {
 		return &Principal{Method: MethodBootstrap}, nil
 	}
 	if bootstrapCandidate {
-		s.ChargeFailure(r)
+		s.ChargeTokenFailure(r)
 		return nil, unauthenticated("invalid credentials")
 	}
 	if strings.HasPrefix(secret, iam.SCIMTokenPrefix) {
@@ -545,18 +549,20 @@ func hasKeyPrefix(secret string) bool {
 		strings.HasPrefix(secret, iam.ReplicationKeyPrefix)
 }
 
-// FailureLimited returns a 429 error when the client of r has used up its budget of failed credential checks
-// (Options.FailedPasswordsPerMinute and FailedPasswordBurst), nil otherwise.
-func (s *Service) FailureLimited(r *http.Request) error {
-	if ok, wait := s.failures.Check(s.ClientKey(r)); !ok {
+// TokenFailureLimited returns a 429 error when the client of r has used up its budget of failed token checks
+// (bootstrap token guesses and CI tokens that do not verify), nil otherwise. The budget has the rates of the
+// password budget (Options.FailedPasswordsPerMinute and FailedPasswordBurst) but is kept apart from it, so junk
+// tokens from an address never stop its password sign-ins, nor failed passwords its tokens.
+func (s *Service) TokenFailureLimited(r *http.Request) error {
+	if ok, wait := s.bootstrapFailures.Check(s.ClientKey(r)); !ok {
 		return &ratelimit.Error{Status: http.StatusTooManyRequests, RetryAfter: wait,
-			Msg: "too many failed sign-ins from this address; retry later"}
+			Msg: "too many failed token checks from this address; retry later"}
 	}
 	return nil
 }
 
-// ChargeFailure counts a failed credential check against the budget of r's client.
-func (s *Service) ChargeFailure(r *http.Request) { s.failures.Charge(s.ClientKey(r)) }
+// ChargeTokenFailure counts a failed token check against the budget of r's client.
+func (s *Service) ChargeTokenFailure(r *http.Request) { s.bootstrapFailures.Charge(s.ClientKey(r)) }
 
 // Auditor records actions in the audit log on behalf of a request's caller.
 type Auditor interface {

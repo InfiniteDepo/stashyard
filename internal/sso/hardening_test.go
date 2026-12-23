@@ -5,12 +5,16 @@ package sso
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/infinitedepo/stashyard/internal/db/dbtest"
+	"github.com/infinitedepo/stashyard/internal/iam"
 )
 
 // TestStateCookieSecureAnyCase: the login state cookie is Secure for an https public URL whatever its case.
@@ -105,5 +109,72 @@ func TestCIDiscoveryPerIssuer(t *testing.T) {
 	_, _ = c.provider(ctx, failing.URL)
 	if n := failingHits.Load(); n != 2 {
 		t.Errorf("a failing issuer was asked %d times after discoveryRetry, want 2", n)
+	}
+}
+
+// TestCIExchangeErrorKinds: only bad tokens (unparsable, an issuer no rule names, a failed signature check) are
+// ErrInvalidToken, which callers count as failed token checks; a verified token that matches no rule, a disabled
+// service account and an issuer whose keys cannot be fetched are not.
+func TestCIExchangeErrorKinds(t *testing.T) {
+	ado := newFakeAzureDevOps(t)
+	store := iam.NewStore(dbtest.New(t), nil)
+	ctx := context.Background()
+	if _, err := store.CreateGroup(ctx, &iam.Group{Name: "ci"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"publisher", "retired"} {
+		if _, err := store.CreateUser(ctx, iam.NewUser{Username: u, Kind: iam.KindService, OwnerGroup: "ci"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, sa := range map[string]string{"release": "publisher", "old": "retired"} {
+		if _, err := store.PutTrustRule(ctx, &iam.TrustRule{Name: name, Issuer: ado.issuer(), Audience: "api://AzureADTokenExchange",
+			Claims: map[string]string{"sub": "sc://org/project/" + name}, ServiceAccount: sa}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disabled := true
+	if _, err := store.UpdateUser(ctx, "retired", iam.UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	ex := NewCIExchange(store, ado.Client())
+	other := newFakeIssuerAt(t, adoOrgID) // the same issuer URL shape, another key
+	forged := other.token(t, "sc://org/project/release", func(c map[string]any) { c["iss"] = ado.issuer() })
+
+	for name, c := range map[string]struct {
+		raw     string
+		invalid bool
+	}{
+		"not a JWT":         {"not-a-jwt", true},
+		"issuer, no rule":   {ado.token(t, "sc://org/project/release", func(c map[string]any) { c["iss"] = "https://issuer.example" }), true},
+		"bad signature":     {forged, true},
+		"no matching rule":  {ado.token(t, "sc://org/project/other", nil), false},
+		"disabled account":  {ado.token(t, "sc://org/project/old", nil), false},
+		"matches, verified": {ado.token(t, "sc://org/project/release", nil), false},
+	} {
+		_, err := ex.Exchange(ctx, c.raw)
+		if name == "matches, verified" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrUntrusted) || errors.Is(err, ErrInvalidToken) != c.invalid {
+			t.Errorf("%s: %v, want untrusted, invalid token %v", name, err, c.invalid)
+		}
+		if !c.invalid && !errors.Is(err, ErrNoMatchingRule) {
+			t.Errorf("%s: %v, want no matching rule", name, err)
+		}
+	}
+
+	// The issuer's keys cannot be fetched: untrusted, but not the token's fault.
+	ex2 := NewCIExchange(store, ado.Client())
+	if _, err := ex2.provider(ctx, ado.issuer()); err != nil {
+		t.Fatal(err)
+	}
+	tok := ado.token(t, "sc://org/project/release", nil)
+	ado.Close()
+	if _, err := ex2.Exchange(ctx, tok); !errors.Is(err, ErrUntrusted) || errors.Is(err, ErrInvalidToken) {
+		t.Errorf("keys unreachable: %v, want untrusted but not an invalid token", err)
 	}
 }
