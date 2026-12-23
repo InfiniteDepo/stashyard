@@ -422,6 +422,7 @@ func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
 		base = append(base, "--cache-dir", t.CacheDir)
 	}
 	cmd := exec.CommandContext(ctx, t.Path, append(append(args[:1:1], base...), args[1:]...)...) // #nosec G204 -- the executable is the operator's configuration
+	cmd.Env = trivyEnv(os.Environ())
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
@@ -432,6 +433,29 @@ func (t *Trivy) run(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("trivy: %w: %s", err, msg)
 	}
 	return out.Bytes(), nil
+}
+
+// trivyEnvNames are the variables Trivy is given from the node's environment (hardening): what it needs to run and
+// reach its databases through a proxy, and its own TRIVY_* settings. Nothing else of the node's, such as its
+// secrets, reaches it.
+var trivyEnvNames = map[string]bool{
+	"PATH": true, "HOME": true, "TMPDIR": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+	// Trivy's default cache directory follows it, as cacheDir (os.UserCacheDir) does.
+	"XDG_CACHE_HOME": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true,
+}
+
+// trivyEnv returns the entries of env (KEY=value) that Trivy is given.
+func trivyEnv(env []string) []string {
+	out := []string{}
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if trivyEnvNames[k] || strings.HasPrefix(k, "TRIVY_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // refreshDue reports whether the databases should be refreshed now.

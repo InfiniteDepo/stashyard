@@ -126,3 +126,36 @@ func TestTrivyRefreshDB(t *testing.T) {
 		t.Errorf("a failed refresh with a database present: %v", err)
 	}
 }
+
+func TestTrivyEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	script := filepath.Join(dir, "trivy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nenv > "+out+"\n"), 0o700); err != nil { // #nosec G306 -- test executable
+		t.Fatal(err)
+	}
+	t.Setenv("STASHYARD_SECRETS_KEY", "do-not-pass")
+	t.Setenv("STASHYARD_DATABASE_URL", "postgres://do-not-pass")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+	t.Setenv("no_proxy", "internal.example")
+	t.Setenv("TRIVY_DB_REPOSITORY", "mirror.example/trivy-db")
+	if _, err := (&Trivy{Path: script, CacheDir: dir}).run(context.Background(), "image", "--download-db-only"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out) // #nosec G304 -- test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(b)
+	for _, gone := range []string{"STASHYARD_SECRETS_KEY", "STASHYARD_DATABASE_URL", "do-not-pass"} {
+		if strings.Contains(env, gone) {
+			t.Errorf("Trivy saw %s:\n%s", gone, env)
+		}
+	}
+	for _, kept := range []string{"HTTPS_PROXY=http://proxy.example:3128", "no_proxy=internal.example",
+		"TRIVY_DB_REPOSITORY=mirror.example/trivy-db", "PATH="} {
+		if !strings.Contains(env, kept) {
+			t.Errorf("Trivy did not see %s:\n%s", kept, env)
+		}
+	}
+}
