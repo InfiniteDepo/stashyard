@@ -24,11 +24,11 @@ import (
 // ErrUntrusted means no trust rule accepts the presented CI token.
 var ErrUntrusted = errors.New("the CI token is not trusted by any rule")
 
-// ErrInvalidToken, which wraps ErrUntrusted, means the token itself is bad: it does not parse, no rule names its
+// ErrInvalidToken means the token itself is bad (it wraps ErrUntrusted): it does not parse, no rule names its
 // issuer, or it does not verify. Callers count these as failed token checks (hardening).
 var ErrInvalidToken = fmt.Errorf("%w: invalid token", ErrUntrusted)
 
-// ErrNoMatchingRule, which wraps ErrUntrusted, means a token that verifies matches no rule, or the rule's service
+// ErrNoMatchingRule means a token that verifies matches no rule (it wraps ErrUntrusted), or the rule's service
 // account is disabled: configuration, not a guess, so callers do not count it.
 var ErrNoMatchingRule = fmt.Errorf("%w: no rule matches", ErrUntrusted)
 
