@@ -37,6 +37,7 @@ spec:
         {{- include "stashyard.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: azurite
     spec:
+      automountServiceAccountToken: false
       # Azurite (Node.js) needs no root: it runs as any user and keeps its data under --location, which fsGroup makes
       # writable.
       securityContext:

@@ -233,7 +233,8 @@ shutdownTimeoutSeconds: 30
 # Prometheus metrics at /metrics on the http port (docs/observability.md).
 metrics:
   # STASHYARD_METRICS_ENABLED. To require a bearer token, set STASHYARD_METRICS_TOKEN with extraEnv (from a
-  # Secret) and give the ServiceMonitor the same Secret in bearerTokenSecret.
+  # Secret) and give the ServiceMonitor the same Secret in bearerTokenSecret. To also limit who can reach the
+  # metrics port, see networkPolicy.metricsFrom.
   enabled: true
   # Serve /metrics on this separate container port (STASHYARD_METRICS_ADDR), named "metrics" in the pod and the
   # Service. The Ingress only routes to the http port, so metrics stay inside the cluster. 0 serves them on the
@@ -260,6 +261,18 @@ metrics:
     alertLabels: {}
     # Alert names to leave out, e.g. [StashyardReplicationLagHigh] on a site without replicas.
     disabledAlerts: []
+
+# NetworkPolicies (hardening; needs a CNI that enforces them). Off by default. When on, the Stashyard pods accept:
+# the http port from anywhere; the metrics port (metrics.port) only from the peers in metricsFrom. The bundled
+# PostgreSQL, Azurite and MinIO accept connections from the Stashyard pods only. Egress is not restricted.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyPeers (from entries) allowed to reach the metrics port, e.g. your Prometheus:
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  #     podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+  # Empty: nothing can reach the metrics port. With metrics.port 0, metrics are on the http port instead, behind an
+  # admin's credentials or the metrics token.
+  metricsFrom: []
 
 podAnnotations: {}
 podLabels: {}
