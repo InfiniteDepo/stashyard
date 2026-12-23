@@ -41,3 +41,32 @@ func TestSecurityHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestNoStoreOnAPI: responses under /api/ and /scim/ are no-store unless their handler says otherwise; other paths,
+// such as the portal's hashed assets, keep their own caching.
+func TestNoStoreOnAPI(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ui/assets/index-abc.js":
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case "/api/v1/cacheable":
+			w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	for path, want := range map[string]string{
+		"/api/v1/auth/me":         "no-store",
+		"/api/v1/tokens":          "no-store",
+		"/scim/v2/Users":          "no-store",
+		"/api/v1/cacheable":       "private, max-age=0, must-revalidate",
+		"/ui/assets/index-abc.js": "public, max-age=31536000, immutable",
+		"/ui/":                    "",
+		"/apiary":                 "",
+	} {
+		w := httptest.NewRecorder()
+		securityHeaders(inner, "").ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := w.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control = %q, want %q", path, got, want)
+		}
+	}
+}

@@ -442,7 +442,7 @@ var trivyEnvNames = map[string]bool{
 	"PATH": true, "HOME": true, "TMPDIR": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 	// Trivy's default cache directory follows it, as cacheDir (os.UserCacheDir) does.
 	"XDG_CACHE_HOME": true,
-	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true,
+	"HTTP_PROXY":     true, "HTTPS_PROXY": true, "NO_PROXY": true,
 	"http_proxy": true, "https_proxy": true, "no_proxy": true,
 }
 

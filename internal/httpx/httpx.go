@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -269,3 +270,9 @@ var (
 	ErrConflict   = errors.New("conflict")
 	ErrMethod     = errors.New("method not allowed for this repository")
 )
+
+// IsHTTPS reports whether publicURL is an https URL, whatever the case of its scheme.
+func IsHTTPS(publicURL string) bool {
+	u, err := url.Parse(publicURL)
+	return err == nil && u.Scheme == "https" // url.Parse lowercases the scheme
+}
