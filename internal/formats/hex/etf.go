@@ -322,12 +322,9 @@ func (r *etfReader) term(depth int) (any, error) {
 		if err := r.count(n); err != nil {
 			return nil, err
 		}
-		// Preallocate only a little: count bounds n by the input left and maxETFItems, not by what is cheap.
-		capacity := n
-		if capacity > 64 {
-			capacity = 64
-		}
-		out := make([]any, 0, capacity)
+		// No preallocation from the count the body claims: append grows the list as elements are read (count bounds
+		// n by the input left and maxETFItems).
+		out := []any{}
 		for range n {
 			v, err := r.term(depth + 1)
 			if err != nil {
@@ -353,11 +350,7 @@ func (r *etfReader) term(depth int) (any, error) {
 		if err := r.count(n); err != nil {
 			return nil, err
 		}
-		capacity := n // preallocate only a little, as for lists
-		if capacity > 64 {
-			capacity = 64
-		}
-		out := make(map[string]any, capacity)
+		out := map[string]any{} // grown as pairs are read, as lists are
 		for range n {
 			k, err := r.term(depth + 1)
 			if err != nil {
