@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -210,6 +211,61 @@ func TestETF(t *testing.T) {
 		append([]byte{131}, bytes.Repeat([]byte{108, 0, 0, 0, 1}, 40)...)} {
 		if _, err := decodeETF(bad); err == nil {
 			t.Errorf("decodeETF(%x) accepted", bad)
+		}
+	}
+}
+
+// TestETFIntegerRanges round-trips integers at the edges of each encoding: a small integer (one byte), a 32-bit
+// integer and a small big, and refuses integers a term or a body cannot hold.
+func TestETFIntegerRanges(t *testing.T) {
+	for _, c := range []struct {
+		n   int64
+		tag byte
+	}{
+		{0, etfSmallInt}, {255, etfSmallInt}, {256, etfInt}, {-1, etfInt}, {math.MaxInt32, etfInt},
+		{math.MinInt32, etfInt}, {math.MaxInt32 + 1, etfSmallBig}, {math.MinInt32 - 1, etfSmallBig},
+		{math.MaxInt64, etfSmallBig}, {math.MinInt64, etfSmallBig},
+	} {
+		b, err := encodeETF(c.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b[1] != c.tag {
+			t.Errorf("encodeETF(%d) has tag %d, want %d", c.n, b[1], c.tag)
+		}
+		if v, err := decodeETF(b); err != nil || v != c.n {
+			t.Errorf("decodeETF(encodeETF(%d)) = %v, %v", c.n, v, err)
+		}
+	}
+	// A small big beyond 64 bits.
+	if v, err := decodeETF([]byte{131, etfSmallBig, 9, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}); err == nil {
+		t.Errorf("decodeETF of a 72-bit integer = %v", v)
+	}
+	// An integer term beyond 64 bits, either way.
+	for _, s := range []string{"{n, 9223372036854775808}.", "{n, -9223372036854775809}.", "{n, 99999999999999999999999}."} {
+		if _, err := readTerms(s); err == nil {
+			t.Errorf("readTerms(%q) accepted", s)
+		}
+	}
+	if terms, err := readTerms("{n, 9223372036854775807}. {m, -9223372036854775808}."); err != nil || len(terms) != 2 {
+		t.Errorf("readTerms of the int64 limits = %v, %v", terms, err)
+	}
+}
+
+// TestETFCounts refuses lists, tuples and maps whose element count the body cannot hold, before allocating for them.
+func TestETFCounts(t *testing.T) {
+	for _, b := range [][]byte{
+		{131, etfList, 0xff, 0xff, 0xff, 0xff, etfNil},
+		{131, etfMap, 0xff, 0xff, 0xff, 0xff},
+		{131, etfMap, 0, 0, 0, 2, etfNil, etfNil},
+		{131, etfLargeTup, 0x7f, 0xff, 0xff, 0xff},
+		{131, etfSmallTup, 255, etfNil},
+	} {
+		if allocs := testing.AllocsPerRun(10, func() { _, _ = decodeETF(b) }); allocs > 10 {
+			t.Errorf("decodeETF(%x) allocates %v times", b, allocs)
+		}
+		if v, err := decodeETF(b); err == nil {
+			t.Errorf("decodeETF(%x) = %v", b, v)
 		}
 	}
 }

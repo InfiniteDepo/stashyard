@@ -110,12 +110,12 @@ func appendETF(b []byte, v any) ([]byte, error) {
 }
 
 func appendInt(b []byte, n int64) []byte {
-	switch {
-	case n >= 0 && n <= 255:
-		return append(b, etfSmallInt, byte(n))
-	case n >= math.MinInt32 && n <= math.MaxInt32:
+	if n >= 0 && n <= math.MaxUint8 {
+		return append(b, etfSmallInt, uint8(n))
+	}
+	if n >= math.MinInt32 && n <= math.MaxInt32 {
 		b = append(b, etfInt)
-		return binary.BigEndian.AppendUint32(b, uint32(int32(n))) //nolint:gosec // G115: in range
+		return binary.BigEndian.AppendUint32(b, uint32(int32(n))) //nolint:gosec // G115: in range (above)
 	}
 	sign, u := byte(0), uint64(n) //nolint:gosec // G115: n is not negative here, or replaced below
 	if n < 0 {
@@ -247,11 +247,17 @@ func (r *etfReader) term(depth int) (any, error) {
 		for i := len(digits) - 1; i >= 0; i-- {
 			u = u<<8 | uint64(digits[i])
 		}
+		if sign != 0 {
+			if u > 1<<63 {
+				return nil, fmt.Errorf("%w: integer out of range", errETF)
+			}
+			if u == 1<<63 {
+				return int64(math.MinInt64), nil
+			}
+			return -int64(u), nil //nolint:gosec // G115: u is below 1<<63 (above)
+		}
 		if u > math.MaxInt64 {
 			return nil, fmt.Errorf("%w: integer out of range", errETF)
-		}
-		if sign != 0 {
-			return -int64(u), nil
 		}
 		return int64(u), nil
 	case etfFloat:
@@ -316,7 +322,12 @@ func (r *etfReader) term(depth int) (any, error) {
 		if err := r.count(n); err != nil {
 			return nil, err
 		}
-		out := make([]any, 0, min(n, 64))
+		// Preallocate only a little: count bounds n by the input left and maxETFItems, not by what is cheap.
+		capacity := n
+		if capacity > 64 {
+			capacity = 64
+		}
+		out := make([]any, 0, capacity)
 		for range n {
 			v, err := r.term(depth + 1)
 			if err != nil {
@@ -342,7 +353,11 @@ func (r *etfReader) term(depth int) (any, error) {
 		if err := r.count(n); err != nil {
 			return nil, err
 		}
-		out := make(map[string]any, min(n, 64))
+		capacity := n // preallocate only a little, as for lists
+		if capacity > 64 {
+			capacity = 64
+		}
+		out := make(map[string]any, capacity)
 		for range n {
 			k, err := r.term(depth + 1)
 			if err != nil {

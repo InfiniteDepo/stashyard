@@ -1,6 +1,6 @@
 ---
-title: "Hex (Elixir and Erlang) repository and hex.pm proxy"
-description: "Host Elixir and Erlang packages and proxy hex.pm with Stashyard: mix and rebar3 over the Hex repository protocol, signed registry, local, remote and virtual repos."
+title: "Elixir and Erlang Hex repository and proxy"
+description: "Host Elixir and Erlang packages and proxy hex.pm with Stashyard: mix and rebar3 over the Hex protocol, a signed registry, local, remote and virtual repos."
 ---
 # Hex (Elixir and Erlang)
 
