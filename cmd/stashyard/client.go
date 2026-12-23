@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -202,13 +203,31 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		host, _ := os.Hostname()
 		*name = "stashyard-cli on " + host
 	}
+	base := strings.TrimSuffix(*server, "/")
+	bu, err := url.Parse(base)
+	if err != nil || bu.Host == "" || (bu.Scheme != "http" && bu.Scheme != "https") {
+		return fmt.Errorf("-url %q: want an http or https URL, e.g. https://registry.example.org", *server)
+	}
+	if bu.Scheme == "http" && !loopback(bu.Hostname()) {
+		_, _ = fmt.Fprintf(stderr, "warning: %s is not https: the password and the new API key cross the network unencrypted\n", base)
+	}
 	pass, err := readSecret("Password for "+*user+": ", stderr)
 	if err != nil {
 		return err
 	}
-	base := strings.TrimSuffix(*server, "/")
-	jar := &cookieJar{}
-	hc := &http.Client{Timeout: 60 * time.Second, Jar: jar}
+	// Hardening: the password, the session and the key go to base's host only. A redirect elsewhere (or from https
+	// to http) is refused rather than followed, and the session cookie is sent back to base's host only.
+	jar := &cookieJar{host: bu.Host}
+	hc := &http.Client{Timeout: 60 * time.Second, Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Host, bu.Host) || (bu.Scheme == "https" && req.URL.Scheme != "https") {
+			return fmt.Errorf("refusing to follow a redirect to %s://%s: sign in with -url set to the server's address",
+				req.URL.Scheme, req.URL.Host)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}}
 	body, _ := json.Marshal(map[string]string{"username": *user, "password": pass})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/auth/login", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -260,7 +279,7 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 		return err
 	}
 	b, _ := json.MarshalIndent(credentials{URL: base, Token: key.Secret}, "", "  ")
-	if err := os.WriteFile(p, b, 0o600); err != nil {
+	if err := writePrivate(p, b); err != nil {
 		return err
 	}
 	exp := "never"
@@ -271,8 +290,48 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 	return nil
 }
 
-// cookieJar keeps the session cookie for the login exchange only.
-type cookieJar struct{ cookies []*http.Cookie }
+// cookieJar keeps the session cookie for the login exchange only, and for the server's host only.
+type cookieJar struct {
+	host    string
+	cookies []*http.Cookie
+}
 
-func (j *cookieJar) SetCookies(_ *url.URL, cs []*http.Cookie) { j.cookies = append(j.cookies, cs...) }
-func (j *cookieJar) Cookies(*url.URL) []*http.Cookie          { return j.cookies }
+func (j *cookieJar) SetCookies(u *url.URL, cs []*http.Cookie) {
+	if strings.EqualFold(u.Host, j.host) {
+		j.cookies = append(j.cookies, cs...)
+	}
+}
+
+func (j *cookieJar) Cookies(u *url.URL) []*http.Cookie {
+	if !strings.EqualFold(u.Host, j.host) {
+		return nil
+	}
+	return j.cookies
+}
+
+// loopback reports whether host (a URL's hostname) is this machine: localhost or a loopback address.
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// writePrivate writes b to p readable by its owner only (0600), also when p already exists with other permissions:
+// it writes a new file next to p and renames it over p.
+func writePrivate(p string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*") // created 0600
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }() // fails harmlessly once renamed
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p)
+}
