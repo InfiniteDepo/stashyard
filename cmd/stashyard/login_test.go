@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,8 +83,33 @@ func TestLoginRefusesRedirectToAnotherHost(t *testing.T) {
 	}
 }
 
+func TestLoginSameServer(t *testing.T) {
+	for _, c := range []struct {
+		base, to string
+		same     bool
+	}{
+		{"http://registry.example.org", "https://registry.example.org:443/x", true},
+		{"http://registry.example.org", "https://registry.example.org/x", true},
+		{"http://registry.example.org:80", "https://Registry.Example.org/x", true},
+		{"https://registry.example.org", "https://registry.example.org:443/x", true},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080/x", true},
+		{"http://registry.example.org", "https://registry.example.org:8443/x", false},
+		{"http://registry.example.org", "http://registry.example.org:8080/x", false},
+		{"http://127.0.0.1:8080", "https://127.0.0.1/x", false},
+		{"https://registry.example.org", "http://registry.example.org/x", false},
+		{"https://registry.example.org", "https://other.example.org/x", false},
+	} {
+		b, _ := url.Parse(c.base)
+		u, _ := url.Parse(c.to)
+		if got := sameServer(b, u); got != c.same {
+			t.Errorf("sameServer(%s, %s) = %v, want %v", c.base, c.to, got, c.same)
+		}
+	}
+}
+
 func TestLoginCookiesStayWithTheServer(t *testing.T) {
-	jar := &cookieJar{host: "registry.example.org"}
+	base, _ := url.Parse("https://registry.example.org")
+	jar := &cookieJar{base: base}
 	reg, _ := http.NewRequest(http.MethodGet, "https://registry.example.org/api/v1/auth/login", nil)
 	elsewhere, _ := http.NewRequest(http.MethodGet, "https://other.example.org/", nil)
 	jar.SetCookies(reg.URL, []*http.Cookie{{Name: "stashyard_session", Value: "s"}})

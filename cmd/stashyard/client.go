@@ -217,9 +217,9 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 	}
 	// Hardening: the password, the session and the key go to base's host only. A redirect elsewhere (or from https
 	// to http) is refused rather than followed, and the session cookie is sent back to base's host only.
-	jar := &cookieJar{host: bu.Host}
+	jar := &cookieJar{base: bu}
 	hc := &http.Client{Timeout: 60 * time.Second, Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if !strings.EqualFold(req.URL.Host, bu.Host) || (bu.Scheme == "https" && req.URL.Scheme != "https") {
+		if !sameServer(bu, req.URL) {
 			return fmt.Errorf("refusing to follow a redirect to %s://%s: sign in with -url set to the server's address",
 				req.URL.Scheme, req.URL.Host)
 		}
@@ -290,23 +290,50 @@ func login(ctx context.Context, args []string, stdout, stderr io.Writer, lookup 
 	return nil
 }
 
-// cookieJar keeps the session cookie for the login exchange only, and for the server's host only.
+// cookieJar keeps the session cookie for the login exchange only, and for the server only (sameServer).
 type cookieJar struct {
-	host    string
+	base    *url.URL
 	cookies []*http.Cookie
 }
 
 func (j *cookieJar) SetCookies(u *url.URL, cs []*http.Cookie) {
-	if strings.EqualFold(u.Host, j.host) {
+	if sameServer(j.base, u) {
 		j.cookies = append(j.cookies, cs...)
 	}
 }
 
 func (j *cookieJar) Cookies(u *url.URL) []*http.Cookie {
-	if !strings.EqualFold(u.Host, j.host) {
+	if !sameServer(j.base, u) {
 		return nil
 	}
 	return j.cookies
+}
+
+// defaultPort is the port of a URL with scheme and no explicit port.
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// sameServer reports whether u is on the server at base: the same hostname, and the same port once default ports
+// are filled in, or, for an upgrade from base's http on its default port, https on its default port. A move from
+// https to http is never the same server.
+func sameServer(base, u *url.URL) bool {
+	if !strings.EqualFold(base.Hostname(), u.Hostname()) || (base.Scheme == "https" && u.Scheme != "https") {
+		return false
+	}
+	port := func(x *url.URL) string {
+		if p := x.Port(); p != "" {
+			return p
+		}
+		return defaultPort(x.Scheme)
+	}
+	if port(base) == port(u) {
+		return true
+	}
+	return base.Scheme == "http" && u.Scheme == "https" && port(base) == "80" && port(u) == "443"
 }
 
 // loopback reports whether host (a URL's hostname) is this machine: localhost or a loopback address.
