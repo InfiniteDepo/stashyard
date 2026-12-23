@@ -77,7 +77,7 @@ auth:
   sessionTTL: 12h                 # STASHYARD_SESSION_TTL: portal session lifetime
   tokens:                         # API key policy, editable at run time; groups override both lifetimes (see "API key lifetimes")
     maxLifetime: 365d             # STASHYARD_TOKEN_MAX_LIFETIME
-    defaultLifetime: 365d         # STASHYARD_TOKEN_DEFAULT_LIFETIME
+    defaultLifetime: 90d          # STASHYARD_TOKEN_DEFAULT_LIFETIME
     allowNonExpiring: false       # STASHYARD_TOKEN_ALLOW_NON_EXPIRING
     ssoInactivityLimit: 90d       # STASHYARD_TOKEN_SSO_INACTIVITY_LIMIT: 0 turns it off; see "Users removed at the identity provider"
   keyUse:                         # audit API key use pattern changes; see "API key use patterns"
@@ -503,7 +503,7 @@ and a grant may go to `everyone: true` (every signed-in user) instead of a user 
 
 A key expires when its creator says (`expiresAt` or `expiresIn`), up to the creator's maximum lifetime, or after
 their default lifetime when they do not say. Both come from the global policy (`auth.tokens.maxLifetime` and
-`defaultLifetime`, one year each by default) unless a group overrides them with `tokenMaxLifetime` and
+`defaultLifetime`, one year and 90 days by default) unless a group overrides them with `tokenMaxLifetime` and
 `tokenDefaultLifetime` (portal Groups page, `stashyard admin groups put -token-max-lifetime 90d
 -token-default-lifetime 30d`, or [config as code](config-as-code.md)):
 
@@ -518,7 +518,7 @@ For example, with the global values of 365 days, a member of `contractors` (`tok
 (`tokenDefaultLifetime: 30d`) may choose up to 90 days and gets 30 days by default. Non-expiring keys follow
 `allowNonExpiring` only. Changing a group's lifetimes affects keys created afterwards, not existing ones.
 
-API keys expire (one year by default). Their owners see a banner in the portal from 30 days before a key expires,
+API keys expire (90 days by default). Their owners see a banner in the portal from 30 days before a key expires,
 and, with `smtp` configured, get an email 30 days and 7 days before. Each reminder is sent once per key and expiry
 date, whichever node sends it, to the key's owner: for a [service account's keys](how-to/service-accounts.md#expiry-and-reminders),
 the service account's own email address; a key created with a lifetime shorter than a threshold gets no reminder for it, and

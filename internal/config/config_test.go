@@ -188,7 +188,7 @@ func TestLoadTokenPolicyDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := 24 * time.Hour
-	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 365*day || !p.AllowNonExpiring ||
+	if p := cfg.Auth.Tokens; p.MaxLifetime != 730*day || p.DefaultLifetime != 90*day || !p.AllowNonExpiring ||
 		p.SSOInactivityLimit != 90*day {
 		t.Fatalf("tokens = %+v", p)
 	}
@@ -615,5 +615,12 @@ func TestArtifactoryErrors(t *testing.T) {
 				t.Errorf("error = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestDefaultTokenLifetimes(t *testing.T) {
+	const day = 24 * time.Hour
+	if p := Default().Auth.Tokens; p.DefaultLifetime != 90*day || p.MaxLifetime != 365*day {
+		t.Errorf("default token policy = %+v, want a 90-day default and a 365-day maximum", p)
 	}
 }
