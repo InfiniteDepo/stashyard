@@ -83,7 +83,7 @@ func formatsB(t *testing.T) map[string]formatPkgs {
 	ctors := map[string]func() *format{
 		"apt": aptFormat, "apk": apkFormat, "rpm": rpmFormat, "terraform": terraformFormat, "conan": conanFormat,
 		"cocoapods": cocoapodsFormat, "swift": swiftFormat, "huggingface": huggingfaceFormat, "gitlfs": gitlfsFormat,
-		"ansible": ansibleFormat, "vagrant": vagrantFormat, "hex": hexFormat,
+		"ansible": ansibleFormat, "vagrant": vagrantFormat, "hex": hexFormat, "puppet": puppetFormat,
 	}
 	out := map[string]formatPkgs{}
 	for name, ctor := range ctors {
@@ -1475,6 +1475,56 @@ sums "$HEX_HOME/packages/$dir/$NAME-$VERSION.tar"`)
 	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		rel := "/packages/" + p.Name
 		return "/hex/" + repo + rel, rel
+	}
+	return f
+}
+
+// Puppet: modules from the Puppet Forge, installed with puppet module install. The Forge's API answers on
+// forgeapi.puppet.com and serves the files there too.
+
+const puppetForge = "https://forgeapi.puppet.com"
+
+func puppetFormat() *format {
+	rs := &repos{}
+	f := &format{name: "puppet", cut: []string{"forgeapi.puppet.com"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"` + puppetForge + `"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "puppet-remote-"+run, "puppet", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "puppet-"+run, "puppet") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		image := clientImage(t, "stashyard-live-puppet:8.10.0", "FROM ruby:3.3-slim@sha256:cda9dadf8f3f78c2e0021dc2932170ddf461ff1269ab96e0f931320a315c7b7c\nRUN gem install -N puppet:8.10.0 && mkdir -p /etc/puppetlabs/puppet\n")
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "URL="+lb+"/puppet/"+repo, "-e", "NAME="+p.Name,
+			"-e", "VERSION="+p.Version, image, "sh", "-euc", sums+`
+puppet module install "$NAME" --version "$VERSION" --module_repository "$URL" --target-dir /tmp/m >/tmp/install.log 2>&1 ||
+	{ cat /tmp/install.log >&2; exit 1; }
+grep -q "\"version\": *\"$VERSION\"" "/tmp/m/${NAME#*-}/metadata.json" || { cat /tmp/install.log >&2; exit 1; }
+# puppet keeps no copy of the file: the same file again, as its install fetched it.
+mkdir /tmp/dl
+ruby -rnet/http -e 'File.binwrite(ARGV[1], Net::HTTP.get_response(URI(ARGV[0])).tap { |r| r.value }.body)' \
+	"$URL/v3/files/$NAME-$VERSION.tar.gz" "/tmp/dl/$NAME-$VERSION.tar.gz"
+sums "/tmp/dl/$NAME-$VERSION.tar.gz"`)
+		return parseFiles(t, out)
+	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		var v struct {
+			FileSHA256 string `json:"file_sha256"`
+		}
+		upstreamJSON(t, puppetForge+"/v3/releases/"+p.Name+"-"+p.Version, nil, &v)
+		if v.FileSHA256 == "" {
+			t.Fatalf("%s %s: no file_sha256 on the Forge", p.Name, p.Version)
+		}
+		return v.FileSHA256
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		rel := "/v3/files/" + p.Name + "-" + p.Version + ".tar.gz"
+		return "/puppet/" + repo + rel, rel
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		// The upstream's path has the module in its query: the steps that count requests run one module at a time.
+		return "/puppet/" + repo + "/v3/releases?module=" + p.Name, "/v3/releases"
 	}
 	return f
 }

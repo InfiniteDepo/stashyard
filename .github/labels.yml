@@ -94,6 +94,9 @@
 - name: "format:pub"
   color: c5def5
   description: The pub package format
+- name: "format:puppet"
+  color: c5def5
+  description: The puppet package format
 - name: "format:pypi"
   color: c5def5
   description: The pypi package format

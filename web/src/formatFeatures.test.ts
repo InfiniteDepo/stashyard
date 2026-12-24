@@ -2,10 +2,10 @@
 import { describe, expect, it } from "vitest";
 import { distributionOf, formatFeatures, hasFeature, type Feature } from "./formatFeatures";
 
-// The 26 formats, and names that are not formats (including ones every object has).
+// The 27 formats, and names that are not formats (including ones every object has).
 const names = [
   "ansible", "apk", "apt", "cargo", "cocoapods", "composer", "conan", "conda", "cran", "docker", "generic", "gitlfs",
-  "go", "helm", "hex", "huggingface", "maven", "npm", "nuget", "pub", "pypi", "rpm", "rubygems", "swift", "terraform",
+  "go", "helm", "hex", "huggingface", "maven", "npm", "nuget", "pub", "puppet", "pypi", "rpm", "rubygems", "swift", "terraform",
   "vagrant", "", "no-such-format", "constructor", "toString", "__proto__", "hasOwnProperty",
 ]; // prettier-ignore
 

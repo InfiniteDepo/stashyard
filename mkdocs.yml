@@ -156,6 +156,7 @@ nav:
       - Hugging Face: formats/huggingface.md
       - Git LFS: formats/gitlfs.md
       - Ansible Galaxy: formats/ansible.md
+      - Puppet Forge: formats/puppet.md
       - Vagrant: formats/vagrant.md
   - Reference:
       - REST API overview: api.md

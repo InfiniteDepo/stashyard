@@ -25,6 +25,7 @@ const proxied = [
   "/npm",
   "/nuget",
   "/pub",
+  "/puppet",
   "/pypi",
   "/rpm",
   "/rubygems",

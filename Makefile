@@ -168,6 +168,7 @@ test-registry: ## Run the OCI conformance suite, every package client test and t
 	test/clients/huggingface.sh
 	test/clients/gitlfs.sh
 	test/clients/ansible.sh
+	test/clients/puppet.sh
 	test/clients/vagrant.sh
 	test/clients/snippets.sh
 
