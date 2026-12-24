@@ -6,7 +6,7 @@ description: "Stashyard compared with JFrog Artifactory: formats, high availabil
 # Stashyard vs JFrog Artifactory
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository with local, remote and virtual
-repositories, as Artifactory has. It covers 27 formats and puts high availability, SSO, SCIM, replication and
+repositories, as Artifactory has. It covers 28 formats and puts high availability, SSO, SCIM, replication and
 vulnerability blocking in its one open source build, which Artifactory sells in its paid tiers. This page compares
 the two honestly, with sources, and describes a migration path.
 
@@ -33,8 +33,8 @@ the two honestly, with sources, and describes a migration path.
 
 ## Where Artifactory is stronger
 
-- **More formats.** JFrog lists 60+ package types and technologies [^types]; Stashyard has 27. If you depend on
-  one Stashyard lacks (Chef, Bazel modules, Nix and others on JFrog's list), Stashyard does not replace it today.
+- **More formats.** JFrog lists 60+ package types and technologies [^types]; Stashyard has 28. If you depend on
+  one Stashyard lacks (Bazel modules, Nix and others on JFrog's list), Stashyard does not replace it today.
 - **The JFrog API and CLI.** Pipelines built on the JFrog CLI or Artifactory's REST API work with Artifactory as is.
   Stashyard's compatible subset so far connects the CLI, lists repositories, deploys, downloads and deletes files
   (`jf rt upload`, `jf rt download`, `jf rt delete`, curl scripts), serves the storage API (info, listings and

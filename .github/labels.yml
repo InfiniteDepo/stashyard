@@ -46,6 +46,9 @@
 - name: "format:cargo"
   color: c5def5
   description: The cargo package format
+- name: "format:chef"
+  color: c5def5
+  description: The chef package format
 - name: "format:cocoapods"
   color: c5def5
   description: The cocoapods package format

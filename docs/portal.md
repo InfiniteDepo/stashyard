@@ -60,7 +60,7 @@ describes its own upload plan to the portal (`GET /api/v1/formats/{name}`):
 | apk, apt | `PUT` to the branch and repository, or distribution and component | `v3.20/main`, `stable/main` |
 | rpm | `PUT` to a directory; the file is named from its header | an optional folder (`el9/x86_64`) |
 | conda, cran, composer | `PUT`; the package names its own place | nothing (cran takes source packages) |
-| helm, rubygems, puppet | `POST` to the publish API (`api/charts`, `api/v1/gems`, `v3/releases`) | nothing: the chart, gem or module names itself |
+| helm, rubygems, puppet, chef | `POST` to the publish API (`api/charts`, `api/v1/gems`, `v3/releases`, `api/v1/cookbooks`) | nothing: the chart, gem, module or cookbook names itself |
 
 The other formats are published with their own client, because a correct package needs metadata the client sends
 with the file: npm (`npm publish`), docker (`docker push`), pypi (`twine upload`), nuget (`dotnet nuget push`),

@@ -38,6 +38,7 @@ body:
         - apk
         - apt
         - cargo
+        - chef
         - cocoapods
         - composer
         - conan

@@ -19,7 +19,7 @@
 set -eu
 
 BLOCKS="npm pip uv maven go gem helm docker curl nuget cargo composer conda apk apt rpm conan huggingface ansible
-vagrant gitlfs cran swift pub hex puppet cocoapods terraform"
+vagrant gitlfs cran swift pub hex puppet chef cocoapods terraform"
 for b in "$@"; do
 	case " $(echo $BLOCKS) " in *" $b "*) ;; *) echo "unknown block $b; one of: $(echo $BLOCKS)" >&2; exit 2 ;; esac
 done
@@ -55,6 +55,8 @@ HUB=huggingface_hub==2.7.0
 ANSIBLE=ansible-core==2.22.1
 PUPPET=8.10.0
 R10K=5.0.3
+BERKSHELF=8.1.31
+KNIFE=19.0.153
 VAGRANT_VERSION=2.4.9
 VAGRANT_SHA256=42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d
 TLS_HOST=registry.example.org
@@ -115,7 +117,7 @@ want gem && {
 want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
 want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
 want curl && fresh generic
-LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex puppet cocoapods terraform"
+LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex puppet chef cocoapods terraform"
 for f in $LOCAL; do want "$f" && fresh "$f"; done
 
 # The upstreams' packages, uploaded as the bootstrap admin unless an earlier run did.
@@ -944,6 +946,29 @@ sed -n "/^# r10k.yaml/,/^# Puppetfile/p" /s/pup-r10k | grep -v "^#" > r10k.yaml
 sed -n "/^# Puppetfile/,\$p" /s/pup-r10k > Puppetfile
 r10k puppetfile install --config r10k.yaml --moduledir /tmp/r10k/modules >/tmp/r10k.log 2>&1 || { cat /tmp/r10k.log; fail "r10k"; }
 [ -f /tmp/r10k/modules/hello/metadata.json ] || fail "r10k did not install snippets-hello"
+'
+}
+
+want chef && {
+	echo "== Chef: share, Berkshelf, knife"
+	putf chef-share snip-chef 'Share a cookbook' 's/my_cookbook/snippets_hello/g'
+	put chef-berksfile snip-chef 'Point Berkshelf' 's/"apt"/"snippets_hello"/'
+	putf chef-install snip-chef 'Install the Berksfile'
+	putf chef-knife snip-chef 'Search and show' "s/ apt -m/ snippets_hello -m/; s/<user>/$USER/"
+	# A cookbook as a chef generate makes it: metadata.rb names it.
+	mkdir -p "$WORK/p/snippets_hello/recipes"
+	printf '%s\n' "name 'snippets_hello'" "version '1.0.0'" "license 'Apache-2.0'" "description 'A cookbook for the snippet tests'" \
+		>"$WORK/p/snippets_hello/metadata.rb"
+	echo "log 'hello from stashyard'" >"$WORK/p/snippets_hello/recipes/default.rb"
+	here chef-share
+	api GET /chef/snip-chef/api/v1/cookbooks/snippets_hello >/dev/null || fail "the cookbook was not shared"
+	client "$RUBY" -e BERKSHELF="$BERKSHELF" -e KNIFE="$KNIFE" -e CHEF_LICENSE=accept-no-persist -- '
+gem install -N "berkshelf:$BERKSHELF" "knife:$KNIFE" >/tmp/gem.log 2>&1 || { cat /tmp/gem.log; fail "gem install"; }
+mkdir -p /tmp/berks && cd /tmp/berks && cp /s/chef-berksfile Berksfile
+snippet chef-install >/tmp/berks.log 2>&1 || { cat /tmp/berks.log; fail "berks install"; }
+grep -q "snippets_hello (1.0.0)" Berksfile.lock || { cat /tmp/berks.log Berksfile.lock; fail "berks did not install snippets_hello"; }
+snippet chef-knife >/tmp/knife.log 2>&1 || { cat /tmp/knife.log; fail "knife supermarket"; }
+grep -q "versions/1.0.0" /tmp/knife.log || { cat /tmp/knife.log; fail "knife supermarket show did not show snippets_hello"; }
 '
 }
 

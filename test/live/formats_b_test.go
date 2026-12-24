@@ -84,6 +84,7 @@ func formatsB(t *testing.T) map[string]formatPkgs {
 		"apt": aptFormat, "apk": apkFormat, "rpm": rpmFormat, "terraform": terraformFormat, "conan": conanFormat,
 		"cocoapods": cocoapodsFormat, "swift": swiftFormat, "huggingface": huggingfaceFormat, "gitlfs": gitlfsFormat,
 		"ansible": ansibleFormat, "vagrant": vagrantFormat, "hex": hexFormat, "puppet": puppetFormat,
+		"chef": chefFormat,
 	}
 	out := map[string]formatPkgs{}
 	for name, ctor := range ctors {
@@ -1525,6 +1526,52 @@ sums "/tmp/dl/$NAME-$VERSION.tar.gz"`)
 	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		// The upstream's path has the module in its query: the steps that count requests run one module at a time.
 		return "/puppet/" + repo + "/v3/releases?module=" + p.Name, "/v3/releases"
+	}
+	return f
+}
+
+// Chef: cookbooks from the Chef Supermarket, installed with berks. The Supermarket's API answers on
+// supermarket.chef.io and redirects downloads to its file storage on S3. It publishes no checksum, so the upstream's
+// is the SHA-256 of the tarball fetched from it directly.
+
+const supermarket = "https://supermarket.chef.io"
+
+func chefFormat() *format {
+	rs := &repos{}
+	f := &format{name: "chef", cut: []string{"supermarket.chef.io", "amazonaws.com"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"` + supermarket + `"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "chef-remote-"+run, "chef", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "chef-"+run, "chef") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		image := clientImage(t, "stashyard-live-berkshelf:8.1.31", "FROM ruby:3.3-bookworm@sha256:20ffbb0a184b19ac2023651efbe8e838240a49339645fe7666fade23d644ae89\nRUN gem install -N berkshelf:8.1.31\n")
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "URL="+lb+"/chef/"+repo, "-e", "NAME="+p.Name,
+			"-e", "VERSION="+p.Version, image, "sh", "-euc", sums+`
+mkdir /tmp/b && cd /tmp/b
+printf 'source "%s"\ncookbook "%s", "= %s"\n' "$URL" "$NAME" "$VERSION" > Berksfile
+berks install >/tmp/install.log 2>&1 || { cat /tmp/install.log >&2; exit 1; }
+grep -qx "  $NAME ($VERSION)" Berksfile.lock || { cat /tmp/install.log Berksfile.lock >&2; exit 1; }
+# berks keeps the cookbook unpacked: the same tarball again, from the link the server gives.
+file=$(curl -fsS "$URL/api/v1/cookbooks/$NAME/versions/$VERSION" | ruby -rjson -e 'puts JSON.parse(STDIN.read)["file"]')
+case $file in "$URL"/*) ;; *) echo "the tarball is not on the server: $file" >&2; exit 1 ;; esac
+mkdir /tmp/dl && curl -fsS -o "/tmp/dl/$NAME-$VERSION.tgz" "$file"
+sums "/tmp/dl/$NAME-$VERSION.tgz"`)
+		return parseFiles(t, out)
+	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		b := upstreamGet(t, supermarket+"/api/v1/cookbooks/"+p.Name+"/versions/"+p.Version+"/download")
+		return fmt.Sprintf("%x", sha256.Sum256(b))
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		rel := "/api/v1/cookbooks/" + p.Name + "/versions/" + p.Version + "/download"
+		return "/chef/" + repo + rel, rel
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		// A remote reads a cookbook's versions from the upstream's universe, which it caches.
+		return "/chef/" + repo + "/api/v1/cookbooks/" + p.Name, "/universe"
 	}
 	return f
 }
