@@ -205,7 +205,7 @@ func (u upstreamRelease) check(rp *repo.Repository, m mod) (release, error) {
 	switch {
 	case u.DeletedAt != nil:
 		return release{}, errors.New("deleted")
-	case !versionRE.MatchString(u.Version) || md.Version != u.Version || u.Slug != m.slug(u.Version) || got != m:
+	case !versionRE.MatchString(u.Version) || md.Version != u.Version || !strings.EqualFold(u.Slug, m.slug(u.Version)) || got != m:
 		return release{}, fmt.Errorf("the upstream answered %q (%s %s) for %s", u.Slug, md.Name, md.Version, m)
 	case !isHex(sum, 64) || u.FileURI == "":
 		return release{}, errors.New("no file SHA-256 or file URI")

@@ -98,22 +98,23 @@ func (m mod) purl(version string) string {
 	return "pkg:puppet/" + m.owner + "/" + m.name + "@" + version
 }
 
-// parseModule reads a module's full name, <owner>-<name> or <owner>/<name>.
+// parseModule reads a module's full name, <owner>-<name> or <owner>/<name>. The owner is lowercased: the Forge
+// ignores its case and answers with the lowercase form, so every path, cache key and check uses that one form.
 func parseModule(s string) (mod, bool) {
 	owner, name, ok := strings.Cut(strings.Replace(s, "/", "-", 1), "-")
 	if !ok || !ownerRE.MatchString(owner) || !nameRE.MatchString(name) {
 		return mod{}, false
 	}
-	return mod{owner, name}, true
+	return mod{strings.ToLower(owner), name}, true
 }
 
-// parseSlug reads a release's slug, <owner>-<name>-<version> (owners and names have no "-").
+// parseSlug reads a release's slug, <owner>-<name>-<version> (owners and names have no "-"), the owner lowercased.
 func parseSlug(s string) (mod, string, bool) {
 	parts := strings.SplitN(s, "-", 3)
 	if len(parts) != 3 || !ownerRE.MatchString(parts[0]) || !nameRE.MatchString(parts[1]) || !versionRE.MatchString(parts[2]) {
 		return mod{}, "", false
 	}
-	return mod{parts[0], parts[1]}, parts[2], true
+	return mod{strings.ToLower(parts[0]), parts[1]}, parts[2], true
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

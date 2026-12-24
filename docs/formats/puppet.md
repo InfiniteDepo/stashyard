@@ -119,4 +119,3 @@ documents, and `keepLatest` keeps a module's newest releases.
 - Search (`GET /v3/modules?query=`, `puppet module search`) and user pages (`/v3/users`) are not served.
 - A module's deprecation is passed on from a remote's upstream; local modules cannot be deprecated.
 - Download counts, readmes, changelogs and the Forge's quality scores are not recorded.
-- Module names are taken as given: `puppetlabs-stdlib` and `PuppetLabs-stdlib` are two modules.

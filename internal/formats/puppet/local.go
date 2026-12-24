@@ -94,7 +94,8 @@ func uploadBody(r *http.Request, limit int64) (io.Reader, func(), error) {
 	case "application/json":
 		capLimit := int64(maxJSONUpload)
 		if limit > 0 {
-			capLimit = min(capLimit, limit/3*4+4096)
+			// Base64 makes 4 bytes of 3, Base64.encode64 adds a newline every 60 characters, and JSON escapes it as 2.
+			capLimit = min(capLimit, limit/3*4*62/60+4096)
 		}
 		var body struct {
 			File string `json:"file"`

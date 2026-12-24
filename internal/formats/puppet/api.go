@@ -4,6 +4,7 @@ package puppet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -227,8 +228,9 @@ func (h *handler) listReleases(w http.ResponseWriter, r *http.Request, rp *repo.
 		h.fail(w, err)
 		return
 	}
+	// A module with no release is an empty page, as the Forge answers: puppet fails on any other status.
 	rs, err := h.releasesOf(r, rp, m)
-	if err != nil {
+	if err != nil && !errors.Is(err, artifact.ErrNotFound) {
 		h.fail(w, err)
 		return
 	}

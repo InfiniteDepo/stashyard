@@ -184,7 +184,15 @@ func TestPuppetRepository(t *testing.T) {
 	}
 	mustDo(t, 400, "GET", base+"/v3/releases", "", bare)
 	mustDo(t, 400, "GET", base+"/v3/releases?module=corp-tools&limit=x", "", bare)
-	mustDo(t, 404, "GET", base+"/v3/releases?module=corp-none", "", bare)
+	// A module with no release is an empty page, as the Forge answers it: puppet fails on any other status.
+	var none releases
+	if r := mustDo(t, 200, "GET", base+"/v3/releases?module=corp-none", "", bare); !bytes.Contains(r.body, []byte(`"results":[]`)) {
+		t.Errorf("no releases = %s", r.body)
+	} else if r.json(t, &none); none.Pagination.Total != 0 || none.Pagination.Next != nil {
+		t.Errorf("no releases = %+v", none)
+	}
+	mustDo(t, 404, "GET", base+"/v3/modules/corp-none", "", bare)
+	mustDo(t, 404, "GET", base+"/v3/releases/corp-none-1.0.0", "", bare)
 
 	// A release and a module, as r10k reads them.
 	var one release
@@ -221,6 +229,16 @@ func TestPuppetRepository(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Errorf("upstream file fetched %d times", hits.Load())
 	}
+	// The Forge ignores the owner's case and answers with the lowercase slug: so does the server.
+	p1 = releases{}
+	mustDo(t, 200, "GET", u+"/puppet/pup-remote/v3/releases?module=ACME-net", "", bare).json(t, &p1)
+	if p1.Pagination.Total != 2 || p1.Results[0].Slug != "acme-net-2.0.0" {
+		t.Errorf("remote releases of ACME-net = %+v", p1)
+	}
+	mustDo(t, 200, "GET", u+"/puppet/pup-remote/v3/releases/ACME-net-2.0.0", "", bare)
+	if r := mustDo(t, 200, "GET", u+"/puppet/pup-remote/v3/files/Acme-net-2.0.0.tar.gz", "", bare); !bytes.Equal(r.body, upArchive) {
+		t.Error("remote module of Acme-net differs")
+	}
 	mustDo(t, 502, "GET", u+"/puppet/pup-remote/v3/files/acme-bad-1.0.0.tar.gz", "", bare) // the SHA-256 differs
 	mustDo(t, 404, "GET", u+"/puppet/pup-remote/v3/releases/acme-evil-1.0.0", "", bare)    // answered for another module
 	mustDo(t, 404, "GET", u+"/puppet/pup-remote/v3/releases/acme-far-1.0.0", "", bare)     // a file off the upstream's host
@@ -253,4 +271,17 @@ func TestPuppetRepository(t *testing.T) {
 	mustDo(t, 204, "DELETE", base+"/v3/releases/corp-tools-1.0.0", "", bare)
 	mustDo(t, 404, "GET", base+"/v3/releases/corp-tools-1.0.0", "", bare)
 	mustDo(t, 405, "POST", u+"/puppet/pup-remote/v3/releases", jsonBody(m1), jsonHdr)
+
+	// A local module published with another case of the owner still hides the remote's: one module, stored once.
+	mustDo(t, 201, "POST", base+"/v3/releases", jsonBody(puppetModule(t, "Acme-net", "3.0.0", nil, "ours")), jsonHdr)
+	for _, name := range []string{"acme-net", "ACME-net"} {
+		p1 = releases{}
+		mustDo(t, 200, "GET", base+"/v3/releases?module="+name, "", bare).json(t, &p1)
+		if p1.Pagination.Total != 1 || p1.Results[0].Slug != "acme-net-3.0.0" {
+			t.Errorf("releases of %s through the virtual repository = %+v", name, p1)
+		}
+	}
+	mustDo(t, 404, "GET", base+"/v3/files/acme-net-2.0.0.tar.gz", "", bare)
+	mustDo(t, 404, "GET", base+"/v3/releases/acme-net-1.0.0", "", bare)
+	mustDo(t, 200, "GET", u+"/puppet/pup-local/v3/files/acme-net-3.0.0.tar.gz", "", bare)
 }

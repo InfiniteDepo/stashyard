@@ -9,6 +9,7 @@ import (
 	"context"
 	"io"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -103,10 +104,10 @@ func FuzzParseSlug(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		m, v, ok := parseSlug(s)
-		if ok && m.slug(v) != s {
+		if ok && !strings.EqualFold(m.slug(v), s) || ok && m.owner != strings.ToLower(m.owner) {
 			t.Errorf("parseSlug(%q) = %v %q", s, m, v)
 		}
-		if ok && (m.archivePath(v) != m.owner+"/"+m.name+"/"+s+".tar.gz") {
+		if ok && (m.archivePath(v) != m.owner+"/"+m.name+"/"+m.slug(v)+".tar.gz") {
 			t.Errorf("parseSlug(%q) stores at %s", s, m.archivePath(v))
 		}
 	})

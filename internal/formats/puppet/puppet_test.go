@@ -4,7 +4,11 @@ package puppet
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -13,6 +17,9 @@ import (
 )
 
 func TestParseSlugAndModule(t *testing.T) {
+	if m, v, _ := parseSlug("PuppetLabs-stdlib-9.6.0"); m != (mod{"puppetlabs", "stdlib"}) || v != "9.6.0" {
+		t.Errorf("parseSlug(PuppetLabs-stdlib-9.6.0) = %v %q", m, v)
+	}
 	for s, want := range map[string]bool{
 		"puppetlabs-stdlib-9.6.0": true, "corp-with_under-1.0.0-rc.1": true, "Corp42-tools-1.0.0+b.1": true,
 		"corp-tools-1.0": false, "corp-Tools-1.0.0": false, "corp-_tools-1.0.0": false, "corp-tools": false,
@@ -22,7 +29,8 @@ func TestParseSlugAndModule(t *testing.T) {
 			t.Errorf("parseSlug(%q) ok = %v", s, ok)
 		}
 	}
-	for s, want := range map[string]mod{"puppetlabs-stdlib": {"puppetlabs", "stdlib"}, "puppetlabs/stdlib": {"puppetlabs", "stdlib"}} {
+	for s, want := range map[string]mod{"puppetlabs-stdlib": {"puppetlabs", "stdlib"}, "puppetlabs/stdlib": {"puppetlabs", "stdlib"},
+		"PuppetLabs-stdlib": {"puppetlabs", "stdlib"}} {
 		if got, ok := parseModule(s); !ok || got != want {
 			t.Errorf("parseModule(%q) = %v %v", s, got, ok)
 		}
@@ -163,5 +171,35 @@ func TestSnippets(t *testing.T) {
 	remote := all(Format{}.Snippets(target(repo.Remote, true)))
 	if strings.Contains(remote, "authorization") || strings.Contains(remote, "/v3/releases") {
 		t.Errorf("anonymous remote snippets:\n%s", remote)
+	}
+}
+
+// TestJSONUploadLimit publishes, as the puppet_forge gem does, a module as large as the repository allows: the
+// base64 the gem writes (a newline every 60 characters, which JSON escapes) fits the JSON body's limit.
+func TestJSONUploadLimit(t *testing.T) {
+	const limit = 1 << 20
+	file := bytes.Repeat([]byte{0xa5}, limit)
+	enc := base64.StdEncoding.EncodeToString(file)
+	var lines strings.Builder
+	for len(enc) > 60 {
+		lines.WriteString(enc[:60] + "\n")
+		enc = enc[60:]
+	}
+	lines.WriteString(enc + "\n")
+	body, _ := json.Marshal(map[string]string{"file": lines.String()})
+	r := httptest.NewRequest(http.MethodPost, "/puppet/x/v3/releases", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	got, done, err := uploadBody(r, limit)
+	if err != nil {
+		t.Fatalf("a %d-byte module in %d bytes of JSON: %v", limit, len(body), err)
+	}
+	defer done()
+	if b, err := io.ReadAll(got); err != nil || !bytes.Equal(b, file) {
+		t.Errorf("decoded %d bytes, %v", len(b), err)
+	}
+	r = httptest.NewRequest(http.MethodPost, "/puppet/x/v3/releases", bytes.NewReader(append(body[:len(body)-2], bytes.Repeat([]byte("QUFB"), limit/20)...)))
+	r.Header.Set("Content-Type", "application/json")
+	if _, _, err := uploadBody(r, limit); err == nil || !strings.Contains(err.Error(), "larger") {
+		t.Errorf("a JSON body well over the limit: %v", err)
 	}
 }
