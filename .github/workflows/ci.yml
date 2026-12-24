@@ -928,6 +928,8 @@ jobs:
         run: test/clients/swift.sh
       - name: Hex client tests (mix hex.publish, mix deps.get, rebar3)
         run: test/clients/hex.sh
+      - name: Puppet client tests (puppet module install, r10k)
+        run: test/clients/puppet.sh
       - name: CRAN client tests (R CMD build, install.packages)
         run: test/clients/cran.sh
       - name: Hugging Face client tests (hf upload, hf download, huggingface_hub)
