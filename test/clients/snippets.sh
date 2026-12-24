@@ -19,7 +19,7 @@
 set -eu
 
 BLOCKS="npm pip uv maven go gem helm docker curl nuget cargo composer conda apk apt rpm conan huggingface ansible
-vagrant gitlfs cran swift pub hex cocoapods terraform"
+vagrant gitlfs cran swift pub hex puppet cocoapods terraform"
 for b in "$@"; do
 	case " $(echo $BLOCKS) " in *" $b "*) ;; *) echo "unknown block $b; one of: $(echo $BLOCKS)" >&2; exit 2 ;; esac
 done
@@ -53,6 +53,8 @@ GIT=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b347
 BUSYBOX=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 HUB=huggingface_hub==2.7.0
 ANSIBLE=ansible-core==2.22.1
+PUPPET=8.10.0
+R10K=5.0.3
 VAGRANT_VERSION=2.4.9
 VAGRANT_SHA256=42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d
 TLS_HOST=registry.example.org
@@ -113,7 +115,7 @@ want gem && {
 want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
 want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
 want curl && fresh generic
-LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex cocoapods terraform"
+LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex puppet cocoapods terraform"
 for f in $LOCAL; do want "$f" && fresh "$f"; done
 
 # The upstreams' packages, uploaded as the bootstrap admin unless an earlier run did.
@@ -912,6 +914,36 @@ echo "{deps, [{snippet_hello, \"1.0.0\"}]}." > rebar.config
 echo "{application, rapp, [{vsn, \"0.1.0\"}, {applications, [kernel, stdlib]}]}." > src/rapp.app.src
 rebar3 get-deps >/tmp/rebar.log 2>&1 || { cat /tmp/rebar.log; fail "rebar3 get-deps"; }
 [ -f _build/default/lib/snippet_hello/mix.exs ] || fail "rebar3 did not fetch snippet_hello"
+'
+}
+
+want puppet && {
+	echo "== Puppet: publish, puppet module install, r10k"
+	putf pup-publish snip-puppet 'Build and publish a module' '/^pdk build$/d; s|pkg/my_org-my_module-1.0.0.tar.gz|snippets-hello-1.0.0.tar.gz|'
+	putf pup-config snip-puppet 'Point puppet module install'
+	put pup-install snip-puppet 'Install a module' 's/puppetlabs-stdlib/snippets-hello/'
+	putf pup-r10k snip-puppet 'Point r10k' "s/'puppetlabs-stdlib', '9.6.0'/'snippets-hello', '1.0.0'/"
+	# The gems come from rubygems.org; a module as pdk build makes it.
+	client "$RUBY" -e PUPPET="$PUPPET" -e R10K="$R10K" -- '
+mkdir -p /tmp/snippets-hello-1.0.0/manifests && cd /tmp
+printf "%s\n" "{\"name\":\"snippets-hello\",\"version\":\"1.0.0\",\"author\":\"snippets\",\"summary\":\"A module for the snippet tests\"," \
+	"\"license\":\"Apache-2.0\",\"source\":\"https://git.example.org/hello\",\"dependencies\":[]}" > snippets-hello-1.0.0/metadata.json
+echo "class hello { notify { \"hello from stashyard\": } }" > snippets-hello-1.0.0/manifests/init.pp
+tar -czf /p/snippets-hello-1.0.0.tar.gz snippets-hello-1.0.0 && chown "$(stat -c %u:%g /p)" /p/snippets-hello-1.0.0.tar.gz
+'
+	here pup-publish
+	api GET /puppet/snip-puppet/v3/releases/snippets-hello-1.0.0 >/dev/null || fail "the module was not published"
+	client "$RUBY" -e PUPPET="$PUPPET" -e R10K="$R10K" -- '
+gem install -N "puppet:$PUPPET" "r10k:$R10K" >/tmp/gem.log 2>&1 || { cat /tmp/gem.log; fail "gem install"; }
+mkdir -p /etc/puppetlabs/puppet # made by the puppet-agent package; the gem leaves it to the user
+snippet pup-config
+cd /tmp && snippet pup-install >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "puppet module install"; }
+puppet apply -e "include hello" 2>&1 | grep -q "hello from stashyard" || fail "the module does not apply"
+mkdir -p /tmp/r10k && cd /tmp/r10k
+sed -n "/^# r10k.yaml/,/^# Puppetfile/p" /s/pup-r10k | grep -v "^#" > r10k.yaml
+sed -n "/^# Puppetfile/,\$p" /s/pup-r10k > Puppetfile
+r10k puppetfile install --config r10k.yaml --moduledir /tmp/r10k/modules >/tmp/r10k.log 2>&1 || { cat /tmp/r10k.log; fail "r10k"; }
+[ -f /tmp/r10k/modules/hello/metadata.json ] || fail "r10k did not install snippets-hello"
 '
 }
 

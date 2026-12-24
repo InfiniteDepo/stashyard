@@ -54,6 +54,7 @@ body:
         - npm
         - nuget
         - pub
+        - puppet
         - pypi
         - rpm
         - rubygems

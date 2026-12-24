@@ -156,6 +156,13 @@ func TestRemoteIncludeExclude(t *testing.T) {
 			return []filterProbe{get(b), get(b + "versions/"), get(b + "versions/1.0.0/"),
 				get("/ansible/" + r + "/download/acme-blocked-1.0.0.tar.gz")}
 		}},
+		{"puppet", "", []string{"acme/blocked/"}, func(r, host string) []filterProbe {
+			b := "/puppet/" + r + "/v3/"
+			// A module with no release is an empty page, as the Forge answers it.
+			list := filterProbe{method: "GET", path: b + "releases?module=acme-blocked", want: 200, wantBody: `"results":[]`}
+			return []filterProbe{list, get(b + "modules/acme-blocked"),
+				get(b + "releases/acme-blocked-1.0.0"), get(b + "files/acme-blocked-1.0.0.tar.gz")}
+		}},
 		{"hex", "", []string{"blocked/"}, func(r, host string) []filterProbe {
 			b := "/hex/" + r + "/"
 			return []filterProbe{get(b + "packages/blocked"), get(b + "tarballs/blocked-1.0.0.tar")}

@@ -38,7 +38,8 @@ info:
     (docs/formats/hex.md), Hugging Face models and datasets
     through the Hub API at `/huggingface/<repository>` (docs/formats/huggingface.md), Git LFS objects and
     locks at `/gitlfs/<repository>` (docs/formats/gitlfs.md), Ansible collections through the Galaxy API at
-    `/ansible/<repository>/` (docs/formats/ansible.md), and Vagrant boxes through the Vagrant Cloud API at
+    `/ansible/<repository>/` (docs/formats/ansible.md), Puppet modules through the Forge API at
+    `/puppet/<repository>` (docs/formats/puppet.md), and Vagrant boxes through the Vagrant Cloud API at
     `/vagrant/<repository>` (docs/formats/vagrant.md).
 
     Identity providers provision users and groups through SCIM 2.0 (RFC 7643, RFC 7644) at `/scim/v2`, outside

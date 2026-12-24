@@ -1,6 +1,6 @@
 # Stashyard: free, open source universal artifact repository
 
-**Self-hosted Docker, npm, Maven, PyPI and Go proxy and private registry for 26 formats: a free, Apache-2.0
+**Self-hosted Docker, npm, Maven, PyPI and Go proxy and private registry for 27 formats: a free, Apache-2.0
 alternative to JFrog Artifactory and Sonatype Nexus, with high availability, SSO and vulnerability blocking
 included.**
 
@@ -24,7 +24,7 @@ code are all welcome.
 ## What is Stashyard?
 
 Stashyard is a **free, Apache-2.0, self-hosted universal artifact repository**. It stores and serves the packages
-and container images your builds use and produce, in 26 formats, through three kinds of repository:
+and container images your builds use and produce, in 27 formats, through three kinds of repository:
 
 - **remote** repositories, caching proxies of public registries such as Docker Hub, npmjs, PyPI and Maven Central;
 - **local** repositories, private registries for your own packages and images;
@@ -92,16 +92,17 @@ Repositories are private unless `anonymousRead` is set; grant access with groups
 [Composer](docs/formats/composer.md), [Terraform](docs/formats/terraform.md), [Conan](docs/formats/conan.md),
 [CocoaPods](docs/formats/cocoapods.md), [Pub](docs/formats/pub.md), [Swift](docs/formats/swift.md),
 [CRAN](docs/formats/cran.md), [Hex](docs/formats/hex.md), [Hugging Face](docs/formats/huggingface.md),
-[Git LFS](docs/formats/gitlfs.md), [Ansible Galaxy](docs/formats/ansible.md), [Vagrant](docs/formats/vagrant.md),
+[Git LFS](docs/formats/gitlfs.md), [Ansible Galaxy](docs/formats/ansible.md), [Puppet Forge](docs/formats/puppet.md),
+[Vagrant](docs/formats/vagrant.md),
 [configuration](docs/configuration.md) and
 [config as code](docs/config-as-code.md).
 
 ## Features
 
-- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 26 formats: Docker/OCI, npm,
+- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 27 formats: Docker/OCI, npm,
   Maven and Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer, Terraform,
-  Conan, CocoaPods, Pub, Swift, CRAN, Hugging Face, Git LFS, Ansible Galaxy, Vagrant and generic files. Every format
-  is tested with its real clients, and the 24 package formats (all but generic files, which have no public
+  Conan, CocoaPods, Pub, Swift, CRAN, Hex, Hugging Face, Git LFS, Ansible Galaxy, Puppet Forge, Vagrant and generic
+  files. Every format is tested with its real clients, and the 26 package formats (all but generic files, which have no public
   registry) are tested against their real public registries: every pull request installs real packages of each
   through the stack, and the nightly run installs every package in [`test/live/packages.json`](test/live/packages.json).
   See the [feature matrix](#feature-matrix).
@@ -187,6 +188,7 @@ Every format supports local, remote and virtual repositories and cleanup (local 
 | [Hugging Face](docs/formats/huggingface.md) | yes | yes | yes | none (no OSV ecosystem) | yes | hf, huggingface_hub | yes |
 | [Git LFS](docs/formats/gitlfs.md) | yes | yes | yes | none (no package coordinates) | yes | git lfs | yes |
 | [Ansible Galaxy](docs/formats/ansible.md) | yes | yes | yes | none (no OSV ecosystem) | yes | ansible-galaxy | yes |
+| [Puppet Forge](docs/formats/puppet.md) | yes | yes | yes | none (no OSV ecosystem) | yes | puppet module install, r10k | yes |
 | [Vagrant](docs/formats/vagrant.md) | yes | yes | yes | none (no OSV ecosystem) | yes | vagrant | yes |
 | [Generic files](docs/formats/generic.md) | yes | yes | yes | OSV, for files uploaded with a package URL | yes | curl | no public registry |
 
@@ -317,6 +319,7 @@ The documentation site, <https://infinitedepo.github.io/stashyard/>, is built fr
   - [Hugging Face](docs/formats/huggingface.md)
   - [Git LFS](docs/formats/gitlfs.md)
   - [Ansible Galaxy](docs/formats/ansible.md)
+  - [Puppet Forge](docs/formats/puppet.md)
   - [Vagrant](docs/formats/vagrant.md)
 - Reference:
   - [REST API overview](docs/api.md)

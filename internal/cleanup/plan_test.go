@@ -343,6 +343,19 @@ func TestHuggingFaceModelsAndDatasetsKeptApart(t *testing.T) {
 	check(t, "keep 1", Compute(keep1, items, nil, now), "models/acme/x/"+a+"/w.bin")
 }
 
+func TestPuppetReleasesOrderBySemver(t *testing.T) {
+	// 2.10.0 is newer than 2.9.0 though stored earlier, and a prerelease is older than its release; each module is
+	// ranked on its own.
+	items := []Item{
+		item(1, "corp/tools/corp-tools-2.10.0.tar.gz", 3, "pkg:puppet/corp/tools@2.10.0"),
+		item(2, "corp/tools/corp-tools-2.9.0.tar.gz", 1, "pkg:puppet/corp/tools@2.9.0"),
+		item(3, "corp/tools/corp-tools-2.10.0-rc.1.tar.gz", 2, "pkg:puppet/corp/tools@2.10.0-rc.1"),
+		item(4, "corp/other/corp-other-0.1.0.tar.gz", 4, "pkg:puppet/corp/other@0.1.0"),
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	check(t, "keep 2", Compute(keep2, items, nil, now), "corp/tools/corp-tools-2.9.0.tar.gz")
+}
+
 func TestAnsibleVersionsOrderBySemver(t *testing.T) {
 	// 1.10.0 is newer than 1.9.0 though stored earlier; each collection is ranked on its own.
 	items := []Item{

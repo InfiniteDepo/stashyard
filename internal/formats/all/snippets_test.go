@@ -127,6 +127,14 @@ func TestSnippets(t *testing.T) {
 			"ansible-galaxy collection publish")
 		lacks(t, codes(rp("ansible-remote", "ansible", repo.Remote, true), origin), "token =", "collection publish")
 	})
+	t.Run("configures puppet", func(t *testing.T) {
+		contains(t, codes(rp("puppets", "puppet", repo.Virtual, false), origin),
+			"puppet config set module_repository https://registry.example.org/puppet/puppets --section main",
+			"puppet config set forge_authorization 'Bearer <your API key>' --section main",
+			"baseurl: 'https://registry.example.org/puppet/puppets'",
+			`curl -f -u "$USER:$API_KEY" -F file=@pkg/my_org-my_module-1.0.0.tar.gz https://registry.example.org/puppet/puppets/v3/releases`)
+		lacks(t, codes(rp("puppet-remote", "puppet", repo.Remote, true), origin), "authorization", "v3/releases")
+	})
 	t.Run("configures vagrant", func(t *testing.T) {
 		contains(t, codes(rp("vagrants", "vagrant", repo.Virtual, false), origin),
 			"export VAGRANT_SERVER_URL=https://registry.example.org/vagrant/vagrants",
