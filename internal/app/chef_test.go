@@ -314,6 +314,14 @@ func TestChefRepository(t *testing.T) {
 	mustDo(t, 403, "DELETE", api+"/cookbooks/corp_tools/versions/1.0.0", "", dev)
 	mustDo(t, 200, "DELETE", api+"/cookbooks/corp_tools/versions/1_0_0", "", admin)
 	mustDo(t, 404, "GET", api+"/cookbooks/corp_tools/versions/1.0.0", "", admin)
+	// An unshare tells a caller who may not delete nothing of what a repository holds: the same answer whether the
+	// cookbook is there or not, directly and through the virtual repository.
+	for _, repoAPI := range []string{api, u + "/chef/chef-local/api/v1", u + "/chef/chef-secret/api/v1"} {
+		for _, name := range []string{"corp_tools", "secret_cb", "no_such_cb"} {
+			mustDo(t, 401, "DELETE", repoAPI+"/cookbooks/"+name, "", nil)
+			mustDo(t, 403, "DELETE", repoAPI+"/cookbooks/"+name, "", dev)
+		}
+	}
 	mustDo(t, 403, "DELETE", api+"/cookbooks/corp_tools", "", dev)
 	mustDo(t, 200, "DELETE", api+"/cookbooks/CORP_TOOLS", "", admin)
 	mustDo(t, 404, "GET", u+"/chef/chef-local/api/v1/cookbooks/corp_tools", "", admin)

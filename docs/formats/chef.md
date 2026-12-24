@@ -66,7 +66,8 @@ A remote checks a version before it serves or caches its tarball:
   host (or an https link on a `remote.fileHosts` host);
 - the tarball must have the size the upstream gives (`tarball_file_size`), and the SHA-256 it gives when it gives
   one (`tarball_sha256`, which Stashyard upstreams send; the public Supermarket gives none);
-- the tarball must be a cookbook whose metadata names the same cookbook and version, with no links.
+- the tarball must be a cookbook whose metadata names the same cookbook and version, with no links and no entry
+  whose path is absolute or has a `..` part.
 
 A version that fails is answered with `502` and not cached. Entries of the upstream's universe with a name or
 version Stashyard cannot read, or whose `location_type` is not `opscode` or `supermarket`, are left out.
@@ -82,7 +83,7 @@ version Stashyard cannot read, or whose `location_type` is not `opscode` or `sup
 | `GET /api/v1/cookbooks/<name>/versions/<version>` | A version: its `file`, `tarball_file_size`, `tarball_sha256` and dependencies. `latest` names the newest. |
 | `GET /api/v1/cookbooks/<name>/versions/<version>/download` | A version's tarball, through the vulnerability gate. |
 | `POST /api/v1/cookbooks` | Shares a cookbook (below). |
-| `DELETE /api/v1/cookbooks/<name>` | Unshares a cookbook: deletes every version from a local repository (`delete` permission). |
+| `DELETE /api/v1/cookbooks/<name>` | Unshares a cookbook: deletes every version from a local repository (`delete` permission; a caller without it gets the same answer whether the cookbook exists or not). |
 | `DELETE /api/v1/cookbooks/<name>/versions/<version>` | Deletes a version from a local repository (`delete` permission). |
 
 Every path is under the repository's URL. Cookbook names are read without regard to case, as the Supermarket reads
@@ -104,6 +105,7 @@ with the category), or the tarball itself as the body (as the portal's Upload ta
 cookbook's name (lowercase letters, digits, `_` and `-`), version and dependencies. `metadata.rb` is read as data,
 never run: only `name`, `version`, `depends` and the other fields written as literal strings are read, and a
 `metadata.rb` without a literal version is refused (run `knife cookbook metadata` to write a `metadata.json`). A
+tarball that holds a link, a special file, or an entry whose path is absolute or has a `..` part, is refused. A
 version is immutable unless `local.allowOverwrite`: sharing the same tarball again succeeds, another is refused with
 `409`. Sharing needs `deploy` on the repository and on the version's path (`<name>/...`); deleting needs `delete`.
 

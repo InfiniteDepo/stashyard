@@ -71,8 +71,9 @@ type metadataFiles struct{ json, rb []byte }
 // readCookbook reads a cookbook tarball (a .tgz with one top directory, as knife supermarket share and the
 // Supermarket make it: <name>/metadata.json, or <name>/metadata.rb for old cookbooks) and returns what its
 // metadata says. The whole tarball is read, within maxUnpacked and maxEntries: one with a link or a special file
-// anywhere, or with metadata in two top directories (which tools would read differently), is refused. Entries with
-// absolute paths or ".." are ignored. metadata.rb is read as data, never run (see parseMetadataRB).
+// anywhere, with an absolute path, a backslash or a ".." part in any entry's name (a client unpacking it would write
+// outside the cookbook), or with metadata in two top directories (which tools would read differently), is refused.
+// metadata.rb is read as data, never run (see parseMetadataRB).
 func readCookbook(r io.Reader) (*meta, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -99,8 +100,11 @@ func readCookbook(r io.Reader) (*meta, error) {
 			return nil, fmt.Errorf("the cookbook holds %q, which is neither a file nor a directory", hdr.Name)
 		}
 		name := strings.TrimPrefix(hdr.Name, "./")
-		if hdr.Typeflag != tar.TypeReg || path.IsAbs(name) || strings.Contains(name, `\`) ||
-			slices.Contains(strings.Split(name, "/"), "..") {
+		if path.IsAbs(name) || strings.Contains(name, `\`) || slices.Contains(strings.Split(name, "/"), "..") {
+			// A client unpacking it would write outside the cookbook's directory.
+			return nil, fmt.Errorf("the cookbook holds %q, a path outside its directory", hdr.Name)
+		}
+		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		top, file := path.Split(path.Clean(name))

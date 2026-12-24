@@ -231,8 +231,6 @@ func parseUniverse(b []byte) (*universeDoc, error) {
 		}
 		if len(versions) > 0 {
 			doc.Cookbooks[name] = versions
-		} else {
-			delete(doc.Cookbooks, name)
 		}
 	}
 	return doc, nil

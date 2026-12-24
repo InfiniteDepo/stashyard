@@ -60,9 +60,13 @@ func TestReadCookbook(t *testing.T) {
 		"a symlink":             {entries: []entry{md, {name: "corp_tools/files/passwd", body: "/etc/passwd", typ: tar.TypeSymlink}}, err: "link"},
 		"a hard link":           {entries: []entry{md, {name: "corp_tools/files/x", body: "corp_tools/metadata.json", typ: tar.TypeLink}}, err: "link"},
 		"a fifo":                {entries: []entry{md, {name: "corp_tools/fifo", typ: tar.TypeFifo}}, err: "neither a file"},
-		"metadata up a level":   {entries: []entry{{name: "../corp_tools/metadata.json", body: `{"name":"evil","version":"1.0.0"}`}, md}},
-		"metadata at /":         {entries: []entry{{name: "/corp_tools/metadata.json", body: `{"name":"evil","version":"1.0.0"}`}, md}},
-		"a dotdot path only":    {entries: []entry{{name: "corp_tools/../x/metadata.json", body: fuzzMetadataJSON}}, err: "no <cookbook>"},
+		"metadata up a level":   {entries: []entry{{name: "../corp_tools/metadata.json", body: `{"name":"evil","version":"1.0.0"}`}, md}, err: "outside its directory"},
+		"metadata at /":         {entries: []entry{{name: "/corp_tools/metadata.json", body: `{"name":"evil","version":"1.0.0"}`}, md}, err: "outside its directory"},
+		"a dotdot path only":    {entries: []entry{{name: "corp_tools/../x/metadata.json", body: fuzzMetadataJSON}}, err: "outside its directory"},
+		"a file far up":         {entries: []entry{md, {name: "evil/../../../../tmp/x", body: "x"}}, err: "outside its directory"},
+		"a file at /":           {entries: []entry{md, {name: "/etc/cron.d/x", body: "x"}}, err: "outside its directory"},
+		"a directory up":        {entries: []entry{md, {name: "corp_tools/../../x/", typ: tar.TypeDir}}, err: "outside its directory"},
+		"a backslash":           {entries: []entry{md, {name: `corp_tools\..\..\x`, body: "x"}}, err: "outside its directory"},
 		"a bad name":            {entries: []entry{{name: "x/metadata.json", body: `{"name":"a b","version":"1.0.0"}`}}, err: "no valid cookbook name"},
 		"a bad version":         {entries: []entry{{name: "x/metadata.json", body: `{"name":"x","version":"1.0.0-rc.1"}`}}, err: "no valid version"},
 		"an underscore version": {entries: []entry{{name: "x/metadata.json", body: `{"name":"x","version":"1_0_0"}`}}, err: "no valid version"},
@@ -125,6 +129,14 @@ func TestParseUniverse(t *testing.T) {
 		apt["0.1.0"].Version != "0.1" || apt["1.0.0"].Version != "" || doc.Cookbooks["mysql"] == nil ||
 		doc.Cookbooks["dup"]["2.0.0"].Version != "" || len(doc.Cookbooks["dup"]) != 1 {
 		t.Errorf("parseUniverse = %+v", doc.Cookbooks)
+	}
+	// A lowercase spelling with no usable versions leaves the other spelling's versions alone.
+	doc, err = parseUniverse([]byte(`{"Foo": {"1.0.0": {"location_type": "opscode"}}, "foo": {"2.0.0": {"location_type": "uri"}}}`))
+	if err != nil || len(doc.Cookbooks["foo"]) != 1 {
+		t.Errorf("parseUniverse = %+v, %v", doc, err)
+	}
+	if _, ok := doc.Cookbooks["foo"]["1.0.0"]; !ok {
+		t.Errorf("parseUniverse lost Foo 1.0.0: %+v", doc.Cookbooks)
 	}
 	if _, err := parseUniverse([]byte(`[]`)); err == nil {
 		t.Error("parseUniverse read an array")

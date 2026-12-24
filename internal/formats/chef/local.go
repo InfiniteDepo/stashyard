@@ -212,7 +212,8 @@ func (h *handler) deletable(r *http.Request, rp *repo.Repository, paths ...strin
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range paths {
+	// Delete somewhere in the repositories first, so that a caller without it learns nothing of what they hold.
+	for _, p := range append([]string{""}, paths...) {
 		for _, dst := range []*repo.Repository{rp, target} {
 			if err := h.svc.Auth.Authorize(r, dst, p, auth.Delete); err != nil {
 				return nil, err
