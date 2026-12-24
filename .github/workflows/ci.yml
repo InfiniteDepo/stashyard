@@ -930,6 +930,8 @@ jobs:
         run: test/clients/hex.sh
       - name: Puppet client tests (puppet module install, r10k)
         run: test/clients/puppet.sh
+      - name: Chef client tests (berks install, knife supermarket)
+        run: test/clients/chef.sh
       - name: CRAN client tests (R CMD build, install.packages)
         run: test/clients/cran.sh
       - name: Hugging Face client tests (hf upload, hf download, huggingface_hub)
