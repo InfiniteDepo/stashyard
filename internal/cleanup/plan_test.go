@@ -356,6 +356,18 @@ func TestPuppetReleasesOrderBySemver(t *testing.T) {
 	check(t, "keep 2", Compute(keep2, items, nil, now), "corp/tools/corp-tools-2.9.0.tar.gz")
 }
 
+func TestChefVersionsOrderBySemver(t *testing.T) {
+	// 1.10.0 is newer than 1.9.0 though stored earlier; each cookbook is ranked on its own.
+	items := []Item{
+		item(1, "apt/apt-1.10.0.tgz", 3, "pkg:chef/apt@1.10.0"),
+		item(2, "apt/apt-1.9.0.tgz", 1, "pkg:chef/apt@1.9.0"),
+		item(3, "apt/apt-1.2.0.tgz", 2, "pkg:chef/apt@1.2.0"),
+		item(4, "yum/yum-0.1.0.tgz", 4, "pkg:chef/yum@0.1.0"),
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	check(t, "keep 2", Compute(keep2, items, nil, now), "apt/apt-1.2.0.tgz")
+}
+
 func TestAnsibleVersionsOrderBySemver(t *testing.T) {
 	// 1.10.0 is newer than 1.9.0 though stored earlier; each collection is ranked on its own.
 	items := []Item{

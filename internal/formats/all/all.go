@@ -11,6 +11,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/formats/apk"
 	"github.com/infinitedepo/stashyard/internal/formats/apt"
 	"github.com/infinitedepo/stashyard/internal/formats/cargo"
+	"github.com/infinitedepo/stashyard/internal/formats/chef"
 	"github.com/infinitedepo/stashyard/internal/formats/cocoapods"
 	"github.com/infinitedepo/stashyard/internal/formats/composer"
 	"github.com/infinitedepo/stashyard/internal/formats/conan"
@@ -68,5 +69,6 @@ func Register() {
 		format.Register(vagrant.Format{})
 		format.Register(hex.Format{})
 		format.Register(puppet.Format{})
+		format.Register(chef.Format{})
 	})
 }

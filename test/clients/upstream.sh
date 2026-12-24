@@ -15,7 +15,8 @@
 #               - the client container images (Docker Hub and the other registries they come from);
 #               - distribution packages installed into those containers (apt-get, apk, dnf, from their mirrors);
 #               - client tools installed from their public registries: build, twine and setuptools (pypi.sh,
-#                 snippets.sh), conan, ansible-core and huggingface_hub from PyPI, cocoapods, puppet and r10k from rubygems.org;
+#                 snippets.sh), conan, ansible-core and huggingface_hub from PyPI, cocoapods, puppet, r10k, berkshelf and
+#                 knife from rubygems.org;
 #               - Maven's own plugins from repo.maven.apache.org (maven.sh, snippets.sh);
 #               - golang.org/x/mod, for go.sh's zip tool, from proxy.golang.org;
 #               - the Vagrant package from releases.hashicorp.com (vagrant.sh, snippets.sh);

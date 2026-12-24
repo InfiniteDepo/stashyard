@@ -135,6 +135,17 @@ func TestSnippets(t *testing.T) {
 			`curl -f -u "$USER:$API_KEY" -F file=@pkg/my_org-my_module-1.0.0.tar.gz https://registry.example.org/puppet/puppets/v3/releases`)
 		lacks(t, codes(rp("puppet-remote", "puppet", repo.Remote, true), origin), "authorization", "v3/releases")
 	})
+	t.Run("configures chef", func(t *testing.T) {
+		contains(t, codes(rp("chefs", "chef", repo.Virtual, false), origin),
+			`source({ artifactory: "https://registry.example.org/chef/chefs" }, api_key: ENV["STASHYARD_API_KEY"])`,
+			"export STASHYARD_API_KEY=<your API key>\nberks install",
+			"knife supermarket search apt -m https://<user>:<your API key>@registry.example.org/chef/chefs",
+			`curl -f -u "$USER:$API_KEY" -F tarball=@my_cookbook.tgz -F 'cookbook={"category":"Other"}' https://registry.example.org/chef/chefs/api/v1/cookbooks`)
+		remote := codes(rp("chef-remote", "chef", repo.Remote, true), origin)
+		contains(t, remote, `source "https://registry.example.org/chef/chef-remote"`,
+			"knife supermarket show apt -m https://registry.example.org/chef/chef-remote")
+		lacks(t, remote, "api_key", "API key", "api/v1/cookbooks")
+	})
 	t.Run("configures vagrant", func(t *testing.T) {
 		contains(t, codes(rp("vagrants", "vagrant", repo.Virtual, false), origin),
 			"export VAGRANT_SERVER_URL=https://registry.example.org/vagrant/vagrants",

@@ -169,6 +169,12 @@
     { "name": "puppetlabs-apache", "version": "12.1.0", "why": "larger, dependencies" },
     { "name": "puppet-nginx", "version": "6.0.1", "why": "a Vox Pupuli module, dependencies" }
   ],
+  "chef": [
+    { "name": "apt", "version": "7.5.0", "sha256": "38cd1edde9e441c140057c8f61d6d750d40f643908ae969a1482c7fec6bfb280", "pr": true, "why": "popular, no dependencies" },
+    { "name": "yum-epel", "version": "6.0.1", "sha256": "f534f29e8d95220e2586d5ed60e9740986439efac6eaa03700bc99779161f475", "pr": true, "why": "a dependency" },
+    { "name": "chef-client", "version": "12.3.4", "why": "larger, dependencies" },
+    { "name": "nginx", "version": "12.4.0", "why": "a resource cookbook, no dependencies" }
+  ],
   "vagrant": [
     { "name": "generic/alpine318", "version": "4.3.12", "classifier": "docker", "sha256": "e71986e814a7a0475d990a286244454d9d324fa7edc20f6f4b296bd6deea55b7", "pr": true, "why": "a small docker provider box" },
     { "name": "generic/debian12", "version": "4.3.12", "classifier": "docker", "why": "a small docker provider box" }
@@ -185,6 +191,7 @@
     "ansible": "OSV has no Ansible Galaxy ecosystem.",
     "vagrant": "OSV has no Vagrant box ecosystem.",
     "puppet": "OSV has no Puppet Forge ecosystem.",
+    "chef": "OSV has no Chef ecosystem.",
     "docker": "Images are checked by a Trivy scan of their content, not by the OSV feeds, and the live jobs run with image scans off (STASHYARD_TRIVY_PATH empty in ci.yml and nightly.yml: Trivy downloads its database, hundreds of megabytes, on first use). The gate also refuses a platform manifest, not the layer blob vulnerableBlocked fetches, so a docker fixture needs both changed. TestDockerImageScan (internal/app) covers the block with a stand-in scanner."
   }
 }

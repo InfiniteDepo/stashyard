@@ -163,6 +163,10 @@ func TestRemoteIncludeExclude(t *testing.T) {
 			return []filterProbe{list, get(b + "modules/acme-blocked"),
 				get(b + "releases/acme-blocked-1.0.0"), get(b + "files/acme-blocked-1.0.0.tar.gz")}
 		}},
+		{"chef", "", []string{"blocked/"}, func(r, host string) []filterProbe {
+			b := "/chef/" + r + "/api/v1/cookbooks/blocked"
+			return []filterProbe{get(b), get(b + "/versions/1.0.0"), get(b + "/versions/1_0_0/download")}
+		}},
 		{"hex", "", []string{"blocked/"}, func(r, host string) []filterProbe {
 			b := "/hex/" + r + "/"
 			return []filterProbe{get(b + "packages/blocked"), get(b + "tarballs/blocked-1.0.0.tar")}
