@@ -152,6 +152,7 @@ nav:
       - Pub: formats/pub.md
       - Swift: formats/swift.md
       - CRAN: formats/cran.md
+      - Hex: formats/hex.md
       - Hugging Face: formats/huggingface.md
       - Git LFS: formats/gitlfs.md
       - Ansible Galaxy: formats/ansible.md

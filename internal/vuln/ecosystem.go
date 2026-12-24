@@ -74,9 +74,8 @@ type PURLType struct {
 
 var (
 	purlMu sync.RWMutex
-	// purlTypes holds the registered types. Hex has no format; its package URLs come from SBOMs and generic
-	// repositories.
-	purlTypes = map[string]PURLType{"hex": {Type: "hex", Ecosystem: "Hex"}}
+	// purlTypes holds the registered types.
+	purlTypes = map[string]PURLType{}
 )
 
 // RegisterPURLType adds a package URL type. It panics on duplicates, which are programming errors.
@@ -253,11 +252,8 @@ func (o VersionOrder) IsPrerelease(version string) bool {
 
 var (
 	ecoMu sync.RWMutex
-	// ecosystems holds the registered ecosystems by name. Hex has no format; its package URLs come from SBOMs and
-	// generic repositories.
-	ecosystems = map[string]Ecosystem{
-		"Hex": {Name: "Hex", Compare: SemVer, Prerelease: SemVerPrerelease, Feed: true, FeedPriority: 130},
-	}
+	// ecosystems holds the registered ecosystems by name.
+	ecosystems = map[string]Ecosystem{}
 	// versionOrders holds the version orders of package URL types the gate cannot place, by type.
 	versionOrders = map[string]VersionOrder{}
 )

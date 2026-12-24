@@ -64,7 +64,7 @@ describes its own upload plan to the portal (`GET /api/v1/formats/{name}`):
 
 The other formats are published with their own client, because a correct package needs metadata the client sends
 with the file: npm (`npm publish`), docker (`docker push`), pypi (`twine upload`), nuget (`dotnet nuget push`),
-cargo, go, terraform, conan, pub, swift, vagrant, huggingface, ansible, gitlfs and cocoapods. Their Upload tab says
+cargo, go, terraform, conan, pub, swift, vagrant, huggingface, hex, ansible, gitlfs and cocoapods. Their Upload tab says
 which tool to use and links to Set me up.
 
 The Theme button in the menu switches between the system setting, light and dark; the choice is kept in the browser.

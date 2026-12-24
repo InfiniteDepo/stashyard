@@ -421,6 +421,8 @@ type Response struct {
 	Size int64
 	// Link is the Link header (registries page tag lists with it).
 	Link string
+	// Header holds all the response's headers, for those only one format reads (Hex's x-hex-freshness).
+	Header http.Header
 }
 
 func responseOf(resp *http.Response) Response {
@@ -431,6 +433,7 @@ func responseOf(resp *http.Response) Response {
 		Digest:       resp.Header.Get("Docker-Content-Digest"),
 		Size:         resp.ContentLength,
 		Link:         resp.Header.Get("Link"),
+		Header:       resp.Header.Clone(),
 	}
 }
 

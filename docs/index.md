@@ -1,6 +1,6 @@
 ---
 title: "Stashyard: free artifact repository, Artifactory alternative"
-description: "Stashyard is a free, Apache-2.0, self-hosted artifact repository: a Docker, npm, Maven and PyPI proxy and private registry for 25 formats, with HA and SSO free."
+description: "Stashyard is a free, Apache-2.0, self-hosted artifact repository: a Docker, npm, Maven and PyPI proxy and private registry for 26 formats, with HA and SSO free."
 ---
 # Stashyard: free open source artifact repository (Artifactory and Nexus alternative)
 
@@ -43,7 +43,7 @@ Sonatype Nexus Repository.
 
 ## What it does
 
-- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 25 formats.
+- Remote (caching proxy), local (hosted) and virtual (aggregated) repositories for 26 formats.
 - A [vulnerability gate](vulnerabilities.md) on OSV advisories and Trivy, with block or report policies,
   exceptions, reports and SBOMs.
 - Local, OIDC, SAML, GitHub and LDAP sign-in, SCIM provisioning, groups, permission targets, self-service expiring

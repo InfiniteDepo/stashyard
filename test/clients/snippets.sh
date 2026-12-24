@@ -19,7 +19,7 @@
 set -eu
 
 BLOCKS="npm pip uv maven go gem helm docker curl nuget cargo composer conda apk apt rpm conan huggingface ansible
-vagrant gitlfs cran swift pub cocoapods terraform"
+vagrant gitlfs cran swift pub hex cocoapods terraform"
 for b in "$@"; do
 	case " $(echo $BLOCKS) " in *" $b "*) ;; *) echo "unknown block $b; one of: $(echo $BLOCKS)" >&2; exit 2 ;; esac
 done
@@ -45,6 +45,7 @@ DEBIAN=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfef
 ROCKY=rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
 R=r-base:4.6.2@sha256:5e9d21c92dc45630f439aa9931212387d0852227bcfbd1615b10286c4552d12d
 DART=dart:3.14@sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222
+ELIXIR=elixir:1.18@sha256:655f4e816c97653eba05f9f87b66c004ea55819854d4924c86bfc5236199cb5e
 SWIFT=swift:6.4@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7
 TERRAFORM=hashicorp/terraform:1.17@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
 NGINX=nginx:1-alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb
@@ -112,7 +113,7 @@ want gem && {
 want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
 want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
 want curl && fresh generic
-LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub cocoapods terraform"
+LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex cocoapods terraform"
 for f in $LOCAL; do want "$f" && fresh "$f"; done
 
 # The upstreams' packages, uploaded as the bootstrap admin unless an earlier run did.
@@ -875,6 +876,42 @@ printf "%s\n" "name: app" "publish_to: none" "environment:" "  sdk: ^3.0.0" "dep
 echo "import \"package:snippet_hello/snippet_hello.dart\"; void main() => print(hello);" > bin/app.dart
 snippet pub-get >/tmp/get.log 2>&1 || { cat /tmp/get.log; fail "dart pub get"; }
 [ "$(dart run bin/app.dart)" = "hello from stashyard" ] || fail "the app does not work"
+'
+}
+
+want hex && {
+	echo "== Hex: the key, the repository, publish, mix deps.get, rebar3"
+	put hex-key snip-hex 'Fetch the repository'
+	put hex-add snip-hex 'Add the repository to mix'
+	put hex-dep snip-hex 'Depend on a package' 's/my_package/snippet_hello/; s/~> 1.0/1.0.0/'
+	putf hex-rebar snip-hex 'Add the repository to rebar3'
+	putf hex-publish snip-hex 'Publish a package with mix'
+	# mix installs Hex itself from builds.hex.pm.
+	client "$ELIXIR" -e MIX_HOME=/tmp/mix -e HEX_HOME=/tmp/hex -- '
+mix local.hex --force >/dev/null
+cd /tmp && snippet hex-key && snippet hex-add >/dev/null
+# project <dir> <name> <deps>: a mix project.
+project() {
+	mkdir -p "$1/lib" && cd "$1"
+	printf "%s\n" "defmodule :$2_mix_project do" "  use Mix.Project" \
+		"  def project, do: [app: :$2, version: \"1.0.0\", deps: [$3]," \
+		"    description: \"A package published by the Stashyard snippet tests.\"," \
+		"    package: [licenses: [\"Apache-2.0\"], links: %{}]]" "end" > mix.exs
+	echo "defmodule SnippetHello do def hello, do: \"hello from stashyard\" end" > "lib/$2.ex"
+}
+project /tmp/snippet_hello snippet_hello ""
+snippet hex-publish >/tmp/publish.log 2>&1 || { cat /tmp/publish.log; fail "mix hex.publish"; }
+project /tmp/app app "$(cat /s/hex-dep)"
+mix deps.get >/tmp/get.log 2>&1 || { cat /tmp/get.log; fail "mix deps.get"; }
+[ "$(mix run -e "IO.puts SnippetHello.hello()" 2>/dev/null | tail -1)" = "hello from stashyard" ] || fail "the app does not work"
+mkdir -p ~/.config/rebar3 /tmp/rebar/src && cd /tmp/rebar
+key=$(sed "s/\$/\\\\n/" /tmp/snip-hex.pem | tr -d "\n")
+sed "s|-----BEGIN PUBLIC KEY-----\\\\n...\\\\n-----END PUBLIC KEY-----\\\\n|$key|" /s/hex-rebar > ~/.config/rebar3/rebar.config
+grep -q "MII" ~/.config/rebar3/rebar.config || fail "the key is not in the rebar3 config"
+echo "{deps, [{snippet_hello, \"1.0.0\"}]}." > rebar.config
+echo "{application, rapp, [{vsn, \"0.1.0\"}, {applications, [kernel, stdlib]}]}." > src/rapp.app.src
+rebar3 get-deps >/tmp/rebar.log 2>&1 || { cat /tmp/rebar.log; fail "rebar3 get-deps"; }
+[ -f _build/default/lib/snippet_hello/mix.exs ] || fail "rebar3 did not fetch snippet_hello"
 '
 }
 

@@ -83,7 +83,7 @@ func formatsB(t *testing.T) map[string]formatPkgs {
 	ctors := map[string]func() *format{
 		"apt": aptFormat, "apk": apkFormat, "rpm": rpmFormat, "terraform": terraformFormat, "conan": conanFormat,
 		"cocoapods": cocoapodsFormat, "swift": swiftFormat, "huggingface": huggingfaceFormat, "gitlfs": gitlfsFormat,
-		"ansible": ansibleFormat, "vagrant": vagrantFormat,
+		"ansible": ansibleFormat, "vagrant": vagrantFormat, "hex": hexFormat,
 	}
 	out := map[string]formatPkgs{}
 	for name, ctor := range ctors {
@@ -1414,6 +1414,67 @@ sums /tmp/dl/box.box`)
 	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		rel := "/api/v2/vagrant/" + p.Name
 		return "/vagrant/" + repo + rel, rel
+	}
+	return f
+}
+
+// Hex: packages from hex.pm, installed with mix. A remote serves hex.pm's signed registry as it is, so mix uses it as
+// HEX_MIRROR with hex.pm's key; the virtual repository signs its own registry, so mix adds it with its key.
+
+const hexpm = "https://repo.hex.pm"
+
+func hexFormat() *format {
+	rs := &repos{}
+	f := &format{name: "hex", cut: []string{"repo.hex.pm"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"` + hexpm + `"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "hex-remote-"+run, "hex", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "hex-"+run, "hex") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		// Hex itself comes from builds.hex.pm when the image is built, not through the server.
+		image := clientImage(t, "stashyard-live-hex:1.18", "FROM elixir:1.18@sha256:655f4e816c97653eba05f9f87b66c004ea55819854d4924c86bfc5236199cb5e\nRUN mix local.hex --force\n")
+		virtual := ""
+		if repo == rs.virtual {
+			virtual = repo
+		}
+		out := docker(t, "run", "--rm", "--network", "host", "-e", "URL="+lb+"/hex/"+repo, "-e", "VIRTUAL="+virtual,
+			"-e", "NAME="+p.Name, "-e", "VERSION="+p.Version, image, "sh", "-euc", sums+`
+export HEX_HOME=/tmp/hex
+dep="{:$NAME, \"== $VERSION\"}" dir=hexpm
+if [ -n "$VIRTUAL" ]; then
+	curl -fsS -o /tmp/key.pem "$URL/public_key"
+	mix hex.repo add "$VIRTUAL" "$URL" --public-key /tmp/key.pem
+	dep="{:$NAME, \"== $VERSION\", repo: \"$VIRTUAL\"}" dir=$VIRTUAL
+else
+	export HEX_MIRROR="$URL"
+fi
+mkdir -p /tmp/app && cd /tmp/app
+printf '%s\n' "defmodule App.MixProject do" "  use Mix.Project" "  def project, do: [app: :app, version: \"0.1.0\", deps: [$dep]]" "end" > mix.exs
+mix deps.get >/tmp/get.log 2>&1 || { cat /tmp/get.log >&2; exit 1; }
+sums "$HEX_HOME/packages/$dir/$NAME-$VERSION.tar"`)
+		return parseFiles(t, out)
+	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		// The API's checksum is the outer checksum: the SHA-256 of the tarball, as the signed registry gives it.
+		var v struct {
+			Checksum string `json:"checksum"`
+		}
+		upstreamJSON(t, "https://hex.pm/api/packages/"+p.Name+"/releases/"+p.Version, nil, &v)
+		if v.Checksum == "" {
+			t.Fatalf("%s %s: no checksum on hex.pm", p.Name, p.Version)
+		}
+		return v.Checksum
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		rel := "/tarballs/" + p.Name + "-" + p.Version + ".tar"
+		return "/hex/" + repo + rel, rel
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		rel := "/packages/" + p.Name
+		return "/hex/" + repo + rel, rel
 	}
 	return f
 }

@@ -6,7 +6,7 @@ description: "Stashyard compared with JFrog Artifactory: formats, high availabil
 # Stashyard vs JFrog Artifactory
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository with local, remote and virtual
-repositories, as Artifactory has. It covers 25 formats and puts high availability, SSO, SCIM, replication and
+repositories, as Artifactory has. It covers 26 formats and puts high availability, SSO, SCIM, replication and
 vulnerability blocking in its one open source build, which Artifactory sells in its paid tiers. This page compares
 the two honestly, with sources, and describes a migration path.
 
