@@ -282,7 +282,16 @@ func TestHexRepository(t *testing.T) {
 			t.Errorf("remote %s = %q", p, got)
 		}
 	}
+	// Clients fetch key lists without credentials (hex_core sends no repository key with them); the remote serves
+	// them to anyone, and fetches them without its own credentials.
+	for _, p := range []string{"/keys/signing", "/keys/intermediate"} {
+		if got := mustDo(t, 200, "GET", u+"/hex/hex-remote"+p, "", nil).body; string(got) != "key list "+p {
+			t.Errorf("remote %s without credentials = %q", p, got)
+		}
+	}
+	mustDo(t, 401, "GET", u+"/hex/hex-remote/versions", "", nil)
 	mustDo(t, 404, "GET", u+"/hex/hex-local/keys/signing", "", jsonHdr)
+	mustDo(t, 404, "GET", u+"/hex/hex-local/keys/signing", "", nil)
 	for range 2 {
 		if got := mustDo(t, 200, "GET", base+"/tarballs/jason-1.4.0.tar", "", jsonHdr).body; !bytes.Equal(got, jason) {
 			t.Error("the remote tarball differs")

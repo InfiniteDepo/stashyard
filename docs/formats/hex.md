@@ -80,7 +80,10 @@ mix deps.get
 
 or, in mix only, `mix hex.repo set hexpm --url https://registry.example.org/hex/hexpm-remote --auth-key $API_KEY`.
 For rebar3, set `repo_url` of the `hexpm` repository, or `HEX_CDN`. A remote also serves the upstream's key lists
-(`/keys/intermediate`, `/keys/signing`) and its `x-hex-freshness` header, which Hex 2.8 and later check.
+(`/keys/intermediate`, `/keys/signing`) and its `x-hex-freshness` header, which Hex 2.8 and later check. Clients
+fetch the key lists without credentials, so a remote serves them to anyone, without a read permission. They hold only
+public keys, signed with the upstream's root keys, which the client checks; the remote fetches them from the upstream
+without its credentials.
 
 Dependencies that a package declares from the `hexpm` repository are resolved by the client against `hexpm`, which
 is hex.pm or `HEX_MIRROR`, not the virtual repository. Set `HEX_MIRROR` to the remote too, so those come through

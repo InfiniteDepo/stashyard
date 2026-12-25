@@ -406,12 +406,11 @@ func serveRemote(w http.ResponseWriter, r *http.Request, d *doc) {
 }
 
 // keyList serves a remote's upstream key list (keys/intermediate or keys/signing), which clients that hold the
-// upstream's root keys (mix, for hex.pm) fetch from a mirror. Other repositories have none.
+// upstream's root keys (mix, for hex.pm) fetch from a mirror. Other repositories have none. Clients send no
+// credentials with it (hex_core fetches key lists without the repository key), so it needs no read permission: a
+// key list holds only public keys, signed with the upstream's root keys, which the client checks, and it is fetched
+// from the upstream without the remote's credentials.
 func (h *handler) keyList(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name string) {
-	if err := h.svc.Auth.Authorize(r, rp, "", auth.Read); err != nil {
-		h.fail(w, r, err)
-		return
-	}
 	if rp.Kind != repo.Remote {
 		h.fail(w, r, fmt.Errorf("%w: only a remote repository passes its upstream's key lists through", artifact.ErrNotFound))
 		return

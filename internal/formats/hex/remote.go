@@ -63,7 +63,9 @@ const (
 	// docKey is the upstream's public key (PEM).
 	docKey
 	// docKeyList is one of the key lists (keys/intermediate, keys/signing) clients with root keys check the
-	// registry's signing keys against; they verify it themselves.
+	// registry's signing keys against; they verify it themselves. Clients fetch key lists without credentials
+	// (hex_core sends no repository key with them), so they are fetched from the upstream without the remote's
+	// credentials too, and served to anyone.
 	docKeyList
 )
 
@@ -154,6 +156,9 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 	up, err := h.upstream(rp)
 	if err != nil {
 		return nil, err
+	}
+	if kind == docKeyList {
+		up.Username, up.Password = "", "" // served to anyone: nothing the remote's credentials give access to
 	}
 	done := func(ctx context.Context, conn db.Conn) (bool, error) {
 		a, err := h.svc.Artifacts.With(conn).Get(ctx, rp.ID, p)
