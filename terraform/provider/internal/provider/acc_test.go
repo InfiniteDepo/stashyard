@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -1093,6 +1094,9 @@ data "stashyard_formats" "f" {
 			{ResourceName: "stashyard_setting.builds", ImportState: true, ImportStateId: "buildRetention", ImportStateVerify: true,
 				// Read back as the server writes it (1d); the configured form means the same.
 				ImportStateVerifyIgnore: []string{"build_retention.schedule.every"}},
+			// Refused at plan time, as the server would refuse it at apply.
+			{Config: cfg("365d", `[{ builds = ["nightly-*"], action = "keep", older_than = "30d" }]`),
+				ExpectError: regexp.MustCompile("Keep rule with criteria")},
 			{Config: cfg("365d", fewer), Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.#", "1"),
 				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.0.delete_artifacts", "true"),

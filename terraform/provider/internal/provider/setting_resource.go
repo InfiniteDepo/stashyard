@@ -128,6 +128,9 @@ func (r *settingResource) ValidateConfig(ctx context.Context, req resource.Valid
 			return
 		}
 	}
+	if m.BuildRetention != nil {
+		resp.Diagnostics.Append(m.BuildRetention.validate()...)
+	}
 }
 
 func (m *settingModel) value(ctx context.Context, diags *diag.Diagnostics) any {

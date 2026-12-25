@@ -121,6 +121,16 @@ provider_installation {
   guards against it).
 - Values the server writes differently but that mean the same, such as `10m` and `10m0s` or `30d` and `720h0m0s`,
   are no change.
+- An import has no configuration to compare with, so it reads values back as the server writes them: durations in
+  the server's spelling (`build_retention` periods such as `1d` for `24h`, `720h0m0s` for `30d` elsewhere), and an
+  empty `repositories`, `paths` or `builds` as unset. Where the configuration spells such a value differently or sets
+  `= []`, the first plan after the import shows an update that changes nothing on the server; after it, plans are
+  empty.
+- The plan refuses what the server would refuse at apply, where the values are known: a permission target with
+  neither `repositories` nor `builds`, `paths` without `repositories`, a grant without exactly one of `user`,
+  `group` and `everyone`, a build retention `keep` rule with criteria, exclusions or `delete_artifacts`, and a
+  delete rule with neither `older_than` nor `keep_latest`. A grant with `everyone = true` that includes `deploy`,
+  `delete` or `manage` plans with a warning, so that a grant to every signed-in user is not added by accident.
 - Requests answered with 429 are retried, honouring `Retry-After` (`max_retries`); 503 is retried for everything
   but creates, which may have been saved before the answer. Errors carry the server's
   request ID, which finds the details in the server log.

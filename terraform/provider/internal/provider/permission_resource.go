@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/apimodel"
 	"github.com/infinitedepo/stashyard/terraform/provider/internal/client"
@@ -117,29 +118,40 @@ func (r *permissionResource) ValidateConfig(ctx context.Context, req resource.Va
 }
 
 // validate checks what the server would refuse, where the configuration is known: a target covers some repository
-// or build, paths need repositories, and each grant has exactly one subject.
+// or build, paths need repositories, and each grant has exactly one subject. It warns about broad grants to
+// everyone.
 func (m *permissionModel) validate(ctx context.Context) diag.Diagnostics {
 	var diags diag.Diagnostics
-	empty := func(s types.Set) bool { return s.IsNull() || (!s.IsUnknown() && len(s.Elements()) == 0) }
-	if empty(m.Repositories) && empty(m.Builds) {
+	// none: known to hold no pattern (null or an empty set).
+	none := func(s types.Set) bool { return s.IsNull() || (!s.IsUnknown() && len(s.Elements()) == 0) }
+	some := func(s types.Set) bool { return !s.IsNull() && !s.IsUnknown() && len(s.Elements()) > 0 }
+	if none(m.Repositories) && none(m.Builds) {
 		diags.AddAttributeError(path.Root("repositories"), "Nothing to grant on",
 			"A permission target needs at least one repository or build name or pattern: set repositories, builds or both.")
 	}
-	if empty(m.Repositories) && !empty(m.Paths) && !m.Repositories.IsUnknown() {
+	if none(m.Repositories) && some(m.Paths) {
 		diags.AddAttributeError(path.Root("paths"), "Paths without repositories",
 			"paths limit a target's repositories; set repositories as well, or remove paths.")
 	}
 	if m.Grants.IsNull() || m.Grants.IsUnknown() {
 		return diags
 	}
-	var gs []grantModel
-	diags.Append(m.Grants.ElementsAs(ctx, &gs, false)...)
-	for _, g := range gs {
+	subjectErr := false
+	for _, e := range m.Grants.Elements() {
+		obj, ok := e.(types.Object)
+		if !ok || obj.IsNull() || obj.IsUnknown() {
+			continue // known at apply
+		}
+		var g grantModel
+		if d := obj.As(ctx, &g, basetypes.ObjectAsOptions{}); d.HasError() {
+			diags.Append(d...)
+			continue
+		}
 		set, unknown := 0, false
-		for _, v := range []attr.Value{g.User, g.Group} {
+		for _, v := range []types.String{g.User, g.Group} {
 			if v.IsUnknown() {
 				unknown = true
-			} else if !v.IsNull() && v.(types.String).ValueString() != "" {
+			} else if v.ValueString() != "" {
 				set++
 			}
 		}
@@ -148,13 +160,38 @@ func (m *permissionModel) validate(ctx context.Context) diag.Diagnostics {
 		} else if g.Everyone.ValueBool() {
 			set++
 		}
-		if set > 1 || (set == 0 && !unknown) {
+		if !subjectErr && (set > 1 || (set == 0 && !unknown)) {
 			diags.AddAttributeError(path.Root("grants"), "Grant subject",
 				"Each grant names exactly one user or group, or sets everyone = true.")
-			break
+			subjectErr = true
+		}
+		if g.Everyone.ValueBool() {
+			if broad := broadActions(g.Actions); len(broad) > 0 {
+				diags.AddAttributeWarning(path.Root("grants"), "Broad grant to everyone",
+					"A grant with everyone = true gives every signed-in user "+strings.Join(broad, ", ")+
+						" on this target's repositories and build names. Check that this is intended; a group grant "+
+						"is usually narrower.")
+			}
 		}
 	}
 	return diags
+}
+
+// broadActions returns the known actions of a grant that change or remove content: manage, delete and deploy.
+func broadActions(actions types.Set) []string {
+	if actions.IsNull() || actions.IsUnknown() {
+		return nil
+	}
+	var out []string
+	for _, a := range []string{"manage", "delete", "deploy"} {
+		for _, e := range actions.Elements() {
+			if e.Equal(types.StringValue(a)) {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	return out
 }
 
 func (m *permissionModel) toAPI(ctx context.Context, diags *diag.Diagnostics) *apimodel.PermissionTarget {

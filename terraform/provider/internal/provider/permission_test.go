@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -271,4 +272,126 @@ func TestSettingBlockPerKey(t *testing.T) {
 func hasKey(m fieldTree, k string) bool {
 	_, ok := m[k]
 	return ok
+}
+
+// Values known only at apply (from another resource) never fail the plan: unknown paths or repositories, and an
+// unknown grant or set of grants.
+func TestPermissionValidateUnknown(t *testing.T) {
+	ctx := context.Background()
+	objType := types.ObjectType{AttrTypes: grantAttrTypes}
+	known := grants(t, grant("alice", "", types.BoolNull(), "read"))
+	withUnknown := types.SetValueMust(objType, append(known.Elements(), types.ObjectUnknown(grantAttrTypes)))
+	for _, tc := range []struct {
+		name                      string
+		repositories, paths, bset types.Set
+		grants                    types.Set
+	}{
+		{name: "paths unknown, builds only", repositories: types.SetNull(types.StringType),
+			paths: types.SetUnknown(types.StringType), bset: setOf([]string{"app-*"}), grants: known},
+		{name: "repositories unknown", repositories: types.SetUnknown(types.StringType),
+			paths: setOf([]string{"a/**"}), bset: types.SetNull(types.StringType), grants: known},
+		{name: "grants unknown", repositories: setOf([]string{"npm-*"}), paths: types.SetNull(types.StringType),
+			bset: types.SetNull(types.StringType), grants: types.SetUnknown(objType)},
+		{name: "one grant unknown", repositories: setOf([]string{"npm-*"}), paths: types.SetNull(types.StringType),
+			bset: types.SetNull(types.StringType), grants: withUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := permissionModel{Name: types.StringValue("p"), Repositories: tc.repositories, Paths: tc.paths,
+				Builds: tc.bset, Grants: tc.grants}
+			if d := m.validate(ctx); d.HasError() || d.WarningsCount() > 0 {
+				t.Errorf("%v", d)
+			}
+		})
+	}
+	// A known invalid grant next to an unknown one is still refused.
+	bad := types.SetValueMust(objType, []attr.Value{types.ObjectUnknown(grantAttrTypes),
+		grants(t, grant("alice", "", types.BoolValue(true), "read")).Elements()[0]})
+	m := permissionModel{Name: types.StringValue("p"), Repositories: setOf([]string{"npm-*"}),
+		Paths: types.SetNull(types.StringType), Builds: types.SetNull(types.StringType), Grants: bad}
+	if d := m.validate(ctx); !d.HasError() {
+		t.Error("user and everyone in one grant accepted")
+	}
+}
+
+// A grant to everyone that may change or remove content plans with a warning, not an error; read alone, or the
+// same actions to a group, plans without one.
+func TestPermissionBroadEveryoneWarns(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		grant grantModel
+		want  string
+	}{
+		{grant("", "", types.BoolValue(true), "read"), ""},
+		{grant("", "", types.BoolValue(true), "read", "annotate"), ""},
+		{grant("", "", types.BoolValue(true), "read", "deploy"), "deploy"},
+		{grant("", "", types.BoolValue(true), "manage"), "manage"},
+		{grant("", "", types.BoolValue(true), "delete", "deploy"), "delete, deploy"},
+		{grant("", "devs", types.BoolNull(), "manage"), ""},
+	} {
+		m := permissionModel{Name: types.StringValue("p"), Repositories: types.SetNull(types.StringType),
+			Paths: types.SetNull(types.StringType), Builds: setOf([]string{"**"}), Grants: grants(t, tc.grant)}
+		d := m.validate(ctx)
+		if d.HasError() {
+			t.Fatalf("%v", d)
+		}
+		var got string
+		for _, w := range d.Warnings() {
+			got += w.Detail()
+		}
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("actions %v: warning %q, want %q", tc.grant.Actions, got, tc.want)
+		}
+	}
+}
+
+func TestBuildRetentionValidate(t *testing.T) {
+	rule := func(action string, olderThan string, keep types.Int64) buildRetentionRuleModel {
+		r := buildRetentionRuleModel{Name: types.StringNull(), Builds: listOf([]string{"app-*"}), Action: types.StringNull(),
+			OlderThan: types.StringNull(), KeepLatest: keep, DeleteArtifacts: types.BoolNull()}
+		if action != "" {
+			r.Action = types.StringValue(action)
+		}
+		if olderThan != "" {
+			r.OlderThan = types.StringValue(olderThan)
+		}
+		return r
+	}
+	none := types.Int64Null()
+	keepExclude := rule("keep", "", none)
+	keepExclude.Exclude = &buildRetentionExcludeModel{PromotionStatus: types.ListNull(types.StringType),
+		Properties: types.MapNull(types.StringType), Open: types.BoolValue(false)}
+	keepDelete := rule("keep", "", none)
+	keepDelete.DeleteArtifacts = types.BoolValue(true)
+	olderUnknown := rule("", "", none)
+	olderUnknown.OlderThan = types.StringUnknown()
+	for _, tc := range []struct {
+		name    string
+		rule    buildRetentionRuleModel
+		wantErr string
+	}{
+		{"keep", rule("keep", "", none), ""},
+		{"delete by age", rule("delete", "30d", none), ""},
+		{"default action by count", rule("", "", types.Int64Value(5)), ""},
+		{"action unknown", func() buildRetentionRuleModel { r := rule("", "", none); r.Action = types.StringUnknown(); return r }(), ""},
+		{"older_than unknown", olderUnknown, ""},
+		{"keep_latest unknown", rule("", "", types.Int64Unknown()), ""},
+		{"keep with older_than", rule("keep", "30d", none), "Keep rule with criteria"},
+		{"keep with keep_latest", rule("keep", "", types.Int64Value(3)), "Keep rule with criteria"},
+		{"keep with exclude", keepExclude, "Keep rule with criteria"},
+		{"keep with delete_artifacts", keepDelete, "Keep rule with criteria"},
+		{"delete without criteria", rule("delete", "", none), "Delete rule without criteria"},
+		{"default without criteria", rule("", "", types.Int64Value(0)), "Delete rule without criteria"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := buildRetentionModel{Rules: []buildRetentionRuleModel{rule("keep", "", none), tc.rule}}
+			d := b.validate()
+			var got string
+			for _, e := range d.Errors() {
+				got += e.Summary()
+			}
+			if (tc.wantErr == "") != (got == "") || !strings.Contains(got, tc.wantErr) {
+				t.Errorf("errors %q, want %q", got, tc.wantErr)
+			}
+		})
+	}
 }

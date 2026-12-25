@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -80,6 +81,32 @@ func buildRetentionAttribute() schema.SingleNestedAttribute {
 			},
 		},
 	}
+}
+
+// validate checks the rules the server refuses, where the configuration is known (internal/repo/buildretention.go,
+// Validate): a keep rule takes no criteria, exclusions or delete_artifacts, and a delete rule needs older_than or
+// keep_latest, so that no rule deletes every build of a name.
+func (b *buildRetentionModel) validate() diag.Diagnostics {
+	var diags diag.Diagnostics
+	for i, r := range b.Rules {
+		at := path.Root("build_retention").AtName("rules").AtListIndex(i)
+		olderThan := !r.OlderThan.IsNull() && !r.OlderThan.IsUnknown()
+		keepLatest := !r.KeepLatest.IsNull() && !r.KeepLatest.IsUnknown() && r.KeepLatest.ValueInt64() != 0
+		switch {
+		case r.Action.IsUnknown():
+		case r.Action.ValueString() == "keep":
+			if olderThan || keepLatest || r.Exclude != nil || r.DeleteArtifacts.ValueBool() {
+				diags.AddAttributeError(at, "Keep rule with criteria",
+					"A keep rule takes no older_than, keep_latest, exclude or delete_artifacts.")
+			}
+		default: // delete, the server's default
+			if r.OlderThan.IsNull() && !r.KeepLatest.IsUnknown() && !keepLatest {
+				diags.AddAttributeError(at, "Delete rule without criteria",
+					"A delete rule needs older_than or keep_latest, so that it does not delete every build of a name.")
+			}
+		}
+	}
+	return diags
 }
 
 func (b *buildRetentionModel) toAPI(ctx context.Context, diags *diag.Diagnostics) *apimodel.BuildRetention {
