@@ -16,23 +16,23 @@ import (
 )
 
 func TestParseTokenForm(t *testing.T) {
+	// Every accepted scope means the caller's own permissions; refreshable is accepted and changes nothing.
 	for _, c := range []struct {
-		form  string
-		scope string
-		life  time.Duration
-		user  string
+		form string
+		life time.Duration
+		user string
 	}{
-		{"", "member-of-groups:*", time.Hour, ""},
-		{"username=dana&scope=member-of-groups%3A*&expires_in=3600&refreshable=true", "member-of-groups:*", time.Hour, "dana"},
-		{"scope=api%3A*+member-of-groups%3A*&expires_in=60&grant_type=client_credentials", "api:* member-of-groups:*", time.Minute, ""},
-		{"scope=applied-permissions%2Fuser&refreshable=false", "applied-permissions/user", time.Hour, ""},
+		{"", time.Hour, ""},
+		{"username=dana&scope=member-of-groups%3A*&expires_in=3600&refreshable=true", time.Hour, "dana"},
+		{"scope=api%3A*+member-of-groups%3A*&expires_in=60&grant_type=client_credentials", time.Minute, ""},
+		{"scope=applied-permissions%2Fuser&refreshable=false", time.Hour, ""},
 	} {
 		v, err := url.ParseQuery(c.form)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := parseTokenForm(v)
-		if err != nil || got.scope != c.scope || got.life != c.life || got.username != c.user {
+		if err != nil || got.life != c.life || got.username != c.user {
 			t.Errorf("%q = %+v, %v", c.form, got, err)
 		}
 	}

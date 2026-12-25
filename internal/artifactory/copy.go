@@ -29,10 +29,16 @@ import (
 // format's handler, so legal holds and release and build pins keep a file where it is (the copy stays, and the
 // answer says the source was not deleted). The properties of a file go with it.
 //
-// The source must be readable, and a hidden source or target answers like a missing one. Before anything is
-// written, every file is checked for deploy on the target and, for a move, delete on the source: a request the
-// caller may not make in full changes nothing. A folder is its files, at most artifactory.folderDelete.maxFiles of
-// them, as for a folder delete.
+// The source must be readable, and a hidden source or target answers like a missing one. A file the vulnerability
+// gate blocks in the source repository is not copied or moved: its content would leave the repository that blocks
+// it, as a download would. Before anything is written, every file is checked for deploy on the target and, for a
+// move, delete on the source, so a request the caller lacks a permission for changes nothing. The other checks of a
+// deploy (overwrite rules, version policy, size, quota, the gate) are made file by file as each is copied: one that
+// fails leaves the files copied before it in place, and the answer names it. A folder is its files, at most
+// artifactory.folderDelete.maxFiles of them, as for a folder delete.
+
+// errNoKey answers a copy or move whose source or target names no repository.
+var errNoKey = httpx.Public(fmt.Errorf("%w: name a repository: /<repository>/<path>", httpx.ErrBadRequest))
 
 // errCopyFormat answers a copy or move whose source or target is not a generic or maven repository.
 var errCopyFormat = httpx.Public(fmt.Errorf("%w: copy and move are supported between generic and maven "+
@@ -87,6 +93,9 @@ func parseCopyQuery(q url.Values) (*copyOptions, error) {
 	f, err := parseFile("/" + strings.Join(segs, "/"))
 	if err != nil {
 		return nil, err
+	}
+	if f == nil { // to=//x: no repository
+		return nil, errNoKey
 	}
 	o.to = f
 	return o, nil
@@ -155,7 +164,11 @@ func (h *Handler) copyOrMove(w http.ResponseWriter, r *http.Request, rest string
 	verb := map[bool]string{false: "copy", true: "move"}[move]
 	// What only the request decides comes first: it answers the same whatever is stored.
 	src, err := parseFile("/" + rest)
-	if err == nil && src != nil && src.props != nil {
+	switch {
+	case err != nil:
+	case src == nil: // api/copy//x: no repository
+		err = errNoKey
+	case src.props != nil:
 		err = errParamsMethod
 	}
 	if err != nil {
@@ -317,6 +330,11 @@ func (h *Handler) copyOne(r *http.Request, srcRp, dstRp *repo.Repository, p copy
 	if err != nil {
 		return fail(err) // deleted meanwhile
 	}
+	if blocked, msg, err := h.gateBlocks(r, srcRp, a); err != nil {
+		return http.StatusServiceUnavailable, "vulnerability check unavailable; try again"
+	} else if blocked {
+		return http.StatusForbidden, msg
+	}
 	props, err := h.opts.Services.Artifacts.Properties(ctx, a.ID)
 	if err != nil {
 		return fail(err)
@@ -326,6 +344,9 @@ func (h *Handler) copyOne(r *http.Request, srcRp, dstRp *repo.Repository, p copy
 		return fail(err)
 	}
 	defer func() { _ = rc.Close() }()
+	// The caller is the request's principal, resolved once by the auth middleware and kept in its context, which the
+	// handler's own checks read: the headers below are only what a deploy uses besides. (Under the prefix every
+	// credential is in Authorization; a session cookie is dropped, so it never authenticates here.)
 	d := r.Clone(artifact.WithDeployProperties(ctx, props))
 	d.Method = http.MethodPut
 	d.Header = http.Header{}

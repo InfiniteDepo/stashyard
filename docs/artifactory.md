@@ -69,7 +69,8 @@ run again. For a configuration that lasts, create a key with the expiry you want
 
 `api/security/token` takes only what Stashyard can honour: `username` must be the caller's own (an admin cannot
 create a key for someone else here), `scope` may only be `member-of-groups:*`, `applied-permissions/user` or `api:*`
-(the caller's own permissions), and `expires_in` must be a number of seconds above zero. Refreshing
+(the caller's own permissions; the answer's `scope` is always `member-of-groups:*`), and `expires_in` must be a
+number of seconds above zero. `refreshable=true`, which `jf` always sends, is accepted and changes nothing. Refreshing
 (`grant_type=refresh_token`), `audience`, other fields and a body that is not a form answer `400`.
 
 `--enc-password=false` is needed with a password because Stashyard keeps no encrypted form of passwords:
@@ -543,8 +544,15 @@ or `api/move/...`. Scripts may name a folder instead, whose files are copied or 
 - **A move is a copy, then a delete** of the source through its format handler, which needs `delete` on it and
   honours legal holds and release and build pins: a file that cannot be deleted stays, and the answer says the copy
   was made but the source was not deleted.
-- **Checked first.** Before anything is written, every file is checked for `deploy` on the target and, for a move,
-  `delete` on the source: a request the caller may not make in full changes nothing (`403`).
+- **Permissions first, the rest file by file.** Before anything is written, every file is checked for `deploy` on
+  the target and, for a move, `delete` on the source, so a request the caller lacks a permission for changes nothing
+  (`403`). The other checks of a deploy (overwrite rules, version policy, size, quota, the vulnerability gate) are
+  made as each file is copied: one that fails leaves the files copied before it in place, and the answer names it
+  and says how many were copied. A copy or move of several files is not all-or-nothing.
+- **The vulnerability gate.** A file the gate blocks in its repository is not copied or moved (`403`, with the
+  findings, as a download would get): its content would otherwise leave the repository that blocks it. The same
+  holds for a checksum deploy, which does not deploy from content the gate blocks (`404`; the client then sends the
+  content).
 - **Hidden equals missing.** A source or a target the caller cannot read answers exactly like one that does not
   exist (`404`, or `401` when anonymous). A remote's cache (`<remote>-cache`) can be copied from, not moved from or
   copied into.
@@ -577,7 +585,7 @@ such resource"}]}` today.
 | Credentials | Passwords, API keys, access tokens (JWT) | Stashyard keys (`sy_...`) and passwords; JFrog keys and tokens are refused |
 | `jf c add` with a password | Encrypts it, then mints a refreshable token | Needs `--enc-password=false`; the key from `api/security/token` lasts an hour and is not refreshed, so `jf c add` must be run again |
 | `api/security/token` | Any user (for admins), scopes, audiences, refresh tokens, tokens that never expire | The caller's own key with the caller's permissions, always expiring; no refresh |
-| Copy and move | Any repository types; folders are items; layout translation | Between `generic` and `maven` repositories, file by file through the deploy checks; at most `artifactory.folderDelete.maxFiles` files; no layouts |
+| Copy and move | Any repository types; folders are items; layout translation | Between `generic` and `maven` repositories, file by file through the deploy checks (not all-or-nothing beyond permissions); never a file the vulnerability gate blocks; at most `artifactory.folderDelete.maxFiles` files; no layouts |
 | Errors | `{"errors":[{"status","message"}]}` | The same shape, under `/artifactory/` only; `/api/v1` keeps its own |
 | Hidden repositories | `403` or `404`, depending on the call | Always the same as missing: `404`, or `401` when anonymous |
 | Repository create, update, delete | REST API | Not here: use [config as code](config-as-code.md), `/api/v1` or the [Terraform provider](terraform-provider.md) |
@@ -586,7 +594,7 @@ such resource"}]}` today.
 | Multipart upload, archive explode | Yes | No; a single `PUT` already streams |
 | Downloads of formats other than `generic` and `maven` | Fetched from a remote's upstream | Cache-only: fetch through `/<format>/<repo>/` first |
 | Deploy and delete | Any repository type | `generic` and `maven` only; other formats use their clients |
-| Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read; it is a server-side copy through the deploy checks, not a link |
+| Checksum deploy | By SHA-1, SHA-256 or MD5 | By SHA-256 only, and only of content the caller can read and the vulnerability gate does not block; it is a server-side copy through the deploy checks, not a link |
 | Matrix properties | Several values per key; also filters on `GET` | One value per key, on `PUT` only; a repeated key keeps its last value |
 | Folder delete | Any size; deletes the folder too | At most `artifactory.folderDelete.maxFiles` files; folders are only paths, so nothing else remains |
 | AQL | Every domain; admins any query | `items` only, for every caller: the subset under [AQL](#aql), bounded by `artifactory.aql` |

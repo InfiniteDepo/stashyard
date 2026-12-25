@@ -3,6 +3,8 @@
 package artifactory
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
@@ -33,6 +35,8 @@ func TestParseCopyQuery(t *testing.T) {
 	for _, query := range []string{
 		"", "to=", "to=/", "dry=1", "to=/libs/a&dry=2", "to=/libs/a&failFast=yes", "to=/libs/a&suppressLayouts=x",
 		"to=/libs/a&to=/libs/b", "to=/libs/a&atomic=1", "to=/libs/../a", "to=/libs/a//b", "to=/libs/a%5Cb",
+		// No repository: a leading '/' too many.
+		"to=//x", "to=//", "to=///", "to=//libs/a",
 	} {
 		q, _ := url.ParseQuery(query)
 		if _, err := parseCopyQuery(q); httpx.Status(err) != 400 {
@@ -86,6 +90,20 @@ func TestSearchLimited(t *testing.T) {
 	} {
 		if searchLimited(p) != want {
 			t.Errorf("%s = %v", p, !want)
+		}
+	}
+}
+
+// TestCopyNoSourceKey: a source path naming no repository answers 400 before anything else is looked at.
+func TestCopyNoSourceKey(t *testing.T) {
+	h := New(Options{})
+	for _, rest := range []string{"/x", "/", "//a"} {
+		for _, move := range []bool{false, true} {
+			rec := httptest.NewRecorder()
+			h.copyOrMove(rec, httptest.NewRequest(http.MethodPost, "/artifactory/api/copy/?to=/libs/a", nil), rest, move)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%q (move %v) = %d %s", rest, move, rec.Code, rec.Body)
+			}
 		}
 	}
 }

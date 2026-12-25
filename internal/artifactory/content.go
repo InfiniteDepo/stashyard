@@ -23,6 +23,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/format"
 	"github.com/infinitedepo/stashyard/internal/httpx"
 	"github.com/infinitedepo/stashyard/internal/repo"
+	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
 // Files: GET, HEAD, PUT and DELETE of /artifactory/<key>/<path> (ADR 0020, rollout step 3).
@@ -539,7 +540,7 @@ func (h *Handler) readableByDigest(r *http.Request, principal *auth.Principal, d
 	if err != nil {
 		return nil, err
 	}
-	return h.firstReadable(r.Context(), principal, digest, readable, ids)
+	return h.firstReadable(r, principal, digest, readable, ids)
 }
 
 // readableStores returns the repositories that store files (not virtual ones) the caller may read, in full or in
@@ -567,10 +568,13 @@ func (h *Handler) readableStores(ctx context.Context, principal *auth.Principal)
 	return readable, ids, nil
 }
 
-// firstReadable returns a file with the content digest that the caller may read, among the repositories of
-// readableStores, or errChecksumUnknown.
-func (h *Handler) firstReadable(ctx context.Context, principal *auth.Principal, digest string,
+// firstReadable returns a file with the content digest that the caller may read, and that the vulnerability gate
+// lets leave its repository, among the repositories of readableStores, or errChecksumUnknown. A file the gate blocks
+// (or cannot check) is passed over as one the caller may not read: a checksum deploy must not store, where the gate
+// may be laxer, content the caller could not download; the client then sends the content.
+func (h *Handler) firstReadable(r *http.Request, principal *auth.Principal, digest string,
 	readable map[int64]*repo.Repository, ids []int64) (*artifact.Artifact, error) {
+	ctx := r.Context()
 	files, err := h.byDigest(ctx, digest, ids, maxDigestCandidates)
 	if err != nil {
 		return nil, err
@@ -584,11 +588,32 @@ func (h *Handler) firstReadable(ctx context.Context, principal *auth.Principal, 
 		if err != nil {
 			return nil, err
 		}
-		if ok && !format.Hidden(rp.Format, a.Path) {
+		if !ok || format.Hidden(rp.Format, a.Path) {
+			continue
+		}
+		if blocked, _, err := h.gateBlocks(r, rp, a); err == nil && !blocked {
 			return a, nil
 		}
 	}
 	return nil, errChecksumUnknown
+}
+
+// gateBlocks reports whether the vulnerability gate keeps a's content in rp from leaving it, with the message a
+// download would get, as format.ServeArtifact decides for a download (the decision is recorded the same way). A
+// check that cannot be made is an error, which callers treat as blocked.
+func (h *Handler) gateBlocks(r *http.Request, rp *repo.Repository, a *artifact.Artifact) (bool, string, error) {
+	if h.opts.Services == nil || h.opts.Services.Gate == nil { // no gate (tests)
+		return false, "", nil
+	}
+	g := h.opts.Services.Gate
+	d, err := g.Check(r.Context(), rp, a)
+	if err != nil {
+		h.opts.Log.Error("vulnerability check failed; refusing to copy the content", "repository", rp.Name, "path", a.Path, "err", err)
+		vuln.CheckFailed(rp)
+		return true, "", err
+	}
+	msg, blocked := g.Verdict(r, rp, a.Path, a.Digest, d)
+	return blocked, msg, nil
 }
 
 // remove deletes a file through the format's handler, or the files under a folder, each through the handler.

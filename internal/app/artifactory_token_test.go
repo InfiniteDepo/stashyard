@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -89,6 +90,19 @@ func TestArtifactoryToken(t *testing.T) {
 	}
 	// The same through X-JFrog-Art-Api, as an Artifactory API key would be sent.
 	mint(map[string]string{"X-JFrog-Art-Api": short.Secret}, cli)
+	// One created with a key limited to some repositories is limited to them too: files-q, where dana may deploy,
+	// does not exist for it.
+	var limited struct{ Secret string }
+	mustDo(t, 201, "POST", w.url+"/api/v1/tokens", `{"name":"limited","repositories":["files"]}`, dana).json(t, &limited)
+	child := bearerOf(mint(bearerOf(limited.Secret), cli).AccessToken)
+	mustDo(t, 201, "PUT", w.url+"/artifactory/files/t/limited.txt", "l", child)
+	if r := do(t, "PUT", w.url+"/artifactory/files-q/limited.txt", strings.NewReader("l"), child); r.code != 404 {
+		t.Errorf("deploy outside the parent key's repositories = %d %s", r.code, r.body)
+	}
+	// The answer's scope is the key's, whichever accepted scope was asked for.
+	if tk := mint(dana, url.Values{"scope": {"api:*"}}); tk.Scope != "member-of-groups:*" {
+		t.Errorf("scope = %q", tk.Scope)
+	}
 
 	// Refused: someone else's key (an admin's request too), what keys cannot be, and what is not a form.
 	if r := form(dana, url.Values{"username": {"admin"}}); r.code != 403 || jfrogError(t, r) == "" {
@@ -96,6 +110,21 @@ func TestArtifactoryToken(t *testing.T) {
 	}
 	if r := form(admin, url.Values{"username": {"dana"}}); r.code != 403 || jfrogError(t, r) == "" {
 		t.Errorf("an admin, for dana = %d %s", r.code, r.body)
+	}
+	// The bootstrap token has no keys of its own; a key from a CI exchange creates none.
+	if r := form(admin, url.Values{}); r.code != 400 || !strings.Contains(jfrogError(t, r), "bootstrap") {
+		t.Errorf("the bootstrap token = %d %s", r.code, r.body)
+	}
+	owner, err := w.n.app.IAM.GetUser(context.Background(), "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciKey, _, err := w.n.app.IAM.CreateCIToken(context.Background(), owner.ID, "ci:test", nil, false, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := form(bearerOf(ciKey), cli); r.code != 403 || !strings.Contains(jfrogError(t, r), "CI exchange") {
+		t.Errorf("a CI key = %d %s", r.code, r.body)
 	}
 	for _, c := range []struct {
 		v    url.Values
@@ -141,8 +170,8 @@ func TestArtifactoryToken(t *testing.T) {
 			}
 		}
 	}
-	if marked != 5 {
-		t.Errorf("%d audited keys marked, want 5: %+v", marked, audit.Entries)
+	if marked != 7 {
+		t.Errorf("%d audited keys marked, want 7: %+v", marked, audit.Entries)
 	}
 
 	// The CLI asks for an encrypted password unless --enc-password=false: 409, which it reads as "not supported".

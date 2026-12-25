@@ -28,8 +28,10 @@ import (
 // the creation is audited (token.create, marked "api": "artifactory"). On top of those, a key created here always
 // expires, within the lifetime asked for (an hour by default, as Artifactory's).
 //
-// Keys cannot be refreshed: the answer has no refresh_token, so the CLI keeps the key it was given until it expires
-// (docs/artifactory.md, "Connect the JFrog CLI").
+// Keys cannot be refreshed: refreshable=true (which the JFrog CLI always sends) is accepted and changes nothing, and
+// the answer has no refresh_token, so the CLI keeps the key it was given until it expires (docs/artifactory.md,
+// "Connect the JFrog CLI"). The answer's scope is always member-of-groups:*, what every key created here carries,
+// whichever of the accepted scopes was asked for.
 
 // tokenName is the name of the keys created here, as the portal and GET /api/v1/tokens list them.
 const tokenName = "artifactory api/security/token"
@@ -39,6 +41,9 @@ const defaultTokenLife = time.Hour
 
 // maxTokenForm bounds the body of a token request.
 const maxTokenForm = 8 << 10
+
+// tokenScope is the scope of every key created here: its owner's permissions.
+const tokenScope = "member-of-groups:*"
 
 // tokenScopes are the scopes a request may ask for: each means the caller's own permissions, which is all a key
 // created here carries.
@@ -54,7 +59,6 @@ func badToken(format string, args ...any) error {
 // tokenRequest is a parsed token request.
 type tokenRequest struct {
 	username string
-	scope    string
 	life     time.Duration
 }
 
@@ -80,21 +84,18 @@ func parseTokenForm(form url.Values) (*tokenRequest, error) {
 	if form.Get("audience") != "" {
 		return nil, badToken("audience is not supported: a token is valid on this server only")
 	}
+	// Accepted, as the CLI sends it, and ignored: no key is refreshable, and the answer has no refresh_token.
 	if v := form.Get("refreshable"); v != "" {
 		if _, err := strconv.ParseBool(v); err != nil {
 			return nil, badToken("refreshable must be true or false")
 		}
 	}
-	t := &tokenRequest{username: form.Get("username"), scope: strings.Join(strings.Fields(form.Get("scope")), " "),
-		life: defaultTokenLife}
-	for s := range strings.FieldsSeq(t.scope) {
+	t := &tokenRequest{username: form.Get("username"), life: defaultTokenLife}
+	for s := range strings.FieldsSeq(form.Get("scope")) {
 		if !slices.Contains(tokenScopes, s) {
 			return nil, badToken("scope %q is not supported: a token carries its owner's permissions (scope "+
 				"member-of-groups:*); create a key limited to some repositories with POST /api/v1/tokens", s)
 		}
-	}
-	if t.scope == "" {
-		t.scope = "member-of-groups:*"
 	}
 	if v := form.Get("expires_in"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -196,7 +197,7 @@ func (h *Handler) createToken(w http.ResponseWriter, r *http.Request, _ string) 
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	//nolint:gosec // G117: the new key is the answer, to the caller who asked for it, once (as POST /api/v1/tokens).
-	_ = json.NewEncoder(w).Encode(tokenResult{AccessToken: created.Secret, Scope: t.scope, TokenType: "Bearer",
+	_ = json.NewEncoder(w).Encode(tokenResult{AccessToken: created.Secret, Scope: tokenScope, TokenType: "Bearer",
 		ExpiresIn: max(0, int64(time.Until(*created.ExpiresAt).Round(time.Second)/time.Second))})
 }
 
