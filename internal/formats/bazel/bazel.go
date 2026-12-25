@@ -245,7 +245,7 @@ func writeFile(w http.ResponseWriter, r *http.Request, contentType string, b []b
 	w.Header().Set("Content-Length", fmt.Sprint(len(b)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(b)
+		_, _ = w.Write(b) // #nosec G705 -- registry files, served as application/json or text/plain with nosniff
 	}
 }
 
