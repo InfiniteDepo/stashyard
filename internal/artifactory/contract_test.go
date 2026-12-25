@@ -49,6 +49,10 @@ func TestContract(t *testing.T) {
 		"fileList":       fileListOfContract(),
 		"aql":            aqlOfContract(t),
 		"aqlLimited":     aqlLimitedOfContract(t),
+		"token": tokenResult{AccessToken: "sy_placeholder", ExpiresIn: 3600, Scope: "member-of-groups:*",
+			TokenType: "Bearer"},
+		"copy": moveResult{Messages: []moveMessage{{Level: "INFO", Message: "copying libs-release-local:/org/acme to " +
+			"libs-staging-local:/org/acme completed successfully, 2 artifacts and 0 folders were copied"}}},
 	} {
 		got, err := json.Marshal(v)
 		if err != nil {

@@ -167,12 +167,29 @@ search combines several keys.
   `POST /api/v1/builds`, with artifacts pinned at the sha256 of the CLI's upload responses (docs/artifactory.md,
   "Build info"). It came first: it is the most common call after upload, and the model already existed.
 - `POST /api/security/token`, minting a short-lived `sy_` key, scoped like the caller asks and never wider than its
-  owner, for `jf c add` with a password. Until then the docs show `--access-token`, and `--basic-auth-only` with `--enc-password=false` (there is no
-  `api/security/encryptedPassword`).
+  owner, for `jf c add` with a password. **Shipped**: the key is created through the native `POST /api/v1/tokens`,
+  so every key rule applies (the caller's own key; read-only and repository-limited like the key used; no later than
+  that key's expiry and within the owner's maximum lifetime; none from a CI key; audited as `token.create`), and it
+  always expires, an hour by default. Only scopes meaning the caller's own permissions are accepted; another user,
+  `audience`, refresh and non-expiring tokens answer `400` or `403`; `refreshable=true` is accepted and ignored, and
+  the answer's scope is always `member-of-groups:*`. The answer has no `refresh_token`: the CLI
+  refreshes only tokens it can read as JWTs, so it keeps the key until it expires (docs/artifactory.md).
+  `api/security/encryptedPassword` answers `409`, which the CLI reports as "not configured to encrypt passwords",
+  so `--enc-password=false` is still needed.
 - Multi-valued properties, with their own design note on the `/api/v1` shape and a migration of
   `artifact_properties`: `build.name`/`build.number`-style properties and AQL `@prop` matching rely on them, so they
   come before copy and move.
 - `POST /api/copy` and `POST /api/move` for `generic`, reusing promotion's blob-linking copy (ADR 0017).
+  **Shipped**, for `generic` and `maven`, ahead of multi-valued properties: the CLI copies and moves file by file,
+  and properties are copied as they are, so nothing in them waits on multi-valued properties. Rather than
+  promotion's link, a copy is a deploy of the stored content through the target's format handler, as checksum
+  deploy is, so permissions, version policy, overwrite rules, quotas, hooks and audit all apply (the content is
+  still stored once); a move then deletes the source through its handler, which keeps holds and pins. Every file
+  is checked for `deploy` on the target (and `delete` on the source for a move) before anything is written; the
+  other deploy checks are made file by file, so a copy of several files is not all-or-nothing. A file the
+  vulnerability gate blocks in its repository is neither copied nor moved, and a checksum deploy does not link
+  content the gate blocks. A folder is bounded by `folderDelete.maxFiles`. `dry` and `failFast` are honoured; `suppressLayouts` changes
+  nothing, as there are no layouts.
 - `POST /access/api/v1/oidc/token`, mapped onto the existing keyless CI exchange (`sso.CIExchange`), for
   `setup-jfrog-cli` OIDC.
 - AQL `.transitive()`, `type: folder` results, and the `builds` domain behind `--build`.
@@ -454,6 +471,9 @@ grows it.
 7. The `setup-jfrog-cli` workflow and the Gradle and Maven smoke tests. Then the later items, in the order listed
    under Endpoint tiers.
 
+Status: steps 1 to 7 have shipped, and of the later items build info, then `api/security/token` with copy and
+move. Next: multi-valued properties, OIDC sign-in, then the AQL additions.
+
 ## Consequences
 
 - JFrog CLI pipelines, `setup-jfrog-cli` workflows and curl scripts move by changing the URL and the key. The JFrog
@@ -484,7 +504,7 @@ Answers to the questions raised while this record was proposed, folded into the 
 6. **Plugin smoke tests.** In `test/live`, from the Gradle Plugin Portal and Maven Central, with exact versions
    pinned and checksums verified.
 7. **`api/security/token`.** A later item minting a short-lived, scoped `sy_` key. Until then, `--access-token` and
-   `--basic-auth-only` are documented.
+   `--basic-auth-only` are documented. Shipped after build info, with copy and move (Endpoint tiers, "Later").
 
 Also required of every rollout PR: the gate stays off by default and, when off, the whole surface is unreachable
 (the generic `404` at the prefix, the parser never reached); non-generic, non-Maven reads under the prefix are cache

@@ -527,7 +527,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*App, error)
 			AQLMaxResults: cfg.Artifactory.AQL.MaxResults, AQLTimeout: cfg.Artifactory.AQL.Timeout,
 			RatePerSecond: cfg.Artifactory.Rate.PerSecond, RateBurst: cfg.Artifactory.Rate.Burst,
 			SearchRatePerSecond: cfg.Artifactory.Search.Rate.PerSecond, SearchRateBurst: cfg.Artifactory.Search.Rate.Burst,
-			Builds: a.Server.Mux()})
+			Builds: a.Server.Mux(), Tokens: a.Server.Mux()})
 		art.Register(a.Server.Mux())
 		a.Repos.SetNameCheck(art.CheckName)
 	}
