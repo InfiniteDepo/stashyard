@@ -90,7 +90,7 @@ func keyLock(repository string) []string { return []string{Name, "key", reposito
 
 // Handler implements format.Format.
 func (Format) Handler(svc *format.Services) http.Handler {
-	return &handler{svc: svc, sigs: map[[32]byte][]byte{}}
+	return &handler{svc: svc, sigs: map[[32]byte][]byte{}, fails: map[string]keyListFailure{}}
 }
 
 func init() {
@@ -106,6 +106,11 @@ type handler struct {
 	// changes.
 	sigsMu sync.Mutex
 	sigs   map[[32]byte][]byte
+
+	// fails holds this node's failed key-list fetches, by repository ID and cache path, until they may be tried
+	// again.
+	failMu sync.Mutex
+	fails  map[string]keyListFailure
 }
 
 // tarballName is a release's tarball file name.

@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -282,7 +283,16 @@ func TestHexRepository(t *testing.T) {
 			t.Errorf("remote %s = %q", p, got)
 		}
 	}
+	// Clients fetch key lists without credentials (hex_core sends no repository key with them); the remote serves
+	// them to anyone, and fetches them without its own credentials.
+	for _, p := range []string{"/keys/signing", "/keys/intermediate"} {
+		if got := mustDo(t, 200, "GET", u+"/hex/hex-remote"+p, "", nil).body; string(got) != "key list "+p {
+			t.Errorf("remote %s without credentials = %q", p, got)
+		}
+	}
+	mustDo(t, 401, "GET", u+"/hex/hex-remote/versions", "", nil)
 	mustDo(t, 404, "GET", u+"/hex/hex-local/keys/signing", "", jsonHdr)
+	mustDo(t, 401, "GET", u+"/hex/hex-local/keys/signing", "", nil) // as the format answers anonymous callers
 	for range 2 {
 		if got := mustDo(t, 200, "GET", base+"/tarballs/jason-1.4.0.tar", "", jsonHdr).body; !bytes.Equal(got, jason) {
 			t.Error("the remote tarball differs")
@@ -391,4 +401,104 @@ func TestHexRepository(t *testing.T) {
 	createRepo(t, u, `{"name":"hex-remote2","format":"hex","kind":"remote","remote":{"url":"`+up.URL+`"}}`)
 	mustDo(t, 204, "PUT", u+"/hex/hex-remote2/public_key", string(upPEM), jsonHdr)
 	mustDo(t, 502, "GET", u+"/hex/hex-remote2/packages/jason", "", jsonHdr)
+}
+
+// TestHexKeyLists covers a remote's key lists as the current Hex client fetches them, without credentials: fetched
+// from the upstream without the remote's credentials (even when it has some), once per metadata TTL, served to
+// anyone; an upstream that refuses them without credentials, asked once per retry window and, for a caller that may
+// read the remote, asked again with the remote's credentials, whose copy no one else gets; and the key lists of
+// local and virtual repositories, which have none.
+func TestHexKeyLists(t *testing.T) {
+	type hit struct{ path, user, pass string }
+	var (
+		mu   sync.Mutex
+		hits []hit
+	)
+	count := func(path string, creds bool) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, h := range hits {
+			if h.path == path && (h.user != "" || h.pass != "") == creds {
+				n++
+			}
+		}
+		return n
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, _ := r.BasicAuth()
+		if a := r.Header.Get("Authorization"); a != "" && user == "" {
+			pass = a // any other credentials
+		}
+		mu.Lock()
+		hits = append(hits, hit{r.URL.Path, user, pass})
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/open/keys/"):
+			_, _ = w.Write([]byte("open " + r.URL.Path))
+		case strings.HasPrefix(r.URL.Path, "/locked/keys/") && user == "u" && pass == "p":
+			_, _ = w.Write([]byte("locked " + r.URL.Path))
+		case strings.HasPrefix(r.URL.Path, "/locked/keys/"):
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	u := cluster(t, 1)[0].url
+	createRepo(t, u, `{"name":"kl-open","format":"hex","kind":"remote","remote":{"url":"`+up.URL+`/open","username":"u","password":"p"}}`)
+	createRepo(t, u, `{"name":"kl-locked","format":"hex","kind":"remote","remote":{"url":"`+up.URL+`/locked","username":"u","password":"p"}}`)
+	createRepo(t, u, `{"name":"kl-bare","format":"hex","kind":"remote","remote":{"url":"`+up.URL+`/locked"}}`)
+	createRepo(t, u, `{"name":"kl-local","format":"hex","kind":"local"}`)
+	createRepo(t, u, `{"name":"kl-virtual","format":"hex","kind":"virtual","virtual":{"members":["kl-local","kl-open"]}}`)
+
+	// A cold cache, a remote with credentials: the upstream is asked without them, once for many requests.
+	for _, hdr := range []map[string]string{nil, admin, nil, admin} {
+		for _, name := range []string{"intermediate", "signing"} {
+			if got := mustDo(t, 200, "GET", u+"/hex/kl-open/keys/"+name, "", hdr).body; string(got) != "open /open/keys/"+name {
+				t.Errorf("kl-open keys/%s = %q", name, got)
+			}
+		}
+	}
+	for _, name := range []string{"intermediate", "signing"} {
+		if n, c := count("/open/keys/"+name, false), count("/open/keys/"+name, true); n != 1 || c != 0 {
+			t.Errorf("upstream asked for keys/%s %d times without credentials, %d times with them; want once, never", name, n, c)
+		}
+	}
+
+	// An upstream that wants credentials for its key lists: anyone else gets an error, and the upstream is asked
+	// once per retry window, not on every request.
+	locked := u + "/hex/kl-locked/keys/signing"
+	for range 3 {
+		mustDo(t, 502, "GET", locked, "", nil)
+	}
+	if n := count("/locked/keys/signing", false); n != 1 {
+		t.Errorf("a refusing upstream was asked %d times; want once", n)
+	}
+	// A caller that may read the remote gets it fetched with the remote's credentials, once.
+	for range 2 {
+		if got := mustDo(t, 200, "GET", locked, "", admin).body; string(got) != "locked /locked/keys/signing" {
+			t.Errorf("kl-locked keys/signing = %q", got)
+		}
+	}
+	if n, c := count("/locked/keys/signing", false), count("/locked/keys/signing", true); n != 1 || c != 1 {
+		t.Errorf("upstream asked %d times without credentials, %d times with them; want once each", n, c)
+	}
+	// The copy fetched with credentials is served to no one else.
+	if r := mustDo(t, 502, "GET", locked, "", nil); bytes.Contains(r.body, []byte("locked /locked")) {
+		t.Errorf("an anonymous caller got the credentialed key list: %q", r.body)
+	}
+	// A remote without credentials has nothing to retry with.
+	mustDo(t, 502, "GET", u+"/hex/kl-bare/keys/signing", "", admin)
+	if c := count("/locked/keys/signing", true); c != 1 {
+		t.Errorf("upstream asked with credentials %d times; want once", c)
+	}
+
+	// Local and virtual repositories have no key lists; to anonymous callers they answer as the format's other
+	// resources do.
+	for _, rp := range []string{"kl-local", "kl-virtual"} {
+		mustDo(t, 401, "GET", u+"/hex/"+rp+"/keys/signing", "", nil)
+		mustDo(t, 404, "GET", u+"/hex/"+rp+"/keys/signing", "", admin)
+	}
 }

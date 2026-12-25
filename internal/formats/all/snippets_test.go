@@ -294,3 +294,18 @@ func TestEveryFormatHasSnippets(t *testing.T) {
 		}
 	}
 }
+
+// TestHexRemoteSnippets: a Hex remote that needs credentials is a trusted mirror whose key mix sends itself (Hex 2.8
+// sends nothing to a HEX_MIRROR mirror, and would trade the key for an OAuth token at hex.pm); one anyone may read
+// is a plain HEX_MIRROR.
+func TestHexRemoteSnippets(t *testing.T) {
+	const origin = "https://registry.example.org"
+	priv := codes(rp("hexpm-remote", "hex", repo.Remote, false), origin)
+	contains(t, priv, "export HEX_TRUSTED_MIRROR="+origin+"/hex/hexpm-remote\n",
+		"mix hex.repo set hexpm --auth-key $API_KEY --no-oauth-exchange\nmix deps.get",
+		"mix hex.repo set hexpm --url "+origin+"/hex/hexpm-remote --auth-key $API_KEY --no-oauth-exchange")
+	lacks(t, priv, "HEX_MIRROR=", "$API_KEY@")
+	pub := codes(rp("hexpm-remote", "hex", repo.Remote, true), origin)
+	contains(t, pub, "export HEX_MIRROR="+origin+"/hex/hexpm-remote\nmix deps.get")
+	lacks(t, pub, "HEX_TRUSTED_MIRROR", "--auth-key")
+}
