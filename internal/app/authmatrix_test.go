@@ -274,6 +274,10 @@ var routeMatrix = map[string]matrixRoute{
 		path: "/api/replication/v1/repositories/{name}/blobs/{digest}?uid={uid}"},
 	"/api/replication/": {class: replicationOnly, path: "/api/replication/v1/no-such-route"},
 
+	// The MCP endpoint: off in this cluster, so the generic 404; with it on, it takes API keys only (no passwords
+	// or sessions), which TestMCP and TestMCPServiceKeys (mcp_test.go) check with the same roles, leaks included.
+	"POST /mcp": {class: public},
+
 	// The generic format registers its own routes (mounted under /generic).
 	"GET /{repo}/{path...}":    {class: repoRead, path: "/generic/priv/f.txt"},
 	"HEAD /{repo}/{path...}":   {class: repoRead, path: "/generic/priv/f.txt"},

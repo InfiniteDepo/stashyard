@@ -280,7 +280,11 @@ Keyless CI keeps its existing trust rules (`ciTrust`, `/api/v1/ci-trust`); this 
 
 Each phase is one pull request with its tests.
 
-1. **MCP for packages and images**, with API keys.
+1. **MCP for packages and images**, with API keys. *In progress:* the read-only tools `repositories_list`,
+   `artifacts_search`, `package_versions`, `image_tags`, `artifact_get` and `vulnerabilities_for_artifact` are
+   served ([MCP server](../mcp.md)), with the Go SDK v1.9.1 (a release, not a pre-release), stateless, and tested
+   with the SDK's own client; the other read tools, the write tools and the FastMCP and MCP Inspector client tests
+   remain in this phase.
 2. **MCP OAuth**, tested with the Go SDK's client and MCP Inspector against Dex.
 3. **gitdepo as a keyless CI issuer:** the hardening above, the operator docs, and the kind test against gitdepo.
 4. **Build links** in the portal and in `build_get`, and reading the OCI annotations of images.
@@ -321,6 +325,8 @@ The Git features follow gitdepo's own plan in the issues above.
 1. **gitdepo's Actions ID token claims** were read in gitdepo's source at the time of writing; they are tested in
    phase 3, not relied on from docs. The 60 s clock-skew allowance is the verifier's own and is checked there.
 2. **MCP facts** carried over from the earlier version: whether FastMCP 4 speaks 2026-07-28, that tool annotations
-   are unchanged in 2026-07-28, and whether go-sdk v1.9.1 is a pre-release. Checked in phase 1.
+   are unchanged in 2026-07-28, and whether go-sdk v1.9.1 is a pre-release. Checked in phase 1: v1.9.1 is a release,
+   and its tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) are unchanged.
+   FastMCP 4 is checked with its client test.
 3. **Which registration methods Claude Desktop and the IDE clients support today.** A client with neither metadata
    documents nor pre-registration uses an API key meanwhile.

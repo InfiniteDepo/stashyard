@@ -79,7 +79,7 @@ Prometheus) can reach the `metrics` port.
 
 `handler` is `format` for package format endpoints (with `format` set to the format's name, such as `npm` or
 `docker`), `api`, `portal`, `health`, `metrics`, `artifactory` (the
-[Artifactory-compatible API](artifactory.md) under `/artifactory/`) or `other`. `repository` and `kind` (`local`, `remote`,
+[Artifactory-compatible API](artifactory.md) under `/artifactory/`), `mcp` (the [MCP endpoint](mcp.md)) or `other`. `repository` and `kind` (`local`, `remote`,
 `virtual`) are those of the repository the request addresses (for a virtual repository, the virtual one, not the
 member that held the file); they are empty when the request addresses no existing repository, so unknown names
 cannot create series. Methods outside the usual set are counted as `OTHER`. Latency is measured from the request
@@ -121,6 +121,14 @@ rate limits are per host, so it is labelled with the host the request went to, i
 one of its `fileHosts`; past 100 distinct hosts on a node, further ones are counted as `other`. `singleflight_shared` counts fetches
 that did not go to the upstream because another client was already downloading the same file: on the same node
 (`node`), or on another node, found done (or failed, an upstream `404` say) after waiting for the cluster-wide lock (`cluster`).
+
+### MCP
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `stashyard_mcp_tool_calls_total` | counter | `tool`, `outcome` (`ok`; `error`: a mistake in the arguments, or something missing or hidden; `internal`: a server error, logged) |
+
+Requests to the [MCP endpoint](mcp.md) also count in the request metrics above, as `handler="mcp"`.
 
 ### Vulnerability gate
 

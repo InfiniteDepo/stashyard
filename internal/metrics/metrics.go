@@ -168,6 +168,12 @@ var (
 		Help: "Webhook delivery attempts made on this node by result (succeeded, retry, failed, released, lease_lost).",
 	}, []string{"result"})
 
+	// MCPToolCalls counts MCP tool calls (internal/mcp), by tool and outcome.
+	MCPToolCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "mcp_tool_calls_total",
+		Help: "MCP tool calls by tool and outcome (ok; error: a mistake or something missing; internal: a server error).",
+	}, []string{"tool", "outcome"})
+
 	// VulnDecisions counts vulnerability gate decisions on downloads.
 	VulnDecisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "vuln_gate_decisions_total",
@@ -314,7 +320,7 @@ var all = []prometheus.Collector{
 	UpstreamRequests, UpstreamDuration, UpstreamRetries, UpstreamFetches, UpstreamBytes, UpstreamShared,
 	UpstreamErrorPages, UpstreamRateLimited, UpstreamUnverified,
 	StorageOps, StorageDuration, StorageWrittenBytes,
-	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, BlobCacheDiscarded, JobRuns, JobDuration, Exports, WebhookDeliveries, VulnDecisions, VulnUnplaced,
+	BlobCacheRequests, BlobCacheEvictions, BlobCacheBytes, BlobCacheEntries, BlobCacheDiscarded, JobRuns, JobDuration, Exports, WebhookDeliveries, MCPToolCalls, VulnDecisions, VulnUnplaced,
 	VulnScanDuration, VulnArchiveScanDuration, VulnTrivyDBRefreshes, VulnTrivyDBImportDuration, IdPRefreshFailures,
 	SCIMRequests, ReplicationRequests, ReplicationBytes, ReplicationSequenced, ReplicationPruned,
 	ReplicationFeedRestarts, ReplicationIdentityUnverified, ReplicationApplied, ReplicationReceivedBytes,

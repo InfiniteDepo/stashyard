@@ -256,6 +256,12 @@ artifactory:                      # the Artifactory-compatible API under /artifa
     rate:                         # api/search/* (AQL and quick searches), on top of rate
       perSecond: 50               # STASHYARD_ARTIFACTORY_SEARCH_RATE_PER_SECOND
       burst: 100                  # STASHYARD_ARTIFACTORY_SEARCH_RATE_BURST
+mcp:                              # the MCP endpoint /mcp for AI clients (docs/mcp.md)
+  enabled: false                  # STASHYARD_MCP_ENABLED: serve it
+  apiKeys: all                    # STASHYARD_MCP_API_KEYS: all, or service (service accounts' keys only)
+  rate:                           # per caller (API key) and node; past it, 429
+    perSecond: 20                 # STASHYARD_MCP_RATE_PER_SECOND
+    burst: 40                     # STASHYARD_MCP_RATE_BURST
 
 formats:
   cocoapods:
@@ -1242,6 +1248,23 @@ for a JFrog CLI spec of 100 patterns). `artifactory.rate`, which every request u
 downloads included, is off by default (`perSecond` 0); set both its values to turn it on. Past either, the answer
 is `429` with `Retry-After`. The limit across the cluster is the node count times these. Set
 `server.trustProxyHeaders` behind a load balancer, or every anonymous caller shares the balancer's address.
+
+## MCP endpoint
+
+`mcp.enabled` (`STASHYARD_MCP_ENABLED`) turns on the [MCP endpoint](mcp.md) at `/mcp`, through which AI clients find
+packages and images, their versions, metadata and vulnerability status with an API key and the caller's own
+permissions. It is off by default; while it is off, `/mcp` answers the plain `404` that any unknown path does. It is
+node configuration, not a run-time setting, because it changes routing: set it the same on every node and restart
+them one at a time. The endpoint keeps no session state, so it needs no sticky sessions.
+
+`mcp.apiKeys` (`STASHYARD_MCP_API_KEYS`) is `all` (the default: every principal's API keys, as on the REST API) or
+`service`, which accepts only the keys of [service accounts](how-to/service-accounts.md) (and the bootstrap token);
+a person's key then gets `403`. Passwords and portal sessions are never accepted at `/mcp`.
+
+`mcp.rate` is a token bucket per caller (an API key, or the client address for failed credentials) on each node:
+`perSecond` (`STASHYARD_MCP_RATE_PER_SECOND`, default 20) and `burst` (`STASHYARD_MCP_RATE_BURST`, default 40), each
+1 to 1,000,000. Past it the answer is `429` with `Retry-After`. The limit across the cluster is the node count times
+these. Request bodies are capped at 4 MiB.
 
 ## Settings changed at run time
 
