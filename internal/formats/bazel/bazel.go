@@ -116,7 +116,9 @@ func versionDir(name, version string) string { return name + "/" + version + "/"
 func archiveName(name, version string) string { return name + "-" + version + ".tar.gz" }
 
 // archivePath is where a published module's source archive is stored.
-func archivePath(name, version string) string { return versionDir(name, version) + archiveName(name, version) }
+func archivePath(name, version string) string {
+	return versionDir(name, version) + archiveName(name, version)
+}
 
 func purl(name, version string) string { return "pkg:bazel/" + name + "@" + version }
 
