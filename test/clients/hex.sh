@@ -102,8 +102,10 @@ if [ "$UPSTREAM" = hermetic ]; then
 	mix hex.repo add hex-upstream "$API/hex/hex-remote" --public-key /tmp/upstream.pem --auth-key "$TOKEN"
 	dep="{:jason, \"1.4.4\", repo: \"hex-upstream\"}"
 else
-	export HEX_MIRROR="$API/hex/hex-remote"
-	mix hex.repo set hexpm --auth-key "$TOKEN"
+	# Hex 2.8 sends credentials only to a trusted mirror, and without --no-oauth-exchange it would first trade the
+	# key for an OAuth token at hex.pm (docs/formats/hex.md).
+	export HEX_TRUSTED_MIRROR="$API/hex/hex-remote"
+	mix hex.repo set hexpm --auth-key "$TOKEN" --no-oauth-exchange
 	dep="{:jason, \"1.4.4\"}"
 fi
 project /tmp/remote remote_app 0.1.0 "$dep" "defmodule RemoteApp do end"

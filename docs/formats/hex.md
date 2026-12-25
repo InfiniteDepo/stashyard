@@ -71,14 +71,31 @@ home repository's name, so clients keep one name and one key for both.
 ## Using a remote as the hex.pm mirror
 
 A remote serves hex.pm's own signed resources, which name the repository `hexpm`, so clients keep hex.pm's public
-key. Point them at the remote as the mirror:
+key. Point them at the remote as the mirror. If anyone may read the remote:
 
 ```sh
 export HEX_MIRROR=https://registry.example.org/hex/hexpm-remote
 mix deps.get
 ```
 
-or, in mix only, `mix hex.repo set hexpm --url https://registry.example.org/hex/hexpm-remote --auth-key $API_KEY`.
+If the remote needs credentials, as it does unless it allows anonymous reads, use Hex 2.8 or later with
+`HEX_TRUSTED_MIRROR`, not `HEX_MIRROR`:
+
+```sh
+export HEX_TRUSTED_MIRROR=https://registry.example.org/hex/hexpm-remote
+mix hex.repo set hexpm --auth-key $API_KEY --no-oauth-exchange
+mix deps.get
+```
+
+Hex treats a `HEX_MIRROR` mirror as untrusted and sends it no credentials, not even the key set with `--auth-key`,
+so every request to it is anonymous and a remote that needs credentials refuses it (`No package with name ...`).
+`HEX_TRUSTED_MIRROR` tells Hex the mirror may have the key. `--no-oauth-exchange` makes Hex send the key itself:
+by default Hex first exchanges the hexpm repository's key for an OAuth token at hex.pm's API (`HEX_API_URL`), which
+would send your Stashyard key to hex.pm and fail.
+
+Or, in mix only, `mix hex.repo set hexpm --url https://registry.example.org/hex/hexpm-remote --auth-key $API_KEY
+--no-oauth-exchange` (Hex trusts a URL set this way).
+
 For rebar3, set `repo_url` of the `hexpm` repository, or `HEX_CDN`. A remote also serves the upstream's key lists
 (`/keys/intermediate`, `/keys/signing`) and its `x-hex-freshness` header, which Hex 2.8 and later check. Clients
 fetch the key lists without credentials, so a remote serves them to anyone, without a read permission. They hold only
@@ -88,8 +105,8 @@ fetched with the remote's credentials (kept apart, and served to no one else). A
 again for 30 seconds on that node. Local and virtual repositories have no key lists (404, or 401 without credentials).
 
 Dependencies that a package declares from the `hexpm` repository are resolved by the client against `hexpm`, which
-is hex.pm or `HEX_MIRROR`, not the virtual repository. Set `HEX_MIRROR` to the remote too, so those come through
-Stashyard as well.
+is hex.pm or the mirror, not the virtual repository. Set `HEX_MIRROR` (or `HEX_TRUSTED_MIRROR`, as above) to the
+remote too, so those come through Stashyard as well.
 
 ### The upstream's key
 

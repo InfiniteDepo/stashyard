@@ -14,13 +14,19 @@ func (Format) Snippets(t format.SnippetTarget) []format.Snippet {
 	}
 	fetchKey := "curl -fsSL" + t.CurlAuth() + " -o " + name + ".pem " + t.URL + "/public_key"
 	if t.Remote() {
-		mirror := "export HEX_MIRROR=" + t.URL
-		if !t.Repo.AnonymousRead {
-			mirror = "export HEX_MIRROR=" + t.CredentialURL()
+		if t.Repo.AnonymousRead {
+			return []format.Snippet{
+				{Title: "Use the repository as the hex.pm mirror (mix and rebar3)", Code: "export HEX_MIRROR=" + t.URL + "\nmix deps.get"},
+				{Title: "Or for hexpm only, in mix (keeps hex.pm's public key)", Code: "mix hex.repo set hexpm --url " + t.URL},
+			}
 		}
+		// Hex 2.8 and later send credentials only to a trusted mirror (HEX_TRUSTED_MIRROR, not HEX_MIRROR), and
+		// would first exchange the hexpm repository's key for an OAuth token at hex.pm unless told not to.
 		return []format.Snippet{
-			{Title: "Use the repository as the hex.pm mirror (mix and rebar3)", Code: mirror + "\nmix deps.get"},
-			{Title: "Or for hexpm only, in mix (keeps hex.pm's public key)", Code: "mix hex.repo set hexpm --url " + t.URL + auth},
+			{Title: "Use the repository as the hex.pm mirror (mix, Hex 2.8 or later)", Code: "export HEX_TRUSTED_MIRROR=" + t.URL +
+				"\nmix hex.repo set hexpm" + auth + " --no-oauth-exchange\nmix deps.get"},
+			{Title: "Or for hexpm only, in mix (keeps hex.pm's public key)", Code: "mix hex.repo set hexpm --url " + t.URL + auth +
+				" --no-oauth-exchange"},
 		}
 	}
 	rebar := "{hex, [{repos, [#{name => <<\"" + name + "\">>,\n" +
