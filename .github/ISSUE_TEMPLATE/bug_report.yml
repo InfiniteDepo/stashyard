@@ -37,6 +37,7 @@ body:
         - ansible
         - apk
         - apt
+        - bazel
         - cargo
         - chef
         - cocoapods

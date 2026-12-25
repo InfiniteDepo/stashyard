@@ -187,9 +187,10 @@ func (c *capReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readModuleArchive returns the MODULE.bazel of a .tar.gz source archive, at its top or in its one top directory
-// (which source.json then strips), and that directory. The whole archive is read (within maxUnpacked): one with
-// entries outside the top directory, or with more than one module file Bazel could read, is refused.
+// readModuleArchive returns the MODULE.bazel of a .tar.gz source archive, at its top or else in its one top
+// directory (which source.json then strips), and that directory. Module files deeper down are other modules
+// (examples, tests) and do not count. The whole archive is read (within maxUnpacked): one whose module file is in a
+// top directory with entries beside it, or with two entries for the module file Bazel reads, is refused.
 func readModuleArchive(r io.Reader) ([]byte, string, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -238,17 +239,15 @@ func readModuleArchive(r io.Reader) ([]byte, string, error) {
 		switch {
 		case !nested && rootMod == nil:
 			rootMod = b
-		case nested && dirMod == nil:
+		case nested && (dirMod == nil || top != dir):
 			dirMod, dir = b, top
 		default:
-			return nil, "", errors.New("the module has more than one MODULE.bazel at its top or in a top directory")
+			return nil, "", fmt.Errorf("the archive has %s twice", name)
 		}
 	}
 	switch {
 	case files == 0:
 		return nil, "", errors.New("the archive is empty")
-	case rootMod != nil && dirMod != nil:
-		return nil, "", errors.New("the module has a MODULE.bazel both at its top and in a top directory")
 	case rootMod != nil:
 		return rootMod, "", nil
 	case dirMod != nil && len(tops) > 1:

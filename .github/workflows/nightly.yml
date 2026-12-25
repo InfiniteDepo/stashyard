@@ -100,7 +100,7 @@ jobs:
           test/clients/helm.sh, test/clients/apt.sh, test/clients/apk.sh, test/clients/rpm.sh, test/clients/conda.sh,
           test/clients/composer.sh, test/clients/terraform.sh, test/clients/conan.sh, test/clients/cocoapods.sh,
           test/clients/pub.sh, test/clients/swift.sh, test/clients/hex.sh, test/clients/puppet.sh,
-          test/clients/chef.sh, test/clients/cran.sh, test/clients/huggingface.sh, test/clients/ansible.sh, test/clients/gitlfs.sh, test/clients/vagrant.sh,
+          test/clients/chef.sh, test/clients/bazel.sh, test/clients/cran.sh, test/clients/huggingface.sh, test/clients/ansible.sh, test/clients/gitlfs.sh, test/clients/vagrant.sh,
           test/clients/snippets.sh]
     env:
       COMPOSE: docker compose -f deploy/compose/docker-compose.yml

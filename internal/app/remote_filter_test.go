@@ -167,6 +167,11 @@ func TestRemoteIncludeExclude(t *testing.T) {
 			b := "/chef/" + r + "/api/v1/cookbooks/blocked"
 			return []filterProbe{get(b), get(b + "/versions/1.0.0"), get(b + "/versions/1_0_0/download")}
 		}},
+		{"bazel", "", []string{"blocked/"}, func(r, host string) []filterProbe {
+			b := "/bazel/" + r + "/"
+			return []filterProbe{get(b + "modules/blocked/metadata.json"), get(b + "modules/blocked/1.0.0/MODULE.bazel"),
+				get(b + "modules/blocked/1.0.0/source.json"), get(b + "files/blocked/1.0.0/blocked-1.0.0.tar.gz")}
+		}},
 		{"hex", "", []string{"blocked/"}, func(r, host string) []filterProbe {
 			b := "/hex/" + r + "/"
 			return []filterProbe{get(b + "packages/blocked"), get(b + "tarballs/blocked-1.0.0.tar")}

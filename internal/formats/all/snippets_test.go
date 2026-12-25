@@ -146,6 +146,16 @@ func TestSnippets(t *testing.T) {
 			"knife supermarket show apt -m https://registry.example.org/chef/chef-remote")
 		lacks(t, remote, "api_key", "API key", "api/v1/cookbooks")
 	})
+	t.Run("configures bazel", func(t *testing.T) {
+		contains(t, codes(rp("bazels", "bazel", repo.Virtual, false), origin),
+			"common --registry=https://registry.example.org/bazel/bazels\ncommon --registry=https://bcr.bazel.build",
+			"machine registry.example.org\nlogin <user>\npassword <your API key>",
+			`bazel_dep(name = "rules_foo", version = "1.0.0")`,
+			`curl -f -u "$USER:$API_KEY" -F file=@my_module-1.0.0.tar.gz https://registry.example.org/bazel/bazels/api/modules`)
+		remote := codes(rp("bazel-remote", "bazel", repo.Remote, true), origin)
+		contains(t, remote, "common --registry=https://registry.example.org/bazel/bazel-remote")
+		lacks(t, remote, "machine", "api/modules")
+	})
 	t.Run("configures vagrant", func(t *testing.T) {
 		contains(t, codes(rp("vagrants", "vagrant", repo.Virtual, false), origin),
 			"export VAGRANT_SERVER_URL=https://registry.example.org/vagrant/vagrants",

@@ -293,7 +293,7 @@ func archiveLink(rp *repo.Repository, s source) (link, file string, ok bool) {
 		return "", "", false
 	}
 	file = path.Base(u.Path)
-	if !validFile(file) {
+	if strings.HasSuffix(u.Path, "/") || !validFile(file) {
 		return "", "", false
 	}
 	if _, err := checksum(s.str("integrity")); err != nil {

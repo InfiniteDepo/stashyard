@@ -48,7 +48,7 @@ Stashyard runs as one static Go binary (or a multi-arch container image for linu
 - [Go modules](https://infinitedepo.github.io/stashyard/formats/go/): a GOPROXY
 - [NuGet](https://infinitedepo.github.io/stashyard/formats/nuget/): dotnet and NuGet v3
 - [Helm charts](https://infinitedepo.github.io/stashyard/formats/helm/): classic chart repositories
-- [Every other format](https://github.com/InfiniteDepo/stashyard#feature-matrix): RubyGems, Cargo, apt, apk, RPM, Conda, Composer, Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hex, Hugging Face, Git LFS, Ansible Galaxy, Puppet Forge, Chef Supermarket, Vagrant and generic files
+- [Every other format](https://github.com/InfiniteDepo/stashyard#feature-matrix): RubyGems, Cargo, apt, apk, RPM, Conda, Composer, Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hex, Hugging Face, Git LFS, Ansible Galaxy, Puppet Forge, Chef Supermarket, Bazel modules, Vagrant and generic files
 
 ## Reference
 
