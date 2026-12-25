@@ -405,6 +405,12 @@ func TestPreserveUnmanagedBigNumbers(t *testing.T) {
 // Every field named in managedRepositoryFields is one of the API models': a misspelt name would be kept by updates
 // rather than managed.
 func TestManagedRepositoryFieldsExist(t *testing.T) {
+	checkManagedFields(t, reflect.TypeFor[apimodel.Repository](), managedRepositoryFields)
+}
+
+// checkManagedFields fails for each name of tree that is not a field (a JSON name) of typ.
+func checkManagedFields(t *testing.T, root reflect.Type, tree fieldTree) {
+	t.Helper()
 	var check func(prefix string, typ reflect.Type, tree fieldTree)
 	check = func(prefix string, typ reflect.Type, tree fieldTree) {
 		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
@@ -426,5 +432,5 @@ func TestManagedRepositoryFieldsExist(t *testing.T) {
 			}
 		}
 	}
-	check("", reflect.TypeFor[apimodel.Repository](), managedRepositoryFields)
+	check("", root, tree)
 }

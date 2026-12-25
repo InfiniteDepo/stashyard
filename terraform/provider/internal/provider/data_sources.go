@@ -5,8 +5,10 @@ package provider
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -196,20 +198,42 @@ func (d *userDataSource) Metadata(_ context.Context, req datasource.MetadataRequ
 	resp.TypeName = req.ProviderTypeName + "_user"
 }
 
+func userAttributes(nameRequired bool) map[string]schema.Attribute {
+	username := schema.StringAttribute{MarkdownDescription: "Username, in lower case.", Computed: true}
+	if nameRequired {
+		username = schema.StringAttribute{MarkdownDescription: "Username, in lower case.", Required: true, Validators: usernameValidators()}
+	}
+	return map[string]schema.Attribute{
+		"username":     username,
+		"display_name": computedStr("Display name."),
+		"email":        computedStr("Email address."),
+		"kind":         computedStr("`user` or `service`."),
+		"source":       computedStr("`local`, or the SSO provider."),
+		"admin":        computedBool("Administrator."),
+		"disabled":     computedBool("Disabled."),
+		"owner_group":  computedStr("The group owning a service account."),
+		"groups":       computedSet("Groups the user is a member of."),
+	}
+}
+
+func userDataFromAPI(u *apimodel.User) userDataModel {
+	return userDataModel{
+		Username:    types.StringValue(deref(u.Username)),
+		DisplayName: types.StringValue(deref(u.DisplayName)),
+		Email:       types.StringValue(deref(u.Email)),
+		Kind:        types.StringValue(string(deref(u.Kind))),
+		Source:      types.StringValue(deref(u.Source)),
+		Admin:       types.BoolValue(deref(u.Admin)),
+		Disabled:    types.BoolValue(deref(u.Disabled)),
+		OwnerGroup:  types.StringValue(deref(u.OwnerGroup)),
+		Groups:      setOrEmpty(u.Groups),
+	}
+}
+
 func (d *userDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A user or service account. Needs an admin.",
-		Attributes: map[string]schema.Attribute{
-			"username":     schema.StringAttribute{MarkdownDescription: "Username, in lower case.", Required: true, Validators: usernameValidators()},
-			"display_name": computedStr("Display name."),
-			"email":        computedStr("Email address."),
-			"kind":         computedStr("`user` or `service`."),
-			"source":       computedStr("`local`, or the SSO provider."),
-			"admin":        computedBool("Administrator."),
-			"disabled":     computedBool("Disabled."),
-			"owner_group":  computedStr("The group owning a service account."),
-			"groups":       computedSet("Groups the user is a member of."),
-		},
+		Attributes:          userAttributes(true),
 	}
 }
 
@@ -224,16 +248,60 @@ func (d *userDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		apiError(&resp.Diagnostics, "Reading the user", err)
 		return
 	}
-	m = userDataModel{
-		Username:    types.StringValue(deref(u.Username)),
-		DisplayName: types.StringValue(deref(u.DisplayName)),
-		Email:       types.StringValue(deref(u.Email)),
-		Kind:        types.StringValue(string(deref(u.Kind))),
-		Source:      types.StringValue(deref(u.Source)),
-		Admin:       types.BoolValue(deref(u.Admin)),
-		Disabled:    types.BoolValue(deref(u.Disabled)),
-		OwnerGroup:  types.StringValue(deref(u.OwnerGroup)),
-		Groups:      setOrEmpty(u.Groups),
+	m = userDataFromAPI(u)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}
+
+// stashyard_users
+
+type usersDataSource struct{ dsBase }
+
+// NewUsersDataSource is the stashyard_users data source.
+func NewUsersDataSource() datasource.DataSource { return &usersDataSource{} }
+
+type usersModel struct {
+	Kind  types.String    `tfsdk:"kind"`
+	Users []userDataModel `tfsdk:"users"`
+}
+
+func (d *usersDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_users"
+}
+
+func (d *usersDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "The users and service accounts, optionally of one kind, in username order. Needs an admin.",
+		Attributes: map[string]schema.Attribute{
+			"kind": schema.StringAttribute{MarkdownDescription: "Only accounts of this kind: `user` or `service`.", Optional: true,
+				Validators: []validator.String{stringvalidator.OneOf("user", "service")}},
+			"users": schema.ListNestedAttribute{
+				MarkdownDescription: "The users.",
+				Computed:            true,
+				NestedObject:        schema.NestedAttributeObject{Attributes: userAttributes(false)},
+			},
+		},
+	}
+}
+
+func (d *usersDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var m usersModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	all, err := d.client.ListUsers(ctx)
+	if err != nil {
+		apiError(&resp.Diagnostics, "Listing users", err)
+		return
+	}
+	slices.SortFunc(all, func(a, b apimodel.User) int { return strings.Compare(deref(a.Username), deref(b.Username)) })
+	m.Users = []userDataModel{}
+	for i := range all {
+		u := &all[i]
+		if !m.Kind.IsNull() && string(deref(u.Kind)) != m.Kind.ValueString() {
+			continue
+		}
+		m.Users = append(m.Users, userDataFromAPI(u))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
@@ -259,18 +327,34 @@ func (d *groupDataSource) Metadata(_ context.Context, req datasource.MetadataReq
 	resp.TypeName = req.ProviderTypeName + "_group"
 }
 
+func groupAttributes(nameRequired bool) map[string]schema.Attribute {
+	return map[string]schema.Attribute{
+		"name":                   schema.StringAttribute{MarkdownDescription: "Name.", Required: nameRequired, Computed: !nameRequired},
+		"description":            computedStr("Description."),
+		"external_names":         computedSet("SSO group names mapped to the group."),
+		"members":                computedSet("Members."),
+		"sso_members":            computedSet("Members through an SSO group mapping."),
+		"token_max_lifetime":     computedStr("Maximum API key lifetime of members, empty if unset."),
+		"token_default_lifetime": computedStr("Default API key lifetime of members, empty if unset."),
+	}
+}
+
+func groupDataFromAPI(g *apimodel.Group) groupDataModel {
+	return groupDataModel{
+		Name:                 types.StringValue(g.Name),
+		Description:          types.StringValue(deref(g.Description)),
+		ExternalNames:        setOrEmpty(g.ExternalNames),
+		Members:              setOrEmpty(g.Members),
+		SSOMembers:           setOrEmpty(g.SsoMembers),
+		TokenMaxLifetime:     types.StringValue(deref(g.TokenMaxLifetime)),
+		TokenDefaultLifetime: types.StringValue(deref(g.TokenDefaultLifetime)),
+	}
+}
+
 func (d *groupDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A group. Needs an admin.",
-		Attributes: map[string]schema.Attribute{
-			"name":                   schema.StringAttribute{MarkdownDescription: "Name.", Required: true},
-			"description":            computedStr("Description."),
-			"external_names":         computedSet("SSO group names mapped to the group."),
-			"members":                computedSet("Members."),
-			"sso_members":            computedSet("Members through an SSO group mapping."),
-			"token_max_lifetime":     computedStr("Maximum API key lifetime of members, empty if unset."),
-			"token_default_lifetime": computedStr("Default API key lifetime of members, empty if unset."),
-		},
+		Attributes:          groupAttributes(true),
 	}
 }
 
@@ -285,14 +369,48 @@ func (d *groupDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		apiError(&resp.Diagnostics, "Reading the group", err)
 		return
 	}
-	m = groupDataModel{
-		Name:                 types.StringValue(g.Name),
-		Description:          types.StringValue(deref(g.Description)),
-		ExternalNames:        setOrEmpty(g.ExternalNames),
-		Members:              setOrEmpty(g.Members),
-		SSOMembers:           setOrEmpty(g.SsoMembers),
-		TokenMaxLifetime:     types.StringValue(deref(g.TokenMaxLifetime)),
-		TokenDefaultLifetime: types.StringValue(deref(g.TokenDefaultLifetime)),
+	m = groupDataFromAPI(g)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}
+
+// stashyard_groups
+
+type groupsDataSource struct{ dsBase }
+
+// NewGroupsDataSource is the stashyard_groups data source.
+func NewGroupsDataSource() datasource.DataSource { return &groupsDataSource{} }
+
+type groupsModel struct {
+	Groups []groupDataModel `tfsdk:"groups"`
+}
+
+func (d *groupsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_groups"
+}
+
+func (d *groupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "The groups, in name order. Needs an admin.",
+		Attributes: map[string]schema.Attribute{
+			"groups": schema.ListNestedAttribute{
+				MarkdownDescription: "The groups.",
+				Computed:            true,
+				NestedObject:        schema.NestedAttributeObject{Attributes: groupAttributes(false)},
+			},
+		},
+	}
+}
+
+func (d *groupsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+	all, err := d.client.ListGroups(ctx)
+	if err != nil {
+		apiError(&resp.Diagnostics, "Listing groups", err)
+		return
+	}
+	slices.SortFunc(all, func(a, b apimodel.Group) int { return strings.Compare(a.Name, b.Name) })
+	m := groupsModel{Groups: []groupDataModel{}}
+	for i := range all {
+		m.Groups = append(m.Groups, groupDataFromAPI(&all[i]))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
@@ -314,15 +432,17 @@ func (d *permissionDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 		Attributes: map[string]schema.Attribute{
 			"id":           computedStr("The target name."),
 			"name":         schema.StringAttribute{MarkdownDescription: "Name.", Required: true},
-			"repositories": computedSet("Repository names or patterns."),
+			"repositories": computedSet("Repository names or patterns; empty for none."),
 			"paths":        computedSet("Artifact path patterns; empty for every path."),
+			"builds":       computedSet("Build names or patterns; empty for none."),
 			"grants": schema.SetNestedAttribute{
 				MarkdownDescription: "Grants.",
 				Computed:            true,
 				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
-					"user":    computedStr("A username."),
-					"group":   computedStr("A group name."),
-					"actions": computedSet("Actions."),
+					"user":     computedStr("A username."),
+					"group":    computedStr("A group name."),
+					"everyone": computedBool("Whether the grant is to every signed-in user."),
+					"actions":  computedSet("Actions."),
 				}},
 			},
 		},
@@ -342,13 +462,24 @@ func (d *permissionDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 	m, diags := permissionFromAPI(p, nil)
 	resp.Diagnostics.Append(diags...)
-	if m.Paths.IsNull() {
-		m.Paths = setOrEmpty(nil)
+	for _, s := range []*types.Set{&m.Repositories, &m.Paths, &m.Builds} {
+		if s.IsNull() {
+			*s = setOrEmpty(nil)
+		}
 	}
-	if m.Grants.IsNull() {
-		m.Grants, diags = types.SetValue(types.ObjectType{AttrTypes: grantAttrTypes}, nil)
-		resp.Diagnostics.Append(diags...)
+	// Every grant says whether it is to everyone, rather than leaving false unset as the resource does.
+	var grants []attr.Value
+	for _, g := range m.Grants.Elements() {
+		o := g.(types.Object).Attributes()
+		if o["everyone"].IsNull() {
+			o["everyone"] = types.BoolValue(false)
+		}
+		v, d := types.ObjectValue(grantAttrTypes, o)
+		resp.Diagnostics.Append(d...)
+		grants = append(grants, v)
 	}
+	m.Grants, diags = types.SetValue(types.ObjectType{AttrTypes: grantAttrTypes}, grants)
+	resp.Diagnostics.Append(diags...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 

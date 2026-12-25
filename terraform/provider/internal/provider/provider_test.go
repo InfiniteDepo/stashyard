@@ -41,8 +41,8 @@ func TestSchemas(t *testing.T) {
 	wantRes := []string{"stashyard_api_token", "stashyard_ci_trust", "stashyard_group", "stashyard_permission",
 		"stashyard_repository", "stashyard_service_account_token", "stashyard_setting", "stashyard_user",
 		"stashyard_vulnerability_exception", "stashyard_webhook"}
-	wantDS := []string{"stashyard_formats", "stashyard_group", "stashyard_permission", "stashyard_repositories",
-		"stashyard_repository", "stashyard_system_info", "stashyard_user"}
+	wantDS := []string{"stashyard_formats", "stashyard_group", "stashyard_groups", "stashyard_permission",
+		"stashyard_repositories", "stashyard_repository", "stashyard_system_info", "stashyard_user", "stashyard_users"}
 	if !sameElems(res, wantRes) || !sameElems(ds, wantDS) {
 		t.Errorf("resources %v, data sources %v", res, ds)
 	}

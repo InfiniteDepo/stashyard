@@ -29,10 +29,11 @@ data "stashyard_permission" "npm_publish" {
 
 ### Read-Only
 
+- `builds` (Set of String) Build names or patterns; empty for none.
 - `grants` (Attributes Set) Grants. (see [below for nested schema](#nestedatt--grants))
 - `id` (String) The target name.
 - `paths` (Set of String) Artifact path patterns; empty for every path.
-- `repositories` (Set of String) Repository names or patterns.
+- `repositories` (Set of String) Repository names or patterns; empty for none.
 
 <a id="nestedatt--grants"></a>
 ### Nested Schema for `grants`
@@ -40,5 +41,6 @@ data "stashyard_permission" "npm_publish" {
 Read-Only:
 
 - `actions` (Set of String) Actions.
+- `everyone` (Boolean) Whether the grant is to every signed-in user.
 - `group` (String) A group name.
 - `user` (String) A username.

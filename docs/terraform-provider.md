@@ -32,14 +32,39 @@ Resources: `stashyard_repository` (local, remote and virtual, with overwrite rul
 a vulnerability policy and [cross-site replication](replication.md)), `stashyard_user`, `stashyard_group`, `stashyard_permission`, `stashyard_api_token`,
 `stashyard_service_account_token`, `stashyard_webhook`, `stashyard_ci_trust`, `stashyard_vulnerability_exception`
 and `stashyard_setting`. Data sources: `stashyard_repository`, `stashyard_repositories`, `stashyard_user`,
-`stashyard_group`, `stashyard_permission`, `stashyard_formats` and `stashyard_system_info`. Every resource can be
+`stashyard_users`, `stashyard_group`, `stashyard_groups`, `stashyard_permission`, `stashyard_formats` and
+`stashyard_system_info`. Every resource can be
 imported.
 
-`stashyard_permission` does not manage [build-name permissions](how-to/builds.md#permissions) yet: keep targets with
-`builds` patterns or `everyone` grants (such as `default-builds`) out of Terraform and manage them with the API or
-[config as code](config-as-code.md). Applying the resource to such a target would replace its build patterns.
-`stashyard_setting` does not manage [build retention](how-to/builds.md#build-retention) (`buildRetention`) yet: set
-it with the API or config as code.
+`stashyard_permission` manages [build-name permissions](how-to/builds.md#permissions) too: `builds` lists build
+names or patterns, and a grant may go to `everyone = true` (every signed-in user) instead of a user or a group. A
+target may set `repositories`, `builds` or both. `stashyard_setting` with `key = "buildRetention"` manages
+[build retention](how-to/builds.md#build-retention):
+
+```hcl
+resource "stashyard_permission" "app_builds" {
+  name   = "app-builds"
+  builds = ["app-*"]
+  grants = [
+    { user = "ci-publisher", actions = ["deploy", "annotate"] },
+    { everyone = true, actions = ["read"] },
+  ]
+}
+
+resource "stashyard_setting" "build_retention" {
+  key = "buildRetention"
+  build_retention = {
+    rules = [
+      { builds = ["release-*"], action = "keep" },
+      { builds = ["nightly-*"], older_than = "30d", keep_latest = 10 },
+    ]
+  }
+}
+```
+
+To bring the upgrade's `default-builds` target under Terraform, import it (`terraform import
+stashyard_permission.default_builds default-builds`) into a resource with `builds = ["**"]` and its `everyone`
+grant, then narrow it there.
 
 The reference, with an example of each, is generated from the provider's schema:
 [terraform/provider/docs](https://github.com/InfiniteDepo/stashyard/tree/main/terraform/provider/docs).
@@ -81,8 +106,9 @@ provider_installation {
 - A vulnerability exception that has expired, or whose `expires_at` is set in the past, gets a warning and no change
   until `expires_at` moves to the future (which replaces it and deletes the expired one) or the resource is removed.
   A new exception with an `expires_at` in the past is refused.
-- A repository update replaces the server's definition, but keeps the fields the provider does not manage (fields
-  of a newer server, say): the provider reads the definition first and sends them back unchanged. Every field the
+- A repository or permission target update replaces the server's definition, but keeps the fields the provider
+  does not manage (fields of a newer server, say): the provider reads the definition first and sends them back
+  unchanged. Every field the
   provider manages is set as the configuration says, and cleared when the configuration leaves it out.
 - [Replication](replication.md): `local.replication` makes a repository the home of replication, granted to peer
   sites; `local.replica` makes it a read-only replica of a repository at a peer site. The peers themselves and

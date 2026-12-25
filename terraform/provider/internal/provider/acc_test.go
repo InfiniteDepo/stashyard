@@ -1012,7 +1012,7 @@ resource "stashyard_vulnerability_exception" "e" {
 }
 
 func TestAccSetting(t *testing.T) {
-	cfg := func(maxLife string) string {
+	cfg := func(maxLife string, buildRules string) string {
 		return fmt.Sprintf(`
 resource "stashyard_setting" "keys" {
   key = "tokenPolicy"
@@ -1029,11 +1029,29 @@ resource "stashyard_setting" "vuln" {
     min_age    = "24h"
   }
 }
+resource "stashyard_setting" "builds" {
+  key = "buildRetention"
+  build_retention = {
+    schedule = { at = "03:00", every = "24h" }
+    rules    = %s
+  }
+}
 data "stashyard_system_info" "s" {}
 data "stashyard_formats" "f" {
   names = ["generic", "maven"]
-}`, maxLife)
+}`, maxLife, buildRules)
 	}
+	rules := `[
+      { builds = ["release-*"], action = "keep" },
+      {
+        name        = "nightlies"
+        builds      = ["nightly-*", "app-*"]
+        older_than  = "30d"
+        keep_latest = 10
+        exclude     = { promotion_status = ["released"], properties = { retain = "true" }, open = false }
+      },
+    ]`
+	fewer := `[{ builds = ["nightly-*"], keep_latest = 5, delete_artifacts = true }]`
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { preCheck(t) },
 		ProtoV6ProviderFactories: protoV6Providers,
@@ -1050,14 +1068,36 @@ data "stashyard_formats" "f" {
 			return nil
 		},
 		Steps: []resource.TestStep{
-			{Config: cfg("180d"), Check: resource.ComposeAggregateTestCheckFunc(
+			{Config: cfg("180d", rules), Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.#", "2"),
+				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.schedule.every", "24h"),
+				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.1.exclude.open", "false"),
+				func(*terraform.State) error {
+					all, err := testClient(t).ListSettings(context.Background())
+					if err != nil {
+						return err
+					}
+					v, _ := all["buildRetention"].Value.(map[string]any)
+					if rs, _ := v["rules"].([]any); len(rs) != 2 || deref(all["buildRetention"].Source) != apimodel.Database {
+						return fmt.Errorf("server has %+v", all["buildRetention"])
+					}
+					return nil
+				},
 				resource.TestCheckResourceAttr("stashyard_setting.keys", "token_policy.max_lifetime", "180d"),
 				resource.TestCheckResourceAttrSet("data.stashyard_system_info.s", "version"),
 				resource.TestCheckResourceAttr("data.stashyard_formats.f", "formats.#", "2"),
 				resource.TestCheckResourceAttr("data.stashyard_formats.f", "formats.1.name", "maven"),
 				resource.TestCheckTypeSetElemAttr("data.stashyard_formats.f", "formats.1.features.*", "local.versionPolicy"),
 			)},
-			{Config: cfg("365d"), Check: resource.TestCheckResourceAttr("stashyard_setting.keys", "token_policy.max_lifetime", "365d")},
+			{Config: cfg("365d", rules), Check: resource.TestCheckResourceAttr("stashyard_setting.keys", "token_policy.max_lifetime", "365d")},
+			{ResourceName: "stashyard_setting.builds", ImportState: true, ImportStateId: "buildRetention", ImportStateVerify: true,
+				// Read back as the server writes it (1d); the configured form means the same.
+				ImportStateVerifyIgnore: []string{"build_retention.schedule.every"}},
+			{Config: cfg("365d", fewer), Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.#", "1"),
+				resource.TestCheckResourceAttr("stashyard_setting.builds", "build_retention.rules.0.delete_artifacts", "true"),
+				resource.TestCheckNoResourceAttr("stashyard_setting.builds", "build_retention.rules.0.exclude"),
+			)},
 			{ResourceName: "stashyard_setting.keys", ImportState: true, ImportStateId: "tokenPolicy", ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{"token_policy.max_lifetime", "token_policy.default_lifetime"}},
 			{ResourceName: "stashyard_setting.vuln", ImportState: true, ImportStateId: "vulnerabilityPolicy", ImportStateVerify: true,
