@@ -20,7 +20,9 @@
 #               - Maven's own plugins from repo.maven.apache.org (maven.sh, snippets.sh);
 #               - golang.org/x/mod, for go.sh's zip tool, from proxy.golang.org;
 #               - the Vagrant package from releases.hashicorp.com (vagrant.sh, snippets.sh);
-#               - Hex itself, which mix installs from builds.hex.pm (hex.sh, snippets.sh).
+#               - Hex itself, which mix installs from builds.hex.pm (hex.sh, snippets.sh);
+#               - the modules Bazel's built-in modules depend on (rules_cc, platforms and others), which Bazel
+#                 resolves from bcr.bazel.build, the registry after the server's (bazel.sh, snippets.sh).
 #   live      the real public registry, as before (nightly.yml).
 UPSTREAM=${STASHYARD_CLIENT_UPSTREAM:-hermetic}
 case $UPSTREAM in

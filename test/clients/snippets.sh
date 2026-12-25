@@ -19,7 +19,7 @@
 set -eu
 
 BLOCKS="npm pip uv maven go gem helm docker curl nuget cargo composer conda apk apt rpm conan huggingface ansible
-vagrant gitlfs cran swift pub hex puppet chef cocoapods terraform"
+vagrant gitlfs cran swift pub hex puppet chef bazel cocoapods terraform"
 for b in "$@"; do
 	case " $(echo $BLOCKS) " in *" $b "*) ;; *) echo "unknown block $b; one of: $(echo $BLOCKS)" >&2; exit 2 ;; esac
 done
@@ -57,6 +57,7 @@ PUPPET=8.10.0
 R10K=5.0.3
 BERKSHELF=8.1.31
 KNIFE=19.0.153
+BAZEL=gcr.io/bazel-public/bazel:9.0.0@sha256:f8a62228137c2decd2a72d609d6e5fbb8074287ce9b6630dc665a94246abc51a
 VAGRANT_VERSION=2.4.9
 VAGRANT_SHA256=42d830d05e6e9e647f8a5c854d9f5295e319dac74edd37d54b97b4f29cbbd70d
 TLS_HOST=registry.example.org
@@ -117,7 +118,7 @@ want gem && {
 want helm && repo '{"name":"snip-helm","format":"helm","kind":"local"}'
 want docker && repo '{"name":"snip-docker","format":"docker","kind":"local"}'
 want curl && fresh generic
-LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex puppet chef cocoapods terraform"
+LOCAL="nuget cargo composer conda apk apt rpm conan huggingface ansible vagrant gitlfs cran swift pub hex puppet chef bazel cocoapods terraform"
 for f in $LOCAL; do want "$f" && fresh "$f"; done
 
 # The upstreams' packages, uploaded as the bootstrap admin unless an earlier run did.
@@ -969,6 +970,31 @@ snippet chef-install >/tmp/berks.log 2>&1 || { cat /tmp/berks.log; fail "berks i
 grep -q "snippets_hello (1.0.0)" Berksfile.lock || { cat /tmp/berks.log Berksfile.lock; fail "berks did not install snippets_hello"; }
 snippet chef-knife >/tmp/knife.log 2>&1 || { cat /tmp/knife.log; fail "knife supermarket"; }
 grep -q "versions/1.0.0" /tmp/knife.log || { cat /tmp/knife.log; fail "knife supermarket show did not show snippets_hello"; }
+'
+}
+
+want bazel && {
+	echo "== Bazel: publish, .bazelrc, ~/.netrc, bazel build"
+	putf bazel-publish snip-bazel 'Publish a module' '/^git archive/d; s/my_module/snippets_hello/g'
+	put bazel-rc snip-bazel 'Point Bazel'
+	putf bazel-netrc snip-bazel 'Store your credentials' "s/<user>/$USER/"
+	put bazel-dep snip-bazel 'Depend on a module' 's/rules_foo/snippets_hello/'
+	# A module's source archive, as git archive --prefix makes it.
+	mkdir -p "$WORK/p/snippets_hello-1.0.0"
+	printf '%s\n' 'module(name = "snippets_hello", version = "1.0.0")' >"$WORK/p/snippets_hello-1.0.0/MODULE.bazel"
+	printf '%s\n' 'genrule(name = "hello", outs = ["hello.txt"], cmd = "echo hello from stashyard > $@", visibility = ["//visibility:public"])' \
+		>"$WORK/p/snippets_hello-1.0.0/BUILD.bazel"
+	tar -C "$WORK/p" -czf "$WORK/p/snippets_hello-1.0.0.tar.gz" snippets_hello-1.0.0
+	here bazel-publish
+	api GET /bazel/snip-bazel/modules/snippets_hello/1.0.0/source.json >/dev/null || fail "the module was not published"
+	client "$BAZEL" -u 0 -- '
+cp /s/bazel-netrc "$HOME/.netrc" && chmod 600 "$HOME/.netrc"
+mkdir -p /tmp/w && cd /tmp/w
+cp /s/bazel-rc .bazelrc
+printf "module(name = \"consumer\")\n%s\n" "$(cat /s/bazel-dep)" > MODULE.bazel
+printf "genrule(name = \"out\", srcs = [\"@snippets_hello//:hello\"], outs = [\"out.txt\"], cmd = \"cat \$< > \$@\")\n" > BUILD.bazel
+bazel build //:out >/tmp/bazel.log 2>&1 || { cat /tmp/bazel.log; fail "bazel build"; }
+grep -q "hello from stashyard" bazel-bin/out.txt || fail "bazel did not build snippets_hello"
 '
 }
 

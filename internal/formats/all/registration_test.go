@@ -19,13 +19,14 @@ import (
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
 
-// formatEcosystems is, for each of the 28 formats, the OSV ecosystems whose orderings internal/vuln held for it
+// formatEcosystems is, for each of the 29 formats, the OSV ecosystems whose orderings internal/vuln held for it
 // before the formats registered them (ecosystem.go's comparerFor and IsPrerelease, feeds.go's DefaultFeeds).
 // Ecosystems with release suffixes are matched without them; listing a few checks that.
 var formatEcosystems = map[string][]string{
 	"ansible": nil, "cocoapods": nil, "docker": nil, "generic": nil, "gitlfs": nil, "helm": nil, "huggingface": nil,
 	"puppet":    nil,
 	"chef":      nil,
+	"bazel":     nil,
 	"vagrant":   nil,
 	"apk":       {"Alpine", "Alpine:v3.20"},
 	"apt":       {"Debian", "Debian:12", "Ubuntu", "Ubuntu:22.04"},
@@ -64,7 +65,7 @@ var versions = []string{
 }
 
 // TestOrderingsUnchanged compares each format's registered version ordering, pre-release test and default feeds
-// with the frozen copy of the central code they replaced (legacy_test.go), for all 28 formats.
+// with the frozen copy of the central code they replaced (legacy_test.go), for all 29 formats.
 func TestOrderingsUnchanged(t *testing.T) {
 	all.Register()
 	if got := slices.Sorted(maps.Keys(formatEcosystems)); !slices.Equal(got, formatNames()) {
@@ -264,7 +265,7 @@ func checkPlan(t *testing.T, name string, p format.UploadPlan) {
 }
 
 // TestUploadPlansUnchanged compares each format's upload plan with the plans the portal held (web/src/uploads.ts)
-// before the formats described themselves, for all 28 formats.
+// before the formats described themselves, for all 29 formats.
 func TestUploadPlansUnchanged(t *testing.T) {
 	all.Register()
 	anyFolder := &format.FolderField{Label: "Folder",
@@ -297,6 +298,8 @@ func TestUploadPlansUnchanged(t *testing.T) {
 			Note: "Modules built with pdk build or puppet module build; metadata.json names the module and version."},
 		"chef": {Kind: "post", Accept: []string{".tgz", ".tar.gz"}, Endpoint: "api/v1/cookbooks",
 			Note: "Cookbook tarballs with one top directory; its metadata.json (or metadata.rb) names the cookbook and version."},
+		"bazel": {Kind: "post", Accept: []string{".tar.gz", ".tgz"}, Endpoint: "api/modules",
+			Note: "Source archives with MODULE.bazel at the top or in one top directory; its module() names the module and version."},
 	}
 	clients := map[string][2]string{
 		"npm":         {"npm publish", "a publish sends the package.json metadata the registry needs along with the tarball"},
@@ -372,7 +375,7 @@ func TestGateAndCleanupHooksAreExplicit(t *testing.T) {
 
 	// Every package URL type with a version order of its own decides how cleanup scopes its versions.
 	for _, typ := range []string{"apk", "deb", "rpm", "conda", "terraform", "ansible", "cocoapods", "vagrant",
-		"cran", "swift", "huggingface", "puppet", "chef"} {
+		"cran", "swift", "huggingface", "puppet", "chef", "bazel"} {
 		if _, ok := cleanup.LookupScope(typ); !ok {
 			t.Errorf("pkg:%s registers no cleanup scope", typ)
 		}
@@ -415,7 +418,7 @@ func TestRepositoryFeaturesAreExplicit(t *testing.T) {
 	}
 	none := row{features: []repo.Feature{}}
 	rows := map[string]row{
-		"ansible": none, "cargo": none, "chef": none, "cocoapods": none, "composer": none, "conan": none, "conda": none,
+		"ansible": none, "bazel": none, "cargo": none, "chef": none, "cocoapods": none, "composer": none, "conan": none, "conda": none,
 		"cran": none, "gitlfs": none, "helm": none, "hex": none, "huggingface": none, "npm": none, "nuget": none, "pub": none,
 		"pypi": none, "puppet": none, "rubygems": none, "swift": none, "terraform": none, "vagrant": none,
 		"apk":     {features: []repo.Feature{}, distros: []string{"alpine"}},

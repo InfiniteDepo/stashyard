@@ -101,7 +101,7 @@ shared core is proven on the first formats before the rest are added in parallel
    **Go modules** (GOPROXY + sumdb proxy), **NuGet v3**, **Cargo** (sparse index), **Helm** (classic index).
 4. **Debian/Ubuntu apt**, **Alpine apk**, **RPM/YUM/DNF**, **Conda**, **Composer**, **Terraform** (providers and
    modules registry protocol), **Conan v2**, **CocoaPods**, **Pub**, **Swift** (package registry), **CRAN**,
-   **Hugging Face** (models and datasets), **Git LFS**, **Ansible Galaxy**, **Puppet Forge**, **Chef Supermarket**,
+   **Hugging Face** (models and datasets), **Git LFS**, **Ansible Galaxy**, **Puppet Forge**, **Chef Supermarket**, **Bazel modules** (Bzlmod registry),
    **Vagrant**.
 
 Phase 1 is complete only when every format above passes its real-client and live-upstream cache tests (section 13).
@@ -314,7 +314,7 @@ Required layers:
 5. **Real client conformance tests, for every format:** the format's real clients (`docker`/`podman`/`oras`,
    `npm`/`pnpm`/`yarn`, `mvn`, `gradle`, `pip`/`uv`/`twine`, `gem`/`bundler`, `go`, `dotnet`/`nuget`, `cargo`, `helm`,
    `apt`, `apk`, `dnf`, `conda`, `composer`, `terraform`, `conan`, `pod`, `dart pub`, `swift`, R, `mix`/`rebar3`, `huggingface-cli`,
-   `git lfs`, `ansible-galaxy`, `puppet module install`/`r10k`, `berks`/`knife`, `vagrant`, `curl`) push/publish and pull/resolve through local, remote (fake
+   `git lfs`, `ansible-galaxy`, `puppet module install`/`r10k`, `berks`/`knife`, `bazel`, `vagrant`, `curl`) push/publish and pull/resolve through local, remote (fake
    upstream) and virtual repos. The OCI distribution-spec conformance suite must pass.
 6. **Live upstream download and cache tests, for every format:** a checked-in list of real packages per format
    (small and large, popular and obscure, with native binaries, scoped/namespaced, multi-arch images, packages

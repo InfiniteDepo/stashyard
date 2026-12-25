@@ -368,6 +368,19 @@ func TestChefVersionsOrderBySemver(t *testing.T) {
 	check(t, "keep 2", Compute(keep2, items, nil, now), "apt/apt-1.2.0.tgz")
 }
 
+func TestBazelVersionsOrderAsBazelDoes(t *testing.T) {
+	// 1.10.0 is newer than 1.9.0 though stored earlier, a pre-release is older than its release, and each module is
+	// ranked on its own, whatever the folders its versions are in.
+	items := []Item{
+		item(1, "rules_x/1.10.0/rules_x-1.10.0.tar.gz", 3, "pkg:bazel/rules_x@1.10.0"),
+		item(2, "rules_x/1.9.0/rules_x-1.9.0.tar.gz", 1, "pkg:bazel/rules_x@1.9.0"),
+		item(3, "rules_x/1.10.0-rc1/rules_x-1.10.0-rc1.tar.gz", 2, "pkg:bazel/rules_x@1.10.0-rc1"),
+		item(4, "rules_y/0.1.0/rules_y-0.1.0.tar.gz", 4, "pkg:bazel/rules_y@0.1.0"),
+	}
+	keep2 := &repo.CleanupPolicy{Default: &repo.CleanupRule{Action: repo.CleanupDelete, KeepLatest: 2}}
+	check(t, "keep 2", Compute(keep2, items, nil, now), "rules_x/1.9.0/rules_x-1.9.0.tar.gz")
+}
+
 func TestAnsibleVersionsOrderBySemver(t *testing.T) {
 	// 1.10.0 is newer than 1.9.0 though stored earlier; each collection is ranked on its own.
 	items := []Item{

@@ -84,7 +84,7 @@ func formatsB(t *testing.T) map[string]formatPkgs {
 		"apt": aptFormat, "apk": apkFormat, "rpm": rpmFormat, "terraform": terraformFormat, "conan": conanFormat,
 		"cocoapods": cocoapodsFormat, "swift": swiftFormat, "huggingface": huggingfaceFormat, "gitlfs": gitlfsFormat,
 		"ansible": ansibleFormat, "vagrant": vagrantFormat, "hex": hexFormat, "puppet": puppetFormat,
-		"chef": chefFormat,
+		"chef": chefFormat, "bazel": bazelFormat,
 	}
 	out := map[string]formatPkgs{}
 	for name, ctor := range ctors {
@@ -1572,6 +1572,75 @@ sums "/tmp/dl/$NAME-$VERSION.tgz"`)
 	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
 		// A remote reads a cookbook's versions from the upstream's universe, which it caches.
 		return "/chef/" + repo + "/api/v1/cookbooks/" + p.Name, "/universe"
+	}
+	return f
+}
+
+// Bazel: modules from the Bazel Central Registry, fetched with bazel fetch through the server's registry alone (its
+// remote proxies the BCR, so Bazel's own modules' dependencies come through it too). A version's source.json gives
+// its archive's SHA-256 as its integrity; the archives are on GitHub, which the server caches them from.
+
+const bcr = "https://bcr.bazel.build"
+
+// bcrSource is a version's source.json on the BCR: its archive's URL and the hex SHA-256 its integrity gives.
+func bcrSource(t *testing.T, p pkg) (string, string) {
+	t.Helper()
+	var s struct {
+		URL       string `json:"url"`
+		Integrity string `json:"integrity"`
+	}
+	upstreamJSON(t, bcr+"/modules/"+p.Name+"/"+p.Version+"/source.json", nil, &s)
+	b64, ok := strings.CutPrefix(s.Integrity, "sha256-")
+	sum, err := base64.StdEncoding.DecodeString(b64)
+	if !ok || err != nil || len(sum) != sha256.Size || s.URL == "" {
+		t.Fatalf("%s %s: source.json has no archive with a SHA-256 integrity: %+v", p.Name, p.Version, s)
+	}
+	return s.URL, hex.EncodeToString(sum)
+}
+
+func bazelFormat() *format {
+	rs := &repos{}
+	f := &format{name: "bazel", cut: []string{"bcr.bazel.build", "github.com", "githubusercontent.com"}}
+	f.remoteJSON = func(pkg) string { return `{"url":"` + bcr + `"}` }
+	f.remoteFor = func(t *testing.T, p pkg) string { return rs.add(t, "bazel-remote-"+run, "bazel", f.remoteJSON(p)) }
+	f.virtual = func(t *testing.T) string { return rs.virtualRepo(t, "bazel-"+run, "bazel") }
+	f.install = func(t *testing.T, repo string, p pkg) []file {
+		const image = "gcr.io/bazel-public/bazel:9.0.0@sha256:f8a62228137c2decd2a72d609d6e5fbb8074287ce9b6630dc665a94246abc51a"
+		out := docker(t, "run", "--rm", "--network", "host", "--entrypoint", "sh", "-e", "URL="+lb+"/bazel/"+repo,
+			"-e", "NAME="+p.Name, "-e", "VERSION="+p.Version, image, "-euc", sums+`
+mkdir /tmp/w && cd /tmp/w
+printf 'common --registry=%s\n' "$URL" > .bazelrc
+# The version asked for, whatever versions Bazel's own modules ask for.
+printf 'module(name = "consumer")\nbazel_dep(name = "%s", version = "%s")\nsingle_version_override(module_name = "%s", version = "%s")\n' \
+	"$NAME" "$VERSION" "$NAME" "$VERSION" > MODULE.bazel
+bazel fetch --repo="@$NAME" >/tmp/fetch.log 2>&1 || { cat /tmp/fetch.log >&2; exit 1; }
+grep -q "$URL/modules/$NAME/$VERSION/source.json" MODULE.bazel.lock || { cat MODULE.bazel.lock >&2; exit 1; }
+# Bazel keeps the archive unpacked: the same archive again, from the link the server gives.
+file=$(curl -fsS "$URL/modules/$NAME/$VERSION/source.json" | sed -n 's/^ *"url": *"\([^"]*\)".*/\1/p')
+case $file in "$URL"/files/*) ;; *) echo "the archive is not on the server: $file" >&2; exit 1 ;; esac
+mkdir /tmp/dl && curl -fsS -o "/tmp/dl/$(basename "$file")" "$file"
+sums "/tmp/dl/$(basename "$file")"`)
+		return parseFiles(t, out)
+	}
+	f.pin = "sha256"
+	f.upstreamSum = func(t *testing.T, p pkg) string {
+		_, sum := bcrSource(t, p)
+		return sum
+	}
+	f.verify = func(t *testing.T, p pkg, files []file) {
+		f.check(t, p, p.Name+" "+p.Version, oneFile(t, p, files).sha256)
+	}
+	f.fileURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		u, _ := bcrSource(t, p)
+		rel, err := url.Parse(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "/bazel/" + repo + "/files/" + p.Name + "/" + p.Version + "/" + path.Base(rel.Path), rel.Path
+	}
+	f.metadataURL = func(t *testing.T, repo string, p pkg) (string, string) {
+		rel := "/modules/" + p.Name + "/metadata.json"
+		return "/bazel/" + repo + rel, rel
 	}
 	return f
 }

@@ -932,6 +932,8 @@ jobs:
         run: test/clients/puppet.sh
       - name: Chef client tests (berks install, knife supermarket)
         run: test/clients/chef.sh
+      - name: Bazel client tests (bazel build with Bzlmod)
+        run: test/clients/bazel.sh
       - name: CRAN client tests (R CMD build, install.packages)
         run: test/clients/cran.sh
       - name: Hugging Face client tests (hf upload, hf download, huggingface_hub)

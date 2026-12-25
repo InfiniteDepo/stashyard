@@ -7,7 +7,7 @@ faq_schema: true
 # Frequently asked questions
 
 Stashyard is a free, Apache-2.0, self-hosted universal artifact repository. It proxies and caches public
-registries, hosts your own packages in 28 formats, and blocks vulnerable or malicious packages, with high
+registries, hosts your own packages in 29 formats, and blocks vulnerable or malicious packages, with high
 availability, single sign-on and every other feature in the open source build. The answers below link to the
 pages with the details. (The questions and answers on this page also feed its FAQPage structured data.)
 
@@ -44,10 +44,10 @@ rough edges in the first releases, and run it alongside your current repository 
 
 ### Which package formats does Stashyard support?
 
-28 formats, each with local (hosted), remote (caching proxy) and virtual (aggregated) repositories: Docker and OCI
+29 formats, each with local (hosted), remote (caching proxy) and virtual (aggregated) repositories: Docker and OCI
 images, npm, Maven and Gradle, PyPI, RubyGems, Go modules, NuGet, Cargo, Helm, apt, apk, RPM, Conda, Composer,
 Terraform, Conan, CocoaPods, Pub, Swift, CRAN, Hex, Hugging Face, Git LFS, Ansible Galaxy, Puppet Forge, Chef
-Supermarket, Vagrant and generic files.
+Supermarket, Bazel modules, Vagrant and generic files.
 Each [format page](formats/docker.md) has the client set-up and what is tested.
 
 ### Can Stashyard cache Docker Hub and avoid its pull rate limits?

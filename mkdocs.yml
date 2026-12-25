@@ -159,6 +159,7 @@ nav:
       - Ansible Galaxy: formats/ansible.md
       - Puppet Forge: formats/puppet.md
       - Chef Supermarket: formats/chef.md
+      - Bazel modules: formats/bazel.md
       - Vagrant: formats/vagrant.md
   - Reference:
       - REST API overview: api.md

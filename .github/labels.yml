@@ -43,6 +43,9 @@
 - name: "format:apt"
   color: c5def5
   description: The apt package format
+- name: "format:bazel"
+  color: c5def5
+  description: The bazel package format
 - name: "format:cargo"
   color: c5def5
   description: The cargo package format
