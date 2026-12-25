@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -48,6 +49,7 @@ type Artifacts interface {
 	Get(ctx context.Context, repoID int64, path string) (*artifact.Artifact, error)
 	ListByteOrder(ctx context.Context, repoID int64, prefix, after string, limit int) ([]*artifact.Artifact, error)
 	Search(ctx context.Context, repoIDs []int64, q string, props []artifact.PropertyMatch, limit int) ([]artifact.SearchHit, error)
+	ByPURLPrefix(ctx context.Context, repoIDs []int64, prefix string, limit int) ([]artifact.SearchHit, error)
 	Properties(ctx context.Context, artifactID int64) (map[string]string, error)
 }
 
@@ -85,16 +87,28 @@ type Options struct {
 // Handler serves /mcp.
 type Handler struct {
 	opts Options
-	rate *ratelimit.Limiter
-	h    http.Handler
+	// rate is the bucket of each caller (API key); ipRate, addressPerCaller times larger, is each client
+	// address's, taken before the key is looked up, so a flood of requests or of bad keys costs no lookups.
+	rate, ipRate *ratelimit.Limiter
+	// origin is server.publicURL's origin, the one browser origin allowed; empty allows none.
+	origin string
+	h      http.Handler
 }
+
+// addressPerCaller is how many callers' worth of requests one client address may send: several agents behind one
+// address each have their own key.
+const addressPerCaller = 10
 
 // New returns the endpoint's handler.
 func New(opts Options) *Handler {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	h := &Handler{opts: opts, rate: ratelimit.New(float64(opts.RatePerSecond), opts.RateBurst)}
+	h := &Handler{opts: opts, rate: ratelimit.New(float64(opts.RatePerSecond), opts.RateBurst),
+		ipRate: ratelimit.New(float64(opts.RatePerSecond*addressPerCaller), opts.RateBurst*addressPerCaller)}
+	if u, err := url.Parse(opts.PublicURL); err == nil && u.Scheme != "" && u.Host != "" {
+		h.origin = strings.ToLower(u.Scheme + "://" + u.Host)
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "stashyard", Title: "Stashyard", Version: buildinfo.Version},
 		&mcp.ServerOptions{Instructions: instructions, Logger: opts.Log})
 	h.addTools(srv)
@@ -104,7 +118,7 @@ func New(opts Options) *Handler {
 		JSONResponse: true,
 		Logger:       opts.Log,
 		// Every request carries an API key, which a page that rebinds DNS to a local address cannot send, and
-		// browser origins are checked below. The SDK's localhost check would refuse requests a sidecar proxy
+		// browser origins are checked in ServeHTTP. The SDK's localhost check would refuse requests a sidecar proxy
 		// forwards over loopback with the public Host.
 		DisableLocalhostProtection: true,
 		MaxRequestBodyBytes:        MaxBody,
@@ -119,16 +133,7 @@ func New(opts Options) *Handler {
 		}
 		return &mcpauth.TokenInfo{UserID: p.Name(), Extra: map[string]any{principalExtra: p}}, nil
 	}, &mcpauth.RequireBearerTokenOptions{AllowMissingExpiration: true})
-	cop := http.NewCrossOriginProtection()
-	if opts.PublicURL != "" {
-		if err := cop.AddTrustedOrigin(strings.TrimSuffix(opts.PublicURL, "/")); err != nil {
-			opts.Log.Warn("mcp: server.publicURL is not a trusted origin", "err", err)
-		}
-	}
-	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusForbidden, "cross-origin requests are refused")
-	}))
-	h.h = cop.Handler(bearer(stream))
+	h.h = bearer(stream)
 	return h
 }
 
@@ -140,26 +145,35 @@ type principalKey struct{}
 
 const principalExtra = "stashyard.principal"
 
-// ServeHTTP authenticates the caller with an API key, applies the rate limit, and passes the request to the MCP
-// transport.
+// ServeHTTP checks the request's origin, authenticates the caller with an API key, applies the rate limits, and
+// passes the request to the MCP transport.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Hardening (DNS rebinding and cross-site pages): a browser sends Origin, and only server.publicURL's is
+	// served. Clients other than browsers send none.
+	if o := r.Header.Get("Origin"); o != "" && (h.origin == "" || !strings.EqualFold(o, h.origin)) {
+		writeError(w, http.StatusForbidden, "requests from this origin are refused")
+		return
+	}
+	if !h.allow(w, h.ipRate, "ip:"+h.opts.Access.ClientKey(r)) {
+		return
+	}
 	var p *auth.Principal
 	var err error
 	if hdr := r.Header.Get("Authorization"); !strings.HasPrefix(hdr, "Bearer ") {
 		err = fmt.Errorf("%w: send an API key as Authorization: Bearer", auth.ErrUnauthenticated)
-	} else {
-		p, err = h.opts.Access.Principal(r)
+	} else if p, err = h.opts.Access.Principal(r); err == nil && p.Method != auth.MethodToken {
+		// API keys only: not the bootstrap token, which is a break-glass admin credential (ADR 0021).
+		p, err = nil, fmt.Errorf("%w: send an API key as Authorization: Bearer", auth.ErrUnauthenticated)
 	}
-	// Failing credentials count against the client's address, so they are limited too.
-	if ok, wait := h.rate.Allow(h.rateKey(r, p, err)); !ok {
-		w.Header().Set("Retry-After", (&ratelimit.Error{RetryAfter: wait}).RetryAfterSeconds())
-		writeError(w, http.StatusTooManyRequests, "too many requests")
+	// A caller's own bucket; failing credentials take one of the client address's, at a caller's rate.
+	key := "ip:" + h.opts.Access.ClientKey(r)
+	if err == nil {
+		key = "key:" + strconv.FormatInt(p.Token.ID, 10)
+	}
+	if !h.allow(w, h.rate, key) {
 		return
 	}
-	if err == nil && p.Anonymous() {
-		err = auth.ErrUnauthenticated
-	}
-	if err == nil && h.opts.ServiceKeysOnly && p.Token != nil && (p.User == nil || p.User.Kind != iam.KindService) {
+	if err == nil && h.opts.ServiceKeysOnly && (p.User == nil || p.User.Kind != iam.KindService) {
 		err = fmt.Errorf("%w: this server accepts the API keys of service accounts only", auth.ErrForbidden)
 	}
 	if err != nil {
@@ -175,8 +189,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Hardening: one request is one message. Batches (only the 2025-03-26 revision had them) would carry any
 		// number of tool calls past the rate limit.
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
-		if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		} else if err != nil {
+			writeError(w, http.StatusBadRequest, "the request body could not be read")
 			return
 		}
 		if t := bytes.TrimLeft(body, " \t\r\n"); len(t) > 0 && t[0] == '[' {
@@ -188,18 +205,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 }
 
-// rateKey names the caller a bucket belongs to: the API key, else the user, else the client address.
-func (h *Handler) rateKey(r *http.Request, p *auth.Principal, err error) string {
-	switch {
-	case err != nil || p == nil:
-	case p.Token != nil:
-		return "key:" + strconv.FormatInt(p.Token.ID, 10)
-	case p.User != nil:
-		return "user:" + strconv.FormatInt(p.User.ID, 10)
-	case p.Method == auth.MethodBootstrap:
-		return "bootstrap"
+// allow takes a token from key's bucket in l; without one, it answers 429 with Retry-After and reports false.
+func (h *Handler) allow(w http.ResponseWriter, l *ratelimit.Limiter, key string) bool {
+	ok, wait := l.Allow(key)
+	if !ok {
+		w.Header().Set("Retry-After", (&ratelimit.Error{RetryAfter: wait}).RetryAfterSeconds())
+		writeError(w, http.StatusTooManyRequests, "too many requests")
 	}
-	return "ip:" + h.opts.Access.ClientKey(r)
+	return ok
 }
 
 // writeError answers with a JSON error outside the protocol: authentication, rate limits and origins are refused

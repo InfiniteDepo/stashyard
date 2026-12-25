@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -88,6 +91,19 @@ func (w *world) Search(_ context.Context, ids []int64, q string, props []artifac
 				ok = ok && has && (p.Any || v == p.Value)
 			}
 			if ok {
+				out = append(out, artifact.SearchHit{RepositoryID: id, Path: a.Path, Size: a.Size, UpdatedAt: a.UpdatedAt, PURL: a.PURL})
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b artifact.SearchHit) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return out[:min(len(out), limit)], nil
+}
+
+func (w *world) ByPURLPrefix(_ context.Context, ids []int64, prefix string, limit int) ([]artifact.SearchHit, error) {
+	var out []artifact.SearchHit
+	for _, id := range ids {
+		for _, a := range w.arts[id] {
+			if strings.HasPrefix(a.PURL, prefix) {
 				out = append(out, artifact.SearchHit{RepositoryID: id, Path: a.Path, Size: a.Size, UpdatedAt: a.UpdatedAt, PURL: a.PURL})
 			}
 		}
@@ -202,11 +218,13 @@ func newWorld() *world {
 			},
 		},
 		keys: map[string]*auth.Principal{
-			"sy_admin":   {Method: auth.MethodToken, User: &iam.User{ID: 1, Username: "admin", Admin: true}, Token: &iam.Token{ID: 1}},
-			"sy_reader":  user("reader", 2, iam.KindUser),
-			"sy_nobody":  user("nobody", 3, iam.KindUser),
-			"sy_narrow":  user("narrow", 4, iam.KindUser),
-			"sy_service": user("ci", 5, iam.KindService),
+			"sy_admin": {Method: auth.MethodToken, User: &iam.User{ID: 1, Username: "admin", Admin: true}, Token: &iam.Token{ID: 1}},
+			// The bootstrap token: an administrator, but no API key.
+			"sy_bootstrap": {Method: auth.MethodBootstrap, User: &iam.User{ID: 6, Username: "bootstrap", Admin: true, Kind: iam.KindService}},
+			"sy_reader":    user("reader", 2, iam.KindUser),
+			"sy_nobody":    user("nobody", 3, iam.KindUser),
+			"sy_narrow":    user("narrow", 4, iam.KindUser),
+			"sy_service":   user("ci", 5, iam.KindService),
 		},
 		read: map[string][]string{
 			"reader": {"npm-local", "images", "images-all"},
@@ -379,8 +397,15 @@ func TestHTTP(t *testing.T) {
 		{"no credentials", nil, 401},
 		{"a wrong key", map[string]string{"Authorization": "Bearer sy_wrong"}, 401},
 		{"a password", map[string]string{"Authorization": "Basic cmVhZGVyOnB3"}, 401},
+		{"the bootstrap token", map[string]string{"Authorization": "Bearer sy_bootstrap"}, 401},
 		{"another site's page", map[string]string{"Authorization": "Bearer sy_reader", "Origin": "https://evil.example",
 			"Sec-Fetch-Site": "cross-site"}, 403},
+		// DNS rebinding: the browser calls the page same-origin, but the origin is not the server's.
+		{"a rebound name", map[string]string{"Authorization": "Bearer sy_reader", "Origin": "http://evil.example:8080",
+			"Sec-Fetch-Site": "same-origin"}, 403},
+		{"an opaque origin", map[string]string{"Authorization": "Bearer sy_reader", "Origin": "null"}, 403},
+		{"the server's host on another scheme", map[string]string{"Authorization": "Bearer sy_reader",
+			"Origin": "http://registry.example.org"}, 403},
 	} {
 		rec := post(t, h, c.hdr, initialize)
 		if rec.Code != c.want {
@@ -399,11 +424,29 @@ func TestHTTP(t *testing.T) {
 	if rec.Code != 200 {
 		t.Errorf("from server.publicURL: %d %s", rec.Code, rec.Body)
 	}
+	// Without server.publicURL, no browser origin is trusted; clients that send none still work.
+	bare := handler(newWorld(), func(o *mcp.Options) { o.PublicURL = "" })
+	if rec := post(t, bare, map[string]string{"Authorization": "Bearer sy_reader", "Origin": "https://registry.example.org"},
+		initialize); rec.Code != 403 {
+		t.Errorf("an origin with no server.publicURL: %d", rec.Code)
+	}
+	if rec := post(t, bare, key, initialize); rec.Code != 200 {
+		t.Errorf("no origin, no server.publicURL: %d", rec.Code)
+	}
 
 	// Bodies are bounded.
 	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", mcp.MaxBody) + `"}}`
 	if rec := post(t, h, key, big); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("a body over 4 MiB: %d", rec.Code)
+	}
+	// A body that cannot be read is the client's fault, not a size.
+	r := httptest.NewRequest(http.MethodPost, "/mcp", io.MultiReader(strings.NewReader(`{"jsonrpc"`), iotest.ErrReader(errors.New("reset"))))
+	r.Header.Set("Authorization", "Bearer sy_reader")
+	r.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("a broken body: %d %s", rec.Code, rec.Body)
 	}
 	// A batch would carry many calls past the rate limit.
 	if rec := post(t, h, key, ` [{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]`); rec.Code != 400 ||
@@ -446,6 +489,33 @@ func TestRateLimit(t *testing.T) {
 	if rec := post(t, h, map[string]string{"Authorization": "Bearer sy_wrong"}, ping); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("failing credentials past the burst: %d", rec.Code)
 	}
+
+	// One address has ten callers' worth before any key is looked up: many keys from it do not get more.
+	w := newWorld()
+	for i := range 30 {
+		w.keys["sy_k"+strconv.Itoa(i)] = user("k"+strconv.Itoa(i), int64(100+i), iam.KindUser)
+	}
+	h = handler(w, func(o *mcp.Options) { o.RatePerSecond, o.RateBurst = 1, 2 })
+	limited := -1
+	for i := range 30 {
+		if rec := post(t, h, map[string]string{"Authorization": "Bearer sy_k" + strconv.Itoa(i)}, ping); rec.Code == http.StatusTooManyRequests {
+			limited = i
+			break
+		}
+	}
+	if limited != 20 {
+		t.Errorf("fresh keys from one address limited at request %d, want 20", limited)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(ping))
+	r.RemoteAddr = "198.51.100.7:4000"
+	r.Header.Set("Authorization", "Bearer sy_k29")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != 200 {
+		t.Errorf("another address: %d", rec.Code)
+	}
 }
 
 func TestServiceKeysOnly(t *testing.T) {
@@ -456,6 +526,10 @@ func TestServiceKeysOnly(t *testing.T) {
 	}
 	if rec := post(t, h, map[string]string{"Authorization": "Bearer sy_service"}, initialize); rec.Code != 200 {
 		t.Errorf("a service account's key: %d %s", rec.Code, rec.Body)
+	}
+	// The bootstrap token is no API key, service or not.
+	if rec := post(t, h, map[string]string{"Authorization": "Bearer sy_bootstrap"}, initialize); rec.Code != 401 {
+		t.Errorf("the bootstrap token: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -547,7 +621,9 @@ func TestArtifactsSearch(t *testing.T) {
 	if len(out.Results) != 3 {
 		t.Errorf("image search = %v", out.paths())
 	}
-	for _, args := range []map[string]any{{"query": "x"}, {}, {"properties": []string{"=x"}}, {"query": strings.Repeat("a", 300)}} {
+	// Too short to be worth a scan, or a property with no value to look up.
+	for _, args := range []map[string]any{{"query": "x"}, {"query": "lo"}, {}, {"properties": []string{"=x"}},
+		{"properties": []string{"qa"}}, {"query": strings.Repeat("a", 300)}} {
 		if msg := call(t, admin, "artifacts_search", args, nil); msg == "" {
 			t.Errorf("%v: no error", args)
 		}
@@ -586,6 +662,23 @@ func TestPackageVersions(t *testing.T) {
 	if len(out.Versions) != 1 || out.Versions[0].Version != "4.17.20" || out.NextCursor != "" {
 		t.Errorf("second page = %+v", out)
 	}
+	// A package with more files than one answer reads says so.
+	for i := range 4001 {
+		w.arts[1] = append(w.arts[1], &artifact.Artifact{ID: int64(1000 + i), Path: "big/-/big-" + strconv.Itoa(i) + ".tgz",
+			PURL: "pkg:npm/big@1." + strconv.Itoa(i)})
+	}
+	var big struct {
+		Versions  []any
+		Truncated bool
+	}
+	call(t, reader, "package_versions", map[string]any{"purl": "pkg:npm/big"}, &big)
+	if !big.Truncated || len(big.Versions) != 50 {
+		t.Errorf("a package past the bound: truncated %v, %d versions", big.Truncated, len(big.Versions))
+	}
+	call(t, reader, "package_versions", map[string]any{"purl": "pkg:npm/lodash"}, &big)
+	if big.Truncated {
+		t.Error("a small package: truncated")
+	}
 	for _, purl := range []string{"lodash", "pkg:npm/lodash@1", "pkg:npm"} {
 		if msg := call(t, reader, "package_versions", map[string]any{"purl": purl}, nil); msg == "" {
 			t.Errorf("%s: no error", purl)
@@ -620,6 +713,56 @@ func TestImageTags(t *testing.T) {
 	if len(out.Tags) != 1 || out.Tags[0].Tag != "latest" || out.NextCursor != "" {
 		t.Errorf("second page = %+v", out)
 	}
+	// A virtual repository whose members hold the same tags lists each once, the first member's, and pages on
+	// past the shared ones.
+	tagAt := func(id int64, path, digest string) *artifact.Artifact {
+		return &artifact.Artifact{ID: id, Path: path, Digest: digest, Metadata: json.RawMessage(`{"digest":"` + digest + `"}`)}
+	}
+	w.repos = append(w.repos, &repo.Repository{ID: 7, Name: "images-copy", Format: "docker", Kind: repo.Local},
+		&repo.Repository{ID: 8, Name: "images-dup", Format: "docker", Kind: repo.Virtual,
+			Virtual: &repo.VirtualConfig{Members: []string{"images", "images-copy"}}})
+	w.arts[7] = []*artifact.Artifact{tagAt(71, "team/app/_tags/1.0", "sha256:c1"), tagAt(72, "team/app/_tags/2.0", "sha256:c2"),
+		tagAt(73, "team/app/_tags/3.0", "sha256:c3"), tagAt(74, "team/app/_tags/latest", "sha256:c4"),
+		tagAt(75, "team/app/_tags/zz", "sha256:c5")}
+	w.read["reader"] = append(w.read["reader"], "images-copy", "images-dup")
+	var all []string
+	for cursor := ""; ; {
+		call(t, reader, "image_tags", map[string]any{"repository": "images-dup", "image": "team/app", "limit": 2, "cursor": cursor}, &out)
+		for _, tg := range out.Tags {
+			all = append(all, tg.Tag+"@"+tg.Repository)
+		}
+		if cursor = out.NextCursor; cursor == "" {
+			break
+		}
+	}
+	if want := []string{"1.0@images", "2.0@images", "3.0@images-copy", "latest@images", "zz@images-copy"}; !slices.Equal(all, want) {
+		t.Errorf("overlapping members = %v, want %v", all, want)
+	}
+
+	// Tags the caller may not read do not end the listing early, however many come first.
+	w.arts[7] = nil
+	for i := range 4500 {
+		w.arts[7] = append(w.arts[7], tagAt(int64(10000+i), fmt.Sprintf("team/app/_tags/a%04d", i), "sha256:x"))
+	}
+	w.arts[7] = append(w.arts[7], tagAt(20001, "team/app/_tags/b1", "sha256:b1"), tagAt(20002, "team/app/_tags/b2", "sha256:b2"),
+		tagAt(20003, "team/app/_tags/b3", "sha256:b3"))
+	w.read["limited"] = []string{"images-copy:team/app/_tags/b"}
+	w.keys["sy_limited"] = user("limited", 7, iam.KindUser)
+	limited := connect(t, handler(w, nil), "sy_limited")
+	all, pages := nil, 0
+	for cursor := ""; pages < 10; pages++ {
+		call(t, limited, "image_tags", map[string]any{"repository": "images-copy", "image": "team/app", "limit": 2, "cursor": cursor}, &out)
+		for _, tg := range out.Tags {
+			all = append(all, tg.Tag)
+		}
+		if cursor = out.NextCursor; cursor == "" {
+			break
+		}
+	}
+	if !slices.Equal(all, []string{"b1", "b2", "b3"}) || pages > 3 {
+		t.Errorf("path-limited tags = %v in %d pages", all, pages+1)
+	}
+
 	call(t, reader, "image_tags", map[string]any{"repository": "images", "image": "team/none"}, &out)
 	if out.Tags == nil || len(out.Tags) != 0 {
 		t.Errorf("no such image = %+v", out)
@@ -628,6 +771,59 @@ func TestImageTags(t *testing.T) {
 		{"repository": "images", "image": "../x"}, {"repository": "images", "image": "a", "cursor": "eA"}} {
 		if msg := call(t, reader, "image_tags", args, nil); msg == "" {
 			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+// TestLocalFirst: through a virtual repository, an image a local member hosts is resolved from local members only,
+// as a pull resolves it, so a remote's image of the same name never shows; members of another format are skipped.
+func TestLocalFirst(t *testing.T) {
+	w := newWorld()
+	w.repos = append(w.repos, &repo.Repository{ID: 5, Name: "hub", Format: "docker", Kind: repo.Remote},
+		&repo.Repository{ID: 6, Name: "images-mix", Format: "docker", Kind: repo.Virtual,
+			Virtual: &repo.VirtualConfig{Members: []string{"npm-local", "hub", "images"}}})
+	w.arts[5] = []*artifact.Artifact{
+		{ID: 51, Path: "team/app/_tags/1.0", Digest: "sha256:evil", Metadata: json.RawMessage(`{"digest":"sha256:evil"}`)},
+		{ID: 52, Path: "team/app/_tags/9.9", Digest: "sha256:evil", Metadata: json.RawMessage(`{"digest":"sha256:evil"}`)},
+		{ID: 53, Path: "library/redis/_tags/7", Digest: "sha256:r7", Metadata: json.RawMessage(`{"digest":"sha256:r7"}`)},
+	}
+	w.arts[1] = append(w.arts[1], &artifact.Artifact{ID: 19, Path: "library/redis/_tags/npm", Digest: "sha256:npm"})
+	// The reader cannot read the local image, yet still does not get the remote's.
+	for _, key := range []string{"sy_admin", "sy_outsider"} {
+		w.keys["sy_outsider"] = user("outsider", 8, iam.KindUser)
+		w.read["outsider"] = []string{"images-mix", "hub", "npm-local"}
+		cs := connect(t, handler(w, nil), key)
+		var tags struct {
+			Tags []struct{ Tag, Digest, Repository string }
+		}
+		call(t, cs, "image_tags", map[string]any{"repository": "images-mix", "image": "team/app"}, &tags)
+		var got []string
+		for _, tg := range tags.Tags {
+			got = append(got, tg.Tag+"@"+tg.Repository)
+		}
+		want := []string{"1.0@images", "2.0@images", "latest@images"}
+		if key == "sy_outsider" {
+			want = nil
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: team/app tags = %v, want %v", key, got, want)
+		}
+		msg := call(t, cs, "artifact_get", map[string]any{"repository": "images-mix", "path": "team/app/_tags/9.9"}, nil)
+		if !strings.Contains(msg, "not found") {
+			t.Errorf("%s: the remote's tag of a local image: %q", key, msg)
+		}
+		// An image no local member hosts comes from the remote; the npm member is not a docker one.
+		call(t, cs, "image_tags", map[string]any{"repository": "images-mix", "image": "library/redis"}, &tags)
+		if len(tags.Tags) != 1 || tags.Tags[0].Tag != "7" || tags.Tags[0].Repository != "hub" {
+			t.Errorf("%s: library/redis tags = %+v", key, tags)
+		}
+		var a struct{ Repository, Digest string }
+		call(t, cs, "artifact_get", map[string]any{"repository": "images-mix", "path": "library/redis/_tags/7"}, &a)
+		if a.Repository != "hub" || a.Digest != "sha256:r7" {
+			t.Errorf("%s: remote tag = %+v", key, a)
+		}
+		if msg := call(t, cs, "artifact_get", map[string]any{"repository": "images-mix", "path": "library/redis/_tags/npm"}, nil); !strings.Contains(msg, "not found") {
+			t.Errorf("%s: another format's member answered: %q", key, msg)
 		}
 	}
 }

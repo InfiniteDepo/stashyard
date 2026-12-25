@@ -60,8 +60,8 @@ server-to-client stream and no session to end.
 | Tool | What it answers |
 | --- | --- |
 | `repositories_list` | the repositories the caller may read, optionally of one `format` or `kind` |
-| `artifacts_search` | artifacts whose path or package URL contains `query`, with `properties` (`key=value`, or `key`), in one `repository` or `format` or all, newest first; image tags are found as `<image>/_tags/<tag>` |
-| `package_versions` | the stored versions of a package by package URL without a version (`pkg:npm/lodash`), newest first, with the repositories holding each |
+| `artifacts_search` | artifacts whose path or package URL contains `query` (at least 3 characters), with `properties` (`key=value`, or `key`; without a query, at least one `key=value`), in one `repository` or `format` or all, newest first; image tags are found as `<image>/_tags/<tag>` |
+| `package_versions` | the stored versions of a package by package URL without a version (`pkg:npm/lodash`), newest first, with the repositories holding each; read from the package's newest 4,000 files, and `truncated` when it has more |
 | `image_tags` | the tags of an image in a docker repository, with the manifest digest each names: a local repository's, a remote's cached ones, or a virtual repository's members' |
 | `artifact_get` | one artifact: size, SHA-256, SHA-1 and MD5, content type, dates, downloads, package URL, licences, properties, the format's own metadata (such as a package's description, or an image manifest's layers), and a vulnerability summary |
 | `vulnerabilities_for_artifact` | an artifact (`path`) or a package version (`purl`) evaluated against the repository's vulnerability policy, as a download would be: findings, broken rules, and whether it is blocked ([vulnerability gate](vulnerabilities.md)) |
@@ -69,7 +69,8 @@ server-to-client stream and no session to end.
 Every tool is marked read-only (`readOnlyHint`, not destructive). Results carry structured content with an output
 schema, plus a copy as text for clients that read only text. Lists hold at most 100 items a page (50 by default) and
 are paged with the opaque `nextCursor` of each answer; a search pages through its first 1,000 results, past which a
-narrower query is needed. An artifact's format metadata is returned up to 64 KiB (`metadataTruncated` when larger),
+narrower query is needed. `image_tags` reads at most 4,000 stored tags an answer: a page can then hold fewer tags
+than asked for (even none, when the caller may read few of them) and still have a `nextCursor` to go on from. An artifact's format metadata is returned up to 64 KiB (`metadataTruncated` when larger),
 and a vulnerability decision's first 200 findings (`findingsTruncated`).
 
 Fields whose name starts with `untrusted` (an artifact's `untrustedMetadata`) hold what package publishers wrote. The
@@ -81,25 +82,29 @@ advisory text from external feeds.
 
 The endpoint uses the same accounts, keys and permissions as the REST API:
 
-- **Only API keys**, as `Authorization: Bearer sy_...`, with their scopes and read-only flag. Passwords and portal
-  sessions are refused with `401` and `WWW-Authenticate: Bearer`. With `mcp.apiKeys: service`, only service accounts'
+- **Only API keys**, as `Authorization: Bearer sy_...`, with their repositories, expiry, revocation and read-only
+  flag. Passwords, portal sessions and the bootstrap token are refused with `401` and `WWW-Authenticate: Bearer`. With `mcp.apiKeys: service`, only service accounts'
   keys are accepted; a person's key gets `403`.
 - **Read permission** decides everything a tool returns. Repositories the caller may not read, and paths outside
   their path-limited grants, are left out of lists and searches; asking for one by name answers `not found`, exactly
   as for one that does not exist, so a caller cannot tell a hidden repository from a missing one.
-- **Virtual repositories** answer from the members the caller may read, never from an upstream: the tools read what
-  is stored.
+- **Virtual repositories** resolve exactly as a download through them does, from what is stored and never from an
+  upstream: members of the virtual repository's format that the caller may read, in order. For docker, an image that a
+  local member holds is resolved from local members only, so a remote's image of the same name never shows, even
+  to a caller who may not read the local one.
 - **Remote repositories' credentials** and other secrets are never returned.
 
 ## Limits and hardening
 
 - **Rate limit:** a token bucket per caller (the API key) on each node, `mcp.rate` (default 20 requests a second,
   bursts of 40); past it the answer is `429` with `Retry-After`. Failing credentials count against the client's
-  address.
+  address, and each address has a bucket ten times a caller's, taken before any key is looked up.
 - **Request bodies** are capped at 4 MiB (`413` past it), and hold one message: JSON-RPC batches, which only the
   2025-03-26 revision allowed, are refused with `400`, so every tool call counts against the rate limit.
-- **Browser origins:** a request a browser sends from another site's page is refused with `403`; pages of
-  `server.publicURL` are allowed.
+- **Browser origins:** a request with an `Origin` header is served only from `server.publicURL`'s origin, and
+  refused with `403` from any other, which guards against DNS rebinding as the MCP specification asks; with no
+  `server.publicURL`, every browser origin is refused. Clients that are not browsers send no `Origin`.
+- **Searches** need at least 3 characters, or a property with a value, so a single search cannot ask for everything.
 - **Errors** never carry internal details: a server error answers `internal error`, with the cause in the log.
 - **Audit:** the tools only read, and reads are not written to the audit log, as for the REST API. The write tools
   of a later phase will be audited like the same REST calls.

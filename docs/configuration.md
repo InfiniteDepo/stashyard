@@ -1258,13 +1258,15 @@ node configuration, not a run-time setting, because it changes routing: set it t
 them one at a time. The endpoint keeps no session state, so it needs no sticky sessions.
 
 `mcp.apiKeys` (`STASHYARD_MCP_API_KEYS`) is `all` (the default: every principal's API keys, as on the REST API) or
-`service`, which accepts only the keys of [service accounts](how-to/service-accounts.md) (and the bootstrap token);
-a person's key then gets `403`. Passwords and portal sessions are never accepted at `/mcp`.
+`service`, which accepts only the keys of [service accounts](how-to/service-accounts.md); a person's key then gets `403`.
+Passwords, portal sessions and the bootstrap token are never accepted at `/mcp` (`401`).
 
 `mcp.rate` is a token bucket per caller (an API key, or the client address for failed credentials) on each node:
 `perSecond` (`STASHYARD_MCP_RATE_PER_SECOND`, default 20) and `burst` (`STASHYARD_MCP_RATE_BURST`, default 40), each
 1 to 1,000,000. Past it the answer is `429` with `Retry-After`. The limit across the cluster is the node count times
-these. Request bodies are capped at 4 MiB.
+these. Before any key is looked up, each client address also has a bucket ten times as large, so one address cannot
+make a key lookup per request past it with fresh or bad keys. Request bodies are capped at 4 MiB. A request with an
+`Origin` header is served only if that origin is `server.publicURL`'s; with no `server.publicURL`, none is.
 
 ## Settings changed at run time
 

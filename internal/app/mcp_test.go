@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,5 +227,84 @@ func TestMCPServiceKeys(t *testing.T) {
 	}
 	if r := do(t, "POST", nd.url+"/mcp", strings.NewReader(list), with(hdr, "Authorization", "Bearer "+sa.Secret)); r.code != 200 {
 		t.Errorf("a service account's key = %d %s", r.code, r.body)
+	}
+}
+
+// TestMCPKeys: the endpoint honours everything an API key carries, as /api/v1 does: its repositories, its expiry and
+// its revocation; the bootstrap token is no API key; and a virtual repository shows nothing of a member the caller
+// may not read.
+func TestMCPKeys(t *testing.T) {
+	nd := clusterWith(t, 1, mcpOn)[0]
+	a := nd.url
+	createRepo(t, a, `{"name":"js","format":"generic","kind":"local"}`)
+	createRepo(t, a, `{"name":"other","format":"generic","kind":"local"}`)
+	createRepo(t, a, `{"name":"images","format":"docker","kind":"local"}`)
+	createRepo(t, a, `{"name":"all-images","format":"docker","kind":"virtual","virtual":{"members":["images"]}}`)
+	uploadPkg(t, a, "js", "lodash/4.17.21/lodash.tgz", "pkg:npm/lodash@4.17.21", nil)
+	cfg := pushBlob(t, a, "images/team/app", []byte(`{"architecture":"amd64"}`), admin)
+	mustDo(t, 201, "PUT", a+"/v2/images/team/app/manifests/1.0", string(imageManifest(cfg, 24, nil, nil)),
+		with(admin, "Content-Type", ociManifest))
+	mustDo(t, 201, "POST", a+"/api/v1/users", `{"username":"reader","password":"`+userPW+`"}`, admin)
+	quickPasswords(t, nd, "reader")
+	mustDo(t, 201, "POST", a+"/api/v1/permissions", `{"name":"mcp-read","repositories":["js","other","all-images"],
+		"grants":[{"user":"reader","actions":["read"]}]}`, admin)
+	key := func(body string) (int64, string) {
+		var k struct {
+			Token  struct{ ID int64 }
+			ID     int64
+			Secret string
+		}
+		mustDo(t, 201, "POST", a+"/api/v1/tokens", body,
+			map[string]string{"Authorization": "Basic " + basic("reader", userPW), "Content-Type": "application/json"}).json(t, &k)
+		return max(k.ID, k.Token.ID), k.Secret
+	}
+	list := func(secret string) int {
+		return do(t, "POST", a+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`),
+			map[string]string{"Authorization": "Bearer " + secret, "Content-Type": "application/json",
+				"Accept": "application/json, text/event-stream"}).code
+	}
+
+	// A key limited to other repositories finds nothing in js.
+	_, scoped := key(`{"name":"scoped","repositories":["other"]}`)
+	cs := mcpClient(t, a, scoped)
+	var found struct{ Results []any }
+	mcpCall(t, cs, "artifacts_search", map[string]any{"query": "lodash"}, &found)
+	var versions struct{ Versions []any }
+	mcpCall(t, cs, "package_versions", map[string]any{"purl": "pkg:npm/lodash"}, &versions)
+	if len(found.Results)+len(versions.Versions) != 0 {
+		t.Errorf("a key for other repositories finds %v %v", found, versions)
+	}
+	if msg := mcpCall(t, cs, "artifact_get", map[string]any{"repository": "js", "path": "lodash/4.17.21/lodash.tgz"}, nil); !strings.Contains(msg, "not found") {
+		t.Errorf("a key for other repositories reads js: %q", msg)
+	}
+
+	// A virtual repository the reader may read, over a member they may not: nothing of the member shows.
+	_, full := key(`{"name":"full"}`)
+	cs = mcpClient(t, a, full)
+	var tags struct{ Tags []any }
+	mcpCall(t, cs, "image_tags", map[string]any{"repository": "all-images", "image": "team/app"}, &tags)
+	if len(tags.Tags) != 0 {
+		t.Errorf("tags of an unreadable member: %v", tags)
+	}
+	if msg := mcpCall(t, cs, "artifact_get", map[string]any{"repository": "all-images", "path": "team/app/_tags/1.0"}, nil); !strings.Contains(msg, "not found") {
+		t.Errorf("a tag of an unreadable member: %q", msg)
+	}
+
+	// An expired key, a revoked key and the bootstrap token are refused.
+	expID, expired := key(`{"name":"expiring"}`)
+	if code := list(expired); code != 200 {
+		t.Fatalf("a fresh key: %d", code)
+	}
+	if _, err := nd.app.Pool.Exec(t.Context(), "UPDATE tokens SET expires_at = now() - interval '1 minute' WHERE id = $1", expID); err != nil {
+		t.Fatal(err)
+	}
+	revID, revoked := key(`{"name":"revoked"}`)
+	mustDo(t, 204, "DELETE", a+"/api/v1/tokens/"+strconv.FormatInt(revID, 10), "",
+		map[string]string{"Authorization": "Basic " + basic("reader", userPW)})
+	for name, secret := range map[string]string{"expired": expired, "revoked": revoked,
+		"bootstrap": strings.TrimPrefix(admin["Authorization"], "Bearer ")} {
+		if code := list(secret); code != 401 {
+			t.Errorf("the %s key: %d, want 401", name, code)
+		}
 	}
 }

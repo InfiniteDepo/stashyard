@@ -988,3 +988,16 @@ func (s *Store) Search(ctx context.Context, repoIDs []int64, q string, props []P
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[SearchHit])
 }
+
+// ByPURLPrefix finds artifacts in the given repositories whose package URL starts with prefix (case-sensitive),
+// newest first: the files of a package's versions, given "pkg:npm/lodash@". The prefix match is served by the
+// package URL's trigram index where pg_trgm is installed.
+func (s *Store) ByPURLPrefix(ctx context.Context, repoIDs []int64, prefix string, limit int) ([]SearchHit, error) {
+	pattern := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(prefix) + "%"
+	rows, err := s.q.Query(ctx, `SELECT repository_id, path, size, updated_at, purl FROM artifacts
+		WHERE repository_id = ANY($1) AND purl LIKE $2 ORDER BY updated_at DESC, id DESC LIMIT $3`, repoIDs, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[SearchHit])
+}

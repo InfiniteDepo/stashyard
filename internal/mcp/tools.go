@@ -38,6 +38,8 @@ const (
 	maxMetadata = 64 << 10
 	// maxVirtualDepth bounds nesting of virtual repositories, as the REST API does.
 	maxVirtualDepth = 5
+	// minQuery is the shortest search text: shorter ones match too much to be worth the scan.
+	minQuery = 3
 	// maxFindings is the most findings of one vulnerability decision returned.
 	maxFindings = 200
 )
@@ -278,7 +280,7 @@ func (h *Handler) repositoriesList(ctx context.Context, p *auth.Principal, in re
 }
 
 type searchIn struct {
-	Query      string   `json:"query,omitempty" jsonschema:"text the path or package URL contains, at least 2 characters"`
+	Query      string   `json:"query,omitempty" jsonschema:"text the path or package URL contains, at least 3 characters"`
 	Repository string   `json:"repository,omitempty" jsonschema:"only this repository"`
 	Format     string   `json:"format,omitempty" jsonschema:"only repositories of this format"`
 	Properties []string `json:"properties,omitempty" jsonschema:"properties the artifact has: key=value, or key for any value"`
@@ -302,24 +304,35 @@ type searchOut struct {
 
 // search runs a search over the caller's repositories and returns the hits they may read, at most want of them.
 func (h *Handler) search(ctx context.Context, p *auth.Principal, rps []*repo.Repository, checked map[int64]bool,
-	q string, props []artifact.PropertyMatch, want int, keep func(artifact.SearchHit) bool) ([]searchHit, error) {
-	if len(rps) == 0 {
+	q string, props []artifact.PropertyMatch, want int) ([]searchHit, error) {
+	ids, byID := repoIDs(rps)
+	if len(ids) == 0 {
 		return []searchHit{}, nil
 	}
+	hits, err := h.opts.Artifacts.Search(ctx, ids, q, props, min(want*scanFactor, maxScan))
+	if err != nil {
+		return nil, err
+	}
+	return h.visible(ctx, p, byID, checked, hits, want)
+}
+
+func repoIDs(rps []*repo.Repository) ([]int64, map[int64]*repo.Repository) {
 	byID := make(map[int64]*repo.Repository, len(rps))
 	ids := make([]int64, 0, len(rps))
 	for _, rp := range rps {
 		byID[rp.ID] = rp
 		ids = append(ids, rp.ID)
 	}
-	hits, err := h.opts.Artifacts.Search(ctx, ids, q, props, min(want*scanFactor, maxScan))
-	if err != nil {
-		return nil, err
-	}
+	return ids, byID
+}
+
+// visible keeps the hits the caller may read, at most want of them.
+func (h *Handler) visible(ctx context.Context, p *auth.Principal, byID map[int64]*repo.Repository, checked map[int64]bool,
+	hits []artifact.SearchHit, want int) ([]searchHit, error) {
 	out := []searchHit{}
 	for _, hit := range hits {
 		rp := byID[hit.RepositoryID]
-		if rp == nil || format.Hidden(rp.Format, hit.Path) || (keep != nil && !keep(hit)) {
+		if rp == nil || format.Hidden(rp.Format, hit.Path) {
 			continue
 		}
 		if checked[rp.ID] {
@@ -359,8 +372,9 @@ func (h *Handler) artifactsSearch(ctx context.Context, p *auth.Principal, in sea
 		}
 		props = append(props, m)
 	}
-	if len(q) < 2 && (q != "" || len(props) == 0) {
-		return searchOut{}, invalid("query must be at least 2 characters, or give a property")
+	exact := slices.ContainsFunc(props, func(m artifact.PropertyMatch) bool { return !m.Any })
+	if len(q) < minQuery && (q != "" || !exact) {
+		return searchOut{}, invalid("query must be at least %d characters, or give a property as key=value", minQuery)
 	}
 	if len(q) > 256 {
 		return searchOut{}, invalid("query must be at most 256 bytes")
@@ -371,7 +385,7 @@ func (h *Handler) artifactsSearch(ctx context.Context, p *auth.Principal, in sea
 	if err != nil {
 		return searchOut{}, err
 	}
-	hits, err := h.search(ctx, p, rps, checked, q, props, offset+limit+1, nil)
+	hits, err := h.search(ctx, p, rps, checked, q, props, offset+limit+1)
 	if err != nil {
 		return searchOut{}, err
 	}
@@ -399,6 +413,8 @@ type versionsOut struct {
 	Package    string    `json:"package"`
 	Versions   []version `json:"versions"`
 	NextCursor string    `json:"nextCursor,omitempty"`
+	// Truncated says the package has more files than one answer reads: versions only in older files are missing.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 func (h *Handler) packageVersions(ctx context.Context, p *auth.Principal, in versionsIn) (versionsOut, error) {
@@ -421,9 +437,20 @@ func (h *Handler) packageVersions(ctx context.Context, p *auth.Principal, in ver
 		return versionsOut{}, err
 	}
 	prefix := pkg + "@"
-	hits, err := h.search(ctx, p, rps, checked, prefix, nil, maxScan/scanFactor, func(hit artifact.SearchHit) bool {
-		return strings.HasPrefix(hit.PURL, prefix)
-	})
+	out := versionsOut{Package: pkg, Versions: []version{}}
+	ids, byID := repoIDs(rps)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// The newest maxScan files of the package; past them the answer is cut, and says so.
+	rows, err := h.opts.Artifacts.ByPURLPrefix(ctx, ids, prefix, maxScan+1)
+	if err != nil {
+		return versionsOut{}, err
+	}
+	if len(rows) > maxScan {
+		rows, out.Truncated = rows[:maxScan], true
+	}
+	hits, err := h.visible(ctx, p, byID, checked, rows, maxScan)
 	if err != nil {
 		return versionsOut{}, err
 	}
@@ -443,8 +470,9 @@ func (h *Handler) packageVersions(ctx context.Context, p *auth.Principal, in ver
 			all[i].Repositories = append(all[i].Repositories, hit.Repository)
 		}
 	}
-	out := versionsOut{Package: pkg}
-	out.Versions, out.NextCursor = page(all, offset, limit)
+	if all != nil {
+		out.Versions, out.NextCursor = page(all, offset, limit)
+	}
 	return out, nil
 }
 
@@ -470,8 +498,91 @@ type tagsOut struct {
 	NextCursor string `json:"nextCursor,omitempty"`
 }
 
-// tagDir is the folder of an image's tags (internal/formats/docker).
-const tagDir = "/_tags/"
+// The folders of an image (internal/formats/docker): tags, manifests and blobs.
+const (
+	tagDir      = "/_tags/"
+	manifestDir = "/_manifests/"
+	blobDir     = "/_blobs/"
+)
+
+// tagBatch is how many rows image_tags reads at a time from one repository.
+const tagBatch = 200
+
+// dockerImage returns the image a docker repository's path belongs to, or "" for none.
+func dockerImage(path string) string {
+	for _, dir := range []string{tagDir, manifestDir, blobDir} {
+		if image, _, ok := strings.Cut(path, dir); ok {
+			return image
+		}
+	}
+	return ""
+}
+
+// hostedLocally reports whether a local member of the virtual docker repository rp (or of a virtual member, nested)
+// holds a tag or manifest of image, whatever the caller may read: then a pull resolves the image from local members
+// only, and so do these tools (as internal/formats/docker does).
+func (h *Handler) hostedLocally(ctx context.Context, rp *repo.Repository, image string, depth int) (bool, error) {
+	if depth >= maxVirtualDepth {
+		return false, nil
+	}
+	for _, name := range rp.Virtual.Members {
+		m, err := h.opts.Repos.Get(ctx, name)
+		if errors.Is(err, repo.ErrNotFound) || (err == nil && m.Format != rp.Format) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		switch m.Kind {
+		case repo.Local:
+			for _, dir := range []string{tagDir, manifestDir} {
+				if page, err := h.opts.Artifacts.ListByteOrder(ctx, m.ID, image+dir, "", 1); err != nil || len(page) > 0 {
+					return len(page) > 0, err
+				}
+			}
+		case repo.Virtual:
+			if ok, err := h.hostedLocally(ctx, m, image, depth+1); ok || err != nil {
+				return ok, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// members calls fn, in order, for the members of the virtual repository rp that a download of path would consult:
+// those of rp's format that the caller may read at path, and, for a docker image that a local member hosts, no
+// remote ones. fn returns whether to stop.
+func (h *Handler) members(ctx context.Context, p *auth.Principal, rp *repo.Repository, image, path string, depth int,
+	localOnly bool, fn func(m *repo.Repository, localOnly bool) (bool, error)) error {
+	if depth >= maxVirtualDepth {
+		return nil
+	}
+	if rp.Format == "docker" && image != "" && !localOnly {
+		var err error
+		if localOnly, err = h.hostedLocally(ctx, rp, image, depth); err != nil {
+			return err
+		}
+	}
+	for _, name := range rp.Virtual.Members {
+		m, err := h.opts.Repos.Get(ctx, name)
+		if errors.Is(err, repo.ErrNotFound) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if m.Format != rp.Format || (localOnly && m.Kind == repo.Remote) {
+			continue
+		}
+		if ok, err := h.pathReadable(ctx, p, m, path); err != nil {
+			return err
+		} else if !ok {
+			continue
+		}
+		if stop, err := fn(m, localOnly); stop || err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (h *Handler) imageTags(ctx context.Context, p *auth.Principal, in tagsIn) (tagsOut, error) {
 	limit, err := pageSize(in.Limit)
@@ -501,97 +612,118 @@ func (h *Handler) imageTags(ctx context.Context, p *auth.Principal, in tagsIn) (
 		return tagsOut{}, invalid("repository %q is not a docker repository", rp.Name)
 	}
 	prefix := image + tagDir
+	afterPath := ""
+	if after != "" {
+		afterPath = prefix + after
+	}
 	seen := map[string]bool{}
 	var tags []tag
-	// A virtual repository's tags are its members' (the first member's wins), merged in byte order.
-	var walk func(rp *repo.Repository, depth int) error
-	walk = func(rp *repo.Repository, depth int) error {
-		if rp.Kind == repo.Virtual {
-			if depth >= maxVirtualDepth {
-				return nil
-			}
-			for _, name := range rp.Virtual.Members {
-				m, err := h.opts.Repos.Get(ctx, name)
-				if errors.Is(err, repo.ErrNotFound) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				if err := walk(m, depth+1); err != nil {
-					return err
-				}
-			}
+	// bound is the last tag read from a repository whose scan stopped at the row budget: tags past it are not known
+	// yet, so the page ends there.
+	bound, scanned := "", 0
+	// Each repository gives its first limit+1 tags past the cursor that the caller may read; merged, the first
+	// limit+1 of them are the page and whether another follows. A virtual repository's tags are its members' (the
+	// first member's wins).
+	var walk func(rp *repo.Repository, depth int, localOnly bool) error
+	walk = func(rp *repo.Repository, depth int, localOnly bool) error {
+		switch {
+		case rp.Kind == repo.Virtual:
+			return h.members(ctx, p, rp, image, image+"/_tags", depth, localOnly, func(m *repo.Repository, localOnly bool) (bool, error) {
+				return false, walk(m, depth+1, localOnly)
+			})
+		case rp.Kind == repo.Remote && localOnly:
 			return nil
 		}
-		afterPath := ""
-		if after != "" {
-			afterPath = prefix + after
-		}
-		arts, err := h.opts.Artifacts.ListByteOrder(ctx, rp.ID, prefix, afterPath, limit+1)
-		if err != nil {
-			return err
-		}
-		for _, a := range arts {
-			name := strings.TrimPrefix(a.Path, prefix)
-			if seen[name] || strings.Contains(name, "/") {
-				continue
+		kept, from := 0, afterPath
+		for first := true; kept <= limit; first = false {
+			// The first batch of each repository is always read, so a page always gets past the cursor.
+			n := tagBatch
+			if !first {
+				n = min(n, maxScan-scanned)
 			}
-			if ok, err := h.pathReadable(ctx, p, rp, a.Path); err != nil {
+			if n <= 0 {
+				if bound == "" || strings.TrimPrefix(from, prefix) < bound {
+					bound = strings.TrimPrefix(from, prefix)
+				}
+				return nil
+			}
+			arts, err := h.opts.Artifacts.ListByteOrder(ctx, rp.ID, prefix, from, n)
+			if err != nil {
 				return err
-			} else if !ok {
-				continue
 			}
-			var meta struct{ Digest, MediaType string }
-			_ = json.Unmarshal(a.Metadata, &meta)
-			seen[name] = true
-			tags = append(tags, tag{Tag: name, Digest: meta.Digest, MediaType: meta.MediaType, Repository: rp.Name,
-				UpdatedAt: a.UpdatedAt})
+			scanned += len(arts)
+			for _, a := range arts {
+				from = a.Path
+				name := strings.TrimPrefix(a.Path, prefix)
+				if strings.Contains(name, "/") {
+					continue
+				}
+				if ok, err := h.pathReadable(ctx, p, rp, a.Path); err != nil {
+					return err
+				} else if !ok {
+					continue
+				}
+				kept++
+				if !seen[name] {
+					var meta struct{ Digest, MediaType string }
+					_ = json.Unmarshal(a.Metadata, &meta)
+					seen[name] = true
+					tags = append(tags, tag{Tag: name, Digest: meta.Digest, MediaType: meta.MediaType, Repository: rp.Name,
+						UpdatedAt: a.UpdatedAt})
+				}
+				if kept > limit {
+					break
+				}
+			}
+			if len(arts) < n {
+				return nil
+			}
 		}
 		return nil
 	}
-	if err := walk(rp, 0); err != nil {
+	if err := walk(rp, 0, false); err != nil {
 		return tagsOut{}, err
 	}
 	slices.SortFunc(tags, func(a, b tag) int { return strings.Compare(a.Tag, b.Tag) })
-	out := tagsOut{Repository: rp.Name, Image: image, Tags: tags}
-	if len(tags) > limit {
-		out.Tags = tags[:limit]
-		out.NextCursor = encodeCursor("t:" + tags[limit-1].Tag)
+	out := tagsOut{Repository: rp.Name, Image: image, Tags: []tag{}}
+	for _, t := range tags {
+		if bound != "" && t.Tag > bound {
+			break
+		}
+		if len(out.Tags) == limit {
+			out.NextCursor = encodeCursor("t:" + out.Tags[limit-1].Tag)
+			return out, nil
+		}
+		out.Tags = append(out.Tags, t)
 	}
-	if out.Tags == nil {
-		out.Tags = []tag{}
+	if bound != "" {
+		// Unread rows remain: the next page starts after the last one read, even if this one has fewer tags.
+		out.NextCursor = encodeCursor("t:" + bound)
 	}
 	return out, nil
 }
 
-// find looks up a stored artifact in rp, or in the members of a virtual repository the caller can read, and
+// find looks up a stored artifact in rp, or in the members of a virtual repository, as a download resolves it, and
 // returns it with the repository holding it. It never contacts an upstream.
-func (h *Handler) find(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, depth int) (*artifact.Artifact, *repo.Repository, error) {
-	if ok, err := h.pathReadable(ctx, p, rp, path); err != nil || !ok {
-		return nil, nil, err
-	}
-	if rp.Kind != repo.Virtual {
+func (h *Handler) find(ctx context.Context, p *auth.Principal, rp *repo.Repository, path string, depth int, localOnly bool) (*artifact.Artifact, *repo.Repository, error) {
+	switch {
+	case rp.Kind == repo.Remote && localOnly:
+		return nil, nil, nil
+	case rp.Kind != repo.Virtual:
 		a, err := h.opts.Artifacts.Get(ctx, rp.ID, path)
 		if errors.Is(err, artifact.ErrNotFound) {
 			return nil, nil, nil
 		}
 		return a, rp, err
 	}
-	if depth >= maxVirtualDepth {
-		return nil, nil, nil
-	}
-	for _, name := range rp.Virtual.Members {
-		m, err := h.opts.Repos.Get(ctx, name)
-		if errors.Is(err, repo.ErrNotFound) {
-			continue
-		} else if err != nil {
-			return nil, nil, err
-		}
-		if a, holder, err := h.find(ctx, p, m, path, depth+1); err != nil || a != nil {
-			return a, holder, err
-		}
-	}
-	return nil, nil, nil
+	var found *artifact.Artifact
+	var holder *repo.Repository
+	err := h.members(ctx, p, rp, dockerImage(path), path, depth, localOnly, func(m *repo.Repository, localOnly bool) (bool, error) {
+		var err error
+		found, holder, err = h.find(ctx, p, m, path, depth+1, localOnly)
+		return found != nil, err
+	})
+	return found, holder, err
 }
 
 // artifactIn names one artifact.
@@ -609,7 +741,12 @@ func (h *Handler) artifactAt(ctx context.Context, p *auth.Principal, in artifact
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	a, holder, err := h.find(ctx, p, rp, path, 0)
+	if ok, err := h.pathReadable(ctx, p, rp, path); err != nil {
+		return nil, nil, nil, err
+	} else if !ok {
+		return nil, nil, nil, pathNotFound(rp.Name, path)
+	}
+	a, holder, err := h.find(ctx, p, rp, path, 0, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
