@@ -5,8 +5,8 @@ description: "ADR 0021: gitdepo is the Git server, not Stashyard, which integrat
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 0021. Git on gitdepo, with Stashyard integration and MCP for packages and images
 
-- Status: proposed
-- Date: 2026-12-16, updated 2026-12-18 (Git moved to gitdepo)
+- Status: accepted
+- Date: 2026-12-16, updated 2026-12-18 (Git moved to gitdepo), accepted 2026-12-25
 
 ## Summary
 
