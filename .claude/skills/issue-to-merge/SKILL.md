@@ -1,13 +1,24 @@
 ---
-name: lean-team
-description: Use when running a team of agents (a supervisor, leads and builders, or a lead with subagents) across several issues or pull requests, and the goal is the most merged, correct work for the fewest tokens. Covers when to add an agent at all, team size, briefs, status reports, review, develop merges and archiving. Triggers - "run a team", "start builders", "use more agents", "parallelize this", "why are tokens going so fast", "status chart".
+name: issue-to-merge
+description: Use when someone names a Stashyard issue to take all the way to merge-ready pull requests, for example "do issue #N", "issue to merge #N", "get #N ready for merge" or "delegate #N". Also use when running a team of agents across several issues (a supervisor, leads and builders), or when asked to "start builders", "use more agents", "parallelize this" or why tokens are going fast.
 ---
 
-# Lean team
+# Issue to merge
 
 A team of agents costs several times the tokens of one agent: Anthropic measures about 4x for one agent over chat, 3-10x for a multi-agent setup over one agent, and about 15x for its research system. The extra tokens only pay off when they buy work one agent could not do as well: parallel, independent pieces, or a fresh view for review. Most coding has fewer truly parallel pieces than it seems. Start with one agent, and add one only for a reason on the list below.
 
-This skill sets the rules. For one issue taken to merge, use the repository's own per-issue procedure (see "In this repository" at the end).
+The person gives an issue number, or several. You lead: you split the work, delegate it, check what comes back and drive every pull request to merge-ready. The same skill is used, under the same name, in gitdepo.
+
+## One issue
+
+1. **Read and split.** Read the issue and the issues it links. List its requirements; split them into pull requests that each make sense on their own. Confirm with the owner what the issue is and does before anyone is asked to work on it.
+2. **Delegate.** One builder per pull request, each in its own worktree, with a brief (below). Run dependent items in order.
+3. **Test the way it will be used.** Tests first; the format's real client against a running instance where one exists.
+4. **Open the pull request** with the template's headings, and what was and wasn't tested.
+5. **Review with a fresh agent** that didn't write the code: correctness, regressions and security, plus a second, security-only review for permission, authentication, token or registry changes.
+6. **Keep it green.** Fix CI failures in one push per round; never weaken a check.
+7. **Ready to merge** when CI is green on the head, it merges cleanly with `main`, the reviews are done and every finding is fixed or on LATER. Tell the owner, with the evidence, and merge only with their approval.
+8. **Close the issue** once every requirement is merged or in a named follow-up issue.
 
 ## When to add an agent
 
@@ -21,7 +32,7 @@ Do not add one for dependent steps, edits to the same files, small tasks you can
 
 ## Team shape
 
-- **2-4 workers per lead, and a cap on the whole team.** Past that, coordination costs more than it returns. If you want a fifth, check whether two tasks should merge. Overlapping file ownership is a sign they should.
+- **At most two builders at once per lead, and a cap on the whole team.** Past that, coordination costs more than it returns. If you want more, check whether two tasks should merge. Overlapping file ownership is a sign they should.
 - **Split by knowledge, not by task.** Work that needs the same mental model (the same package, the same feature) stays with one agent.
 - **A lead coordinates; it does not code.** It briefs, reviews, decides and reports. A supervisor over leads does the same one level up, and does small mechanical jobs itself (below).
 - **Strongest model where judgement matters:** planning, security review, hard debugging. A cheaper model for routine coding, searches and summaries. Effort set to the task, not to the maximum.
