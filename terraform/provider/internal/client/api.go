@@ -93,6 +93,15 @@ func (c *Client) DeleteRepository(ctx context.Context, name string) error {
 
 // Users
 
+// ListUsers returns the users and service accounts.
+func (c *Client) ListUsers(ctx context.Context) ([]apimodel.User, error) {
+	var out struct {
+		Users []apimodel.User `json:"users"`
+	}
+	err := c.Do(ctx, http.MethodGet, pathUsers, nil, nil, &out)
+	return out.Users, err
+}
+
 // GetUser returns a user or service account.
 func (c *Client) GetUser(ctx context.Context, name string) (*apimodel.User, error) {
 	var out apimodel.User
@@ -124,6 +133,15 @@ func (c *Client) DeleteUser(ctx context.Context, name string) error {
 }
 
 // Groups
+
+// ListGroups returns the groups.
+func (c *Client) ListGroups(ctx context.Context) ([]apimodel.Group, error) {
+	var out struct {
+		Groups []apimodel.Group `json:"groups"`
+	}
+	err := c.Do(ctx, http.MethodGet, pathGroups, nil, nil, &out)
+	return out.Groups, err
+}
 
 // GetGroup returns a group.
 func (c *Client) GetGroup(ctx context.Context, name string) (*apimodel.Group, error) {
@@ -162,8 +180,19 @@ func (c *Client) CreatePermission(ctx context.Context, in *apimodel.PermissionTa
 	return &out, c.Do(ctx, http.MethodPost, pathPermissions, nil, in, &out)
 }
 
-// UpdatePermission replaces a permission target.
-func (c *Client) UpdatePermission(ctx context.Context, name string, in *apimodel.PermissionTarget) (*apimodel.PermissionTarget, error) {
+// GetPermissionDocument returns a permission target as the server writes it, with fields the API models do not
+// know (see GetRepositoryDocument).
+func (c *Client) GetPermissionDocument(ctx context.Context, name string) (map[string]any, error) {
+	var raw json.RawMessage
+	if err := c.Do(ctx, http.MethodGet, pathPermissions+"/"+Seg(name), nil, nil, &raw); err != nil {
+		return nil, err
+	}
+	return DecodeDocument(raw)
+}
+
+// UpdatePermission replaces a permission target. in is an apimodel.PermissionTarget, or a document of one (see
+// GetPermissionDocument).
+func (c *Client) UpdatePermission(ctx context.Context, name string, in any) (*apimodel.PermissionTarget, error) {
 	var out apimodel.PermissionTarget
 	return &out, c.Do(ctx, http.MethodPut, pathPermissions+"/"+Seg(name), nil, in, &out)
 }

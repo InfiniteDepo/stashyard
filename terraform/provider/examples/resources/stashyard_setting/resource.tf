@@ -16,3 +16,21 @@ resource "stashyard_setting" "vulnerability_policy" {
     min_age    = "72h"
   }
 }
+
+# Build retention (docs/how-to/builds.md#build-retention): the first rule matching a build's name decides.
+resource "stashyard_setting" "build_retention" {
+  key = "buildRetention"
+  build_retention = {
+    schedule = { at = "03:00", every = "1d" }
+    rules = [
+      { builds = ["release-*"], action = "keep" },
+      {
+        name        = "nightlies"
+        builds      = ["nightly-*", "app-*"]
+        older_than  = "30d"
+        keep_latest = 10
+        exclude     = { promotion_status = ["released"], properties = { retain = "true" } }
+      },
+    ]
+  }
+}

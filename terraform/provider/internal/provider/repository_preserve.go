@@ -51,6 +51,11 @@ var kindBlocks = map[string]bool{"local": true, "remote": true, "virtual": true}
 // preserveUnmanaged returns the request body of an update: in, with the fields of cur (the server's definition)
 // that the provider does not manage.
 func preserveUnmanaged(in *apimodel.Repository, cur map[string]any) (map[string]any, error) {
+	return preserveFields(in, cur, managedRepositoryFields)
+}
+
+// preserveFields returns in as a document, with the fields of cur that managed does not name.
+func preserveFields(in any, cur map[string]any, managed fieldTree) (map[string]any, error) {
 	data, err := json.Marshal(in)
 	if err != nil {
 		return nil, err
@@ -58,9 +63,9 @@ func preserveUnmanaged(in *apimodel.Repository, cur map[string]any) (map[string]
 	// Numbers stay json.Number: a float64 would round integers above 2^53 (sizes, quotas).
 	out, err := client.DecodeDocument(data)
 	if err != nil {
-		return nil, fmt.Errorf("encoding the repository: %w", err)
+		return nil, fmt.Errorf("encoding the request: %w", err)
 	}
-	mergeUnmanaged(out, cur, managedRepositoryFields, true)
+	mergeUnmanaged(out, cur, managed, true)
 	return out, nil
 }
 
