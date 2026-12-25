@@ -83,7 +83,9 @@ For rebar3, set `repo_url` of the `hexpm` repository, or `HEX_CDN`. A remote als
 (`/keys/intermediate`, `/keys/signing`) and its `x-hex-freshness` header, which Hex 2.8 and later check. Clients
 fetch the key lists without credentials, so a remote serves them to anyone, without a read permission. They hold only
 public keys, signed with the upstream's root keys, which the client checks; the remote fetches them from the upstream
-without its credentials.
+without its credentials. If the upstream refuses them without credentials, a caller that may read the remote gets them
+fetched with the remote's credentials (kept apart, and served to no one else). A failed key-list fetch is not tried
+again for 30 seconds on that node. Local and virtual repositories have no key lists (404, or 401 without credentials).
 
 Dependencies that a package declares from the `hexpm` repository are resolved by the client against `hexpm`, which
 is hex.pm or `HEX_MIRROR`, not the virtual repository. Set `HEX_MIRROR` to the remote too, so those come through

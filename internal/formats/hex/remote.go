@@ -67,7 +67,51 @@ const (
 	// (hex_core sends no repository key with them), so they are fetched from the upstream without the remote's
 	// credentials too, and served to anyone.
 	docKeyList
+	// docKeyListAuth is a key list fetched with the remote's credentials, for an upstream that wants them. It is
+	// cached apart from docKeyList and served only to callers that may read the repository.
+	docKeyListAuth
 )
+
+// keyListRetry is how long a failed key-list fetch is remembered: until then the upstream is not asked again, and
+// callers get the cached copy, if there is one, or the same error. Clients ask for the key lists on every command,
+// so an upstream that fails them would otherwise be asked on every request.
+const keyListRetry = 30 * time.Second
+
+// keyListFailure is a failed key-list fetch, remembered until a time.
+type keyListFailure struct {
+	err   error
+	until time.Time
+}
+
+// keyListFailed returns the remembered failure of the key-list fetch k, if it has not expired.
+func (h *handler) keyListFailed(k string) error {
+	h.failMu.Lock()
+	defer h.failMu.Unlock()
+	if f, ok := h.fails[k]; ok && time.Now().Before(f.until) {
+		return f.err
+	}
+	return nil
+}
+
+// rememberKeyListFailure remembers that the key-list fetch k failed with err, if err is the upstream's answer (not,
+// say, a database error or a cancelled request), and drops expired failures.
+func (h *handler) rememberKeyListFailure(k string, err error) {
+	if !errors.Is(err, remote.ErrNotFound) && !errors.Is(err, remote.ErrAuth) && !errors.Is(err, remote.ErrUpstream) {
+		return
+	}
+	now := time.Now()
+	h.failMu.Lock()
+	defer h.failMu.Unlock()
+	for k, f := range h.fails {
+		if !now.Before(f.until) {
+			delete(h.fails, k)
+		}
+	}
+	h.fails[k] = keyListFailure{err: err, until: now.Add(keyListRetry)}
+}
+
+// isKeyList reports whether kind is a key list, fetched with or without the remote's credentials.
+func isKeyList(kind docKind) bool { return kind == docKeyList || kind == docKeyListAuth }
 
 // maxKeyList caps a key list, as hex_core does.
 const maxKeyList = 64 << 10
@@ -90,7 +134,8 @@ const freshnessHeader = "X-Hex-Freshness"
 // remoteDoc returns an upstream document (names, versions, packages/<name>, public_key or a key list) as the
 // upstream served it: cached for the metadata TTL, fetched once across the cluster when missing or older, and
 // served from cache when the upstream is unreachable. Registry resources are checked against the remote's trusted
-// key, if it has one, before a fetched copy replaces the cached one and again on every use.
+// key, if it has one, before a fetched copy replaces the cached one and again on every use. A failed key-list fetch
+// is not tried again for keyListRetry.
 func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which string, kind docKind) (*doc, error) {
 	if name, ok := strings.CutPrefix(which, "packages/"); ok && !allowed(rp.Remote, name) {
 		return nil, fmt.Errorf("%w: %s is excluded by the remote's include and exclude patterns", artifact.ErrNotFound, name)
@@ -104,7 +149,7 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 		case docKey:
 			_, err := parsePublicKey(b)
 			return err
-		case docKeyList:
+		case docKeyList, docKeyListAuth:
 			return nil
 		}
 		t, err := h.trusted(ctx, rp)
@@ -124,6 +169,10 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 		return nil
 	}
 	p := dirMeta + "/remote/" + which
+	if kind == docKeyListAuth {
+		p = dirMeta + "/remote/credentialed/" + which
+	}
+	failKey := fmt.Sprintf("%d\x00%s", rp.ID, p)
 	load := func(a *artifact.Artifact) (*doc, error) {
 		b, err := h.read(ctx, a, limit)
 		if err != nil {
@@ -152,6 +201,14 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 	}
 	if rp.Remote.Offline {
 		return nil, fmt.Errorf("%w: %s", artifact.ErrNotFound, p)
+	}
+	if isKeyList(kind) {
+		if err := h.keyListFailed(failKey); err != nil {
+			if cached != nil {
+				return cached, nil
+			}
+			return nil, err
+		}
 	}
 	up, err := h.upstream(rp)
 	if err != nil {
@@ -186,6 +243,9 @@ func (h *handler) remoteDoc(ctx context.Context, rp *repo.Repository, which stri
 		return err
 	}
 	if err := h.svc.Fetcher.Once(remote.Revalidating(ctx, a != nil), rp.Name+"\x00"+p, done, fetch); err != nil {
+		if isKeyList(kind) {
+			h.rememberKeyListFailure(failKey, err)
+		}
 		if a == nil || errors.Is(err, remote.ErrNotFound) {
 			return nil, err
 		}

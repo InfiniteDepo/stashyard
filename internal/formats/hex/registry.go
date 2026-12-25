@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/infinitedepo/stashyard/internal/artifact"
 	"github.com/infinitedepo/stashyard/internal/auth"
 	"github.com/infinitedepo/stashyard/internal/format"
+	"github.com/infinitedepo/stashyard/internal/remote"
 	"github.com/infinitedepo/stashyard/internal/repo"
 	"github.com/infinitedepo/stashyard/internal/vuln"
 )
@@ -406,16 +408,26 @@ func serveRemote(w http.ResponseWriter, r *http.Request, d *doc) {
 }
 
 // keyList serves a remote's upstream key list (keys/intermediate or keys/signing), which clients that hold the
-// upstream's root keys (mix, for hex.pm) fetch from a mirror. Other repositories have none. Clients send no
-// credentials with it (hex_core fetches key lists without the repository key), so it needs no read permission: a
-// key list holds only public keys, signed with the upstream's root keys, which the client checks, and it is fetched
-// from the upstream without the remote's credentials.
+// upstream's root keys (mix, for hex.pm) fetch from a mirror. Clients send no credentials with it (hex_core fetches
+// key lists without the repository key), so it needs no read permission: a key list holds only public keys, signed
+// with the upstream's root keys, which the client checks, and it is fetched from the upstream without the remote's
+// credentials. If the upstream refuses that, a caller that may read the repository gets the key list fetched with
+// the remote's credentials, which is cached apart and served to no one else. Other repositories have no key lists.
 func (h *handler) keyList(w http.ResponseWriter, r *http.Request, rp *repo.Repository, name string) {
+	ctx := r.Context()
+	readErr := h.svc.Auth.Authorize(r, rp, "", auth.Read)
 	if rp.Kind != repo.Remote {
-		h.fail(w, r, fmt.Errorf("%w: only a remote repository passes its upstream's key lists through", artifact.ErrNotFound))
+		if readErr == nil {
+			readErr = fmt.Errorf("%w: only a remote repository passes its upstream's key lists through", artifact.ErrNotFound)
+		}
+		h.fail(w, r, readErr)
 		return
 	}
-	d, err := h.remoteDoc(r.Context(), rp, "keys/"+name, docKeyList)
+	which := "keys/" + name
+	d, err := h.remoteDoc(ctx, rp, which, docKeyList)
+	if errors.Is(err, remote.ErrAuth) && readErr == nil && (rp.Remote.Username != "" || rp.Remote.SealedPassword() != "") {
+		d, err = h.remoteDoc(ctx, rp, which, docKeyListAuth)
+	}
 	if err != nil {
 		h.fail(w, r, err)
 		return
